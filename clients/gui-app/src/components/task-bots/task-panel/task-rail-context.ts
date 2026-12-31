@@ -12,6 +12,7 @@ import type { TaskBotSummary } from "./task-bots-model";
  * task's bots, the bot whose tab is in front, and the host serving the task.
  */
 export interface TaskRailBots {
+  readonly shown: boolean;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly rowCount: number;
   /** A carried list keeps its count, without answering a search on the new host. */

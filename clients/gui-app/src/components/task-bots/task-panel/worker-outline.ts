@@ -1,13 +1,12 @@
+import {
+  WORKER_STEP,
+  type WorkerPage,
+  type WorkerPages,
+  type WorkerStart,
+} from "@/stores/task-bots/worker-pages";
 import type { ThreadLine } from "./thread-display-rows";
 import type { PanelWorker, WorkerIndex, WorkerOrder } from "./worker-index";
 
-export const WORKER_STEP = 50;
-export interface WorkerPage {
-  readonly open: boolean;
-  readonly limit: number;
-  readonly extra: string | null;
-}
-export type WorkerPages = ReadonlyMap<string, WorkerPage>;
 export interface WorkerProjection {
   readonly index: WorkerIndex;
   readonly order: WorkerOrder;
@@ -31,13 +30,10 @@ export function heldWorkers(
   return held;
 }
 
-export interface WorkerFold {
-  readonly botId: string;
-  readonly id: string;
+export interface WorkerFold extends WorkerStart {
   readonly held: boolean;
   readonly open: boolean;
   readonly first: string;
-  readonly initial: boolean;
 }
 
 export type ThreadEntry<T> =

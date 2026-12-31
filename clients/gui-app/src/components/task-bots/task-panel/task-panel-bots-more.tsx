@@ -11,13 +11,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
-import { useEpicShown } from "@/lib/epic-selectors";
 import { makeBotsDepthTileRef } from "@/stores/epics/canvas/tile-schema/bots-depth-tile";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
-import { collapseWorkers, useWorkerPages } from "./worker-pages";
+import {
+  collapseWorkers,
+  useWorkerPages,
+} from "@/stores/task-bots/worker-pages";
 
 function CollapseWorkers({ tabId }: { tabId: string }) {
   const { open } = useWorkerPages(tabId);
@@ -39,16 +40,14 @@ export function BotsMore(props: {
   epicId: string;
   tabId: string;
   showWorkers: boolean;
-  rail: boolean;
+  size: "icon-sm" | "icon-xs" | "icon-sm-touch";
+  shown: boolean;
 }) {
-  const shown = useEpicShown();
   const placement = useHeaderMenuPlacement();
-  const phone = useIsMobileViewport();
   const close = useTaskPanelDrawerClose();
   const { openTile } = useEpicTileNavigation();
-  const { epicId, tabId, rail } = props;
-  const drawerSize = phone ? "icon-sm-touch" : "icon-xs";
-  const size = rail ? "icon-sm" : drawerSize;
+  const { epicId, tabId, size, shown } = props;
+  const rail = size === "icon-sm";
   // Keep the neighbouring controls still while the task opens or recovers.
   if (!shown) {
     return (

@@ -56,12 +56,16 @@ import {
 } from "./worker-index";
 import {
   heldWorkers,
-  WORKER_STEP,
   type WorkerFold,
-  type WorkerPage,
   type WorkerProjection,
 } from "./worker-outline";
-import { setWorkerPage, useWorkerPages } from "./worker-pages";
+import {
+  WORKER_STEP,
+  type WorkerPage,
+  releaseWorkerExtras,
+  setWorkerPage,
+  useWorkerPages,
+} from "@/stores/task-bots/worker-pages";
 import {
   PanelScrollContext,
   PanelWorkersContext,
@@ -202,6 +206,9 @@ export function PanelWorkerProvider(props: {
         : undefined;
     return heldWorkers(index, front, showArchived);
   }, [index, active, sessionHostId, showArchived]);
+  useLayoutEffect(() => {
+    releaseWorkerExtras(tabId, heldPath);
+  }, [tabId, heldPath]);
   const input = useMemo(
     () => ({ index, order, held: heldPath, showArchived }),
     [index, order, heldPath, showArchived],

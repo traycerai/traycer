@@ -1,11 +1,12 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   collapseWorkers,
   rememberBotPages,
   setWorkerPage,
   useWorkerPages,
-} from "../worker-pages";
+} from "@/stores/task-bots/worker-pages";
 import type { WorkerFold } from "../worker-outline";
 
 const fold = (id: string, initial: boolean): WorkerFold => ({
@@ -86,6 +87,20 @@ describe("worker page state", () => {
     expect(second.result.current.open).toBe(0);
   });
 
+  it("retains a tab's page through temporary list unmount and remount", () => {
+    const tabId = "worker-pages-temporary-unmount";
+    const first = renderHook(() => useWorkerPages(tabId));
+    act(() => rememberBotPages(tabId, [{ fold: fold("bot", true) }]));
+    first.unmount();
+
+    const remounted = renderHook(() => useWorkerPages(tabId));
+    expect(remounted.result.current.byBot.get("bot")?.get("bot")).toEqual({
+      open: true,
+      limit: 50,
+      extra: null,
+    });
+  });
+
   it("shares Collapse all across two rendered lists in the same tab", () => {
     const tabId = "worker-pages-shared-tab";
     const first = renderHook(() => useWorkerPages(tabId));
@@ -109,5 +124,59 @@ describe("worker page state", () => {
         ["thread", { open: false, limit: 50, extra: null }],
       ]),
     );
+  });
+
+  it("releases a closed tab's pages and keeps the other tab's pages", () => {
+    const canvas = useEpicCanvasStore.getState();
+    const closedTab = canvas.openEpicTab("worker-pages-closed", "Closed");
+    const survivingTab = canvas.openEpicTab(
+      "worker-pages-survivor",
+      "Survivor",
+    );
+    const closed = renderHook(() => useWorkerPages(closedTab));
+    const surviving = renderHook(() => useWorkerPages(survivingTab));
+    act(() => {
+      rememberBotPages(closedTab, [{ fold: fold("bot", true) }]);
+      rememberBotPages(survivingTab, [{ fold: fold("bot", true) }]);
+    });
+    expect(closed.result.current.byBot.size).toBeGreaterThan(0);
+    expect(surviving.result.current.byBot.size).toBeGreaterThan(0);
+
+    act(() => useEpicCanvasStore.getState().closeTab(closedTab));
+
+    expect(useEpicCanvasStore.getState().openTabOrder).not.toContain(closedTab);
+    expect(closed.result.current.byBot.size).toBe(0);
+    expect(surviving.result.current.byBot.size).toBeGreaterThan(0);
+    act(() => useEpicCanvasStore.getState().closeTab(survivingTab));
+  });
+
+  it("releases discarded tab state while retaining the other tab's pages", () => {
+    const canvas = useEpicCanvasStore.getState();
+    const discardedTab = canvas.openEpicTab(
+      "worker-pages-discarded",
+      "Discarded",
+    );
+    const survivingTab = canvas.openEpicTab(
+      "worker-pages-discard-survivor",
+      "Survivor",
+    );
+    const discarded = renderHook(() => useWorkerPages(discardedTab));
+    const surviving = renderHook(() => useWorkerPages(survivingTab));
+    act(() => {
+      rememberBotPages(discardedTab, [{ fold: fold("bot", true) }]);
+      rememberBotPages(survivingTab, [{ fold: fold("bot", true) }]);
+    });
+    expect(discarded.result.current.byBot.size).toBeGreaterThan(0);
+
+    act(() => {
+      useEpicCanvasStore.getState().discardTabState(discardedTab);
+    });
+
+    expect(
+      useEpicCanvasStore.getState().tabsById[discardedTab],
+    ).toBeUndefined();
+    expect(discarded.result.current.byBot.size).toBe(0);
+    expect(surviving.result.current.byBot.size).toBeGreaterThan(0);
+    act(() => useEpicCanvasStore.getState().closeTab(survivingTab));
   });
 });

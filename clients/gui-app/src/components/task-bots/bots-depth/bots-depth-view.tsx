@@ -25,6 +25,7 @@ import {
   useBotListPresentation,
   type BotListStatus,
 } from "@/components/task-bots/task-panel/task-rail-context";
+import { useEpicShown } from "@/lib/epic-selectors";
 import { useBotListStatus } from "@/components/task-bots/task-panel/use-bot-list-status";
 import {
   useOpenTaskBotSummaries,
@@ -96,7 +97,10 @@ export function BotsDepthView(props: {
 }): ReactNode {
   const chats = useOpenTaskChatRows();
   // The drawing uses this task's chat records only, without the teammate list.
-  const status = useBotListStatus({ teammates: "complete" });
+  const status = useBotListStatus({
+    teammates: "complete",
+    shown: useEpicShown(),
+  });
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
       <BotListStatusContext value={status}>

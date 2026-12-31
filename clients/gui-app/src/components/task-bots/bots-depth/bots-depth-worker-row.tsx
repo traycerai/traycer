@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import { useId, type MouseEvent, type ReactNode } from "react";
 import { Archive } from "lucide-react";
 import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
 import {
@@ -54,6 +54,7 @@ export function WorkerRowBody(props: {
   } | null;
 }) {
   const { worker, panel, onOpen } = props;
+  const stateId = useId();
   const { state, moving } = useDrawnWorkerState(
     props.epicId,
     worker,
@@ -69,11 +70,17 @@ export function WorkerRowBody(props: {
   const marks = (
     <WorkerMarks state={state} chat={worker.chat} moving={moving} />
   );
+  const rowAttributes = panel
+    ? {
+        "aria-describedby": stateId,
+        "data-slot": "panel-worker-open",
+        "data-testid": "task-panel-worker-row",
+      }
+    : { "data-testid": "bots-depth-worker" };
   const button = (
     <button
       type="button"
-      data-slot={panel ? "panel-worker-open" : undefined}
-      data-testid={panel ? "task-panel-worker-row" : "bots-depth-worker"}
+      {...rowAttributes}
       data-chat-id={worker.chat.id}
       disabled={onOpen === null}
       ref={setNodeRef}
@@ -112,7 +119,9 @@ export function WorkerRowBody(props: {
       {button}
       {panel.arrow}
       <span className="ms-auto flex shrink-0 items-center gap-1">
-        {marks}
+        <span id={stateId} className="contents">
+          {marks}
+        </span>
         {panel.renderSummary(state)}
       </span>
     </div>

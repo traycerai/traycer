@@ -12,7 +12,7 @@ import {
   type ThreadEntry,
   type WorkerFold,
 } from "./worker-outline";
-import { rememberBotPages } from "./worker-pages";
+import { rememberBotPages } from "@/stores/task-bots/worker-pages";
 import type { ThreadsOfOwnBots } from "./use-teammate-task-bots";
 import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
@@ -318,6 +318,7 @@ export function WaitingBots(props: {
         <TaskBotsHeading
           epicId={props.epicId}
           tabId={props.tabId}
+          shown={false}
           count={null}
         />
       )}
@@ -334,6 +335,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
     props.tabId,
   );
   const searching = query.trim().length > 0;
+  const taskShown = useEpicShown();
   useReportSearching(searching);
   const bots = use(BotsAheadContext) ?? props.bots;
   const drafts = useDraftTaskBots(props.epicId, props.tabId, bots);
@@ -364,6 +366,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
     </OpenChatRowsContext>
   ) : (
     <TaskBotsList
+      taskShown={taskShown}
       threadFilter={threadFilter}
       {...props}
       bots={bots}
@@ -397,6 +400,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
         <TaskBotsHeading
           epicId={props.epicId}
           tabId={props.tabId}
+          shown={taskShown}
           count={count}
         />
       )}
@@ -476,6 +480,7 @@ function useReportSearching(searching: boolean): void {
 
 function TaskBotsList(
   props: TaskPanelBotsTabProps & {
+    readonly taskShown: boolean;
     readonly threadFilter: TaskThreadFilter;
     readonly drafts: ReadonlyArray<DraftTaskBot>;
     readonly revealActive: boolean;
@@ -499,7 +504,6 @@ function TaskBotsList(
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const { threadFilter } = props;
   const workers = use(PanelWorkersContext);
-  const taskShown = useEpicShown();
   const complete = use(BotListStatusContext) === "complete";
   // While one of the list's bots is dragged, the list stays as the drag found
   // it: an order that arrives meanwhile is drawn once the drag ends, and a
@@ -554,7 +558,7 @@ function TaskBotsList(
           archived,
         })
       : NO_SECTION;
-  const empty = complete && props.bots.length === 0 && !taskShown;
+  const empty = complete && props.bots.length === 0 && !props.taskShown;
   // A teammate's threads are listed under All threads only: the person
   // started none of them. The person's own under a teammate's bot, which only
   // a team's computer has, are listed either way. Each of their bots is its
@@ -1625,6 +1629,7 @@ function archivedBotSection(
 }
 
 function TaskBotsHeading(props: {
+  readonly shown: boolean;
   readonly epicId: string;
   readonly tabId: string;
   readonly count: number | null;
@@ -1638,7 +1643,11 @@ function TaskBotsHeading(props: {
       count={props.count}
       add={
         <>
-          <BotsListFilter epicId={props.epicId} tabId={props.tabId} />
+          <BotsListFilter
+            shown={props.shown}
+            epicId={props.epicId}
+            tabId={props.tabId}
+          />
           {addBot === null ? null : (
             <PanelIconButton
               label="Add a bot"
@@ -2332,7 +2341,10 @@ function ThreadWithArrow({
     <div className={cn(className, "relative")}>
       <button
         {...press}
-        className="absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className={cn(
+          "absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
+        )}
       />
       {children}
     </div>
@@ -2353,6 +2365,9 @@ function TaskThreadRow(props: {
   readonly outranked: boolean;
 }): ReactNode {
   const Press = props.fold ? ThreadWithArrow : "button";
+  const stateId = useId();
+  const reasonId = stateId + "-reason";
+  const details = stateId + "-details";
   const mobileTarget = use(MobileTileOpenTargetContext);
   const { thread } = props;
   const preview = use(AttentionPreviewContext);
@@ -2371,6 +2386,7 @@ function TaskThreadRow(props: {
   const marks = (
     <ThreadRowStateMarks
       fold={props.fold}
+      stateId={stateId}
       thread={thread}
       swapsWithMenu={swapsWithMenu}
       movingLabel={move?.activity.word ?? null}
@@ -2454,7 +2470,12 @@ function TaskThreadRow(props: {
         needsYou={null}
       >
         <Press
-          aria-label={props.fold ? title : undefined}
+          aria-label={props.unread ? `${title}, unread` : title}
+          aria-describedby={
+            reason
+              ? `${reasonId} ${details} ${stateId}`
+              : `${details} ${stateId}`
+          }
           ref={dragRef}
           onPointerDown={onPointerDown}
           onTouchStart={onTouchStart}
@@ -2468,7 +2489,7 @@ function TaskThreadRow(props: {
             THREAD_ROW_BODY_CLASS,
             menuRoom,
             "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
-            SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
+            !props.fold && SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
             threadToneClass(props.unread),
             inFront && !props.outranked && "bg-foreground/6",
             cursorClass,
@@ -2488,16 +2509,18 @@ function TaskThreadRow(props: {
             fold={props.fold}
             title={title}
             line={reason}
+            reasonId={reasonId}
             shown={inDrawer}
           />
-          <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
-          {props.unread ? <UnreadWord /> : null}
-          <NotificationWatch
-            surface="indicator"
-            epicId={props.epicId}
-            chatId={thread.chat.id}
-            hostId={thread.chat.hostId}
-          />
+          <span className="contents" id={details}>
+            <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
+            <NotificationWatch
+              surface="indicator"
+              epicId={props.epicId}
+              chatId={thread.chat.id}
+              hostId={thread.chat.hostId}
+            />
+          </span>
           {marks}
         </Press>
       </ChatRowTooltip>
@@ -2527,6 +2550,7 @@ function ThreadWorkingMark({ label }: { readonly label: string }): ReactNode {
 
 /** A closed branch adds only the state the thread isn't already showing. */
 function ThreadRowStateMarks(props: {
+  readonly stateId: string;
   readonly fold: WorkerFold | undefined;
   readonly movingLabel: string | null;
   readonly powers: ChatPowers;
@@ -2548,12 +2572,14 @@ function ThreadRowStateMarks(props: {
           }
         />
       ) : null}
-      <ThreadActivityMarks
-        thread={thread}
-        movingLabel={props.movingLabel}
-        powers={props.powers}
-        swapsWithMenu={props.swapsWithMenu}
-      />
+      <span className="contents" id={props.stateId}>
+        <ThreadActivityMarks
+          thread={thread}
+          movingLabel={props.movingLabel}
+          powers={props.powers}
+          swapsWithMenu={props.swapsWithMenu}
+        />
+      </span>
     </>
   );
 }
@@ -2807,6 +2833,7 @@ function ThreadRowTitle(props: {
   readonly fold?: WorkerFold | undefined;
   readonly title: string;
   readonly line: string | null;
+  readonly reasonId?: string;
   readonly shown: boolean;
 }): ReactNode {
   const { line } = props;
@@ -2817,6 +2844,7 @@ function ThreadRowTitle(props: {
           <span className="truncate">{props.title}</span>
           {line ? (
             <span
+              id={props.reasonId}
               className={
                 props.shown
                   ? "truncate font-normal text-muted-foreground"
@@ -2837,14 +2865,21 @@ function ThreadRowTitle(props: {
     return (
       <>
         <span className="min-w-0 flex-1 truncate">{props.title}</span>
-        <span className="sr-only">{line}</span>
+        <span id={props.reasonId} className="sr-only">
+          {line}
+        </span>
       </>
     );
   }
   return (
     <span className="flex min-w-0 flex-1 flex-col">
       <span className="truncate">{props.title}</span>
-      <span className="truncate font-normal text-muted-foreground">{line}</span>
+      <span
+        id={props.reasonId}
+        className="truncate font-normal text-muted-foreground"
+      >
+        {line}
+      </span>
     </span>
   );
 }

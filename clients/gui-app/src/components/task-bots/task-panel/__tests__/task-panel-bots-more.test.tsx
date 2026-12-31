@@ -11,8 +11,6 @@ const mocks = vi.hoisted(() => ({
   closeDrawer: vi.fn(),
   collapseWorkers: vi.fn(),
   openCount: 0,
-  phone: false,
-  shown: true,
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -25,16 +23,10 @@ vi.mock("@/components/layout/column-edge-context", () => ({
     avoidCollisions: true,
   }),
 }));
-vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
-  useIsMobileViewport: () => mocks.phone,
-}));
-vi.mock("@/lib/epic-selectors", () => ({
-  useEpicShown: () => mocks.shown,
-}));
 vi.mock("../task-panel-drawer-context", () => ({
-  useTaskPanelDrawerClose: () => (mocks.phone ? mocks.closeDrawer : null),
+  useTaskPanelDrawerClose: () => mocks.closeDrawer,
 }));
-vi.mock("../worker-pages", () => ({
+vi.mock("@/stores/task-bots/worker-pages", () => ({
   collapseWorkers: mocks.collapseWorkers,
   useWorkerPages: () => ({ open: mocks.openCount }),
 }));
@@ -42,15 +34,19 @@ vi.mock("../worker-pages", () => ({
 const EPIC_ID = "bots-more-epic";
 const TAB_ID = "bots-more-tab";
 
-function mount(showWorkers: boolean, phone: boolean) {
-  mocks.phone = phone;
+function mount(
+  showWorkers: boolean,
+  size: "icon-sm" | "icon-sm-touch" | "icon-xs",
+  shown: boolean,
+) {
   render(
     <TooltipProvider>
       <BotsMore
         epicId={EPIC_ID}
         tabId={TAB_ID}
         showWorkers={showWorkers}
-        rail={!phone}
+        size={size}
+        shown={shown}
       />
     </TooltipProvider>,
   );
@@ -62,8 +58,6 @@ afterEach(() => {
   mocks.closeDrawer.mockReset();
   mocks.collapseWorkers.mockReset();
   mocks.openCount = 0;
-  mocks.phone = false;
-  mocks.shown = true;
 });
 
 describe("BotsMore", () => {
@@ -71,7 +65,7 @@ describe("BotsMore", () => {
     { label: "Workers in 3D", node: makeBotsDepthTileRef(EPIC_ID) },
     { label: "Office", node: makeCommGraphTileRef(EPIC_ID) },
   ])("opens $label in the tab that owns the press", async ({ label, node }) => {
-    mount(false, true);
+    mount(false, "icon-sm-touch", true);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "More for bots" }));
     expect(screen.queryByRole("menuitem", { name: "Collapse all" })).toBeNull();
@@ -88,13 +82,15 @@ describe("BotsMore", () => {
       gesture: "explicit",
       source: "direct_ui",
       dedupe: true,
+      placement: null,
+      modifiers: null,
     });
     expect(call[1]).toBe("user");
     expect(mocks.closeDrawer).toHaveBeenCalledOnce();
   });
 
   it("offers Collapse all only with Show workers and disables it when no row is open", async () => {
-    mount(true, true);
+    mount(true, "icon-sm-touch", true);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "More for bots" }));
     expect(screen.getByRole("menuitem", { name: "Collapse all" })).toBeTruthy();
@@ -109,7 +105,7 @@ describe("BotsMore", () => {
 
   it("runs Collapse all only when a stored row is open", async () => {
     mocks.openCount = 1;
-    mount(true, false);
+    mount(true, "icon-sm", true);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "More for bots" }));
     await user.click(screen.getByRole("menuitem", { name: "Collapse all" }));
@@ -117,10 +113,21 @@ describe("BotsMore", () => {
     expect(mocks.collapseWorkers).toHaveBeenCalledWith(TAB_ID);
   });
 
-  it("does not render while the task is not shown", () => {
-    mocks.shown = false;
-    mount(true, false);
+  it.each([
+    { size: "icon-sm" as const, className: "size-7" },
+    { size: "icon-sm-touch" as const, className: "min-h-[44px]" },
+    { size: "icon-xs" as const, className: "size-6" },
+  ])("uses the requested $size footprint", ({ size, className }) => {
+    mount(false, size, true);
+    expect(
+      screen.getByRole("button", { name: "More for bots" }).className,
+    ).toContain(className);
+  });
 
+  it("keeps the hidden heading slot at its requested size until the task is shown", () => {
+    mount(true, "icon-sm", false);
+    const slot = document.querySelector('[data-slot="button"].invisible');
+    expect(slot?.className).toContain("size-7");
     expect(screen.queryByRole("button", { name: "More for bots" })).toBeNull();
   });
 });

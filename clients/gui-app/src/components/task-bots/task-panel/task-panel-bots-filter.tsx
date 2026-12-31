@@ -1,3 +1,4 @@
+import { TaskRailBotsContext } from "./task-rail-context";
 import { BotsMore } from "./task-panel-bots-more";
 import { AttentionContext, tones } from "./task-attention";
 import { use, type ReactNode } from "react";
@@ -193,7 +194,12 @@ export function BotsRailFilter(props: {
   const { count, showWorkers } = useBotsFilterCount(props.epicId, props.tabId);
   return (
     <>
-      <BotsMore {...props} showWorkers={showWorkers} rail />
+      <BotsMore
+        {...props}
+        showWorkers={showWorkers}
+        size="icon-sm"
+        shown={use(TaskRailBotsContext)?.shown === true}
+      />
       <BotsFilterMenu
         epicId={props.epicId}
         tabId={props.tabId}
@@ -229,14 +235,15 @@ export function BotsRailFilter(props: {
 
 /** The filter beside the Bots list's own heading, in the phone's drawer. */
 export function BotsListFilter(props: {
+  readonly shown: boolean;
   readonly epicId: string;
   readonly tabId: string;
 }): ReactNode {
-  const phone = useIsMobileViewport();
+  const size = useIsMobileViewport() ? "icon-sm-touch" : "icon-xs";
   const { count, showWorkers } = useBotsFilterCount(props.epicId, props.tabId);
   return (
     <>
-      <BotsMore {...props} showWorkers={showWorkers} rail={false} />
+      <BotsMore {...props} showWorkers={showWorkers} size={size} />
       <BotsFilterMenu
         epicId={props.epicId}
         tabId={props.tabId}
@@ -254,7 +261,7 @@ export function BotsListFilter(props: {
               <Button
                 type="button"
                 variant="ghost"
-                size={phone ? "icon-sm-touch" : "icon-xs"}
+                size={size}
                 aria-label={filterLabel(count)}
                 data-testid="task-panel-bots-filter"
                 className="relative"
