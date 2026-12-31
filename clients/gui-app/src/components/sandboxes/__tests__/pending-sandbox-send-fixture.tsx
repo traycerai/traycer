@@ -1,3 +1,4 @@
+import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 /**
  * A message sent to a staged sandbox waits in its task, behind the setup line,
  * until the agent the person asked for is ready on the sandbox.
@@ -451,6 +452,7 @@ const mocks = vi.hoisted(() => ({
   agentReadsOut: new Set<string>(),
   /** The hosts whose agents and providers queries rendered enabled, in order. */
   agentReads: [] as string[],
+  privateList: vi.fn<(hostId: string, params: unknown) => Promise<unknown>>(),
   providerReads: [] as string[],
   setupAnswer: null as { sandboxes: SandboxSummary[] } | null,
   createChatCalls: [] as unknown[],
@@ -710,6 +712,8 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
           | { readonly epicId: string | null }
           | PutFileBlobVariables["request"],
       ) => {
+        if (method === "providers.list")
+          return mocks.privateList(hostId, params);
         if (!("sha256" in params)) {
           mocks.wire.push(method);
           return Promise.resolve({ missing: mocks.lackedFiles, unread: [] });
@@ -872,6 +876,8 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
     client: FakeClient | null,
     activity: { readonly enabled: boolean },
   ) => {
+    // The ordinary full observer takes over the setup stream at handoff.
+    useProvidersChangedHost(activity.enabled && client ? client.hostId : null);
     useAnswerVersion();
     const answers =
       client === null || !activity.enabled
@@ -2359,6 +2365,7 @@ beforeEach(() => {
   mocks.answeredAt.clear();
   mocks.agentReadsOut.clear();
   mocks.agentReads.length = 0;
+  mocks.privateList.mockReset();
   mocks.providerReads.length = 0;
   mocks.wake.mockReset();
   mocks.wake.mockResolvedValue({ kind: "awake" });
