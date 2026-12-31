@@ -1,6 +1,7 @@
 import {
   PhoneDraftJournal,
   type PhoneDeleteSettlement,
+  type UnsavedBox,
   phoneDraftLifetimeKey,
   availablePhoneDraftLifetime,
   phoneDraftChange,
@@ -16,6 +17,11 @@ import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "@/lib/persist/keys";
+import {
+  onUnsavedDraftsChange,
+  retryUnsavedDrafts,
+  tellUnsavedDraftsChange,
+} from "@/lib/persist/phone-draft-commits";
 import { thisPage } from "@/lib/persist/draft-author";
 import { isWebApp } from "@/lib/mobile-app";
 import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
@@ -65,6 +71,8 @@ export interface DraftOwnerLifetime {
 const participants = new Map<ClaimableDraftRecordKey, DraftOwnerParticipant>();
 const lifetimeListeners = new Set<() => void>();
 let activeOwner: string | null = readAuthOwner();
+/** Whose sign-in ended in this page last, `null` while somebody is in. */
+let leavingOwner: string | null = null;
 let ownerTransitionEpoch = 0;
 let cachedLifetimeSnapshot: DraftOwnerLifetime | null = null;
 let transitioning = false;
@@ -86,6 +94,20 @@ let resetting = false;
 
 function notifyLifetimeListeners(): void {
   for (const listener of [...lifetimeListeners]) listener();
+}
+
+/** Ends every journal, but one with work left when it `finishes` that alone. */
+function letJournalsGo(finishes: boolean): void {
+  for (const journal of journals) {
+    if (finishes && journal.goOnAlone()) continue;
+    journal.cancel();
+    journals.delete(journal);
+  }
+}
+
+/** Whose text the page would leave with once `next` is in, or nobody. */
+function leavingAfter(next: string | null): string | null {
+  return next === null ? (activeOwner ?? leavingOwner) : null;
 }
 
 /**
@@ -112,11 +134,7 @@ export function syncDraftOwnerFromAuth(): string | null {
       const finishes = isWebApp() && token !== null && token === phoneLifetime;
       phoneLifetime = token;
       changed = true;
-      for (const journal of journals) {
-        if (finishes && journal.goOnAlone()) continue;
-        journal.cancel();
-        journals.delete(journal);
-      }
+      letJournalsGo(finishes);
       resetting = true;
       try {
         for (const participant of participants.values()) {
@@ -125,6 +143,7 @@ export function syncDraftOwnerFromAuth(): string | null {
       } finally {
         resetting = false;
       }
+      leavingOwner = leavingAfter(next);
       activeOwner = next;
       ownerTransitionEpoch += 1;
       if (next !== null) {
@@ -136,8 +155,92 @@ export function syncDraftOwnerFromAuth(): string | null {
     return activeOwner;
   } finally {
     transitioning = false;
-    if (changed) notifyLifetimeListeners();
+    if (changed) {
+      notifyLifetimeListeners();
+      tellUnsavedDraftsChange();
+    }
   }
+}
+
+/** What the page a person leaves through says and offers. */
+export interface LeavingDrafts {
+  /** Of the text of the person whose sign-in ended here last. */
+  readonly state: "none" | "saving" | "refused";
+  readonly boxes: readonly UnsavedBox[];
+  /** Whether something of an earlier person is not saved either. Never what. */
+  readonly othersUnsaved: boolean;
+}
+
+function leavingJournals(): readonly PhoneDraftJournal[] {
+  return [...journals].filter(({ owner }) => owner === leavingOwner);
+}
+
+let leavingDrafts: LeavingDrafts = {
+  state: "none",
+  boxes: [],
+  othersUnsaved: false,
+};
+
+/** The same object until something in it changes. */
+export function readLeavingDrafts(): LeavingDrafts {
+  const typed = leavingJournals().filter(
+    (journal) => journal.unsavedBoxes().length > 0,
+  );
+  const waits = typed.some(({ refused }) => refused) ? "refused" : "saving";
+  const next: LeavingDrafts = {
+    state: typed.length === 0 ? "none" : waits,
+    boxes: typed.flatMap((journal) => journal.unsavedBoxes()),
+    othersUnsaved:
+      leavingOwner !== null &&
+      [...journals].some(
+        ({ owner, unsaved }) => unsaved && owner !== leavingOwner,
+      ),
+  };
+  if (JSON.stringify(next) !== JSON.stringify(leavingDrafts))
+    leavingDrafts = next;
+  return leavingDrafts;
+}
+
+/** The person who leaves chose to go on without what they typed. */
+export function discardLeavingDrafts(): void {
+  for (const journal of leavingJournals()) journal.dropTypedEdits();
+  tellUnsavedDraftsChange();
+}
+
+function untilDrafts(done: () => boolean): Promise<void> {
+  if (done()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const stop = onUnsavedDraftsChange(() => {
+      if (!done()) return;
+      stop();
+      resolve();
+    });
+  });
+}
+
+/** How long the page tries to save the clear of a message that was sent. */
+const CLEARS_SAVED_WITHIN_MS = 1_000;
+
+/**
+ * Resolves once this page may go. It stays for typed text until that is saved
+ * or its writer discards it, and for anything of an earlier person. A clear of
+ * a sent message gets a short time: unsaved, the message shows again as a
+ * draft, and is not sent again by itself.
+ */
+export async function leavingDraftsSettled(): Promise<void> {
+  retryUnsavedDrafts();
+  await untilDrafts(() => readLeavingDrafts().state === "none");
+  retryUnsavedDrafts();
+  await Promise.race([
+    untilDrafts(() => !leavingJournals().some(({ unsaved }) => unsaved)),
+    new Promise((resolve) => setTimeout(resolve, CLEARS_SAVED_WITHIN_MS)),
+  ]);
+  for (const journal of leavingJournals()) {
+    if (journal.unsavedBoxes().length > 0) continue;
+    journal.cancel();
+    journals.delete(journal);
+  }
+  await untilDrafts(() => ![...journals].some(({ unsaved }) => unsaved));
 }
 
 /** The currently bound draft owner (`contextMetadata.userId`), or `null`. */

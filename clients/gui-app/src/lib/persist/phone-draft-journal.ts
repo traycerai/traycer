@@ -31,6 +31,9 @@ import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "./keys";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { contentHasInput } from "@/lib/composer/composer-content";
+import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { supportsExclusiveDraftWrites } from "./account-storage-lock";
 import { isConcurrentTyping, rebasePhoneDraft } from "./phone-draft-edits";
 import {
@@ -1004,6 +1007,30 @@ interface JournalOptions {
   readonly admitted: () => boolean;
 }
 
+/** A box whose text or attachments are only in this page. */
+export interface UnsavedBox {
+  readonly id: string;
+  readonly content: JsonContent | null;
+  /** How many browser annotations are with it. */
+  readonly annotations: number;
+}
+
+function rowAnnotations(row: PreferenceFieldRecord): number {
+  const captured = isFieldRecord(row.captures) ? row.captures.records : [];
+  return [row.browserAnnotations, captured].reduce<number>(
+    (count, records) => count + (Array.isArray(records) ? records.length : 0),
+    0,
+  );
+}
+
+function rowHoldsInput(row: PreferenceFieldRecord | null): boolean {
+  return (
+    row !== null &&
+    (rowAnnotations(row) > 0 ||
+      (isJsonContent(row.content, 0) && contentHasInput(row.content)))
+  );
+}
+
 /** Pending edits live in this document until the storage grant. A durable
  * operation must complete before any subsequent holder changes the row. */
 export class PhoneDraftJournal {
@@ -1066,6 +1093,57 @@ export class PhoneDraftJournal {
     this.alone = true;
     this.commits.goOnAlone();
     return true;
+  }
+  /**
+   * The edits a person typed into a box since the last clear or send of it, by
+   * box, that are only in this page. Those before it belong to what was sent.
+   */
+  private typedEdits(): Map<string, { batch: Batch; change: Change }[]> {
+    const edits = new Map<string, { batch: Batch; change: Change }[]>();
+    const sealed = new Set<string>();
+    for (const batch of [...this.queued].reverse()) {
+      const sends = batch.changes.some(({ field }) => field === FENCES);
+      for (const change of batch.changes) {
+        const { field, key, value, authored } = change;
+        const box = JSON.stringify([field, key]);
+        const intent = composerWrites.get(change);
+        if (field === FENCES || sealed.has(box) || intent === "host") continue;
+        const typed =
+          !sends &&
+          typeof intent !== "object" &&
+          rowHoldsInput(entry(value, field, key));
+        if (!typed) sealed.add(box);
+        else if (authored)
+          edits.set(box, [...(edits.get(box) ?? []), { batch, change }]);
+      }
+    }
+    return edits;
+  }
+  /** What each box shows of it, latest edit first applied. */
+  unsavedBoxes(): readonly UnsavedBox[] {
+    return [...this.typedEdits()].flatMap(([id, [{ change }]]) => {
+      const row = entry(change.value, change.field, change.key);
+      return row === null
+        ? []
+        : [
+            {
+              id,
+              content: isJsonContent(row.content, 0) ? row.content : null,
+              annotations: rowAnnotations(row),
+            },
+          ];
+    });
+  }
+  /** Leaves every clear, receipt and settlement in the queue. */
+  dropTypedEdits(): void {
+    for (const { batch, change } of [...this.typedEdits().values()].flat())
+      batch.changes.splice(batch.changes.indexOf(change), 1);
+  }
+  get owner(): string {
+    return this.options.owner;
+  }
+  get refused(): boolean {
+    return this.commits.refused;
   }
   get goesOnAlone(): boolean {
     return this.alone;

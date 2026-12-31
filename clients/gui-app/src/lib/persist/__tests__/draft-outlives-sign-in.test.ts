@@ -2,9 +2,7 @@
  * The website: another tab ends the sign-in while a draft typed in this one
  * still waits for its turn to be saved.
  */
-import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { WebTokenStore } from "@traycer-clients/shared/auth/web-session/web-token-store";
 import {
   installFakeWebLocks,
   type FakeWebLocks,
@@ -127,38 +125,4 @@ describe("a draft that waits for its save as the sign-in ends", () => {
     expect(JSON.stringify({ ...window.localStorage })).not.toContain("words");
     expect(unloadIsStopped()).toBe(false);
   });
-
-  it.each(["waits", "is refused"])(
-    "keeps the page from leaving for the sign-in page while it %s",
-    async (how) => {
-      const tab = await openTab(ACCT_A, EMAIL_A);
-      const unload = await import("@/lib/windows/browser-unload-protection");
-      const leave = vi
-        .spyOn(unload, "leavePageOnPurpose")
-        .mockImplementation(() => undefined);
-      vi.doMock("@/lib/auth/web-sign-out-cleanup", () => ({
-        cleanUpAfterSignOut: () => Promise.resolve(),
-      }));
-      const { goToSignIn } = await import("@/lib/auth/hosted-sign-in");
-      const go = how === "waits" ? locks.holdGrants() : locks.refuseRequests();
-      typeInBoth(tab);
-      tab.useAuthStore.getState().setSignedOut();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-
-      const left = goToSignIn(new WebTokenStore("https://authn.test"));
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(leave).not.toHaveBeenCalled();
-
-      go();
-      if (how === "is refused") {
-        const { unsavedPhoneDraftsFinished } =
-          await import("@/lib/persist/phone-draft-commits");
-        await unsavedPhoneDraftsFinished();
-      }
-      await left;
-      expect(leave).toHaveBeenCalledOnce();
-      const back = await openTab(ACCT_A, EMAIL_A);
-      expect(dialogText(back)).toEqual(typed("words for a new bot"));
-    },
-  );
 });

@@ -15,10 +15,36 @@ const pending = new Set<PhoneDraftCommits>();
 const failures = new Map<PhoneDraftCommits, DraftSaveFailure>();
 let displayed: DraftSaveFailure | null = null;
 const failureToast = "phone-draft-save-failed";
+const listeners = new Set<() => void>();
+let noticeHolds = 0;
+
+/** Hears a queue of edits get work, save it or be refused. */
+export function onUnsavedDraftsChange(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** For a screen that says itself what is not saved. A notice still due comes back after. */
+export function holdUnsavedNotice(): () => void {
+  noticeHolds += 1;
+  updateNotice();
+  return () => {
+    noticeHolds -= 1;
+    updateNotice();
+  };
+}
+
+export function tellUnsavedDraftsChange(): void {
+  for (const listener of [...listeners]) listener();
+}
+
 function preventLoss(event: BeforeUnloadEvent): void {
   if (pending.size > 0) event.preventDefault();
 }
-function retry(): void {
+/** Tries every edit that is not saved again. */
+export function retryUnsavedDrafts(): void {
   for (const writes of [...pending]) writes.retry(null);
 }
 
@@ -36,7 +62,7 @@ function retryOptions(): ExternalToast {
       label: "Retry",
       onClick: (event) => {
         event.preventDefault();
-        retry();
+        retryUnsavedDrafts();
       },
     },
   };
@@ -58,12 +84,21 @@ function reportFailure(options: ExternalToast): void {
   );
 }
 
+/** By the person, or by a change of account. */
+function noticeWasClosed(): boolean {
+  const isNotice = (shown: { readonly id: string | number }): boolean =>
+    shown.id === failureToast;
+  return toast.getHistory().some(isNotice) && !toast.getToasts().some(isNotice);
+}
+
 // All writers share one Retry action. A specific warning stays visible
 // until that work clears, even if another writer fails in the meantime.
 function updateNotice(): void {
   const report =
-    [...failures.values()].find((show) => show !== reportFailure) ??
-    (failures.size ? reportFailure : null);
+    noticeHolds > 0
+      ? null
+      : ([...failures.values()].find((show) => show !== reportFailure) ??
+        (failures.size ? reportFailure : null));
   if (report === displayed) return;
   displayed = report;
   if (report === null) toast.dismiss(failureToast);
@@ -93,6 +128,9 @@ export class PhoneDraftCommits {
   }
   get unsaved(): boolean {
     return this.work.length > 0 || this.needsRefresh;
+  }
+  get refused(): boolean {
+    return this.failed;
   }
   afterRetry(): Promise<boolean> {
     return new Promise((resolve) => this.continuations.add(resolve));
@@ -134,6 +172,7 @@ export class PhoneDraftCommits {
     if (pending.size === 0)
       window.addEventListener("beforeunload", preventLoss);
     pending.add(this);
+    tellUnsavedDraftsChange();
   }
   private finish(saved: boolean): void {
     this.running = false;
@@ -152,6 +191,7 @@ export class PhoneDraftCommits {
     }
     if (failures.delete(this)) updateNotice();
     this.failed = false;
+    tellUnsavedDraftsChange();
   }
   /** The sign-in ended and the work is still saved, as cancelled work to
    * whoever waits for it: they would go on as the person who left. */
@@ -160,6 +200,9 @@ export class PhoneDraftCommits {
       resolve(false);
     this.waiters.clear();
     this.continuations.clear();
+    // The change of account also takes down the notice. Another refusal, once
+    // everybody has heard of the change, shows it again.
+    if (this.failed) void Promise.resolve().then(() => this.retry(null));
   }
   cancel(): void {
     this.work.length = 0;
@@ -172,7 +215,9 @@ export class PhoneDraftCommits {
     this.failed = true;
     failures.set(this, report);
     this.finish(false);
+    if (noticeWasClosed()) displayed = null;
     updateNotice();
+    tellUnsavedDraftsChange();
   }
   commitGranted(): void {
     if (this.granted) return;
@@ -228,14 +273,6 @@ export class PhoneDraftCommits {
     inline = false;
     if (refused !== undefined) throw refused;
   }
-}
-
-/** Resolves once no edit of this page is only in its memory. Refused work is
- * tried again first; if it stays refused, its notice offers Retry. */
-export async function unsavedPhoneDraftsFinished(): Promise<void> {
-  retry();
-  while (pending.size > 0)
-    await Promise.all([...pending].map((writer) => writer.afterRetry()));
 }
 
 export function pendingPhoneDraftWrite(

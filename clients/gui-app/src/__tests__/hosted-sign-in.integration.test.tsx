@@ -112,6 +112,7 @@ import {
   createChatDraft,
   readChatDraft,
   readReleasedChatDrafts,
+  sweepClosedChatDrafts,
 } from "@/stores/task-bots/chat-draft-store";
 
 const left = vi.hoisted(() => vi.fn());
@@ -331,6 +332,18 @@ describe("a signed-out person on the website", () => {
     open(new WebTokenStore(AUTHN));
 
     await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), SLOW);
+  });
+
+  it("offers the way back in when a sign-in from another tab cannot open the app", async () => {
+    authn = unreachable;
+    open(new WebTokenStore(AUTHN));
+    await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), SLOW);
+    expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
+
+    writtenByAnotherTab("token-2");
+
+    await screen.findByRole("button", { name: "Sign in again" }, SLOW);
+    expect(screen.queryByTestId("hosted-sign-in-leaving")).toBeNull();
   });
 
   it("stays when another tab signs in while the page is leaving", async () => {
@@ -931,8 +944,7 @@ describe("unsent text across a sign-out and back", () => {
     }, SLOW);
     expect(localStorage.getItem(alerts)).toBeNull();
 
-    // A new chat of a tab with no saved layout: the first load releases it,
-    // which tells when it has looked at the unsent chats.
+    // A new chat of a tab with no saved layout: the first load releases it.
     const unshown = await newChat("nobody shows this");
     writtenByAnotherTab("token-2");
     await vi.waitFor(
@@ -942,6 +954,12 @@ describe("unsent text across a sign-out and back", () => {
         ).toContain(unshown.id),
       SLOW,
     );
+    await vi.waitFor(
+      () => expect(readOpenWindowRows()?.saving).toBe(true),
+      SLOW,
+    );
+    // Takes the steps of the clean-up the load began, so that one is done.
+    await sweepClosedChatDrafts(USER_ID, new Set());
 
     expect(browserTabId()).toBe(tab);
     expect(localStorage.getItem(startPageKey)).toContain("start page words");

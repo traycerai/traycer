@@ -1,5 +1,11 @@
-import { useEffect, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { BrowserKeyUnavailableError } from "@traycer-clients/shared/auth/web-session/browser-key";
+import { signInAddress } from "@traycer-clients/shared/auth/web-session/sign-in-address";
 import { SlotTooNewError } from "@traycer-clients/shared/auth/web-session/record";
 import {
   readWebSessionRecord,
@@ -11,6 +17,18 @@ import { Button } from "@/components/ui/button";
 import { useAuthSignInMutation } from "@/hooks/auth/use-auth-sign-in-mutation";
 import { goToSignIn } from "@/lib/auth/hosted-sign-in";
 import { useAuthService } from "@/lib/host";
+import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
+import { useOpenLinkWithPending } from "@/lib/links/open-link";
+import {
+  discardLeavingDrafts,
+  readLeavingDrafts,
+} from "@/lib/persist/draft-owner";
+import {
+  holdUnsavedNotice,
+  onUnsavedDraftsChange,
+  retryUnsavedDrafts,
+} from "@/lib/persist/phone-draft-commits";
+import type { UnsavedBox } from "@/lib/persist/phone-draft-journal";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -32,7 +50,16 @@ export function HostedSignInGate(): ReactNode {
   );
 }
 
-/** The launch's own mark, so a signed-out launch shows one screen, not two. */
+/** A save that takes no longer than this is not worth a word. */
+const SAVE_IS_SLOW_MS = 1_000;
+/** A sign-in made in another tab opens the app here well before this. */
+const SIGN_IN_IS_SLOW_MS = 5_000;
+
+/**
+ * The launch's own mark, so a signed-out launch shows one screen, not two. The
+ * page waits here for text that is not saved, and says so to the person who
+ * typed it while nobody else is signed in.
+ */
 function GoingToSignIn(): ReactNode {
   const { tokenStore } = useRunnerHost();
   useEffect(() => {
@@ -48,7 +75,146 @@ function GoingToSignIn(): ReactNode {
       subscription.dispose();
     };
   }, [tokenStore]);
+  useEffect(() => holdUnsavedNotice(), []);
+  const drafts = useSyncExternalStore(onUnsavedDraftsChange, readLeavingDrafts);
+  const nobodyIsIn = useSyncExternalStore(subscribeWebSession, slotIsEmpty);
+  if (!nobodyIsIn) {
+    return (
+      <AfterAWait key="sign-in" ms={SIGN_IN_IS_SLOW_MS}>
+        <WaitingForTraycer />
+      </AfterAWait>
+    );
+  }
+  if (drafts.state === "refused") {
+    return <UnsavedText refused boxes={drafts.boxes} />;
+  }
+  if (drafts.state === "saving") {
+    return (
+      <AfterAWait key="save" ms={SAVE_IS_SLOW_MS}>
+        <UnsavedText refused={false} boxes={drafts.boxes} />
+      </AfterAWait>
+    );
+  }
+  if (drafts.othersUnsaved) {
+    return (
+      <AfterAWait key="others" ms={SAVE_IS_SLOW_MS}>
+        <OthersUnsavedText />
+      </AfterAWait>
+    );
+  }
   return <HostBootSurface testId="hosted-sign-in-leaving" />;
+}
+
+/** The launch mark, and `children` once that has been up for `ms`. */
+function AfterAWait(props: {
+  readonly ms: number;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { ms, children } = props;
+  const [waited, setWaited] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setWaited(true);
+    }, ms);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [ms]);
+  return waited ? (
+    children
+  ) : (
+    <HostBootSurface testId="hosted-sign-in-leaving" />
+  );
+}
+
+function slotIsEmpty(): boolean {
+  try {
+    return readWebSessionRecord().session === null;
+  } catch {
+    // What the slot holds cannot be told: the wait says why.
+    return false;
+  }
+}
+
+function UnsavedText(props: {
+  readonly refused: boolean;
+  readonly boxes: readonly UnsavedBox[];
+}): ReactNode {
+  const { refused, boxes } = props;
+  return (
+    <div className="flex w-full max-w-md flex-col gap-4">
+      <div role="status" className="flex flex-col gap-1 text-center">
+        <p className="text-ui-sm font-medium text-balance">
+          {refused
+            ? "Your unsent text isn't saved."
+            : "Your unsent text is still being saved."}
+        </p>
+        <p className="text-ui-sm text-balance text-muted-foreground">
+          If you leave without saving, it is gone.
+        </p>
+      </div>
+      <ul className="flex max-h-[50vh] flex-col gap-2 overflow-y-auto">
+        {boxes.map(({ id, content, annotations }) => (
+          <li
+            key={id}
+            className="rounded-md border border-border p-3 text-ui-sm wrap-anywhere whitespace-pre-wrap select-text"
+          >
+            {content === null ? null : composerClipboardPlainText(content)}
+            {annotations > 0 ? (
+              <p className="text-muted-foreground">
+                {annotations === 1
+                  ? "1 annotation"
+                  : `${String(annotations)} annotations`}
+              </p>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      <div className="flex flex-wrap justify-center gap-2">
+        {refused ? (
+          <Button type="button" onClick={retryUnsavedDrafts}>
+            Retry
+          </Button>
+        ) : null}
+        <Button type="button" variant="outline" onClick={discardLeavingDrafts}>
+          Leave without saving
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Says nothing of what it is, and cannot drop it: it is somebody else's. */
+function OthersUnsavedText(): ReactNode {
+  const { openLink, isPending } = useOpenLinkWithPending();
+  return (
+    <div className="flex w-full max-w-md flex-col items-center gap-4 text-center">
+      <p role="status" className="text-ui-sm text-balance">
+        A draft from another account isn&apos;t saved. It is lost if you close
+        this tab.
+      </p>
+      <div className="flex flex-wrap justify-center gap-2">
+        <Button type="button" onClick={retryUnsavedDrafts}>
+          Retry
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={isPending}
+          onClick={() => {
+            void openLink(
+              new URL(signInAddress(window.location), window.location.href)
+                .href,
+              "auth",
+              null,
+            );
+          }}
+        >
+          Sign in in a new tab
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 function WaitingForTraycer(): ReactNode {
