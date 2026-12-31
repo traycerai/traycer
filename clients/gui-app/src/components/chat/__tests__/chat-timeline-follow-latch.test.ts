@@ -2161,6 +2161,28 @@ describe("useChatTimelineFollowLatch", () => {
     expect(onFollowIntentChange).toHaveBeenLastCalledWith(false);
   });
 
+  it("accepts an instant key already at the content end under list padding", () => {
+    const node = shim.makeNode({
+      scrollTop: 490,
+      scrollHeight: 1100,
+      clientHeight: 500,
+    });
+    const onFollowIntentChange = vi.fn();
+    const { result } = renderHook(() =>
+      useChatTimelineFollowLatch(makeFakeListRef(node), false, true, {
+        ...DEFAULT_FOLLOW_LATCH_OPTIONS,
+        onFollowIntentChange,
+      }),
+    );
+    result.current.noteReaderKeyAtEnd(500);
+    expect(onFollowIntentChange).not.toHaveBeenCalled();
+    shim.setGeometry(node, { scrollTop: 500 });
+    result.current.noteReaderKeyAtEnd(undefined);
+    expect(onFollowIntentChange).not.toHaveBeenCalled();
+    result.current.noteReaderKeyAtEnd(500);
+    expect(onFollowIntentChange.mock.calls).toEqual([[true]]);
+  });
+
   it("does not grant keyboard follow for a collapsed viewport", () => {
     const node = shim.makeNode({
       scrollTop: 1000,
@@ -2174,14 +2196,14 @@ describe("useChatTimelineFollowLatch", () => {
         onFollowIntentChange,
       }),
     );
-    result.current.noteReaderKeyAtEnd();
+    result.current.noteReaderKeyAtEnd(undefined);
     expect(onFollowIntentChange).not.toHaveBeenCalledWith(true);
     shim.setGeometry(node, {
       scrollTop: 500,
       scrollHeight: 1000,
       clientHeight: 500,
     });
-    result.current.noteReaderKeyAtEnd();
+    result.current.noteReaderKeyAtEnd(undefined);
     expect(onFollowIntentChange).toHaveBeenCalledWith(true);
   });
 
@@ -10107,93 +10129,6 @@ describe("useChatTimelineFollowLatch", () => {
         mounted.latch().followEndIfPermitted();
         expect(mounted.onFollowIntentChange.mock.calls).toEqual(
           follows ? [[true]] : [],
-        );
-      },
-    );
-
-    function startSpace(): SuppressedLatch {
-      const mounted = mountSuppressibleLatch();
-      detachThenSuppress(mounted);
-      mounted.setSuppressed(false);
-      const { node } = mounted;
-      shim.setGeometry(node, { scrollTop: 600 });
-      fireNativeScroll(node);
-      mounted.latch().noteReaderGesture({
-        direction: "toward-end",
-        freezeInFlightScroll: true,
-        publishesReaderPosition: true,
-        smooth: true,
-        keyEndScrollTop: 1000,
-        stepPx: 437,
-      });
-      return mounted;
-    }
-
-    it.each(["before", "after"] as const)(
-      "a settled signal %s the first list-only scroll report during Space",
-      (when) => {
-        const mounted = startSpace();
-        const { node, listRef } = mounted;
-        const settle = () =>
-          node.dispatchEvent(
-            new CustomEvent("legend-list-scroller-settled", {
-              detail: "scroll",
-            }),
-          );
-        // A leftover scrollend at the starting offset belongs to the previous gesture.
-        if (when === "before") {
-          fireNativeScroll(node);
-          settle();
-        }
-        listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + 100);
-        fireAnnouncedListAdjust(node, { scrollTop: 700, scrollHeight: 1600 });
-        fireNativeScroll(node);
-        if (when === "after") settle();
-        shim.setGeometry(node, { scrollTop: 1100 });
-        fireNativeScroll(node);
-        expect(mounted.onFollowIntentChange.mock.calls).toEqual(
-          when === "before" ? [[true]] : [],
-        );
-      },
-    );
-
-    it.each(["land", "settle", "app", "resize", "stream", "page"] as const)(
-      "decides a smooth key step after an intermediate report and %s",
-      (change) => {
-        const mounted = startSpace();
-        const { node, listRef } = mounted;
-        shim.setGeometry(node, { scrollTop: 650 });
-        fireNativeScroll(node);
-        expect(mounted.onFollowIntentChange).not.toHaveBeenCalled();
-
-        // A programmatic scroll can interrupt Space without a settled event.
-        // A later offset alone must not complete that key.
-        if (change === "app")
-          moveChatTimelineScroller(node, 700, () =>
-            shim.setGeometry(node, { scrollTop: 700 }),
-          );
-        if (change === "settle")
-          node.dispatchEvent(
-            new CustomEvent("legend-list-scroller-settled", {
-              detail: "scroll",
-            }),
-          );
-        if (change === "resize") {
-          shim.setGeometry(node, { clientHeight: 850 });
-          mounted.latch().followEndIfPermitted();
-        }
-        if (change === "stream") shim.setGeometry(node, { scrollHeight: 1600 });
-        if (change === "page") {
-          listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + 100);
-          fireAnnouncedListAdjust(node, { scrollTop: 750, scrollHeight: 1600 });
-        }
-        if (change !== "resize")
-          shim.setGeometry(node, {
-            scrollTop: change === "page" ? 1100 : 1000,
-          });
-        fireNativeScroll(node);
-        expect(mounted.onFollowIntentChange.mock.calls).toEqual(
-          change === "land" || change === "page" ? [[true]] : [],
         );
       },
     );

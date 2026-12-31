@@ -2178,11 +2178,9 @@ function chatKeyboardScrollAction(
 
 function chatKeyboardScrollDelta(
   scroller: HTMLElement,
-  action: ChatKeyboardScrollAction,
-  maxScrollTop: number,
+  action: Exclude<ChatKeyboardScrollAction, "bottom">,
 ): number {
   if (action === "top") return -scroller.scrollTop;
-  if (action === "bottom") return maxScrollTop - scroller.scrollTop;
   if (action === "page-up") return -scroller.clientHeight;
   if (action === "page-down") return scroller.clientHeight;
   if (action === "space-up" || action === "space-down") {
@@ -2215,17 +2213,16 @@ function applyChatKeyboardScroll(
     scroller.scrollTop = maxScrollTop;
     return;
   }
-  const delta = chatKeyboardScrollDelta(scroller, action, maxScrollTop);
   if (isSmoothKeyboardScroll(action)) {
     scroller.scrollBy({
-      top: Math.min(delta, maxScrollTop - scroller.scrollTop),
+      top: chatKeyboardScrollDelta(scroller, action),
       behavior: "smooth",
     });
     return;
   }
   scroller.scrollTop = Math.min(
     maxScrollTop,
-    Math.max(0, scroller.scrollTop + delta),
+    Math.max(0, scroller.scrollTop + chatKeyboardScrollDelta(scroller, action)),
   );
 }
 
@@ -6288,11 +6285,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // movement. A step that moves the view decides follow at its native
         // `scroll` event, via the latch's geometry observer.
         const endScrollTop = chatTimelineEndScrollTop(timeline, scroller);
+        const keyEndScrollTop =
+          towardEnd && scrollAction !== "space-down" ? endScrollTop : undefined;
         cancelTimelineLiveFollowForUserNavigation({
           direction: towardEnd ? "toward-end" : "away-from-end",
-          stepPx: chatKeyboardScrollDelta(scroller, scrollAction, endScrollTop),
-          keyEndScrollTop: towardEnd ? endScrollTop : undefined,
-          smooth: isSmoothKeyboardScroll(scrollAction),
+          stepPx:
+            scrollAction === "bottom"
+              ? endScrollTop - scroller.scrollTop
+              : chatKeyboardScrollDelta(scroller, scrollAction),
+          keyEndScrollTop,
           freezeInFlightScroll: true,
           publishesReaderPosition: true,
         });
@@ -6310,7 +6311,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // of the slice it is the reader asking for the rows beyond it.
         if (movedNothing) {
           if (towardEnd && resolvedRowSliceRef.current.touchesTail)
-            followLatchRef.current?.noteReaderKeyAtEnd();
+            followLatchRef.current?.noteReaderKeyAtEnd(keyEndScrollTop);
           checkRowSlice(true);
         }
       };
