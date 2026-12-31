@@ -577,14 +577,16 @@ export interface ChatTimelineFollowLatch {
    *  which still holds them. */
   readonly reconcileTurnAtRest: () => void;
   /** Whether the transcript window is voided: automatic correction is held
-   *  from the void until its replacement index has returned. */
+   *  from the void until its replacement index has returned, except during a
+   *  retained-tail pass. */
   readonly setWindowInvalidated: (isInvalidated: boolean) => void;
   /** A commit changed the row shape: automatic correction is held until
    *  `closeStructuralHold`. */
   readonly openStructuralHold: () => void;
-  /** A commit kept the measured last row while the window is voided: both
-   *  holds are lifted until `closeStructuralHold`, so the view follows rows
-   *  inserted above that row before the commit paints. */
+  /** A commit in a voided window kept the old last row while the rows around
+   *  it changed: the void's hold is lifted until `closeStructuralHold`, so the
+   *  view can follow before the commit paints. A structural hold still
+   *  holds. */
   readonly openRetainedTailPass: () => void;
   /** The frame after that commit's: once the window is not voided either,
    *  the correction the hold kept back is issued once. */
@@ -2982,7 +2984,8 @@ function readerGestureMayMove(
  *   Every real maintain trigger funnels through `followEndIfPermitted` - see
  *   `chat-timeline.tsx`'s wiring.
  * - A send's voided window and the row-shape commit that replaces it through
- *   its next frame hold every automatic correction at `startEndCorrection`.
+ *   its next frame hold every automatic correction at `startEndCorrection`,
+ *   unless that commit kept the old last row (`openRetainedTailPass`).
  *   The reader is still judged as ever; only the write waits, and the one
  *   correction owed is issued when the hold ends.
  * - iOS WebKit can drop a write after it has landed the view on the end -
@@ -3150,15 +3153,16 @@ export function useChatTimelineFollowLatch(
   // carried with range moves until the navigation finishes or changes hands.
   const ownedFreeNavigationTargetEndRef = useRef<number | null>(null);
   // The send's void and replacement hold automatic correction: while the
-  // transcript window is voided, and through its replacement row-shape commit
-  // and the frame after it. The list's content is estimates then, and WebKit reverts,
-  // clamps or reorders a write issued in a frame whose scrollable size
-  // changes - a write the ledger would read back as the reader leaving. Each
-  // bit is set and cleared by its own signal (`setWindowInvalidated`,
-  // `openStructuralHold`, `closeStructuralHold`).
+  // transcript window is voided, and through a replacement commit that brings
+  // a new last row and the frame after it. The list's content is estimates
+  // then, and WebKit reverts, clamps or reorders a write issued in a frame
+  // whose scrollable size changes - a write the ledger would read back as the
+  // reader leaving. Each bit is set and cleared by its own signal
+  // (`setWindowInvalidated`, `openStructuralHold`, `closeStructuralHold`).
   const windowInvalidatedRef = useRef(false);
   const structuralHoldRef = useRef(false);
-  // Lifts both bits for a commit that kept the measured last row.
+  // Lifts the void's bit for a commit that kept the old last row, from that
+  // commit until `closeStructuralHold`.
   const retainedTailPassRef = useRef(false);
   // A correction the hold kept from being issued, issued once when both bits
   // clear (`flushOwedCorrection`).
@@ -3230,8 +3234,8 @@ export function useChatTimelineFollowLatch(
 
   const isLayoutHeld = useCallback(
     (): boolean =>
-      !retainedTailPassRef.current &&
-      (windowInvalidatedRef.current || structuralHoldRef.current),
+      structuralHoldRef.current ||
+      (windowInvalidatedRef.current && !retainedTailPassRef.current),
     [],
   );
 
@@ -5839,8 +5843,7 @@ export function useChatTimelineFollowLatch(
   );
 
   const openStructuralHold = useCallback((): void => {
-    if (structuralHoldRef.current && !retainedTailPassRef.current) return;
-    retainedTailPassRef.current = false;
+    if (structuralHoldRef.current) return;
     structuralHoldRef.current = true;
     holdOpened();
   }, [holdOpened]);

@@ -1999,24 +1999,60 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
 
     it("corrects before paint when the replacement arrives with the window voided again, then holds", async () => {
       const messages = makeMessages(ROW_COUNT);
-      const { node, commit } = await mountFollowing(messages);
+      const { node, commit, commitRows } = await mountFollowing(messages);
       const last = messages[messages.length - 1];
       commit(messages, true);
-      const earlier = appendAssistantRows(messages.slice(0, -1), 3, "earlier");
-      commit([...earlier, last], true);
+      const replacement = [
+        ...appendAssistantRows(messages.slice(0, -1), 3, "earlier"),
+        last,
+      ];
+      commit(replacement, true);
       expectAtTrueEnd(node);
 
-      // Two frames on, a replaced last row stands at an estimate again.
+      // Two frames on, the void holds again: a taller last row is not followed
+      // until the index returns.
       await advanceLegendListFrames(2);
       const parked = node.scrollTop;
-      const replaced = appendAssistantRows([...earlier, last], 1, "snapshot");
-      commit(replaced, true);
-      await advanceLegendListFrames(2);
+      const grown = rowsOf([
+        ...replacement.slice(0, -1),
+        { ...last, content: `${last.content} more` },
+      ]);
+      const grownHeight = contentHeightForRowCount(replacement.length) + 120;
+      commitRows(grown, true, grownHeight);
+      await advanceLegendListFrames(4);
       expect(node.scrollTop).toBe(parked);
 
-      commit(replaced, false);
+      commitRows(grown, false, grownHeight);
       await advanceLegendListFrames(4);
       expectAtTrueEnd(node);
+    });
+
+    it("holds when the window is voided after the replies above the last row were already followed", async () => {
+      const messages = makeMessages(ROW_COUNT);
+      const { node, commitRows } = await mountFollowing(messages);
+      const last = messages[messages.length - 1];
+      const replacement = [
+        ...appendAssistantRows(messages.slice(0, -1), 3, "earlier"),
+        last,
+      ];
+      const height = contentHeightForRowCount(replacement.length);
+      const rows = rowsOf(replacement);
+      commitRows(rows, false, height);
+      await advanceLegendListFrames(6);
+      expectAtTrueEnd(node);
+      const parked = node.scrollTop;
+
+      commitRows(rows, true, height);
+      commitRows(
+        rowsOf([
+          ...replacement.slice(0, -1),
+          { ...last, content: `${last.content} more` },
+        ]),
+        true,
+        height + 120,
+      );
+      await advanceLegendListFrames(1);
+      expect(node.scrollTop).toBe(parked);
     });
 
     it("a snapshot that lands in a commit which also reshapes the rows is corrected once, in the frame after", async () => {

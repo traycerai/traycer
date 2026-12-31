@@ -907,16 +907,21 @@ export const ChatTimeline = memo(function ChatTimeline({
   // in the second, after the replacement has rendered.
   const structuralSettleFrameRef = useRef<number | null>(null);
   const previousWindowInvalidatedRef = useRef(isTranscriptWindowInvalidated);
+  const shapedRowsRef = useRef<readonly TranscriptListRow[] | null>(null);
   useLayoutEffect(() => {
     if (!keySequenceChanged) return;
     if (structuralSettleFrameRef.current !== null) {
       cancelAnimationFrame(structuralSettleFrameRef.current);
     }
-    if (retainedTail) {
-      if (isTranscriptWindowInvalidated) followLatch.openRetainedTailPass();
+    // This effect also runs when only the void changes. Those rows were
+    // followed by the commit that brought them.
+    const bringsRows = shapedRowsRef.current !== rows;
+    shapedRowsRef.current = rows;
+    if (isTranscriptWindowInvalidated && retainedTail && bringsRows) {
+      followLatch.openRetainedTailPass();
     } else if (
       isTranscriptWindowInvalidated ||
-      previousWindowInvalidatedRef.current
+      (previousWindowInvalidatedRef.current && !retainedTail)
     ) {
       followLatch.openStructuralHold();
     }
