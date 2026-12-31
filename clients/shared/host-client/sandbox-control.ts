@@ -967,6 +967,9 @@ export async function openSandboxAutomationViaHttp(
   };
 }
 
+/** The account a request names cannot pay. Nothing was made under its key. */
+export const SANDBOX_REFUSAL_CODE_PAYER_NOT_AVAILABLE = "payer_not_available";
+
 /** These create replies follow replay and report a refusal or a failed row. */
 export function createAnswerNeedsFreshKey(
   failure: SandboxControlFailure,
@@ -976,6 +979,7 @@ export function createAnswerNeedsFreshKey(
     case SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT:
       return failure.status === 402;
     case SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED:
+    case SANDBOX_REFUSAL_CODE_PAYER_NOT_AVAILABLE:
       return failure.status === 400;
     case SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE:
       return failure.status === 503;
