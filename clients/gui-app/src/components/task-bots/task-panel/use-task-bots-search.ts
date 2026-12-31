@@ -53,8 +53,17 @@ export function useTaskBotsSearch(input: {
   readonly rawQuery: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly showArchived: boolean;
+  readonly showWorkers: boolean;
 }) {
-  const { epicId, sessionHostId, query, rawQuery, bots, showArchived } = input;
+  const {
+    epicId,
+    sessionHostId,
+    query,
+    rawQuery,
+    bots,
+    showArchived,
+    showWorkers,
+  } = input;
   const cache = useQueryClient();
   const viewer = useAuthStore(signedInUserId) ?? "";
   const chats = useOpenTaskChatRows();
@@ -73,6 +82,7 @@ export function useTaskBotsSearch(input: {
         cloudChats,
         threadsOfOwnBots,
         showArchived,
+        showWorkers,
         viewer,
         epicId,
         sessionHostId,
@@ -85,6 +95,7 @@ export function useTaskBotsSearch(input: {
       cloudChats,
       threadsOfOwnBots,
       showArchived,
+      showWorkers,
       viewer,
       epicId,
       sessionHostId,

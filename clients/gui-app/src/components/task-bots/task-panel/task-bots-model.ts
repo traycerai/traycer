@@ -718,7 +718,7 @@ export interface ArchivedTaskBot {
  * was sent in it, or it has a name. A bot is made with no name unless the call
  * that made it gave one, so a bot with neither was never used.
  */
-function wasUsed(chat: TaskChatRow): boolean {
+export function archivedBotWasUsed(chat: TaskChatRow): boolean {
   return chat.firstMessageAt !== null || chat.title.length > 0;
 }
 
@@ -738,7 +738,7 @@ export function archivedTaskBots(input: {
   const archived: { readonly chat: TaskChatRow; readonly at: number }[] = [];
   for (const chat of input.chats) {
     if (chat.archivedAt === null) continue;
-    if (!wasUsed(chat) && !threadsByBot.has(chat.id)) continue;
+    if (!archivedBotWasUsed(chat) && !threadsByBot.has(chat.id)) continue;
     // A terminal agent the host is still converting is no bot yet, archived
     // or not; its id stays in the census above, for its children. Nor is a
     // chat whose parent's kind is not confirmed yet.

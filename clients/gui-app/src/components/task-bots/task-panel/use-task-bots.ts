@@ -820,6 +820,21 @@ export function useChatInActivePane(
   });
 }
 
+export function useActivePanelTile(tabId: string): EpicCanvasTileRef | null {
+  const screen = usePanelCanvasScreen();
+  return useEpicCanvasStore((state) => {
+    const canvas = state.canvasByTabId[tabId];
+    if (!canvas || canvas.activePaneId === null) return null;
+    return (
+      tilesInFront(
+        canvas,
+        state.mobileSecondaryTileByTabId[tabId],
+        screen,
+      ).find((tile) => tile.paneId === canvas.activePaneId)?.ref ?? null
+    );
+  });
+}
+
 /** The chat whose tab from the task's bots pane is on screen, if any. */
 export function useFrontBotChatId(tabId: string): string | null {
   const front = useFrontBotTile(tabId);

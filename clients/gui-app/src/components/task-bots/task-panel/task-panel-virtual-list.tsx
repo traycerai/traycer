@@ -1,4 +1,6 @@
-import { use } from "react";
+import { PanelScrollContext, type PanelScroll } from "./panel-worker-context";
+import type { WorkerFold } from "./worker-outline";
+import type { TaskChatRow } from "./task-bots-model";
 import { Button } from "@/components/ui/button";
 import { AttentionContext } from "./task-attention";
 import type { AttentionItem } from "./task-attention";
@@ -8,6 +10,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  use,
   useState,
   type ReactNode,
 } from "react";
@@ -42,6 +45,8 @@ import {
 } from "@/stores/epics/sidebar-node-reveal-store";
 
 export interface PanelVirtualRow {
+  readonly fold?: WorkerFold | undefined;
+  readonly worker?: TaskChatRow;
   readonly key: string;
   readonly nodeId: string | null;
   readonly estimate: number;
@@ -821,6 +826,57 @@ export function TaskPanelVirtualList(props: {
     virtualizer,
   ]);
 
+  // The disclosure records its target before changing the rows. Keep it
+  // across virtual windows until the requested row is actually mounted.
+  const pendingScroll = useRef<PanelScroll | null>(null);
+  const requestScroll = useCallback((next: PanelScroll) => {
+    pendingScroll.current = next;
+  }, []);
+  useLayoutEffect(() => {
+    const scroll = pendingScroll.current;
+    if (!scroll || !region || !scroller) return;
+    const key =
+      scroll.keys.find(
+        (candidate) =>
+          indexByKey.has(candidate) &&
+          (!scroll.focus || canFocusRow(candidate)),
+      ) ?? scroll.arrow;
+    const index = key === null ? undefined : indexByKey.get(key);
+    if (index === undefined) {
+      pendingScroll.current = null;
+      return;
+    }
+    supersedeWidthAnchor();
+    const row = region.querySelector<HTMLElement>(`[data-index="${index}"]`);
+    if (!row) {
+      virtualizer.scrollToIndex(index, { align: "auto" });
+      return;
+    }
+    const box = row.getBoundingClientRect();
+    const view = scroller.getBoundingClientRect();
+    const search = scroller.querySelector(
+      '[data-testid="task-panel-bots-search-bar"]',
+    );
+    const top = search?.getBoundingClientRect().bottom ?? view.top;
+    if (box.top < top) scroller.scrollTop += box.top - top;
+    else if (box.bottom > view.bottom)
+      scroller.scrollTop += box.bottom - view.bottom;
+    if (scroll.focus)
+      row
+        .querySelector<HTMLElement>(
+          key === scroll.arrow ? "[data-worker-arrow]" : "button:enabled",
+        )
+        ?.focus({ preventScroll: true });
+    pendingScroll.current = null;
+  }, [
+    region,
+    scroller,
+    indexByKey,
+    canFocusRow,
+    range,
+    virtualizer,
+    supersedeWidthAnchor,
+  ]);
   const edges = useAttentionEdges(rows, props.testId, virtualizer, margin);
   const mounted = items.map((item) => ({
     key: rows[item.index].key,
@@ -837,36 +893,38 @@ export function TaskPanelVirtualList(props: {
     ),
   }));
   return (
-    <VirtualRowPinContext.Provider value={pins}>
-      <div
-        ref={setRegion}
-        data-testid={props.testId}
-        onFocus={(event) => {
-          supersedeWidthAnchor();
-          const row = event.target.closest<HTMLElement>("[data-row-key]");
-          if (row !== null && event.currentTarget.contains(row))
-            setFocusedKey(row.dataset.rowKey ?? null);
-        }}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget))
-            setFocusedKey(null);
-        }}
-        className="relative"
-        style={{ height: totalSize }}
-      >
-        <span
-          aria-hidden="true"
-          className="pointer-events-none invisible absolute top-0 h-0 overflow-hidden"
+    <PanelScrollContext value={requestScroll}>
+      <VirtualRowPinContext.Provider value={pins}>
+        <div
+          ref={setRegion}
+          data-testid={props.testId}
+          onFocus={(event) => {
+            supersedeWidthAnchor();
+            const row = event.target.closest<HTMLElement>("[data-row-key]");
+            if (row !== null && event.currentTarget.contains(row))
+              setFocusedKey(row.dataset.rowKey ?? null);
+          }}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget))
+              setFocusedKey(null);
+          }}
+          className="relative"
+          style={{ height: totalSize }}
         >
-          <span data-panel-font-probe="" className="block h-[1rem] w-0" />
-        </span>
-        {edges.top}
-        {props.arrange === null
-          ? mounted.map((row) => row.node)
-          : props.arrange(mounted)}
-        {edges.bottom}
-      </div>
-    </VirtualRowPinContext.Provider>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none invisible absolute top-0 h-0 overflow-hidden"
+          >
+            <span data-panel-font-probe="" className="block h-[1rem] w-0" />
+          </span>
+          {edges.top}
+          {props.arrange === null
+            ? mounted.map((row) => row.node)
+            : props.arrange(mounted)}
+          {edges.bottom}
+        </div>
+      </VirtualRowPinContext.Provider>
+    </PanelScrollContext>
   );
 }
 

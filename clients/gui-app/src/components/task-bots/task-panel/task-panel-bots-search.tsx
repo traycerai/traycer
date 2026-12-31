@@ -191,6 +191,7 @@ export function TaskBotsSearchField(props: {
  * mounts only the rows in and near view.
  */
 export function TaskBotsSearchList(props: {
+  readonly showWorkers?: boolean;
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly query: string;
@@ -251,6 +252,7 @@ export function TaskBotsSearchList(props: {
   }, []);
   return (
     <TaskBotsSearchResults
+      showWorkers={props.showWorkers ?? false}
       epicId={props.epicId}
       sessionHostId={props.sessionHostId}
       query={query}
@@ -297,6 +299,7 @@ interface PendingSearchActivation {
 }
 
 const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
+  readonly showWorkers: boolean;
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly query: string;
@@ -329,6 +332,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const search = useTaskBotsSearch({
+    showWorkers: props.showWorkers,
     epicId,
     sessionHostId,
     query,
@@ -508,12 +512,10 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
 
   const total = inBots.length + other.length;
   const waiting = messageSearchWaiting(messages);
-  const { complete, pending } = useBotSearchListState(
-    total,
-    waiting,
-    query,
+  const { complete, pending } = useBotSearchListState(total, waiting, query, {
     showArchived,
-  );
+    showWorkers: props.showWorkers,
+  });
   const groups = [
     { label: "Results", results: inBots },
     { label: "Other bots and threads in this task", results: other },
@@ -899,7 +901,10 @@ function useBotSearchListState(
   total: number,
   waiting: boolean,
   query: string,
-  showArchived: boolean,
+  {
+    showArchived,
+    showWorkers,
+  }: { showArchived: boolean; showWorkers: boolean },
 ) {
   const ahead = use(BotsAheadContext) !== null;
   const status = use(BotListStatusContext);
@@ -909,12 +914,16 @@ function useBotSearchListState(
   const [empty, setEmpty] = useState<{
     query: string;
     showArchived: boolean;
+    showWorkers: boolean;
   } | null>(null);
-  const same = empty?.query === query && empty.showArchived === showArchived;
+  const same =
+    empty?.query === query &&
+    empty.showArchived === showArchived &&
+    empty.showWorkers === showWorkers;
   const complete =
     !ahead && (status === "complete" || (refreshing && same && total === 0));
   if (showNoMatches(total, waiting, complete)) {
-    if (!same) setEmpty({ query, showArchived });
+    if (!same) setEmpty({ query, showArchived, showWorkers });
   } else if (empty !== null) setEmpty(null);
   const pending = total === 0 && !complete && status !== "failed";
   return { complete, pending };

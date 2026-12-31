@@ -1,3 +1,4 @@
+import { indexWorkers, type WorkerIndex } from "./worker-index";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import { chatSearchMatcher } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
@@ -31,6 +32,7 @@ export type TaskSearchSubject =
   /** Started under `bot` or under one of its threads, at any depth. */
   | {
       readonly kind: "agent";
+      readonly listedWorker?: true;
       readonly chat: TaskChatRow;
       readonly bot: TaskChatRow;
     }
@@ -163,7 +165,7 @@ function unlistedCloudChats(
   return { rows, incomplete };
 }
 
-export function taskSearchIndex(input: {
+interface SearchIndexInput {
   readonly epicId: string;
   readonly cloudChats: readonly CloudChatSummaryV14[];
   readonly viewer: string;
@@ -174,9 +176,19 @@ export function taskSearchIndex(input: {
   readonly teammates: ReadonlyArray<TeammateTaskBot>;
   readonly threadsOfOwnBots: ThreadsOfOwnBots;
   readonly showArchived: boolean;
-}): TaskSearchIndex {
-  const subjects = taskSearchSubjects(input);
-  const candidates = titleCandidates(input, subjects);
+  readonly showWorkers?: boolean;
+}
+
+function searchTitles(input: SearchIndexInput) {
+  const workers = input.showWorkers
+    ? indexWorkers(input.chats, input.uncheckedChatIds)
+    : null;
+  const subjects = taskSearchSubjects(input, workers);
+  return { subjects, candidates: titleCandidates(input, subjects, workers) };
+}
+
+export function taskSearchIndex(input: SearchIndexInput): TaskSearchIndex {
+  const { subjects, candidates } = searchTitles(input);
   const keys = new Map<string, string>();
   const hosts = new Map<string, string[]>();
   const excluded = new Set<string>();
@@ -327,8 +339,8 @@ export function taskSearchResults(
 
 /**
  * Whether the search shows a result: a bot or a thread, the person's or a
- * teammate's, and a nested chat no computer has stated a kind for. The panel
- * lists no worker, so its search finds none, by title or by message. A nested
+ * teammate's, and a nested chat no computer has stated a kind for. Listed workers
+ * match by title only. A nested
  * chat with no stated kind reads as a worker by its position alone, yet a
  * person may have written it, and the search can be its only way in.
  */
@@ -340,7 +352,7 @@ function isSearchable(subject: TaskSearchSubject): boolean {
     case "teammate-thread":
       return true;
     case "agent":
-      return subject.chat.chatKind === null;
+      return subject.listedWorker === true || subject.chat.chatKind === null;
     case "other":
       return (
         subject.unstatedNested ||
@@ -380,14 +392,13 @@ function titleCandidates(
     readonly showArchived: boolean;
   },
   subjects: ReadonlyMap<string, TaskSearchSubject>,
+  workers: WorkerIndex | null,
 ): ReadonlyMap<string, TaskSearchSubject> {
   const candidates = new Map<string, TaskSearchSubject>();
   for (const chat of input.chats) {
-    if (chat.pendingMove) continue;
-    if (chat.archivedAt !== null && !input.showArchived) continue;
     const subject = subjects.get(chat.id);
-    if (subject === undefined) continue;
-    if (subject.kind === "thread" && !threadWritten(chat)) continue;
+    if (!subject || !visibleTitle(subject, chat, input.showArchived, workers))
+      continue;
     candidates.set(chat.id, subject);
   }
   const recorded = new Map(input.chats.map((chat) => [chat.id, chat]));
@@ -441,11 +452,14 @@ export function titleOf(subject: TaskSearchSubject): string {
  * Where each of the task's chats sits in the Bots panel: a listed bot, a
  * thread of one, an agent under one, or nowhere in it.
  */
-function taskSearchSubjects(input: {
-  readonly chats: ReadonlyArray<TaskChatRow>;
-  readonly uncheckedChatIds: ReadonlyArray<string>;
-  readonly bots: ReadonlyArray<TaskBotSummary>;
-}): Map<string, TaskSearchSubject> {
+function taskSearchSubjects(
+  input: {
+    readonly chats: ReadonlyArray<TaskChatRow>;
+    readonly uncheckedChatIds: ReadonlyArray<string>;
+    readonly bots: ReadonlyArray<TaskBotSummary>;
+  },
+  workers: WorkerIndex | null,
+): Map<string, TaskSearchSubject> {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
     uncheckedChatIds: input.uncheckedChatIds,
@@ -483,7 +497,13 @@ function taskSearchSubjects(input: {
   };
   const subjects = new Map<string, TaskSearchSubject>();
   for (const { chat, role } of placed) {
-    subjects.set(chat.id, subjectOf(chat, role, listedBotOf(chat)));
+    const worker = workers?.workers.get(chat.id);
+    subjects.set(
+      chat.id,
+      worker
+        ? { kind: "agent", chat, bot: worker.bot, listedWorker: true }
+        : subjectOf(chat, role, listedBotOf(chat)),
+    );
   }
   return subjects;
 }
@@ -511,4 +531,23 @@ function subjectOf(
     unstatedNested: role === "agent" && chat.chatKind === null,
     titleKind: role === null ? "chat" : TITLE_KIND_OF_ROLE[role],
   };
+}
+
+function visibleTitle(
+  subject: TaskSearchSubject,
+  chat: TaskChatRow,
+  showArchived: boolean,
+  workers: WorkerIndex | null,
+) {
+  if (chat.pendingMove) return false;
+  if (subject.kind === "thread" && !threadWritten(chat)) return false;
+  if (showArchived) return true;
+  if (chat.archivedAt !== null) return false;
+  const worker = workers?.workers.get(chat.id);
+  return (
+    !worker ||
+    (!worker.archived &&
+      worker.root.archivedAt === null &&
+      worker.bot.archivedAt === null)
+  );
 }

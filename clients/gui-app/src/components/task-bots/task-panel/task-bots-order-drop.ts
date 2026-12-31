@@ -67,6 +67,8 @@ export function botOrderDropAt(input: {
     const lowest = Math.max(...mounted.map((box) => box.bottom));
     return mounted.length > 0 && y >= lowest ? atEnd() : null;
   }
+  if (row.key.startsWith("worker:") || row.key.startsWith("worker-more:"))
+    return null;
   const blockIndex = blocks.findIndex((block) =>
     block.rowKeys.includes(row.key),
   );
