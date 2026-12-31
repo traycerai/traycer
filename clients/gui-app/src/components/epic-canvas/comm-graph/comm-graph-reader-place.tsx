@@ -59,6 +59,40 @@ export class CommGraphReaderPlace extends Component<
   unknown,
   ReaderPlace | null
 > {
+  private observer?: ResizeObserver;
+  private bottom: { row: Element; height: number; top: number } | null = null;
+
+  override componentDidMount(): void {
+    const list = this.props.list.current;
+    if (list === null) return;
+    this.observer = new ResizeObserver(() => {
+      this.keepBottom(list, list.scrollTop);
+    });
+    this.observer.observe(list);
+  }
+
+  override componentWillUnmount(): void {
+    this.observer?.disconnect();
+  }
+
+  private keepBottom(list: HTMLElement, before: number): void {
+    const { edge, reading } = this.props;
+    const row =
+      edge === "bottom" ? commGraphRowsOfList(list).at(reading) : undefined;
+    const last = this.bottom;
+    const height = list.clientHeight;
+    if (row === undefined || height === 0) {
+      this.bottom = null;
+      return;
+    }
+    // A commit can precede resize delivery. Count the height change once,
+    // and only if the reader hasn't moved since we placed this same row.
+    if (last?.row === row && last.top === before && last.height !== height) {
+      list.scrollTop += last.height - height;
+    }
+    this.bottom = { row, height, top: list.scrollTop };
+  }
+
   override getSnapshotBeforeUpdate({
     edge,
     reading,
@@ -95,7 +129,9 @@ export class CommGraphReaderPlace extends Component<
     }
     const row = left ?? commGraphRowsOfList(list).at(reading);
     if (row === undefined) return;
+    const before = list.scrollTop;
     list.scrollTop += edgeInList(list, row, edge) - offset;
+    this.keepBottom(list, before);
     // Even if the browser held the row still, measuring a preview can move
     // it on the next render. Join that render once. Our own update keeps
     // the same children, so it cannot schedule another.
