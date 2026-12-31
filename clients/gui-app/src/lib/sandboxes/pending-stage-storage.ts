@@ -5,7 +5,10 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist/keys";
-import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
+import {
+  createRecordMapStorage,
+  keptInMemoryWhenFull,
+} from "@/lib/persist/record-map-storage";
 import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
 import {
   parseReturnedSandbox,
@@ -150,11 +153,13 @@ function createPendingRetryStorage(
 }
 
 export function createPendingStageStorage(): StateStorage<void> {
-  return createPendingRetryStorage(
-    "bySurface",
-    retryFor,
-    () => [],
-    (id) => !id.startsWith(TERMINAL_REQUEST_PREFIX),
+  return keptInMemoryWhenFull(
+    createPendingRetryStorage(
+      "bySurface",
+      retryFor,
+      () => [],
+      (id) => !id.startsWith(TERMINAL_REQUEST_PREFIX),
+    ),
   );
 }
 

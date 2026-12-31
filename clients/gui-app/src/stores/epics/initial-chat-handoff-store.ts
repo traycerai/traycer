@@ -51,7 +51,10 @@ import {
   registerExtraImageRootSource,
 } from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
-import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
+import {
+  createRecordMapStorage,
+  keptInMemoryWhenFull,
+} from "@/lib/persist/record-map-storage";
 import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
 import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window-rehydrate";
 import {
@@ -1002,7 +1005,9 @@ const handoffState: StateCreator<
               () => [],
               () => true,
             )
-          : createRecordMapStorage("handoffs", () => true),
+          : keptInMemoryWhenFull(
+              createRecordMapStorage("handoffs", () => true),
+            ),
       ),
       migrate: (persisted) => migrateInitialChatHandoffState(persisted),
       // A rehydrate (another window wrote a record) brings what storage

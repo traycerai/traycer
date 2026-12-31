@@ -1,5 +1,7 @@
 import type { StateStorage } from "zustand/middleware";
-import { writeSetting } from "@/lib/persist/setting-storage";
+import { appLogger, describeLogError } from "@/lib/logger";
+import { isWebApp } from "@/lib/mobile-app";
+import { storageIsFull, writeSetting } from "@/lib/persist/setting-storage";
 import {
   recordMapStorageKey,
   recordMapStoragePrefix,
@@ -12,6 +14,28 @@ function recordsHaveOwnKeys(header: unknown): boolean {
     "recordStorage" in header &&
     header.recordStorage === true
   );
+}
+
+/**
+ * For a map whose steps read storage back before they rely on a record: a full
+ * storage of the website must not throw into a screen that only notes progress.
+ */
+export function keptInMemoryWhenFull(
+  storage: StateStorage<void>,
+): StateStorage<void> {
+  return {
+    ...storage,
+    setItem: (name, value) => {
+      try {
+        storage.setItem(name, value);
+      } catch (error) {
+        if (!isWebApp() || !storageIsFull(error)) throw error;
+        appLogger.warn("[persist] storage refused a record", {
+          error: describeLogError(error),
+        });
+      }
+    },
+  };
 }
 
 interface RecordMapStorage extends StateStorage<void> {
@@ -130,10 +154,15 @@ export function createRecordMapStorage(
         version: snapshot.version,
         recordStorage: true,
       });
+      const saveHeader = (): void => {
+        const current = localStorage.getItem(name);
+        // An empty map needs none: clearing one must not ask for room.
+        if (current === header || (current === null && next.size === 0)) return;
+        localStorage.setItem(name, header);
+      };
       if (reusable) {
         // No fallible header write after a handoff has accepted a message.
-        if (localStorage.getItem(name) !== header)
-          localStorage.setItem(name, header);
+        saveHeader();
         saveHandoffs(name, next);
         return;
       }
@@ -161,7 +190,7 @@ export function createRecordMapStorage(
         }
       }
       observed = held;
-      localStorage.setItem(name, header);
+      saveHeader();
     },
     removeItem: (name) => {
       const prefix = recordMapStoragePrefix(name);
