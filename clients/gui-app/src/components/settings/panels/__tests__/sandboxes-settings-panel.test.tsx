@@ -5028,7 +5028,7 @@ describe("<SandboxesSettingsPanel />", () => {
       fireEvent.click(await screen.findByTestId("sandboxes-team-usage"));
 
       expect(mocks.openLink).toHaveBeenCalledWith(
-        "https://platform.example.dev/dashboard/team/acme/environment/usage",
+        "https://platform.example.dev/team/acme/environment/usage",
         "account",
         null,
       );

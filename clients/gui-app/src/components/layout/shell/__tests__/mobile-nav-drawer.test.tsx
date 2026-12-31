@@ -1714,7 +1714,7 @@ describe("MobileNavDrawer", () => {
       // label; the path is the Billing page, since the origin's root is the
       // marketing homepage.
       expect(openLink).toHaveBeenCalledExactlyOnceWith(
-        "https://platform.test/dashboard/billing",
+        "https://platform.test/billing",
         "account",
         null,
       );
@@ -1759,7 +1759,7 @@ describe("MobileNavDrawer", () => {
       );
 
       expect(openLink).toHaveBeenCalledExactlyOnceWith(
-        "https://platform.test/dashboard/team/acme/billing",
+        "https://platform.test/team/acme/billing",
         "account",
         null,
       );

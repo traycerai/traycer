@@ -358,7 +358,7 @@ describe("<UserMenu />", () => {
     // the Billing page on the shell's configured origin.
     await waitFor(() => {
       expect(host.openedExternalLinks).toEqual([
-        "https://auth.traycer.invalid/dashboard/billing",
+        "https://auth.traycer.invalid/billing",
       ]);
     });
     result.cleanupClient();
@@ -393,7 +393,7 @@ describe("<UserMenu />", () => {
 
     await waitFor(() => {
       expect(host.openedExternalLinks).toEqual([
-        "https://auth.traycer.invalid/dashboard/team/acme/billing",
+        "https://auth.traycer.invalid/team/acme/billing",
       ]);
     });
     result.cleanupClient();

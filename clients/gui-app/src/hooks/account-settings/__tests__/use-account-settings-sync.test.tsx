@@ -13,6 +13,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountSettingsSyncStore } from "@/stores/settings/account-settings-sync-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { setWebApp } from "@/lib/mobile-app";
 import { surfaceClient, withPool } from "./account-settings-surface";
 
 const surface = vi.hoisted(() => ({ client: null as object | null }));
@@ -60,6 +61,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setWebApp(false);
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -150,10 +152,19 @@ describe("the tour at a sign-in", () => {
     }
   });
 
-  it.each<[string, (next: StandInCloud) => void, number | null]>([
-    ["has nothing saved", () => undefined, null],
+  it.each<[string, boolean, (next: StandInCloud) => void, number | null]>([
     [
-      "cannot be read",
+      "cannot be read on desktop",
+      false,
+      (next) => {
+        next.offline = true;
+      },
+      111,
+    ],
+    ["has nothing saved", true, () => undefined, null],
+    [
+      "cannot be read on the website",
+      true,
       (next) => {
         next.offline = true;
       },
@@ -161,6 +172,7 @@ describe("the tour at a sign-in", () => {
     ],
     [
       "says the tour is done",
+      true,
       (next) => {
         next.seed({ "tour.completedAt": 222 });
       },
@@ -168,7 +180,8 @@ describe("the tour at a sign-in", () => {
     ],
   ])(
     "asks a second person's own account, which %s",
-    async (_name, arrange, finishedAt) => {
+    async (_name, web, arrange, finishedAt) => {
+      setWebApp(web);
       cloud.seed({ "tour.completedAt": 111 });
       const waits = await tour();
       await signInAgain();
@@ -189,7 +202,7 @@ describe("the tour at a sign-in", () => {
         });
       });
       await wait(0);
-      expect(useOnboardingStore.getState().completedAt).toBeNull();
+      expect(useOnboardingStore.getState().completedAt).toBe(web ? null : 111);
       // A cloud that cannot be read has answered by now.
       expect(waits.current).toBe(!next.offline);
 

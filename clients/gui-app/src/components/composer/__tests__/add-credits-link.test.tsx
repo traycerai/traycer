@@ -73,7 +73,7 @@ describe("<AddCreditsLink />", () => {
     openAddCredits({ kind: "personal" });
 
     expect(mocks.openLink).toHaveBeenCalledWith(
-      "https://platform.example.dev/dashboard/billing?from=app",
+      "https://platform.example.dev/billing?from=app",
       "account",
     );
   });

@@ -75,7 +75,7 @@ vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
 }));
 
 vi.mock("@/hooks/auth/use-platform-billing-url", () => ({
-  usePlatformBillingUrl: () => "https://traycer.ai/dashboard/billing",
+  usePlatformBillingUrl: () => "https://traycer.ai/billing",
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -224,7 +224,7 @@ describe("CreditsSettingsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /Add credits/ }));
 
     expect(mocks.openLink).toHaveBeenCalledWith(
-      "https://traycer.ai/dashboard/billing?from=app",
+      "https://traycer.ai/billing?from=app",
       "account",
       expect.objectContaining({ type: "click" }),
     );

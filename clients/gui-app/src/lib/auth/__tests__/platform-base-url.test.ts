@@ -100,7 +100,7 @@ describe("billing destinations", () => {
         { type: "TEAM", teamId: "team-2" },
         teams,
       ),
-    ).toBe("https://traycer.ai/dashboard/team/r%26d%20team%2Fwest/billing");
+    ).toBe("https://traycer.ai/team/r%26d%20team%2Fwest/billing");
   });
 
   it("falls back to the personal page for a team the user no longer has", () => {
@@ -112,14 +112,14 @@ describe("billing destinations", () => {
         { type: "TEAM", teamId: "gone" },
         teams,
       ),
-    ).toBe("https://traycer.ai/dashboard/billing");
+    ).toBe("https://traycer.ai/billing");
     expect(
       resolvePlatformBillingUrl(
         signInUrl,
         { type: "TEAM", teamId: "team-1" },
         [],
       ),
-    ).toBe("https://traycer.ai/dashboard/billing");
+    ).toBe("https://traycer.ai/billing");
   });
 
   it("never composes an empty team segment", () => {
@@ -129,7 +129,7 @@ describe("billing destinations", () => {
         { type: "TEAM", teamId: "team-3" },
         teams,
       ),
-    ).toBe("https://traycer.ai/dashboard/billing");
+    ).toBe("https://traycer.ai/billing");
   });
 });
 
@@ -141,14 +141,14 @@ describe("resolvePlatformBillingUrl", () => {
         { type: "TEAM", teamId: "team-1" },
         [{ teamId: "team-1", slug: "acme" }],
       ),
-    ).toBe("http://192.168.1.42:21003/dashboard/team/acme/billing");
+    ).toBe("http://192.168.1.42:21003/team/acme/billing");
     expect(
       resolvePlatformBillingUrl(
         "http://localhost:21003/sign-in",
         { type: "PERSONAL" },
         [],
       ),
-    ).toBe("http://localhost:21003/dashboard/billing");
+    ).toBe("http://localhost:21003/billing");
   });
 });
 
@@ -180,7 +180,7 @@ describe("on the website", () => {
       [],
     );
 
-    expect(billing).toBe("https://traycer.ai/dashboard/billing");
+    expect(billing).toBe("https://traycer.ai/billing");
     expect(addCreditsUrl(billing)).toBe(`${billing}?from=app`);
   });
 });

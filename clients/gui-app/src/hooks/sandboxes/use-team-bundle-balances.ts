@@ -13,6 +13,7 @@ import { sandboxQueryKeys } from "@/lib/query-keys";
 import type { TeamBalanceMc } from "@/lib/sandboxes/sandbox-stage-model";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { isWebApp } from "@/lib/mobile-app";
 
 interface BalanceTeam {
   readonly id: string;
@@ -43,7 +44,7 @@ function useTeamBalanceOptions() {
             ? null
             : readTeamBundleRemaining(auth.environmentCloud(), slug),
         // A top-up in another tab can finish while the cached balance is fresh.
-        refetchOnWindowFocus: "always",
+        refetchOnWindowFocus: isWebApp() ? "always" : false,
         enabled: signedIn && userId !== null && auth !== null,
       }),
     [auth, signedIn, userId],

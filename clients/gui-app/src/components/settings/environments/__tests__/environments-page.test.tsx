@@ -2116,11 +2116,11 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
 
     const page = renderWithProviders(<EnvironmentsPage />);
 
-    // Create team link/button opens /dashboard/settings?create-team=1 via openLink
+    // Create team link/button opens /settings?create-team=1 via openLink
     fireEvent.click(screen.getByTestId("environments-create-team"));
     expect(openLinkMock).toHaveBeenCalledTimes(1);
     expect(openLinkMock.mock.calls[0]?.[0]).toBe(
-      "https://auth.example.invalid/dashboard/settings?create-team=1",
+      "https://auth.example.invalid/settings?create-team=1",
     );
     expect(openLinkMock.mock.calls[0]?.[1]).toBe("account");
 

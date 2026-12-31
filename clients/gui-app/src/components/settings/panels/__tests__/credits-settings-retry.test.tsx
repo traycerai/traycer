@@ -26,7 +26,7 @@ vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
   useRefreshCreditsOnTraycerTurn: () => {},
 }));
 vi.mock("@/hooks/auth/use-platform-billing-url", () => ({
-  usePlatformBillingUrl: () => "https://traycer.ai/dashboard/billing",
+  usePlatformBillingUrl: () => "https://traycer.ai/billing",
 }));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://traycer.ai/sign-in" }),

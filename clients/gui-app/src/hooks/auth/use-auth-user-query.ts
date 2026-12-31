@@ -9,6 +9,7 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useAuthService } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { authQueryKeys } from "@/lib/query-keys";
+import { isWebApp } from "@/lib/mobile-app";
 
 export function authUserQueryOptions(
   auth: AuthService,
@@ -21,7 +22,7 @@ export function authUserQueryOptions(
     queryFn: () => auth.fetchAuthenticatedUser(),
     enabled,
     // A top-up in another tab can finish while the cached balance is fresh.
-    refetchOnWindowFocus: "always",
+    refetchOnWindowFocus: isWebApp() ? "always" : true,
   });
 }
 

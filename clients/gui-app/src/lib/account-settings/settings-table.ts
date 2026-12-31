@@ -287,7 +287,7 @@ export function accountSettings(): readonly AccountSetting[] {
  * one has signed in. The look, the sounds and the keys stay as they are.
  */
 export function forgetPreviousPerson(): void {
-  useOnboardingStore.setState({ completedAt: null });
+  if (isWebApp()) useOnboardingStore.setState({ completedAt: null });
   useAccountLastPickStore.setState({ pick: null });
 }
 

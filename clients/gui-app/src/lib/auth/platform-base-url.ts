@@ -80,10 +80,9 @@ export function downloadPageUrl(signInUrl: string | undefined): string {
 
 /** Only the website on its own address has the account pages beside it. Its sign-in URL still names the public site. */
 export function dashboardUrl(signInUrl: string, path: string): string {
-  const base = hostedSignIn()
-    ? window.location.origin
-    : resolvePlatformBaseUrl(signInUrl);
-  return `${base}/dashboard${path}`;
+  return hostedSignIn()
+    ? `${window.location.origin}/dashboard${path}`
+    : `${resolvePlatformBaseUrl(signInUrl)}${path}`;
 }
 
 /** Only a credit top-up should offer a return to the waiting composer. */

@@ -16,7 +16,7 @@ const ORIGIN = "https://platform.example.dev";
 describe("the dashboard's team routes", () => {
   it("opens the team's usage under its environment", () => {
     expect(sandboxTeamUsageUrl(SIGN_IN, "acme")).toBe(
-      `${ORIGIN}/dashboard/team/acme/environment/usage`,
+      `${ORIGIN}/team/acme/environment/usage`,
     );
   });
 
@@ -27,15 +27,13 @@ describe("the dashboard's team routes", () => {
         teamId: "team-1",
         teamName: "acme",
       }),
-    ).toBe(`${ORIGIN}/dashboard/team/acme/billing?from=app`);
+    ).toBe(`${ORIGIN}/team/acme/billing?from=app`);
     expect(seatsManagementUrl(SIGN_IN, "acme")).toBe(
-      `${ORIGIN}/dashboard/team/acme/seat-management`,
+      `${ORIGIN}/team/acme/seat-management`,
     );
-    expect(teamBillingUrl(SIGN_IN, "acme")).toBe(
-      `${ORIGIN}/dashboard/team/acme/billing`,
-    );
+    expect(teamBillingUrl(SIGN_IN, "acme")).toBe(`${ORIGIN}/team/acme/billing`);
     expect(teamConnectorsUrl(SIGN_IN, "acme")).toBe(
-      `${ORIGIN}/dashboard/team/acme/connectors`,
+      `${ORIGIN}/team/acme/connectors`,
     );
   });
 });

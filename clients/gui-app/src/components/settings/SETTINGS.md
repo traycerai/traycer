@@ -3889,8 +3889,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     `totalTokens`/`remainingTokens` come from the inference `GetRateLimitUsage`
     gRPC, which the gui-app/daemon stack doesn't expose. Also a "Manage
     subscription" link (opens the Billing page of the selected account via
-    `resolvePlatformBillingUrl` - `/dashboard/team/<slug>/billing` for a team,
-    `/dashboard/billing` otherwise - the same page `user-menu.tsx` opens), and a
+    `resolvePlatformBillingUrl` - `/team/<slug>/billing` for a team,
+    `/billing` otherwise, with `/dashboard` on the hosted website, the same
+    page `user-menu.tsx` opens), and a
     refresh icon. A global account-context selector
     (Personal / each Team, shown only when the user has `teamSubscriptions`)
     chooses which subscription is displayed - the selection persists in the

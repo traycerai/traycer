@@ -12,6 +12,7 @@ import type { ThemeDefinition } from "@/lib/themes/theme-definition";
 import { THEME_LIBRARY_UNREADABLE } from "@/lib/themes/theme-library-operations";
 import { useAccountLastPickStore } from "@/stores/composer/account-last-pick-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
+import { setWebApp } from "@/lib/mobile-app";
 import { useAccountSettingsSyncStore } from "@/stores/settings/account-settings-sync-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -98,6 +99,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setWebApp(false);
   for (const sync of running.splice(0)) sync.stop();
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -382,55 +384,61 @@ describe("account settings: changes after that", () => {
 });
 
 describe("account settings: another person, or nobody", () => {
-  it("forgets the first person's tour and pick for the second, and no more", async () => {
-    const pick = {
-      harnessId: "codex",
-      model: "gpt-5",
-      reasoningEffort: "high",
-      serviceTier: null,
-    } as const;
-    setMode("dark");
-    useSettingsStore.setState((state) => ({
-      notificationChimeSounds: {
-        ...state.notificationChimeSounds,
-        done: "none",
-      },
-    }));
-    useOnboardingStore.setState({ completedAt: 111 });
-    useAccountLastPickStore.setState({ pick });
-    await start("a", cloud);
-    await afterSendWait();
-    expect(cloud.settings).toMatchObject({
-      "tour.completedAt": 111,
-      "model.lastPick": pick,
-    });
-    running.splice(0)[0]?.stop();
-    const revision = cloud.revision;
-    const other = new StandInCloud();
-
-    for (let launch = 0; launch < 3; launch += 1) {
-      await start("b", other);
+  it.each(["website", "desktop"])(
+    "keeps the first person's choices out of a second account on the %s",
+    async (shell) => {
+      setWebApp(shell === "website");
+      const pick = {
+        harnessId: "codex",
+        model: "gpt-5",
+        reasoningEffort: "high",
+        serviceTier: null,
+      } as const;
+      setMode("dark");
+      useSettingsStore.setState((state) => ({
+        notificationChimeSounds: {
+          ...state.notificationChimeSounds,
+          done: "none",
+        },
+      }));
+      useOnboardingStore.setState({ completedAt: 111 });
+      useAccountLastPickStore.setState({ pick });
+      await start("a", cloud);
       await afterSendWait();
-      expect(useOnboardingStore.getState().completedAt).toBeNull();
-      expect(useAccountLastPickStore.getState().pick).toBeNull();
-      if (launch < 2) running.splice(0)[0]?.stop();
-    }
-    expect(settings().theme).toBe("dark");
-    expect(settings().notificationChimeSounds.done).toBe("none");
-    expect(other.merges).toEqual([]);
+      expect(cloud.settings).toMatchObject({
+        "tour.completedAt": 111,
+        "model.lastPick": pick,
+      });
+      running.splice(0)[0]?.stop();
+      const revision = cloud.revision;
+      const other = new StandInCloud();
 
-    useOnboardingStore.setState({ completedAt: 222 });
-    await afterSendWait();
-    expect(other.merges).toEqual([
-      [expect.objectContaining({ name: "tour.completedAt", value: 222 })],
-    ]);
+      for (let launch = 0; launch < 3; launch += 1) {
+        await start("b", other);
+        await afterSendWait();
+        expect(useOnboardingStore.getState().completedAt).toBe(
+          shell === "website" ? null : 111,
+        );
+        expect(useAccountLastPickStore.getState().pick).toBeNull();
+        if (launch < 2) running.splice(0)[0]?.stop();
+      }
+      expect(settings().theme).toBe("dark");
+      expect(settings().notificationChimeSounds.done).toBe("none");
+      expect(other.merges).toEqual([]);
 
-    running.splice(0)[0]?.stop();
-    await start("a", cloud);
-    await afterSendWait();
-    expect(useOnboardingStore.getState().completedAt).toBe(111);
-    expect(cloud.revision).toBe(revision);
-  });
+      useOnboardingStore.setState({ completedAt: 222 });
+      await afterSendWait();
+      expect(other.merges).toEqual([
+        [expect.objectContaining({ name: "tour.completedAt", value: 222 })],
+      ]);
+
+      running.splice(0)[0]?.stop();
+      await start("a", cloud);
+      await afterSendWait();
+      expect(useOnboardingStore.getState().completedAt).toBe(111);
+      expect(cloud.revision).toBe(revision);
+    },
+  );
 
   it("offers a tour finished before anybody signed in to the first person", async () => {
     useOnboardingStore.setState({ completedAt: 111 });
