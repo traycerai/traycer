@@ -630,13 +630,13 @@ function createEditAdapter(): DiffClickToEditAdapter {
       onTokenClick: vi.fn(),
       onTokenEnter: vi.fn(),
     },
-    diffOptions: {
+    diffOptions: () => ({
       enableTokenInteractionsOnWhitespace: true,
       onLineClick: vi.fn(),
       onLineEnter: vi.fn(),
       onTokenClick: vi.fn(),
       onTokenEnter: vi.fn(),
-    },
+    }),
     editStateKey: "diff-test",
     editorOptions: {},
     onKeyDownCapture: vi.fn(),

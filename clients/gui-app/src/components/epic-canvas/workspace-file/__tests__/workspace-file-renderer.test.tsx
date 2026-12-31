@@ -623,13 +623,13 @@ function createEditAdapter(
       onTokenClick: vi.fn(),
       onTokenEnter: vi.fn(),
     },
-    diffOptions: {
+    diffOptions: () => ({
       enableTokenInteractionsOnWhitespace: true,
       onLineClick: vi.fn(),
       onLineEnter: vi.fn(),
       onTokenClick: vi.fn(),
       onTokenEnter: vi.fn(),
-    },
+    }),
     editorOptions: {
       onChange: ({ file }) => {
         onChange(file.contents);

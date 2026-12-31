@@ -1,9 +1,15 @@
+import type { FileDiffMetadata } from "@pierre/diffs";
 import type { Editor } from "@pierre/diffs/edit";
+
+interface DisplayedRows {
+  readonly lines: readonly string[];
+  readonly index: number;
+}
 
 export interface DiffEditCaret {
   readonly lineNumber: number;
   readonly character: number;
-  readonly lineText?: string;
+  readonly rows?: DisplayedRows;
 }
 
 export type AttachedEditor = Editor<"file"> | Editor<"file-diff">;
@@ -28,24 +34,98 @@ export function getRegisteredDiffEditor(
   return attachedEditors.get(surfaceId);
 }
 
+// A partial patch stores hunks back to back. Only the rows within the
+// clicked hunk have continuous line numbers.
+export function displayedRows(
+  file: FileDiffMetadata,
+  lineNumber: number,
+): DisplayedRows | undefined {
+  if (!file.isPartial)
+    return lineNumber > file.additionLines.length
+      ? undefined
+      : { lines: file.additionLines, index: lineNumber - 1 };
+  const hunk = file.hunks.find(
+    (h) =>
+      lineNumber >= h.additionStart &&
+      lineNumber < h.additionStart + h.additionCount,
+  );
+  if (!hunk) return undefined;
+  return {
+    lines: file.additionLines.slice(
+      hunk.additionLineIndex,
+      hunk.additionLineIndex + hunk.additionCount,
+    ),
+    index: lineNumber - hunk.additionStart,
+  };
+}
+
+function uniqueMatches(
+  original: readonly string[],
+  lines: readonly string[],
+): Map<string, number | "missing" | "duplicate"> {
+  // Only lines unique on both sides can anchor the replacement. Index the
+  // displayed hunk and scan the seed once, even for a full rewrite.
+  const positions = new Map<string, number | "missing" | "duplicate">();
+  for (const line of original) {
+    if (line.trim() !== "")
+      positions.set(line, positions.has(line) ? "duplicate" : "missing");
+  }
+  for (const [index, line] of lines.entries()) {
+    const position = positions.get(line);
+    if (position !== undefined)
+      positions.set(line, position === "missing" ? index : "duplicate");
+  }
+  return positions;
+}
+
+function mapClickedRow(
+  rows: DisplayedRows,
+  lineNumber: number,
+  text: string,
+): number {
+  const lines = text.split(/\r?\n/);
+  const fallback = Math.min(lineNumber, lines.length);
+  const original = rows.lines.map((line) => line.replace(/\r?\n$/, ""));
+  const positions = uniqueMatches(original, lines);
+  const clicked = positions.get(original[rows.index]);
+  if (typeof clicked === "number") return clicked + 1;
+  let before: { index: number; match: number } | undefined;
+  let after: { index: number; match: number } | undefined;
+  for (const [index, line] of original.entries()) {
+    const match = positions.get(line);
+    if (typeof match !== "number") continue;
+    if (index < rows.index) before = { index, match };
+    else if (index > rows.index) {
+      after = { index, match };
+      break;
+    }
+  }
+  // Without an ordered match, retain the click's coordinates. A lone
+  // following anchor measures the offset backwards through a partial hunk.
+  if (before === undefined) {
+    if (after === undefined) return fallback;
+    return Math.max(1, after.match - (after.index - rows.index) + 1);
+  }
+  if (after !== undefined && before.match >= after.match) return fallback;
+  // Keep the offset within the changed block. A deleted row lands on the
+  // following line, or the last available row at the end of the document.
+  const target = before.match + rows.index - before.index;
+  return Math.min(target, after?.match ?? lines.length - 1) + 1;
+}
+
 export function focusDiffEditor(
   editor: AttachedEditor,
   caret: DiffEditCaret,
 ): void {
-  let { lineNumber } = caret;
-  const { lineText, character } = caret;
-  // The diff's file read can finish after a rewrite. Follow the clicked
-  // text only when it identifies one row. For an in-place replacement or
-  // duplicate text, keep the clicked coordinates rather than guessing a move.
-  if (lineText !== undefined && lineText.trim() !== "") {
-    const lines = editor.getText().split(/\r?\n/);
-    if (lines[lineNumber - 1] !== lineText) {
-      const match = lines.indexOf(lineText);
-      if (match !== -1 && match === lines.lastIndexOf(lineText))
-        lineNumber = match + 1;
-    }
-  }
-  editor.focus({ lineNumber, character, preventScroll: true });
+  const { lineNumber, character, rows } = caret;
+  editor.focus({
+    lineNumber:
+      rows === undefined
+        ? lineNumber
+        : mapClickedRow(rows, lineNumber, editor.getText()),
+    character,
+    preventScroll: true,
+  });
 }
 
 export function isDiffEditActivationGesture(

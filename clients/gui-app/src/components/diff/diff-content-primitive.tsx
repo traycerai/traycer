@@ -34,7 +34,10 @@ import {
   useDiffsDiffEditHighlightReady,
   useDiffsDiffHighlightReady,
 } from "@/components/diff/use-diff-highlight-ready";
-import type { DiffClickToEditAdapter } from "@/components/diff/use-diff-click-to-edit";
+import type {
+  DiffClickToEditAdapter,
+  DiffEditInteractions,
+} from "@/components/diff/use-diff-click-to-edit";
 import { EmptyOriginEditAffordance } from "@/components/diff/empty-origin-edit-affordance";
 
 const DIFF_FIND_UNSAFE_CSS = `
@@ -215,6 +218,17 @@ export function DiffContentPrimitive(
       ),
     );
   }, [parsedFileDiffs, privateKey, editOldFile, editNewFile, ignoreWhitespace]);
+  // Pierre forces a redraw when a callback changes. Bind clicks once to the
+  // exact patch being displayed, including while a new file read is pending.
+  const diffOptions = props.editAdapter?.diffOptions;
+  const interactiveFiles = useMemo(
+    () =>
+      fileDiffs.map((fileDiff) => ({
+        fileDiff,
+        options: diffOptions?.(fileDiff),
+      })),
+    [fileDiffs, diffOptions],
+  );
   const highlightReady = useDiffsDiffHighlightReady({
     fileDiffs,
     theme: themeName,
@@ -233,8 +247,10 @@ export function DiffContentPrimitive(
     props.editSession !== undefined && editHighlightReady;
 
   const pierreOverflow = resolvePierreOverflow(props.wordWrap);
-  const confirmedEmptyNewFile =
-    props.isEmptyFile && isConfirmedEmptyNewFileDiff(fileDiffs);
+  const confirmedEmptyNewFile = isConfirmedEmptyNewFileDiff(
+    props.isEmptyFile,
+    fileDiffs,
+  );
   // An empty file's `FileDiffMetadata` carries zero hunks, so it never
   // renders a clickable line/token - `emptyOriginAdapter` is the adapter to
   // activate through when that's true, or `null` when the affordance
@@ -266,7 +282,7 @@ export function DiffContentPrimitive(
           {renderDiffContentBody({
             loadDiffFiles,
             plainFileEditSession,
-            fileDiffs,
+            interactiveFiles,
             highlightReady,
             nonEmptyEditorReady,
             props,
@@ -301,9 +317,10 @@ function resolvePierreOverflow(wordWrap: boolean): "wrap" | "scroll" {
 
 // Only offer an empty-file click target if the model confirms the host's size hint.
 function isConfirmedEmptyNewFileDiff(
+  isEmptyFile: boolean,
   fileDiffs: ReadonlyArray<FileDiffMetadata>,
 ): boolean {
-  if (fileDiffs.length !== 1) return false;
+  if (!isEmptyFile || fileDiffs.length !== 1) return false;
   const fileDiff = fileDiffs[0];
   return (
     fileDiff.type === "new" &&
@@ -319,7 +336,10 @@ function renderDiffContentBody(args: {
   readonly plainFileEditSession: NonNullable<
     DiffContentPrimitiveProps["editSession"]
   > | null;
-  readonly fileDiffs: ReadonlyArray<FileDiffMetadata>;
+  readonly interactiveFiles: ReadonlyArray<{
+    fileDiff: FileDiffMetadata;
+    options: DiffEditInteractions | undefined;
+  }>;
   readonly highlightReady: boolean;
   readonly nonEmptyEditorReady: boolean;
   readonly props: DiffContentPrimitiveProps;
@@ -363,7 +383,7 @@ function renderDiffContentBody(args: {
       />
     );
   }
-  return args.fileDiffs.map((fileDiff) => (
+  return args.interactiveFiles.map(({ fileDiff, options }) => (
     <FileDiff
       key={fileDiff.name}
       fileDiff={fileDiff}
@@ -395,7 +415,7 @@ function renderDiffContentBody(args: {
         themeType: args.resolvedTheme,
         unsafeCSS: diffUnsafeCSS,
         loadDiffFiles: args.loadDiffFiles,
-        ...props.editAdapter?.diffOptions,
+        ...options,
       }}
     />
   ));

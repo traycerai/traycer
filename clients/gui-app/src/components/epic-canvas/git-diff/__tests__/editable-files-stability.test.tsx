@@ -9,6 +9,7 @@
  * mocked) and asserts the exported `editableFiles` references stay stable
  * across draft updates.
  */
+import { parseDiffFromFile } from "@pierre/diffs";
 import {
   afterEach,
   beforeEach,
@@ -177,7 +178,11 @@ async function activateEditing(result: {
   });
 
   await act(async () => {
-    result.current.editAdapter.diffOptions.onLineClick?.({
+    const file = parseDiffFromFile(null, {
+      name: "src/app.ts",
+      contents: state.worktreeContent,
+    });
+    result.current.editAdapter.diffOptions(file).onLineClick?.({
       type: "diff-line",
       annotationSide: "additions",
       lineType: "change-addition",
@@ -721,7 +726,11 @@ describe("useGitDiffEditing editableFiles stability", () => {
     });
 
     await act(async () => {
-      result.current.editAdapter.diffOptions.onLineClick?.({
+      const file = parseDiffFromFile(null, {
+        name: "src/app.ts",
+        contents: state.worktreeContent,
+      });
+      result.current.editAdapter.diffOptions(file).onLineClick?.({
         type: "diff-line",
         annotationSide: "additions",
         lineType: "change-addition",

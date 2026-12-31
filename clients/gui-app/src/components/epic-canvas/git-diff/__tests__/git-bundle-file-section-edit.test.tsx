@@ -19,7 +19,7 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { FileContents } from "@pierre/diffs";
+import { parseDiffFromFile, type FileContents } from "@pierre/diffs";
 
 import type { GitChangedFile, GitStage } from "@traycer/protocol/host";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -184,7 +184,11 @@ vi.mock("@/components/epic-canvas/git-diff/file-diff-content", () => ({
         <button
           type="button"
           onClick={() => {
-            props.editAdapter?.diffOptions.onLineClick?.({
+            const file = parseDiffFromFile(null, {
+              name: "src/app.ts",
+              contents: editorDocument,
+            });
+            props.editAdapter?.diffOptions(file).onLineClick?.({
               type: "diff-line",
               annotationSide: "additions",
               lineType: "change-addition",

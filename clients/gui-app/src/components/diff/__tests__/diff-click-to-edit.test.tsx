@@ -7,6 +7,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { parseDiffFromFile } from "@pierre/diffs";
 import { Editor } from "@pierre/diffs/edit";
 import {
   isDiffEditActivationGesture,
@@ -27,6 +28,11 @@ const preloadState = vi.hoisted(() => ({
 vi.mock("@/components/diff/diff-edit-provider-loader", () => ({
   preloadDiffEditProvider: () => preloadState.preload(),
 }));
+
+const displayed = parseDiffFromFile(null, {
+  name: "example.ts",
+  contents: "before\nclicked row\n3\n4\n5\n6\ntest",
+});
 
 type Activate = (
   request: DiffEditActivationRequest,
@@ -54,8 +60,8 @@ describe("click-to-edit adapter", () => {
 
     expect(result.current.fileOptions.onLineClick).toBeUndefined();
     expect(result.current.fileOptions.onTokenClick).toBeUndefined();
-    expect(result.current.diffOptions.onLineClick).toBeUndefined();
-    expect(result.current.diffOptions.onTokenClick).toBeUndefined();
+    expect(result.current.diffOptions(displayed).onLineClick).toBeUndefined();
+    expect(result.current.diffOptions(displayed).onTokenClick).toBeUndefined();
   });
 
   it("maps a token click to the nearest UTF-16 caret and deduplicates its line callback", () => {
@@ -71,7 +77,7 @@ describe("click-to-edit adapter", () => {
     });
 
     act(() => {
-      result.current.diffOptions.onTokenClick?.(
+      result.current.diffOptions(displayed).onTokenClick?.(
         {
           type: "token",
           side: "additions",
@@ -83,7 +89,7 @@ describe("click-to-edit adapter", () => {
         },
         event,
       );
-      result.current.diffOptions.onLineClick?.({
+      result.current.diffOptions(displayed).onLineClick?.({
         type: "diff-line",
         annotationSide: "additions",
         lineType: "change-addition",
@@ -99,6 +105,7 @@ describe("click-to-edit adapter", () => {
     expect(activate.mock.calls[0]?.[0].caret).toEqual({
       lineNumber: 7,
       character: 6,
+      rows: { index: 6, lines: displayed.additionLines },
     });
   });
 
@@ -140,10 +147,12 @@ describe("click-to-edit adapter", () => {
           token,
           new PointerEvent("click", { clientX: 10, clientY: 5 }),
         );
-        result.current.diffOptions.onTokenClick?.(
-          { ...token, side: "additions" },
-          new PointerEvent("click", { clientX: 10, clientY: 15 }),
-        );
+        result.current
+          .diffOptions(displayed)
+          .onTokenClick?.(
+            { ...token, side: "additions" },
+            new PointerEvent("click", { clientX: 10, clientY: 15 }),
+          );
       });
       expect(
         activate.mock.calls.map(([request]) => request.caret.character),
@@ -174,10 +183,12 @@ describe("click-to-edit adapter", () => {
         token,
         new PointerEvent("click", { metaKey: true }),
       );
-      result.current.diffOptions.onTokenClick?.(
-        { ...token, side: "additions" },
-        new PointerEvent("click", { ctrlKey: true }),
-      );
+      result.current
+        .diffOptions(displayed)
+        .onTokenClick?.(
+          { ...token, side: "additions" },
+          new PointerEvent("click", { ctrlKey: true }),
+        );
     });
     expect(measure).not.toHaveBeenCalled();
     expect(activate).not.toHaveBeenCalled();
@@ -197,25 +208,25 @@ describe("click-to-edit adapter", () => {
     };
 
     act(() => {
-      result.current.diffOptions.onLineClick?.({
+      result.current.diffOptions(displayed).onLineClick?.({
         ...base,
         annotationSide: "deletions",
         numberColumn: false,
         event: new PointerEvent("click", { button: 0 }),
       });
-      result.current.diffOptions.onLineClick?.({
+      result.current.diffOptions(displayed).onLineClick?.({
         ...base,
         annotationSide: "additions",
         numberColumn: true,
         event: new PointerEvent("click", { button: 0 }),
       });
-      result.current.diffOptions.onLineClick?.({
+      result.current.diffOptions(displayed).onLineClick?.({
         ...base,
         annotationSide: "additions",
         numberColumn: false,
         event: new PointerEvent("click", { button: 0, metaKey: true }),
       });
-      result.current.diffOptions.onLineClick?.({
+      result.current.diffOptions(displayed).onLineClick?.({
         ...base,
         annotationSide: "additions",
         numberColumn: false,
@@ -272,6 +283,81 @@ describe("click-to-edit adapter", () => {
     unregister();
   });
 
+  it.each([
+    {
+      name: "edited line after an insertion",
+      before: ["a", "b", "target", "c"],
+      after: ["new", "a", "b", "edited", "c"],
+      expected: 4,
+    },
+    {
+      name: "duplicate after a deletion",
+      before: ["drop", "b", "target", "c"],
+      after: ["b", "target", "c", "target"],
+      expected: 2,
+    },
+    {
+      name: "deleted line",
+      before: ["a", "b", "target", "c"],
+      after: ["new", "a", "b", "c"],
+      expected: 4,
+    },
+    {
+      name: "middle of a replaced block",
+      before: ["a", "b", "target", "c"],
+      after: ["x", "y", "a", "p", "q", "c"],
+      expected: 5,
+    },
+    {
+      name: "reordered anchors",
+      before: ["a", "b", "target", "c"],
+      after: ["c", "x", "y", "a", "b"],
+      expected: 3,
+    },
+    {
+      name: "rewrite without a shared line",
+      before: ["a", "b", "target", "c"],
+      after: ["w", "x", "y", "z"],
+      expected: 3,
+    },
+  ])("maps the caret for $name", async ({ before, after, expected }) => {
+    const { result } = renderHook(() =>
+      useDiffClickToEdit({
+        surfaceId: "rewritten",
+        enabled: true,
+        active: true,
+        onActivate: () => Promise.resolve({ kind: "activated" }),
+        onActivationError: vi.fn(),
+        onChange: vi.fn(),
+        onBlur: vi.fn(),
+        onSaveShortcut: vi.fn(),
+      }),
+    );
+    const editor = new Editor("file-diff", {});
+    vi.spyOn(editor, "getText").mockReturnValue(after.join("\r\n"));
+    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
+    const file = parseDiffFromFile(null, {
+      name: "example.ts",
+      contents: before.join("\n"),
+    });
+    const row = document.createElement("div");
+    row.textContent = "target";
+    act(() => {
+      result.current.diffOptions(file).onLineClick?.({
+        ...fileLine(3),
+        type: "diff-line",
+        annotationSide: "additions",
+        lineType: "change-addition",
+        lineElement: row,
+      });
+      result.current.editorOptions.onAttach?.(editor);
+    });
+    await act(async () => Promise.resolve());
+    expect(focus).toHaveBeenCalledWith(
+      expect.objectContaining({ lineNumber: expected }),
+    );
+  });
+
   it("follows a uniquely moved diff line when the file changes before attach", async () => {
     const { result } = renderHook(() =>
       useDiffClickToEdit({
@@ -296,7 +382,7 @@ describe("click-to-edit adapter", () => {
     token.textContent = "row";
     row.append("clicked ", token);
     act(() => {
-      result.current.diffOptions.onTokenClick?.(
+      result.current.diffOptions(displayed).onTokenClick?.(
         {
           type: "token",
           side: "additions",

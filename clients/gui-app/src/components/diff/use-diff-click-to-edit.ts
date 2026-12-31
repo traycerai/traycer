@@ -9,9 +9,10 @@ import {
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import type { FileContents } from "@pierre/diffs";
+import type { FileContents, FileDiffMetadata } from "@pierre/diffs";
 import type { FileDiffProps, FileOptions } from "@pierre/diffs/react";
 import {
+  displayedRows,
   focusDiffEditor,
   getRegisteredDiffEditor,
   isDiffEditActivationGesture,
@@ -59,6 +60,15 @@ export interface DiffEditorOptions {
   readonly onBlur?: () => void;
 }
 
+export type DiffEditInteractions = Pick<
+  DiffInteractionOptions,
+  | "enableTokenInteractionsOnWhitespace"
+  | "onLineClick"
+  | "onLineEnter"
+  | "onTokenClick"
+  | "onTokenEnter"
+>;
+
 export interface DiffClickToEditAdapter {
   readonly fileOptions: Pick<
     FileOptions<undefined, undefined>,
@@ -68,14 +78,7 @@ export interface DiffClickToEditAdapter {
     | "onTokenClick"
     | "onTokenEnter"
   >;
-  readonly diffOptions: Pick<
-    DiffInteractionOptions,
-    | "enableTokenInteractionsOnWhitespace"
-    | "onLineClick"
-    | "onLineEnter"
-    | "onTokenClick"
-    | "onTokenEnter"
-  >;
+  readonly diffOptions: (file: FileDiffMetadata) => DiffEditInteractions;
   readonly editStateKey: string;
   readonly editorOptions: DiffEditorOptions;
   readonly onKeyDownCapture: (event: KeyboardEvent<HTMLElement>) => void;
@@ -230,51 +233,53 @@ export function useDiffClickToEdit(props: {
     };
   }, [activate, preloadIfEnabled, props.enabled]);
 
-  const diffOptions = useMemo<DiffClickToEditAdapter["diffOptions"]>(() => {
-    if (!props.enabled) return {};
-    return {
-      enableTokenInteractionsOnWhitespace: true,
-      onLineEnter: (event) => {
-        if (event.annotationSide === "additions") preloadIfEnabled();
-      },
-      onTokenEnter: (token) => {
-        if (token.side === "additions") preloadIfEnabled();
-      },
-      onTokenClick: (token, event) => {
-        seenTokenEventsRef.current?.add(event);
-        if (token.side !== "additions") return;
-        activate(event, () => ({
-          lineNumber: token.lineNumber,
-          lineText:
-            token.tokenElement.closest("[data-line]")?.textContent ?? undefined,
-          character: resolveTokenCaretCharacter({
-            clientX: event.clientX,
-            clientY: event.clientY,
-            lineCharEnd: token.lineCharEnd,
-            lineCharStart: token.lineCharStart,
-            tokenElement: token.tokenElement,
-          }),
-        }));
-      },
-      onLineClick: (event) => {
-        if (
-          seenTokenEventsRef.current?.has(event.event) === true ||
-          event.numberColumn ||
-          event.annotationSide !== "additions"
-        ) {
-          return;
-        }
-        activate(event.event, () => ({
-          lineNumber: event.lineNumber,
-          lineText: event.lineElement.textContent,
-          character: resolveLineCaretCharacter({
-            clientX: event.event.clientX,
-            lineElement: event.lineElement,
-          }),
-        }));
-      },
-    };
-  }, [activate, preloadIfEnabled, props.enabled]);
+  const diffOptions = useCallback<DiffClickToEditAdapter["diffOptions"]>(
+    (file) => {
+      if (!props.enabled) return {};
+      return {
+        enableTokenInteractionsOnWhitespace: true,
+        onLineEnter: (event) => {
+          if (event.annotationSide === "additions") preloadIfEnabled();
+        },
+        onTokenEnter: (token) => {
+          if (token.side === "additions") preloadIfEnabled();
+        },
+        onTokenClick: (token, event) => {
+          seenTokenEventsRef.current?.add(event);
+          if (token.side !== "additions") return;
+          activate(event, () => ({
+            lineNumber: token.lineNumber,
+            rows: displayedRows(file, token.lineNumber),
+            character: resolveTokenCaretCharacter({
+              clientX: event.clientX,
+              clientY: event.clientY,
+              lineCharEnd: token.lineCharEnd,
+              lineCharStart: token.lineCharStart,
+              tokenElement: token.tokenElement,
+            }),
+          }));
+        },
+        onLineClick: (event) => {
+          if (
+            seenTokenEventsRef.current?.has(event.event) === true ||
+            event.numberColumn ||
+            event.annotationSide !== "additions"
+          ) {
+            return;
+          }
+          activate(event.event, () => ({
+            lineNumber: event.lineNumber,
+            rows: displayedRows(file, event.lineNumber),
+            character: resolveLineCaretCharacter({
+              clientX: event.event.clientX,
+              lineElement: event.lineElement,
+            }),
+          }));
+        },
+      };
+    },
+    [activate, preloadIfEnabled, props.enabled],
+  );
 
   const editorOptions = useMemo<DiffEditorOptions>(
     () => ({
