@@ -1181,6 +1181,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    */
   refreshHostFleet(): Promise<FleetRefreshOutcome>;
 
+  /** Native in-process directory feed. Desktop pushes and dev loopback have separate lifetimes. */
+  readonly nativeHostListings?: NativeHostListings | undefined;
+
   /**
    * Whether the selection authority's fleet already stands on THIS listing:
    * the very response object this runner host's own `listRegisteredHosts`
@@ -1190,10 +1193,6 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * "Couldn't load your hosts" because a second read of the same registry
    * failed.
    *
-   * An in-process read overtaken by a later fleet read answers "routes-only".
-   * Its status may refresh matching targets, but it cannot supply membership,
-   * teach keys or replace the launch list.
-   *
    * The proof is per listing and never outlives its identity: any other
    * response object, including a later listing or a structured clone of this
    * one, answers `false`, as does every listing once the identity generation
@@ -1202,7 +1201,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * returns and answers `false`, which keeps the directory on
    * `refreshHostFleet` exactly as before.
    */
-  fleetHoldsListing(listing: HostListResponse): boolean | "routes-only";
+  fleetHoldsListing(listing: HostListResponse): boolean;
 
   /**
    * Subscribes to the shell's own registry reads, when the shell OWNS the
@@ -1703,6 +1702,15 @@ export type FleetRefreshOutcome =
   | { readonly kind: "published" }
   | { readonly kind: "unavailable" }
   | { readonly kind: "superseded" };
+
+export interface NativeHostListings {
+  started(): number;
+  current(
+    identity: string,
+    bearer: string,
+  ): { readonly read: number; readonly response: HostListResponse } | null;
+  subscribe(listener: () => void): () => void;
+}
 
 /**
  * One shell-owned registry read, delivered to a consumer that would otherwise

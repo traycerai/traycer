@@ -63,7 +63,8 @@ import { isMobileApp } from "@/lib/mobile-app";
  *
  * A listing the runner host acknowledges its selection fleet already holds
  * (`IRunnerHost.fleetHoldsListing`, asked of this very response) is
- * `hosts-in-fleet`. An overtaken listing can only refresh known routes.
+ * `hosts-in-fleet`. The native runner publishes a held listing directly.
+ * Its return settles the request without installing the same rows twice.
  *
  * A thrown network error becomes `failed` so
  * `HostDirectoryService.refresh()` retains the last-known remote entries
@@ -108,20 +109,26 @@ export function buildDefaultRemoteFetcher(
           live.credentialGeneration === era.credentialGeneration
         );
       };
-      const pinned = await applyHostKeyPinsGuarded(
-        response.hosts,
-        () =>
-          current() && runnerHost.fleetHoldsListing(response) !== "routes-only",
-      );
+      if (runnerHost.nativeHostListings) {
+        if (!current()) throw new SupersededAuthEraError();
+        if (runnerHost.fleetHoldsListing(response))
+          return { kind: "published" };
+        // A failed credential reread or filtered response needs reconciliation.
+        return {
+          kind: "hosts",
+          entries: response.hosts.map((item) =>
+            hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
+          ),
+        };
+      }
+      const pinned = await applyHostKeyPinsGuarded(response.hosts, current);
       if (!current()) throw new SupersededAuthEraError();
-      if (runnerHost.fleetHoldsListing(response) !== "routes-only")
-        pinned.notify();
+      pinned.notify();
       if (!current()) throw new SupersededAuthEraError();
       const entries = pinned.hosts.map((item) =>
         hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
       );
       const fleet = runnerHost.fleetHoldsListing(response);
-      if (fleet === "routes-only") return { kind: "routes-only", entries };
       if (isMobileApp() && era.identity !== null) {
         rememberHosts(era.identity, pinned.hosts);
       }
@@ -195,8 +202,38 @@ export function createAuthBoundHostDirectory(
   options: AuthBoundHostDirectoryOptions,
 ): HostDirectoryService {
   const { auth, runnerHost } = options;
+  const native =
+    options.remoteFetcher === null ? runnerHost.nativeHostListings : undefined;
   return new HostDirectoryService({
     runnerHost,
+    startNative: native
+      ? (directory) => {
+          let active = true;
+          const publish = () => {
+            const current = auth.currentNativeListing();
+            if (!active || !current) return;
+            directory.publishNativeListing(
+              auth.currentAuthEra(),
+              current.read,
+              current.response.hosts,
+            );
+          };
+          let stop: (() => void) | undefined;
+          // Take the old account seed before a replay can replace it on disk.
+          void seedRememberedHosts(auth, runnerHost, directory).then(() => {
+            if (!active) return;
+            stop = native.subscribe(publish);
+            publish();
+          });
+          return {
+            pendingRead: () => auth.pendingNativeRead,
+            dispose() {
+              active = false;
+              stop?.();
+            },
+          };
+        }
+      : null,
     remoteFetcher:
       options.remoteFetcher ?? buildDefaultRemoteFetcher(auth, runnerHost),
     localHostIdSeeder: options.localHostIdSeeder,

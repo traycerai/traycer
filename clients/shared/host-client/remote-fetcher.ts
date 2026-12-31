@@ -834,8 +834,6 @@ export type RemoteHostFetcher = (
  * (possibly empty) hosts result apart from a legitimate sign-out clear and a
  * transient failure instead of collapsing all three into an empty list:
  *  - `hosts`      — a genuine registry result; replaces `remoteEntries`.
- *  - `routes-only` — an overtaken listing can refresh status for existing
- *                   matching targets, without adding or removing any rows.
  *  - `hosts-in-fleet` — the same as `hosts`, for a listing the runner host acknowledged
  *                   its selection fleet already stands on
  *                   (`IRunnerHost.fleetHoldsListing`): the directory concludes
@@ -847,6 +845,7 @@ export type RemoteHostFetcher = (
  *  - `failed`     — transport/timeout/non-ok/parse failure; the directory
  *                   must retain its last-known `remoteEntries` instead of
  *                   wiping them and unbinding an active remote selection.
+ *  - `published` — the native runner delivered this list directly to the directory.
  *  - `not-asked`  — the fetcher sent nothing: the credential the refresh was
  *                   issued for may not be spent yet (its verdict is still
  *                   being projected) or is no longer the live one. Not an
@@ -855,10 +854,6 @@ export type RemoteHostFetcher = (
  *                   wait (the verdict, the newer era) refreshes on its own.
  */
 export type RemoteHostFetchOutcome =
-  | {
-      readonly kind: "routes-only";
-      readonly entries: readonly RemoteHostDirectoryEntry[];
-    }
   | { readonly kind: "hosts"; readonly entries: readonly HostDirectoryEntry[] }
   | {
       readonly kind: "hosts-in-fleet";
@@ -866,6 +861,7 @@ export type RemoteHostFetchOutcome =
     }
   | { readonly kind: "signed-out" }
   | { readonly kind: "failed" }
+  | { readonly kind: "published" }
   | { readonly kind: "not-asked" };
 
 export const fetchRemoteHosts: RemoteHostFetcher = async () => {

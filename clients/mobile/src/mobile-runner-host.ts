@@ -143,7 +143,6 @@ import {
 import {
   applyHostKeyPinsGuarded,
   isHostKeyRowAdmitted,
-  sameHostStaticKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   updateHostVersionPolicyViaHttp,
@@ -186,6 +185,7 @@ import type {
   PushPermissionState,
   PushRegistrationState,
   PushSeverity,
+  NativeHostListings,
   RegisteredHostsChange,
   StoredAuthTokens,
   StoredCredentials,
@@ -330,31 +330,25 @@ export interface FleetHostRow {
 }
 
 type MobileFleetRead = {
+  readonly response?: HostListResponse;
   readonly candidate?: ListCheckCandidate<HostListResponse>;
   readonly rows: readonly FleetHostRow[];
   readonly registryHostIds: readonly string[] | null;
 };
 
-/** A late answer may refresh status only for the same established target. */
-function refreshListingStatus(
-  current: HostListResponse,
-  late: HostListResponse,
-): HostListResponse {
-  const byId = new Map(late.hosts.map((host) => [host.hostId, host]));
-  return {
-    hosts: current.hosts.map((host) => {
-      const row = byId.get(host.hostId);
-      if (
-        !row ||
-        row.owner?.kind !== host.owner?.kind ||
-        row.owner?.id !== host.owner?.id ||
-        (row.pqPublicKey ?? null) !== (host.pqPublicKey ?? null) ||
-        !sameHostStaticKey(host.hostId, host.publicKey, row.publicKey)
-      )
-        return host;
-      return { ...host, status: row.status };
-    }),
-  };
+type AdmittedRead =
+  | Exclude<HostRegistryResult, { kind: "ok" }>
+  | (Extract<HostRegistryResult, { kind: "ok" }> & {
+      readonly registryHostIds: readonly string[];
+    });
+
+function admittedListing(response: HostListResponse): HostListResponse {
+  const hosts = response.hosts.filter((host) =>
+    isHostKeyRowAdmitted(host.hostId, host.publicKey, host.pqPublicKey ?? null),
+  );
+  return hosts.length === response.hosts.length
+    ? response
+    : { ...response, hosts };
 }
 
 /** The fleet rows one registry listing describes. */
@@ -670,18 +664,12 @@ export class MobileRunnerHost implements IRunnerHost {
     count: PHONE_BASE_COUNT,
   });
   private fleetReadFailedGeneration: number | null = null;
-  // Keep the read order with the exact response until its last consumer.
-  // Another fleet read can start even after listRegisteredHosts resolves.
-  private readonly listings = new WeakMap<
-    HostListResponse,
-    { read: number; generation: number; adopted: boolean }
-  >();
-  // A failed or outstanding read cannot displace an admitted listing. Keep
-  // the full registry rows even when their selection routes compare equal.
+  readonly nativeHostListings: NativeHostListings | undefined;
+  private readonly listingListeners = new Set<() => void>();
   private latestListing: {
     readonly read: number;
+    readonly generation: number;
     readonly response: HostListResponse;
-    readonly registryHostIds: readonly string[];
   } | null = null;
   // Mobile runs the same selection engine as desktop in this window.
   // With no local host it can use a remote computer or the configured pool.
@@ -720,6 +708,31 @@ export class MobileRunnerHost implements IRunnerHost {
     this.relayBaseUrl = options.relayBaseUrl;
     this.poolBaseUrl = options.poolBaseUrl;
     this.fleetHostIds = options.fleetHostIds;
+    if (this.fleetHostIds === null) {
+      this.nativeHostListings = {
+        started: () => this.fleetReadsStarted,
+        current: (identity, bearer) => {
+          const latest = this.latestListing;
+          const live = this.selectionIdentity.current();
+          if (
+            !latest ||
+            latest.generation !== live.generation ||
+            identity !== live.identityKey ||
+            !this.mobileTokenStore.matches(identity, bearer)
+          )
+            return null;
+          return {
+            read: latest.read,
+            response: admittedListing(latest.response),
+          };
+        },
+        subscribe: (listener) => {
+          this.recheckSeededRoutes();
+          this.listingListeners.add(listener);
+          return () => this.listingListeners.delete(listener);
+        },
+      };
+    }
     this.linkCodeScanner = options.linkCodeScanner;
     this.deviceDescriber = options.deviceDescriber;
     this.linkLoginDeepLinks = options.linkLoginDeepLinks;
@@ -754,6 +767,7 @@ export class MobileRunnerHost implements IRunnerHost {
       const version = this.mobileTokenStore.credentialVersion();
       if (version === observedCredentialVersion) return;
       observedCredentialVersion = version;
+      this.latestListing = null;
       this.listChecks.clear();
       const snapshot = this.selectionFleet.snapshot();
       if (snapshot.registryComplete === true) {
@@ -907,12 +921,7 @@ export class MobileRunnerHost implements IRunnerHost {
       return { kind: "published" };
     }
     this.settleListing(read, fleetRead.candidate);
-    this.publishFleetRead(
-      read,
-      identity.generation,
-      fleetRead.rows,
-      fleetRead.registryHostIds,
-    );
+    this.publishFleetRead(read, identity.generation, fleetRead);
     return { kind: "published" };
   }
 
@@ -921,20 +930,46 @@ export class MobileRunnerHost implements IRunnerHost {
     return this.fleetReadsStarted;
   }
 
-  /**
-   * Publishes one read's rows, unless a LATER-started read has already
-   * published: publishing the older rows over the newer would make the fleet,
-   * and the pick made from it, depend on which response came back last rather
-   * than on which was read last. Rows equal to the published fleet publish
-   * nothing, so a poll that changes nothing costs the authority nothing.
-   */
+  // Startup may have recovered a key after the fleet's first answer. Retire
+  // any now-unusable route without claiming a new observation of membership.
+  private recheckSeededRoutes(): void {
+    const latest = this.latestListing;
+    if (!latest) return;
+    const listing = admittedListing(latest.response);
+    if (listing === latest.response) return;
+    const current = this.selectionFleet.snapshot();
+    const admitted = new Set(listing.hosts.map((host) => host.hostId));
+    const hosts = current.hosts.filter((host) => admitted.has(host.hostId));
+    if (hosts.length !== current.hosts.length)
+      this.selectionFleet.publishRegistry(
+        current.identityGeneration,
+        null,
+        hosts,
+        current.registryComplete ? (current.registryHostIds ?? []) : null,
+      );
+  }
+
+  /** A later successful start supersedes this read, even if routes compare equal. */
   private publishFleetRead(
     read: number,
     generation: number,
-    rows: readonly FleetHostRow[],
-    registryHostIds: readonly string[] | null,
+    result: MobileFleetRead,
   ): void {
     if (read < this.newestPublishedFleetRead) return;
+    const { response } = result;
+    if (response) this.latestListing = { read, generation, response };
+    this.publishRoutes(read, generation, result);
+    // Equal routes can hide changed keys, labels, or the first confirmed empty list.
+    if (response && this.latestListing?.response === response) {
+      for (const listener of this.listingListeners) listener();
+    }
+  }
+
+  private publishRoutes(
+    read: number,
+    generation: number,
+    { rows, registryHostIds }: MobileFleetRead,
+  ): void {
     this.newestPublishedFleetRead = read;
     this.fleetReadFailedGeneration = null;
     const hosts = rows
@@ -1030,14 +1065,15 @@ export class MobileRunnerHost implements IRunnerHost {
         return "discarded";
       return null;
     }
-    if (this.latestListing?.read !== read) {
+    if (this.isLateListing(read)) {
       result.candidate?.discard();
       return "discarded";
     }
     return {
       candidate: result.candidate,
       rows: fleetRowsOfListing(result.response),
-      registryHostIds: this.latestListing.registryHostIds,
+      registryHostIds: result.registryHostIds,
+      response: result.response,
     };
   }
 
@@ -1085,20 +1121,29 @@ export class MobileRunnerHost implements IRunnerHost {
         ? "registry-directory:ring"
         : (trigger ?? "phone-directory:user-action"),
     );
-    let adopted = false;
     if (result.kind === "ok") {
       try {
         if (this.fleetHostIds === null) {
-          adopted = await this.adoptListing(
+          await this.adoptListing(
             read,
             identity,
             bearerToken,
-            result.response,
+            result,
             credentialVersion,
-            result.candidate,
           );
         } else {
           this.settleListing(read, result.candidate);
+          if (
+            !this.isLateListing(read) &&
+            this.selectionIdentity.current().generation ===
+              identity.generation &&
+            this.mobileTokenStore.credentialVersion() === credentialVersion
+          )
+            this.latestListing = {
+              read,
+              generation: identity.generation,
+              response: result.response,
+            };
         }
       } finally {
         result.candidate?.discard();
@@ -1111,25 +1156,12 @@ export class MobileRunnerHost implements IRunnerHost {
       return { kind: "network-error" };
     if (result.kind !== "ok") return result;
     const latest = this.latestListing;
-    const listing =
-      latest && read < latest.read
-        ? refreshListingStatus(latest.response, result.response)
-        : result.response;
-    const hosts = listing.hosts.filter((host) =>
-      isHostKeyRowAdmitted(
-        host.hostId,
-        host.publicKey,
-        host.pqPublicKey ?? null,
+    return {
+      kind: "ok",
+      response: admittedListing(
+        latest && latest.read > read ? latest.response : result.response,
       ),
-    );
-    const whole = hosts.length === listing.hosts.length;
-    const response = whole ? listing : { ...listing, hosts };
-    this.listings.set(response, {
-      read,
-      generation: identity.generation,
-      adopted: adopted && whole,
-    });
-    return { kind: "ok", response };
+    };
   }
 
   private isLateListing(read: number): boolean {
@@ -1152,7 +1184,7 @@ export class MobileRunnerHost implements IRunnerHost {
     order: number,
     consumer: "fleet" | "directory",
     read: ListRead,
-  ): Promise<HostRegistryResult> {
+  ): Promise<AdmittedRead> {
     const isCurrent = (): boolean => {
       const live = this.selectionIdentity.current();
       return (
@@ -1208,19 +1240,17 @@ export class MobileRunnerHost implements IRunnerHost {
         () => isCurrent() && !this.isLateListing(order),
       );
       if (!isCurrent()) return { kind: "network-error" };
-      admitted.notify();
+      if (!this.isLateListing(order)) admitted.notify();
       if (!isCurrent()) return { kind: "network-error" };
       listVolume.note("hosts", "accepted");
       const response = { ...result.response, hosts: admitted.hosts };
-      if (this.latestListing === null || order > this.latestListing.read) {
-        this.latestListing = {
-          read: order,
-          response,
-          registryHostIds: result.response.hosts.map((host) => host.hostId),
-        };
-      }
       delivered = true;
-      return { kind: "ok", response, candidate: result.candidate };
+      return {
+        kind: "ok",
+        response,
+        candidate: result.candidate,
+        registryHostIds: result.response.hosts.map((host) => host.hostId),
+      };
     } finally {
       if (!delivered) result.candidate?.discard();
     }
@@ -1236,17 +1266,16 @@ export class MobileRunnerHost implements IRunnerHost {
     read: number,
     identity: { identityKey: string | null; generation: number },
     bearerToken: string,
-    response: HostListResponse,
+    result: Extract<AdmittedRead, { kind: "ok" }>,
     credentialVersion: number,
-    candidate: ListCheckCandidate<HostListResponse> | undefined,
-  ): Promise<boolean> {
+  ): Promise<void> {
     let storedUserId: string | null;
     try {
       const stored = await this.tokenStore.get();
       storedUserId =
         stored !== null && stored.token === bearerToken ? stored.user.id : null;
     } catch {
-      return false;
+      return;
     }
     if (
       storedUserId === null ||
@@ -1254,24 +1283,25 @@ export class MobileRunnerHost implements IRunnerHost {
       this.selectionIdentity.current().generation !== identity.generation ||
       this.mobileTokenStore.credentialVersion() !== credentialVersion
     ) {
-      return false;
+      return;
     }
-    this.settleListing(read, candidate);
-    if (this.latestListing?.read !== read) return false;
-    this.publishFleetRead(
-      read,
-      identity.generation,
-      fleetRowsOfListing(response),
-      this.latestListing.registryHostIds,
-    );
-    return true;
+    this.settleListing(read, result.candidate);
+    if (this.isLateListing(read)) return;
+    this.publishFleetRead(read, identity.generation, {
+      rows: fleetRowsOfListing(result.response),
+      registryHostIds: result.registryHostIds,
+      response: result.response,
+    });
   }
 
-  fleetHoldsListing(listing: HostListResponse): boolean | "routes-only" {
-    const state = this.listings.get(listing);
-    if (state?.generation !== this.selectionIdentity.current().generation)
-      return false;
-    return this.isLateListing(state.read) ? "routes-only" : state.adopted;
+  fleetHoldsListing(listing: HostListResponse): boolean {
+    const latest = this.latestListing;
+    return (
+      this.nativeHostListings !== undefined &&
+      latest?.response === listing &&
+      latest.generation === this.selectionIdentity.current().generation &&
+      admittedListing(listing) === listing
+    );
   }
 
   listUserSessions(
