@@ -10111,23 +10111,57 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
+    function startSpace(): SuppressedLatch {
+      const mounted = mountSuppressibleLatch();
+      detachThenSuppress(mounted);
+      mounted.setSuppressed(false);
+      const { node } = mounted;
+      shim.setGeometry(node, { scrollTop: 600 });
+      fireNativeScroll(node);
+      mounted.latch().noteReaderGesture({
+        direction: "toward-end",
+        freezeInFlightScroll: true,
+        publishesReaderPosition: true,
+        smooth: true,
+        keyEndScrollTop: 1000,
+        stepPx: 437,
+      });
+      return mounted;
+    }
+
+    it.each(["before", "after"] as const)(
+      "a settled signal %s the first list-only scroll report during Space",
+      (when) => {
+        const mounted = startSpace();
+        const { node, listRef } = mounted;
+        const settle = () =>
+          node.dispatchEvent(
+            new CustomEvent("legend-list-scroller-settled", {
+              detail: "scroll",
+            }),
+          );
+        // A leftover scrollend at the starting offset belongs to the previous gesture.
+        if (when === "before") {
+          fireNativeScroll(node);
+          settle();
+        }
+        listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + 100);
+        fireAnnouncedListAdjust(node, { scrollTop: 700, scrollHeight: 1600 });
+        fireNativeScroll(node);
+        if (when === "after") settle();
+        shim.setGeometry(node, { scrollTop: 1100 });
+        fireNativeScroll(node);
+        expect(mounted.onFollowIntentChange.mock.calls).toEqual(
+          when === "before" ? [[true]] : [],
+        );
+      },
+    );
+
     it.each(["land", "settle", "app", "resize", "stream", "page"] as const)(
       "decides a smooth key step after an intermediate report and %s",
       (change) => {
-        const mounted = mountSuppressibleLatch();
-        detachThenSuppress(mounted);
-        mounted.setSuppressed(false);
+        const mounted = startSpace();
         const { node, listRef } = mounted;
-        shim.setGeometry(node, { scrollTop: 600 });
-        fireNativeScroll(node);
-        mounted.latch().noteReaderGesture({
-          direction: "toward-end",
-          freezeInFlightScroll: true,
-          publishesReaderPosition: true,
-          smooth: true,
-          keyEndScrollTop: 1000,
-          stepPx: 437,
-        });
         shim.setGeometry(node, { scrollTop: 650 });
         fireNativeScroll(node);
         expect(mounted.onFollowIntentChange).not.toHaveBeenCalled();

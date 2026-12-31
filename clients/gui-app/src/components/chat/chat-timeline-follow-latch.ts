@@ -796,9 +796,36 @@ interface ReaderEndTracking {
   readonly unreadRowSize: UnreadRowSize;
 }
 
+// Space owns a native animation even when it stops short, or the list
+// is still settling an earlier touch.
+interface SpaceGlide {
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+  reported: boolean;
+}
+
+function spaceGlideFor(
+  intent: ChatTimelineReaderGestureIntent,
+  node: HTMLElement | undefined,
+  geometry: ChatTimelineScrollGeometry | null,
+): SpaceGlide | null {
+  if (
+    !intent.smooth ||
+    !node ||
+    !geometry ||
+    !canReaderGestureMove(geometry, intent.direction)
+  )
+    return null;
+  return {
+    top: geometry.scrollTop,
+    width: node.clientWidth,
+    height: geometry.clientHeight,
+    reported: false,
+  };
+}
+
 interface ReaderEndCandidate {
-  /** Space can send many scroll reports for one step to the end. */
-  readonly smooth: boolean;
   /** A remeasurement invalidated the old target before the step landed. */
   readonly lostRow?: true;
   readonly shorterBottom?: number;
@@ -1907,7 +1934,6 @@ function readerEndOffset(
  *  reattaches only at the live strict end (`reconcileStrictBottom`). */
 function readerEndCandidateFor(input: {
   readonly stepPx?: number | undefined;
-  readonly smooth?: boolean | undefined;
   readonly direction: ChatTimelineReaderScrollDirection;
   readonly geometry: ChatTimelineScrollGeometry | null;
   readonly arm: ArmedReaderDeparture;
@@ -1930,11 +1956,6 @@ function readerEndCandidateFor(input: {
     readerGestureGeneration: input.readerGestureGeneration,
     viewportAtGesture: geometry.clientHeight,
     stepPx: input.stepPx,
-    smooth:
-      input.smooth === true &&
-      input.stepPx !== undefined &&
-      geometry.scrollTop < maxScrollTop(geometry) &&
-      geometry.scrollTop + input.stepPx >= maxScrollTop(geometry),
     scrollTopAtGesture: input.accountedOrigin ?? geometry.scrollTop,
     end: input.tailOutside
       ? null
@@ -1998,37 +2019,50 @@ function stepCoversShorterEnd(
   );
 }
 
-function readerEndArrivalProven(input: {
+interface ReaderEndObservation {
   readonly candidate: ReaderEndCandidate | null;
   readonly geometry: ChatTimelineScrollGeometry;
   readonly list: LegendListRef | null;
   readonly generation: number;
-  readonly travel: ReaderAnchorTravel | null;
-}): boolean {
-  const { candidate, geometry, list, generation, travel } = input;
-  if (
-    candidate === null ||
-    readerEndCandidateMet(candidate, geometry, list, generation) !== "met"
-  )
+  readonly glide: SpaceGlide | null;
+}
+
+function readerEndArrivalProven(
+  input: ReaderEndObservation & { readonly travel: ReaderAnchorTravel | null },
+): boolean {
+  const { candidate, travel } = input;
+  if (candidate === null || readerEndCandidateMet(input) !== "met")
     return false;
   if (candidate.reached) return true;
   if (travel?.kind !== "gesture" || travel.accountedTop === null) return false;
-  return readerTravelReachedEnd(candidate, geometry, list, travel.accountedTop);
+  return readerTravelReachedEnd(candidate, input, travel.accountedTop);
+}
+
+// A DOM rect can drift by a fraction of a pixel during Space, even with
+// unchanged rows. Compare the translated end and the travel to it in the
+// same whole CSS pixels as scrollHeight.
+function candidateEndShift(
+  list: LegendListRef | null,
+  end: ReaderEndTracking,
+  glide: SpaceGlide | null,
+): number | null {
+  const shift = readerEndShift(list, end);
+  return glide && shift !== null ? Math.round(shift) : shift;
 }
 
 function readerTravelReachedEnd(
   candidate: ReaderEndCandidate,
-  geometry: ChatTimelineScrollGeometry,
-  list: LegendListRef | null,
+  observation: ReaderEndObservation,
   accountedTop: number,
 ): boolean {
+  const { geometry, list, glide } = observation;
   const residual = geometry.scrollTop - accountedTop;
   if (stepCoversShorterEnd(candidate, geometry)) return residual > 0;
   if (landedOnShorterRange(candidate, geometry))
     return residual > 0 && accountedTop === candidate.scrollTopAtGesture;
   if (candidate.end === null)
     return residual > CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
-  const shift = readerEndShift(list, candidate.end);
+  const shift = candidateEndShift(list, candidate.end, glide);
   if (shift === null) return false;
   // Only movement shared by the target and accounted origin translates both
   // into the same frame. Unrelated list writes cannot reduce required travel.
@@ -2073,21 +2107,16 @@ function readerTravelReachedEnd(
  *  it would let a row that returns to the size it was - a block collapsed
  *  and reopened - read as an arrival on the next observation. */
 function readerEndCandidateMet(
-  candidate: ReaderEndCandidate | null,
-  geometry: ChatTimelineScrollGeometry,
-  list: LegendListRef | null,
-  readerGestureGeneration: number,
+  observation: ReaderEndObservation,
 ): "met" | "short" | "unreadable" {
-  if (
-    candidate === null ||
-    candidate.readerGestureGeneration !== readerGestureGeneration
-  ) {
+  const { candidate, geometry, list, generation, glide } = observation;
+  if (!candidate || candidate.readerGestureGeneration !== generation) {
     return "short";
   }
   if (candidate.reached) return "met";
   // A smooth step can still be travelling when the reply grows past its
   // destination. Passing the old end partway through is not a landing.
-  if (candidate.smooth) {
+  if (glide) {
     const end =
       list === null
         ? maxScrollTop(geometry)
@@ -2103,7 +2132,7 @@ function readerEndCandidateMet(
   )
     return "met";
   if (candidate.lostRow) return "short";
-  const shift = readerEndShift(list, candidate.end);
+  const shift = candidateEndShift(list, candidate.end, glide);
   if (shift === null) return "unreadable";
   return geometry.scrollTop >=
     readerEndOffset(candidate.end, geometry, shift) -
@@ -3076,9 +3105,12 @@ export function useChatTimelineFollowLatch(
   const typedFieldRef = useRef<TypedField | null>(null);
   const readerEndCandidateRef = useRef<ReaderEndCandidate | null>(null);
   const shortReaderGestureRef = useRef<number | null>(null);
+  const spaceGlideRef = useRef<SpaceGlide | null>(null);
   const retireSmoothStep = useCallback(() => {
+    if (!spaceGlideRef.current) return;
+    spaceGlideRef.current = null;
     const candidate = readerEndCandidateRef.current;
-    if (!candidate?.smooth || candidate.reached) return;
+    if (!candidate || candidate.reached) return;
     shortReaderGestureRef.current = candidate.readerGestureGeneration;
     readerEndCandidateRef.current = null;
   }, []);
@@ -3922,7 +3954,8 @@ export function useChatTimelineFollowLatch(
     ): void => {
       if (
         !intent.publishesReaderPosition ||
-        readerAnchorTravelRef.current?.kind === "touch"
+        (readerAnchorTravelRef.current?.kind === "touch" &&
+          !(intent.smooth && readerAnchorTravelRef.current.lifted))
       )
         return;
       // A passive wheel can have moved the viewport before dispatch. Use
@@ -3954,11 +3987,14 @@ export function useChatTimelineFollowLatch(
       stepPx: number | undefined,
     ): void => {
       if (intent.keyEndScrollTop !== undefined && concealedRef.current) return;
-      const accountedBeforeInput = expectedScrollTopRef.current;
-      const geometry = readerInputGeometry(
-        listRef.current?.getScrollableNode(),
-        intent.keyEndScrollTop,
-      );
+      const node = listRef.current?.getScrollableNode();
+      const geometry = readerInputGeometry(node, intent.keyEndScrollTop);
+      spaceGlideRef.current = spaceGlideFor(intent, node, geometry);
+      // Space starts at the live offset. The last scroll report can still
+      // belong to an earlier gesture, including a tap waiting to settle.
+      const accountedBeforeInput = intent.smooth
+        ? null
+        : expectedScrollTopRef.current;
       const blocksAutomaticCorrection = readerGestureMayMove(
         geometry,
         accountedBeforeInput,
@@ -4020,7 +4056,6 @@ export function useChatTimelineFollowLatch(
       const origin = gestureAccountedOrigin(readerAnchorTravelRef.current);
       readerEndCandidateRef.current = readerEndCandidateFor({
         stepPx,
-        smooth: intent.smooth,
         direction: intent.direction,
         geometry,
         wheelEnds: queuedWheelEnds({
@@ -4539,6 +4574,7 @@ export function useChatTimelineFollowLatch(
   }, [createActiveCorrection, grantFollow, listRef, retireSmoothStep]);
 
   const beginOwnedFreeNavigation = useCallback((): void => {
+    spaceGlideRef.current = null;
     // The navigation owns the view from here: the reader's anchor goes before
     // its first write, and a new one is taken where it lands.
     readerAnchorTravelRef.current = null;
@@ -4630,6 +4666,7 @@ export function useChatTimelineFollowLatch(
         list: listRef.current,
         generation: readerGestureGenerationRef.current,
         travel: readerAnchorTravelRef.current,
+        glide: spaceGlideRef.current,
       });
       readerEndCandidateRef.current = null;
       const armedDeparture = armedReaderDepartureRef.current;
@@ -4816,12 +4853,15 @@ export function useChatTimelineFollowLatch(
         readerEndCandidateRef.current,
         geometry,
       );
-      const met = readerEndCandidateMet(
-        readerEndCandidateRef.current,
+      const observation = {
+        candidate: readerEndCandidateRef.current,
         geometry,
-        listRef.current,
-        readerGestureGenerationRef.current,
-      );
+        list: listRef.current,
+        generation: readerGestureGenerationRef.current,
+        glide: spaceGlideRef.current,
+        travel: readerAnchorTravelRef.current,
+      };
+      const met = readerEndCandidateMet(observation);
       if (met === "unreadable") {
         // Retire the old row even if it later returns to the same size.
         // An outstanding wheel or key step may still reach the live end.
@@ -4831,16 +4871,7 @@ export function useChatTimelineFollowLatch(
             ? null
             : { ...candidate, lostRow: true };
       }
-      if (
-        met !== "met" ||
-        !readerEndArrivalProven({
-          candidate: readerEndCandidateRef.current,
-          geometry,
-          list: listRef.current,
-          generation: readerGestureGenerationRef.current,
-          travel: readerAnchorTravelRef.current,
-        })
-      ) {
+      if (met !== "met" || !readerEndArrivalProven(observation)) {
         return false;
       }
       if (
@@ -5402,9 +5433,11 @@ export function useChatTimelineFollowLatch(
       const expected = expectedScrollTopRef.current;
       const departure = readerDepartureScrollTopRef.current;
       const candidate = readerEndCandidateRef.current;
+      const glide = spaceGlideRef.current;
       if (
-        candidate?.smooth &&
-        candidate.viewportAtGesture !== geometry.clientHeight
+        glide &&
+        (glide.height !== geometry.clientHeight ||
+          glide.width !== listRef.current?.getScrollableNode().clientWidth)
       ) {
         retireSmoothStep();
         return false;
@@ -5419,12 +5452,13 @@ export function useChatTimelineFollowLatch(
         geometry.scrollHeight === previous.scrollHeight &&
         geometry.clientHeight <= previous.clientHeight &&
         (candidate === null ||
-          readerEndCandidateMet(
+          readerEndCandidateMet({
             candidate,
             geometry,
-            listRef.current,
-            readerGestureGenerationRef.current,
-          ) === "met")
+            list: listRef.current,
+            generation: readerGestureGenerationRef.current,
+            glide: spaceGlideRef.current,
+          }) === "met")
       );
     },
     [listRef, retireSmoothStep],
@@ -5435,16 +5469,17 @@ export function useChatTimelineFollowLatch(
       const travel = readerAnchorTravelRef.current;
       if (
         readerEndCandidateRef.current !== null &&
-        !readerEndCandidateRef.current.smooth &&
+        spaceGlideRef.current === null &&
         !readerEndCandidateRef.current.reached &&
         travel?.kind === "gesture" &&
         travel.credited &&
-        readerEndCandidateMet(
-          readerEndCandidateRef.current,
+        readerEndCandidateMet({
+          candidate: readerEndCandidateRef.current,
           geometry,
-          listRef.current,
-          readerGestureGenerationRef.current,
-        ) === "short"
+          list: listRef.current,
+          generation: readerGestureGenerationRef.current,
+          glide: spaceGlideRef.current,
+        }) === "short"
       ) {
         // A later offset can be an unannounced layout move, so it cannot
         // establish that this already-reported wheel reached the end.
@@ -5618,6 +5653,7 @@ export function useChatTimelineFollowLatch(
             list: listRef.current,
             generation: readerGestureGenerationRef.current,
             travel: readerAnchorTravelRef.current,
+            glide: spaceGlideRef.current,
           })
         ) {
           readerEndCandidateRef.current = reachedReaderEnd(
@@ -5653,6 +5689,7 @@ export function useChatTimelineFollowLatch(
             list: listRef.current,
             generation: readerGestureGenerationRef.current,
             travel: readerAnchorTravelRef.current,
+            glide: spaceGlideRef.current,
           })
         ) {
           readerEndCandidateRef.current = reachedReaderEnd(
@@ -6116,6 +6153,8 @@ export function useChatTimelineFollowLatch(
     node.addEventListener("error", scheduleHeldRecheck, true);
 
     const handleObservedScroll = (): void => {
+      const glide = spaceGlideRef.current;
+      if (glide && node.scrollTop !== glide.top) glide.reported = true;
       const previousHeld = heldReaderRef.current;
       if (previousHeld !== null && expectedScrollTopRef.current === null) {
         const geometry = readScrollGeometry(node);
@@ -6176,20 +6215,18 @@ export function useChatTimelineFollowLatch(
     const handleListScrollSettled = (event: Event): void => {
       if (!(event instanceof CustomEvent) || event.target !== node) return;
       const travel = readerAnchorTravelRef.current;
-      if (
-        event.detail === "touch" &&
-        armedReaderDepartureRef.current?.source !== "touch"
-      ) {
-        readerMomentumEndRef.current = null;
-      }
-      if (
-        (event.detail === "scroll" &&
-          travel?.kind === "gesture" &&
-          travel.credited) ||
-        (event.detail === "touch" && travel?.kind === "touch" && travel.lifted)
-      ) {
-        retireSmoothStep();
-        finishReaderAnchorTravel();
+      if (event.detail === "touch") {
+        if (armedReaderDepartureRef.current?.source !== "touch")
+          readerMomentumEndRef.current = null;
+        if (travel?.kind === "touch" && travel.lifted)
+          finishReaderAnchorTravel();
+      } else if (event.detail === "scroll") {
+        // A list adjustment can interrupt Space before the first frame.
+        // Its report starts a new scroll sequence even when all the travel
+        // was the list's. An older scrollend at the starting offset cannot.
+        if (spaceGlideRef.current?.reported) retireSmoothStep();
+        if (travel?.kind === "gesture" && travel.credited)
+          finishReaderAnchorTravel();
       }
       scheduleHeldRecheck();
     };
@@ -6331,6 +6368,7 @@ export function useChatTimelineFollowLatch(
       armContact();
     };
     const armContact = (): void => {
+      spaceGlideRef.current = null;
       touchAwayFloorRef.current = null;
       const liveNode = listRef.current?.getScrollableNode();
       const geometry = liveNode ? readScrollGeometry(liveNode) : null;
@@ -6847,6 +6885,7 @@ export function useChatTimelineFollowLatch(
   );
 
   const noteRestoreIssued = useCallback((): void => {
+    spaceGlideRef.current = null;
     readerEndCandidateRef.current = null;
     readerAnchorTravelRef.current = null;
     retireReaderAnchorForMove("move");
@@ -6878,6 +6917,7 @@ export function useChatTimelineFollowLatch(
       if (concealedRef.current === concealed) return;
       concealedRef.current = concealed;
       if (concealed) {
+        spaceGlideRef.current = null;
         forgetWheelEnds(wheelHistoryRef.current);
         readerAnchorTravelRef.current = null;
         readerEndCandidateRef.current = null;
