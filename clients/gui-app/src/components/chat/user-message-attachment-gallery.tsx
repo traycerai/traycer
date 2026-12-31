@@ -279,7 +279,12 @@ function SentComments(props: {
   return (
     <div
       data-chat-find-unit={findUnitId}
-      className="flex w-full min-w-0 flex-col gap-2"
+      className={cn(
+        "flex flex-col gap-2",
+        records.length > 1
+          ? "w-full min-w-0"
+          : "min-w-[min(100%,15rem)] flex-1",
+      )}
     >
       {records.map((record) => (
         <BrowserAnnotationCard

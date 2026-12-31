@@ -62,6 +62,18 @@ test("a comment card stands as tall as the pictures beside it, above the words",
   expect(card.y + card.height).toBeLessThanOrEqual(words.y);
 });
 
+for (const where of ["box", "sent"] as const) {
+  test(`one comment stands beside the picture: ${where}`, async ({ page }) => {
+    const open = where === "box" ? openBox : openSent;
+    await open(page, "images=1&comments=1&pages=1");
+    const card = await boxOf(page.getByTestId("browser-annotation-card"));
+    const picture = await boxOf(page.locator("[data-attachment-image-tile]"));
+
+    expect(card.x).toBeGreaterThan(picture.x + picture.width);
+    expect(card.y).toBeLessThan(picture.y + picture.height);
+  });
+}
+
 test.describe("on a phone", () => {
   test.use({ viewport: PHONE, hasTouch: true });
 
