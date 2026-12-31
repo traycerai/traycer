@@ -8,6 +8,7 @@ import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 
 export type ReceivedAgentQueueItem = OpenChatQueuedPromptItem & {
   readonly sender: Extract<
@@ -144,7 +145,11 @@ export function splitWaitingPersonSends(
       });
     } else if (
       isQueuedPersonReaction(item) ||
-      (focused && isWaitingPersonSend(item) && goesIntoRunningTurn(item))
+      (focused &&
+        isWaitingPersonSend(item) &&
+        goesIntoRunningTurn(item) &&
+        // A send the host has not answered yet is not held by the pause.
+        (isOptimisticQueuedItem(item) || !isHeldPrompt(item, queue)))
     ) {
       waiting.push(item);
     } else if (!focused || isWaitingPersonSend(item)) {

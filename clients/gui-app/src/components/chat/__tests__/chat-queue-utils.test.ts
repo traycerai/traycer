@@ -502,6 +502,27 @@ describe("splitWaitingPersonSends", () => {
     expect(split.panel.items).toEqual([]);
   });
 
+  it.each([
+    ["pending", "panel"],
+    ["fallback", "panel"],
+    ["steer_requested", "transcript"],
+    ["steering", "transcript"],
+    ["injected", "transcript"],
+  ] as const)(
+    "draws a same-turn message that is %s in the %s of a focused conversation while the queue is paused",
+    (status, place) => {
+      const item = promptWith("m", { delivery: "same_turn", status });
+
+      const split = splitWaitingPersonSends(
+        { status: "paused", pausedReason: "stopped", items: [item] },
+        true,
+      );
+
+      expect(split.waiting).toEqual(place === "transcript" ? [item] : []);
+      expect(split.panel.items).toEqual(place === "panel" ? [item] : []);
+    },
+  );
+
   it("keeps a steer draining into its turn in the transcript", () => {
     const draining = drainingQueuePrompt(
       promptWith("m-draining", { delivery: "same_turn", status: "steering" }),
