@@ -107,10 +107,16 @@ export function syncDraftOwnerFromAuth(): string | null {
         phoneLifetime === undefined ? undefined : availablePhoneDraftLifetime();
       const next = token === null ? null : readAuthOwner();
       if (token === phoneLifetime && next === activeOwner) break;
+      // Another tab can end the sign-in at any moment, so on the website what
+      // was typed until then is still saved, for that account only.
+      const finishes = isWebApp() && token !== null && token === phoneLifetime;
       phoneLifetime = token;
       changed = true;
-      for (const journal of journals) journal.cancel();
-      journals.clear();
+      for (const journal of journals) {
+        if (finishes && journal.goOnAlone()) continue;
+        journal.cancel();
+        journals.delete(journal);
+      }
       resetting = true;
       try {
         for (const participant of participants.values()) {
@@ -702,7 +708,7 @@ export function phoneDraftStorage(
 
   function bind(lifetime: DraftOwnerLifetime): PhoneDraftJournal {
     if (active === lifetime && journal !== null) return journal;
-    journal?.cancel();
+    if (journal?.goesOnAlone === false) journal.cancel();
     active = lifetime;
     observed = new Map();
     projected = new Map();
@@ -716,7 +722,9 @@ export function phoneDraftStorage(
       fields,
       admitted: () => readDraftOwnerLifetimeSnapshot() === lifetime,
       refresh: () => {
-        if (readDraftOwnerLifetimeSnapshot() !== lifetime) return;
+        const now = readDraftOwnerLifetimeSnapshot();
+        // Edits that outlived their sign-in are shown if the person is back.
+        if (now?.owner !== lifetime.owner) return;
         const prior = claimingPhoneDrafts;
         claimingPhoneDrafts = true;
         try {
@@ -726,7 +734,7 @@ export function phoneDraftStorage(
           // A returned call alone does not prove that it merged the rows.
           if (
             projectionCount === before &&
-            readDraftOwnerLifetimeSnapshot() === lifetime
+            readDraftOwnerLifetimeSnapshot() === now
           )
             throw new Error("Draft recovery could not refresh the editor");
         } finally {

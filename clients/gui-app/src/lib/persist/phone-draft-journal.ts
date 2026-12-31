@@ -1026,7 +1026,7 @@ export class PhoneDraftJournal {
   private readonly commits = new PhoneDraftCommits(
     () => this.current(),
     () => {
-      if (!this.refreshDue) return;
+      if (!this.refreshDue && !this.alone) return;
       if (this.current()) this.options.refresh();
       for (const key of this.divergent.keys()) {
         if (!this.holdsPaste(key)) this.divergent.delete(key);
@@ -1036,7 +1036,9 @@ export class PhoneDraftJournal {
   );
   private readonly replacements = new Map<string, string>();
   private readonly deferred: Batch[] = [];
+  private readonly queued = new Set<Batch>();
   private applying = false;
+  private alone = false;
   private get activeKey(): string {
     return this.key("pending", "active");
   }
@@ -1044,6 +1046,29 @@ export class PhoneDraftJournal {
     this.refreshDue = false;
     this.commits.cancel();
     this.deferred.length = 0;
+    this.queued.clear();
+  }
+  /**
+   * The sign-in ended while edits wait for the grant. They are saved under the
+   * account they were typed in, unless a Clear comes first. Returns false when
+   * nothing waits. Call it while the editors still hold their rows.
+   */
+  goOnAlone(): boolean {
+    if (!this.unsaved) return false;
+    for (const change of [...this.queued].flatMap((batch) => batch.changes)) {
+      try {
+        promotions.get(change)?.();
+      } catch {
+        // The text is saved without its cards rather than not at all.
+      }
+      promotions.delete(change);
+    }
+    this.alone = true;
+    this.commits.goOnAlone();
+    return true;
+  }
+  get goesOnAlone(): boolean {
+    return this.alone;
   }
   get unsaved(): boolean {
     return this.commits.unsaved;
@@ -1060,7 +1085,7 @@ export class PhoneDraftJournal {
   }
   private current(): boolean {
     return (
-      this.options.admitted() &&
+      (this.alone || this.options.admitted()) &&
       this.lifetime === phoneDraftLifetime(this.options.local)
     );
   }
@@ -2080,6 +2105,7 @@ export class PhoneDraftJournal {
     for (const batch of this.deferred.splice(0)) {
       const ids = affectedIds(batch);
       let durable = false;
+      this.queued.add(batch);
       const commit = () => {
         this.applying = true;
         try {
@@ -2102,6 +2128,7 @@ export class PhoneDraftJournal {
             }
             this.append(changes);
             durable = true;
+            this.queued.delete(batch);
           }
           this.drain();
         } finally {

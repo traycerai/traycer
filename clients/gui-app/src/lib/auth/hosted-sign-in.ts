@@ -1,6 +1,7 @@
 import { signInAddress } from "@traycer-clients/shared/auth/web-session/sign-in-address";
 import type { ITokenStore } from "@traycer-clients/shared/platform/runner-host";
 import { cleanUpAfterSignOut } from "@/lib/auth/web-sign-out-cleanup";
+import { unsavedPhoneDraftsFinished } from "@/lib/persist/phone-draft-commits";
 import { leavePageOnPurpose } from "@/lib/windows/browser-unload-protection";
 
 let hosted = false;
@@ -32,6 +33,8 @@ export function hostedSignIn(): boolean {
 export async function goToSignIn(tokenStore: ITokenStore): Promise<void> {
   if ((await tokenStore.get()) !== null) return;
   await cleanUpAfterSignOut(tokenStore);
+  // What was typed here and is not saved yet would go with the page.
+  await unsavedPhoneDraftsFinished();
   if ((await tokenStore.get()) !== null) return;
   leavePageOnPurpose(signInAddress(window.location));
 }

@@ -71,7 +71,8 @@ function updateNotice(): void {
 }
 
 /** An unsaved edit stays in this document until the account grant. Never
- * acknowledge queued work, or let it outlive its sign-in or a Clear. */
+ * acknowledge queued work, or let it outlive a Clear. On the website it goes
+ * on without its sign-in ({@link PhoneDraftCommits.goOnAlone}). */
 export class PhoneDraftCommits {
   private readonly work: Work[] = [];
   // Durable work leaves the queue immediately. IDs stay held until the
@@ -152,6 +153,14 @@ export class PhoneDraftCommits {
     if (failures.delete(this)) updateNotice();
     this.failed = false;
   }
+  /** The sign-in ended and the work is still saved, as cancelled work to
+   * whoever waits for it: they would go on as the person who left. */
+  goOnAlone(): void {
+    for (const resolve of [...this.waiters, ...this.continuations])
+      resolve(false);
+    this.waiters.clear();
+    this.continuations.clear();
+  }
   cancel(): void {
     this.work.length = 0;
     this.needsRefresh = false;
@@ -219,6 +228,14 @@ export class PhoneDraftCommits {
     inline = false;
     if (refused !== undefined) throw refused;
   }
+}
+
+/** Resolves once no edit of this page is only in its memory. Refused work is
+ * tried again first; if it stays refused, its notice offers Retry. */
+export async function unsavedPhoneDraftsFinished(): Promise<void> {
+  retry();
+  while (pending.size > 0)
+    await Promise.all([...pending].map((writer) => writer.afterRetry()));
 }
 
 export function pendingPhoneDraftWrite(
