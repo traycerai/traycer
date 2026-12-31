@@ -2185,16 +2185,16 @@ describe("ChatMessages scroll policy", () => {
 
     // The list pads its content end for a frame when the DOM lags the size it
     // laid out; an End inside that padding paints an empty viewport.
-    it("takes End to the list's content end while it holds padding past it", async () => {
+    it("uses the padded list's content end for End and keeps Space free-scrolling", async () => {
       const useLatch = followLatchModule.useChatTimelineFollowLatch;
-      const steps: number[] = [];
+      const steps: followLatchModule.ChatTimelineReaderGesture[] = [];
       const spy = vi
         .spyOn(followLatchModule, "useChatTimelineFollowLatch")
         .mockImplementation((ref, following, hasRows, options) =>
           useLatch(ref, following, hasRows, {
             ...options,
             onReaderGesture(gesture) {
-              if (gesture.stepPx !== undefined) steps.push(gesture.stepPx);
+              if (gesture.stepPx !== undefined) steps.push(gesture);
               options.onReaderGesture?.(gesture);
             },
           }),
@@ -2236,9 +2236,26 @@ describe("ChatMessages scroll policy", () => {
       expect(scrollNode.scrollTop).toBe(domEnd - PAD_PX);
       expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
 
+      // Space requests a smooth scroll. Hold it before the first scroll report.
+      const scrollBy = vi.fn();
+      Object.defineProperty(scrollNode, "scrollBy", {
+        configurable: true,
+        value: scrollBy,
+      });
+      act(() => dispatchKeyInScope(" "));
+      expect(scrollBy).toHaveBeenCalledWith({
+        top: Math.floor(scrollNode.clientHeight * 0.875),
+        behavior: "smooth",
+      });
+      expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
+
       // A second End before the first scroll report moves nothing.
       act(() => dispatchKeyInScope("End"));
-      expect(steps).toEqual([domEnd - PAD_PX, 0]);
+      expect(steps).toMatchObject([
+        { stepPx: domEnd - PAD_PX },
+        { keyEndScrollTop: undefined },
+        { stepPx: 0 },
+      ]);
       expect(scrollNode.dataset.scrollMode).toBe("following-end");
     });
 
