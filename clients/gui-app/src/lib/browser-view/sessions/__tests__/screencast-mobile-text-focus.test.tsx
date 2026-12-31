@@ -338,7 +338,7 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     setMobileApp(true);
     setMobileAppPlatform("ios");
     const mounted = mountController(undefined);
-    const { controller, overlay, imeInput, sent } = mounted;
+    const { controller, overlay, sent } = mounted;
     controller.noteTextFocusReady(true);
     controller.noteTextFocus(
       textFocusFrame({
@@ -370,7 +370,6 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       }),
     );
     expect(document.activeElement).toBe(document.body);
-    expect(imeInput).not.toBe(document.activeElement);
   });
 
   it("does not open the keyboard from an untapped editable observation", () => {
@@ -1310,7 +1309,7 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     setMobileApp(true);
     setMobileAppPlatform("ios");
     const mounted = mountController(undefined);
-    const { controller, overlay, imeInput, sent } = mounted;
+    const { controller, overlay, sent } = mounted;
     controller.noteTextFocusReady(true);
     controller.noteTextFocus(
       textFocusFrame({
@@ -1345,7 +1344,6 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
 
     expect(document.activeElement).toBe(document.body);
-    expect(document.activeElement).not.toBe(imeInput);
   });
 
   it("hands an unchanged address bar directly to the key input for an editable tap", () => {

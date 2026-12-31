@@ -188,7 +188,6 @@ function installScrollportEnvironment(): () => void {
 interface ObserverInstanceRecord {
   readonly targets: Set<Element>;
   readonly observeCalls: Element[];
-  readonly unobserveCalls: Element[];
   readonly notify: () => void;
 }
 
@@ -211,7 +210,6 @@ function installResizeObserverProbe(): {
       this.record = {
         targets: new Set<Element>(),
         observeCalls: [],
-        unobserveCalls: [],
         notify: () => callback([], this),
       };
       instances.push(this.record);
@@ -223,7 +221,6 @@ function installResizeObserverProbe(): {
     }
     unobserve(target: Element): void {
       unobserveCalls.push(target);
-      this.record.unobserveCalls.push(target);
       this.record.targets.delete(target);
     }
     disconnect(): void {

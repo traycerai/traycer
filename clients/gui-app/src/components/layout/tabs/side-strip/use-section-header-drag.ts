@@ -198,16 +198,15 @@ export function useSectionHeaderDrag(input: {
     // Convert insertion gap [0..n] into arrayMove target index [0..n-1].
     const targetIndex =
       insertBeforeSlot > fromIndex ? insertBeforeSlot - 1 : insertBeforeSlot;
-    const clampedTarget = Math.max(0, Math.min(keys.length - 1, targetIndex));
-    session.targetIndex = clampedTarget;
+    session.targetIndex = targetIndex;
 
-    if (clampedTarget === fromIndex) {
+    if (targetIndex === fromIndex) {
       setDropIndicator(null);
       return;
     }
-    const targetKey = keys[clampedTarget];
+    const targetKey = keys[targetIndex];
     const edge: "before" | "after" =
-      clampedTarget < fromIndex ? "before" : "after";
+      targetIndex < fromIndex ? "before" : "after";
     setDropIndicator((previous) =>
       previous?.targetKey === targetKey && previous.edge === edge
         ? previous
@@ -229,21 +228,15 @@ export function useSectionHeaderDrag(input: {
       if (session.lastClientY < rect.top + EDGE_SCROLL_ZONE_PX) {
         const ratio = Math.min(
           1,
-          Math.max(
-            0,
-            (rect.top + EDGE_SCROLL_ZONE_PX - session.lastClientY) /
-              EDGE_SCROLL_ZONE_PX,
-          ),
+          (rect.top + EDGE_SCROLL_ZONE_PX - session.lastClientY) /
+            EDGE_SCROLL_ZONE_PX,
         );
         delta = -Math.ceil(ratio * EDGE_SCROLL_MAX_STEP_PX);
       } else if (session.lastClientY > rect.bottom - EDGE_SCROLL_ZONE_PX) {
         const ratio = Math.min(
           1,
-          Math.max(
-            0,
-            (session.lastClientY - (rect.bottom - EDGE_SCROLL_ZONE_PX)) /
-              EDGE_SCROLL_ZONE_PX,
-          ),
+          (session.lastClientY - (rect.bottom - EDGE_SCROLL_ZONE_PX)) /
+            EDGE_SCROLL_ZONE_PX,
         );
         delta = Math.ceil(ratio * EDGE_SCROLL_MAX_STEP_PX);
       }
@@ -259,7 +252,6 @@ export function useSectionHeaderDrag(input: {
     rafRef.current = window.requestAnimationFrame(tick);
   }, [recomputeTarget]);
 
-  // Cancel any live drag if grouping or visible section membership changes mid-drag.
   useEffect(() => {
     const session = sessionRef.current;
     if (session === null) return;
@@ -271,7 +263,6 @@ export function useSectionHeaderDrag(input: {
     }
   }, [endSession, groupBy, headedSectionKeys]);
 
-  // Clean up on unmount.
   useEffect(() => {
     return () => {
       endSession(false);

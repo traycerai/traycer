@@ -143,11 +143,9 @@ describe("the bell's Changed without approval line", () => {
     knownEmptyFeed();
     mountBell(shell, [PERSONAL, TRAYCERAI]);
 
-    expect(
-      await screen.findByRole("button", {
-        name: "Integration head edited migrations",
-      }),
-    ).toBeTruthy();
+    await screen.findByRole("button", {
+      name: "Integration head edited migrations",
+    });
   });
 
   it("lists a line and gives the bell no dot while Info is switched off", async () => {
@@ -155,11 +153,9 @@ describe("the bell's Changed without approval line", () => {
     knownEmptyFeed();
     mountBell(shell, [PERSONAL, TRAYCERAI]);
 
-    expect(
-      await screen.findByRole("button", {
-        name: "Integration head edited checks",
-      }),
-    ).toBeTruthy();
+    await screen.findByRole("button", {
+      name: "Integration head edited checks",
+    });
     expect(screen.getByRole("button", { name: "Notifications" })).toBeTruthy();
     expect(screen.queryByTestId("mobile-notifications-quiet-dot")).toBeNull();
   });
@@ -196,9 +192,7 @@ describe("the bell's Changed without approval line", () => {
     const bell = screen.getByRole("button", {
       name: "Notifications, unread activity",
     });
-    expect(
-      within(bell).getByTestId("mobile-notifications-quiet-dot"),
-    ).toBeTruthy();
+    within(bell).getByTestId("mobile-notifications-quiet-dot");
     expect(
       within(bell).queryByTestId("mobile-notifications-attention-badge"),
     ).toBeNull();
@@ -210,9 +204,7 @@ describe("the bell's Changed without approval line", () => {
     await user.click(line);
 
     const skill = await screen.findByRole("dialog", { name: "migrations" });
-    expect(
-      within(skill).getByRole("tab", { name: "History", selected: true }),
-    ).toBeTruthy();
+    within(skill).getByRole("tab", { name: "History", selected: true });
     expect(
       (
         await within(skill).findByRole("button", {
@@ -228,11 +220,9 @@ describe("the bell's Changed without approval line", () => {
       ).toBeNull();
     });
     // With nothing else in the feed, the panel says the person is caught up.
-    expect(
-      within(await screen.findByTestId("notifications-empty")).getByText(
-        "You're all caught up",
-      ),
-    ).toBeTruthy();
+    within(await screen.findByTestId("notifications-empty")).getByText(
+      "You're all caught up",
+    );
 
     // As after a reload: the app starts again on the same store.
     unmountSkillsPage();
@@ -275,9 +265,7 @@ describe("the bell's Changed without approval line", () => {
       await user.click(await screen.findByRole("button", { name: words }));
 
       const skill = await screen.findByRole("dialog", { name: "migrations" });
-      expect(
-        within(skill).getByRole("tab", { name: "Skill", selected: true }),
-      ).toBeTruthy();
+      within(skill).getByRole("tab", { name: "Skill", selected: true });
       await waitFor(() => {
         expect(seenUpTo(shell, ENVIRONMENT_ID)).toEqual([at(2)]);
         expect(screen.queryByText(words)).toBeNull();
@@ -322,9 +310,7 @@ describe("the bell's Changed without approval line", () => {
     );
 
     const skill = await screen.findByRole("dialog", { name: "migrations" });
-    expect(
-      within(skill).getByRole("tab", { name: "History", selected: true }),
-    ).toBeTruthy();
+    within(skill).getByRole("tab", { name: "History", selected: true });
     expect(
       (
         await within(skill).findByRole("button", { name: /Not needed/ })
@@ -373,9 +359,7 @@ describe("the bell's Changed without approval line", () => {
 
     await user.click(await screen.findByRole("button", { name: words }));
 
-    expect(
-      await screen.findByRole("tab", { name: /^History/, selected: true }),
-    ).toBeTruthy();
+    await screen.findByRole("tab", { name: /^History/, selected: true });
     expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: words })).toBeNull();
@@ -444,9 +428,7 @@ describe("the bell's Changed without approval line", () => {
       "2 skills changed in Places",
       "2 skills edited in traycerai",
     ]);
-    expect(
-      screen.getByRole("button", { name: "Notifications, unread activity" }),
-    ).toBeTruthy();
+    screen.getByRole("button", { name: "Notifications, unread activity" });
   });
 
   it("names one skill and what was done to it last", async () => {
@@ -630,7 +612,7 @@ describe("the bell's Changed without approval line", () => {
         queryKey: skillStoreQueryKeys.reviewRounds(SIGNED_IN_USER),
       });
     });
-    const line = await screen.findByRole("button", {
+    await screen.findByRole("button", {
       name: "2 skills created in traycerai",
     });
     expect(historyTable().textContent).not.toContain("checks");
@@ -643,7 +625,6 @@ describe("the bell's Changed without approval line", () => {
         hidden: true,
       }),
     );
-    expect(line).toBeTruthy();
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "migrations" })).toBeNull();
       expect(historyTable().textContent).toContain("checks");

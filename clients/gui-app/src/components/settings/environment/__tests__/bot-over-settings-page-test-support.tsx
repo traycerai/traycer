@@ -1,5 +1,4 @@
 import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
-// Draws the Connectors page with a bot window over it.
 import { BOT, readList, taskHandle } from "./bot-over-settings-test-support";
 import { type ReactNode } from "react";
 import {
@@ -186,7 +185,6 @@ export async function mountBotPage(initial: PageState) {
   };
 }
 
-/** Presses Sentry's "1 bot" and then its Edit button, and gives the task its list. */
 export async function editSentryBot(user: UserEvent) {
   const row = await waitFor(() => connectorNamed("Sentry"));
   await user.click(await within(row).findByRole("button", { name: "1 bot" }));
@@ -199,7 +197,6 @@ export async function editSentryBot(user: UserEvent) {
   return { edit, dialog };
 }
 
-/** The Name field, changed from what the bot has. */
 export async function typeName(
   user: UserEvent,
   dialog: HTMLElement,
@@ -223,5 +220,4 @@ function firstControl(row: HTMLElement): Element | null {
 
 export function expectFocusOnRow(row: HTMLElement): void {
   expect(document.activeElement).toBe(firstControl(row));
-  expect(document.activeElement).not.toBe(document.body);
 }

@@ -134,7 +134,6 @@ function prefixes(): string[] {
   const out: string[] = [];
   function gen(prefix: string, column: number): void {
     out.push(prefix);
-    if (prefix.length >= 8) return;
     for (const [char, next] of [
       [" ", column + 1],
       ["\t", column + 4 - (column % 4)],
@@ -462,7 +461,6 @@ describe("a task item reads the same in a mixed list as in a list of tasks", () 
     "\u3000",
     "\u00a0a",
   ];
-  // Where a blank line goes: inside the item, before it, after it, at the end.
   const TIGHTNESS: ReadonlyArray<
     readonly [string, (task: string) => readonly [string, string]]
   > = [

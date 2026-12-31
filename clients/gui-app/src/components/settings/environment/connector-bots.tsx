@@ -379,11 +379,6 @@ function GithubBots(props: BotListProps): ReactNode {
           </Button>
         </li>
       ) : null}
-      {fold !== null && open && named.length === 0 ? (
-        <li role="status" className="py-2 text-ui-sm text-muted-foreground">
-          {COPY.noMatches}
-        </li>
-      ) : null}
     </>
   );
 }
@@ -697,46 +692,21 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
 
 /** A bot, what it listens to, and on its right how that goes. */
 function BotRow(props: {
-  readonly rowRef?: Ref<HTMLLIElement>;
-  readonly paused?: boolean;
-  readonly name?: ReactNode;
   readonly bot: ConnectorUsageBot;
   readonly lines: ReactNode;
   readonly activity: ReactNode;
   readonly multipleTextButtons?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
-  const {
-    bot,
-    rowRef,
-    name,
-    paused,
-    lines,
-    activity,
-    multipleTextButtons,
-    children,
-  } = props;
+  const { bot, lines, activity, multipleTextButtons, children } = props;
   return (
-    <li
-      ref={rowRef}
-      className="@container grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 py-2 max-sm:[reading-flow:grid-rows] sm:flex"
-    >
-      {name ? null : <UsageBotMascot bot={bot} />}
+    <li className="@container grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 py-2 max-sm:[reading-flow:grid-rows] sm:flex">
+      <UsageBotMascot bot={bot} />
       <span className="flex min-w-0 flex-1 flex-col max-sm:contents">
-        <span
-          className={cn(
-            "flex min-w-0 flex-col",
-            name
-              ? "col-span-2 @max-[14rem]:col-span-full"
-              : "@max-[14rem]:col-[2/-1]",
-          )}
-        >
-          {name ?? (
-            <span className="min-w-0 wrap-anywhere max-sm:line-clamp-2 sm:truncate">
-              {bot.title}
-            </span>
-          )}
-          {paused ? <TriggerLine>Paused</TriggerLine> : null}
+        <span className="flex min-w-0 flex-col @max-[14rem]:col-[2/-1]">
+          <span className="min-w-0 wrap-anywhere max-sm:line-clamp-2 sm:truncate">
+            {bot.title}
+          </span>
         </span>
         <span className="flex min-w-0 flex-col empty:hidden max-sm:order-1 max-sm:col-[2/-1] sm:contents">
           {lines}

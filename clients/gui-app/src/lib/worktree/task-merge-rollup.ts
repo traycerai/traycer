@@ -58,16 +58,6 @@ function branchMerged(fact: BranchMergeFact): boolean {
   return fact.prState === "merged" && fact.mergedHeadShaMatches;
 }
 
-/**
- * Whether a branch carries a real PR at all. `null` (probe absent / failed) and
- * `"none"` (probe ran, found no PR) both mean "no PR"; only `open`/`closed`/
- * `merged` count. Used to keep the rollup silent when the whole set has no PR to
- * speak to.
- */
-function branchHasPr(fact: BranchMergeFact): boolean {
-  return fact.prState !== null && fact.prState !== "none";
-}
-
 function submoduleFact(fact: WorktreeSubmoduleMergeFactV12): BranchMergeFact {
   return {
     prState: fact.prState,
@@ -97,13 +87,6 @@ function entryBranchFacts(
  * entry contributes its own `submodules[]`). Aggregating across ALL of a Task's
  * entries keeps True-AND honest when a Task spans more than one worktree: the
  * Task is only `merged` once every owned branch across every owned entry landed.
- *
- * `M` = total owned branches, `N` = how many are merged-per-`branchMerged`:
- *  - `N === M` (and `M > 0`) → **merged** (some branch therefore has a merged PR,
- *    so the "has a PR" floor is met implicitly).
- *  - `0 < N < M` → **partial** ("Merged N/M").
- *  - `N === 0` (nothing merged, whether or not an open PR exists) → **none**. We
- *    only ever claim merged progress once at least one branch has actually landed.
  */
 export function computeTaskMergeRollup(
   entries: readonly WorktreeHostEntryV12[],
@@ -111,7 +94,7 @@ export function computeTaskMergeRollup(
   const facts = entries.flatMap(entryBranchFacts);
   const total = facts.length;
   const merged = facts.filter(branchMerged).length;
-  if (merged === 0 || !facts.some(branchHasPr)) return { status: "none" };
+  if (merged === 0) return { status: "none" };
   if (merged === total) return { status: "merged", merged, total };
   return { status: "partial", merged, total };
 }
@@ -159,11 +142,6 @@ export function taskMergeRollupEqual(
   return a.status === b.status && a.merged === b.merged && a.total === b.total;
 }
 
-/**
- * Short chip label for a rollup: `Merged` when fully landed, `Merged N/M` when
- * partial, `null` when there's nothing honest to claim (the chip then renders
- * just the Task title).
- */
 export function taskMergeRollupLabel(rollup: TaskMergeRollup): string | null {
   if (rollup.status === "merged") return "Merged";
   if (rollup.status === "partial") {

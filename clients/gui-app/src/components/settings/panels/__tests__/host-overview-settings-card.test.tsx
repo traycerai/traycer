@@ -351,11 +351,7 @@ function renderCardWithBinding(
               hostId={hostId}
               hostName="Old laptop"
               status={cardStatus}
-              binding={
-                options.binding.hostId === hostId
-                  ? options.binding
-                  : { ...options.binding, hostId }
-              }
+              binding={options.binding}
               owner={options.owner}
               isLocalMachine={options.isLocalMachine}
               receipt={receipt}
@@ -1199,23 +1195,6 @@ describe("<HostOverviewSettingsCard />", () => {
     );
 
     expect(screen.queryByRole("combobox", { name: "Environment" })).toBeNull();
-    expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Designers",
-    );
-  });
-
-  it("names the team on a team-owned computer", () => {
-    renderCardWithBinding(
-      environmentStatusFixture({}),
-      {},
-      {
-        binding: TEAM_BINDING,
-        retrySupported: true,
-        owner: null,
-        isLocalMachine: false,
-      },
-    );
-
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
       "Designers",
     );

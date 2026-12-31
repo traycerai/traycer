@@ -6,7 +6,6 @@ import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 
 interface ScopeReads {
   environment: EnvironmentPick;
-  teamLabel: string;
   hostName: string;
   hostKind: "personal" | "sandbox" | null;
   hostMissing: boolean;
@@ -17,7 +16,6 @@ interface ScopeReads {
 
 const reads = vi.hoisted((): ScopeReads => ({
   environment: { kind: "personal" },
-  teamLabel: "Acme",
   hostName: "tgill-mbp",
   hostKind: "personal",
   hostMissing: false,
@@ -86,7 +84,7 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
               {
                 environmentId: "team-1",
                 ownerKind: "organization",
-                label: reads.teamLabel,
+                label: "Acme",
               },
             ],
           }),
@@ -96,7 +94,7 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
             {
               environmentId: "team-1",
               ownerKind: "organization",
-              label: reads.teamLabel,
+              label: "Acme",
             },
           ],
         },
@@ -204,7 +202,6 @@ function scopeLine(): HTMLElement {
 
 beforeEach(() => {
   reads.environment = { kind: "personal" };
-  reads.teamLabel = "Acme";
   reads.hostName = "tgill-mbp";
   reads.hostKind = "personal";
   reads.hostMissing = false;

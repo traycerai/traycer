@@ -408,10 +408,8 @@ describe("the unfiltered History read's contribution state", () => {
 
   it("releases its own pending hold when its answer is older than one that settled meanwhile", async () => {
     const asked: boolean[] = [];
-    let releaseIncomplete: () => void = () => undefined;
-    const incompleteGate = new Promise<void>((resolve) => {
-      releaseIncomplete = resolve;
-    });
+    const { promise: incompleteGate, resolve: releaseIncomplete } =
+      Promise.withResolvers<void>();
     const queryClient = new QueryClient();
     const messenger = new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
@@ -738,22 +736,14 @@ describe("the deletion fence after a cursor page's pool response", () => {
     };
   }
 
-  function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-    let resolve: (value: T) => void = () => undefined;
-    const promise = new Promise<T>((r) => {
-      resolve = r;
-    });
-    return { promise, resolve };
-  }
-
   // The first-page read and its fence are reads 1 and 2; the cursor's own
   // contribution is read 3 and its fence is read 4.
   async function runCursorRace(goneId: string, holdFence: boolean) {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    const poolCursor = deferred<ListTasksResponse>();
-    const fenceReply = deferred<LocalHistoryReadResponse>();
+    const poolCursor = Promise.withResolvers<ListTasksResponse>();
+    const fenceReply = Promise.withResolvers<LocalHistoryReadResponse>();
     let reads = 0;
     let tombstones: string[] = [];
     const read = (): LocalHistoryReadResponse => ({
@@ -1282,7 +1272,6 @@ describe("taskKinds filter admission on organization.history", () => {
         ),
       ).rejects.toBeInstanceOf(UnsupportedHistoryFilterError);
 
-      // Multi-kind without labels must report `"task-kinds"`, never mentioning Labels.
       const multiKindRequest = listCloudTasksRequestForHistorySearch(
         patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
           taskKinds: ["task", "factory"],
@@ -1305,7 +1294,6 @@ describe("taskKinds filter admission on organization.history", () => {
         reason: "task-kinds",
       });
 
-      // Kind + Label must report `"combined-type-labels"`.
       const combinedRequest = listCloudTasksRequestForHistorySearch(
         patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
           taskKinds: ["factory"],
@@ -1420,7 +1408,6 @@ describe("taskKinds filter admission on organization.history", () => {
       const unfilteredReq = listCloudTasksRequestForHistorySearch(
         DEFAULT_HISTORY_SEARCH,
       );
-      // Seed cached first page containing only `local-p1` as local-home.
       queryClient.setQueryData(
         cloudEpicTasksQueryKey(
           mockLocalHostEntry.hostId,
@@ -1447,7 +1434,6 @@ describe("taskKinds filter admission on organization.history", () => {
         ["became-local-p2", "cloud-p2"],
       );
 
-      // Organization-filtered cursor page still suppresses all local-home tasks.
       const filteredReq = listCloudTasksRequestForHistorySearch(
         patchHistorySearch(DEFAULT_HISTORY_SEARCH, {
           environmentIds: ["env_TEAM_A"],

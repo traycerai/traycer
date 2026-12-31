@@ -274,9 +274,7 @@ describe("AD13: a member importing", () => {
       expect(within(dialog).queryByText(/approve/)?.textContent ?? null).toBe(
         row.line,
       );
-      expect(
-        within(dialog).getByRole("button", { name: row.words }),
-      ).toBeTruthy();
+      within(dialog).getByRole("button", { name: row.words });
 
       await user.click(importButton(dialog));
 
@@ -399,9 +397,7 @@ describe("AD13: what a member's import from a tag or a commit asks", () => {
     expect(within(dialog).queryByText(/approve/)?.textContent ?? null).toBe(
       row.line,
     );
-    expect(
-      within(dialog).getByRole("button", { name: row.words }),
-    ).toBeTruthy();
+    within(dialog).getByRole("button", { name: row.words });
     await user.click(importButton(dialog));
 
     expect(await findNotice(row.notice)).toBeTruthy();

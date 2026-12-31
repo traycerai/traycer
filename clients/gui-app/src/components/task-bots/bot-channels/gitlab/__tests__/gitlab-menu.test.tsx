@@ -317,9 +317,7 @@ describe("Remove from GitLab", () => {
     );
 
     await waitFor(() => expect(failed).toHaveBeenCalledWith("Couldn't remove"));
-    expect(
-      screen.getByRole("button", { name: "GitLab settings" }),
-    ).toBeTruthy();
+    screen.getByRole("button", { name: "GitLab settings" });
   });
 
   it("waits for the bot's triggers to be read before it can be pressed", async () => {
@@ -404,9 +402,7 @@ describe("Remove from GitLab", () => {
     });
 
     await waitFor(() => expect(view.queryClient.isMutating()).toBe(0));
-    expect(
-      await screen.findByRole("button", { name: "Add to GitLab" }),
-    ).toBeTruthy();
+    await screen.findByRole("button", { name: "Add to GitLab" });
     expect(failed).not.toHaveBeenCalled();
   });
 });

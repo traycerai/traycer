@@ -73,11 +73,8 @@ interface CountedAllowlistEntry {
 }
 
 /**
- * Verified via reading the actual source - not a blanket "anything goes"
- * escape hatch. Each entry names the exact file, the exact initializer text,
- * and the EXACT number of live sites that pair must cover - not a floor - so
- * a second, unlisted site sharing an already-allowlisted (file, initializer)
- * pair still fails the count check rather than passing silently.
+ * Match each file and initializer exactly, including its site count. An
+ * extra site sharing an allowed pair must still fail the census.
  */
 const ACTIVITY_PATHS_ALLOWLIST: readonly CountedAllowlistEntry[] = [
   {
@@ -381,9 +378,7 @@ function staleAllowlistEntries(
 
 describe("worktree.listAllForHost activityPaths census", () => {
   it("finds a non-empty, non-vacuous population of activityPaths sites", () => {
-    const { allSites, allowedSites } = activityPathsCensus();
-
-    expect(allSites.length).toBeGreaterThan(0);
+    const { allowedSites } = activityPathsCensus();
     expect(allowedSites.length).toBeGreaterThanOrEqual(
       ACTIVITY_PATHS_NULL_SITE_FLOOR,
     );
@@ -401,9 +396,6 @@ describe("worktree.listAllForHost activityPaths census", () => {
     ).toEqual([]);
   });
 
-  // A stale allowlist entry (the site was renamed, refactored away, or its
-  // count drifted - including a SECOND site sharing the pair) would silently
-  // stop guarding anything - assert every entry's exact count is still live.
   it("every ACTIVITY_PATHS_ALLOWLIST entry still matches its exact expected count", () => {
     const { nonAllowedSites } = activityPathsCensus();
 
@@ -432,9 +424,6 @@ describe("worktree.listAllForHost includeActivity census", () => {
     ).toEqual([]);
   });
 
-  // A stale allowlist entry (renamed, refactored away, or its count drifted)
-  // would silently stop guarding anything - assert every entry's exact count
-  // is still live.
   it("every INCLUDE_ACTIVITY_ALLOWLIST entry still matches its exact expected count", () => {
     const { nonAllowedSites } = includeActivityCensus();
 

@@ -159,7 +159,7 @@ describe("taskBotMentionEntries bots", () => {
     expect(descriptions).toEqual([EPIC_TITLE, EPIC_TITLE]);
   });
 
-  it("leaves out an archived bot", () => {
+  it("lists all unarchived bots when there is no current chat", () => {
     expect(botIds(ALL, null)).toEqual(["bot-a", "bot-b", "bot-c"]);
   });
 
@@ -212,10 +212,6 @@ describe("taskBotMentionEntries own bot", () => {
     ] as const) {
       expect(botIds(ALL, currentChatId)).toContain(parentBotId);
     }
-  });
-
-  it("leaves out nothing when there is no current chat", () => {
-    expect(botIds(ALL, null)).toEqual(["bot-a", "bot-b", "bot-c"]);
   });
 
   it("leaves out nothing when the current chat is not in the task", () => {

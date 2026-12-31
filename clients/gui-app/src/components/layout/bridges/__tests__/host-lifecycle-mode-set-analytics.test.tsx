@@ -1,14 +1,7 @@
-// `host_lifecycle_mode_set` end to end across "windows": each window mounts
-// the real root bridges (`HostQuitDecisionBridge`, `HostLifecycleAnalyticsBridge`)
-// on its own fake runner host and `QueryClient`, and a fake "main" fans each
-// lifecycle change out to every window, as desktop main does. The event is
-// reported for the WRITE (main's change push, or the set mutation's own
-// `applied` reply), attributed by the window that expected it, or - for a
-// `cli` writer - by the one window holding the leader Web Lock. All windows
-// share one fake `navigator.locks`, as one app:// origin does.
-//
-// Mocks mirror `host-quit-decision-bridge.test.tsx`, with
-// `useLocalHostQuitStatus` pinned to a busy verdict so Stop forces.
+// Main pushes lifecycle changes to all windows. Attribute a write from
+// the push or applied reply to the window expecting it. For CLI writes,
+// the leader reports across windows sharing one app:// origin and lock
+// manager. A busy quit status makes Stop force the shutdown.
 const localHostQuitStatusMock = vi.hoisted(
   (): { current: LocalHostQuitStatus } => ({
     current: {
@@ -94,19 +87,11 @@ import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runne
 // ---------------------------------------------------------------------------
 
 interface QueuedLockRequest {
-  aborted: boolean;
   readonly invoke: (lock: Lock) => Promise<void>;
 }
 
-/**
- * One exclusive, FIFO Web Locks manager shared by every window mounted in a
- * test - the same single app:// origin a real desktop shell's windows share.
- *
- * Only the surface the bridge calls: `holdCliReporterLock` always uses the
- * three-argument `request(name, { signal }, callback)`, so this implements
- * exactly that rather than claiming all of `LockManager`. It reaches the
- * bridge through `Object.defineProperty(navigator, "locks", ...)` below.
- */
+// Exclusive FIFO locks with the three-argument request(name, options,
+// callback) that holdCliReporterLock uses.
 class FakeLockManager {
   private readonly queues = new Map<string, QueuedLockRequest[]>();
   private readonly holders = new Map<string, QueuedLockRequest>();
@@ -119,7 +104,6 @@ class FakeLockManager {
   ): Promise<Awaited<T>> {
     return new Promise<Awaited<T>>((resolve, reject) => {
       const entry: QueuedLockRequest = {
-        aborted: false,
         invoke: (lock) =>
           Promise.resolve(callback(lock)).then(
             (value) => {
@@ -144,7 +128,6 @@ class FakeLockManager {
           const index = pending.indexOf(entry);
           if (index === -1) return;
           pending.splice(index, 1);
-          entry.aborted = true;
           reject(new DOMException("The request was aborted.", "AbortError"));
         });
       }
@@ -169,10 +152,6 @@ class FakeLockManager {
     if (queue === undefined) return;
     const entry = queue.shift();
     if (entry === undefined) return;
-    if (entry.aborted) {
-      this.grantNext(name);
-      return;
-    }
     this.holders.set(name, entry);
     this.grants += 1;
     const lock: Lock = { mode: "exclusive", name };
@@ -289,7 +268,6 @@ interface FakeHostLifecycle {
   push(next: HostLifecycleView): void;
   hasPendingSet(): boolean;
   resolveSet(result: HostLifecycleSetResult): void;
-  current(): HostLifecycleView;
 }
 
 function createFakeHostLifecycle(
@@ -331,7 +309,6 @@ function createFakeHostLifecycle(
       pendingSetResolve = null;
       resolve(result);
     },
-    current: () => currentView,
   };
 }
 

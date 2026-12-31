@@ -1,7 +1,6 @@
 import { slackHandleSchema } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorBinding } from "@traycer/protocol/environment/connector-bindings";
 
-/** The longest handle the prefill offers. */
 const PREFILL_HANDLE_MAX = 21;
 
 /**
@@ -19,7 +18,6 @@ export function prefillHandle(botName: string): string {
     .replace(/-+$/, "");
 }
 
-/** What the person typed, as a handle: trimmed, without a leading `@`, lowercase. */
 export function handleOfInput(text: string): string {
   return text.trim().replace(/^@/, "").toLowerCase();
 }
@@ -35,7 +33,6 @@ const SLACK_HANDLE_RULES_HINT =
 function slackHandleFormatHint(text: string): string | null {
   const handle = handleOfInput(text);
   if (handle.length === 0) return SLACK_HANDLE_EMPTY_HINT;
-  if (isValidHandle(handle)) return null;
   const parsed = slackHandleSchema.safeParse(handle);
   if (parsed.success) return null;
   for (const issue of parsed.error.issues) {
@@ -106,7 +103,6 @@ export function emojiOfInput(text: string): string {
   return text.trim().replace(/^:+|:+$/g, "");
 }
 
-/** Whether the typed reaction names one emoji. */
 export function isValidEmojiInput(text: string): boolean {
   return /^[^\s:]{1,100}$/u.test(emojiOfInput(text));
 }

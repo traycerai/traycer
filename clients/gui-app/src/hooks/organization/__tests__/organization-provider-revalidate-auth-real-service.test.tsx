@@ -268,7 +268,9 @@ const mocks = vi.hoisted(() => {
   };
   const toastInfo = vi.fn();
   const authService: { current: unknown } = { current: null };
-  const stream: { current: unknown } = { current: null };
+  const stream: { current: CapturedOrganizationStream | null } = {
+    current: null,
+  };
   return { identity, client, toastInfo, authService, stream };
 });
 
@@ -284,9 +286,7 @@ vi.mock("sonner", async (importOriginal) => ({
   },
 }));
 
-// No host of this team was ever registered, matching the staging repro the
-// design targets: the team has no hosts, so the toast hook's only source for
-// a display name is the slug.
+// With no registered team hosts, the toast must use the slug.
 vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
   useRegisteredHosts: () => ({ data: { hosts: [] } }),
 }));
@@ -299,9 +299,7 @@ vi.mock("@/lib/host", () => ({
 vi.mock("@/hooks/host/use-pool-tier", () => ({
   usePoolTierHostClient: <T,>(c: T): T => c,
   useRoutedStreamClient: (_method: string, peerHostId: string | null) => ({
-    client:
-      (mocks.stream.current as CapturedOrganizationStream | null)
-        ?.wsStreamClient ?? null,
+    client: mocks.stream.current?.wsStreamClient ?? null,
     peerHostId,
   }),
 }));
@@ -320,12 +318,9 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 
 vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () =>
-    (mocks.stream.current as CapturedOrganizationStream | null) === null
+    mocks.stream.current === null
       ? null
-      : {
-          wsStreamClient: (mocks.stream.current as CapturedOrganizationStream)
-            .wsStreamClient,
-        },
+      : { wsStreamClient: mocks.stream.current.wsStreamClient },
 }));
 
 vi.mock("@/hooks/host/use-host-query", () => ({

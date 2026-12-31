@@ -278,7 +278,6 @@ describe("TeamComputerUnattendedSetup", () => {
     expect(alert.textContent).toBe(
       "Couldn't create the install token. Try again.",
     );
-    expect(alert.textContent).not.toContain(secret);
     expect(mint).toHaveBeenCalledTimes(1);
     const mutation = queryClient.getMutationCache().findAll({
       mutationKey: teamComputerMutationKeys.installToken(
@@ -296,7 +295,6 @@ describe("TeamComputerUnattendedSetup", () => {
     expect(cachedError.message).toBe(
       "Couldn't create the install token. Try again.",
     );
-    expect(cachedError.message).not.toContain(secret);
   });
 
   it("hides a held token immediately on account switch and the lifecycle bridge clears its cache prefix", async () => {

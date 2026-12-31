@@ -11,12 +11,8 @@ import {
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
-/**
- * The one answer per chat, row by row of the ticket's table of states, through
- * the task's own rows and result: what a person may do with a chat that no
- * stated kind has opened. Each case names its row. The order of the rule's
- * clauses is `chat-powers.test.ts`'s.
- */
+// Exercise chat permissions through the task's rows and migration result.
+// `chat-powers.test.ts` checks rule precedence.
 
 const LANE = "host-lane";
 const ELSEWHERE = "host-elsewhere";
@@ -103,12 +99,6 @@ describe("the rows that open a chat at once", () => {
     }
   });
 
-  it("row 14: a chat of another computer labelled there is open, from its record's kind", () => {
-    expect(answer({ hostId: ELSEWHERE, row: { chatKind: "bot" } })).toBe(
-      "full",
-    );
-  });
-
   it("row 22: the person's own new chat is open before its record lands, with no row and no result", () => {
     expect(
       answer({ row: "none", result: "none", facts: { createdHere: true } }),
@@ -162,7 +152,6 @@ describe("a kind-less chat the lane does not speak for", () => {
     expect(answer({ hostId: RETIRED, row: { hostId: RETIRED } })).toBe(
       "unknown",
     );
-    // Labelled by its host, the record states the kind and it is open.
     expect(
       answer({
         hostId: RETIRED,
@@ -178,13 +167,8 @@ describe("a kind-less chat the lane does not speak for", () => {
     expect(answer({ hostId: null, row: { hostId: null } })).toBe("unknown");
   });
 
-  it.each([
-    ["15: an old server dropped the kind", ELSEWHERE],
-    ["16: not labelled there yet", ELSEWHERE],
-    ["17: being updated, unchecked or set aside there", ELSEWHERE],
-    ["18: offline and never connected in this run", ELSEWHERE],
-  ])("row %s: is neutral in the list", (_row, hostId) => {
-    expect(answer({ hostId })).toBe("unknown");
+  it("rows 15–18: kind-less chats elsewhere are neutral", () => {
+    expect(answer({ hostId: ELSEWHERE })).toBe("unknown");
   });
 
   it("rows 13 and 19: another computer known to run an older Traycer is older, kind-less or labelled", () => {

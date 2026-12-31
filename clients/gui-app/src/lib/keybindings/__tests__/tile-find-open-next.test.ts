@@ -51,17 +51,11 @@ function snapshot(): TileFindStateSnapshot {
 }
 
 function adapter(tileInstanceId: string): TileFindAdapter {
-  const listeners = new Set<() => void>();
   return {
     tileInstanceId,
     tileKind: "spec",
     getSnapshot: snapshot,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    subscribe: () => () => undefined,
     search: vi.fn(),
     next: vi.fn(),
     previous: vi.fn(),

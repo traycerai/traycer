@@ -60,13 +60,8 @@ describe("HostOverviewPanel — bound-dispatch sequence: accept, park, auto-open
           protocolVersion: { major: 1, minor: 3 },
           busy: false,
           busySessionCount: 2,
-          // ⚠ THE PIN: the preparing frames MUST also carry the coarse
-          // `updateProgress: {state:"updating"}` marker. Falsifies: dropping
-          // this from the fixture would leave `updateInstallAcceptedAt`
-          // armed (no `view.updateProgress.state === "updating"` frame ever
-          // releases it — see `host-overview-panel.tsx`'s effect beside that
-          // latch), so "preparing frames released the latch" reddens exactly
-          // as named.
+          // Preparing frames need the coarse updating marker to release
+          // updateInstallAcceptedAt.
           updateProgress:
             phase === "preparing"
               ? { state: "updating" as const, error: null }
@@ -119,15 +114,11 @@ describe("HostOverviewPanel — bound-dispatch sequence: accept, park, auto-open
     });
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
 
-    // (a), second half: parked — the dialog opens WITH NO CLICK.
     phase = "parked";
     await vi.advanceTimersByTimeAsync(11_000);
     await screen.findByTestId("host-busy-force-defer-dialog");
 
-    // (b): Defer, then the next poll with the SAME `waiting-to-activate a1`
-    // frame — stays closed. Falsifies: dropping the `autoOpenedFor` write
-    // — without it this poll would
-    // re-satisfy `deriveActivationAutoOpen` and reopen the dialog.
+    // Defer leaves a1 marked as already opened across later polls.
     fireEvent.click(screen.getByTestId("host-busy-defer"));
     await waitFor(() => {
       expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
@@ -135,14 +126,10 @@ describe("HostOverviewPanel — bound-dispatch sequence: accept, park, auto-open
     await vi.advanceTimersByTimeAsync(11_000);
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
 
-    // (c): the card's own Restart reopens it — `attemptControl.intent ===
-    // "activate"` routes `onRestart` to `openBoundOffer`, which never reads
-    // `autoOpenedFor` (that guard is the AUTO-open's alone); it only records
-    // the shot as spent, see the held-gate suite below.
+    // Manual Restart sets autoOpenedFor without checking it.
     fireEvent.click(screen.getByTestId("host-overview-operation-restart"));
     await screen.findByTestId("host-busy-force-defer-dialog");
 
-    // Force from THIS reopened dialog dispatches the bound activate.
     fireEvent.click(screen.getByTestId("host-busy-force"));
     await waitFor(() => {
       expect(activateCalls).toEqual([
@@ -164,10 +151,7 @@ describe("HostOverviewPanel — bound-dispatch sequence: accept, park, auto-open
 describe("HostOverviewPanel — dispatch ownership: ACK racing the cache, an un-owned park, and already-updating (d/e/f)", () => {
   it("(d) an ACK for a1 while host.status still reports a DIFFERENT attempt (a0) keeps the slot — the dialog opens once a1 is later seen parked", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    // Falsifies: clearing the slot on ANY different attempt id regardless of
-    // `seen` — that would drop the a1 slot the
-    // moment the a0 frame arrived and this test's final `findByTestId` would
-    // time out.
+    // Until the page sees a1, a cached a0 cannot disown it.
     //
     // Starts `idle` so `host.status` reports nothing active — a live a0
     // attempt from the very first render would hold the lifecycle gate and
@@ -214,8 +198,6 @@ describe("HostOverviewPanel — dispatch ownership: ACK racing the cache, an un-
           includePreReleasesSource: "stable-default" as const,
           manifest: updateCheckManifest("1.6.0"),
         }),
-        // The ACK names a1 while `host.status` keeps answering a0 for the
-        // next polls — the ordinary race between the accept and the poll.
         "host.update.install": () => {
           phase = "a0";
           return { outcome: "accepted" as const, attemptId: "a1" };
@@ -241,8 +223,6 @@ describe("HostOverviewPanel — dispatch ownership: ACK racing the cache, an un-
     await vi.advanceTimersByTimeAsync(11_000);
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
 
-    // a1 is finally observed, parked — the slot's `seen` flips and the
-    // auto-open condition is satisfied for the FIRST time.
     phase = "a1-parked";
     await vi.advanceTimersByTimeAsync(11_000);
     await screen.findByTestId("host-busy-force-defer-dialog");
@@ -287,10 +267,7 @@ describe("HostOverviewPanel — dispatch ownership: ACK racing the cache, an un-
     scopeOverrides.current = scopeFrom("host-a", fixture);
     renderPanel();
 
-    // Falsifies: `deriveActivationAutoOpen` reached without a `dispatch !==
-    // null` guard — this page never dispatched anything (`updateDispatch`
-    // stays null for host-a), so a park that was already there on load must
-    // never open a modal nobody asked for.
+    // A park already present on load belongs to no dispatch by this page.
     await screen.findByTestId("host-overview-operation-phase");
     expect(screen.queryByTestId("host-busy-force-defer-dialog")).toBeNull();
   });
@@ -369,27 +346,10 @@ describe("HostOverviewPanel — dispatch ownership: ACK racing the cache, an un-
 
 describe("HostOverviewPanel — dispatch ownership: unusable scope and unmount-before-settle (g/h)", () => {
   it("(g) an otherwise-qualifying slot (seen, matching incarnation) opens nothing while the scope is unreachable", async () => {
-    // The auto-open decision is `deriveActivationAutoOpen`, a private
-    // function of `host-overview-panel.tsx` with no export — so the slot's
-    // OWN half of "otherwise qualifying" (seen, this mount's incarnation) is
-    // set up directly against the exported dispatch store rather than
-    // through a real dispatch, and `newOverviewIncarnation` is pinned so the
-    // manufactured slot names the SAME incarnation the mounted panel
-    // registers.
-    //
-    // ⚠ HONEST LIMIT, stated so nobody later reads more into this pin than it
-    // carries: `deriveActivationAutoOpen`'s `!input.usable` clause is NOT
-    // independently falsifiable through the mounted panel, and deleting that
-    // clause alone leaves this test green. `usable` is
-    // `isHostScopeUsable(scope.status) && client !== null`, and the same
-    // predicate gates the `host.status` query, so an unusable scope has no
-    // live view to offer either — while the record leg, which IS still read
-    // for a local host, can only ever project `restarting` or `unknown` and
-    // never the `waiting-to-activate` the auto-open requires. The clause is
-    // defence in depth over a state the wiring already forecloses. What this
-    // pin does hold is the OUTCOME the invariant names — no bound
-    // dispatch surfaces on an unusable scope — against the compound
-    // condition, which is what would actually regress if either half moved.
+    // Pin the incarnation so the seeded slot belongs to this mount.
+    // This checks the combined outcome. Unusable scopes also disable
+    // host.status, and local records can only show restarting or unknown.
+    // Neither can supply the parked view needed to isolate the usable guard.
     const FIXED_INCARNATION = "fixed-incarnation-g";
     vi.spyOn(latchStoreModule, "newOverviewIncarnation").mockReturnValue(
       FIXED_INCARNATION,
@@ -489,13 +449,8 @@ describe("HostOverviewPanel — dispatch ownership: unusable scope and unmount-b
     record("host-a", METHODS_WITH_BOUND);
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = scopeFrom("host-a", fixture);
-    // A real `gcTime`, unlike every other pin's `newQueryClient()`: this test
-    // needs the `host.status` / `host.getInstallationInfo` queries to SURVIVE
-    // the unmount below long enough for the settle's invalidation to have
-    // something to mark. `gcTime: 0` (this suite's usual default, for fast
-    // cleanup between tests) would garbage-collect them the instant the last
-    // observer unsubscribes, which is exactly what this pin's own unmount
-    // does — and the assertion would pass or fail for the wrong reason.
+    // Keep the status and installation queries cached across unmount so the
+    // late response can invalidate them. The usual gcTime of zero evicts them.
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -503,13 +458,9 @@ describe("HostOverviewPanel — dispatch ownership: unusable scope and unmount-b
     await selectHostOverviewTab("updates");
 
     fireEvent.click(await screen.findByRole("button", { name: "Update now" }));
-    // Dispatched, still pending — `host.update.install` has not answered.
     firstMount.unmount();
 
-    // Falsifies: gating the latch settlement / read invalidation on the
-    // incarnation — that would leave both
-    // stranded when the settle for a retired mount runs, which is exactly
-    // what this resolves next.
+    // Settlement and invalidation must survive a retired mount.
     phase = "preparing";
     deferredInstall.resolve?.({ outcome: "accepted", attemptId: "a1" });
     await waitFor(() => {
@@ -521,12 +472,7 @@ describe("HostOverviewPanel — dispatch ownership: unusable scope and unmount-b
       );
     });
 
-    // The ownership WRITE, in contrast, must NOT have happened for the
-    // retired mount: unmounting ran the panel's incarnation DISPOSER, which
-    // retires the token from `liveOverviewIncarnations`, so
-    // `settleUpdateDispatch`'s `isLiveOverviewIncarnation` check refuses it.
-    // (Nothing here concerns `host.service.deregister`, which is a different
-    // mechanism that clears the slot for its own reason — see the pin for it.)
+    // Unmount retires the incarnation, so the late ACK cannot claim the slot.
     expect(
       useHostServiceWriteLatchStore.getState().byHost["host-a"]
         ?.updateDispatch ?? null,
@@ -552,12 +498,7 @@ describe("HostOverviewPanel — dispatch ownership: unusable scope and unmount-b
       ).toBeNull();
     });
 
-    // The page's Restart still works: the incarnation gate is scoped to the
-    // dispatch SLOT alone. The
-    // attempt itself finishing is what releases the LIFECYCLE gate (a
-    // `preparing` attempt legitimately disables the header while it runs,
-    // same as the lifecycle-gate matrix) — clear it here to prove the page as a whole
-    // is not bricked by the earlier unmount, not to re-test the gate itself.
+    // Return to idle to release the lifecycle gate before checking Restart.
     phase = "idle";
     await vi.advanceTimersByTimeAsync(11_000);
     await waitFor(async () => {
@@ -574,17 +515,8 @@ describe("HostOverviewPanel — dispatch ownership: unusable scope and unmount-b
 
 describe("HostOverviewPanel — an accepted host-service deregister clears the dispatch slot (cold review C, F2)", () => {
   it("clears the slot, so a re-register under the same hostId does not inherit the removed service's activation offer", async () => {
-    // THE PIN. The slot's fourth clear. `host.service.deregister` removes the
-    // service the dispatch was made about; `hostId` is a stable string, so
-    // installing the service again reuses it — and without this clear the
-    // freshly registered service's first `waiting-to-activate a1` frame is
-    // read as this page's own dispatch parking, and opens a dialog about an
-    // attempt belonging to a service that no longer exists.
-    //
-    // Falsifies: dropping the `clearUpdateDispatch` from
-    // `useHostServiceDeregister`'s accepted arm (`host-overview-rpc.ts`).
-    // Without it the slot survives, `seen` flips on the frame below, and the
-    // dialog opens.
+    // Re-registration reuses hostId. Clear ownership on accepted deregistration
+    // so the new service cannot inherit an activation offer.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     // Four phases, and the middle two are what make the page ANSWERABLE when
     // the deregister is clicked. `preparing` carries the coarse marker that
@@ -710,12 +642,8 @@ describe("HostOverviewPanel — the dialog's Force bypasses the catalog gate (i)
           updateProgress: null,
           busyBreakdown: null,
           updateOperation: attempt({
-            // Deliberately NOT the fixture default of 1/1. `expected` must be
-            // the position this page OBSERVED, and an assertion against 1/1
-            // would pass equally against a hardcoded default or a value
-            // synthesised at the dispatch site — the two failures this field
-            // exists to prevent. Distinct numbers are what make the assertion
-            // below evidence of provenance rather than of shape.
+            // Use distinct nondefault values to catch hardcoded or swapped
+            // positions in the request.
             generation: 4,
             sequence: 7,
             phase: "waiting-to-activate",
@@ -736,11 +664,8 @@ describe("HostOverviewPanel — the dialog's Force bypasses the catalog gate (i)
           previousExit: null,
           recordsHub: false,
         }),
-        // The catalog does NOT list "1.6.0" — the attempt's own target.
-        // Falsifies: routing the dialog's Force through `installForce`
-        // — `installForce` would call
-        // `describeForceUpdateRefusal`, find no entry for "1.6.0", and show
-        // #1756's refusal notice instead of dispatching.
+        // Omit the target from the catalog. Legacy installForce would refuse
+        // it, while bound activation uses the observed attempt.
         "host.update.check": () => ({
           outcome: "ok" as const,
           effectiveIncludePreReleases: false,
@@ -758,10 +683,7 @@ describe("HostOverviewPanel — the dialog's Force bypasses the catalog gate (i)
     scopeOverrides.current = scopeFrom("host-a", fixture);
     renderPanel();
 
-    // This park was never dispatched by this page (`updateDispatch` is
-    // null), so no dialog opens by itself — reached instead via the card's
-    // own Restart, which routes through `attemptControl` regardless of
-    // ownership (see the (a)/(c) pin for the auto-open path).
+    // Manual Restart can open a bound offer without owning the dispatch.
     fireEvent.click(
       await screen.findByTestId("host-overview-operation-restart"),
     );
@@ -869,13 +791,8 @@ describe("HostOverviewPanel — a host without the two methods keeps the legacy 
     scopeOverrides.current = scopeFrom("host-a", fixture);
     renderPanel();
 
-    // No auto-open and no bound dispatch reachable: `updates.activate` /
-    // `updates.continueAttempt` are both `null` for this host, and this
-    // legacy-facts park carries no `attemptId` at all, so
-    // `deriveAttemptControl` returns `null` regardless. The notices strip
-    // carries the debt sentence while it is in-flight - the answer card
-    // withholds its own answer for any in-flight kind (see
-    // host-overview-notices.test.tsx's duplication regression).
+    // This host lacks bound methods and reports no attempt ID. Restart uses
+    // the legacy route. The notices strip owns in-flight debt copy.
     await waitFor(() => {
       expect(
         screen.getByTestId("host-overview-operation-card").textContent,
@@ -888,26 +805,9 @@ describe("HostOverviewPanel — a host without the two methods keeps the legacy 
   });
 
   it("an ATTEMPT-reporting host whose manifest lacks the methods offers NO activation route at all — no control, no dialog, no dispatch", async () => {
-    // The cohort the method gate actually exists for, and the one the two
-    // pins around it cannot reach: a host new enough to report a schema-v2
-    // attempt (so `deriveAttemptControl` HAS an `attemptId` to work with) but
-    // whose handshake never negotiated `host.update.activate`. The
-    // legacy-facts cases beside this one return `null` from
-    // `deriveAttemptControl` before the gate is consulted at all, so they stay
-    // green whether or not it exists.
-    //
-    // What this host correctly offers is NOTHING. The frame declares
-    // `authority: "attempt"`, which suppresses the legacy activation-debt
-    // route the previous pin uses (the install record below is present and
-    // deliberately ignored), and the bound route is gated off — so the card
-    // renders no Restart control rather than one that leads somewhere the
-    // transport would refuse.
-    //
-    // Falsifies: carrying the intent as a REQUEST FIELD instead of as its own
-    // method. With nothing to negotiate, every
-    // host reads as capable, `deriveAttemptControl` names the activation, and
-    // `onRestart` becomes `openBoundOffer` — the control reappears and this
-    // pin's first assertion reddens.
+    // Attempt authority suppresses the legacy route despite the install
+    // record. An attempt ID alone cannot enable bound activation without
+    // a negotiated method. Legacy facts never reach that check.
     const activateCalls: unknown[] = [];
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
@@ -962,11 +862,7 @@ describe("HostOverviewPanel — a host without the two methods keeps the legacy 
   });
 
   it("a staged wait still dispatches host.update.install {force: true} through the legacy Force route", async () => {
-    // The WHOLE request, not a projection of it. `toEqual` against the exact
-    // three-field shape is what makes this pin falsify "carry the intent as a
-    // request field instead of a method": an added `intent` (or any other
-    // field smuggled onto the legacy install) reddens here, where recording
-    // only `version` and `force` would have swallowed it.
+    // Capture the whole legacy payload to catch an added intent field.
     const installCalls: unknown[] = [];
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
@@ -1090,18 +986,9 @@ describe("HostOverviewPanel — the bound methods' cli-failed and dispatch-indet
   });
 
   it("(m2) the BOUND dispatch's own indeterminate and already-updating arms toast info, not the cli-failed error, and release the latch", async () => {
-    // Pin (m) below drives every reason through `host.update.install`, which
-    // reaches `classifyInstallOutcome` — a different function from the one the
-    // bound methods use. So deleting `handleBoundDispatchOutcome`'s
-    // `dispatch-indeterminate` / `already-updating` arms left nothing red:
-    // both outcomes would fall through to the `cli-failed` tail below them and
-    // toast an ERROR with `response.reason` read off an arm that has none.
-    //
-    // Falsifies: exactly that deletion. Both arms are routed through
-    // `host.update.activate` here, and the assertions separate `toast.info`
-    // from `toast.error` rather than just checking a string.
+    // Bound activation uses handleBoundDispatchOutcome. Install tests
+    // exercise a separate classifier and cannot catch a cli-failed fallback.
     const scenarios: ReadonlyArray<{
-      readonly label: string;
       readonly response: BoundDispatchResponse;
       readonly expected: string;
       /**
@@ -1115,7 +1002,6 @@ describe("HostOverviewPanel — the bound methods' cli-failed and dispatch-indet
       readonly releasesLatch: boolean;
     }> = [
       {
-        label: "dispatch-indeterminate",
         response: {
           outcome: "dispatch-indeterminate" as const,
           reason: "recovered-complete",
@@ -1124,13 +1010,7 @@ describe("HostOverviewPanel — the bound methods' cli-failed and dispatch-indet
         releasesLatch: true,
       },
       {
-        // Q26, on the BOUND arm. Pin (m) drives the install call site; this
-        // row is the only one that shows the bound one strips too, which is
-        // the difference between one shared decider and a second copy of the
-        // arms that would pass (m) while reading
-        // "Couldn't confirm the update started on host-a:
-        // nothing-to-do-stale-attempt-closed" here.
-        label: "dispatch-indeterminate, suffixed",
+        // Bound outcomes must strip the suffix independently of install.
         response: {
           outcome: "dispatch-indeterminate" as const,
           reason: `nothing-to-do${STALE_ATTEMPT_CLOSED_SUFFIX}`,
@@ -1140,7 +1020,6 @@ describe("HostOverviewPanel — the bound methods' cli-failed and dispatch-indet
         releasesLatch: true,
       },
       {
-        label: "already-updating",
         response: { outcome: "already-updating" as const, attemptId: "a1" },
         expected: "host-a is already installing an update.",
         releasesLatch: false,
@@ -1226,29 +1105,8 @@ describe("HostOverviewPanel — the bound methods' cli-failed and dispatch-indet
   });
 
   /**
-   * Q26. The copy is decided on the BASE reason, so a decline that also closed
-   * a stranded attempt reads as the same answer it would have read without the
-   * closure, plus at most one clause.
-   *
-   * WHAT THE SUFFIXED HALF OF THIS TABLE IS. It tests the DECISION FUNCTION,
-   * not a census of what hosts emit.
-   *
-   * The suffix is appended by ONE gate on the decline path, and which bases can
-   * pass that gate is a property of the PRODUCER, not of the grammar. That
-   * property moves: `refused-attempt-moved` can pass the gate as this is
-   * written and cannot once the bound-identity guard widens, because the
-   * widened guard fires exactly when that reason is minted. A comment counting
-   * today's passers would be false twice inside one round — and false at the
-   * moment this branch merges, since the commit that falsifies it is picked
-   * directly beneath this one.
-   *
-   * So these rows test the decision function against the GRAMMAR, which permits
-   * the suffix on any base. They are not a census, and a row is not evidence
-   * that a producer emits that form.
-   *
-   * Same distinction the null-target rows in `host-update-operation-copy` had
-   * to be retitled for: a pin can have correct coverage and a false
-   * description, and the description is what the next reader reasons from.
+   * Test the grammar independently of current producers. The base reason
+   * determines the copy, and closure can add at most one clause.
    */
   it("(m) copy is decided on the base reason — each base reads the same plain or suffixed — and a suffixed decline adds the closure clause except where the lead sentence is already about a concluded record", async () => {
     const HOST_CHANGED =
@@ -1299,9 +1157,7 @@ describe("HostOverviewPanel — the bound methods' cli-failed and dispatch-indet
         clauseOnSuffix: true,
       },
       {
-        // P1 window A's answer at the binding site: the attempt is present and
-        // is the one named, but its POSITION moved. Its own sentence, because
-        // the only correct response differs — look again, rather than retry.
+        // The same attempt moved. Re-read the confirmation before retrying.
         base: "refused-attempt-moved",
         lead: "The update moved on while you were deciding, so host-a did not act on it. Re-read the confirmation and confirm again.",
         clauseOnSuffix: true,
@@ -1396,12 +1252,7 @@ describe("HostOverviewPanel — the bound methods' cli-failed and dispatch-indet
   });
 
   it("(m3) the imported suffix constant IS the wire string, so a protocol rename reddens here rather than in production", () => {
-    // Pin (m) builds every suffixed reason FROM the constant, which is what
-    // keeps a second spelling of the suffix out of gui-app — and is also why
-    // pin (m) alone cannot tell a rename from a rewrite: rename the constant
-    // and those rows agree with the new value while a real host keeps sending
-    // the old one. This row is the other half. It is the only place in gui-app
-    // that spells the suffix out.
+    // The matrix uses the imported suffix. Check the wire spelling separately.
     expect(STALE_ATTEMPT_CLOSED_SUFFIX).toBe("-stale-attempt-closed");
   });
 });
