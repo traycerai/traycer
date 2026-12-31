@@ -31,16 +31,7 @@ function contains(root: string, candidate: string): boolean {
       candidate.split(paths.sep === "\\" ? /[\\/]/u : "/").includes("..")
     )
       return false;
-    // A trailing separator makes lstat follow a dangling directory link.
-    const floor = paths.parse(candidate).root.length;
-    let end = candidate.length;
-    while (
-      end > floor &&
-      (candidate[end - 1] === paths.sep ||
-        (paths.sep === "\\" && candidate[end - 1] === "/"))
-    )
-      end--;
-    let current = candidate.slice(0, end);
+    let current = paths.resolve(candidate);
     while (!fs.lstatSync(current, { throwIfNoEntry: false })) {
       const parent = paths.dirname(current);
       if (parent === current) return false;

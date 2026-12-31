@@ -113,7 +113,7 @@ it("checks the actual home again after restoring the caller", () => {
   state.home = outside;
   expect(traycerDataRoot).toThrow(refusal);
 });
-it.each(["/", "///", "/missing"])(
+it.each(["/", "///", "/missing", "//missing"])(
   "refuses a dangling scoped link followed by %s",
   (suffix) => {
     const home = fixture();
