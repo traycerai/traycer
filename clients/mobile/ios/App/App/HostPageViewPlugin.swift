@@ -344,8 +344,12 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
     private let onClose: (String) -> Void
     private var webView: WKWebView?
     private var closed = false
-    /// The first document has committed or failed.
-    private var firstLoadSettled = false
+    private enum FirstDocument {
+        case provisional
+        case receiving(WKNavigation)
+        case settled
+    }
+    private var firstDocument = FirstDocument.provisional
     private var openingNavigation: WKNavigation?
 
     init(url: URL, proxy: HostPageProxy, port: UInt16, onClose: @escaping (String) -> Void) {
@@ -430,24 +434,37 @@ final class HostPageViewController: UIViewController, WKNavigationDelegate {
 
     // A failed first load closes the view. Later failures belong to the page.
     private func navigationFailed(_ navigation: WKNavigation?, _ error: Error) {
-        // A navigation the page replaced is not a verdict on the first load.
+        guard !closed else { return }
         let failure = error as NSError
-        guard !closed, !firstLoadSettled,
-              !(failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled)
-        else { return }
-        firstLoadSettled = true
-        let original = navigation != nil && navigation === openingNavigation
-        close(reason: original ? "first-load-failed" : "failed")
+        let cancelled = failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled
+        switch firstDocument {
+        case .provisional:
+            guard !cancelled else { return }
+            let original = navigation != nil && navigation === openingNavigation
+            close(reason: original ? "first-load-failed" : "failed")
+        case .receiving(let document):
+            guard navigation === document else { return }
+            firstDocument = .settled
+            if !cancelled { close(reason: "failed") }
+        case .settled:
+            return
+        }
     }
 
-    // The page can follow a link before its last resource finishes loading.
+    // Commit starts content delivery. Until it finishes, a broken response
+    // can still leave this document incomplete. A later link owns its errors.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        firstLoadSettled = true
         openingNavigation = nil
+        if case .provisional = firstDocument, let navigation {
+            firstDocument = .receiving(navigation)
+        } else {
+            firstDocument = .settled
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        firstLoadSettled = true
+        if case .receiving(let document) = firstDocument, navigation !== document { return }
+        firstDocument = .settled
         openingNavigation = nil
     }
 

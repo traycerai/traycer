@@ -159,7 +159,7 @@ class ProxiedConnection {
       onFinished: () => this.settleTunnel(),
       onReset: () => {
         // Before or after the open ack: the host dials after acking.
-        this.refuse();
+        void this.refuse();
       },
     };
   }
@@ -180,12 +180,20 @@ class ProxiedConnection {
     }
   }
 
-  refuse(): void {
+  async refuse(): Promise<void> {
     this.settleTunnel();
-    // Let the requested close end its own sockets. A reset racing the
-    // Android broadcast can fail the first navigation before the close.
-    if (this.socketClose === null && !this.view.requestedClose) {
-      void this.plugin.refuse(this.ref);
+    // A reset racing the Android broadcast can fail the first navigation.
+    // Let a dispatched close end its own sockets. If dispatch failed, the
+    // original socket can still be live after another view has opened. Its
+    // ID is unique across views, and closedByPage runs on view teardown.
+    const close = this.view.hostClose;
+    if (close !== null && (await close)) return;
+    if (this.socketClose !== null) return;
+    try {
+      await this.plugin.refuse(this.ref);
+    } catch {
+      // The tunnel is already gone. There is no other socket operation to
+      // fall back to if native is unavailable during teardown.
     }
   }
 
@@ -239,7 +247,8 @@ interface ViewEntry {
   readonly connect: HostPageConnector;
   readonly handle: HostPageViewHandle;
   readonly connectionIds: Set<number>;
-  requestedClose: boolean;
+  readonly isCurrent: () => boolean;
+  hostClose: Promise<boolean> | null;
   /** Set when native starts this view. */
   viewId: string | null;
 }
@@ -302,6 +311,15 @@ export function createHostPageViewBridge(
   /** Counts `close` calls, so an `open` still registering listeners can see one. */
   let closes = 0;
   let opens = 0;
+
+  async function requestHostClose(viewId: string): Promise<boolean> {
+    try {
+      await plugin.close({ viewId });
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   function closeConnection(id: number, orderly: boolean): void {
     const live = connections.get(id);
@@ -405,26 +423,22 @@ export function createHostPageViewBridge(
       const entry: ViewEntry = {
         url: pageUrl,
         connect,
+        isCurrent: () =>
+          !superseded() &&
+          entry.viewId !== null &&
+          entry.viewId === latestViewId &&
+          views.get(entry.viewId)?.entry === entry &&
+          waiting.length === 0,
         handle: {
           // Legacy shells also close any open waiting.
           close: () => {
-            // A sign-out since this open began already closed it.
-            if (
-              superseded() ||
-              entry.viewId === null ||
-              entry.viewId !== latestViewId ||
-              !views.has(entry.viewId) ||
-              waiting.length > 0
-            ) {
-              return false;
-            }
-            entry.requestedClose = true;
-            void plugin.close({ viewId: entry.viewId });
+            if (entry.viewId === null || !entry.isCurrent()) return false;
+            entry.hostClose ??= requestHostClose(entry.viewId);
             return true;
           },
         },
         connectionIds: new Set(),
-        requestedClose: false,
+        hostClose: null,
         viewId: null,
       };
       waiting.push(entry);
@@ -432,17 +446,18 @@ export function createHostPageViewBridge(
         const result = await plugin.open({ url: pageUrl });
         const { reason } = result;
         // Sign-out or a replacement can win while native is closing the view.
-        if (
-          superseded() &&
-          (reason === "failed" || (entry.requestedClose && reason === "closed"))
-        )
-          return "ended";
-        if (reason === "closed" && entry.requestedClose) {
-          return result.closedByRequest === true &&
-            result.viewId === entry.viewId
+        if (reason === "closed" && entry.hostClose !== null) {
+          if (
+            result.closedByRequest !== true ||
+            result.viewId !== entry.viewId
+          ) {
+            return "ended";
+          }
+          return (await entry.hostClose) && entry.isCurrent()
             ? "host-closed"
             : "ended";
         }
+        if (reason === "failed" && superseded()) return "ended";
         if (
           reason === "failed" &&
           result.firstLoadFailed === true &&

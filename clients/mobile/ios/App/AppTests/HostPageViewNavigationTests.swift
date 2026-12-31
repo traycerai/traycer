@@ -6,30 +6,109 @@ import XCTest
 
 @MainActor
 final class HostPageViewNavigationTests: XCTestCase {
-    func testFailureAfterCommittedDocumentDoesNotCloseThePage() throws {
-        guard let url = URL(string: "http://localhost:5173/") else {
-            XCTFail("test URL should be valid")
-            return
-        }
+    private final class CloseRecorder {
+        var reasons: [String] = []
+    }
+
+    private func makeController(recorder: CloseRecorder) throws -> HostPageViewController {
+        let url = try XCTUnwrap(URL(string: "http://localhost:5173/"))
         let proxy = try HostPageProxy(events: .init(
             connection: { _ in },
             data: { _, _ in },
             end: { _ in },
             closed: { _, _ in }
         ))
-        var closeReasons: [String] = []
-        let controller = HostPageViewController(
+        return HostPageViewController(
             url: url,
             proxy: proxy,
             port: 5173,
-            onClose: { closeReasons.append($0) }
+            onClose: { recorder.reasons.append($0) }
         )
+    }
+
+    func testFailureAfterCommittedDocumentClosesSameNavigationGenerically() throws {
+        let recorder = CloseRecorder()
+        let controller = try makeController(recorder: recorder)
         let webView = WKWebView()
+        let navigation = try XCTUnwrap(
+            webView.loadHTMLString("<p>opening document</p>", baseURL: nil)
+        )
 
-        controller.webView(webView, didCommit: nil)
-        controller.webView(webView, didFail: nil, withError: URLError(.cannotConnectToHost))
+        controller.webView(webView, didCommit: navigation)
+        controller.webView(
+            webView,
+            didFail: navigation,
+            withError: URLError(.networkConnectionLost)
+        )
 
-        XCTAssertEqual(closeReasons, [])
+        XCTAssertEqual(recorder.reasons, ["failed"])
+    }
+
+    func testFailureOfReplacementWhileCommittedDocumentIsStillLoadingIsSilent() throws {
+        let recorder = CloseRecorder()
+        let controller = try makeController(recorder: recorder)
+        let webView = WKWebView()
+        let opening = try XCTUnwrap(
+            webView.loadHTMLString("<p>opening document</p>", baseURL: nil)
+        )
+        let replacement = try XCTUnwrap(
+            webView.loadHTMLString("<p>replacement</p>", baseURL: nil)
+        )
+
+        controller.webView(webView, didCommit: opening)
+        controller.webView(
+            webView,
+            didFailProvisionalNavigation: replacement,
+            withError: URLError(.networkConnectionLost)
+        )
+
+        XCTAssertEqual(recorder.reasons, [])
+    }
+
+    func testFinishedOrReplacedNavigationIgnoresItsStaleFailure() throws {
+        let recorder = CloseRecorder()
+        let controller = try makeController(recorder: recorder)
+        let webView = WKWebView()
+        let finished = try XCTUnwrap(
+            webView.loadHTMLString("<p>finished document</p>", baseURL: nil)
+        )
+        let replacement = try XCTUnwrap(
+            webView.loadHTMLString("<p>replacement document</p>", baseURL: nil)
+        )
+
+        controller.webView(webView, didCommit: finished)
+        controller.webView(webView, didFinish: finished)
+        controller.webView(
+            webView,
+            didFail: finished,
+            withError: URLError(.networkConnectionLost)
+        )
+        controller.webView(webView, didCommit: replacement)
+        controller.webView(
+            webView,
+            didFail: replacement,
+            withError: URLError(.networkConnectionLost)
+        )
+
+        XCTAssertEqual(recorder.reasons, [])
+    }
+
+    func testCancellationDoesNotCloseThePage() throws {
+        let recorder = CloseRecorder()
+        let controller = try makeController(recorder: recorder)
+        let webView = WKWebView()
+        let navigation = try XCTUnwrap(
+            webView.loadHTMLString("<p>opening document</p>", baseURL: nil)
+        )
+
+        controller.webView(webView, didCommit: navigation)
+        controller.webView(
+            webView,
+            didFail: navigation,
+            withError: URLError(.cancelled)
+        )
+
+        XCTAssertEqual(recorder.reasons, [])
     }
 }
 #endif

@@ -169,6 +169,8 @@ class FakeHostPagePlugin implements HostPageViewPluginSlice {
   readonly requestedCloses: Array<string | null> = [];
   /** The promise returned by the next `write`, so a test can settle it. */
   nextWrite: Deferred<void> | null = null;
+  /** The promise returned by the next targeted close, so a test can reject it. */
+  nextClose: Deferred<void> | null = null;
   rejectWrites = false;
   /** When set, `addListener` stays pending until the test resolves it. */
   listenerGate: Deferred<PluginListenerHandle> | null = null;
@@ -276,6 +278,12 @@ class FakeHostPagePlugin implements HostPageViewPluginSlice {
   close(options: { readonly viewId: string } | undefined): Promise<void> {
     this.closes.push(1);
     this.requestedCloses.push(options?.viewId ?? null);
+    const gate = this.nextClose;
+    if (gate !== null) {
+      this.nextClose = null;
+      void gate.promise.catch(() => undefined);
+      return gate.promise;
+    }
     return Promise.resolve();
   }
 
@@ -1591,8 +1599,114 @@ describe("createHostPageViewBridge", () => {
     expect(connection.refusedByHost).toBe(true);
 
     await bridge.close();
-    plugin.finishOpen("view-1", "closed");
+    expect(plugin.requestedCloses).toEqual(["view-1", null]);
+    plugin.finishHostClose("view-1");
     await expect(opened).resolves.toBe("ended");
+  });
+
+  it("refuses only live sockets when a targeted close rejects after replacement", async () => {
+    const plugin = new FakeHostPagePlugin();
+    const closeGate = new Deferred<void>();
+    plugin.nextClose = closeGate;
+    const bridge = createHostPageViewBridge(plugin);
+    const client = new FakeTunnelStreamClient(true);
+    const sessionWaiters = [
+      new Deferred<FakeStreamSession>(),
+      new Deferred<FakeStreamSession>(),
+      new Deferred<FakeStreamSession>(),
+    ];
+    let nextSession = 0;
+    const connection = new HostPageConnection({
+      openStream: (request) => {
+        const session = client.subscribe(
+          LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+          request,
+        );
+        const waiter = sessionWaiters[nextSession];
+        nextSession += 1;
+        if (waiter === undefined) throw new Error("unexpected tunnel stream");
+        waiter.resolve(session);
+        return session;
+      },
+    });
+    const first = bridge.open(
+      "http://localhost:5173/first",
+      connectRecording(connection, []),
+    );
+    await untilOpened(plugin, 1);
+    plugin.emitViewOpened("view-1", "http://localhost:5173/first");
+    plugin.emitConnection({
+      connectionId: 1,
+      viewId: "view-1",
+      host: "localhost",
+      port: 5173,
+    });
+    const refused = await sessionWaiters[0].promise;
+    plugin.emitConnection({
+      connectionId: 2,
+      viewId: "view-1",
+      host: "localhost",
+      port: 5173,
+    });
+    const secondRefused = await sessionWaiters[1].promise;
+    refused.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "not admitted");
+    secondRefused.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "not admitted");
+    expect(plugin.requestedCloses).toEqual(["view-1"]);
+    expect(plugin.refuses).toEqual([]);
+    plugin.emitConnectionClosed({ connectionId: 2, orderly: false });
+
+    const replacement = bridge.open(
+      "http://localhost:5173/replacement",
+      connectRecording(connection, []),
+    );
+    await untilOpened(plugin, 2);
+    plugin.emitViewOpened("view-2", "http://localhost:5173/replacement");
+    plugin.emitConnection({
+      connectionId: 3,
+      viewId: "view-2",
+      host: "localhost",
+      port: 5173,
+    });
+    await sessionWaiters[2].promise;
+
+    closeGate.reject(new Error("native targeted close was not dispatched"));
+    await closeGate.promise.catch(() => undefined);
+    expect(plugin.refuses).toEqual([1]);
+    plugin.finishHostClose("view-1");
+    await expect(first).resolves.toBe("ended");
+    expect(plugin.refuses).toEqual([1]);
+
+    plugin.finishOpen("view-2", "dismissed");
+    await expect(replacement).resolves.toBe("dismissed");
+  });
+
+  it("does not confirm a refusal when its targeted close rejects without replacement", async () => {
+    const plugin = new FakeHostPagePlugin();
+    const closeGate = new Deferred<void>();
+    plugin.nextClose = closeGate;
+    const bridge = createHostPageViewBridge(plugin);
+    const { connection, opened: stream } = connectionWithStream();
+    const opened = bridge.open(
+      "http://localhost:5173/",
+      connectRecording(connection, []),
+    );
+    await untilOpened(plugin, 1);
+    plugin.emitViewOpened("view-1", "http://localhost:5173/");
+    plugin.emitConnection({
+      connectionId: 1,
+      viewId: "view-1",
+      host: "localhost",
+      port: 5173,
+    });
+    const session = await stream.promise;
+    session.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "not admitted");
+    expect(plugin.requestedCloses).toEqual(["view-1"]);
+
+    closeGate.reject(new Error("native targeted close was not dispatched"));
+    await closeGate.promise.catch(() => undefined);
+    plugin.finishHostClose("view-1");
+    await expect(opened).resolves.toBe("ended");
+    expect(plugin.refuses).toEqual([1]);
   });
 
   it("confirms a refusal only when native closes the requested view", async () => {

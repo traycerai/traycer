@@ -184,7 +184,7 @@ public class HostPageActivity extends ComponentActivity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                navigation.committed();
+                navigation.finished();
             }
         });
         FrameLayout frame = pageFrame(this);

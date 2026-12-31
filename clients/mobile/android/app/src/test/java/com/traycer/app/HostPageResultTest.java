@@ -53,4 +53,22 @@ public class HostPageResultTest {
         navigation.started();
         assertEquals("failed", navigation.failure("http://localhost:5173/", false));
     }
+
+    @Test
+    public void aFinishedProvisionalLoadMakesTheNextFailureGeneric() {
+        HostPageNavigation navigation = new HostPageNavigation("http://localhost:5173/");
+        navigation.started();
+        navigation.finished();
+        navigation.started();
+        assertEquals("failed", navigation.failure("http://localhost:5173/", false));
+    }
+
+    @Test
+    public void failureAfterCommittedAndFinishedDocumentIsLeftToThePage() {
+        HostPageNavigation navigation = new HostPageNavigation("http://localhost:5173/");
+        navigation.started();
+        navigation.committed();
+        navigation.finished();
+        assertEquals(null, navigation.failure("http://localhost:5173/", false));
+    }
 }
