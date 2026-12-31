@@ -3,21 +3,20 @@ import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import {
   useEpicChatRecordListAuthoritative,
   useEpicChatRecordListFailed,
-  useEpicShown,
   useEpicSnapshotFetchError,
 } from "@/lib/epic-selectors";
 import type { BotListStatus } from "./task-rail-context";
 
 /** Whether the rows a task's lists draw are all its bots. */
 export function useBotListStatus(input: {
+  readonly shown: boolean;
   readonly aheadCount?: number;
   readonly teammates: BotListStatus;
 }): BotListStatus {
-  const { aheadCount, teammates } = input;
+  const { aheadCount, teammates, shown } = input;
   const handle = useMaybeOpenEpicHandle();
   const answered = useEpicChatRecordListAuthoritative();
   const failed = useEpicChatRecordListFailed();
-  const shown = useEpicShown();
   const snapshotError = useEpicSnapshotFetchError();
   const legacy =
     useHostMethodSupport(handle?.hostId ?? null, "epic.listChatRecords") ===

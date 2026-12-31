@@ -12,6 +12,7 @@ import type { TaskBotSummary } from "./task-bots-model";
  * task's bots, the bot whose tab is in front, and the host serving the task.
  */
 export interface TaskRailBots {
+  readonly shown: boolean;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly rowCount: number;
   /** A carried list keeps its count, without answering a search on the new host. */
@@ -66,13 +67,18 @@ export function useBotListPresentation(input: {
     incomplete && onlyBot,
   );
   const last = use(TaskRailBotsContext)?.lastCount;
-  if (chatPending) return { count: null, pending: true, failed: false };
+  if (chatPending)
+    return { count: null, pending: true, failed: false, chatPending };
   const count =
     last === "carried"
       ? rowCount
       : (last ?? (incomplete && (waiting || !onlyBot) ? null : rowCount));
-  if (opening !== null) return { count, pending: false, failed: false };
-  return botListState(count, status, rowCount > 0 || hasContent === true);
+  if (opening !== null)
+    return { count, pending: false, failed: false, chatPending };
+  return {
+    ...botListState(count, status, rowCount > 0 || hasContent === true),
+    chatPending,
+  };
 }
 
 // Archived rows and independent message searches can supply content
