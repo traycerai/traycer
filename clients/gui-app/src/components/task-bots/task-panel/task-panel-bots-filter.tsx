@@ -24,7 +24,7 @@ import {
 } from "@/stores/epics/left-panel-store";
 import {
   useTaskPanelStore,
-  useTaskThreadFilter,
+  useTaskBotsFilters,
 } from "@/stores/task-bots/task-panel-store";
 
 /**
@@ -41,7 +41,7 @@ function keepMenuOpen(event: Event): void {
 /**
  * The Bots panel's filter: the statuses to list, with none ticked for every
  * chat; which threads are listed under each bot, the person's own or every
- * one; and whether its archived bots are listed. A stored "Archived only"
+ * one; and whether workers and archived bots are listed. A stored "Archived only"
  * reads as shown.
  */
 function BotsFilterMenu(props: {
@@ -55,7 +55,7 @@ function BotsFilterMenu(props: {
   const { epicId, tabId } = props;
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
-  const threadFilter = useTaskThreadFilter(tabId);
+  const { threadFilter, showWorkers } = useTaskBotsFilters(tabId);
   const { counts, filter, setFilter } = use(AttentionContext);
   // A ticked status stays listed with no chat left in it, so it can be unticked.
   const listed = tones.filter(
@@ -125,6 +125,16 @@ function BotsFilterMenu(props: {
         <DropdownMenuSeparator />
         <DropdownMenuCheckboxItem
           className={TOUCH_ROW_CLASS}
+          checked={showWorkers}
+          onSelect={keepMenuOpen}
+          onCheckedChange={(checked) =>
+            useTaskPanelStore.getState().setShowWorkers(tabId, checked)
+          }
+        >
+          Show workers
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuCheckboxItem
+          className={TOUCH_ROW_CLASS}
           checked={showArchived}
           onSelect={keepMenuOpen}
           onCheckedChange={(checked) => {
@@ -147,14 +157,19 @@ function BotsFilterMenu(props: {
 
 /**
  * How many of the filter's options are off their default, for its trigger's
- * badge: each ticked status, All threads, and Show archived.
+ * badge: each ticked status, All threads, Show workers, and Show archived.
  */
 function useBotsFilterCount(epicId: string, tabId: string): number {
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
-  const allThreads = useTaskThreadFilter(tabId) === "all";
+  const { threadFilter, showWorkers } = useTaskBotsFilters(tabId);
   const { filter } = use(AttentionContext);
-  return filter.length + Number(showArchived) + Number(allThreads);
+  return (
+    filter.length +
+    Number(showArchived) +
+    Number(threadFilter === "all") +
+    Number(showWorkers)
+  );
 }
 
 /** The trigger's name and tooltip, which say the count its badge draws. */

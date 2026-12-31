@@ -128,7 +128,7 @@ import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   useTaskPanelStore,
-  useTaskThreadFilter,
+  useTaskBotsFilters,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -455,7 +455,7 @@ function TaskBotsList(
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
   const viewerId = useThreadReadStore((state) => state.viewerId);
-  const threadFilter = useTaskThreadFilter(tabId);
+  const { threadFilter } = useTaskBotsFilters(tabId);
   const taskShown = useEpicShown();
   const complete = use(BotListStatusContext) === "complete";
   // While one of the list's bots is dragged, the list stays as the drag found
