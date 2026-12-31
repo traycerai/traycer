@@ -26,6 +26,7 @@ import {
 const electronState = vi.hoisted(() => ({ userDataPath: "", prompt: vi.fn() }));
 const writeFault = vi.hoisted(() => ({
   failOnce: false,
+  noSpace: null as "write" | "sync" | null,
   staged: null as { entered: () => void; wait: Promise<void> } | null,
   failSync: false,
   writes: 0,
@@ -115,6 +116,8 @@ vi.mock("../../app/durable-file-write", async (importOriginal) => {
       ...args: Parameters<typeof original.writeFileDurably>
     ) => {
       writeFault.writes += 1;
+      if (writeFault.noSpace === "write")
+        throw Object.assign(new Error("no space"), { code: "ENOSPC" });
       if (writeFault.failOnce) {
         writeFault.failOnce = false;
         throw new Error("injected first write failure");
@@ -128,6 +131,8 @@ vi.mock("../../app/durable-file-write", async (importOriginal) => {
       }
     },
     syncDirectory: async (path: string) => {
+      if (writeFault.noSpace === "sync")
+        throw Object.assign(new Error("no space"), { code: "ENOSPC" });
       if (writeFault.failSync)
         throw new Error("injected directory sync failure");
       if (writeFault.syncGate !== null) {
@@ -173,6 +178,7 @@ beforeEach(() => {
   writeFault.failOnce = false;
   writeFault.failSync = false;
   writeFault.staged = null;
+  writeFault.noSpace = null;
   writeFault.writes = 0;
   writeFault.completedSyncs = 0;
   writeFault.syncGate = null;
@@ -953,5 +959,133 @@ describe("desktop registration settlement", () => {
       stop();
       reader.finish();
     }
+  });
+  function changes() {
+    return logger.info.mock.calls.filter(([line]) =>
+      line.includes("accepted changed key"),
+    );
+  }
+
+  it.each(["write", "sync"] as const)(
+    "retains the exact changed pair across ENOSPC at %s",
+    async (stage) => {
+      await list(seven);
+      writeFault.noSpace = stage;
+      const failure = await list(fifteen);
+      expect(failure).toMatchObject({
+        kind: "withheld",
+        reason: "save-failed",
+        cause: { code: "ENOSPC" },
+      });
+      expect(saved().pins[seven.hostId]).toBe(
+        stage === "sync" ? fifteen.publicKey : seven.publicKey,
+      );
+      expect(changes()).toEqual([]);
+      expect(
+        await list({ ...fifteen, pqPublicKey: pqKeyWire("competitor") }),
+      ).toMatchObject({ kind: "withheld", reason: "conflict" });
+      expect(await list(seven)).toMatchObject({
+        kind: "withheld",
+        reason: "stale",
+      });
+      writeFault.noSpace = null;
+      const writes = writeFault.writes;
+      expect(await list(fifteen)).toMatchObject({ kind: "present" });
+      expect(writeFault.writes - writes).toBe(stage === "sync" ? 0 : 1);
+      expect(await list(fifteen)).toMatchObject({ kind: "present" });
+      expect(changes()).toHaveLength(1);
+      reopen();
+      expect(await list({ ...fifteen, pqPublicKey: null })).toMatchObject({
+        reason: "missing-key",
+      });
+    },
+  );
+
+  it("keeps the saved pair and retries a failed refusal before a later completion", async () => {
+    await list(seven);
+    writeFault.failOnce = true;
+    const missing = { ...fifteen, pqPublicKey: null };
+    expect(await list(missing)).toMatchObject({ reason: "missing-key" });
+    expect(
+      saved().registrations[seven.hostId][registry].pending,
+    ).toBeUndefined();
+    expect(await list(seven)).toMatchObject({ reason: "stale" });
+    expect(await list(missing)).toMatchObject({ reason: "missing-key" });
+    const disk = saved();
+    expect(disk.pqPins[seven.hostId].pqPublicKey).toBe(seven.pqPublicKey);
+    expect(disk.registrations[seven.hostId][registry].pending).toEqual({
+      registrationRevision: "15",
+      publicKey: fifteen.publicKey,
+    });
+    reopen();
+    writeFault.failOnce = true;
+    expect(await list(fifteen)).toMatchObject({ reason: "save-failed" });
+    expect(
+      await list({ ...fifteen, publicKey: seven.publicKey }),
+    ).toMatchObject({ reason: "conflict" });
+    expect(await list(fifteen)).toMatchObject({ kind: "present" });
+  });
+
+  it("recovers sync on another host and verifies the saved replacement before logging it", async () => {
+    await list(seven);
+    writeFault.failSync = true;
+    expect(await list(fifteen)).toMatchObject({ reason: "save-failed" });
+    writeFault.failSync = false;
+    expect(await list({ ...seven, hostId: "other" })).toMatchObject({
+      kind: "present",
+    });
+    expect(changes()).toEqual([
+      ["[host-key-pin] accepted changed key host=durable-host"],
+    ]);
+    expect(await list(fifteen)).toMatchObject({ kind: "present" });
+    expect(changes()).toHaveLength(1);
+  });
+
+  it("withholds an externally edited pair on the strict reread, including an unchanged list", async () => {
+    await list(seven);
+    const path = join(directoryPath, "host-key-pins.json");
+    const old = saved();
+    old.pqPins[seven.hostId].pqPublicKey = pqKeyWire("external");
+    writeFileSync(path, JSON.stringify(old));
+    expect(await list(seven)).toMatchObject({ kind: "withheld" });
+    expect(await list(fifteen)).toMatchObject({
+      kind: "withheld",
+      reason: "disk-disagreement",
+    });
+    expect(saved()).toEqual(old);
+    expect(changes()).toEqual([]);
+  });
+
+  it("never verifies unexpected bytes after an interrupted sync", async () => {
+    await list(seven);
+    writeFault.failSync = true;
+    expect(await list(fifteen)).toMatchObject({ reason: "save-failed" });
+    const external = saved();
+    external.pqPins[seven.hostId].pqPublicKey = pqKeyWire("edited");
+    writeFileSync(
+      join(directoryPath, "host-key-pins.json"),
+      JSON.stringify(external),
+    );
+    writeFault.failSync = false;
+    expect(await list(fifteen)).toMatchObject({
+      kind: "withheld",
+      reason: "disk-disagreement",
+    });
+    expect(changes()).toEqual([]);
+    expect(saved()).toEqual(external);
+  });
+
+  it("uses first contact and metadata-only advances while their strict saves are dirty", async () => {
+    writeFault.failOnce = true;
+    expect(await list(seven)).toMatchObject({ kind: "present" });
+    const later = { ...seven, registrationRevision: "13" };
+    writeFault.noSpace = "sync";
+    expect(await list(later)).toMatchObject({ kind: "present" });
+    expect(await list(seven)).toMatchObject({ reason: "stale" });
+    writeFault.noSpace = null;
+    expect(await list(later)).toMatchObject({ kind: "present" });
+    reopen();
+    expect(await list(seven)).toMatchObject({ reason: "stale" });
+    expect(changes()).toEqual([]);
   });
 });
