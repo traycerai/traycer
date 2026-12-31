@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import {
   HOST_SANDBOX_STATES,
   hostUpdatePolicySchema,
@@ -293,6 +294,12 @@ export interface SandboxSummary {
    * and from a server before it.
    */
   readonly wakePayer: SandboxMember | null;
+  /**
+   * The team whose credit pays for a personal sandbox, chosen when it was
+   * created and never changed. `null` when its owner pays and on a team's
+   * sandbox, which its team pays for; absent from a server before the field.
+   */
+  readonly payerTeamId?: string | null;
   /**
    * The member who kept a sandbox an agent created, turning it into one that
    * waits for its owner (`burst` false); `null` on a row nobody kept and from
@@ -625,6 +632,7 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     // Read as `null` when absent, so a server that predates them parses.
     createdBy: sandboxMemberSchema.nullable().default(null),
     wakePayer: sandboxMemberSchema.nullable().default(null),
+    payerTeamId: z.string().min(1).nullable().optional(),
     keptBy: sandboxMemberSchema.nullable().default(null),
     restingSince: z.number().nullable().default(null),
     destroyAfterRestingMinutes: z
@@ -1119,6 +1127,13 @@ export interface SandboxCreateRequest {
    * sandbox. `null` when the caller does not retry.
    */
   readonly clientRequestId: string | null;
+  /**
+   * The account that pays for a sandbox created into the caller's own
+   * environment: their own, or a team they are a member of. Absent means
+   * their own, which is what a caller before the field always meant. A team
+   * environment's sandbox is paid by its team whatever this says.
+   */
+  readonly accountContext?: AccountContext;
 }
 
 /**
