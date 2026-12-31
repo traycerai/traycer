@@ -59,6 +59,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { answersShown } from "@/lib/query/answers-shown";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -751,7 +752,8 @@ function toastOrganizationFailure(
  * Sends one Bots-order save and releases it at its answer, as the save
  * lifecycle in `organization-bot-order-edits.ts` says. The pool shows nothing
  * of a save, so any answer of its, taken or refused, is followed by one read
- * of the task's order, and the save is released once that read settles.
+ * of the task's order, and the save is released once that read settles and
+ * the page has heard its answer.
  * `viaPool` says whether the pool takes the command; read before the send and
  * again at the answer, either saying so is enough. A save the host took is
  * kept for its failure.
@@ -780,6 +782,10 @@ async function sendBotOrder(input: {
   }
   if (sentToPool || input.viaPool()) {
     await edits.read(save.taskId).catch(() => undefined);
+    // The page hears of the read's answer in a later turn. The held order
+    // goes once it has, so the served order that takes its place is the
+    // answer's, never the one from before the drop.
+    await answersShown();
     if (taken) edits.kept(save);
   } else if (taken) {
     edits.acknowledged(save);
