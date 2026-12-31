@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -107,8 +108,7 @@ vi.mock("node:os", async (importOriginal) => {
 
 import type { CommandContext } from "../../runner/runner";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 function fakeCtx(): CommandContext {
@@ -196,8 +196,7 @@ describe("buildCliUpgradeCommand's staging path never collides with the live bin
       join(tmpdir(), "traycer-cli-upgrade-staging-path-test-"),
     );
     osHome.current = workHome;
-    process.env.HOME = workHome;
-    process.env.USERPROFILE = workHome;
+    restoreHome = useHome(workHome);
     vi.resetModules();
     mocks.versionsManifest = null;
     mocks.downloadCalls = [];
@@ -207,16 +206,7 @@ describe("buildCliUpgradeCommand's staging path never collides with the live bin
   });
 
   afterEach(() => {
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(workHome, { recursive: true, force: true });
     vi.restoreAllMocks();
   });

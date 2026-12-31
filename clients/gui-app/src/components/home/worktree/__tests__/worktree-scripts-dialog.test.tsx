@@ -1157,6 +1157,54 @@ describe("<WorktreeScriptsDialog />", () => {
     expect(screen.getByRole("alert")).toBeTruthy();
   });
 
+  it.each(["C:/folder", "C:/folder/"])(
+    "preserves the selected worktree's scripts when editing %s on Windows",
+    (worktreePath) => {
+      useWorktreeIntentStagingStore.getState().setIntent(STAGING_KEY, {
+        entries: [
+          {
+            kind: "import",
+            workspacePath: WORKSPACE,
+            worktreePath,
+            repoIdentifier: null,
+            isPrimary: true,
+          },
+        ],
+      });
+      const own = {
+        setup: osScript("echo setup"),
+        teardown: osScript("echo clean"),
+      };
+      const main = {
+        setup: osScript("echo main"),
+        teardown: osScript("echo main clean"),
+        updatedAt: 0,
+      };
+      mocks.listAllForHost.mockReturnValue({
+        data: {
+          worktrees: [
+            { worktreePath: "C:\\Folder", scripts: main },
+            { worktreePath: "C:\\folder", scripts: own },
+          ],
+        },
+        error: null,
+        isSuccess: true,
+      });
+      renderDialog(PRE_CREATE_CONTEXT, summaryWith(main));
+
+      const setup = setupDefaultField();
+      fireEvent.change(setup, { target: { value: setup.value + "!" } });
+      fireEvent.click(saveScriptsButton());
+
+      expect(mocks.setRepoScriptsMutate).toHaveBeenCalledTimes(1);
+      expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+        workspacePath: worktreePath,
+        setup: osScript("echo setup!"),
+        teardown: own.teardown,
+      });
+    },
+  );
+
   it("prefills from the worktree's own env for an existing worktree", () => {
     answerListing({ setup: osScript("echo wt-own"), teardown: osScript("") });
 

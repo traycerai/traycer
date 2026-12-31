@@ -5,6 +5,7 @@ import {
   getNegotiatedHostMethodVersion,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
+  landingSaveDigest,
   installedLandingBase,
   supersededLandingView,
 } from "@/lib/drafts/landing-save-evidence";
@@ -31,6 +32,7 @@ import {
   landingSiblingFingerprint,
   type ConfirmedLandingDraftSource,
   type DisplacedDraftRecovery,
+  type LandingReturn,
   type SentLanding,
 } from "@traycer-clients/shared/landing-send-operations";
 import {
@@ -136,6 +138,8 @@ import {
   landingDraftMayRestore,
   landingDraftPresentation,
   listedDraftsAllowedToRestore,
+  readLandingAdmission,
+  readListedDraftsAllowedToRestore,
   recordDesktopLandingDraftRetirement,
   retireLandingDraft,
   retirePhoneLandingSend,
@@ -5466,7 +5470,9 @@ function changedMirrorBase(
   mirrorBase: LandingDraftTab["mirrorBase"],
 ) {
   return mirrorBase &&
-    (draft.mirrorBase?.scope !== mirrorBase.scope || draft.mirrorOutstanding)
+    (draft.mirrorBase?.scope !== mirrorBase.scope ||
+      (!draft.mirrorBase.portableSettings && mirrorBase.portableSettings) ||
+      draft.mirrorOutstanding)
     ? { mirrorBase, mirrorOutstanding: undefined }
     : {};
 }
@@ -5699,6 +5705,9 @@ function incomingLandingView(
       ? { closed: true }
       : { closed: true, pendingView: { kind: "close-requested" } };
   }
+  // A refused Send keeps this tab's view, even on the first listing
+  // after reload. Only a local gesture should close or reopen it.
+  if (existing?.keepSubmittedContent) return { closed: existing.closed };
   if (
     existing?.pendingView !== undefined &&
     existing.adoption.state === "adopted"
@@ -5740,16 +5749,24 @@ function restoredLandingView(
   return { closed: hostClosed };
 }
 
+function placementOwnsLandingView(
+  draft: LandingDraftTab,
+  placement: string,
+): boolean {
+  return (
+    draft.origin !== "replica" &&
+    draft.adoption.state === "adopted" &&
+    draft.adoption.hostId === placement
+  );
+}
+
 function resolvePendingLandingView(draftId: string, placement: string): void {
   const state = useLandingDraftStore.getState();
   const draft = state.drafts.find((row) => row.id === draftId);
   if (draft?.pendingView === undefined || draft.pendingView.kind === "cached")
     return;
   const pending = draft.pendingView;
-  const ownsView =
-    draft.origin !== "replica" &&
-    draft.adoption.state === "adopted" &&
-    draft.adoption.hostId === placement;
+  const ownsView = placementOwnsLandingView(draft, placement);
   if (
     pending.kind === "close-requested" &&
     isEmptyLandingDraftContent(draft.content)
@@ -5757,8 +5774,11 @@ function resolvePendingLandingView(draftId: string, placement: string): void {
     state.closeDraft(draftId);
     return;
   }
+  // The peer's close can already be pending when Send is refused.
   const closed =
-    pending.kind === "host-closed" && ownsView ? pending.closed : draft.closed;
+    pending.kind === "host-closed" && ownsView && !draft.keepSubmittedContent
+      ? pending.closed
+      : draft.closed;
   const publishClose = pending.kind === "close-requested" && ownsView;
   const pendingView = ownsView
     ? undefined
@@ -6295,10 +6315,38 @@ function planLandingHostDocument(
   };
 }
 
+// Decide before projecting a passive row. No asynchronous removal can
+// subsequently clear an editor that has opened or typed into that id.
+function alreadyReturned(
+  document: LandingHostDocument,
+  returns: readonly LandingReturn[],
+) {
+  if (
+    !returns.length ||
+    document.revision <= 0 ||
+    document.origin === "replica"
+  )
+    return false;
+  const storeId =
+    document.numberedBy === "cloud"
+      ? CLOUD_DRAFT_STORE_ID
+      : document.mirrorStoreId;
+  return returns.some(
+    (proof) =>
+      proof.draftId === document.draftId &&
+      proof.hostId === document.ownerHostId &&
+      proof.storeId === storeId &&
+      (document.revision <= proof.revision ||
+        (document.revision === proof.attempt?.revision &&
+          landingSaveDigest(document) === proof.attempt.digest)),
+  );
+}
+
 function landingHostDocumentIsStale(
   document: LandingHostDocument,
   existing: LandingDraftTab | undefined,
   admitted: ReadonlySet<string> | null,
+  batchReturns: LandingReturn[] | null,
 ): boolean {
   // A stream update or a queued listing must not replace the submitting
   // editor before its tab can become the task. After delivery a conflict
@@ -6308,13 +6356,28 @@ function landingHostDocumentIsStale(
   // until the Send ends: main retires the draft only once the task has it.
   if (existing === undefined && landingDraftHeldBySend(document.draftId))
     return true;
+  const returns = admitted === null ? [] : (batchReturns ?? []);
   if (!(
-    admitted?.has(document.draftId) ?? landingDraftMayRestore(document.draftId)
+    admitted?.has(document.draftId) ??
+    readLandingAdmission(document.draftId, existing ? null : returns) ===
+      "allowed"
   ))
     return true;
+  if (
+    !existing &&
+    alreadyReturned(document, returns) &&
+    !draftRuntimeRegistry.workInFlight(document.draftId)
+  )
+    return true;
+  return existing !== undefined && olderLandingRevision(document, existing);
+}
+
+function olderLandingRevision(
+  document: LandingHostDocument,
+  existing: LandingDraftTab,
+): boolean {
   // Revision zero is an unknown cloud frontier, not an older host revision.
   return (
-    existing !== undefined &&
     existing.ownerHostId === document.ownerHostId &&
     sameDraftNumbering(existing, document) &&
     (!document.mirrorStoreId ||
@@ -6455,11 +6518,11 @@ function installLandingRow(
 ): boolean {
   let state = useLandingDraftStore.getState();
   let existing = state.drafts.find((draft) => draft.id === document.draftId);
-  if (landingHostDocumentIsStale(document, existing, null)) return false;
+  if (landingHostDocumentIsStale(document, existing, null, null)) return false;
   draftRuntimeRegistry.prepareHostDocument(document.draftId);
   state = useLandingDraftStore.getState();
   existing = state.drafts.find((draft) => draft.id === document.draftId);
-  if (landingHostDocumentIsStale(document, existing, null)) return false;
+  if (landingHostDocumentIsStale(document, existing, null, null)) return false;
   const plan = keepView
     ? planLandingViewConflict(document, content, existing)
     : planLandingHostDocument(
@@ -6523,8 +6586,10 @@ export function applyLandingHostDocuments(
   const pendingById = new Map<string, LandingDraftTab>();
   let storedById: ReadonlyMap<string, LandingDraftTab> | null = null;
   // One answer from main for the rows planned before the first write.
-  let admitted = listedDraftsAllowedToRestore(
+  const returns: LandingReturn[] = [];
+  let admitted = readListedDraftsAllowedToRestore(
     documents.map(({ draftId }) => draftId),
+    returns,
   );
   const write = (): void => {
     admitted = null;
@@ -6601,7 +6666,12 @@ export function applyLandingHostDocuments(
       const existing = useLandingDraftStore
         .getState()
         .drafts.find((draft) => draft.id === id);
-      results[index] = landingHostDocumentIsStale(document, existing, null)
+      results[index] = landingHostDocumentIsStale(
+        document,
+        existing,
+        null,
+        null,
+      )
         ? { taken: false }
         : { error: preflightErrors.get(id) };
       continue;
@@ -6616,7 +6686,7 @@ export function applyLandingHostDocuments(
     storedById ??= firstLandingDraftById(state.drafts);
     const existing = pendingById.get(id) ?? storedById.get(id);
     try {
-      if (landingHostDocumentIsStale(document, existing, admitted)) {
+      if (landingHostDocumentIsStale(document, existing, admitted, returns)) {
         results[index] = { taken: false };
         continue;
       }
@@ -6676,6 +6746,7 @@ function prepareLandingHostDocuments(
         !landingHostDocumentIsStale(
           document,
           currentById.get(document.draftId),
+          null,
           null,
         )
       )

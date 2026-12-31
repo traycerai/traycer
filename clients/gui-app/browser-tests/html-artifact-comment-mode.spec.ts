@@ -27,6 +27,7 @@ const FRAME_TITLE = "Comment page";
 const ZOOM_TO_150_DELTA = -Math.round(Math.log(1.5) / 0.005);
 
 interface CommentModeProbe {
+  readonly brokenReads: () => number;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
     readonly mediaType: string;
@@ -984,37 +985,36 @@ test("a missing page stays on its stand-in when Comments turns on", async ({
   await expect(page.getByText(MISSING)).toHaveCount(0);
 });
 
-test("Retry stays available from the first failed read through an automatic retry", async ({
+async function openFailedLink(page: Page): Promise<void> {
+  await page.clock.install();
+  await open(page);
+  await clickInPage(page, "#broken");
+  await expect(page.getByText("Loading…", { exact: true })).toBeVisible();
+  await page.clock.fastForward(15_000);
+  await expect(page.getByText(UNREACHABLE)).toBeVisible();
+}
+
+test("Retry stays focused while automatic reads continue after the error", async ({
   page,
 }) => {
-  await open(page);
-  const held = Promise.withResolvers<void>();
-  let attempts = 0;
-  await page.route("**/broken.html", async (route) => {
-    attempts += 1;
-    if (attempts === 2) await held.promise;
-    await route.fallback();
-  });
-  await clickInPage(page, "#broken");
-  const notice = page.getByText(UNREACHABLE);
+  await openFailedLink(page);
+  const reads = () =>
+    page.evaluate(
+      () => (window as ProbeWindow).__commentModeProbe?.brokenReads() ?? 0,
+    );
   const retry = page.getByRole("button", { name: "Retry" });
-  try {
-    await expect(notice).toBeVisible();
-    await retry.focus();
-    await expect.poll(() => attempts).toBe(2);
-    await expect(notice).toBeVisible();
-    await expect(retry).toBeFocused();
-  } finally {
-    held.resolve();
-  }
+  await retry.focus();
+  const before = await reads();
+  await page.clock.fastForward(15_000);
+  await expect.poll(reads).toBeGreaterThan(before);
+  await expect(page.getByText(UNREACHABLE)).toBeVisible();
+  await expect(retry).toBeFocused();
 });
 
 test("an unreachable page stays on its stand-in when Comments turns on", async ({
   page,
 }) => {
-  await open(page);
-  await clickInPage(page, "#broken");
-  await expect(page.getByText(UNREACHABLE)).toBeVisible();
+  await openFailedLink(page);
 
   await setComments(page, true);
 

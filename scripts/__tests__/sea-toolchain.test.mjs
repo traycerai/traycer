@@ -1157,10 +1157,12 @@ describe("CLI Node 24.24.0 lockstep and bundleCjs target contract", () => {
     ]);
   });
 
-  it("keeps CLI workflows on 24.24.0, non-CLI workflows on 24.20.0, and tools-mirror.census.json aligned", () => {
+  it("keeps CI and CLI workflows on 24.24.0, desktop publishing on 24.20.0, and the tool census aligned", () => {
     for (const workflowFile of [
       "publish-cli-package-managers.yml",
       "real-supervisor.yml",
+      "browser-regressions.yml",
+      "measurements.yml",
     ]) {
       const raw = readFileSync(
         path.join(REPO_ROOT, ".github", "workflows", workflowFile),
@@ -1178,8 +1180,6 @@ describe("CLI Node 24.24.0 lockstep and bundleCjs target contract", () => {
     }
 
     for (const workflowFile of [
-      "browser-regressions.yml",
-      "measurements.yml",
       "publish-desktop-cask.yml",
       "publish-desktop-windows-package-managers.yml",
     ]) {
@@ -1211,8 +1211,8 @@ describe("CLI Node 24.24.0 lockstep and bundleCjs target contract", () => {
     for (const [workflowFile, expected] of [
       ["publish-cli-package-managers.yml", "Node.js 24.24.0"],
       ["real-supervisor.yml", "Node.js 24.24.0"],
-      ["browser-regressions.yml", "Node.js 24.20.0"],
-      ["measurements.yml", "Node.js 24.20.0"],
+      ["browser-regressions.yml", "Node.js 24.24.0"],
+      ["measurements.yml", "Node.js 24.24.0"],
       ["publish-desktop-cask.yml", "Node.js 24.20.0"],
       ["publish-desktop-windows-package-managers.yml", "Node.js 24.20.0"],
     ]) {

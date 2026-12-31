@@ -1,4 +1,4 @@
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { TriangleAlert } from "lucide-react";
 import type {
   RepoBranchPrefixState,
@@ -12,6 +12,7 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { rowsByRequestedPath } from "@/lib/worktree/worktree-path-match";
 import { worktreeListByWorkspacePathsParams } from "@/hooks/worktree/use-worktree-list-by-workspace-paths-query";
 import { useWorktreeHostListingForClient } from "@/hooks/worktree/use-worktree-host-listing";
 import { useWorktreeSetRepoScriptsFor } from "@/hooks/worktree/use-worktree-set-repo-scripts-mutation";
@@ -636,12 +637,11 @@ function useExistingScripts(
   );
   // Save writes both commands. Keep an empty checkout distinct from one
   // whose scripts we have never seen.
-  const managed =
-    existingPath === null
-      ? undefined
-      : hostWorktrees.worktrees.find(
-          (entry) => entry.worktreePath === existingPath,
-        );
+  const managed = useMemo(() => {
+    if (existingPath === null) return undefined;
+    const rows = rowsByRequestedPath([existingPath], hostWorktrees.worktrees);
+    return rows.get(existingPath)?.[0];
+  }, [existingPath, hostWorktrees.worktrees]);
   // Staged and already bound external checkouts can both be absent from
   // the inventory. Only query a non-main Git row of this source.
   const pickedPath =

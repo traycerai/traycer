@@ -25,6 +25,8 @@ import {
 
 /** No component: `TopLevelTabHost` draws History, from the tab kind. */
 export const Route = createFileRoute("/epics/")({
+  // The router's loading screen would cover it: see `router.tsx`.
+  pendingMs: Infinity,
   validateSearch: (search: Record<string, unknown>) =>
     historySearchParamsSchema.parse(search),
   loaderDeps: ({ search }) => ({

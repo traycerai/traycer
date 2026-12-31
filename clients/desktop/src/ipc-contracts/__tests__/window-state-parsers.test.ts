@@ -4,6 +4,7 @@ import {
   parseJsonValue,
   parseLandingDraft,
   parseLandingDrafts,
+  parseSavedLandingDrafts,
 } from "../window-state-parsers";
 
 describe("parseJsonValue", () => {
@@ -349,6 +350,70 @@ describe("parseLandingDraft", () => {
 });
 
 describe("parseLandingDrafts", () => {
+  const original = {
+    id: "return",
+    content: { type: "doc" },
+    selection: null,
+    lastTouchedAt: 1,
+    settings: null,
+    workspace: null,
+    closed: true,
+  };
+  const source = {
+    kind: "landing-return-v1",
+    draftId: "source",
+    hostId: "computer",
+    storeId: "70e92a44-6a36-49cd-8253-7c612b8d72ad",
+    revision: 7,
+  };
+  for (const [reason, override] of [
+    ["a non-hex digest", { attempt: { revision: 8, digest: "z".repeat(64) } }],
+    [
+      "an uppercase digest",
+      { attempt: { revision: 8, digest: "A".repeat(64) } },
+    ],
+    [
+      "a skipped revision",
+      { attempt: { revision: 9, digest: "a".repeat(64) } },
+    ],
+    ["an unknown version", { kind: "landing-return-v2" }],
+  ] as const) {
+    it(
+      "keeps the entire saved draft without its return marker for " + reason,
+      () => {
+        expect(
+          parseSavedLandingDrafts([
+            { ...original, returnedMirror: { ...source, ...override } },
+          ]),
+        ).toEqual([original]);
+      },
+    );
+  }
+
+  it("accepts a valid attempted revision when the saved base is unknown", () => {
+    const row = {
+      ...original,
+      returnedMirror: {
+        ...source,
+        revision: 0,
+        attempt: { revision: 8, digest: "b".repeat(64) },
+      },
+    };
+    expect(parseSavedLandingDrafts([row])).toEqual([row]);
+  });
+
+  it("reads a versioned landing return only from disk and preserves legacy rows", () => {
+    const marked = { ...original, returnedMirror: source };
+    expect(parseSavedLandingDrafts([original])).toEqual([original]);
+    expect(parseSavedLandingDrafts([marked])).toEqual([marked]);
+    expect(parseLandingDrafts([marked])).toEqual([original]);
+    expect(
+      parseSavedLandingDrafts([
+        { ...marked, returnedMirror: { ...source, revision: -1 } },
+      ]),
+    ).toEqual([original]);
+  });
+
   it("drops legacy prompt-only entries while keeping content entries", () => {
     const drafts = parseLandingDrafts([
       { id: "legacy", prompt: "old text" },

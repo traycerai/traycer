@@ -3,6 +3,12 @@ import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import { createRegistryYankLookup } from "../client";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 interface BlackholeServer {
   readonly url: string;
   readonly requestReceived: Promise<void>;

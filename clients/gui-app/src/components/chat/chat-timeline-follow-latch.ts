@@ -796,6 +796,7 @@ interface ReaderEndTracking {
 }
 
 interface ReaderEndCandidate {
+  readonly keyStep: boolean;
   /** A remeasurement invalidated the old target before the step landed. */
   readonly lostRow?: true;
   readonly shorterBottom?: number;
@@ -1887,13 +1888,22 @@ function readerEndOffset(
   end: ReaderEndTracking,
   geometry: ChatTimelineScrollGeometry,
   shift: number,
+  keyStep: boolean,
 ): number {
   const landed = end.wheelEnds?.find(
     (height) =>
       Math.abs(geometry.scrollTop - endScrollTopOf(height, geometry, shift)) <=
       CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
   );
-  return endScrollTopOf(landed ?? end.targetContentEnd, geometry, shift);
+  const offset = endScrollTopOf(
+    landed ?? end.targetContentEnd,
+    geometry,
+    shift,
+  );
+  // Subtracting DOM rects can move the measured end by a fraction of a
+  // pixel even when only scrollTop changed. Compare an instant key's target
+  // in the same whole pixels as its step and the scroll range.
+  return keyStep ? Math.round(offset) : offset;
 }
 
 /** The end a toward-end gesture may reattach at by reaching it. None under a
@@ -1902,6 +1912,7 @@ function readerEndOffset(
  *  end would reattach and start a correction under the finger. A contact
  *  reattaches only at the live strict end (`reconcileStrictBottom`). */
 function readerEndCandidateFor(input: {
+  readonly keyStep?: boolean;
   readonly stepPx?: number | undefined;
   readonly direction: ChatTimelineReaderScrollDirection;
   readonly geometry: ChatTimelineScrollGeometry | null;
@@ -1924,6 +1935,7 @@ function readerEndCandidateFor(input: {
   return {
     readerGestureGeneration: input.readerGestureGeneration,
     viewportAtGesture: geometry.clientHeight,
+    keyStep: input.keyStep === true,
     stepPx: input.stepPx,
     scrollTopAtGesture: input.accountedOrigin ?? geometry.scrollTop,
     end: input.tailOutside
@@ -2028,7 +2040,7 @@ function readerTravelReachedEnd(
     Math.min(Math.abs(shift), Math.max(0, Math.sign(shift) * accountedShift));
   const requiredTravel = Math.max(
     0,
-    readerEndOffset(candidate.end, geometry, shift) -
+    readerEndOffset(candidate.end, geometry, shift, candidate.keyStep) -
       candidate.scrollTopAtGesture -
       sharedShift,
   );
@@ -2086,7 +2098,7 @@ function readerEndCandidateMet(
   const shift = readerEndShift(list, candidate.end);
   if (shift === null) return "unreadable";
   return geometry.scrollTop >=
-    readerEndOffset(candidate.end, geometry, shift) -
+    readerEndOffset(candidate.end, geometry, shift, candidate.keyStep) -
       CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
     ? "met"
     : "short";
@@ -3993,6 +4005,7 @@ export function useChatTimelineFollowLatch(
       // gesture's travel, but only the live chat bottom can finish it.
       const origin = gestureAccountedOrigin(readerAnchorTravelRef.current);
       readerEndCandidateRef.current = readerEndCandidateFor({
+        keyStep: intent.keyEndScrollTop !== undefined,
         stepPx,
         direction: intent.direction,
         geometry,
