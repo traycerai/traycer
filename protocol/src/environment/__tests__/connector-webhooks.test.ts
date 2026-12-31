@@ -3,6 +3,7 @@ import {
   connectorWebhookCreateSchema,
   connectorWebhookSetRequestSchema,
   connectorWebhookSetResponseReaderSchema,
+  connectorWebhookRequestsResponseReaderSchema,
   connectorWebhooksResponseReaderSchema,
   findWebhookOfCard,
   secondWebhookBindingId,
@@ -145,6 +146,20 @@ describe("what an older computer reads", () => {
         ],
       }),
     ).toEqual({ ...answer, webhooks: [held, { ...held, receiver: "bot" }] });
+  });
+});
+
+describe("paged webhook request reads", () => {
+  it("accepts a continuation cursor while older readers can omit it", () => {
+    expect(
+      connectorWebhookRequestsResponseReaderSchema.parse({
+        requests: [],
+        nextCursor: "arrival-id",
+      }),
+    ).toEqual({ requests: [], nextCursor: "arrival-id" });
+    expect(
+      connectorWebhookRequestsResponseReaderSchema.parse({ requests: [] }),
+    ).toEqual({ requests: [] });
   });
 });
 

@@ -266,15 +266,17 @@ const connectorWebhookRequestReaderSchema = lazySchema(() =>
     .extend({ landed: landedSchema.strip().nullable() }),
 );
 
-/** `GET /:bindingId/requests`: the last 50 of the last 7 days, newest first. */
+/** `GET /:bindingId/requests`: up to 50 lines, newest first. */
 export const connectorWebhookRequestsResponseSchema = lazySchema(() =>
   z.strictObject({
     requests: z.array(connectorWebhookRequestSchema).max(50),
+    nextCursor: z.string().min(1).max(128).optional(),
   }),
 );
 export const connectorWebhookRequestsResponseReaderSchema = lazySchema(() =>
   z.object({
     requests: z.array(connectorWebhookRequestReaderSchema).max(50),
+    nextCursor: z.string().min(1).max(128).optional(),
   }),
 );
 

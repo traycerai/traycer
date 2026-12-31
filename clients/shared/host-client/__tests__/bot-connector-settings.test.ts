@@ -124,6 +124,34 @@ async function call(
 }
 
 describe("botConnectorSettingsViaHttp routes", () => {
+  it("carries a webhook request cursor through the HTTP read", async () => {
+    const { transport, sent } = transportAnswering(
+      json(200, { requests: [], nextCursor: "1700000000000.request-id" }),
+    );
+
+    expect(
+      await call(transport, {
+        op: "webhooks.requests",
+        bot: BOT,
+        bindingId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+        before: "1699999999000.older-id",
+      }),
+    ).toEqual({
+      kind: "ok",
+      answer: {
+        op: "webhooks.requests",
+        requests: [],
+        nextCursor: "1700000000000.request-id",
+      },
+    });
+    expect(sent[0]?.url.pathname).toBe(
+      "/api/connector-bindings/webhooks/0f8fad5b-d9cb-469f-a165-70867728950e/requests",
+    );
+    expect(sent[0]?.url.searchParams.get("before")).toBe(
+      "1699999999000.older-id",
+    );
+  });
+
   it("reads environment usage through the connector-bindings usage route", async () => {
     const usage: ConnectorUsageResponse = {
       environmentId: "env_01J0000000000000000000000A",
