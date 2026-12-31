@@ -13,7 +13,7 @@ const MAX_ATTEMPTS = 200;
 const attemptSchema = z.object({
   attempt: z.number().int().nonnegative(),
   writtenAt: z.number(),
-  account: z.unknown(),
+  account: z.unknown().optional(),
 });
 
 /** One create per attempt. Who pays is settled by the press that first sends it. */
