@@ -1,24 +1,31 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  BotOrderEditsContext,
+  createBotOrderEdits,
+} from "@/hooks/organization/organization-bot-order-edits";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { BotsRailFilter } from "../task-panel-bots-filter";
 import { TaskBotsSearchingContext } from "../task-rail-context";
 
 const TAB_ID = "bots-ordering-menu-tab";
+const edits = createBotOrderEdits();
 
 /** The column header's real filter, over a list that is searched or not. */
 function mountFilter(epicId: string, searching: boolean): UserEvent {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
-        <TaskBotsSearchingContext
-          value={{ searching, setSearching: () => undefined }}
-        >
-          <BotsRailFilter epicId={epicId} tabId={TAB_ID} />
-        </TaskBotsSearchingContext>
+        <BotOrderEditsContext value={{ edits, save: () => null }}>
+          <TaskBotsSearchingContext
+            value={{ searching, setSearching: () => undefined }}
+          >
+            <BotsRailFilter epicId={epicId} tabId={TAB_ID} />
+          </TaskBotsSearchingContext>
+        </BotOrderEditsContext>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -44,7 +51,10 @@ function radio(name: string): HTMLElement {
   return screen.getByRole("menuitemradio", { name });
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  edits.reset();
+});
 
 describe("Bots filter menu ordering", () => {
   it("leads with Ordering, on Custom, with both directions disabled", async () => {
@@ -147,5 +157,34 @@ describe("Bots filter menu ordering", () => {
     expect(
       screen.getByTestId("task-panel-bots-filter").getAttribute("aria-label"),
     ).toBe("Filter bots");
+  });
+
+  it("reads Custom while a drop on the sorted list is being saved, until a sort is picked", async () => {
+    const epicId = "ordering-menu-dropped";
+    useLeftPanelStore
+      .getState()
+      .setBotsOrdering(epicId, { field: "name", direction: "desc" });
+    const user = mountFilter(epicId, false);
+    const button = screen.getByTestId("task-panel-bots-filter");
+    act(() => {
+      edits.shown([epicId]);
+      edits.begin({
+        taskId: epicId,
+        version: "1",
+        entries: ["me:b", "me:a"],
+        shownBefore: ["me:a", "me:b"],
+        commandId: "drop",
+        sorted: true,
+      });
+    });
+    expect(button.getAttribute("aria-label")).toBe("Filter bots");
+    await openOrdering(user);
+    expect(radio("Custom").getAttribute("aria-checked")).toBe("true");
+    expect(radio("Descending").getAttribute("aria-disabled")).toBe("true");
+    await user.click(radio("Name"));
+    expect(radio("Name").getAttribute("aria-checked")).toBe("true");
+    expect(button.getAttribute("aria-label")).toBe(
+      "Filter bots, ordered by Name ascending",
+    );
   });
 });

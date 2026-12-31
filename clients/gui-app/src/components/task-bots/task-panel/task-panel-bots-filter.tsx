@@ -28,6 +28,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import {
+  useChooseTaskBotsOrdering,
+  useTaskBotsOrdering,
+} from "@/hooks/organization/organization-bot-orders";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   BOTS_ORDERING_FIELDS,
@@ -38,7 +42,6 @@ import { cn } from "@/lib/utils";
 import {
   CHAT_ARCHIVE_VISIBILITY,
   flipDirection,
-  useBotsOrdering,
   useChatArchiveVisibility,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
@@ -64,19 +67,17 @@ function BotsOrderingDetail(props: {
   readonly ordering: BotsOrdering;
 }): ReactNode {
   const { epicId, ordering } = props;
-  const setBotsOrdering = useLeftPanelStore((state) => state.setBotsOrdering);
+  const choose = useChooseTaskBotsOrdering(epicId);
   return (
     <OrderingDetail
       fields={BOTS_ORDERING_FIELDS}
       sort={ordering}
       rowClassName={TOUCH_ROW_CLASS}
-      onCustom={() => setBotsOrdering(epicId, null)}
-      onFieldChange={(field) =>
-        setBotsOrdering(epicId, botsOrderingWithField(ordering, field))
-      }
+      onCustom={() => choose(null)}
+      onFieldChange={(field) => choose(botsOrderingWithField(ordering, field))}
       onToggleDirection={() => {
         if (ordering === null) return;
-        setBotsOrdering(epicId, {
+        choose({
           ...ordering,
           direction: flipDirection(ordering.direction),
         });
@@ -233,7 +234,7 @@ function BotsFilter(props: {
   const rail = size === "icon-sm";
   const placement = useHeaderMenuPlacement();
   const { count, showWorkers } = useBotsFilterCount(epicId, tabId);
-  const ordering = useBotsOrdering(epicId);
+  const ordering = useTaskBotsOrdering(epicId);
   const searching = use(TaskBotsSearchingContext)?.searching === true;
   const { triggerRef, drillIn, detail, setDetail, handleOpenChange } =
     useViewMenuDetail<"Ordering">();
