@@ -26,6 +26,7 @@ import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { HEADER_TAB_SLOT_DND_TYPE } from "@/components/layout/tabs/header-tab-dnd";
+import { BotsRailFilter } from "@/components/task-bots/task-panel/task-panel-bots-filter";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
 import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
 import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
@@ -42,6 +43,7 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -376,6 +378,10 @@ let currentView = makeView(
   false,
 );
 edits.shown([EPIC_ID]);
+// As the organization provider does when a drop on a sorted list is kept.
+edits.onSortedDropKept((save) => {
+  useLeftPanelStore.getState().setBotsOrdering(save.taskId, null);
+});
 let outcome: "saved" | "hold" = "saved";
 let heldSave: BotOrderSave | null = null;
 let nextCommand = 0;
@@ -433,6 +439,7 @@ function finishSave(save: BotOrderSave): void {
     botOrders: [{ taskId: save.taskId, version, entries: [...save.entries] }],
   };
   publishView(next);
+  edits.kept(save);
   edits.release(save);
   heldSave = null;
 }
@@ -446,12 +453,14 @@ const botOrderEdits = {
       readonly entries: ReadonlyArray<string>;
     },
     entries: ReadonlyArray<string>,
+    sorted: boolean,
   ) => {
     const save: BotOrderSave = {
       taskId,
       version: shown.version,
       entries: [...entries],
       shownBefore: [...shown.entries],
+      sorted,
       commandId: `fixture-command-${String(++nextCommand)}`,
     };
     if (!edits.begin(save)) return null;
@@ -569,6 +578,7 @@ function buildProbe(
     mentions,
     reset: () => {
       document.documentElement.style.fontSize = "";
+      useLeftPanelStore.getState().setBotsOrdering(EPIC_ID, null);
       outcome = "saved";
       heldSave = null;
       setTwoLists(false);
@@ -752,6 +762,9 @@ function FixtureApp(): ReactNode {
         ) : null}
         <div className="flex w-full max-w-96 flex-col gap-4">
           <output data-testid="unrelated-count">{unrelated}</output>
+          <div className="flex gap-1">
+            <BotsRailFilter epicId={EPIC_ID} tabId={viewTabId} />
+          </div>
           <CanvasHeaderTarget />
           <div
             data-testid="canvas-surface"

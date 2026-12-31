@@ -1026,8 +1026,11 @@ describe("createHostPageViewBridge", () => {
   it("returns the native close reason, maps an unknown one to ended, and resets every connection", async () => {
     const plugin = new FakeHostPagePlugin();
     const bridge = createHostPageViewBridge(plugin);
-    const gates = [new Deferred<HostTunnel>(), new Deferred<HostTunnel>()];
-    const tunnels = [new RecordingTunnel(), new RecordingTunnel()];
+    const gates = [
+      new Deferred<HostTunnel>(),
+      new Deferred<HostTunnel>(),
+    ] as const;
+    const tunnels = [new RecordingTunnel(), new RecordingTunnel()] as const;
     let connection = 0;
     const connect: HostPageConnector = () => {
       const gate = gates[connection];
@@ -1055,14 +1058,6 @@ describe("createHostPageViewBridge", () => {
     const second = gates[1];
     const firstTunnel = tunnels[0];
     const secondTunnel = tunnels[1];
-    if (
-      first === undefined ||
-      second === undefined ||
-      firstTunnel === undefined ||
-      secondTunnel === undefined
-    ) {
-      throw new Error("the two connection gates were not installed");
-    }
     await settleAttach(first, firstTunnel);
     await settleAttach(second, secondTunnel);
     plugin.finishOpen("view-1", "dismissed");
@@ -1161,27 +1156,21 @@ describe("createHostPageViewBridge", () => {
   it("routes each viewOpened event to the open that is still waiting, in call order", async () => {
     const plugin = new FakeHostPagePlugin();
     const bridge = createHostPageViewBridge(plugin);
-    const seen: string[][] = [[], []];
-    const connectors: HostPageConnector[] = [
+    const seen: [string[], string[]] = [[], []];
+    const connectors: [HostPageConnector, HostPageConnector] = [
       (target) => {
         const first = seen[0];
-        if (first === undefined) throw new Error("missing first connector log");
         first.push(target.host);
         return new Promise<HostTunnel>(() => undefined);
       },
       (target) => {
         const second = seen[1];
-        if (second === undefined)
-          throw new Error("missing second connector log");
         second.push(target.host);
         return new Promise<HostTunnel>(() => undefined);
       },
     ];
     const firstConnector = connectors[0];
     const secondConnector = connectors[1];
-    if (firstConnector === undefined || secondConnector === undefined) {
-      throw new Error("the two connectors were not installed");
-    }
 
     const first = bridge.open("http://localhost:5173/first", firstConnector);
     const second = bridge.open("http://localhost:5173/second", secondConnector);

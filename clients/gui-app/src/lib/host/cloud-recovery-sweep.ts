@@ -53,26 +53,17 @@ interface Claim {
 }
 
 /**
- * Per client: what the sweeps have claimed, and the rings they still owe.
- *
- * A ring is owed to exactly one attempt, the one in flight on that read when
- * it came, and to nothing else:
- * 1. every take names the attempt, and a claim is one re-ask's, with its own
- *    attempt;
- * 2. a ring is settled only by its own attempt's outcome;
- * 3. when that attempt has failed transiently, the ring is spent only if the
- *    attempt is still the read's latest; an attempt begun after the ring
- *    already answers it, so the ring is dropped;
- * 4. a ring never cancels or restarts an attempt begun after it.
+ * Track claims per client and Query. An owed ring belongs to the attempt in
+ * flight when it arrived. Retry only if that attempt itself fails transiently
+ * and is still the latest. A newer attempt already answers the ring and must
+ * never be cancelled or restarted for it.
  */
 interface SweepState {
   /** The reads a sweep has chosen and not finished re-asking. */
   readonly claimed: Map<Query, Claim>;
   /**
-   * The ring owed to each read, for one attempt. It is dropped if that
-   * attempt succeeds, fails otherwise, or is cancelled: by a reset, a refetch
-   * that replaces it, its read's removal, or a cancel that asks nothing after
-   * it. The canceller decided not to ask, and a ring does not overrule it.
+   * Drop a ring on success, other failures or cancellation, including reset,
+   * removal or replacement. Respect a cancellation even without a refetch.
    */
   readonly owed: Map<Query, OwedRing>;
 }
@@ -88,31 +79,21 @@ function sweepStateOf(client: QueryClient): SweepState {
 }
 
 /**
- * Asks `hostId` again for every read it answered with a transient cloud
- * failure, once. Run when that host's doorbell rings, the ring the host sends
- * as the doorbell opens included.
+ * On each host doorbell ring, including the opening ring, retry eligible
+ * transiently failed reads for that host at most once each. The cache bounds
+ * the work. Active reads refetch, unobserved reads become stale until mount,
+ * and mutations are never replayed.
  *
- * Bounded by the cache, not by time: one ring re-asks each such read at most
- * once. Only reads with an observer refetch; one with none is marked stale
- * and asks on its next mount. Mutations live in the mutation cache and are
- * never re-sent. Another host's reads are outside the key scope, so a ring
- * never re-asks a read its host did not answer.
+ * Claim all selected reads synchronously before awaiting cancellation so
+ * overlapping sweeps cannot restart them. Release each on its own answer. The
+ * sweep waits for all its retries. Query failures do not reject it.
  *
- * The reads are chosen, and claimed against later sweeps, synchronously when
- * it is called: a ring that arrives before this sweep's cancel resumes cannot
- * choose them again and restart their re-ask. Each read is released when its
- * own re-ask answers. It resolves once all of them have, and never rejects.
+ * Rings and responses travel on separate sockets and can arrive out of order.
+ * Coalesce rings during an in-flight attempt under the SweepState rules. A
+ * claimed retry that has yet to start already covers the ring.
  *
- * A ring never restarts an attempt in flight: a sweep's own re-ask that has
- * started asking, or a refetch from elsewhere (Retry, a mount). The edge can
- * overtake that attempt's answer - the doorbell and the reads travel on
- * separate sockets - so the ring is remembered for that attempt instead, once
- * however many rings come, under the rules on `SweepState`. A read claimed
- * whose ask has not started yet owes nothing: that ask comes after the ring.
- *
- * Claims and remembered rings belong to the Query object, not to its key. A
- * read removed from the cache while its re-ask is in flight retires that
- * re-ask: it acts on nothing a same-key replacement owns.
+ * Removing a Query retires its claim and remembered ring. A replacement with
+ * the same key must be left alone.
  */
 export async function sweepTransientCloudFailures(
   client: QueryClient,
@@ -128,8 +109,6 @@ export async function sweepTransientCloudFailures(
     if (isActiveRefetchExempt(query)) continue;
     const claim = state.claimed.get(query);
     if (claim === undefined || supersedes(query, claim)) {
-      // Not held, or held by a re-ask a newer attempt has replaced, which
-      // stops at that attempt without acting.
       if (
         isTransientlyFailedRead(query) &&
         !attemptInFlightHasNotFailed(query)
@@ -145,7 +124,6 @@ export async function sweepTransientCloudFailures(
         claim.rungAfterEnd = true;
       }
     }
-    // Otherwise the re-ask's ask has not started, and comes after the ring.
   }
   const asks = chosen.map((query) => {
     // The ask about to start comes after this ring, and answers any ring owed
@@ -161,14 +139,10 @@ export async function sweepTransientCloudFailures(
 }
 
 /**
- * Re-asks one claimed read, and once more if a ring met that ask in flight,
- * the attempt itself failed transiently and nothing has asked since; then
- * releases it.
- *
- * It works by key, so before each step it checks that its read is still the
- * cache's entry for that key: once the read is removed, a cancel or an
- * invalidate by key would reach a same-key replacement, and the re-ask
- * retires instead.
+ * Retry the claimed read. A ring during a transiently failed attempt or after
+ * that failure can trigger another retry unless a newer attempt intervenes.
+ * Check object identity at each step because cancellation and invalidation by
+ * key could otherwise affect a replacement.
  */
 async function reAsk(
   client: QueryClient,
@@ -210,7 +184,6 @@ async function reAsk(
   }
 }
 
-/** Whether `query` is still the cache's entry for its key. */
 function isCurrentEntry(client: QueryClient, query: Query): boolean {
   return client.getQueryCache().get(query.queryHash) === query;
 }
@@ -229,7 +202,6 @@ function supersedes(query: Query, claim: Claim): boolean {
     : query.promise !== claim.attempt;
 }
 
-/** The attempt `query` has in flight, if any. */
 function attemptInFlight(query: Query): Promise<unknown> | undefined {
   return query.state.fetchStatus === "fetching" ? query.promise : undefined;
 }
@@ -250,9 +222,7 @@ function takeOwedRing(
 }
 
 /**
- * Remembers a ring for the attempt `query` has in flight, once per attempt.
- * A ring still held for an earlier attempt is replaced: the attempt in flight
- * began after it.
+ * Remember one ring per in-flight attempt, replacing any older attempt's ring.
  */
 function oweRing(client: QueryClient, state: SweepState, query: Query): void {
   const attempt = attemptInFlight(query);
@@ -279,10 +249,8 @@ function oweRing(client: QueryClient, state: SweepState, query: Query): void {
 }
 
 /**
- * Settles a ring once its attempt has ended, unless the re-ask that started
- * that attempt will: that re-ask takes it when its ask answers. The read's own
- * fetch awaited the attempt first, so the read already shows this end when a
- * re-ask starts here.
+ * Let the owning retry handle its ring. Otherwise the query's fetch awaited the
+ * attempt first, so its outcome is visible before another retry starts.
  */
 function settleOwedRing(
   client: QueryClient,

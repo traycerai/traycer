@@ -1,7 +1,3 @@
-/**
- * Where an artifact offers Share: its row menus, inside their real menu frames,
- * and the button on its open tile.
- */
 import {
   act,
   cleanup,
@@ -77,7 +73,6 @@ function serve(input: {
   });
 }
 
-/** A read the test answers when it chooses. */
 function heldRead(): {
   readonly read: () => Promise<GetArtifactShareResponse>;
   readonly answer: (share: GetArtifactShareResponse) => void;

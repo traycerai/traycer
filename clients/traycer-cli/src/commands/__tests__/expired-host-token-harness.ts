@@ -152,8 +152,6 @@ export type Reading =
   | "admit-then-expired"
   /** A refusal the client retries: the door says it may be asked again. */
   | "retryable"
-  /** `token_expired` marked retryable: the client keeps its connection loop. */
-  | "token-expired-retryable"
   /**
    * A bearer no script names: refused at the bearer, never admitted by
    * default, when no explicit fixture script takes precedence (see
@@ -176,11 +174,8 @@ export const ANSWERS_AT_ONCE = (answer: Reading): DoorScript => ({
 /**
  * Every open a door refused because its bearer is one no script names, in the
  * order they came. `close` of a world fails the case when any is left: an open
- * the case did not script is a bearer it did not mean to present. This holds
- * when no explicit fixture script takes precedence: the stream door's slow
- * check and its open-index scripts (`openAt`) run first, and the legacy budget
- * fixture (budgets.test.ts, "the first dial outlasts the limit") is one
- * intentional index-driven admission.
+ * the case did not script is a bearer it did not mean to present. Explicit
+ * stream scripts in `openAt` take precedence over bearer matching.
  */
 export const unscriptedBearers: { door: "stream" | "unary"; token: unknown }[] =
   [];
@@ -225,8 +220,6 @@ export interface OpenSeen {
   readonly index: number;
   readonly token: unknown;
   readonly mintStillOut: boolean;
-  /** The method of the subscribe that followed, when one did. */
-  method: string | null;
 }
 
 export class FakeHost {
@@ -257,12 +250,6 @@ export class FakeHost {
    * advertises none, so a client must send it no `credentialUpdate`.
    */
   capabilities: readonly string[] = [];
-  /**
-   * The host's own sign-in check, when it is slower than the open's ack: a
-   * token past its end is ADMITTED (the check has not answered), and when the
-   * check settles the host closes that connection with `token_expired`.
-   */
-  slowCheck: Deferred | null = null;
   /** Serving waits for this, once set: the request is on the wire, unanswered. */
   hold: Promise<void> | null = null;
   /**
@@ -277,10 +264,7 @@ export class FakeHost {
     installed: boolean;
   }[] = [];
   private readonly sockets: DoorSocket[] = [];
-  private readonly subscribed = new Map<number, Deferred>();
   private readonly opened = new Map<number, Deferred>();
-  private readonly refused = new Map<number, Deferred>();
-  private readonly pending = new Set<Promise<void>>();
 
   constructor(
     private readonly mint: MintEdge,
@@ -311,27 +295,6 @@ export class FakeHost {
     ).toEqual(bearers);
   }
 
-  /** Settles when the host has sent its refusal on the socket of this index. */
-  whenRefused(index: number): Promise<void> {
-    return this.latch(this.refused, index).promise;
-  }
-
-  /** Settles when the host has read a subscribe on the socket of this index. */
-  whenSubscribed(index: number): Promise<void> {
-    return this.latch(this.subscribed, index).promise;
-  }
-
-  /** Settles when the host has read a `credentialUpdate` on the socket of this index. */
-  async whenUpdated(index: number): Promise<void> {
-    await vi.waitFor(
-      () =>
-        expect(this.updates.some((update) => update.index === index)).toBe(
-          true,
-        ),
-      WAIT,
-    );
-  }
-
   /**
    * The host's watch reaches `atMs` on connection `index`: a connection whose
    * token ends by then is closed `token_expired`; one a superseding token
@@ -351,12 +314,10 @@ export class FakeHost {
     if (connection === undefined || socket === undefined) return;
     connection.cut = true;
     socket.fireText(refusalFrame("token-expired"));
-    this.latch(this.refused, index).settle();
   }
 
   /**
-   * THE HOST HALF OF A `credentialUpdate`, AS A MODEL (the real handler is not
-   * in this checkout; it is cited at ab77835c004066e819bc91773cf35b328faf0fb3).
+   * Models the host side of `credentialUpdate`.
    *
    * Invariant 1, NO ACCEPTANCE ACK: the host sends nothing back when it takes
    * (or ignores) a `credentialUpdate`. This fake sends nothing either, and a
@@ -371,9 +332,7 @@ export class FakeHost {
    * stream-connection-handler.ts:1419-1422 and traycer-host/src/transport/rpc/
    * auth/connection-reauthorization.ts:131-149.
    *
-   * The host's own proof that a `credentialUpdate` re-arms the walk against
-   * the fresh token version: traycer-host/src/transport/stream/__tests__/
-   * stream-reauthorization.test.ts:613 at ab77835c.
+   * The host tests watch renewal in `stream-reauthorization.test.ts`.
    */
   private heardUpdate(
     socket: DoorSocket,
@@ -404,19 +363,6 @@ export class FakeHost {
     return this.sockets.flatMap((socket) => socket.textSent);
   }
 
-  /** The transport of connection `index` drops, with no refusal first. */
-  drop(index: number): void {
-    const connection = this.connections[index];
-    // Nothing is served on it after.
-    if (connection !== undefined) connection.cut = true;
-    this.sockets[index]?.fireClose(1006, "connection lost");
-  }
-
-  /** Every answer the host owed has been sent. */
-  async settled(): Promise<void> {
-    await Promise.all([...this.pending]);
-  }
-
   private latch(book: Map<number, Deferred>, index: number): Deferred {
     let latch = book.get(index);
     if (latch === undefined) {
@@ -437,9 +383,6 @@ export class FakeHost {
     }
     if (frame.kind === "subscribe") {
       const method = String(frame.method);
-      this.latch(this.subscribed, socket.index).settle();
-      const seen = this.opens[socket.index];
-      if (seen !== undefined) seen.method = method;
       this.subscribes.push({
         index: socket.index,
         method,
@@ -449,7 +392,6 @@ export class FakeHost {
       if (refusal !== null) {
         queueMicrotask(() => {
           socket.fireText(refusalFrame(refusal));
-          this.latch(this.refused, socket.index).settle();
         });
         return;
       }
@@ -470,7 +412,6 @@ export class FakeHost {
       index: socket.index,
       token,
       mintStillOut: this.mint.isOut(),
-      method: null,
     };
     const claims = claimsOf(token);
     this.connections[socket.index] = {
@@ -479,15 +420,8 @@ export class FakeHost {
       cut: false,
     };
     this.latch(this.opened, socket.index).settle();
-    const pastEnd = claims !== null && claims.expSec * 1000 <= Date.now();
-    const checkedSlowly = this.slowCheck !== null && pastEnd;
-    const script = checkedSlowly
-      ? ANSWERS_AT_ONCE("admit")
-      : this.scriptFor(socket.index, token);
-    if (checkedSlowly && this.slowCheck !== null) {
-      void this.slowCheck.promise.then(() => this.cut(socket.index));
-    }
-    const answering = (async (): Promise<void> => {
+    const script = this.scriptFor(socket.index, token);
+    void (async (): Promise<void> => {
       // Never inside the client's own `send`: a host answers a later turn.
       await Promise.resolve();
       if (script.after !== null) await script.after;
@@ -502,18 +436,10 @@ export class FakeHost {
         return;
       }
       socket.fireText(refusalFrame(script.answer));
-      this.latch(this.refused, socket.index).settle();
     })();
-    this.pending.add(answering);
-    void answering.finally(() => this.pending.delete(answering));
   }
 
-  /**
-   * The script of an open. An open-index script (`openAt`) is explicit and
-   * takes precedence over the bearer's script; so does the slow check, which
-   * `readOpen` consults before this. Only when none applies is an unknown
-   * bearer refused.
-   */
+  /** Try the index script first, then the bearer script, else refuse. */
   private scriptFor(index: number, token: unknown): DoorScript {
     const named = this.openAt.get(index);
     if (named !== undefined) return named;
@@ -539,9 +465,7 @@ export function refusalFrame(answer: Reading): unknown {
           ? { doorReason: "not_admitted", retryable: false }
           : answer === "retryable"
             ? { doorReason: "keys_unavailable", retryable: true }
-            : answer === "token-expired-retryable"
-              ? { doorReason: "token_expired", retryable: true }
-              : {};
+            : {};
   return {
     kind: "fatalError",
     details: {
@@ -566,7 +490,6 @@ export type MintAnswer =
 
 interface MintRequest {
   readonly authorization: string;
-  readonly at: number;
   readonly settle: (response: Response) => void;
 }
 
@@ -675,7 +598,6 @@ export class MintEdge {
     return new Promise<Response>((resolve, reject) => {
       const request: MintRequest = {
         authorization: headers.get("Authorization") ?? "",
-        at: Date.now(),
         settle: resolve,
       };
       this.requests.push(request);
@@ -962,12 +884,8 @@ export interface Member {
   expectNormalResult: (outcome: Outcome) => void;
 }
 
-/** Readies the host for a member: its serving, and its earlier opens admitted. */
 export function prepareHostFor(member: Member, world: World): void {
   member.prepare(world);
-  for (let index = 0; index < member.faultedOpen; index += 1) {
-    world.host.expiredAt.set(index, ANSWERS_AT_ONCE("admit"));
-  }
 }
 
 /**

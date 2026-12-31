@@ -830,9 +830,7 @@ describe("planWindowsTaskRelocation", () => {
     });
   });
 
-  it("blocks when the CLI would still live inside the source root", async () => {
-    // A CLI under a different spelling of the source root is rebased; one that
-    // cannot be rebased out of the source (junction-style) is refused.
+  it("blocks when destination CLI prediction fails", async () => {
     predictedCli = () => Promise.reject(new Error("no cli"));
     scheduler.set(TASK, disabledXml());
     const plan = await relocate([]);

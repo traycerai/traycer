@@ -27,10 +27,8 @@ import type { SchemaVersion } from "@traycer/protocol/framework/index";
  * carrying the frame, which nothing on this side of the dispatch can be: the
  * floor travels ON the request instead
  * (`HostRequestOptions.requiredHostMethodVersion`), and both transports refuse
- * pre-send against their own handshake. A probe RPC that forces a handshake
- * and re-reads this registry is NOT an alternative - that was the previous
- * shape, and it narrows the window without closing it, since the probe and the
- * request are themselves two different connections.
+ * pre-send against their own handshake. A probe can use a different connection
+ * from the request.
  *
  * FAILS CLOSED on both non-version answers, and they are different facts that
  * happen to warrant the same refusal here:

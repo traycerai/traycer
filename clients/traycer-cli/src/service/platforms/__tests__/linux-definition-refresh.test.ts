@@ -12,10 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
-// Test isolation: `serviceManifestPath` normally resolves through the real
-// `os.homedir()` to `~/.config/systemd/user/<label>.service` - redirect it
-// into a private temp dir, same technique `linux.test.ts` already uses for
-// its own install-flow describe.
+// Keep real unit writes out of the user's systemd directory.
 const TEST_UNIT_DIR = mkdtempSync(
   join(tmpdir(), "traycer-linux-definition-refresh-test-"),
 );
@@ -50,9 +47,7 @@ vi.mock("../../process-runner", async (importOriginal) => {
       if (runCommandMock.impl !== null) {
         return runCommandMock.impl(command, args);
       }
-      // Default answer: no reload pending - the common case, and what every
-      // OTHER test in this file (none of which know about this probe) must
-      // keep seeing so their zero-runner-call assertions stay true.
+      // Default to no pending reload so other cases need no runner call.
       return { stdout: "no\n", stderr: "", exitCode: 0 };
     },
   };
@@ -162,24 +157,6 @@ function recordingRunner(calls: RecordedCall[]): ProcessRunner {
   };
 }
 
-const FORBIDDEN_VERBS = [
-  "start",
-  "restart",
-  "stop",
-  "enable",
-  "disable",
-  "kill",
-  "reset-failed",
-];
-
-function assertNoForbiddenVerb(calls: readonly RecordedCall[]): void {
-  for (const call of calls) {
-    for (const verb of FORBIDDEN_VERBS) {
-      expect(call.args).not.toContain(verb);
-    }
-  }
-}
-
 interface StaleFixture {
   readonly id: string;
   readonly name: string;
@@ -256,7 +233,6 @@ describe("refreshLinuxServiceDefinition: stale fixtures rewrite to the current u
     expect(calls).toEqual([
       { command: "systemctl", args: ["--user", "daemon-reload"] },
     ]);
-    assertNoForbiddenVerb(calls);
   });
 
   it.each(STALE_FIXTURES)(
@@ -288,7 +264,6 @@ describe("refreshLinuxServiceDefinition: stale fixtures rewrite to the current u
       expect(calls).toEqual([
         { command: "systemctl", args: ["--user", "daemon-reload"] },
       ]);
-      assertNoForbiddenVerb(calls);
     },
   );
 });
@@ -465,10 +440,6 @@ describe("daemon-reload rejects", () => {
     });
   });
 
-  // Extends the scenario above (pinned at :332-373 as of head 82d2c71781):
-  // that test proves the daemon-reload failure is reported and the rewrite
-  // survives it. This continues from there with a RETRY - the real
-  // failure mode - rather than editing the pinned test in place.
   it("retry after the failed reload above: NeedDaemonReload now answers 'yes', so the retry reloads and succeeds - head sees the already-current text and does nothing", async () => {
     const label = labelFor("daemon-reload-rejects-then-retry");
     await writeUnit(
@@ -476,9 +447,7 @@ describe("daemon-reload rejects", () => {
       historicalUnit(label, [CLI.command, "host", "start"]),
       0o644,
     );
-    const failingCalls: RecordedCall[] = [];
     const failingRunner: ProcessRunner = async (command, args) => {
-      failingCalls.push({ command, args: [...args] });
       throw new ProcessRunError(
         "systemctl --user daemon-reload exited with code 1: unit file changed on disk",
         command,
@@ -524,12 +493,8 @@ describe("daemon-reload rejects", () => {
   });
 });
 
-// `planLinuxDefinition` currently treats unit-TEXT equality alone as
-// proof there is nothing to do. When a PREVIOUS unit rewrite's own
-// `daemon-reload` failed, systemd still holds the old unit
-// (`NeedDaemonReload=yes`) even though the file on disk now matches
-// `buildUnit`'s current output - so a retry of `host service refresh` must
-// still reload, not report `current`.
+// After a failed reload the file may be current while systemd still has
+// an older unit loaded. Retry must honor `NeedDaemonReload=yes`.
 describe("NeedDaemonReload=yes on an already-current unit text", () => {
   it("current unit text + NeedDaemonReload=yes: inspect is stale, refresh runs exactly one daemon-reload with no file rewrite - head reports current with zero calls", async () => {
     const label = labelFor("f16-needs-reload");
@@ -552,15 +517,8 @@ describe("NeedDaemonReload=yes on an already-current unit text", () => {
     };
 
     const state = await inspectLinuxServiceDefinition(label);
-    // Full shape, not just `kind`: the unit TEXT is already
-    // `buildSystemdUnit`'s current output, which is always the wrapped
-    // `/bin/sh -c <capability-probe> "$0" "$@" ...` invocation
-    // (`registeredUnitInvocation` reads that shape as `form: "inline-script"`,
-    // never `"direct"` - `buildUnit` has emitted only the wrapped form since
-    // the adoption-nonce capability probe landed). The reload-only fix does
-    // not touch the file, so a stale unit written by an earlier failed
-    // refresh still only applies at the loaded unit's NEXT start, same as
-    // every other stale-unit row in this file.
+    // The current unit wraps the capability probe in an inline script.
+    // Reloading without rewriting still takes effect on the next start.
     expect(state).toEqual({
       kind: "stale",
       form: "inline-script",

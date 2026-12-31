@@ -83,7 +83,6 @@ function getSandboxGrantsSpy(): Mock<GetSandboxGrants> {
   return mocks.binding.auth.getSandboxGrants;
 }
 
-/** host-1 has a grant set; every other host has none. */
 function answerFor(hostId: string): SandboxGrantsFetchResult {
   if (hostId === "host-1") {
     return { kind: "ok", summary: SUMMARY };
@@ -91,7 +90,6 @@ function answerFor(hostId: string): SandboxGrantsFetchResult {
   return { kind: "not-found" };
 }
 
-/** env-team has a grant set; every other environment has none. */
 function answerForEnvironment(
   environmentId: string | null,
 ): SandboxGrantsFetchResult {

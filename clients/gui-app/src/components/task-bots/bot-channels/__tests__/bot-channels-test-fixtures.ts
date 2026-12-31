@@ -321,16 +321,14 @@ interface ServerState extends PlacesState {
   bindingCreateAnswerLost: boolean;
   audienceFailure: BotConnectorSettingsFailure | null;
   audienceUpdateFailure: BotConnectorSettingsFailure | null;
-  /** Holds the channels read until it settles. */
+  // A gate delays the reply. Some operations commit before waiting.
   channelsGate: Promise<void> | null;
-  /** Holds the bindings read until it settles. */
   bindingsGate: Promise<void> | null;
   /** Options that differ by the scope kind asked for. */
   optionsByScopeKind: Record<
     string,
     Array<{ key: string; label: string }>
   > | null;
-  /** Holds each options read until it settles. */
   optionsGate: Promise<void> | null;
   /** Installs whose options read answers not connected. */
   optionsClosed: readonly string[];
@@ -360,31 +358,21 @@ interface ServerState extends PlacesState {
   telegramSetupLifeMs: number;
   /** This computer's clock is ahead: a claim's ends look that much sooner. */
   telegramClockAheadMs: number;
-  /** Holds each Telegram claim answer until it settles. */
   telegramClaimGate: Promise<void> | null;
   /** Holds each other Telegram write until it settles. */
   telegramWriteGate: Promise<void> | null;
-  /** Holds each Telegram read until it settles. */
   telegramReadGate: Promise<void> | null;
-  /** Holds each channels.update until it settles. */
   channelUpdateGate: Promise<void> | null;
-  /** Holds each bindings.update until its answer is released. */
   bindingUpdateGate: Promise<void> | null;
-  /** Holds each bindings.create until it settles. */
   bindingCreateGate: Promise<void> | null;
-  /** Holds each bindings.state until it settles. */
   bindingStateGate: Promise<void> | null;
-  /** Holds each audience save until it settles. */
   audienceUpdateGate: Promise<void> | null;
   /** When set, the bindings read lists only the rows of this install. */
   listedInstall: string | null;
   /** Runs just before a binding update is answered with its failure. */
   onBindingUpdateFailure: (() => void) | null;
-  /** Holds each removal until it settles. */
   removeGate: Promise<void> | null;
-  /** Holds each read of a mention name for editing until the test releases it. */
   nameReadGate: Promise<void> | null;
-  /** Holds each check of a mention name until the test releases it. */
   nameCheckGate: Promise<void> | null;
   /** How many requests had been received when a removal was answered. */
   removalAnsweredAt: number | null;
@@ -396,22 +384,18 @@ interface ServerState extends PlacesState {
   chatMentions: ConnectorChatMention[] | null;
   /** The services where the bot's name is still being registered. */
   waitingNames: string[];
-  /** Holds each mentions read until the test releases it. */
   mentionsGate: Promise<void> | null;
   githubRemoved: boolean;
   /** False for a bot's owner who may not change what it is connected to. */
   canEditMentions: boolean;
   /** The bot on GitLab; null is a server from before it, which answers not found. */
   gitlab: GitlabBotResponse | null;
-  /** Fails each gitlab.get with this. */
   gitlabReadFailure: BotConnectorSettingsFailure | null;
   /** Fails each GitLab write with this, storing nothing. */
   gitlabWriteFailure: BotConnectorSettingsFailure | null;
-  /** Holds each GitLab write until it settles. */
   gitlabWriteGate: Promise<void> | null;
   mentionsFailure: BotConnectorSettingsFailure | null;
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
-  /** Holds each mentions.update until it settles. */
   mentionsUpdateGate: Promise<void> | null;
   /** Service names keyed by provider and install key. */
   serviceNameByInstall: Partial<Record<string, ConnectorServiceName>>;
@@ -434,7 +418,6 @@ interface ServerState extends PlacesState {
   webhooks: WebhookServer;
   /** The picture the bot's settings name; `updatedAt` is the settings version. */
   picture: ConnectorBotPictureResponse;
-  /** Fails each picture.get with this. */
   pictureFailure: BotConnectorSettingsFailure | null;
   /** Holds the next picture reads, one gate each, in turn. */
   pictureGates: Array<Promise<void>>;
@@ -442,7 +425,6 @@ interface ServerState extends PlacesState {
   onPictureRead: (() => void) | null;
   /** Holds each picture.stage's answer until it settles; it answers what it was asked. */
   pictureStageGate: Promise<void> | null;
-  /** Fails each picture.stage with this. */
   pictureStageFailure: BotConnectorSettingsFailure | null;
   /** Holds each picture.update until it settles; it then lands or is refused. */
   pictureUpdateGate: Promise<void> | null;
@@ -486,7 +468,6 @@ interface ServerState extends PlacesState {
   teamsChoices: TeamsAppChoices;
   teamsChoicesFailure: BotConnectorSettingsFailure | null;
   teamsAppGetGate: Promise<void> | null;
-  /** Holds each write about the bot's Teams app until it settles. */
   teamsWriteGate: Promise<void> | null;
   /** The state a write leaves, or its failure. Unset, a write changes nothing. */
   onTeamsWrite:
@@ -497,7 +478,6 @@ interface ServerState extends PlacesState {
   /** What `chat-services.list` answers. Null: a server without the route. */
   chatServices: readonly ChatService[] | null;
   chatServicesGate: Promise<void> | null;
-  /** Fails each chat-services.update with this. */
   chatServiceUpdateFailure: BotConnectorSettingsFailure | null;
   /** Runs for each chat-services.update and names the page to open, if any. */
   onChatServiceUpdate: ((write: ChatServiceWrite) => string | null) | null;
@@ -845,7 +825,6 @@ function answerChannelUpdate(
   return { kind: "ok", answer: { op: "channels.update", channel } };
 }
 
-/** The first page, which points at a second while `moreOptions` holds one. */
 function answerOptions(
   state: ServerState,
   request: Extract<BotConnectorSettingsRequest, { op: "options.list" }>,
@@ -2006,11 +1985,10 @@ export function createServer(init: Partial<ServerState>): Server {
       if (state.bindingsGate !== null) await state.bindingsGate;
       return asked;
     }
-    // As asked, like the bindings: a held read answers what it was asked.
+    // Picture reads and stages also capture the answer before waiting.
     if (request.op === "picture.get")
       return heldPictureRead(state, answer(request));
     if (request.op === "picture.stage") {
-      // As asked, like the reads: a held stage answers what it was asked.
       const asked = answer(request);
       if (state.pictureStageGate !== null) await state.pictureStageGate;
       return asked;
@@ -2138,10 +2116,6 @@ function appGate(
     case "teams-app.submit":
     case "teams-app.disconnect":
       return state.teamsWriteGate;
-    case "linear-app.get":
-    case "linear-app.connect":
-    case "linear-app.change":
-      return null;
     default:
       return mentionGateFor(state, request.op) ?? otherGate(state, request);
   }
@@ -2196,7 +2170,7 @@ export interface Mounted {
   readonly reopen: () => void;
 }
 
-/** Answers every picture request as a server without the picture routes does. */
+/** Simulate a missing picture.get route. */
 export function withoutPictureRoutes(server: Server): void {
   server.state.pictureFailure = { kind: "not_found" };
 }

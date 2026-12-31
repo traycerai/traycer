@@ -157,7 +157,6 @@ export interface MountedController {
   readonly setTouchGestures: (value: boolean) => void;
 }
 
-/** `mountController`'s tunable seams. */
 export interface MountControllerOptions {
   /**
    * `null` is "host platform unknown" - passes keyboard events through

@@ -15,7 +15,6 @@ export const NOTIFICATIONS_ARRAY_KEY = "notifications";
 
 type NotificationEventKind = NotificationEvent["kind"];
 
-/** Shared fields for all comment event payloads stored in Yjs. */
 interface CommentEventPayloadBase {
   epicId: string;
   artifactType: string;

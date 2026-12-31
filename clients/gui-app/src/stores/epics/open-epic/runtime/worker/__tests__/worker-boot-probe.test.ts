@@ -1,14 +1,6 @@
 /**
- * The runtime host booting inside a real worker realm.
- *
- * Every other suite in this directory drives the host over a fake bridge pair
- * on one thread. This one loads the worker module graph with `new Worker(...)`
- * and reads what comes back off a real `postMessage`, which is the only way to
- * observe three things no same-thread test can:
- *
- * - the graph is IMPORTABLE in a worker realm at all - no module in it reaches
- *   for a DOM global at import time, and since the flip that graph is the whole
- *   composition root rather than just the bridge;
+ * Load the composition graph through the worker shim and check that both
+ * conditions hold:
  * - `ready` survives the structured clone, carrying the protocol version the
  *   main side negotiates against;
  * - the composition runs BEFORE `ready`, which is what makes `ready` mean "I
@@ -21,9 +13,7 @@
  */
 import "@vitest/web-worker";
 import { describe, expect, it } from "vitest";
-// The CONSTANT, never a literal. This handshake broke silently at the v11
-// bump and stayed broken because nothing ran it: a hardcoded version turns a
-// negotiation pin into a countdown to the next bump.
+// Use the shared protocol constant. The worker rejects a version mismatch.
 import { RUNTIME_BRIDGE_PROTOCOL_VERSION } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -64,11 +54,8 @@ function isWorkerFrame(value: unknown): value is WorkerFrame {
 /**
  * Every frame up to and including the first of `kind`.
  *
- * Collecting rather than taking the first is the point, and it is a lesson
- * this file learned the hard way: the composition emits before `ready` does,
- * so a first-frame assertion pins whichever side effect happens to come first
- * and reds every time one is added. What matters is which frames arrived and
- * in what ORDER - so the failure message names what was seen.
+ * Composition can emit before ready. Collect frames in order so timeout
+ * diagnostics show what actually arrived.
  */
 function framesUntil(worker: Worker, kind: string): Promise<WorkerFrame[]> {
   return new Promise<WorkerFrame[]>((resolve, reject) => {

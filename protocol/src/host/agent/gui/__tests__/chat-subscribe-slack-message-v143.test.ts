@@ -21,10 +21,6 @@ import {
 const SLACK_AWARE: SchemaVersion = { major: 1, minor: 43 };
 const DOWNGRADED_MINORS = [30, 41, 42] as const;
 
-function version(minor: number): SchemaVersion {
-  return { major: 1, minor };
-}
-
 const recordSchema = z.record(z.string(), z.unknown());
 
 function asRecord(value: unknown, label: string): Record<string, unknown> {
@@ -339,7 +335,7 @@ function queueMessageOf(queue: unknown): unknown {
 
 describe("chat.subscribe server frame projection of a Slack message", () => {
   describe.each(DOWNGRADED_MINORS)("to chat.subscribe@1.%i", (minor) => {
-    const negotiated = version(minor);
+    const negotiated: SchemaVersion = { major: 1, minor };
 
     it("degrades the accepted row to a user message naming the author, and the 1.42 line parses it", () => {
       const projected = projectChatServerFrameForVersion(

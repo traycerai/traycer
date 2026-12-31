@@ -94,10 +94,8 @@ interface HostState {
   id: string | null;
   client: HostClient<HostRpcRegistry> | null;
   /**
-   * The APP-WIDE client, which per G8 is a different machine from the
-   * notification host whenever a tab is bound to a remote one. Left `null` by
-   * default so every existing case keeps seeing one client; a case that needs
-   * the two to disagree sets it, and `useHostClient()` follows it.
+   * Override useHostClient for a remote active tab. Null shares the
+   * notification host client.
    */
   appWideClient: HostClient<HostRpcRegistry> | null;
   /** Clients for hosts addressed by an explicit id (an indicator read of a
@@ -117,12 +115,8 @@ interface StreamState {
 }
 
 /**
- * Drives `useNotificationsServingHostEntry`'s fallback selection independent
- * of `hostState` (the LOCAL host). `hasLocalHost: null` means "no
- * `RunnerHostProvider` in the tree", which is the default every case here
- * starts from - the local-host path must behave identically under it.
- * `boundHostId` stands in for `useAddressableHostId()`, which is what a
- * relay-only shell's serving host resolves through.
+ * Null hasLocalHost models a missing RunnerHostProvider. A relay-only
+ * shell falls back to useAddressableHostId when no local entry exists.
  */
 interface ServingHostFallbackState {
   hasLocalHost: boolean | null;
@@ -148,11 +142,8 @@ const servingHostFallbackState = vi.hoisted<ServingHostFallbackState>(() => ({
 }));
 
 /**
- * Forces `useHostStreamClientBindingFor`'s mocked owner identity away from
- * the value the real formula would compute for the entry under test - the
- * one lever a test needs to reproduce a binding that has not caught up with
- * a serving-host change yet. `null` ("no override") is the default: every
- * case that never touches this field gets the real, drift-proof formula.
+ * Override owner identity to simulate a binding lagging a serving-host change.
+ * Null uses the production formula.
  */
 interface StreamBindingOverrideState {
   ownerIdentity: string | null;
@@ -193,15 +184,12 @@ vi.mock("@/hooks/notifications/use-notification-host", () => ({
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
   useHostClient: () => hostState.appWideClient ?? hostState.client,
-  // The SPINE, a separate export.
   useHostRuntimeClient: () => hostState.client,
   useAuthService: () => mockAuth,
 }));
 
-// Feed-mode capability now reads the EXPLICIT client the provider opened its
-// streams on, so the `For` variants take that client as an argument instead of
-// reaching for the app-wide binding. The app-wide pair is still exported for
-// the surfaces that legitimately use it, so both stay mocked here.
+// Mock both pairs. Feed capability follows the explicit stream client while
+// other surfaces use the app-wide binding.
 vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/host/stream-runtime-context")>();
@@ -267,12 +255,8 @@ vi.mock("@/hooks/host/use-pool-tier", () => ({
   }),
 }));
 
-// Per the G8 decision the provider binds to the LOCAL host, not the app-wide
-// active one, so these two hooks replace `useAddressableHostId` +
-// `useWsStreamClient` as the harness's steering wheel. The `hostState.id` /
-// `streamState.client` pair keeps its old meaning: `id === null` means "no
-// local host", and assigning a NEW `streamState.client` object is what the
-// provider reads as a respawn that must teardown and reopen.
+// Notifications prefer the local host. A null id means none. Replacing the
+// stream client object simulates a respawn requiring teardown and reopen.
 const reactiveLocalEntries = new Map<string, HostDirectoryEntry>();
 vi.mock("@/hooks/host/use-reactive-local-host-entry", () => ({
   useReactiveLocalHostEntry: (): HostDirectoryEntry | null => {
@@ -287,11 +271,8 @@ vi.mock("@/hooks/host/use-reactive-local-host-entry", () => ({
 }));
 
 vi.mock("@/hooks/host/use-host-stream-client-for", async () => {
-  // Dynamic import (not a top-level static one): `vi.mock` factories run
-  // before the module's own imports are evaluated, so reaching the real
-  // key-computation function has to go through `await import(...)` here
-  // rather than a normal `import` binding. Keeps this mock's transport key
-  // in lockstep with the production formula instead of hand-rolling it.
+  // Import the real key formula dynamically because vi.mock runs before static
+  // imports.
   const { remoteAwareOwnerIdentityKey: computeOwnerIdentityKey } =
     await import("@/lib/host/transport-key");
   const binding = (
@@ -449,11 +430,8 @@ vi.mock("@/stores/notifications/merged-notifications", async (importActual) => {
     ...actual,
     useNotificationReadActions: () => ({
       markAsRead: markAsReadMock,
-      // Cloud view-consumption fan-out. These cases never reach it (jsdom
-      // reports the document blurred, so the locally-read focus signal stays
-      // null), but the provider holds a reference to it - leaving it off the
-      // mock would make any future focus stub here a TypeError, not a
-      // behaviour change.
+      // Mock cloud view consumption even though jsdom’s blurred document
+      // normally prevents a focus signal.
       markEntityAsRead: vi.fn(),
     }),
   };
@@ -783,12 +761,8 @@ class MockStreamSession implements IStreamSession {
   closeCount = 0;
   requestReconnectCount = 0;
   /**
-   * The `open` request this session was subscribed with - set by
-   * `MockWsStreamClient.subscribe` right after construction. Lets a case
-   * assert the PLANE a lane actually opened with (`{}` vs
-   * `{ plane: "local-only" }`), not just that its method name appears in
-   * `subscribedMethods` - the method name alone cannot distinguish a
-   * local-only open from one that left the plane to the host.
+   * Only the open parameters distinguish local-only from host-selected planes.
+   * The method is identical.
    */
   openParams: unknown = undefined;
 
@@ -890,14 +864,8 @@ class MockWsStreamClient extends WsStreamClient<HostStreamRpcRegistry> {
   }
 
   /**
-   * MUST be overridden, not inherited.
-   *
-   * This mock subclasses the REAL `WsStreamClient`, so an un-overridden
-   * `subscribeAtVersion` runs the real implementation and dies on the
-   * `webSocketFactory` guard above. The failure then presents as the stream
-   * simply never being subscribed - which is indistinguishable from the
-   * feature being off, and is exactly how a selector-pinning production change
-   * reads as "activity never opens" in five unrelated-looking cases.
+   * Override both subscribe paths. Inheriting subscribeAtVersion hits the real
+   * WebSocket guard and makes a pinned subscription look disabled.
    */
   override subscribeAtVersion<
     Method extends keyof HostStreamRpcRegistry & string,
@@ -994,13 +962,8 @@ function resetAuth(
 }
 
 /**
- * `resetAuth` only spans the three statuses it predates - `unverified` is
- * new. Rather than widen its signature (and every existing call site's
- * literal-union inference along with it), this mirrors what `resetAuth` does
- * for `signed-in` through the store's own `setUnverifiedSession` reducer: the
- * same identity pair, but landing `status: "unverified"` with no
- * `subscriptionStatus` / `shareableTeams`, exactly as the production
- * "stored session, no held cloud verdict" path does.
+ * A stored identity without a cloud verdict has neither subscription status nor
+ * shareable teams.
  */
 function resetAuthUnverified(userId: string, email: string): void {
   useAuthStore
@@ -1225,12 +1188,7 @@ function createHostClient(
   client.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
   );
-  // Post-slot the window holds a requester PINNED to a host id rather than a
-  // client carrying an active slot (P4.2 deletes
-  // `bind()`). It resolves the same row this factory always bound, so every
-  // request below still addresses `mockLocalHostEntry` - including while
-  // `hostState.id` names some other host, which is exactly what the bound slot
-  // did before.
+  // Pin requests to the local entry even when another host becomes active.
   return client.createRequesterForHostId(mockLocalHostEntry.hostId);
 }
 
@@ -1508,14 +1466,9 @@ function indicatorKey(
 }
 
 /**
- * Mixed feed mode now also requires `host.notifications.list@2.2` and
- * `host.notifications.markAllRead@1.1` on the SERVING host, read through the
- * real negotiated-manifest registry (`useHostNegotiatedMethodVersions`),
- * not through the `@/lib/host/stream-runtime-context` mock above - that mock
- * only stands in for the STREAM minors. Every host id this file ever assigns
- * to `hostState.id` or `servingHostFallbackState.boundHostId` is staged here
- * at floor, so a case built before this thread that only cared about the
- * stream axis keeps working without redoing its own staging.
+ * Stage the mixed-mode floors in the negotiated manifest registry for
+ * list 2.2 and markAllRead, clearAll and indicatorState 1.1. The stream
+ * mock supplies stream support and versions.
  */
 const NOTIFICATION_HOST_IDS_UNDER_TEST = [
   "host-a",
@@ -1825,7 +1778,6 @@ describe("<NotificationsSessionProvider />", () => {
     });
     expect(streamClient.subscribedVersions).toHaveLength(1);
 
-    // One that records another version is.
     act(() => {
       recordHostBFeedVersion({ major: 1, minor: 10 });
     });
@@ -1930,11 +1882,8 @@ describe("<NotificationsSessionProvider />", () => {
     window.localStorage.clear();
     hostState.id = "host-a";
     stageNotificationPartitionFloors();
-    // A real client with a fixed test identity, not `null`: production
-    // `useHostClient()` never returns `null`, and the provider reads
-    // `getRequestContextUserId()` unconditionally on every render, so a
-    // `null` default here would fail every case in this suite rather than
-    // only the ones that care about the host client.
+    // Use a real client so the provider and mock binding see the same
+    // fixed request identity by default.
     hostState.client = createHostClient([]);
     hostState.appWideClient = null;
     hostState.clientsById.clear();
@@ -4412,9 +4361,6 @@ describe("<NotificationsSessionProvider />", () => {
   });
 
   it("drives reconnect/unknown through the full stream → store → bell path", async () => {
-    // Real session-provider stream wiring + real NotificationsBell: connect
-    // with an exact summary, disconnect to unknown (rows preserved), reconnect
-    // with a fresh snapshot and the matching badge.
     useNotificationsPopoverStore.getState().setOpen(false);
     const { streamClient } = await renderHostNotificationsProvider();
 
@@ -4459,11 +4405,8 @@ describe("<NotificationsSessionProvider />", () => {
     expect(screen.queryByTestId("notifications-unknown-indicator")).toBeNull();
     expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
 
-    // (2) Disconnect → summary unknown, rows preserved. The bell SAYS so now:
-    // a sibling of the flipped `notifications-bell.test.tsx` assertion, this
-    // one also encoded "unknown renders like clear (no indicator)" -
-    // `s5-parity-gaps` gap 3. The rows-preserved half of the case is
-    // unchanged; only the false-clear expectation moves.
+    // (2) Disconnect leaves rows intact and the summary unknown, distinct from
+    // clear.
     act(() => {
       streamClient.session.emitStatus("reconnecting");
     });
@@ -5628,12 +5571,8 @@ describe("<NotificationsSessionProvider />", () => {
   });
 
   it("releases the in-flight indicator read on the NOTIFICATION host, not the app-wide one", async () => {
-    // Set BEFORE the render: the feed handler captures its canceller in a
-    // `useCallback`, so a client swapped in afterwards is never the one under
-    // test. The two hosts disagreeing is the whole point of G8 and the only
-    // configuration in which this binding is observable at all - notifications
-    // come from `mock-local` while the rest of the app addresses
-    // `mock-remote`.
+    // Set the remote app client before render because useCallback captures the
+    // canceller. Notifications stay local so a wrong binding is observable.
     hostState.appWideClient = createAppWideRemoteHostClient();
     const { queryClient, streamClient } =
       await renderHostNotificationsProvider();
@@ -6090,11 +6029,8 @@ describe("<NotificationsSessionProvider />", () => {
     });
     const openedSessions = streamClient.subscribedMethods.length;
 
-    // This provider has no dependency on the app-wide active host, so a
-    // re-render triggered by an active-host switch elsewhere in the tree is
-    // indistinguishable, from here, from any other unrelated re-render: the
-    // local host entry (and therefore the resolved stream client) stays the
-    // same object, and the stream must not be torn down or reopened.
+    // With a local host, a switch elsewhere leaves the serving entry and
+    // stream client unchanged. An unrelated render models that switch.
     act(() => {
       view.rerender(
         <QueryClientProvider client={queryClient}>
@@ -6210,10 +6146,8 @@ describe("<NotificationsSessionProvider />", () => {
     // still has every right to. A test that only checked "something closed"
     // would not catch a blanket `tearDown()` here.
     expect(hostFeedSession.closeCount).toBe(0);
-    // The reported agent does not outlive the lane that reported it: the lane
-    // stays shut until the verdict returns and nothing refreshes the slice
-    // meanwhile, so a retained "working" would spin indefinitely. The whole
-    // slice goes, not only the epic's bucket.
+    // Clear the reporting host's activity slice. A local-only reopen cannot
+    // refresh cloud activity, so a stale working indicator could persist.
     expect(getEpicAgentActivity("epic-1").working.size).toBe(0);
     // `byHost` is NOT empty here: this connection negotiated `@1.2`, so
     // `openActivityLane(false)` reopens the lane immediately as local-only
@@ -6315,10 +6249,7 @@ describe("<NotificationsSessionProvider />", () => {
       });
       const openedSessions = streamClient.subscribedMethods.length;
 
-      // The bound host switches elsewhere in the app while a local host is
-      // present. `useNotificationsServingHostEntry` keeps returning the
-      // local entry regardless, so the resolved serving host - and
-      // therefore the stream - must not change.
+      // A local entry still takes precedence when the bound host changes.
       act(() => {
         servingHostFallbackState.boundHostId = "host-c";
         view.rerender(
@@ -6661,27 +6592,11 @@ describe("<NotificationsSessionProvider />", () => {
         resetAuth("signed-in", "alice@example.com", "alice@example.com");
       });
 
-      // The cloud branch opens the cloud feed and the local-home feed - all
-      // against the BOUND host's client, exactly as case (b) does for the
-      // local branch.
-      //
-      // It ALSO opens `host.notifications.feed.subscribe`, and that is the
-      // deliberate change rather than an accident of the merge. Cloud mode
-      // used to return before the host feed because the relay carried every
-      // row worth having. This branch makes local-home rows reachable on a
-      // cloud-capable serving host, and the relay never carried those - so a
-      // terminal cloud arm would drop them from every view. The host-side
-      // partition rule prices the two errors explicitly: a wrong `complete`
-      // costs a duplicate row the next snapshot replaces, a wrong `partition`
-      // costs the row entirely.
-      //
-      // Kept as EXACT array equality on purpose. The discriminating property
-      // of this assertion is that it fails when the set of opened streams
-      // changes at all; relaxing it to `toContain` would let a future arm add
-      // or drop a plane silently, which is the failure this case exists to
-      // catch. The order is the open order in `openForCurrentUser`: activity
-      // first, then the cloud pair, then the host partition once the
-      // schema-method negotiation has settled `cloudFeedSupport`.
+      // Keep the exact open order on the bound client. Activity comes first,
+      // then the cloud feed, then the host partition after cloud support
+      // settles. The relay omits local-home rows. A wrong partition loses rows
+      // while a wrong complete snapshot only duplicates them until refresh.
+      // Exact equality catches added and missing streams.
       await waitFor(() => {
         expect(streamClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
@@ -6692,10 +6607,8 @@ describe("<NotificationsSessionProvider />", () => {
 
       const row = cloudRow("relay-cloud-row", 7);
       act(() => {
-        // Named lane, not `.session`. That getter returns the LAST opened
-        // session, which was the cloud feed only while cloud mode stopped
-        // there; mixed mode opens the host partition feed after it, so the
-        // bare getter would emit this cloud snapshot into the host lane.
+        // Use the named cloud lane because session returns the last open, here
+        // the host partition.
         streamClient
           .sessionFor("host.notifications.cloudFeed.subscribe")
           .emitServerFrame({
@@ -6863,9 +6776,8 @@ describe("<NotificationsSessionProvider />", () => {
 
       const secondClient = new MockWsStreamClient();
       act(() => {
-        // Copy of "closes only the cloud-authorized lanes on a signed-in to
-        // unverified demotion..." above: a CONTINUOUS identity (same
-        // account, same userId) loses its cloud verdict.
+        // Lose cloud authorization for the same account while switching to
+        // host-c in the same render.
         useAuthStore.setState({
           status: "unverified",
           profile: {
@@ -6900,16 +6812,9 @@ describe("<NotificationsSessionProvider />", () => {
         ).toBe(1);
       });
 
-      // Pre-fix, the verdict-loss caller (`settleCloudVerdictEdge`, which
-      // runs at the TOP of the main effect) called `openActivityLane(false)`
-      // against the STALE host-b lease while `servingHostId` /
-      // `servingStreamClient` had already moved to host-c in this same
-      // render - opening a session on host-c's OWN client (`secondClient`)
-      // but driven by host-b's reconnect engine. The host-switch teardown a
-      // few lines later in the SAME pass then closed that wrongly-leased
-      // session, and `openForCurrentUser` opened a SECOND, correctly-leased
-      // one. That first, wrong subscribe on `secondClient` must not happen
-      // post-fix - exactly one subscribe, never two.
+      // Opening activity on host-c with host-b’s outgoing reconnect lease would
+      // force teardown and a second subscription in the same pass. Require
+      // exactly one.
       await waitFor(() => {
         expect(
           secondClient.subscribedMethods.filter(
@@ -6948,12 +6853,8 @@ describe("<NotificationsSessionProvider />", () => {
         resetAuthUnverified("alice@example.com", "alice@example.com");
       });
 
-      // Exact equality, not `toContain`: the bug this guards against left
-      // the local lane shut for the whole unverified period (an early return
-      // before it could open), so a `toContain` here would still pass on the
-      // broken behavior. Agent activity IS now in this set (item 1): this
-      // connection negotiated `@1.2`, so the unverified cohort is admitted to
-      // the LOCAL-ONLY plane rather than withheld with the other cloud lanes.
+      // Require each local lane exactly once. Negotiated @1.2 admits unverified
+      // activity only on the local-only plane.
       await waitFor(() => {
         expect(streamClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
@@ -7070,11 +6971,8 @@ describe("<NotificationsSessionProvider />", () => {
         </QueryClientProvider>,
       );
 
-      // `beforeEach` already leaves the store at `signed-out`. Asserted
-      // synchronously rather than through `waitFor`, matching the "no local
-      // host" idiom elsewhere in this suite: an absence assertion via
-      // `waitFor` would pass just as well on a stream that simply had not
-      // opened YET, which is not what this case is testing.
+      // Check for opens during each render. Waiting for an empty list would
+      // still pass immediately and tell us nothing about delayed opens.
       expect(view.getByTestId("child")).not.toBeNull();
       expect(streamClient.subscribedMethods).toEqual([]);
 
@@ -7175,13 +7073,11 @@ describe("<NotificationsSessionProvider />", () => {
           streamClient.sessionFor("host.notifications.cloudFeed.subscribe")
             .closeCount,
         ).toBe(1);
-        // Agent activity is cloud-served on the wire, so the cloud-opened
-        // session closes with the other cloud lanes...
+        // Losing the cloud verdict closes the cloud activity session.
         expect(cloudActivitySession.closeCount).toBe(1);
       });
-      // ...and item 1 immediately reopens it as a SECOND, local-only session -
-      // it is a lane an unverified session may still hold, just under a
-      // narrower plane. `sessionFor` now answers this new session.
+      // An unverified account can reopen activity only in a new local-only
+      // session.
       const localOnlyActivitySession = streamClient.sessionFor(
         "agent.activity.subscribe",
       );
@@ -7238,17 +7134,9 @@ describe("<NotificationsSessionProvider />", () => {
         resetAuth("signed-in", "alice@example.com", "alice@example.com");
       });
 
-      // The regain path is a full `tearDown()` + reopen, driven by the
-      // feed-mode change this promotion causes (unverified negotiates
-      // "local", signed-in negotiates "cloud" - the
-      // `previousFeedModeRef.current !== settledFeedMode` branch), not a
-      // partial reopen of just the cloud set - so BOTH local lanes blip for
-      // one pass, including the activity lane item 1 had already opened
-      // local-only, rather than either staying open underneath a second,
-      // concurrent subscription for the same lane. Exact equality catches
-      // any of: a missing cloud lane, a local lane left open twice, or the
-      // local-only activity session surviving instead of being replaced by a
-      // cloud-plane one.
+      // Regaining cloud access tears down both local lanes so they cannot
+      // block reopening. Check the exact sequence and both closes to catch
+      // duplicates, missing streams or a surviving local-only session.
       await waitFor(() => {
         expect(streamClient.subscribedMethods).toEqual([
           "agent.activity.subscribe",
@@ -7305,12 +7193,8 @@ describe("<NotificationsSessionProvider />", () => {
         expect(resetSpy).toHaveBeenCalledTimes(1);
       });
 
-      // Drive a second pass of the reopen effect through an UNRELATED
-      // dependency - `cloudFeedSupport` flips to "unknown", which
-      // `settledFeedMode`'s own hold logic maps back onto the already-decided
-      // "cloud" projection (`previousFeedModeRef.current`), so neither the
-      // projection nor `status` actually changes. `status` stays "unverified"
-      // throughout - this is not a second demotion.
+      // Rerender with unknown support while still unverified. The mock keeps
+      // version 1.2, so the cloud projection stays in place.
       act(() => {
         streamState.cloudFeedSupport = "unknown";
         view.rerender(
@@ -7332,23 +7216,11 @@ describe("<NotificationsSessionProvider />", () => {
 
   describe("retained-principal signing-in interruption (openActivityLane dependency binding)", () => {
     it("reopens agent activity after a same-account signing-in interruption that leaves every other input to openForCurrentUser unchanged", async () => {
-      // The RETAINED PRINCIPAL: signed in, then interrupted by a device-flow
-      // re-auth for the SAME account, established BEFORE mount.
-      // `useAuthStore.setSigningIn` (auth-store.ts) merges into the store
-      // rather than replacing it, so `profile` / `contextMetadata` - and
-      // therefore `userId` - survive the flip untouched.
-      //
-      // This is deliberately the transition that changes NONE of
-      // `openForCurrentUser`'s other captured inputs across the interruption:
-      // the host (`hostState.id`), the stream client (`streamState.client`,
-      // one `MockWsStreamClient` instance for the whole test - never
-      // reassigned), and every unary/stream negotiation
-      // (`stageNotificationPartitionFloors()` in `beforeEach` already staged
-      // this host's floors and nothing here disturbs them) all stay put. The
-      // only thing that moves is `status`, which sits in `openActivityLane`'s
-      // OWN dependency list but must also be threaded through
-      // `openForCurrentUser`'s - a caller that reads status only through the
-      // lane opener, never directly.
+      // setSigningIn merges state, preserving profile, contextMetadata and
+      // userId. Keep host, client and negotiation fixed to isolate the effect
+      // of status on activity admission.
+      // openForCurrentUser must follow that change through its openActivityLane
+      // dependency.
       const queryClient = new QueryClient();
       const streamClient = new MockWsStreamClient();
       hostState.id = mockLocalHostEntry.hostId;
@@ -7385,23 +7257,10 @@ describe("<NotificationsSessionProvider />", () => {
           "host.notifications.feed.subscribe",
         );
       });
-      // The actual regression, and it is scoped to ONE of the two dependency
-      // entries: with `openActivityLane` missing from **`openForCurrentUser`'s
-      // own `useCallback` deps**, the reopen above runs through a STALE
-      // `openForCurrentUser` closure that still calls the `openActivityLane`
-      // captured while `status` was "signing-in" - which refuses on
-      // `!admitsLocalPlane("signing-in")` even though the account is signed
-      // in again right now - so agent activity silently never comes back for
-      // this session.
-      //
-      // The SECOND entry - `openActivityLane` in the main stream effect's dep
-      // array - is NOT what this case measures, and the boundary is drawn from
-      // what was actually RUN. The executed ablation removed only the opener's
-      // own `useCallback` entry, KEEPING the effect entry, and this case went
-      // red; that is what scopes the claim to the opener.
-      //
-      // Removing only the effect entry does not fail this case: the effect
-      // also depends on openForCurrentUser, whose identity changes here.
+      // Without openActivityLane in the openForCurrentUser dependencies, the
+      // callback can retain the signing-in closure and reject local activity
+      // after sign-in. Removing only the main effect’s lane dependency still
+      // passes because the effect also tracks openForCurrentUser.
       expect(streamClient.subscribedMethods).toContain(
         "agent.activity.subscribe",
       );
@@ -7410,25 +7269,11 @@ describe("<NotificationsSessionProvider />", () => {
 
   describe("agent activity after a pinned-version refusal (capability regain)", () => {
     it("reopens agent.activity.subscribe once the negotiated version recovers, on the SAME client, host and unverified principal", async () => {
-      // The local-only activity lane, on the one surface where the
-      // selector is pinned at the DISPATCH edge rather than merely read at
-      // render: a local-only activity lane subscribes through
-      // `subscribeAtVersion(..., @1.2, ...)`, and the host PROCESS behind a
-      // stable host id can be replaced between the render that read the
-      // capability and the frame that carries the pin. The replacement build
-      // refuses the pin `INCOMPATIBLE`, and that close is deliberately NOT
-      // retried on a timer (`isReopenableHostStreamClose` excludes it - a
-      // version skew does not heal on a clock).
-      //
-      // What it heals on is the capability coming back, and nothing acted on
-      // that: `activityDisposerRef.current` stayed non-null, so
-      // `openActivityLane`'s own idempotence guard refused every later reopen
-      // and agent activity was gone for the life of the session even once the
-      // host was serving `@1.2` again.
-      //
-      // Unverified throughout, because only a session with NO cloud verdict
-      // pins a version at all - a verdict holder subscribes plain and leaves
-      // the plane to the host, so this defect is unreachable from that cohort.
+      // A replacement process behind the same host id can reject the @1.2 pin
+      // between render and dispatch. Only unverified activity pins local-only
+      // here. A verdict holder lets the host choose. INCOMPATIBLE skips timer
+      // retries, so clear the disposer to let returning capability reopen the
+      // lane.
       const queryClient = new QueryClient();
       const streamClient = new MockWsStreamClient();
       hostState.id = mockLocalHostEntry.hostId;
@@ -7499,11 +7344,8 @@ describe("<NotificationsSessionProvider />", () => {
         "agent.activity.subscribe",
       );
 
-      // The refusal. The mock's `subscribeAtVersion` records rather than
-      // running the real compatibility check, so the terminal close is
-      // emitted directly - the same modelling the recoverable-close case in
-      // this file already uses - together with the manifest read the real
-      // `onManifest` "unsupported" report would have produced.
+      // The mock records pins without validating them. Emit both the
+      // incompatible close and the accompanying manifest loss.
       act(() => {
         activityVersion = null;
         activitySession.emitClosed(fatalClose("INCOMPATIBLE"));
@@ -7546,16 +7388,13 @@ describe("<NotificationsSessionProvider />", () => {
         await Promise.resolve();
       });
 
-      // The controls are read HERE, before the positive wait: `waitFor`
-      // THROWS on timeout, so anything placed only after it never executes in
-      // a reddened run - and the "we did not disturb the sibling feed" half
-      // has to hold in both directions to mean anything.
+      // Check the sibling feed before waitFor can time out and skip this
+      // control.
       expect(hostFeedSession.closeCount).toBe(0);
       expect(streamClient.sessionFor("host.notifications.feed.subscribe")).toBe(
         hostFeedSession,
       );
 
-      // THE assertion under test.
       await waitFor(() => {
         expect(
           streamClient.subscribedMethods.filter(

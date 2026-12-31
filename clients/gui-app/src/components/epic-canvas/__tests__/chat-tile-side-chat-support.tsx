@@ -133,7 +133,6 @@ export async function mountSideChatTile(
   });
 }
 
-/** A paragraph document. */
 export function doc(...inline: JsonContent[]): JsonContent {
   return { type: "doc", content: [{ type: "paragraph", content: inline }] };
 }

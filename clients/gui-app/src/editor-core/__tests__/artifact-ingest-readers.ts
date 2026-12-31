@@ -88,21 +88,6 @@ export function storedDocumentOf(
   return json;
 }
 
-function readerOf(
-  name: "gui" | "host schema (documentSchema)",
-  parse: (markdown: string) => JsonContent,
-  schema: Schema,
-): IngestReader {
-  const fragment = (markdown: string): Y.XmlFragment =>
-    attachedFragmentOf(schema, parse(markdown));
-  return {
-    name,
-    parse,
-    fragment,
-    stored: (markdown) => storedDocumentOf(schema, fragment(markdown)),
-  };
-}
-
 const guiManager = artifactDocumentBundle.markdownManager;
 const hostExtensions: AnyExtension[] = [
   StarterKit,
@@ -441,11 +426,17 @@ const HOST_DOCUMENT_SCHEMA = new Schema({
   },
 });
 
-export const guiReader: IngestReader = readerOf(
-  "gui",
-  (markdown) => guiManager.parse(markdown),
-  artifactDocumentBundle.schema,
-);
+const guiSchema = artifactDocumentBundle.schema;
+const parseGui = (markdown: string): JsonContent => guiManager.parse(markdown);
+const guiFragment = (markdown: string): Y.XmlFragment =>
+  attachedFragmentOf(guiSchema, parseGui(markdown));
+
+export const guiReader: IngestReader = {
+  name: "gui",
+  parse: parseGui,
+  fragment: guiFragment,
+  stored: (markdown) => storedDocumentOf(guiSchema, guiFragment(markdown)),
+};
 
 const HOST_FRAGMENT_KEY = "content";
 

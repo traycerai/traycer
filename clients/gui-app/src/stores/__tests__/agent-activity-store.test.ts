@@ -18,16 +18,9 @@ import {
 import { act, cleanup, renderHook } from "@testing-library/react";
 
 /**
- * `agentActivityPlaneAnswers` / `subscribeAgentActivityPlaneHealth` in
- * isolation - the epic session registry's cap-eviction guard
- * (`epicIsBusy`/`session-registry.ts`) is the consumer these exist for, and
- * that file's own suite exercises them through the registry. This file pins
- * the predicate's truth table and the health subscription's edge-triggering
- * directly, without a registry in the loop.
- *
- * The store is keyed by host, so every fixture names the slice it writes. A
- * predicate's answer is the OR over slices; the second-host cases below pin
- * what that means when one host answers and another does not.
+ * The session registry's eviction guard relies on health
+ * transitions and considers the plane answering if any host
+ * slice answers.
  */
 
 const HOST_A = "host-a";
@@ -245,7 +238,6 @@ describe("subscribeAgentActivityPlaneHealth", () => {
     });
     expect(callCount).toBe(0);
 
-    // False -> true.
     __setHostAgentActivityHealthForTests(HOST_A, {
       connectionStatus: "open",
       servedBy: "local",
@@ -279,7 +271,6 @@ describe("subscribeAgentActivityPlaneHealth", () => {
     });
     expect(callCount).toBe(2);
 
-    // True -> false.
     __setHostAgentActivityHealthForTests(HOST_A, {
       connectionStatus: "closed",
     });

@@ -86,11 +86,8 @@ const TERMINAL_SESSION_SCOPE = "terminal";
  * Per-renderer registry for live `terminal.subscribe` sessions, lease-counted
  * so the same tab instance can mount in more than one place (a split-reparent
  * transition, StrictMode double-mount) without each remount tearing down the
- * underlying stream client. Mirrors `ChatSessionRegistry` in shape, scoped to a
- * single window - and now literally shares its mechanism: both, and the
- * open-epic registry, run on {@link createSessionRegistry}, with the three
- * policies that used to be three implementations expressed as this plane's
- * answers below.
+ * underlying stream client. Each window uses {@link createSessionRegistry}
+ * with the terminal retention policy below.
  *
  * Entries are keyed by the per-tab `instanceId`, not the host `sessionId`, so
  * two tab instances of the SAME session each get their own handle and
@@ -128,7 +125,7 @@ export class TerminalSessionRegistry {
         // consulted.
         busyCountsTowardWarmCap: false,
         maxActiveDeferMs: null,
-        // Ordered by release, which is what `releaseSequence` recorded.
+        // Evict in release order.
         refreshOrderOnRelease: true,
         retainWhenIdle: ({ handle }) => shouldLingerLeaseFree(handle),
         // A lingering terminal is warm on a clock, whatever runs in it: the

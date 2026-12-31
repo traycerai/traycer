@@ -994,10 +994,6 @@ describe("InterviewSegment", () => {
   });
 
   describe("option previews", () => {
-    // Same render/expand/open sequence as the "expands into a read-only
-    // pager" and "mounts targeted option details inline" cases above: a
-    // single answered question, expand the historical disclosure, then open
-    // the option's own `? details` toggle to mount `InterviewOptionDetailsRegion`.
     function renderAnsweredOptionDetails(option: {
       readonly label: string;
       readonly preview: string;

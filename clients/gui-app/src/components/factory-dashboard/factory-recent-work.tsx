@@ -273,7 +273,6 @@ function ItemsState(props: {
   return <RecentWork columns={widget.query.columns} items={data.items} />;
 }
 
-/** How many, opening the list of them. */
 function ItemsStat(props: {
   readonly widget: ItemsWidget;
   readonly data: HostWorkItemsListResponseV20;

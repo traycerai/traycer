@@ -99,12 +99,8 @@ import {
 //   6. The next `host restart` reconciles the receipts. Later successful
 //      starts supersede prior start failures. Doctor reads without consuming.
 //
-// Fail-safe: if the helper cannot complete (the script never arms, the
-// swap fails, the lock times out, the OS service start fails), the
-// marker either isn't written or records "swap-failed", and
-// `pendingUpgrade` stays populated. Doctor continues to emit
-// `CLI_UPGRADE_PENDING` and Settings/Doctor surface it via the existing
-// card.
+// A failed swap leaves pendingUpgrade in place. Reconciliation can promote
+// a confirmed swap even when starting the service failed.
 //
 // Launching on Windows. `spawn(..., { detached: true })` there is
 // DETACHED_PROCESS (libuv v1.52.1, the version Node 24.20 bundles,
@@ -158,8 +154,6 @@ export interface ScheduleHelperOptions {
   // (instead of reading os.platform()) so tests can validate the
   // Windows code path from a POSIX dev machine.
   readonly platform: NodeJS.Platform;
-  // Test seam - replace the actual spawn() / writeFileSync() calls
-  // with stubs that record arguments instead of touching the OS.
   readonly spawnImpl: SpawnImpl;
   readonly writeImpl: WriteImpl;
   // The clock the wait for the armed sentinel runs on. Tests pass a fake
@@ -702,9 +696,6 @@ async function readArmedSentinel(
     : { present: true, armed: false };
 }
 
-// The script and its sidecar files, side by side:
-// `<stem>.ps1` (or `.sh`), `<stem>.armed`, `<stem>.not-armed`,
-// `<stem>.abandoned`.
 function makeHelperFilePaths(
   environment: Environment,
   platform: NodeJS.Platform,
@@ -1491,14 +1482,8 @@ function isPostFinalizeMarker(value: unknown): value is PostFinalizeMarker {
 // an OMITTED `serviceStartError` to `null`.
 //
 // The validator above deliberately accepts the field being absent, because
-// legacy markers, including prior `parent-still-alive` markers, can omit it. That tolerance quietly made the type a lie: the interface says
-// `string | null`, so every reader is entitled to test `=== null` for "no
-// error", and an `undefined` slipping through fails that test. Doctor's
-// `swapped` card did exactly that and rendered "the helper could not start
-// the host service afterwards: undefined" for a perfectly clean legacy
-// marker. `reconcilePostFinalizeMarker` had been papering over the same gap
-// with `?? null` at each use site; normalising once, here, means no future
-// reader has to remember.
+// legacy markers such as parent-still-alive can omit it. Normalize once
+// so every reader can use null to mean no error.
 function toPostFinalizeMarker(value: PostFinalizeMarker): PostFinalizeMarker {
   return { ...value, serviceStartError: value.serviceStartError ?? null };
 }
@@ -1526,16 +1511,8 @@ export type PostFinalizeMarkerRead =
 
 // Read the marker WITHOUT consuming it or touching the manifest.
 //
-// This exists because `reconcilePostFinalizeMarker` below is a mutation, and
-// two very different callers wanted the same information. `host restart` is
-// entitled to mutate - it is a lifecycle command, and folding the helper's
-// outcome into the manifest between stop and start is part of its job.
-// `host doctor` is not: a command whose entire contract is "look at the
-// machine and tell me what you see" was deleting the marker file and
-// rewriting the CLI install manifest as a side effect of being asked a
-// question (audit finding CLI-007). A diagnostic that mutates the state it
-// diagnoses cannot be run twice and be trusted, and cannot be run at all by
-// someone who only wanted to look.
+// Diagnostics must be repeatable without deleting receipts or rewriting
+// the install manifest.
 //
 // So doctor reads through here and reports what it finds; reconciliation
 // stays in `host restart`, which is also the fix doctor points at.
@@ -1789,11 +1766,8 @@ export interface MarkerUpgradeIdentity {
 
 // Does this marker describe THIS pending upgrade?
 //
-// Lives here, exported, because two callers need the identical answer and the
-// cost of them drifting is concrete rather than theoretical: doctor reporting
-// an upgrade as already applied while `host restart` discards the same marker
-// as stale was an actual defect in this PR's history, found in review. Two
-// copies of the predicate put that one edit away from returning.
+// Doctor and host restart must share this check so Doctor cannot report
+// a swap as applied when reconciliation would discard the receipt.
 //
 // A same-version retry can reuse both paths. The worker copies the exact
 // staging timestamp from the pending record it reads under the CLI lock.
@@ -1847,13 +1821,8 @@ export type ReconcileOutcome =
 // Invalid receipts are discarded. Unreadable receipts and unpublished
 // scratch files stay in place.
 //
-// Called ONLY from the host-restart command, to apply marker effects before
-// the next stop/start cycle. The Doctor engine used to call it too, so its
-// report would reflect the most recent helper outcome - but that made a
-// diagnostic delete the marker and rewrite the manifest as a side effect of
-// being asked a question (audit finding CLI-007). Doctor now uses the
-// read-only `readPostFinalizeMarker` above and reports what it sees, naming
-// `traycer host restart` - i.e. this function - as the thing that applies it.
+// Host restart applies prior marker effects before the next stop/start
+// cycle. Doctor uses readPostFinalizeMarker for inspection.
 export async function reconcilePostFinalizeMarker(opts: {
   readonly environment: Environment;
 }): Promise<ReconcileOutcome> {
@@ -2023,11 +1992,6 @@ async function reconcileFinalizeReceipt(
   // live path. The CLI would report itself as 1.6.0 while running 1.5.0
   // bytes, with nothing left on disk to detect it from.
   //
-  // Doctor now refuses the same stale marker when reporting (doctor/engine.ts)
-  // and routes the user to `traycer host restart` - i.e. straight into this
-  // function - so leaving the correlation out on this side would have made the
-  // diagnostic a delivery mechanism for the corruption.
-  //
   // `stagedBinaryPath` discriminates because `cli upgrade` stamps the target
   // version into the staged filename (`traycer-<version>-<platform>`). A
   // mismatched marker is DISCARDED rather than applied: it describes a
@@ -2042,12 +2006,6 @@ async function reconcileFinalizeReceipt(
   // Accepting it there would promote a version whose bytes never reached the
   // re-anchored destination. The marker only describes this operation if it
   // agrees about where the bytes came FROM and where they went TO.
-  //
-  // Identity is decided by the shared `markerDescribesUpgrade` predicate above
-  // rather than inline, so this path and doctor's read path cannot drift - a
-  // divergence that already happened once in this PR's history and produced
-  // doctor announcing an upgrade as applied while this function correctly
-  // discarded the same marker as stale.
   if (
     !markerDescribesUpgrade(parsed, {
       stagedBinaryPath: pending.stagedBinaryPath,

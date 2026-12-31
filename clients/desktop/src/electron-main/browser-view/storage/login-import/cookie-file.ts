@@ -99,15 +99,9 @@ const cookieEditorCookieSchema = z.object({
   // `no_restriction`, `unspecified`); some exports carry null.
   sameSite: z.string().nullable().default(null),
   session: z.boolean().default(false),
-  // The extension serialises Chrome's own `cookies.Cookie`, whose
-  // `partitionKey` is `{ topLevelSite, hasCrossSiteAncestor }` and is present
-  // only on a CHIPS cookie; some exports flatten it to the top-level site.
-  // Read, not stripped: a partitioned record must be flagged so the scan
-  // counts it and the import leaves it out, since writing it to the
-  // unpartitioned jar would widen a cookie one top-level site could read to
-  // every site. Taken as `unknown` rather than a shape, so a value this
-  // reader does not understand marks ITS row partitioned (left out) instead
-  // of making the whole export unreadable.
+  // Keep unknown partition keys so the scan can count and skip those rows
+  // without rejecting the export. Importing them unpartitioned would
+  // expose a site-specific cookie to other sites.
   partitionKey: z.unknown().optional(),
 });
 

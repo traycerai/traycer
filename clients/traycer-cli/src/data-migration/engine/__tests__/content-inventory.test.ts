@@ -209,7 +209,6 @@ describe.skipIf(process.platform === "win32")("content inventory", () => {
         contentInventoryPath(destinationRoot, MIGRATION_ID),
         "..",
       );
-      // The inventory and the ownership records; no temp.
       expect((await readdir(evidenceDir)).sort()).toEqual([
         "content-inventory.jsonl",
         "owned-temps",

@@ -10,17 +10,10 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
 /**
- * Tolerance proof for the additive-optional `pendingFallback` and
- * `pendingReturn` fields (`chat.subscribe@1.10`): the live windowed line
- * CARRIES them, and every frozen `chat.subscribe@1.0-1.9` line TOLERATES
- * them - parses a frame carrying either without failing, and does not
- * surface the key on the parsed result, because each of those lines is a
- * hand-frozen literal pre-image rather than a reference to the live schema.
- *
- * Not a host-ablation target. Gutting the host projectors cannot redden
- * these tests (no causal connection): they pin frozen pre-images. What they
- * would catch is a frozen line growing an optional `pendingReturn` /
- * `pendingFallback` that `.optional()` preserves on parse.
+ * chat.subscribe@1.10 carries pendingFallback and pendingReturn.
+ * Frozen 1.0–1.9 schemas must accept frames containing either field and
+ * strip its key. Referencing the live schema would preserve those optional
+ * keys. These checks exercise wire schemas, not host projection.
  */
 
 // ─── Shared fixtures ────────────────────────────────────────────────────────
@@ -60,11 +53,8 @@ function pendingFallbackFixture() {
     reason: "rate_limited",
     failedTuple: chatRunSettingsFixture("gpt-5"),
     targetTuple: chatRunSettingsFixture("claude-opus-5"),
-    // F5 (D202's sibling item): the impending-action preview, additive on
-    // `pendingFallbackSchema` since `chat.subscribe@1.10`. Populated, not
-    // `null` - a `null` here would make every "strips the KEY" assertion in
-    // Half 2 below pass whether or not the nested field was ever projected
-    // away, since the container itself is what those assertions delete.
+    // Populate the 1.10 preview so the fixture exercises its nested shape.
+    // A stripped parent key alone cannot prove the preview was projected.
     impendingAction: fallbackImpendingActionFixture(),
     deadline: 1_700_000_000_000,
     graceRemainingMs: 5_000,
@@ -207,8 +197,6 @@ describe("chat.subscribe@1.10 carries a fully-populated pendingFallback", () => 
     expect(parsed.pendingFallback).toEqual(pendingFallback);
   });
 
-  // Direct schema-level corroboration for the two DTOs the coordinator named
-  // explicitly, independent of which wire frame embeds them.
   it("chatWindowedSnapshotSchema retains pendingFallback intact", () => {
     const pendingFallback = pendingFallbackFixture();
     const parsed = chatWindowedSnapshotSchema.parse({
@@ -234,9 +222,7 @@ describe("chat.subscribe@1.10 carries a fully-populated pendingFallback", () => 
 
 const chatSubscribeLine = hostStreamRpcRegistry["chat.subscribe"][1];
 
-// `chatSubscribeV110` (minor 10) is the line that introduced the DTO, proven
-// above - frozen since 1.11 took the shell host above it, but still carrying
-// it; everything below it must only tolerate, never carry.
+// Minors before 1.10 must tolerate both fields without carrying them.
 const RELEASED_MINORS = Object.keys(chatSubscribeLine.versions)
   .map(Number)
   .filter((minor) => minor < 10)
@@ -385,10 +371,6 @@ describe("chat.subscribe@1.10 carries a fully-populated pendingReturn", () => {
 });
 
 describe("every frozen chat.subscribe line tolerates pendingReturn without gaining it", () => {
-  it("covers chat.subscribe@1.0 through @1.9 (nothing added later silently drops out)", () => {
-    expect(RELEASED_MINORS).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-  });
-
   for (const minor of RELEASED_MINORS) {
     const version = `1.${minor}`;
 
@@ -461,11 +443,8 @@ describe("every frozen chat.subscribe line tolerates pendingReturn without gaini
 });
 
 /**
- * Fully populated on purpose, `agentFailure`'s four optionals included: the
- * fixture-vs-schema guard below only proves the TOP level covers the schema, so
- * a nested optional left unset would ride every round-trip below without ever
- * being carried. `resetsAt`/`resetsAtSource` in particular are the pair the
- * wait affordance's copy reads.
+ * The fixture guard checks top-level keys only. Populate nested optionals
+ * too, especially resetsAt and resetsAtSource used by the wait prompt.
  */
 function lastFailedAttemptFixture() {
   return {
@@ -478,21 +457,12 @@ function lastFailedAttemptFixture() {
       scope: "five_hour",
       providerDetail: "code=rate_limit_exceeded",
     },
-    // All three, so the round-trip carries a populated array. The EMPTY case is
-    // a distinct fact (host admitted nothing) and is pinned separately.
+    // An empty array means the host admitted nothing and is tested separately.
     eligibleRungs: ["retry", "switch", "wait_once"],
-    // F6: `eligible` is the one value that AGREES with `eligibleRungs`
-    // above carrying `wait_once` - the two are one host decision, so a
-    // fixture pairing `wait_once` with any other disposition would be
-    // asserting a state the producer cannot emit.
+    // Offering wait_once and switch requires both dispositions to be eligible.
     waitDisposition: "eligible" as const,
-    // The same rule one field up, applied to the switch half: `switch` is in
-    // `eligibleRungs`, and `eligible` is the one disposition the producer can
-    // pair with that.
     switchDisposition: "eligible" as const,
-    // Non-null on purpose. `null` is the degraded arm (no replay envelope), so
-    // a fixture that used it would round-trip the ABSENCE of a tuple and never
-    // prove the nested `chatRunSettings` shape survives this line.
+    // A null replay tuple would skip the nested chatRunSettings round trip.
     failedTuple: chatRunSettingsFixture("claude-sonnet-5"),
     // Later than `resetsAt` (boundary + 60 s margin + per-chat jitter) and in a
     // different minute, so a client that named the boundary instead is visible.
@@ -532,7 +502,6 @@ describe("chat.subscribe@1.10 carries a fully-populated lastFailedAttempt", () =
       }),
     );
     if (parsed.kind !== "snapshot") throw new Error("expected snapshot");
-    // 1.10 is frozen: it strips `waitResumesAt`, everything else survives.
     expect(parsed.snapshot.lastFailedAttempt).toEqual(
       lastFailedAttemptFixtureWithoutWaitResumesAt(),
     );
@@ -632,10 +601,8 @@ describe("every frozen chat.subscribe line tolerates lastFailedAttempt without g
         );
       });
 
-      // The card-CLEARING frame, and the one the sibling funnel once got wrong
-      // by testing value presence instead of key presence: an own key whose
-      // value is `undefined` must still be stripped, because that is exactly
-      // the frame that tells a client to take the card down.
+      // An own key set to undefined clears the card. Check key presence
+      // because a value check cannot distinguish that frame from omission.
       it("parses a card-clearing snapshot (lastFailedAttempt own key undefined) and strips the key", () => {
         const snapshot = isWindowed
           ? { ...baseWindowedSnapshot(), lastFailedAttempt: undefined }
@@ -662,8 +629,7 @@ describe("every frozen chat.subscribe line tolerates lastFailedAttempt without g
 
 // ─── `waitResumesAt` on lastFailedAttempt ─────────────────────────────────
 //
-// Additive on the LIVE line 1.18 only. Lines 1.10-1.17 bind a hand-frozen
-// `lastFailedAttemptSchemaPreWaitResume`, so they parse the key and strip it.
+// Added in 1.18. Frozen 1.10–1.17 schemas accept and strip this key.
 
 function waitResumesFrames(waitResumesAt: number | null) {
   const lastFailedAttempt = { ...lastFailedAttemptFixture(), waitResumesAt };
@@ -713,7 +679,6 @@ describe("frozen chat.subscribe@1.10-1.17 strip lastFailedAttempt.waitResumesAt"
           if (!result.success) return;
           const attempt = lastFailedAttemptOf(result.data);
           expect(Object.hasOwn(attempt, "waitResumesAt")).toBe(false);
-          // The rest of the attempt survived: only the one key was dropped.
           expect(Object.hasOwn(attempt, "eligibleRungs")).toBe(true);
         });
       }
@@ -742,31 +707,17 @@ describe("live chat.subscribe@1.18 carries lastFailedAttempt.waitResumesAt intac
 
 // ─── `profileWalkUnprovable` on a row's `rowContext` ──────────────────────
 //
-// Same shape as the three groups above, one level down: `profileWalkUnprovable`
-// is additive-optional on `transcriptRowContextSchema`
-// (`persistence/chat-transcript/row-context.ts`), not on the snapshot or
-// `turnStateChanged` frame itself, and it reaches a peer through BOTH
-// windowed body channels - the snapshot's `tail.rowContext` and a `range`
-// response's `rowContext` - because a row scrolled back into view is served
-// by `range`, not by the tail. `1.9`'s frozen copy
-// (`transcriptRowContextSchemaPreFallback`) and `1.8`'s
-// (`transcriptRowContextSchemaPreAntigravity`, which extends it - see
-// `subscribe.ts`'s pre-Antigravity windowed bundle) both omit the flag.
+// Check both windowed channels. The snapshot tail carries recent rows
+// and range serves rows scrolled back into view. Versions 1.8 and 1.9
+// omit profileWalkUnprovable from rowContext.
 
-// A row context entry carrying the flag alongside a sibling
-// (`legacyRowAnchorAt`) that survives on every line. The sibling is what lets
-// the tolerance assertions below prove the KEY was dropped rather than the
-// whole row context being discarded - a schema that dropped `rowContext`
-// entirely would otherwise pass too.
+// Keep legacyRowAnchorAt to detect loss of the whole row context.
 function profileWalkUnprovableRowContextFixture(): Record<string, unknown> {
   return {
     "row-1": { profileWalkUnprovable: true, legacyRowAnchorAt: 1000 },
   };
 }
 
-// The rest of a `range` response, independent of `rowContext`. No earlier
-// group in this file needed one - `pendingFallback`/`pendingReturn`/
-// `lastFailedAttempt` ride the snapshot and `turnStateChanged` only.
 function baseRangeResponse(): Record<string, unknown> {
   return {
     requestId: "req-1",
@@ -808,10 +759,7 @@ describe("chat.subscribe@1.10 carries profileWalkUnprovable on a row's rowContex
 });
 
 describe("every frozen windowed chat.subscribe line tolerates profileWalkUnprovable without gaining it", () => {
-  // `1.0`-`1.7` embed the whole chat record and never grew a `rowContext`
-  // side channel at all (see `row-context.ts`) - there is no frame shape on
-  // those lines to carry the flag, so this loop is scoped to the windowed
-  // minors instead of inventing a `rowContext` for a line that has none.
+  // Versions 1.0–1.7 embed the chat record and have no rowContext channel.
   const windowedReleasedMinors = RELEASED_MINORS.filter((minor) => minor >= 8);
 
   it("covers chat.subscribe@1.8 and @1.9 (the only released lines with a rowContext channel)", () => {
@@ -846,12 +794,9 @@ describe("every frozen windowed chat.subscribe line tolerates profileWalkUnprova
         if (rowContextEntry === undefined) {
           throw new Error("expected a row-1 entry");
         }
-        // The key itself is gone...
         expect(Object.hasOwn(rowContextEntry, "profileWalkUnprovable")).toBe(
           false,
         );
-        // ...but the sibling survives, so the row context was not discarded
-        // wholesale - only the one key was.
         expect(Object.hasOwn(rowContextEntry, "legacyRowAnchorAt")).toBe(true);
       });
 

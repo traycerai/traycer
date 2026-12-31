@@ -10,9 +10,7 @@
  *
  *  - **The inline message editor's document.** `currentContent` lives in the
  *    tile's own `chatTileUiReducer` state (`chat-tile-session-state.ts`) and is
- *    written to no store until Submit. `epic-draft-guard.ts` already exists
- *    because of the same gap on the parking side - this is its byte-custody
- *    twin.
+ *    written to no store until Submit.
  *  - **Content captured for an in-flight submit preparation.** Between the
  *    capture and the send, the surface's own draft row may already have been
  *    replaced or cleared; the reconcile that runs in that window must not
@@ -20,12 +18,8 @@
  *
  * ## Shape
  *
- * A LEAF holding content, not hashes, and walking it on read. Holding the
- * content means a caller cannot forget to re-register when its document
- * changes: the inline editor's reducer produces a new `currentContent` object
- * per keystroke, and re-deriving hashes on every one of those to keep a hash
- * set current would be the expensive half of this done needlessly. Reconcile is
- * debounced and rare; a keystroke is not.
+ * Callers replace content snapshots on edits. Derive hashes during debounced
+ * reconciliation to avoid walking the document on every keystroke.
  *
  * ## Releasing is as load-bearing as registering
  *
@@ -61,12 +55,8 @@ export function holdComposerContentImageRoots(
 /**
  * Withdraw one holder's claim. Safe to call for a key that never registered.
  *
- * Schedules a sweep, and that is not housekeeping - it closes a retention hole.
- * Dropping the last root for a hash makes it an orphan, and nothing else was
- * triggering a reconcile on this edge: a sweep that ran while this hold was
- * still standing saw the hash as ROOTED and kept the bytes, so the release that
- * made it an orphan left it to be reclaimed by some unrelated later sweep, or
- * never. The sweep is debounced, so a burst of releases costs one.
+ * Schedule a debounced sweep because releasing the last root can orphan bytes
+ * that an earlier sweep kept. A burst of releases needs only one sweep.
  */
 export function releaseComposerContentImageRoots(holderId: string): void {
   if (!contentByHolder.delete(holderId)) return;
@@ -82,22 +72,10 @@ export function heldComposerContents(): ReadonlyArray<JsonContent> {
  * Run one in-flight submit preparation with `content` held as a GC root for
  * exactly as long as it takes, then release and settle on EVERY path.
  *
- * The hold/release pair is a `try`/`finally`, and it lives HERE rather than in
- * each submit hook for a reason that is not style: the React Compiler cannot
- * lower a `try` without a `catch`, so a `try`/`finally` written inside a hook
- * body silently costs that whole hook its automatic memoization. Three submit
- * surfaces needed the same pair; keeping it in one module-level function buys
- * back the memoization at all three and leaves one place where the invariant
- * can be read.
- *
- * `onSettled` is the caller's own pending-flag reset. It is a parameter rather
- * than something the caller puts in its own `finally` for that same reason -
- * splitting them would put the `try` back in the hook.
- *
- * Deliberately NO `catch`: a rejection from `run` propagates exactly as it did
- * when each call site owned this inline. Swallowing one here would turn a
- * genuine submit fault into a silently dropped send, and rethrowing would only
- * be the compiler's box ticked at the cost of a stack frame.
+ * Keep `try`/`finally` here so the React Compiler can memoize submit hooks.
+ * It cannot lower a `try` without `catch`. Pass the pending-flag reset as
+ * `onSettled` so hooks need no `finally` of their own. Let `run` rejections
+ * propagate so a failed send cannot disappear silently.
  *
  * ## The key is per ACQUISITION, not per surface
  *

@@ -11,10 +11,8 @@ import {
 } from "@/stores/agent-activity-store";
 
 /**
- * `AgentActivityCoverage` (lane 9 item 1). The defect: absence from a
- * host-selected activity union was rendered as idleness for EVERY host,
- * including one the union never reached. These pin the three-way split a
- * boolean truth table cannot express.
+ * Absence from a union that excludes a host cannot establish
+ * idleness.
  */
 
 const HOST_A = "host-a";
@@ -85,17 +83,7 @@ describe("selectAgentActivityCoverage", () => {
   });
 
   it("reads a null host id as indeterminate even when a NARROW union answers", () => {
-    // Reported as unpinned by the test author who found it:
-    // the docstring promised "indeterminate by
-    // construction" for a `null` host while the implementation fell through to
-    // `selectPlaneAnswers(byHost) ? "unserved" : "indeterminate"`, so a local
-    // union answering for SOME host made every host-less surface read
-    // `unserved` - "the plane answers and not about this entity" - when there
-    // was no entity to exclude and nothing had been said either way.
-    //
-    // Distinct from the case above: there, nothing answers, so both the old
-    // and the new code say `indeterminate` and the row cannot tell them apart.
-    // The narrow union is the discriminating input.
+    // A narrow union cannot exclude a host we cannot name.
     __setHostAgentActivityHealthForTests(HOST_A, {
       connectionStatus: "open",
       servedBy: "local",
@@ -103,10 +91,7 @@ describe("selectAgentActivityCoverage", () => {
       stateFrameSeenThisEpoch: true,
     });
 
-    // The control, stated rather than assumed: this very union IS read as
-    // exclusion for a NAMED host that it does not serve. So `indeterminate`
-    // below is the `null` case being special-cased, not the union failing to
-    // answer.
+    // The named host confirms this union can report exclusion.
     expect(selectAgentActivityCoverage(byHost(), HOST_B)).toBe("unserved");
     expect(selectAgentActivityCoverage(byHost(), null)).toBe("indeterminate");
   });

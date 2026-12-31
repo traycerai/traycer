@@ -39,8 +39,6 @@ describe("waitingStepCopy", () => {
   });
 
   it("ignores startingCopy once cancelRequested, even while queuePending", () => {
-    // `cancelRequested` is checked first: a start the user has asked to cancel
-    // is no longer "starting" copy, whatever the flow was about to say.
     expect(
       waitingStepCopy({
         phase: "idle",
@@ -58,9 +56,6 @@ describe("waitingStepCopy", () => {
   });
 
   it("ignores startingCopy once queuePending is false, whatever it carries", () => {
-    // A caller past the start (waiting on the browser leg) never reads
-    // startingCopy - passing a non-null value here must not leak into the
-    // phase-derived copy below.
     expect(
       waitingStepCopy({
         phase: "idle",

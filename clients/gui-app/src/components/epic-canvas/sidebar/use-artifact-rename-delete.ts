@@ -124,11 +124,8 @@ export function useArtifactRenameDelete(args: {
     // Settle the editor on COMMIT, not on the ack. The overlay stamped below
     // IS the feedback, and `useInlineRename` — the shared state machine both
     // tab strips rename through — already calls `setIsEditing(false)` before
-    // its `onCommit`. Holding the input open for the round trip made this row
-    // the one surface where a rename did not feel instant: every other surface
-    // bound to the node repainted from the overlay while the row the cursor
-    // was in sat there for the whole RPC (~1.2 s against a local host, and
-    // unbounded against a slow one).
+    // its `onCommit`. Waiting for the RPC would leave the editor open while
+    // other surfaces already display the new name.
     //
     // Failure is not silent: the mutation hook toasts (`Couldn't rename
     // artifact.`) and `retire("failed")` rolls the overlay back to the old

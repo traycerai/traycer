@@ -2,8 +2,7 @@
  * Automatic recovery for a terminal tile whose live session dies while the
  * app is disconnected. The renderer's transport auto-reconnects,
  * but re-subscribing to the missing session id dead-ends at `status: "lost"`
- * or `"reaped"` with no path back - the only recovery used to be a full app
- * refresh.
+ * or `"reaped"`.
  *
  * This hook drives a SCOPED refresh instead: on a `"lost"` or `"reaped"`
  * handle it force-releases the dead session store, waits for a fresh

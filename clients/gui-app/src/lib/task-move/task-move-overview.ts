@@ -329,7 +329,6 @@ function destinationOf(inputs: MoveInputs): DestinationMeta {
   };
 }
 
-/** Every refusal code, as the sentence the person reads. */
 export function taskMoveRefusalSentence(
   code: TaskMoveRefusalCode,
   teamName: string,

@@ -27,11 +27,8 @@ export const RING_SPRING = { response: 0.35, zeta: 1 } as const;
 export const DRAG_SIBLING_SPRING = { response: 0.34, zeta: 1 } as const;
 
 /**
- * The release, which is the one spring in the editor allowed a little bounce -
- * and only because the gesture that ended handed it momentum (L-29). Let go
- * from a standstill it has no velocity and no distance to cover, so the same
- * underdamped spring simply places the member. Under either reduced-motion
- * gate the drop is placed outright and this never runs.
+ * Release can bounce as momentum carries the item toward its resting slot.
+ * Reduced motion places the drop immediately and skips this spring.
  */
 export const DRAG_RELEASE_SPRING = { response: 0.32, zeta: 0.8 } as const;
 

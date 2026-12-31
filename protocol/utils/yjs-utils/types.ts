@@ -12,8 +12,6 @@ type TypedYMapValue<Schema, K extends StringKeyOfUnion<Schema>> = YjsResolved<
   ValueForKey<Schema, K>
 >;
 
-// Branded Y.Map that enforces typed get/set based on the schema.
-// Uses Omit to replace Y.Map's generic get/set with schema-aware signatures.
 export type TypedYMap<Schema> = Omit<Y.Map<unknown>, "get" | "set" | "has"> & {
   get<K extends StringKeyOfUnion<Schema>>(key: K): TypedYMapValue<Schema, K>;
   set<K extends StringKeyOfUnion<Schema>>(

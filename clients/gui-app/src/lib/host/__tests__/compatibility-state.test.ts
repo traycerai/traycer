@@ -70,8 +70,7 @@ type HostStatusResponse = ResponseOfMethod<HostRpcRegistry, "host.status">;
  * `AuthService.start()` fetches `/api/v3/user` to rehydrate the signed-in
  * user before the runtime finishes startup - without this stub `fetch` is
  * unmocked in jsdom and startup never resolves, so every test hangs on the
- * `fallback` node forever. Mirrors `installAuthFetch` in
- * `host-compatibility-provider.test.tsx` (read-only for this suite).
+ * `fallback` node forever.
  */
 function installAuthFetch(): () => void {
   const originalFetch: unknown = (globalThis as { fetch?: unknown }).fetch;
@@ -289,8 +288,6 @@ function mount(
             "runtime loading",
           ),
           // Same required-`children` reason as `RunnerHostProvider` above.
-          // The `Profiler` counts the commits of the provider and everything
-          // under it.
           children: React.createElement(React.Profiler, {
             id: "compatibility",
             onRender: () => {
@@ -426,7 +423,6 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
 
     const report = lastReportFor(reportSpy, hostId);
     expect(report?.probedOnSessionId).toBe("s-t9");
-    expect(report?.probedOnSessionId).not.toBeNull();
 
     queryClient.clear();
   });
@@ -454,7 +450,6 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
     });
     expect(lastReportFor(reportSpy, hostId)?.probedOnSessionId).toBe("s-A");
 
-    // The connection cycles underneath: A tears down, B comes up.
     act(() => {
       transportEvidenceRelay.sessionLost(hostId, "s-A", "local-ws");
       transportEvidenceRelay.sessionEstablished(
@@ -501,7 +496,6 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
       .filter((input) => input.hostId === hostId);
     expect(reportsForHost.length).toBeGreaterThan(0);
     for (const report of reportsForHost) {
-      expect(report.probedOnSessionId).not.toBe("s-B");
       expect(report.probedOnSessionId).toBe("s-A");
     }
 
@@ -533,7 +527,6 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
 
     const report = lastReportFor(reportSpy, hostId);
     expect(report?.probedOnSessionId).toBe("s-t11");
-    expect(report?.probedOnSessionId).not.toBeNull();
 
     queryClient.clear();
   });
@@ -659,7 +652,6 @@ describe("compatibility-state - compat verdict session anchoring (P5.2)", () => 
   });
 
   it("reports a repeated verdict from a newer session after a failed probe and a backward clock step", async () => {
-    // Only `Date` is faked, to step the wall clock back.
     vi.useFakeTimers({ toFake: ["Date"] });
     const hostId = "desktop-clock-step";
     transportEvidenceRelay.sessionEstablished(

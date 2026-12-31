@@ -1,18 +1,8 @@
 /**
- * The worker's `IStreamClient`: a real implementation whose frames cross the
- * bridge instead of a socket.
- *
- * Everything the interface promises SYNCHRONOUSLY is answered from worker-side
- * state, which is what makes the proxy possible at all: `subscribe` returns a
- * session object built here and now (the `streamId` is ours, so nothing has to
- * be awaited), and both schema-version reads answer from replicas the main
- * thread pushes.
- *
- * Frames and statuses for a `streamId` this client no longer holds are DROPPED
- * silently. That is not laziness - it is the only safe answer. A frame can be
- * in flight when a session closes, and a worker that was replaced leaves its
- * predecessor's frames arriving at a live successor; a throw here would be an
- * unhandled error inside a `message` listener with no route back to anyone.
+ * Worker-side stream client. Local ids let subscribe return synchronously,
+ * and version reads use replicas pushed by main. Ignore frames and statuses
+ * for missing sessions because delivery can outlive a close or worker
+ * replacement. A throw in the message listener would go unhandled.
  */
 import type { ArtifactWriteSession } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type { EpicStateDeclarationSession } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
@@ -37,15 +27,7 @@ import {
 } from "./stream-proxy-protocol";
 import { takeBytesForTransfer, NO_TRANSFER } from "./transferable-bytes";
 
-/**
- * What the client needs from its owner to put an event on the wire.
- *
- * The NARROWED family, not the whole worker->main union. This client produces
- * exactly the five `stream/*` kinds and nothing else, so the wide type was
- * over-declaration - and not harmless: it is what let an owner hand the
- * proxy host un-narrowed events, which is the reason that host carried a
- * `default` arm swallowing anything it did not recognise.
- */
+/** Limit emits to stream events so the host can handle them exhaustively. */
 export type StreamProxyEmit = (
   event: StreamProxyWorkerEvent,
   transfer: readonly ArrayBuffer[],
@@ -64,7 +46,6 @@ export interface WorkerStreamClientHandle {
   /** The per-session negotiated version, pushed before its status. */
   deliverSessionVersion(streamId: number, version: SchemaVersion | null): void;
   deliverStateDeclaration(streamId: number): void;
-  /** Client-wide versions, support and the doc arm. */
   deliverManifest(manifest: StreamProxyManifest): void;
   /** The last manifest main pushed, or `null` before the first. */
   manifest(): StreamProxyManifest | null;
@@ -92,7 +73,7 @@ interface ProxiedSession {
 
 export function createWorkerStreamClient(
   emit: StreamProxyEmit,
-  /** Where a rejected frame's reason goes. Required, for the same reason. */
+  /** Report rejected frames so a silent drop cannot mimic an idle host. */
   onReject: (reason: string) => void,
 ): WorkerStreamClientHandle {
   const sessions = new Map<number, ProxiedSession>();

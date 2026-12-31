@@ -22,10 +22,8 @@ import type {
 } from "@/lib/comm-graph/office/office-types";
 
 /**
- * Every sprite the union names. Written as a record rather than an array so the
- * compiler rejects a name added to `OfficeSpriteName` and forgotten here - which
- * is the failure this file exists to catch, since the map registry is a
- * hand-maintained list and an unregistered map is simply never asserted on.
+ * A record makes the compiler catch missing sprite names. Iterating the
+ * handwritten registry alone would miss any sprite it omits.
  */
 const ALL_SPRITE_NAMES: Readonly<Record<OfficeSpriteName, true>> = {
   character: true,
@@ -200,10 +198,7 @@ function surfaceRaster(
 ): RasterizedSprite {
   clearOfficeSpriteCache();
   let dimensions: { width: number; height: number } | null = null;
-  // A HOLDER, not a bare `let`: the write below happens inside a mocked
-  // callback, which control-flow analysis cannot see, so a plain local would
-  // still be typed `null` at the check and the comparison would be between
-  // two literals.
+  // Use a holder because TypeScript cannot track writes inside the mock.
   const captured: { value: RasterizedSprite | null } = { value: null };
   const restore = stubGetContext(() => ({
     createImageData: (width: number, height: number) => {
@@ -319,25 +314,9 @@ describe("sprite maps", () => {
   });
 
   /**
-   * CR3: `OFFICE_ACCESSORY_MAPS` (the array `officeSpriteMaps()` enumerates)
-   * and the accessory lookup used to be two hand-written copies of the same
-   * roster - add an accessory to one and forget the other, and nothing here
-   * caught it, since the completeness test above only walks what it's handed.
-   *
-   * The stronger half of the fix is the type, not this case:
-   * `OFFICE_ACCESSORY_MAPS_BY_NAME` is keyed on `OfficeCharacterAccessory`, the
-   * same union the scene already uses for an accessory, so a member added to
-   * that union and forgotten here is a COMPILE ERROR, not a missing sprite -
-   * confirmed directly by adding `"lanyard"` to the union, which fails with
-   * `error TS2741: Property 'lanyard' is missing in type '{ headphones:
-   * SpriteMap; }'`. This case guards the OTHER direction: that the enumerated
-   * array stays DERIVED from the record rather than drifting back into a
-   * second hand-written copy.
-   *
-   * Reference equality against the record's own values - not a label-string
-   * match - is the point: a label-based assertion would still pass if someone
-   * enumerated a DIFFERENT map under the right label, which is exactly the
-   * drift being guarded against.
+   * The typed accessory record catches missing names at compile time.
+   * Check object identity too. A second map with the right label could
+   * otherwise hide drift between enumeration and lookup.
    */
   it("enumerates the exact map object the accessory lookup names for every accessory", () => {
     for (const [name, map] of Object.entries(OFFICE_ACCESSORY_MAPS_BY_NAME)) {
@@ -349,15 +328,9 @@ describe("sprite maps", () => {
   it("are rectangular and match the size declared for their sprite", () => {
     for (const entry of officeSpriteMaps()) {
       const size = officeSpriteSize({ name: entry.name });
-      expect(
-        { label: entry.label, height: entry.map.length },
-        entry.label,
-      ).toEqual({ label: entry.label, height: size.height });
+      expect(entry.map.length, entry.label).toBe(size.height);
       const widths = new Set(entry.map.map((row) => row.length));
-      expect({ label: entry.label, widths: [...widths] }, entry.label).toEqual({
-        label: entry.label,
-        widths: [size.width],
-      });
+      expect([...widths], entry.label).toEqual([size.width]);
     }
   });
 
@@ -388,11 +361,8 @@ describe("sprite maps", () => {
     }
   });
 
-  // The scene swaps a monitor's two lit frames while an agent works. Differing
-  // screen rows are what reads as scrolling code; a differing BEZEL would read
-  // as the whole monitor twitching, which is why the chassis rows are pinned.
-  // One contract, so one test - the wide monitor obeys it for the same reason
-  // the standard one does.
+  // Changing screen rows suggest scrolling. Changing the bezel would
+  // make the monitor twitch.
   it.each([
     ["monitor-on", "monitor-on-b"],
     ["monitor-wide-on", "monitor-wide-on-b"],
@@ -412,13 +382,10 @@ describe("sprite maps", () => {
     },
   );
 
-  /** Where the two lamps sit on the bar, per projection. */
   const LAMPS_OBLIQUE = { ax: 10, ay: 1, bx: 12, by: 1 } as const;
   const LAMPS_ISO = { ax: 18, ay: 2, bx: 20, by: 2 } as const;
 
-  // ONE OBJECT PER CASE rather than a six-wide tuple: the two lamp positions
-  // are a pair of points, and spelling them out positionally both trips the
-  // parameter limit and makes the call site unreadable at a glance.
+  // Group the lamp coordinates to stay within the parameter limit.
   it.each([
     { nameA: "ambulance", nameB: "ambulance-b", lamp: LAMPS_OBLIQUE },
     { nameA: "police-car", nameB: "police-car-b", lamp: LAMPS_OBLIQUE },
@@ -454,8 +421,7 @@ describe("sprite maps", () => {
   );
 
   it("guard: leaves an ordinary prop with facing left unmirrored", () => {
-    // Guard case: this is green before vehicle facing support. It protects the
-    // named vehicle exception from turning into a rule that mirrors every prop.
+    // Vehicle mirroring must not spread to ordinary props.
     const left = surfaceRaster({ name: "desk", facing: "left" }, "light");
     const expected = rasterizeSpriteMap(
       mapNamed("desk"),
@@ -580,14 +546,8 @@ describe("sprite maps", () => {
   });
 
   /**
-   * THE MEDBAY LIGHT IS A PAIR, and a pair whose frames are the same picture is
-   * a light that does not blink.
-   *
-   * Same size, because the sign draws both at one anchor, and DIFFERENT
-   * content, because the whole of the thing is the alternation. Read off the
-   * authored maps rather than the rasterized pixels: a frame that differed only
-   * in a letter both themes resolve to the same colour would pass a pixel
-   * comparison in one theme and fail in the other.
+   * Both frames share an anchor. Compare the maps because palette letters
+   * can resolve to the same colour in one theme and differ in another.
    */
   it("gives the medbay light two frames of one size that are not the same picture", () => {
     const byName = new Map(
@@ -601,39 +561,22 @@ describe("sprite maps", () => {
     expect(officeSpriteSize({ name: "siren-light-b" })).toEqual(
       officeSpriteSize({ name: "siren-light" }),
     );
-    expect(frameA.join("\n")).not.toBe(frameB.join("\n"));
-    // FRAME 0 DARK, FRAME 1 LIT, IN THAT ORDER, because the sign that drives
-    // them reads the order as a contract: it holds frame 0 while the ward is
-    // empty, alternates while a bed is taken, and holds FRAME 1 under reduced
-    // motion so a steady beacon still says occupied. Two lit frames - which is
-    // what a rotating beacon would want - make "empty" and "occupied, reduced
-    // motion" the same picture, so this asserts the distinction rather than the
-    // prettier animation. Swap the maps and this fails.
+    // The empty ward holds dark frame 0. Occupied beds blink between
+    // frames or hold lit frame 1 under reduced motion.
     expect(frameA.join("")).not.toContain("y");
     expect(frameA.join("")).not.toContain("n");
     expect(frameB.join("")).toContain("y");
-    // AND ONLY THE LENS DIFFERS. One silhouette, housing and base included, so
-    // the alternation reads as a lamp blinking rather than a fixture changing
-    // shape - masking the three lens letters must leave the two frames equal.
+    // Only the lens should blink. Keep the housing and base fixed.
     const silhouette = (map: ReadonlyArray<string>): string =>
       map.join("\n").replace(/[dyn]/g, "*");
     expect(silhouette(frameA)).toBe(silhouette(frameB));
   });
 
   /**
-   * The isometric civic art is drawn at an anchor its PARTNER's size decides,
-   * so a size that disagrees is art drawn somewhere the tile is not.
-   *
-   * - `bed-iso` is drawn where `desk-iso` is drawn (a seat's own tile corner,
-   *   bottom-centre on the diamond);
-   * - `hospital-roof-cross` is laid ON `block-top`, at the same origin, so it
-   *   has to be the same diamond;
-   * - `warehouse-door-iso` stands free on its tile exactly as `door-iso` does;
-   * - `medbay-bed` replaces a console's two tiles on the amphitheatre floor.
-   *
-   * Pinned as EQUALITY against the partner rather than as literal numbers: the
-   * requirement is that the two agree, and a pair of literals can drift apart
-   * while both stay "right".
+   * Compare partners directly so their dimensions cannot drift apart.
+   * Beds and desks share a diamond anchor, the cross overlays block-top,
+   * the warehouse door stands like door-iso and the medbay bed replaces
+   * a two-tile console.
    */
   it("sizes every civic piece as the anchor it is drawn against", () => {
     const pairs: ReadonlyArray<readonly [OfficeSpriteName, OfficeSpriteName]> =
@@ -660,10 +603,8 @@ describe("sprite maps", () => {
   });
 
   it("stands the cafeteria's two floor fixtures a full tile above their tile", () => {
-    // The scene lifts a prop by its overhang so its FOOT lands on its tile. The
-    // cooler and the vending machine are the two cafeteria fixtures that stand
-    // on the floor rather than hanging on a wall, so both are authored at the
-    // coffee machine's height - a shorter one would float.
+    // The scene aligns each prop's foot with its tile. Match the coffee
+    // machine's height so all three floor fixtures rise equally far.
     for (const name of ["water-cooler", "vending"] as const) {
       expect(officeSpriteSize({ name }), name).toEqual(
         officeSpriteSize({ name: "coffee-machine" }),
@@ -672,8 +613,7 @@ describe("sprite maps", () => {
   });
 
   it("gives the cafeteria table a cup at each of its two seats", () => {
-    // Two cups is what says "two people sat here" at 1x; the scene emits exactly
-    // two `cafe` seat spots per table, so one cup would contradict the sim.
+    // Match the scene's two cafe seats per table.
     const table = mapNamed("cafe-table");
     const cupRow = table[5];
     const cups = cupRow.split("O").filter((run) => run === "bb");
@@ -699,8 +639,7 @@ describe("sprite maps", () => {
   });
 
   it("grows the envelope stack strictly upward", () => {
-    // The scene swaps between the three bottom-anchored, so a stack that did
-    // not get taller would read as the pile never changing.
+    // The three stacks share a bottom anchor.
     const heights = (
       ["envelope-stack-1", "envelope-stack-2", "envelope-stack-3"] as const
     ).map((name) => mapNamed(name).length);
@@ -716,8 +655,7 @@ describe("sprite maps", () => {
   });
 
   it("leaves the clock's centre clear for the hands", () => {
-    // The renderer draws the hands over this face from a `clock` drawable; a
-    // baked hub would fight them.
+    // A baked hub would overlap the hands drawn by the renderer.
     const clock = mapNamed("clock");
     for (let row = 4; row <= 7; row += 1) {
       expect(clock[row].slice(4, 8), `row ${row}`).toEqual("....");
@@ -794,12 +732,8 @@ describe("officePalette", () => {
 });
 
 /**
- * Installs a `getContext` stub and returns its undo.
- *
- * The undo REMOVES the property when there was no own descriptor to put back,
- * rather than redefining it as `undefined`: a host with no `getContext` at all
- * would otherwise be left with a permanent stub, and every later suite in the
- * file would run against it.
+ * Delete the stub on undo if getContext had no own descriptor.
+ * Assigning undefined would leave an own property for later tests.
  */
 function stubGetContext(factory: () => unknown): () => void {
   const original = Object.getOwnPropertyDescriptor(
@@ -819,7 +753,6 @@ function stubGetContext(factory: () => unknown): () => void {
   };
 }
 
-/** A context that records blits and can also back a rasterized surface. */
 function recordingContext(drawn: { count: number }): unknown {
   return {
     drawImage: () => {
@@ -834,9 +767,8 @@ function recordingContext(drawn: { count: number }): unknown {
 
 describe("drawOfficeSprite", () => {
   it("draws nothing when the host cannot rasterize a surface", () => {
-    // The suite's own `getContext` returns null, which is the jsdom case the
-    // guard exists for: the sprite has no surface to blit, so the call must
-    // leave the caller's context untouched rather than blitting nothing.
+    // Restore jsdom's null getContext before drawing so only the caller
+    // has a context.
     clearOfficeSpriteCache();
     const drawn = { count: 0 };
     const restore = stubGetContext(() => recordingContext(drawn));
@@ -875,8 +807,6 @@ describe("drawOfficeSprite", () => {
         );
       }).not.toThrow();
 
-      // One blit each, and no per-pixel work on the way: three distinct
-      // sprites, three rasterizations, three `drawImage` calls.
       expect(drawn.count).toBe(3);
     } finally {
       restore();
@@ -891,9 +821,8 @@ function shirtColor(index: number): string {
 
 describe("officeSpriteSurface", () => {
   it("holds the cache to its cap however many agents are drawn", () => {
-    // The key carries an agent's APPEARANCE, so without a cap the cache grows
-    // by one entry per pose per agent ever seen - across every epic, for as
-    // long as the tab lives. Twice the cap of distinct sprites is asked for.
+    // Appearance is part of the key, so an uncapped cache could retain
+    // every agent's poses across epics for the lifetime of the tab.
     clearOfficeSpriteCache();
     for (let i = 0; i < OFFICE_SPRITE_CACHE_LIMIT * 2; i += 1) {
       officeSpriteSurface(
@@ -911,15 +840,9 @@ describe("officeSpriteSurface", () => {
   });
 
   it("evicts the least recently drawn sprite, not the first one drawn", () => {
-    // A floor redraws the same few hundred sprites every frame. Evicting by
-    // insertion order alone would throw away the floor tile the next frame
-    // needs while keeping a sprite nobody has asked for since the tab opened.
-    //
-    // Surfaces are stubbed into existence here for one reason: a cached
-    // surface is the SAME OBJECT on a hit and a new one on a miss, and with
-    // jsdom's null surfaces there is nothing to tell the two apart - the cache
-    // size is identical either way, since evicting anything keeps it at the
-    // cap. Identity is the only honest discriminator.
+    // Insertion order can evict a frequently redrawn tile. Stub real
+    // surface objects so identity reveals a hit. Neither jsdom's null
+    // surfaces nor the cache size at capacity can distinguish a miss.
     clearOfficeSpriteCache();
     const drawn = { count: 0 };
     const restore = stubGetContext(() => recordingContext(drawn));
@@ -945,8 +868,7 @@ describe("officeSpriteSurface", () => {
         );
       }
       expect(officeSpriteCacheSize()).toBe(OFFICE_SPRITE_CACHE_LIMIT);
-      // Drawn again: the veteran is now the YOUNGEST entry, and the oldest is
-      // the first sprite of the loop above.
+      // Refresh the earliest insertion before forcing eviction.
       officeSpriteSurface(veteran, "dark");
 
       officeSpriteSurface(
@@ -960,8 +882,7 @@ describe("officeSpriteSurface", () => {
       );
 
       expect(officeSpriteCacheSize()).toBe(OFFICE_SPRITE_CACHE_LIMIT);
-      // The same surface, so the newcomer displaced the loop's first sprite -
-      // insertion order would have displaced this one.
+      // Insertion-order eviction would replace the veteran's surface.
       expect(officeSpriteSurface(veteran, "dark")).toBe(first);
     } finally {
       restore();

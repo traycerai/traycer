@@ -119,10 +119,8 @@ describe("readSeededLaunchWorkspace", () => {
   });
 
   it("never produces a zero-primary intent when the staged intent alone is restamped away from its only entry", () => {
-    // Reproduces the exact HIGH-severity failure mode: `setPrimaryFolder`
-    // restamped the ONLY staged entry (the git folder) to non-primary
-    // because the target (non-git) has no entry to promote - without the
-    // live-snapshot read, this would leave the launch with zero primaries.
+    // setPrimaryFolder can demote the only staged entry because the non-git
+    // folder has no entry to promote. Read the live snapshot to find it.
     const fallbackWorkspace: LandingDraftWorkspaceSnapshot = {
       folders: [GIT_FOLDER.path, NON_GIT_FOLDER.path],
       folderInfoByPath: {

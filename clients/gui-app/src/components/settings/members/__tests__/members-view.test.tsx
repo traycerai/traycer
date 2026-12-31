@@ -1,7 +1,5 @@
 import { vi as vitest } from "vitest";
 
-// The toast surface is the one external boundary these cases read; the view,
-// its dialogs and the writes beneath them stay real.
 const toasts = vitest.hoisted(() => ({
   success: vitest.fn(),
   info: vitest.fn(),
@@ -560,8 +558,6 @@ describe("MembersView", () => {
 });
 
 describe("MembersView demotion", () => {
-  // Every demotion confirms before it writes - and an admin going to editor is
-  // the only one a team has left.
   it("confirms an admin's demotion to editor before writing it", async () => {
     const user = userEvent.setup();
     const { onSetRole } = renderView({
@@ -668,9 +664,6 @@ function describedAtFirstAppearance(): {
         : (document.getElementById(describedBy)?.textContent ?? "");
   };
   const observer = new MutationObserver(read);
-  // Attributes too: the reading must not depend on `aria-describedby` landing
-  // in the same commit as the dialog node, or a later commit would be read as
-  // an empty description and fail the case for the wrong reason.
   observer.observe(document.body, {
     attributes: true,
     childList: true,
@@ -706,7 +699,6 @@ describe("MembersView demotion announcement", () => {
   });
 });
 
-// NEW-154-2: the removal's own tell, named as the row and the preview name them.
 describe("MembersView removal toast", () => {
   it("says the member is no longer in the team, by name", async () => {
     const user = userEvent.setup();

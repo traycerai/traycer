@@ -3,12 +3,7 @@
  *
  * The problem it solves: a store closes a stream and opens a replacement, and
  * frames from the old socket are still in flight. Applying one of those writes
- * a superseded host's answer into the live replica. The existing fix is
- * correct and is written out by hand twice - `chat-session-store.ts` wraps
- * thirty callbacks one at a time with `if (!isCurrentStream(gen)) return;`, and
- * the terminal store does the same again. That is ~145 lines of pure
- * boilerplate per copy, and the bug it prevents returns the moment someone adds
- * a thirty-first handler and forgets the line.
+ * a superseded host's answer into the live replica.
  *
  * The guard is a plain counter rather than a token object because the check has
  * to be cheap enough to sit in front of every frame, and because a captured
@@ -47,12 +42,8 @@ export function createGenerationGuard(): GenerationGuard {
 /**
  * Wrap one handler so it is inert once its generation is retired.
  *
- * Deliberately per-handler rather than a bulk object mapper: the two existing
- * copies wrap heterogeneous callbacks whose parameter types differ per frame,
- * and a mapped-type wrapper that preserved all thirty signatures would trade
- * boilerplate for a type-level construct nobody can read at the call site. The
- * unification win is that the CHECK exists once - not that the wiring becomes a
- * one-liner.
+ * Wrap handlers individually to preserve each frame's argument types
+ * without a complex mapped type.
  *
  * Returns a handler with the same signature, so it drops into an existing
  * callbacks object with no other change.

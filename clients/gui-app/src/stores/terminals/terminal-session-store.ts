@@ -385,12 +385,7 @@ function currentCwdFromSession(
 /**
  * Every frame this store accepts, made inert once `generation` is retired.
  *
- * The check itself is the shared {@link guardHandler} - the same one the chat
- * twin's twenty-seven handlers go through - so the rule that a superseded
- * socket's frames never reach the live store is written once rather than once
- * per plane. What stays here is the enumeration of THIS plane's frames, which
- * is the part a bulk mapper cannot do without inventing a type-level construct
- * nobody can read at the call site.
+ * The shared {@link guardHandler} blocks frames from superseded sockets.
  */
 function bindStreamCallbacks(
   callbacks: TerminalStreamCallbacks,

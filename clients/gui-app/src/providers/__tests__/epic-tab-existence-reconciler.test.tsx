@@ -1365,9 +1365,6 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
         return { tasks };
       },
     );
-    // States its completeness explicitly: a page that carries no `completeness`
-    // marker is not proof it was untruncated, and an unproven page may not
-    // close any tab. Completeness is not what this case is about.
     const listTasks = vi.fn((_params: ListTasksRequest): ListTasksResponse =>
       completeListTasksResponse([cloudHomedListTasksRow(LOCAL_HOME_EPIC_ID)]),
     );
@@ -1403,9 +1400,6 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
         return { tasks };
       },
     );
-    // States its completeness explicitly: a page that carries no `completeness`
-    // marker is not proof it was untruncated, and an unproven page may not
-    // close any tab. Completeness is not what this case is about.
     const listTasks = vi.fn((_params: ListTasksRequest): ListTasksResponse =>
       // The preserved marker is the only protection in this fixture: the
       // row is cloud-homed (no `home`), has no cloud task-context answer,

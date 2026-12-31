@@ -28,19 +28,10 @@ export interface ConnectableHosts {
 /**
  * The fleet's shape, asked of the runtime directory alone.
  *
- * `useHostOptions` is the richer answer and stays THE list every host PICKER
- * renders from - this does not compete with it and deliberately builds no
- * rows, no names and no status words. It exists for the one question a
- * surface may need BEFORE it can afford that hook: how many hosts can this
- * client dial? `useHostOptions` reads the cloud registry and the local runner
- * host, so mounting it means mounting a `<RunnerHostProvider>` dependency in
- * whatever renders it - fine inside a picker that is only mounted when a
- * person opened one, wrong for chrome that is mounted for the life of a panel.
- *
- * The two cannot disagree: `connectable` IS `isAdministrableRoute`, and this
- * calls the same function over the same directory entries. A registry-only
- * host (no directory entry) is non-connectable in `useHostOptions` too, so its
- * absence here is the same verdict, not a narrower list.
+ * Persistent panels can count dialable hosts without mounting a picker,
+ * its cloud queries or RunnerHostProvider. Match useHostOptions by using
+ * isAdministrableRoute on directory entries. Registry-only hosts have no
+ * directory route.
  */
 export function useConnectableHostIds(): ConnectableHosts {
   const directory = useHostDirectoryList();

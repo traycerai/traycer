@@ -28,12 +28,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 import { cn } from "@/lib/utils";
 
-/*
- * The components that draw the Overview's tabs. The tab state they are handed
- * - the selected tab and the hook that moves it - lives in
- * `host-overview-tab-state.ts`.
- */
-
 /**
  * The tab bar and the tab bodies under the pinned host header.
  *

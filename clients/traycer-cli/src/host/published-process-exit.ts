@@ -44,10 +44,7 @@ export async function observePublishedProcess(
   onProbeError: (err: unknown) => void,
 ): Promise<LivenessObservation> {
   if (published === null) return "unknown";
-  // `readHostPidMetadata` accepts any JSON number, while the identity helper
-  // answers `dead` for anything non-integral or <= 0. A record carrying
-  // `pid: -5` would otherwise read as proof the host exited. A pid that cannot
-  // name a process is unknown, not death.
+  // An invalid pid cannot prove that a published process exited.
   if (!Number.isInteger(published.pid) || published.pid <= 0) return "unknown";
   try {
     const verdict = await probe(published.pid, published.startIdentity);

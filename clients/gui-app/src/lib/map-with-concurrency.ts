@@ -1,12 +1,8 @@
 /**
  * `Promise.all(items.map(fn))` with at most `limit` calls of `fn` in flight.
  *
- * For a fan-out whose per-item cost is not the await but what the await holds
- * live meanwhile: a FileReader over a multi-megabyte image keeps its source
- * bytes and produces a larger string, so thirty of them started on one tick
- * hold hundreds of megabytes at once where three hold a few. Results keep
- * their input order; a rejection from any call rejects the whole map, as
- * `Promise.all` would.
+ * Limit memory held by concurrent reads, such as images and their encoded
+ * strings. Preserve input order and reject the map on any rejection.
  */
 export async function mapWithConcurrency<T, R>(
   items: ReadonlyArray<T>,

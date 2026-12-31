@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import type { ConnectorReturnDelivery } from "@traycer-clients/shared/platform/connector-return";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   RunnerHostEvent,
   RunnerHostSync,
@@ -152,10 +152,6 @@ function hydrate(
 }
 
 describe("ConnectorReturnInbox", () => {
-  beforeEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("deduplicates cold and warm delivery while preserving another phase for the same attempt", () => {
     const { inbox, bridge, docs, windows } = setup(["owner"]);
     const document = docs.get("owner");

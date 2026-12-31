@@ -48,9 +48,8 @@ const BROWSER_SESSIONS_FINGER_PAIR_MINOR = 13;
 
 export interface BrowserSessionsStreamCallbacks {
   /**
-   * One validated `browser.sessions` server frame. Handed over whole rather
-   * than as a per-kind callback set: the stream's 15 kinds are consumed by a
-   * single coordinator reducer, not by 15 independent listeners.
+   * Pass each validated browser.sessions frame through one callback so
+   * consumers can handle related frame kinds together.
    *
    * Always in the LIVE frame shape, whichever minor was negotiated, and a
    * frame this client answers by itself arrives through the same callback so
@@ -77,12 +76,8 @@ export type BrowserSessionsStreamClientOptions = BrowserSessionsOpenRequest & {
  * epic's whole browser inventory, or for the device's epic-less `independent`
  * one - never for both.
  *
- * It has only `sendClientFrame`: request correlation (an `openTab` awaiting its
- * `openTabResult`, an `attachTab` or a `closeTab` awaiting its `actionAck`)
- * lives in the GUI's coordinator, which is the thing that owns the pending
- * maps and the timeouts. Adding a request method here would put half of one
- * correlation on each side of the process boundary the desktop draws through
- * this client.
+ * The GUI coordinator owns request correlation, pending maps and timeouts.
+ * Keep them together on its side of the desktop process boundary.
  *
  * ## Many minors, one caller-facing shape
  *

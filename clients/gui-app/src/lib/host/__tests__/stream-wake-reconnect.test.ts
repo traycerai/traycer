@@ -4,11 +4,8 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { buildHostStreamClient } from "@/hooks/host/use-host-stream-client-for";
 import { inertHostTokenSource } from "../../../../__tests__/create-fake-runner-host";
 
-// `subscribeStreamWakeReconnect` registers the `window 'online'` listener first,
-// then the OS-resume subscription. These tests pin that the first listener is
-// rolled back if the second subscription throws (otherwise the disposer is never
-// returned and the 'online' listener leaks), and that the happy-path disposer
-// tears down both.
+// Register online, resume and network listeners in order. A failed setup
+// returns no disposer, so roll back prior registrations. Dispose all on exit.
 const mocks = vi.hoisted(() => ({
   onWakeReconnect: vi.fn(),
   offOnline: vi.fn(),
@@ -44,28 +41,20 @@ const LOCAL_TARGET: HostDirectoryEntry = {
 };
 
 function makeClient() {
-  // A real (inert) WsStreamClient: it dials nothing until `subscribe()` is
-  // called, and `subscribeStreamWakeReconnect` only captures it in callbacks
-  // that never fire here. Built via the real factory to avoid an unsafe cast.
+  // Use the real factory to avoid a cast. A local client stays idle until
+  // subscription.
   const client = buildHostStreamClient({
     target: LOCAL_TARGET,
     userId: "user-a",
     endpoint: () => null,
     bearer: () => null,
-    // Never consulted: `cloudAuthorized` gates the attach-grant mint, which
-    // only the `target.kind === "remote"` branch reaches, and this target is
-    // local. Fail-closed rather than `true` so that if a future edit makes the
-    // target remote, the mint refuses loudly instead of silently minting under
-    // a fixture nobody revisited.
+    // Keep cloud authorization off so switching to a remote fixture cannot
+    // silently mint an attach grant.
     cloudAuthorized: () => false,
     authnBaseUrl: "http://localhost:5005",
     auth: null,
     hostTokens: inertHostTokenSource(),
-    // Local (plain-WS) target: sweep eligibility only gates the remote-session
-    // cache, so this is inert here.
     proactiveWakeEligible: true,
-    // Local (plain-WS) target: `autoStart` only gates the remote session, so
-    // this stays inert either way.
     autoStart: false,
     watchHostTokens: true,
   });
@@ -91,9 +80,7 @@ beforeEach(() => {
   mocks.onWakeReconnect.mockReset();
   mocks.offOnline.mockReset();
   mocks.onWakeReconnect.mockReturnValue(mocks.offOnline);
-  // The sweep's install flag is module-level and would otherwise survive from
-  // whichever test subscribed first, making every later case here see one
-  // fewer registration than production has.
+  // Reset the module-wide flag so earlier tests cannot suppress registration.
   resetRemoteResumeSweepForTest();
 });
 
@@ -108,7 +95,6 @@ describe("subscribeStreamWakeReconnect", () => {
     expect(() =>
       subscribeStreamWakeReconnect(makeClient(), runnerHost),
     ).toThrow(resumeError);
-    // The first listener must not leak when the second subscription fails.
     expect(mocks.offOnline).toHaveBeenCalledTimes(1);
   });
 
@@ -174,9 +160,7 @@ describe("subscribeStreamWakeReconnect", () => {
       },
     });
 
-    // At the gate: the socket did not survive that background; the probe is
-    // skipped outright. The two arms MUST map differently - a deleted gate
-    // collapses them into one reading and this pair fails.
+    // At the threshold skip probing and assume the socket was lost.
     runnerHost.emitSystemResumed({
       backgroundedForMs: WAKE_FORCE_RECONNECT_AFTER_BACKGROUND_MS,
       screenLocked: false,
@@ -195,8 +179,6 @@ describe("subscribeStreamWakeReconnect", () => {
     const runnerHost = makeRunnerHost();
     subscribeStreamWakeReconnect(client, runnerHost);
 
-    // Desktop/web resume (no measured dwell): byte-identical to the old
-    // behavior - default probe, default deadline.
     runnerHost.emitSystemResumed({
       backgroundedForMs: null,
       screenLocked: false,
@@ -233,10 +215,8 @@ describe("subscribeStreamWakeReconnect", () => {
     expect(resumeSpy).toHaveBeenCalledTimes(2);
 
     subscribeStreamWakeReconnect(makeClient(), runnerHost);
-    // The second client brings its OWN subscription - per-client wake stays
-    // per-client, because the local transport's re-dial belongs to the client
-    // that owns it - but the sweep is not installed again. Three, not four:
-    // the invariant is one sweep, not one subscription.
+    // Each client owns its local redial. Two clients share one process-wide
+    // sweep, giving three registrations.
     expect(resumeSpy).toHaveBeenCalledTimes(3);
   });
 

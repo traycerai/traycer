@@ -1,18 +1,9 @@
 /**
  * Refcounted demand on a resource that costs something to hold materialised.
  *
- * Two resources need this today and they are the same shape: an artifact body
- * doc (expensive as a live CRDT, cheap as encoded bytes) and a warm session
- * (an open websocket plus a loaded snapshot). Both are currently governed by
- * hand-rolled counters in separate files.
- *
- * The interface is ASYNC on materialise, and that is the whole reason it exists
- * as a named seam rather than as a counter. Today `acquireArtifactBodyLease` is
- * synchronous because the cold bytes sit in the same closure as the caller.
- * Once the cold tier moves into a worker, materialising means transferring
- * bytes across a thread boundary - so the lease call has to be able to return a
- * promise BEFORE anything moves, or every call site becomes a breaking change
- * at the worst possible moment.
+ * A lease registers demand for a body CRDT or a warm session, even before
+ * the resource is available. Materialisation is asynchronous because cold
+ * bytes may have to cross a worker boundary.
  *
  * The one constraint that cannot move: a doc bound by an editor stays on the
  * main thread. Tiptap/y-prosemirror binds `Y.Doc` / `XmlFragment` / `Awareness`
@@ -33,8 +24,7 @@ export interface LeaseHandle {
  *
  * ## Demand and resource are different questions
  *
- * The governing rule, and the one this type got wrong on its first pass: **a
- * lease is a statement of DEMAND, not a handle on bytes.** Whether anything is
+ * A lease records demand. Whether anything is
  * materialisable right now is a separate fact, and it changes on its own
  * schedule.
  *

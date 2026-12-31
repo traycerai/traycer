@@ -1,8 +1,6 @@
 /**
- * The record list a harness-served task answers, delivered the way the epic
- * route's reader delivers it: into the session handle the reading surface
- * holds (the issuing handle), against that store's own ingest sequence, once
- * per handle.
+ * Answer once per issuing handle at its captured ingest sequence, as the
+ * epic route's reader does for its initial request.
  *
  * Bound to the surface's handle rather than to whatever the registry has
  * mounted for the task, because the two differ while the controller replaces a
@@ -25,11 +23,9 @@
  * whenever it is released, is judged against that request, not against what
  * is installed by then.
  *
- * It answers once per handle. The reader also polls, refetches on a reconnect
- * and on a manifest change, revalidates against its list stamp, and handles a
- * failed or unsupported list; none of that happens here, so a reconnect,
- * refetch or failure case drives the reader instead. What it delivers is
- * `listChatRecords`' subset of an answer (see that helper for what it skips).
+ * Only the `listChatRecords` subset is served. Use the real reader for
+ * polling, reconnect or manifest refetches, stamp revalidation, failures
+ * or unsupported lists.
  */
 import { useEffect, useSyncExternalStore } from "react";
 import { getEpicRuntimeWorkerFactoryOverride } from "@/lib/registries/epic-runtime-worker-factory-slot";

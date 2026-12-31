@@ -31,7 +31,6 @@ const unsettled = new Map<string, RoutingSaveQueue>();
 /** When each queue last learnt what is saved. */
 const savedAt = new WeakMap<RoutingSaveQueue, number>();
 
-/** The latest draft of each queue's page. */
 const drafts = new WeakMap<RoutingSaveQueue, RoutingDraft>();
 
 /** Whether a write is out, or one's answer is still to be settled. */

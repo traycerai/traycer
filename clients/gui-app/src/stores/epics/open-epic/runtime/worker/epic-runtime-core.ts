@@ -118,10 +118,8 @@ export interface EpicRuntimeCorePorts {
      * Let go of a FORWARD-ONLY body: release its retained lease and detach its
      * observers, settling nothing.
      *
-     * The other half of the demote contract, not a variant of it. `settle`
-     * returns BYTES and needs the identity to name what it is returning them
-     * to; this returns MEMORY and needs no identity at all. Reading the
-     * identity rule as governing both is what leaked every `@1` body.
+     * `settle` needs a document GUID to return bytes. Requiring a GUID to
+     * release a hold would leak bodies that never supplied one.
      */
     release(
       docKey: string,
@@ -180,15 +178,8 @@ export interface EpicRuntimeCorePorts {
    * Let go of every hold this core has on a body: each resident body's doc and
    * presence observers, and the demand retained for each AWAITING one.
    *
-   * The third corner of the body lifetime, and the one that gets forgotten: a
-   * worker tearing down with observers attached is the same shape as a pending
-   * await left parked, so it is closed in the same place and for the same
-   * reason.
-   *
-   * Named for the holds rather than for the observers because the two sets are
-   * not the same: an awaiting body deliberately has NO observer, so a member
-   * called `detachAllBodyObservers` would have been honest about what it did
-   * and wrong about what this corner has to cover.
+   * Teardown must release both kinds of holds. Awaiting bodies retain
+   * demand without an observer, so detaching observers alone leaks them.
    */
   releaseAllBodyHolds(): void;
   /** The chat creations held open, read when the session is swapped. */
@@ -250,13 +241,8 @@ export function createEpicRuntimeWorkerCore(
    * Write the settled record, unless this doc's lifetime ended while the settle
    * was in flight.
    *
-   * That is the ONE staleness this has to judge, and the reason is the chaining
-   * above rather than anything here: serialized settles complete in the order
-   * main posted them, so within a lifetime the newest completion is also the
-   * last write and no "older loses" comparison has anything to do. One was
-   * written and then removed - ablating it changed no test, because
-   * serialization makes it unreachable, and an unreachable guard reads as a
-   * defence that is really scaffolding.
+   * The per-docKey queue orders completions within a lifetime. The caller
+   * already checked the generation before starting the settle.
    *
    * Across lifetimes the ordering argument does NOT hold: `materializeBody`
    * bumps the epoch while a settle from the previous lifetime is still out, and
@@ -294,8 +280,6 @@ export function createEpicRuntimeWorkerCore(
     // No lifetime check needed on the READ: `materializeBody` deletes the
     // record when a lifetime ends and `recordSettledDemote` declines to write
     // one after it, so anything found here belongs to the current lifetime.
-    // A second, read-side check was written and removed - it could not be
-    // ablated to red, because the write side already holds the invariant.
     if (settled !== undefined) {
       // The resend case: answer with what the first copy settled, and do not
       // touch demand again.

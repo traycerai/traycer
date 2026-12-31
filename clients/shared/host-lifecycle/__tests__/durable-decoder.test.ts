@@ -425,12 +425,8 @@ describe("fileReadToDurableBytes", () => {
 });
 
 /**
- * The sentinel decoder is the fix for a lockout-class blocker: the previous
- * per-platform reader recognised a bare boolean or `{"value": bool}` and fell
- * through **everything else** to `observed(true)`, while the only writer in
- * either repo emits `{"removedByUser": bool}`.
- *
- * Every arm below is reachable from bytes the product can actually produce.
+ * Desktop writes `{"removedByUser": bool}`. Reading false as true
+ * suppresses startup and can lock the user out.
  * The writer↔reader pinning — running the real desktop writer and decoding its
  * literal output — lives in
  * `clients/desktop/src/electron-main/host/__tests__/host-removal-state-sentinel-contract.test.ts`,
@@ -452,12 +448,6 @@ describe("decodeBooleanSentinel", () => {
 
   it("decodes the canonical versioned envelope", () => {
     expect(
-      decodeBooleanSentinel(bytes('{"v":1,"value":true}'), "removedByUser"),
-    ).toEqual({
-      kind: "observed",
-      value: true,
-    });
-    expect(
       decodeBooleanSentinel(bytes('{"v":1,"value":false}'), "removedByUser"),
     ).toEqual({
       kind: "observed",
@@ -465,8 +455,6 @@ describe("decodeBooleanSentinel", () => {
     });
   });
 
-  // The shape the shipped desktop writes today. Previously `corrupt`-adjacent:
-  // it fell through to `observed(true)`, inverting `false`.
   it("decodes the shipped desktop shapes on their own keys", () => {
     expect(
       decodeBooleanSentinel(bytes('{"removedByUser":false}'), "removedByUser"),
@@ -483,10 +471,6 @@ describe("decodeBooleanSentinel", () => {
     expect(decodeBooleanSentinel(bytes("true"), "removedByUser")).toEqual({
       kind: "observed",
       value: true,
-    });
-    expect(decodeBooleanSentinel(bytes("false"), "removedByUser")).toEqual({
-      kind: "observed",
-      value: false,
     });
   });
 

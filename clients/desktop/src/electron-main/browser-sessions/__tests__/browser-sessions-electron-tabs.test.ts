@@ -736,9 +736,6 @@ describe("createElectronTabs", () => {
           profile: "primary",
           remoteRoute: false,
           seedStorageState: null,
-          // The seed is a host->jar write, so main prices it against the
-          // stream incarnation that sent it. Read at call time, not
-          // captured at construction.
           connectionId: "connection-1",
         },
       },
@@ -936,11 +933,7 @@ describe("createElectronTabs", () => {
     expect(recorder.released).toHaveLength(releaseCallsBefore);
     sent.length = 0;
 
-    // The stale birth is gone, so an ORDINARY create for the same tab key
-    // into this window - reason "agent-open", not "restore" or "move" - is
-    // accepted rather than answered identity_violation. Before the transfer
-    // this exact frame would have been refused (the "neither restore nor
-    // move" case above pins that refusal).
+    // Use agent-open here. Restore and move can reuse a retained birth.
     electronTabs.handleFrame({
       ...CREATE,
       requestId: "request-fresh",

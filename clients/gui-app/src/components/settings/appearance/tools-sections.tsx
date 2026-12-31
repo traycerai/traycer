@@ -30,16 +30,9 @@ import {
   type TerminalCursorStyle,
 } from "@/stores/settings/settings-store";
 
-/**
- * The tools' own looks: the terminal and the office. The start page
- * (`start-page-settings-section.tsx`) and the diff viewer
- * (`diff-viewer-settings-section.tsx`) are whole sections of their own.
- */
-
-/** Until the desktop has listed this machine's fonts. */
+/** Use an empty list until the desktop font query supplies options. */
 const NO_FONTS: readonly InstalledFont[] = [];
 
-/** The terminal's font and cursor, beside a live preview. */
 export function TerminalSection(): ReactNode {
   const codeFontSize = useSettingsStore((state) => state.codeFontSize);
   const terminalFontFamily = useSettingsStore(
@@ -171,16 +164,9 @@ export function TerminalSection(): ReactNode {
   );
 }
 
-/**
- * Pure-CSS-var preview of the active terminal palette. Renders no xterm
- * instance - the fake prompt + ANSI-colored output reads `--term-ansi-*`
- * directly so the cascade re-paints in lockstep with the Preset picker
- * above. Decorative; `aria-hidden` because the surrounding rows already
- * convey the same information textually. Font family/size are applied
- * inline rather than through the `font-mono`/`text-code-sm` utilities,
- * which track the Code font - this preview must reflect the effective
- * TERMINAL font, which `useEffectiveTerminalFont` resolves.
- */
+// ANSI variables follow the preset without mounting xterm. The rows already
+// describe the preview, so hide it from assistive technology. Apply the
+// terminal font inline because the usual utilities follow the code font.
 function TerminalPreview() {
   const cursorStyle = useSettingsStore((state) => state.terminalCursorStyle);
   const cursorBlink = useSettingsStore((state) => state.terminalCursorBlink);
@@ -225,9 +211,7 @@ function TerminalPreview() {
   );
 }
 
-// Live cursor glyph for the preview - mirrors the chosen shape/blink so the
-// setting is tangible without spinning up an xterm instance. The lit rect uses
-// the terminal foreground token so it tracks the active theme.
+// Preview shape and blink in the theme foreground without starting xterm.
 const PREVIEW_CURSOR_SHAPE_CLASS: Record<TerminalCursorStyle, string> = {
   block: "inset-0",
   bar: "top-0 bottom-0 left-0 w-[2px]",

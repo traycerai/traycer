@@ -43,9 +43,7 @@ import { useTerminalAccountMentionStore } from "@/stores/onboarding/terminal-acc
 // to catch a divergence. A wrong leaf, a typo'd STORE_KEYS access, or a store
 // that stops routing through the catalog must fail HERE.
 //
-// The scoped singletons (composer-run-settings, composer-harness-memory,
-// worktree-intent-memory, worktree-intent-staging, epic-canvas,
-// app-local-notifications, surface-host-selection) are constructed at module
+// Scoped singletons are constructed at module
 // load in their initial `anon` bucket; the persist lifecycle bridges
 // retarget them at runtime. The construction-time name asserted here is
 // therefore the `anon` one.

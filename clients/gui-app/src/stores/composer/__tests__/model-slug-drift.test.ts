@@ -102,12 +102,8 @@ describe("composer toolbar model slug drift", () => {
     ];
     store.getState().setCatalog(catalog(models));
 
-    // The pre-fix failure was healing to Default. The fix is NOT to heal to the
-    // decorated row instead: the read resolves it, so the stored slug is left
-    // exactly as the user pinned it.
     expect(store.getState().selection.modelSlug).toBe("claude-fable-5");
     expect(store.getState().values.selection.modelSlug).toBe("claude-fable-5");
-    expect(store.getState().selection.modelSlug).not.toBe("default");
     expect(emitted).toEqual([]);
     expect(findSelectedModel(models, store.getState().selection)).toMatchObject(
       { slug: "claude-fable-5[1m]", label: "Fable 5 (1M)" },

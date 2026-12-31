@@ -29,10 +29,8 @@ import type { StopIntentState } from "./stop-intent";
 // (`phase=crashed code=… exitMeaning=…`), and that line is what a support
 // pull reads. But it stays on the machine: a Windows fast-fail that restarts
 // the host within a second is invisible to everyone but the user who
-// happens to look, and the 2026-09 `0xC0000409` investigation (libuv's
-// uninitialized OSVERSIONINFOW, Node < 24.16.0) found the defect on ONE
-// reporter's host while every Windows install carried it. This module sends
-// the same fact to Sentry so the next one is countable across hosts.
+// happens to look. Sending crash data to Sentry lets us count affected
+// hosts across the fleet.
 //
 // What goes out, and what deliberately does not:
 //   - The identity is the HOST id (read from the host's own pid.json), never

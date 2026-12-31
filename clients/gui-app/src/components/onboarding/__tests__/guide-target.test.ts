@@ -12,12 +12,7 @@ function appendButton(parent: HTMLElement, id: string): HTMLButtonElement {
   return button;
 }
 
-/**
- * A target with three unreachable controls ahead of the one reachable one, in
- * document order: hidden, inert, and `checkVisibility`-false (the breakpoint
- * case `guideTargetControl`'s own doc comment names - a control mounted for a
- * width the page is not drawing).
- */
+// A breakpoint can hide a control that stays mounted.
 function buildUnreachableTriple(target: HTMLElement): void {
   const hiddenWrap = document.createElement("div");
   hiddenWrap.hidden = true;
@@ -101,12 +96,9 @@ describe("guideTargetControl (via focusGuideTarget / interactWithGuideTarget)", 
     tablist.setAttribute("tabindex", "0");
     target.append(tablist);
 
-    // Plain `div`s, not `button`s: jsdom's `querySelectorAll` does not sort a
-    // grouped selector's matches into document order the way a real browser
-    // does, so a tab that also matched `button:not(:disabled)` could sort
-    // ahead of its own tablist and mask the branch this test exists to
-    // cover. A `role="tab"` is enough for `firstReachable`'s own lookup,
-    // which is a plain attribute selector.
+    // jsdom can return grouped selector matches out of document order.
+    // Use divs with role="tab" so a button match cannot jump ahead of
+    // the tablist and bypass the branch under test.
     for (const [index, id] of [
       "first-tab",
       "second-tab",

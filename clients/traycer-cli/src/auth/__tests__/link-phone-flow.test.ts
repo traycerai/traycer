@@ -254,7 +254,7 @@ afterEach(() => {
 async function runWithPolls(
   ctx: CommandContext,
   ticks: number,
-): Promise<PromiseSettledResult<unknown>> {
+): Promise<PromiseSettledResult<LinkPhoneResult>> {
   const settled = Promise.allSettled([runLinkPhoneFlow(ctx, { showQr: true })]);
   for (let i = 0; i < ticks; i++) {
     await vi.advanceTimersByTimeAsync(POLL_MS);
@@ -383,18 +383,14 @@ describe("runLinkPhoneFlow", () => {
       "ABCDE-FGHJK",
       true,
     );
-    expect(result.status).toBe("fulfilled");
-    expect(result.status === "fulfilled" ? result.value : null).toMatchObject({
+    if (result.status === "rejected") throw new Error("expected approval");
+    expect(result.value).toMatchObject({
       decision: "approved",
       claimant: { userAgent: CLAIMED.response.claimant.userAgent },
     });
     // Nothing else about the phone rides along: the service vouches for no
     // address and reports no location, so neither is a field here.
-    const claimant =
-      result.status === "fulfilled" && typeof result.value === "object"
-        ? Object.keys((result.value as LinkPhoneResult).claimant)
-        : [];
-    expect(claimant).toEqual(["userAgent"]);
+    expect(Object.keys(result.value.claimant)).toEqual(["userAgent"]);
   });
 
   it("rejects on a bare newline - the confirm gate needs a deliberate yes", async () => {

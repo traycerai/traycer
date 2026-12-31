@@ -162,10 +162,8 @@ function createPausedEpicHandle(epicId: string, retained: boolean) {
 }
 
 /**
- * The resolved default every caller used to get implicitly. Named rather than
- * defaulted: the repo bans defaulted parameters in tests too, and a default
- * here hid WHICH pin state five cases were exercising - the state is the
- * subject of three of them.
+ * Name pin state explicitly because several cases test it directly and the
+ * repo bans default parameters in tests.
  */
 const CLOUD_UNPINNED_KNOWN: TaskPinnedState = {
   pinned: false,
@@ -228,12 +226,8 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
     // explaining the restriction stays reachable by keyboard.
     expect(item.getAttribute("aria-disabled")).toBe("true");
     expect(item.getAttribute("data-disabled")).toBeNull();
-    // Lane 9 item 5 split the collapsed "row" reason into `local-home` and
-    // `preserved-orphan`, and this row is the latter (a cloud-deleted epic
-    // with locally-preserved edits) - "needs a newer host" is the
-    // `local-home` sentence, and pinning it here was pinning the
-    // pre-split conflation. Updated to the surviving preserved-orphan
-    // sentence, "task deleted".
+    // Local edits survived cloud deletion, so the deletion explains why this
+    // preserved orphan cannot be pinned. A host upgrade would not help.
     expect(item.textContent).toContain("Pin — task deleted");
     expect(item.textContent).not.toMatch(/cloud|device/i);
     fireEvent.click(item);
@@ -464,13 +458,8 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
 });
 
 /**
- * Lane 9 item 5: `epic.setPinned@1.1` lets a `@1.1` host pin a local-homed
- * epic, so `local-home` stops being permanent. The gate is a CONJUNCTION -
- * `localHomePinSupported && pinReadingKnown` - and `pinnedKnown: false` is
- * the regression item 5 introduced (a local-homed epic only a live session
- * knows about, which the app-wide host never resolved) and fixed in the same
- * commit; it is pinned here so a future edit that drops the conjunct is
- * caught rather than silently offering "Pin" for an unresolved reading.
+ * A local task needs `epic.setPinned@1.1` and a known pin reading. The live
+ * session can know a task that the app-wide host has yet to resolve.
  */
 describe("TabContextMenuContent local-home pin gate (lane 9 item 5)", () => {
   afterEach(() => {
@@ -560,13 +549,8 @@ describe("TabContextMenuContent local-home pin gate (lane 9 item 5)", () => {
    * The gate asks the host the pin would be DISPATCHED to - the epic's own, from
    * the row's reading - and not the window's.
    *
-   * This is the pairing the hook's docstring claims, and it stopped holding the
-   * moment `useEpicSetPinned` began resolving a per-dispatch host: the gate kept
-   * asking the window. The result was not a type error and neither half's own
-   * tests could see it - the menu offered the item (the window negotiated
-   * `@1.1`) and the dispatch refused the click in silence (the epic's host had
-   * not). An item that looks available and does nothing is worse than one that
-   * says why it is not, which is what this now renders.
+   * Otherwise the window could offer Pin while the epic's host silently
+   * refuses the click.
    */
   it("asks the EPIC's host, not the window's, and stays unavailable when only the window negotiated", async () => {
     // The window's host would say yes; the epic's host says no.
@@ -1007,10 +991,7 @@ describe("the Tabs Placement submenu", () => {
  * `epic.getTaskContexts` can now settle a chunk without resolving a
  * cloud-homed epic (a cloud leg past its deadline, a 5xx, an errored chunk),
  * which reports as an UNANSWERED reading (`pinnedKnown: false`) rather than
- * absence. Before `tabPinUnavailableReason` checked `pinReadingUnanswered`
- * for a cloud-homed row too, that row had NO entry at all under the old
- * behavior and the item spun forever; here it renders a real reading object,
- * so this is the settled-miss case in isolation.
+ * absence. A settled miss must not leave the item spinning.
  */
 describe("TabContextMenuContent cloud-homed pin reading unanswered (settled miss)", () => {
   const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };

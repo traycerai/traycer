@@ -311,7 +311,6 @@ function layoutAreaOf(section: AppearanceSectionId): LayoutAreaId | null {
   return LAYOUT_AREAS.find((area) => area.id === section)?.id ?? null;
 }
 
-/** The section a landing on this page is in. */
 function sectionForLanding(
   landing: SettingsRevealRequest,
 ): AppearanceSectionId | null {

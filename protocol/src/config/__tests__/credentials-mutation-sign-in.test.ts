@@ -461,7 +461,6 @@ describe("credentials mutation store", () => {
       expect(deleted.outcome).toBe("deleted");
       expect(await readCredentialsFile(credentialsPath)).toBeNull();
 
-      // Absent file: nothing to undo, reported as kept, never an error.
       const absent = await store.signOutIfToken("tok-0", null);
       expect(absent.outcome).toBe("superseded");
       expect(absent.credentials).toBeNull();
@@ -487,8 +486,7 @@ describe("credentials mutation store", () => {
       expect(staleUndo.outcome).toBe("superseded");
       expect((await readCredentialsFile(credentialsPath))?.token).toBe("tok-b");
 
-      // Order 2: A's undo lands first (deletes its own stale pair), then B
-      // signs in — B's pair is the end state either way.
+      // Order 2: A undoes before B signs in.
       rmSync(credentialsPath, { force: true });
       await storeA.signIn(CREDS, false, null);
       expect((await storeA.signOutIfToken("tok-0", null)).outcome).toBe(
@@ -497,8 +495,6 @@ describe("credentials mutation store", () => {
       expect((await storeB.signIn(bPair, false, null)).outcome).toBe("applied");
       expect((await readCredentialsFile(credentialsPath))?.token).toBe("tok-b");
 
-      // And concurrently, for good measure: whichever side wins the lock,
-      // the file never ends up without B's pair.
       rmSync(credentialsPath, { force: true });
       await storeA.signIn(CREDS, false, null);
       const [bOut, aOut] = await Promise.all([
@@ -681,7 +677,6 @@ describe("credentials mutation store", () => {
         });
         expect(failed.outcome).toBe("commit-failed");
         store.dispose();
-        // Disk still holds the legacy pair, but read() surfaces the minted one.
         expect((await readCredentialsFile(credentialsPath))?.token).toBe(
           CREDS.token,
         );
@@ -703,7 +698,6 @@ describe("credentials mutation store", () => {
           signal: null,
         }),
       ).rejects.toThrow();
-      // Interactive signIn rebuilds the sidecar and proceeds.
       const back = await store.signIn(
         { ...CREDS, token: "rebuilt" },
         false,

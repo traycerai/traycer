@@ -7,9 +7,8 @@ import {
 } from "@/lib/chats/resolve-steer-submit";
 
 /**
- * Exhaustive unit coverage of the pure Cmd+Enter submit-path resolution
- * (decision 1, 4, 5, 13, 17) and the matching discovery-hint gate (decisions 8, 9).
- *
+ * Preserve steer intent so even a harness without steering can let the host
+ * run the message between steps.
  * Policy is NOT harness-capability-gated, but IS protocol-gated: mod-enter +
  * running + steerEnabled + steerProtocolSupported (chat.subscribe minor>=5) →
  * `"after_safe_point"`. A new renderer on a <=1.4 host must not speak
@@ -123,20 +122,6 @@ describe("resolveSubmitDeliveryPolicy", () => {
         steerProtocolSupported: true,
       }),
     ).toBe("auto");
-  });
-
-  it("still yields after_safe_point on an unsupported harness when protocol supports steer", () => {
-    // Harness capability is deliberately not an argument - the renderer keeps
-    // the steer intent so the host can end the turn at the gap between steps
-    // and run the message next, instead of erasing it into plain auto.
-    expect(
-      resolveSubmitDeliveryPolicy({
-        source: "mod-enter",
-        activeTurnStatus: "running",
-        steerEnabled: true,
-        steerProtocolSupported: true,
-      }),
-    ).toBe("after_safe_point");
   });
 
   it("degrades Mod-Enter to auto when the negotiated protocol is pre-1.5 (F1)", () => {

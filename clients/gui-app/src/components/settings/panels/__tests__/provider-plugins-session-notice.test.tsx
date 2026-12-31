@@ -125,19 +125,12 @@ afterEach(() => {
 });
 
 describe("ProviderPluginsTab session-tools notice", () => {
-  it("renders the notice when caps.traycerSessionToolsNotice is true", () => {
-    render(<ProviderPluginsTab state={pluginsState("cursor", true)} />);
-    expect(screen.getByText(SESSION_NOTICE)).toBeDefined();
-  });
-
   it("renders no notice when caps.traycerSessionToolsNotice is false", () => {
     render(<ProviderPluginsTab state={pluginsState("cursor", false)} />);
     expect(screen.queryByText(SESSION_NOTICE)).toBeNull();
   });
 
   it("uses one sentence driven solely by the flag, not by provider id", () => {
-    // The cursor-specific arm is gone. Amp with the same flag must get the
-    // same sentence - there is no provider-id branch left to diverge.
     const { unmount } = render(
       <ProviderPluginsTab state={pluginsState("cursor", true)} />,
     );

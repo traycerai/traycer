@@ -5,8 +5,7 @@
  * (`useEpicSnapshotLoaded`/`useEpicArtifact` read the CURRENT epic's Y.Doc
  * projection store via `EpicSessionContext`) that `tile-surface-membership.ts`'s
  * outside-React, store-subscription-driven computation cannot reach
- * directly. Same registry-read shape as `chat-tab-viewport-handoff.ts`'s live
- * capture map, reused rather than reinvented.
+ * directly.
  *
  * Membership subscribes to `subscribeChatRemoteDeletion` so a remote deletion
  * arriving mid-session (a Y.Doc sync event, unrelated to any canvas/tab-strip

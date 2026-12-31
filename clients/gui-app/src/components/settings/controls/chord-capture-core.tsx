@@ -14,11 +14,7 @@ import type { ConflictResult } from "@/lib/keybindings/conflicts";
 const NO_MODIFIER_MESSAGE =
   "Global shortcuts need at least one modifier key, such as Ctrl or Shift.";
 
-/**
- * Result of validating a just-captured chord: the conflict message to show,
- * and whether it blocks the capture from committing (a true conflict) or is
- * warn-only (an OS-clash chord that still gets bound).
- */
+/** Warnings allow a commit. Blocking conflicts prevent it. */
 export interface ChordCaptureCheck {
   readonly conflict: ConflictResult;
   readonly blocksCommit: boolean;
@@ -26,42 +22,18 @@ export interface ChordCaptureCheck {
 
 export interface ChordCaptureCoreProps {
   readonly value: ChordString | null;
-  /**
-   * Whether the ⌃ key should be captured distinctly from ⌘ (macOS can't
-   * detect ⌘ key-release, which hold/toggle actions need) - see
-   * `chordFromEventCtrlAware`'s doc for the full rationale. Global shortcuts
-   * have no hold/release semantics, so they always pass `false`.
-   */
+  // Distinguish Control from Command for hold actions because macOS
+  // cannot reliably report Command release. Global shortcuts need no hold.
   readonly controlAware: boolean;
-  /**
-   * Reject a captured chord with no modifier held. A global (OS-level)
-   * shortcut with a bare key (`a`, Space, an arrow) would swallow ordinary
-   * typing system-wide, so the global-shortcut row passes `true`; renderer
-   * keybinding capture is unaffected and always passes `false`.
-   */
+  // Require a modifier globally so bare keys cannot consume ordinary typing.
   readonly requireModifier: boolean;
-  /**
-   * Disables entering capture mode (and force-cancels an in-progress capture)
-   * while a caller-owned async mutation is in flight - e.g. the global
-   * shortcut row disables this while its `set` invoke is pending, so a user
-   * can't fire overlapping rebind requests. Renderer keybinding capture is a
-   * synchronous local write and always passes `false`.
-   */
+  // Disable and cancel capture during an async write to prevent overlap.
   readonly disabled: boolean;
-  /**
-   * The chord that clearing (Backspace) resolves to for conflict-checking
-   * purposes, or `null` when clearing simply unbinds (no chord becomes
-   * effective, so there's nothing to check). The global shortcut row passes
-   * the definition's default chord - `chord: null` there persists as "use
-   * the default", which is a real, live chord exactly as reservable as one
-   * the user captures directly (decision 6: every commit path, including
-   * clear-to-default, runs the conflict check). Renderer keybinding capture
-   * passes `null` - unbinding an action is always safe.
-   */
+  // Backspace restores the global default, so check that chord for conflicts.
+  // Renderer clear unbinds instead and passes null to skip the check.
   readonly clearResolvesTo: ChordString | null;
   /** Interpolated into "Rebind {label}" / "Recording new chord for {label}". */
   readonly label: string;
-  /** Id of a note that describes the binding, for the rebind button. */
   readonly describedBy: string | null;
   readonly checkConflict: (candidate: ChordString) => ChordCaptureCheck | null;
   readonly onCapture: (chord: ChordString) => void;
@@ -69,12 +41,9 @@ export interface ChordCaptureCoreProps {
 }
 
 /**
- * Click-to-capture chord input, extracted from the action-scoped
- * `ChordCaptureInput` so the desktop global-shortcut settings row can reuse
- * the exact capture mechanics (click to arm, next full chord keydown commits,
- * Escape cancels, Backspace clears, blur cancels) without being coupled to a
- * renderer `ActionId` or `useKeybindingStore` - conflict-checking and the
- * committed value are both supplied by the caller.
+ * Click to arm, Escape or blur to cancel, Backspace to clear. The caller
+ * supplies the value and conflict policy so global shortcuts can share
+ * capture without depending on a renderer ActionId or useKeybindingStore.
  */
 export function ChordCaptureCore(props: ChordCaptureCoreProps) {
   const {
@@ -220,11 +189,7 @@ export function ChordCaptureCore(props: ChordCaptureCoreProps) {
   );
 }
 
-/**
- * What a capturing keydown should do, decided as pure data so the event
- * handler itself stays a simple dispatch table. `null` means "not a
- * complete chord yet, ignore" (e.g. a modifier-only combination).
- */
+/** A null decision leaves capture armed for a complete chord. */
 type ChordKeyDownDecision =
   | { readonly kind: "cancel" }
   | { readonly kind: "block"; readonly conflict: ConflictResult }

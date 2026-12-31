@@ -31,6 +31,15 @@ import type { OrganizationView } from "@traycer/protocol/host/organization/contr
  * served, it is forgotten. What the host shows of a save that failed is never
  * taken again, and a task an answer shows a save waiting on (its own
  * `botOrder:<task>`) is not reordered until the wait is gone.
+ *
+ * A drop made on a sorted list (`sorted`) saves the list as it was drawn, so
+ * the task's list is drawn in Custom, over the ordering the person chose,
+ * while that order shows (`custom`): while the save is out and its order
+ * held, and while the view shows a save the host took. The chosen ordering
+ * becomes Custom only once the save is kept (`onSortedDropKept`), so a save
+ * that is refused or fails leaves the sort as it was, in the snapshot that
+ * shows the earlier order again. Ordering the list again (`ordered`) ends
+ * this for the task's saves, kept or not.
  */
 export interface BotOrderSave {
   readonly taskId: string;
@@ -41,6 +50,8 @@ export interface BotOrderSave {
   readonly entries: ReadonlyArray<string>;
   /** The order the person was shown at `version`, before the drop. */
   readonly shownBefore: ReadonlyArray<string>;
+  /** Whether the drop was made on a list drawn in a sort. */
+  readonly sorted: boolean;
 }
 
 interface SaveState {
@@ -63,6 +74,11 @@ export interface BotOrderEditsSnapshot {
    * waiting: what it served of them is that save, not yet confirmed.
    */
   readonly projected: ReadonlySet<string>;
+  /**
+   * Tasks a drop on their sorted list draws in Custom now: its save is out
+   * and its order held, or the host took it and the view shows it.
+   */
+  readonly custom: ReadonlySet<string>;
 }
 
 /**
@@ -96,6 +112,21 @@ export interface BotOrderEdits {
   readonly settle: (view: OrganizationView | undefined) => void;
   /** Hears each save the host took and could not save; returns the unsubscribe. */
   readonly onFailed: (listener: (save: BotOrderSave) => void) => () => void;
+  /** The pool applied the save. Call before `release`. */
+  readonly kept: (save: BotOrderSave) => void;
+  /**
+   * Hears each drop on a sorted list whose save is kept, one the pool applied
+   * or one the host took that the view serves past, unless the person ordered
+   * the list since; returns the unsubscribe.
+   */
+  readonly onSortedDropKept: (
+    listener: (save: BotOrderSave) => void,
+  ) => () => void;
+  /**
+   * The person chose the task's ordering: no drop on its sorted list draws it
+   * in Custom from here, or is heard as kept.
+   */
+  readonly ordered: (taskId: string) => void;
   /**
    * An answer to the order request of `taskIds` that came from the computer,
    * carrying orders or not (`carried`), and showing a save waiting on some
@@ -134,6 +165,7 @@ const EMPTY: BotOrderEditsSnapshot = {
   saves: new Map(),
   unconfirmed: new Set(),
   projected: new Set(),
+  custom: new Set(),
 };
 
 export function createBotOrderEdits(): BotOrderEdits {
@@ -141,6 +173,7 @@ export function createBotOrderEdits(): BotOrderEdits {
   let shownTasks: ReadonlySet<string> = new Set();
   const listeners = new Set<() => void>();
   const failedListeners = new Set<(save: BotOrderSave) => void>();
+  const keptListeners = new Set<(save: BotOrderSave) => void>();
   const readers = new Set<{
     readonly taskIds: ReadonlySet<string>;
     readonly read: () => Promise<void>;
@@ -150,6 +183,29 @@ export function createBotOrderEdits(): BotOrderEdits {
   const taken = new Map<string, BotOrderSave>();
   const failedCommands = new Set<string>();
   let latestView: OrganizationView | undefined;
+  // The drops made on a sorted list, by command, until their save ends or the
+  // person orders the task's list again.
+  const sortedDrops = new Map<string, BotOrderSave>();
+  const customTasks = (
+    saves: ReadonlyMap<string, SaveState>,
+  ): ReadonlySet<string> => {
+    const tasks = new Set<string>();
+    for (const save of sortedDrops.values()) {
+      const out = saves.get(save.taskId);
+      if (
+        (out?.save === save && out.holds) ||
+        (taken.has(save.commandId) &&
+          latestView !== undefined &&
+          showsSave(latestView, save))
+      )
+        tasks.add(save.taskId);
+    }
+    return sameSet(tasks, snapshot.custom) ? snapshot.custom : tasks;
+  };
+  const keptSortedDrop = (save: BotOrderSave): void => {
+    if (!sortedDrops.delete(save.commandId)) return;
+    for (const listener of [...keptListeners]) listener(save);
+  };
   // What `view` says of a save the host took: failed (restored while the
   // view still shows it), or served at a newer version, or not served.
   const settleTaken = (save: BotOrderSave, view: OrganizationView): void => {
@@ -159,6 +215,7 @@ export function createBotOrderEdits(): BotOrderEdits {
       )
     ) {
       taken.delete(save.commandId);
+      sortedDrops.delete(save.commandId);
       failedCommands.add(save.commandId);
       if (showsSave(view, save))
         for (const listener of [...failedListeners]) listener(save);
@@ -166,15 +223,24 @@ export function createBotOrderEdits(): BotOrderEdits {
     }
     if (view.botOrders === undefined) return;
     const served = view.botOrders.find((order) => order.taskId === save.taskId);
-    if (
-      served === undefined ||
-      newerBotOrderVersion(served.version, save.version)
-    )
+    if (served === undefined) {
       taken.delete(save.commandId);
+      sortedDrops.delete(save.commandId);
+    } else if (newerBotOrderVersion(served.version, save.version)) {
+      taken.delete(save.commandId);
+      keptSortedDrop(save);
+    }
+  };
+  const notify = (): void => {
+    for (const listener of [...listeners]) listener();
   };
   const publish = (next: BotOrderEditsSnapshot): void => {
-    snapshot = next;
-    for (const listener of [...listeners]) listener();
+    snapshot = { ...next, custom: customTasks(next.saves) };
+    notify();
+  };
+  // After a change of what `custom` reads that left the saves as they were.
+  const publishCustom = (): void => {
+    if (customTasks(snapshot.saves) !== snapshot.custom) publish(snapshot);
   };
   const replace = (taskId: string, next: SaveState | null): void => {
     const saves = new Map(snapshot.saves);
@@ -192,12 +258,15 @@ export function createBotOrderEdits(): BotOrderEdits {
     getSnapshot: () => snapshot,
     begin: (save) => {
       if (snapshot.saves.has(save.taskId)) return false;
+      if (save.sorted) sortedDrops.set(save.commandId, save);
       replace(save.taskId, { save, holds: shownTasks.has(save.taskId) });
       return true;
     },
     release: (save) => {
-      if (snapshot.saves.get(save.taskId)?.save === save)
-        replace(save.taskId, null);
+      if (snapshot.saves.get(save.taskId)?.save !== save) return;
+      // Released with nothing taken: the save was refused.
+      if (!taken.has(save.commandId)) sortedDrops.delete(save.commandId);
+      replace(save.taskId, null);
     },
     acknowledged: (save) => {
       // A save answered after a reset belongs to the computer or person the
@@ -206,6 +275,7 @@ export function createBotOrderEdits(): BotOrderEdits {
       taken.set(save.commandId, save);
       // The view may have shown its outcome before the answer came.
       if (latestView !== undefined) settleTaken(save, latestView);
+      publishCustom();
     },
     shown: (taskIds) => {
       shownTasks = new Set(taskIds);
@@ -218,12 +288,25 @@ export function createBotOrderEdits(): BotOrderEdits {
       latestView = view;
       if (view === undefined) return;
       for (const save of [...taken.values()]) settleTaken(save, view);
+      publishCustom();
     },
     onFailed: (listener) => {
       failedListeners.add(listener);
       return () => {
         failedListeners.delete(listener);
       };
+    },
+    kept: keptSortedDrop,
+    onSortedDropKept: (listener) => {
+      keptListeners.add(listener);
+      return () => {
+        keptListeners.delete(listener);
+      };
+    },
+    ordered: (taskId) => {
+      for (const save of [...sortedDrops.values()])
+        if (save.taskId === taskId) sortedDrops.delete(save.commandId);
+      publishCustom();
     },
     answered: (taskIds, carried, projectedTaskIds) => {
       const unconfirmed = new Set(snapshot.unconfirmed);
@@ -257,9 +340,12 @@ export function createBotOrderEdits(): BotOrderEdits {
     },
     reset: () => {
       taken.clear();
+      sortedDrops.clear();
       failedCommands.clear();
       latestView = undefined;
-      if (snapshot !== EMPTY) publish(EMPTY);
+      if (snapshot === EMPTY) return;
+      snapshot = EMPTY;
+      notify();
     },
   };
 }
@@ -307,6 +393,7 @@ export function newerBotOrderVersion(version: string, than: string): boolean {
  * The provider's Bots-order saves, and the one way to send one: `save` sends
  * the task's whole new order (`entries`) at the version the person was shown
  * (`shown`), and returns the save, `null` while one is out for the task.
+ * `sorted` says the drop was made on a list drawn in a sort.
  */
 export interface BotOrderEditsValue {
   readonly edits: BotOrderEdits;
@@ -314,6 +401,7 @@ export interface BotOrderEditsValue {
     taskId: string,
     shown: BotOrderShown,
     entries: ReadonlyArray<string>,
+    sorted: boolean,
   ) => BotOrderSave | null;
 }
 

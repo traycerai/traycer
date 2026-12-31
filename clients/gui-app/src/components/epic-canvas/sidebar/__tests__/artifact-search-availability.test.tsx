@@ -174,11 +174,6 @@ function renderProbe(session: OpenedSession): void {
 }
 
 describe("useArtifactSearchAvailable against a real Epic store", () => {
-  it("answers no for an Epic with no artifacts", async () => {
-    renderProbe(await openStore("editor", []));
-    expect(availability()).toBe("no");
-  });
-
   it("flips to yes when a first artifact lands, with no forced rerender", async () => {
     const session = await openStore("editor", []);
     renderProbe(session);

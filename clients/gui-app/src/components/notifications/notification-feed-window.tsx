@@ -422,11 +422,6 @@ function NotificationFeedRowSlot(props: {
   );
 }
 
-/**
- * A row that is not a notification, measured and numbered as one is, with the
- * same divider. Its section draws what is inside, edge to edge as a
- * notification row is.
- */
 function NotificationFeedOtherSlot(props: {
   readonly index: number;
   readonly measure: (element: HTMLLIElement | null) => void;
@@ -635,16 +630,15 @@ function useNeedsYouVirtualizer(input: {
   };
 }
 
-/**
- * The drawer's `Needs you` list, drawn directly when short and windowed inside
- * the shared scrollport when large so hundreds of waiting prompts keep DOM row
- * counts bounded while remaining scrollable and reachable by keyboard.
- */
 /** A Needs you row's dismissal, or `null` for a row that cannot be dismissed. */
 export type NeedsYouDismissOf = (
   item: NeedsYouItemData,
 ) => ((item: NeedsYouItemData) => void) | null;
 
+/**
+ * Window large Needs you lists in the shared scrollport to bound DOM rows
+ * while keeping every prompt reachable by keyboard.
+ */
 export function NeedsYouFeedWindow(props: {
   readonly items: ReadonlyArray<NeedsYouItemData>;
   readonly bindings: NotificationFeedWindowBindings;

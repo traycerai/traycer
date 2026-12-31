@@ -25,21 +25,11 @@ import {
   type RemoteSessionIdentity,
 } from "../active-remote-sessions";
 
-/**
- * The default acquire policy for these lifecycle tests: a durable consumer,
- * eligible for the proactive sweep. Sweep-eligibility cases build their own.
- */
 const ELIGIBLE_POLICY: RemoteSessionAcquirePolicy = {
   proactiveWakeEligible: true,
 };
 
-// `subscribeRemoteSessionReadiness` (redesign P4.1 / connection-registry §6):
-// the cache now reports its own transitions instead of being polled. This
-// suite pins WHICH transitions notify and the two properties of the delivery
-// mechanism itself - coalescing and deferral onto a microtask - using a fake
-// `IRemoteSession` whose readiness/close listeners the test can fire
-// directly, the same test-double strategy `active-remote-sessions.test.ts`
-// uses for the cache's ref-count/linger lifecycle.
+// Readiness transitions coalesce and reach listeners on a microtask.
 
 interface FakeSession extends IRemoteSession<
   VersionedRpcRegistry,
@@ -205,19 +195,14 @@ describe("subscribeRemoteSessionReadiness — which transitions notify", () => {
   });
 
   it("fires when a READY session loses readiness without closing (the down edge)", async () => {
-    // The transition the poll-to-event migration dropped. `host_detached` and
-    // a drop into `reconnecting` both flip `isReady()` false while the session
-    // stays alive, so neither of the other two edges fires - `onClosed` is for
-    // a session that DIED, and `subscribeAvailabilityRecovered` is the way up.
+    // Detach and reconnect can drop readiness without firing close or recovery.
     const identity = freshIdentity();
     const session = fakeSession();
     const listener = vi.fn();
     subscribeRemoteSessionReadiness(listener);
 
     const view = acquireRemoteSession(identity, ELIGIBLE_POLICY, () => session);
-    // Premise, positively: the host really is ready and really is being
-    // reported as such. Without this the assertion below is satisfied by a
-    // host that was never ready, which is the state a broken wiring produces.
+    // Establish readiness first so a never-ready session cannot pass.
     session.ready = true;
     session.fireAvailabilityRecovered();
     await Promise.resolve();
@@ -228,10 +213,7 @@ describe("subscribeRemoteSessionReadiness — which transitions notify", () => {
     session.fireReadinessLost();
     await Promise.resolve();
 
-    // The notification, and the value it makes readable. Asserting only the
-    // second would pass on the unfixed tree: `hasReadyRemoteSession` reads
-    // `isReady()` live, so it was ALREADY correct - what was missing is that
-    // nobody was told to re-read it.
+    // The live read alone cannot show that anyone was told to re-read.
     expect(listener).toHaveBeenCalledTimes(1);
     expect(hasReadyRemoteSession(identity.hostId)).toBe(false);
     expect(session.isClosed()).toBe(false);
@@ -346,13 +328,8 @@ describe("delivery mechanics — coalescing and deferral", () => {
   });
 
   it("is NOT invoked synchronously inside the cache mutation that triggered it — the mutation completes first, delivery follows on a later microtask turn", async () => {
-    // This is the load-bearing property, not a cosmetic detail: `close()`
-    // fires `onClosed` listeners synchronously from inside the cache's own
-    // mutation paths, and a synchronous notify would re-enter the cache
-    // mid-mutation. The eviction-on-reacquire path exercises exactly that:
-    // the whole eviction (dispose wiring, delete the old entry, notify,
-    // build the fresh session, insert it) must finish BEFORE any readiness
-    // listener runs.
+    // close() fires onClosed synchronously. Defer readiness listeners until
+    // eviction and replacement finish to avoid re-entering the cache.
     const identity = freshIdentity();
     const dead = fakeSession();
     acquireRemoteSession(identity, ELIGIBLE_POLICY, () => dead);
@@ -367,10 +344,6 @@ describe("delivery mechanics — coalescing and deferral", () => {
     );
     order.push("after-reacquire");
 
-    // The reacquire's full mutation (eviction + fresh construction) ran to
-    // completion, ordering "after-reacquire" right behind it, with no
-    // "notified" spliced in between - proof the listener did not fire from
-    // inside that call.
     expect(order).toEqual(["before-reacquire", "after-reacquire"]);
     expect(rebuilt.isClosed()).toBe(false);
 
@@ -387,14 +360,8 @@ describe("delivery mechanics — coalescing and deferral", () => {
 });
 
 describe("subscribeRemoteSessionReadiness — the BORROWABILITY edges (Ticket 06)", () => {
-  // `hasBorrowableRemoteSession` answers a DIFFERENT question from every
-  // pre-existing wiring above: who holds the entry, not whether the session
-  // itself is ready. Two notify() calls exist for exactly that reason - one
-  // on the 0->1 consumer transition (acquire), one on the 1->0 transition
-  // that arms the keep-warm linger (release) - and without them a subscriber
-  // holds a stale borrowable answer across the one transition it exists to
-  // observe, silently. Nothing throws, nothing fails a type check: the only
-  // way to catch a regression here is to witness the wake.
+  // The first or last consumer can change borrowability without a
+  // readiness change.
 
   it("fires on the 0 -> 1 consumer transition (acquire), positively witnessed by ALSO firing on a pre-existing edge (a session closing underneath)", async () => {
     const identity = freshIdentity();
@@ -402,14 +369,10 @@ describe("subscribeRemoteSessionReadiness — the BORROWABILITY edges (Ticket 06
     const listener = vi.fn();
     subscribeRemoteSessionReadiness(listener);
 
-    // Edge under test: the very first acquire for this identity.
     const view = acquireRemoteSession(identity, ELIGIBLE_POLICY, () => session);
     await Promise.resolve();
     expect(listener).toHaveBeenCalledTimes(1);
 
-    // Positive control, epic-standard: the SAME subscriber must also wake on
-    // an edge that already worked before this ticket, so "it fired" is known
-    // to mean something in this harness rather than a listener nobody wired.
     listener.mockClear();
     session.fireClosedUnderneath();
     await Promise.resolve();
@@ -446,18 +409,13 @@ describe("subscribeRemoteSessionReadiness — the BORROWABILITY edges (Ticket 06
     const identity = freshIdentity();
     const session = fakeSession();
     const view = acquireRemoteSession(identity, ELIGIBLE_POLICY, () => session);
-    // Drain the ACQUIRE's own notify (the 0 -> 1 edge, covered above) before
-    // subscribing - otherwise it is still pending on the microtask queue and
-    // the flush below would deliver THAT one, making the assertion pass
-    // regardless of whether the release's own notify fires at all.
+    // Drain acquire so its pending notification cannot stand in for release.
     await Promise.resolve();
 
     const listener = vi.fn();
     subscribeRemoteSessionReadiness(listener);
 
-    // Edge under test: the release that brings refCount to zero and arms the
-    // linger timer (not the linger's later expiry - that edge is already
-    // covered above by "fires when the keep-warm linger expires").
+    // Check the start of linger, before the timer expires.
     view.close();
     await Promise.resolve();
     expect(listener).toHaveBeenCalledTimes(1);
@@ -471,10 +429,6 @@ describe("subscribeRemoteSessionReadiness — the BORROWABILITY edges (Ticket 06
   });
 
   it("the borrowable predicate is reactive across both edges - a poller subscribed once observes both the gain and the loss of a borrowable session", async () => {
-    // Not an ablation target on its own (that is the two tests below); this
-    // pins the OBSERVABLE property the two notify() calls exist to produce -
-    // a subscriber's next read of `tryAcquireReadyRemoteSession` reflects
-    // reality on both sides of the borrow window, not just one.
     const identity = freshIdentity();
     const session = fakeSession();
     session.ready = true;

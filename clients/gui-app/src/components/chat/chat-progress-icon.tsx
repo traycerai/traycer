@@ -82,15 +82,8 @@ export function ChatProgressIcon(props: ChatProgressIconProps) {
   // whether you look at its own row or at the collapsed parent standing in
   // for it. A host that has not classified its agents still reports `"turn"`.
   //
-  // Both reads go through the REGISTERED (keyed, non-throwing) selectors, not
-  // the ambient `useEpicAgentActivityTiers()` / `useEpicPermissionRole()`: this
-  // icon already carries its `epicId`, and it is a presentational leaf that
-  // must stay renderable wherever a chat node is drawn. With the ambient hooks it was the
-  // least-defended node icon: any render outside an `<EpicSessionProvider>`
-  // (or under one whose handle is momentarily `null`) threw from here and
-  // blanked the window via the root boundary. Outside a session both degrade
-  // - no activity, `null` role - which is the same neutral idle the icon
-  // already shows for an unknown permission.
+  // The keyed selector also works outside EpicSessionProvider, where the
+  // icon must render without assuming activity.
   const awarenessRunning: IndicatorRunningKind =
     useRegisteredEpicAgentActivityTiers(props.epicId).get(props.chatId) ??
     false;
@@ -194,9 +187,8 @@ function ChatProgressIconWithHandle(props: {
       // whatever that plane can or cannot see, this row has its own source.
       // `indeterminate` says exactly that: no exclusion to report.
       activityCoverage="indeterminate"
-      // A session's access snapshot is authoritative. Keep the icon neutral
-      // while it is unknown so an owner never sees the unopened-chat fallback
-      // lock flash before the snapshot arrives.
+      // Wait for session access before showing a lock to avoid flashing
+      // one for the owner.
       isReadOnly={access !== null && access.role !== "owner"}
       subjectId={props.subjectId}
       className={props.className}

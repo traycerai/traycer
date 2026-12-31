@@ -120,11 +120,6 @@ function settledWithin<T, F>(
 }
 
 /**
- * What became of one capture on one stream. `unacked` is a frame that LEFT
- * and drew no ack in time; it is kept apart from `not-sent` because to the
- * once-per-host rule a frame that left is the host's capture, ack or no ack.
- */
-/**
  * `acked`: the host took a jar. `unacked`: a jar left and drew no ack in time.
  * `sent-no-jar`: a frame left, but it carried no jar - the read failed or the
  * jar was unavailable - so whatever the host acked, it was not this machine's
@@ -449,8 +444,7 @@ function streamKeyId(windowId: string, key: BrowserSessionsStreamKey): string {
  *
  * NOT deduped across windows, deliberately: one subscriber is one Electron
  * lifecycle owner, so collapsing two windows onto one would put both windows'
- * native tabs on one route and give the second nothing to bind. One renderer
- * stream became one main stream; nothing was added.
+ * native tabs on one route and give the second nothing to bind.
  */
 export class BrowserSessionsRegistry {
   private readonly streams = new Map<string, BrowserSessionsStream>();
@@ -683,11 +677,7 @@ export class BrowserSessionsRegistry {
     this.streams.get(streamKeyId(windowId, key))?.sendUxFrame(frame);
   }
 
-  /**
-   * A renderer went away. Its streams go with it, which reproduces today's
-   * behaviour exactly - the renderer owning the socket meant a reload dropped
-   * it - and the fresh renderer re-opens.
-   */
+  /** Dispose streams on reset so the fresh renderer can reopen them. */
   closeWindow(windowId: string): void {
     for (const [id, stream] of [...this.streams]) {
       if (stream.windowId !== windowId) continue;
@@ -1408,12 +1398,7 @@ class BrowserSessionsStream {
       // Signed out: there is no identity to open a stream for. A sign-in
       // rotates the bearer, and that is what re-drives this. Deliberately not
       // a failure - nothing was reported to the renderer to retry.
-      //
-      // The entry stays in the registry so the sign-in can re-drive it, which
-      // is why `countStreamsBeside` skips a stream in this state: a window
-      // that opened keys while signed out would otherwise fill its cap with
-      // stream records holding no socket, and the refusal would then land on
-      // the streams that matter once the user signs in.
+      // Keep the entry registered for sign-in without using a connection slot.
       return;
     }
     // The incarnation this resolve belongs to. A directory read is one await
@@ -1552,10 +1537,8 @@ class BrowserSessionsStream {
         hostId: this.hostId,
         error: describeLogError(cause),
       });
-      // `teardown()`, not `teardownTransport()`: the electron-tab registration
-      // and the ledger subscription above are already installed by the time
-      // the client constructor can throw, and closing only the transport left
-      // them registered until `dispose()` with nothing to drive them.
+      // The constructor can throw after tab registration and ledger
+      // subscription. Closing the transport alone would leak both.
       this.teardown();
       this.failToOpen("Browser sessions stream could not open.");
     }
@@ -2097,9 +2080,6 @@ class BrowserSessionsStream {
       return;
     }
     this.transport?.wsStreamClient.notifyBearerRotated();
-    // A stream that never attached is retried on the same edge: signed out at
-    // open, no directory row yet, a transport that refused. An identity change
-    // is the moment all three become worth another try.
     if (!this.terminal && this.transport !== null) return;
     log.info("[browser-sessions] restarting a stream on a rotated bearer", {
       hostId: this.hostId,
@@ -2262,7 +2242,6 @@ class BrowserSessionsStream {
     this.teardown();
   }
 
-  /** Everything `dispose` releases, minus the one-way `disposed` latch. */
   private notifyPreparationsUnavailable(): void {
     this.preparationUnavailable = true;
     this.preparationUnavailableByAttestation = false;
@@ -2272,6 +2251,7 @@ class BrowserSessionsStream {
     this.releaseIfUnused();
   }
 
+  /** Everything `dispose` releases, minus the one-way `disposed` latch. */
   private teardown(): void {
     this.tearingDown = true;
     this.notifyPreparationsUnavailable();
@@ -2294,14 +2274,10 @@ class BrowserSessionsStream {
     this.client = null;
     this.connectionStatus = "connecting";
     this.snapshotReady = false;
-    this.teardownTransport();
-    this.tearingDown = false;
-    this.releaseIfUnused();
-  }
-
-  private teardownTransport(): void {
     this.transport?.close();
     this.transport = null;
+    this.tearingDown = false;
+    this.releaseIfUnused();
   }
 
   private sendClientFrame(frame: BrowserSessionsClientFrame): void {
@@ -3220,11 +3196,9 @@ class BrowserSessionsStream {
   /**
    * One digest onto the wire, plus the only trace this path writes.
    *
-   * Traced at INFO because it is once per attach and once per forget, and
-   * because this epic's bugs are found by forensics: "which revision did this
-   * host last hear about" is the first question a resurrection asks. Counts
-   * and the revision only - never a domain, which would put the user's sites
-   * in a log that gets pasted into support threads.
+   * Log at INFO once per attach and per forget to track the last revision
+   * sent to the host. Include the domain count but never the names, so
+   * support logs cannot reveal the user's sites.
    *
    * Pushed on any route to a personal home, ready or not (see
    * {@link forgetLedgerRouteOpen}): an erase discloses nothing and unseals
@@ -3363,16 +3337,12 @@ class BrowserSessionsStream {
   /**
    * The one code path that answers "what is in the primary profile right now".
    * Both callers use it: a host-issued `capturePrimaryProfile`, and the final
-   * capture before a desktop route disappears. It always sends exactly one
-   * `primaryProfileCaptured` and never rejects. Answers whether the live or
-   * held FIFO accepted it, and whether it carried a jar. A stream that closed
-   * underneath the asynchronous read drops the frame silently, and
-   * `stillWanted`, read once the jar has been read, says whether the request
-   * is still the host's to answer (a standing id the host re-issued meanwhile
-   * is not), in which case nothing is accepted. A frame accepted with no jar -
-   * the read failed, or the jar was unavailable - is told apart from one that
-   * carried one, so a caller counting the hosts that TOOK the jar cannot
-   * count a host that acked an empty-handed frame.
+   * capture before a desktop route disappears. Reports whether the live or
+   * held FIFO accepted a single `primaryProfileCaptured` frame and whether
+   * it carried a jar. A changed generation or a request superseded during
+   * the read (`stillWanted` returns false) prevents sending. A rejected
+   * jar read becomes a failure frame. An ack for a failed or unavailable
+   * jar must never count as the host taking the jar.
    *
    * `behindBarrierFor` is the host's own ask and the final capture: the read
    * is taken behind any whole-jar barrier and the single-site writes asked for

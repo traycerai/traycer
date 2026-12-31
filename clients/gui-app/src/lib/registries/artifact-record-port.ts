@@ -142,7 +142,6 @@ export function createArtifactRecordPort(
     return true;
   }
 
-  /** Watches the handle's session while anything listens or holds. */
   function settleWatching(): void {
     const wanted = listeners.size > 0 || holds.size > 0;
     if (wanted && stopWatching === null) {
@@ -157,7 +156,6 @@ export function createArtifactRecordPort(
     }
   }
 
-  /** The index session the handle reads through now, `null` if none. */
   function laneSession(): ArtifactIndexSession | null {
     return sources.readsThroughLane() === true ? sources.session() : null;
   }

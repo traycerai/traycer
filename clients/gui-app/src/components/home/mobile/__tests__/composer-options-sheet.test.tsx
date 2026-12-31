@@ -22,16 +22,12 @@ function renderSheet(overrides: {
   readonly supportedPermissionModes: ReadonlyArray<PermissionMode> | null;
   readonly onPermissionChange: (next: PermissionMode) => void;
   readonly settingsLocked: boolean;
-  // Required, not optional: the repo's type rules ask for an explicit value
-  // over a `?`-plus-default pair, and `defaults()` below is what supplies them
-  // - so a case that cares about either one overrides it visibly.
+  // Supply explicit values via defaults() so overrides stay visible.
   readonly permission: PermissionMode;
   readonly turnActive: boolean;
   // A host whose catalog line can spell `auto` - the ordinary case, and the
   // one the auto-row assertions need. With `false` the option is correctly
-  // disabled and those assertions would be about an unreachable row. Mirrors
-  // the desktop picker's fixture. Stated (not defaulted) so a case that cares
-  // overrides it visibly - see the FIX 2 describe block below.
+  // disabled and those assertions would be about an unreachable row.
   readonly hostKnowsAutoMode: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onOpenPermissionSettings: () => void;
@@ -45,10 +41,8 @@ function renderSheet(overrides: {
       onPermissionChange={overrides.onPermissionChange}
       supportedPermissionModes={overrides.supportedPermissionModes}
       harnessLabel="Cursor"
-      // Today's-behaviour values: no catalog to union, so every row renders
-      // exactly what it rendered before these props existed. The
-      // unsupported-copy branch is covered against the desktop picker, which
-      // shares the two pure helpers this sheet calls.
+      // No catalog union here. The desktop picker covers the shared
+      // unsupported-mode copy helpers.
       catalogSupportedModes={null}
       hostKnowsAutoMode={overrides.hostKnowsAutoMode}
       turnActive={overrides.turnActive}
@@ -179,10 +173,6 @@ describe("ComposerOptionsSheet", () => {
   });
 });
 
-// FIX 2: the Auto row must be gated on the HOST's own line, not the
-// row's constraint alone - the mobile sheet is the second of the two copies
-// of this rule (the desktop picker is the first), and both were wrong the
-// same way before this fix.
 describe("ComposerOptionsSheet - FIX 2 (P1): Auto option gated on hostKnowsAutoMode", () => {
   it("disables Auto on an unconstrained row when the host cannot spell auto", () => {
     renderSheet({

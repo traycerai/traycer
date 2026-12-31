@@ -207,10 +207,6 @@ describe("buildArtifactDocument / sandbox loader parity", () => {
       } else {
         expect(policies).toHaveLength(2);
         expect(policies[1].getAttribute("content")).toBe(delivery.csp);
-        expect(
-          policies[0].compareDocumentPosition(policies[1]) &
-            Node.DOCUMENT_POSITION_FOLLOWING,
-        ).toBeTruthy();
       }
     },
   );

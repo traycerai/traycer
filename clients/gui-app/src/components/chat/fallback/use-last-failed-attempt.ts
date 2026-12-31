@@ -33,8 +33,7 @@ const emptySlice = create<LastFailedAttemptSlice>()(() => ({
  *
  * Read BY VALUE and never accumulated. `undefined` is what clears the error
  * card's affordances, so a hook that remembered its last value would keep
- * offering Retry on a turn that has since succeeded - the defect D122 closed on
- * the host side, reintroduced in the renderer.
+ * offering Retry on a turn that has since succeeded.
  */
 export function useChatLastFailedAttempt(input: {
   readonly epicId: string;
@@ -50,18 +49,8 @@ export function useChatLastFailedAttempt(input: {
 /**
  * Whether a fallback traversal is live on this chat right now.
  *
- * Exists because `lastFailedAttempt` stopped answering "nothing holds
- * dispatch". That used to be part of what the host's manual-rung guard chain
- * MEANT - {@link useChatLastFailedAttempt}'s consumers were written against it,
- * and `fallback-manual-rungs.tsx` still states it as the reason the error row
- * needs no gating logic of its own. Then the grace card was given manual rungs,
- * which needed the same field defined DURING a hold, so the host grew a
- * carve-out for exactly that case - and the transcript's error row, reading the
- * same field, silently came back with it. Two switch controls on screen at once,
- * and the row's one is the leaseless one: its menu is built `preparing={false}`
- * under a comment reading "No hold to take: there is no countdown here to
- * freeze", which the carve-out made false. Open it during a countdown, let the
- * window expire, and the pick returns `rung_unavailable`.
+ * `lastFailedAttempt` can coexist with a live hold. The transcript row
+ * cannot freeze the countdown, so its pick could expire mid-choice.
  *
  * So the row asks this instead. The rule it encodes: while a traversal is live,
  * the COMPOSER's card owns the routing conversation, because that card is the

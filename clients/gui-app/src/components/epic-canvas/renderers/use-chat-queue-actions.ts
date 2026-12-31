@@ -173,7 +173,6 @@ function waitingPromptItem(
   return item;
 }
 
-/** Whether a frame about the item may be sent now. */
 function canActOnWaitingItem(
   state: ChatSessionState,
   queueItemId: string,
@@ -184,10 +183,6 @@ function canActOnWaitingItem(
   );
 }
 
-/**
- * Whether this chat can answer a waiting message's question at all: it is
- * connected, may act, and a turn runs that is not stopping.
- */
 function chatCanActOnWaitingSends(state: ChatSessionState): boolean {
   return (
     state.connectionStatus === "open" &&
@@ -525,7 +520,6 @@ export function useChatQueueActions(
     personWriteRefusal,
     sendWaitsRefusal,
   } = input;
-  // The draft row is this chat's in this task.
   const draftAddress = useMemo(
     () => ({ epicId: currentEpicId, chatId: nodeId }),
     [currentEpicId, nodeId],

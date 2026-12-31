@@ -472,7 +472,6 @@ describe("<FileTreeWorkspacePicker />", () => {
     const onSelectPath = vi.fn();
     openPicker("/work/traycer", onSelectPath);
 
-    // The host row is one click behind the switcher trigger now.
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
     fireEvent.click(screen.getByTestId("settings-host-switcher-option-host-1"));
 

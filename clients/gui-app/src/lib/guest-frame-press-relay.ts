@@ -72,12 +72,7 @@ export function isRelayedGuestFramePress(event: Event): boolean {
   return relayed.has(event);
 }
 
-/**
- * The whole gesture an outside press produces, on `frame`: pointerdown,
- * pointerup, click. The pointerup settles whatever the pointerdown armed
- * (the primary focus coordinator parks focus requests between the two), and
- * the click is what the dismissable layer waits for.
- */
+// The focus coordinator defers requests between pointerdown and pointerup.
 function relayGuestFramePress(frame: Element): void {
   const pointer = {
     bubbles: true,

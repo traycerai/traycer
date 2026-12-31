@@ -1,23 +1,9 @@
 /**
  * EVERY PIECE OF TEXT THE OFFICE PUTS ON SCREEN, IN ONE OCCUPANCY SET.
  *
- * The floor letters itself through five independent channels - room and board
- * plates, the claim line under a plate, a storey's own name, an agent's name
- * tag, and the name Find puts on a match the tag path missed - and until this
- * module existed exactly one of them resolved collisions, against exactly
- * itself. Name tags have never overlapped name tags. Everything else was drawn
- * where its own arithmetic put it and painted over whatever was already there:
- * a census over every view, four epic shapes, four populations, two seeds and
- * four zooms found overlapping text in 129 of 768 cases, in seven distinct
- * pairs - `HOSPITAL` on `BUS STOP`, `LOUNGE` on `FRONT DESK`, a civic plate on
- * a host's floor sign, two pod plates, two host signs.
- *
- * So the rule is not per channel any more. A frame opens one space, every
- * channel places into it in priority order, and a label that cannot find room
- * is DROPPED rather than drawn on top of one that already has some. That is
- * the bargain `layoutNameTags` has always made and the reason it reads as the
- * only channel that behaved: a dropped label costs one reading, a drawn one
- * costs two.
+ * Place signs, claim lines, storey names, agent tags and Find labels in
+ * priority order in one shared space per frame. Drop a label when no placement
+ * fits. Overlapping an earlier label makes both unreadable.
  *
  * WHY NOT FIX THE PLAN INSTEAD. Because the collision is not in the plan. A
  * plate's backing is a fixed fourteen screen pixels at every zoom while the

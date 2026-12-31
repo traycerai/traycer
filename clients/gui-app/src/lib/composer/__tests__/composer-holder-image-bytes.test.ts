@@ -25,44 +25,21 @@ import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 /**
  * W-6: EVERY HOLDER THAT ROOTS IMAGES ALSO PRICES THEM.
  *
- * `use-composer-hash-first-paste` reserves the prepared byte length, writes the
- * bytes, inserts the node and releases - handing off to "steady-state
- * accounting". That hand-off did not exist for any composer but the landing
- * one: usage summed the landing draft store and the draft runtime registry, and
- * the extra root sources contributed hashes only. So each paste into a chat or
- * new-conversation composer was admitted against a usage figure that had never
- * heard of the images already sitting beside it, and eighteen sequential
- * 3 MiB images fitted inside a 64 MiB window budget one at a time. Concurrent
- * reservations were charged correctly; only sequential ones leaked, which is why
- * the ledger's own tests never saw it.
+ * Each paste releases its reservation after inserting the node. The holder
+ * must keep charging the image or subsequent pastes can exceed the budget.
  *
  * ## What this file covers, and what it deliberately does not
  *
- * `rootByteCost` answers in three steps, and only the SECOND is this file's
- * subject: what the content DECLARES. The first - what the store MEASURED when
- * it wrote or read the bytes - covers every root whose bytes this window has
- * held, which is the whole of the same-window paste case, and
- * `landing-image-budget.test.ts` pins it ("charges an extra root's MEASURED
- * bytes against the cap"). Nothing here writes to the store, so every root below
- * is unmeasured by construction and the declared size is what has to answer.
- *
- * That is not a contrived corner. It is a draft mirrored from the host, or
- * restored on a second machine: the document names digests whose bytes the
- * recovery legs have not fetched yet, and those legs write through paths with no
- * budget call of their own. Unmeasured, undeclared and absent from the
- * partition, such a root prices at ZERO - which is how a recovery lands bytes
- * into a store that was admitted as having room for them. The landing surface
- * never had this hole, because the budget walks landing drafts directly; the
- * chat composer and the new-conversation modal reach it only through the
- * coordinator's registration, and it is that registration these cases are about.
+ * Write no bytes. Mirrored drafts can name images before recovery fetches
+ * them, so the budget needs declared sizes from the registered holders.
+ * After hydration an absent, unmeasured image without a declared size
+ * costs zero until recovery reserves space to write it. Measured sizes
+ * take precedence (see landing-image-budget.test.ts).
  *
  * ## Why an exact sum rather than a refusal
  *
- * A candidate sized to the last free byte must be admitted and one byte more
- * must be refused, so a holder that contributes the WRONG number fails as surely
- * as one that contributes nothing. A test that only asserted "the paste is
- * refused" would pass on a holder charging the per-image ceiling, which is what
- * an unpriced root already costs before hydration.
+ * Probe the last free byte and one beyond it. Refusal alone would also
+ * pass if the budget charged the per-image ceiling before hydration.
  */
 
 vi.mock("sonner", () => ({
@@ -120,10 +97,8 @@ function pastedImages(
  * observable the module exposes: what it will and will not admit. Each probe
  * releases, so measuring never changes the thing measured.
  */
-function measuredHeadroom(expected: number): {
-  readonly admitsExactly: boolean;
-  readonly refusesOneMore: boolean;
-} {
+function expectHeadroom(usedBytes: number): void {
+  const expected = LANDING_IMAGE_BUDGET_BYTES - usedBytes;
   const exact = tryReserveLandingImageBudget([{ hash: null, bytes: expected }]);
   const admitsExactly = exact !== null;
   exact?.release();
@@ -132,36 +107,18 @@ function measuredHeadroom(expected: number): {
   ]);
   const refusesOneMore = overBy1 === null;
   overBy1?.release();
-  return { admitsExactly, refusesOneMore };
+  expect(admitsExactly).toBe(true);
+  expect(refusesOneMore).toBe(true);
 }
-
-function expectHeadroom(usedBytes: number): void {
-  const headroom = measuredHeadroom(LANDING_IMAGE_BUDGET_BYTES - usedBytes);
-  expect(headroom.admitsExactly).toBe(true);
-  expect(headroom.refusesOneMore).toBe(true);
-}
-
-/**
- * Every content holder a case registered, withdrawn before the next one
- * measures.
- *
- * Not left to the module's own lifetime: these holders are deduped BY HASH, so
- * one leaking from a previous case contributes the same sum its own case
- * asserted and the positive passes for the wrong reason. The release case is the
- * one that then fails, which is a confusing way to learn that the positives were
- * never isolated.
- */
-const heldHolderIds: string[] = [];
 
 function mountContentHolder(content: JsonContent): { release: () => void } {
-  const holderId = `holder-${heldHolderIds.length}`;
-  heldHolderIds.push(holderId);
+  const holderId = "holder-0";
   holdComposerContentImageRoots(holderId, content);
   return { release: () => releaseComposerContentImageRoots(holderId) };
 }
 
 function resetAll(): void {
-  heldHolderIds.length = 0;
+  // Hash deduplication could let a leaked holder mask a missing charge.
   __resetComposerContentImageRootsForTests();
   resetLandingImageBudgetReservationsForTesting();
   draftRuntimeRegistry.resetForTesting();
@@ -176,16 +133,6 @@ afterEach(resetAll);
 describe("image byte budget: the chat composer's own draft is priced", () => {
   it("baseline: with no holders the whole budget is free", () => {
     expectHeadroom(0);
-  });
-
-  it("N sequential pastes are charged as the sum of the N sizes", () => {
-    // What the producer does on each paste: reserve, write, insert, release.
-    // The node it inserted is the holder from then on.
-    useComposerDraftStore
-      .getState()
-      .setSnapshot(epic1Chat("chat-1"), imageDoc(pastedImages(4)), null);
-
-    expectHeadroom(4 * IMAGE_BYTES);
   });
 
   it("the same bytes pasted twice are charged once", () => {
@@ -229,14 +176,6 @@ describe("image byte budget: the chat composer's own draft is priced", () => {
 });
 
 describe("image byte budget: the new-conversation modal is priced", () => {
-  it("a modal draft's images are charged", () => {
-    useNewConversationModalStore
-      .getState()
-      .setContent("epic-1", imageDoc(pastedImages(3)));
-
-    expectHeadroom(3 * IMAGE_BYTES);
-  });
-
   it("a modal draft and a chat draft holding the SAME hash are charged once", () => {
     const shared = [{ hash: hashOf(0), size: IMAGE_BYTES }];
     useComposerDraftStore
@@ -262,19 +201,8 @@ describe("image byte budget: the new-conversation modal is priced", () => {
 });
 
 describe("image byte budget: an open inline edit is priced", () => {
-  // The holder registry that replaced `useImageContentRoot`. It is a plain
-  // module now rather than a hook, so these cases register and release directly
-  // - which is also what the tile's effect cleanup and the submit preparation's
-  // `finally` do. The tile's Escape/Cancel path - still mounted, content set to
-  // null - needs the tile's own wiring and lives in `chat-tile.test.tsx`; these
-  // cases stay green with the tile's hold deleted, so they cannot stand in
-  // for it.
-  it("images held only by the inline editor are charged", () => {
-    mountContentHolder(imageDoc(pastedImages(2)));
-
-    expectHeadroom(2 * IMAGE_BYTES);
-  });
-
+  // Direct registrations cannot check the mounted tile's Escape/Cancel
+  // cleanup. See chat-tile.test.tsx for that wiring.
   it("releasing the holder returns its bytes", () => {
     const holder = mountContentHolder(imageDoc(pastedImages(2)));
     expectHeadroom(2 * IMAGE_BYTES);

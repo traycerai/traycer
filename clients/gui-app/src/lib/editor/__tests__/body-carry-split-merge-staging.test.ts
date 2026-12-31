@@ -138,10 +138,7 @@ it("keeps the split successor and peer key before the authored hard-break paragr
   const peer = createDoc(888);
   Y.applyUpdate(peer, baseSeed);
   const peerVector = Y.encodeStateVector(peer);
-  const peerBlock = paragraph(peer, 0).block;
-  const peerLeaf = peerBlock.get(0);
-  if (!(peerLeaf instanceof Y.XmlText))
-    throw new Error("expected peer text leaf");
+  const peerLeaf = paragraph(peer, 0).text;
   peerLeaf.insert(2, "!");
   const peerUpdate = Y.encodeStateAsUpdate(peer, peerVector);
   const staged = stageArtifactBodyReplay(

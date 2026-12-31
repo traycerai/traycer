@@ -30,12 +30,7 @@ export function FallbackCrossLinkRow(): ReactNode {
   return (
     <div className="rounded-lg border border-border/60 bg-card/40 px-5 py-4">
       <p className="max-w-[68ch] text-ui-sm text-muted-foreground">
-        {/* The causes came BACK. Cutting them was
-            the one change that made this row worse: "when a provider stops a
-            turn" is the team's abstraction and reads like a refused request,
-            while "rate limit" is the words on the error the reader just saw.
-            Being on Profiles & Limits does not mean they already know which
-            problems this setting covers. */}
+        {/* Name the causes in the terms users see in provider errors. */}
         When a rate limit, outage, billing problem or signed-out account
         interrupts your agent, Traycer can carry it on to another account or an
         equivalent model instead of ending it.

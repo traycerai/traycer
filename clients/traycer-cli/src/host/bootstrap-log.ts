@@ -289,14 +289,6 @@ export function markersIdentifyWriter(
  * stamped marker are kept as-is, and only from that marker onward is an
  * unstamped line treated as raw output.
  *
- * Position matters because the ordinary upgrade path puts both eras in one
- * file. An old CLI records a genuine `phase=crashed`, the user upgrades,
- * and the next start appends a stamped `phase=starting` to the same
- * `host.log`. Filtering the region as a whole would let that first stamped
- * marker retroactively delete the older real crash - destroying exactly the
- * history the N-1 path exists to preserve, on every upgrade rather than in
- * some rare corner.
- *
  * `writerIdentifiedBefore` says the writer had already stamped a marker
  * STRICTLY BEFORE this region, which makes the whole region post-boundary.
  * It is a parameter rather than something re-derived from `entries` because

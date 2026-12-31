@@ -202,11 +202,6 @@ import {
 import { useArrangementValue } from "@/lib/layout-overrides";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
 
-/**
- * Neighbour displacement while a tile is dragged past it. Same shape as the
- * header's certified reorder spring: overdamped (no overshoot, which Chrome
- * also has none of) and ~174ms to settle, comfortably inside the 320ms budget.
- */
 const EPIC_TAB_REORDER_TRANSITION = {
   type: "tween",
   duration: 0.09,
@@ -294,12 +289,8 @@ function useTabElementRegistry() {
 }
 
 /**
- * VS Code-style tab strip. Renders one tab item per canvas tile ref, with
- * preview-mode italic, hover/active close buttons, top-border accent on
- * the globally-active tab, an overflow chevron-dropdown, and far-right
- * "split right" + "close group" buttons (always shown). Acts as a drop
- * target for both new sidebar nodes and tab moves; computes the
- * insertion index from the cursor x against rendered tab rects.
+ * Scrollable canvas tabs with drop positions before tabs and at the end.
+ * Merged strips use the tab's index in its owning pane for drops.
  */
 export function TabStrip(props: TabStripProps) {
   const presentation = useContext(EpicSessionPresentationContext);
@@ -861,17 +852,14 @@ interface TabItemProps {
   readonly setTabRef: (id: string) => (el: HTMLElement | null) => void;
 }
 
-// The chat cost line: the tab's own overflow (this context menu),
-// never the header. `null` for every non-chat tab kind and for a chat whose
-// host hasn't negotiated `host.usage.summary` - "unsupported chats show
 /** The tab's bound host, for the tile kinds that have one. */
 function tabHostId(tab: EpicCanvasTileRef): string | null {
   return "hostId" in tab ? tab.hostId : null;
 }
 
-// nothing" applied to the menu item itself rather than opening a dialog that
-// would then show a capability notice. Extracted out of `TabItem` to keep
-// that component's branching under the complexity budget.
+// Hide Usage for non-chat tabs and hosts without host.usage.summary to
+// avoid opening a dialog just to show a notice. Keep this logic here
+// to limit branching in TabItem.
 function useChatUsageMenuHandler(
   epicId: string,
   tab: EpicCanvasTileRef,

@@ -33,11 +33,8 @@ const MIN_POOL = 2;
  *
  * Two inputs, and the smaller wins. The core count is the machine's opinion -
  * there is no point holding more isolates than there are cores to run them on.
- * `maxDiffHighlightWorkers` is the SHELL's, and it is the one that moved: three
- * on desktop (down from six, which bought little on a window that rarely shows
- * more than a handful of diffs at once), one in the installed phone app, where
- * a phone-layout shell can only ever show a single diff and the two extra
- * isolates would idle at an isolate's price each.
+ * The shell caps the pool at three workers on desktop and one in the phone
+ * app, where only one diff can be visible at a time.
  *
  * The floor is not applied to the cap: an iPhone reports 6 cores, so the
  * `Math.max` arm would otherwise raise the phone back to two.

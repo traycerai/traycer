@@ -72,8 +72,6 @@ describe("terminalSelectionAnchor", () => {
   });
 
   it("holds at the top visible line when the selection scrolls out of view", () => {
-    // The user scrolled down past their own selection: anchor to the top of
-    // the viewport rather than to a negative offset off-screen.
     expect(
       terminalSelectionAnchor({
         ...GRID,
@@ -90,7 +88,6 @@ describe("terminalSelectionAnchor", () => {
   });
 
   it("scales with the row height rather than assuming one", () => {
-    // Same row, half the font size: the anchor halves with it.
     expect(
       terminalSelectionAnchor({
         ...GRID,
@@ -108,8 +105,6 @@ describe("terminalSelectionAnchor", () => {
   });
 
   it("tracks the selection's start column across the pane", () => {
-    // The whole point of the horizontal axis: a selection two-thirds of the
-    // way across a wide pane gets its control there, not back on the left rail.
     const anchor = terminalSelectionAnchor({
       ...GRID,
       selectionStartRow: 10,
@@ -121,7 +116,6 @@ describe("terminalSelectionAnchor", () => {
   });
 
   it("scales with the cell width rather than assuming one", () => {
-    // Same column, half the font size: the offset halves with it.
     expect(
       terminalSelectionAnchor({
         ...GRID,
@@ -143,7 +137,6 @@ describe("terminalSelectionAnchor", () => {
       viewportY: 0,
     });
     expect(anchor.left).toBe(1016 - 8 - 200);
-    // What is left beside it is exactly the room reserved for it.
     expect(anchor.maxWidth).toBe(200);
   });
 

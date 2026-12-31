@@ -318,10 +318,8 @@ describe("foldPinnedTodoRows: a held state is never mutated", () => {
 
     const resultB = foldPinnedTodoRows(held, continuationB, blocksById);
     expect(snapshot(held)).toEqual(heldBefore);
-    // Folding B did not reach back into A's result.
     expect(snapshot(resultA)).toEqual(resultAAfterA);
 
-    // Each equals a fresh fold of prefix + its own continuation.
     expect(snapshot(resultA)).toEqual(
       snapshot(foldInPieces([rows.slice(0, 5), continuationA])),
     );
@@ -330,7 +328,6 @@ describe("foldPinnedTodoRows: a held state is never mutated", () => {
     );
     expect(snapshot(resultA)).not.toEqual(snapshot(resultB));
 
-    // The result does not share its accumulator maps with the held state.
     expect(resultA.taskTodoState.taskTodoItemsById).not.toBe(
       held.taskTodoState.taskTodoItemsById,
     );

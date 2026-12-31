@@ -76,6 +76,11 @@ interface MobileEpicTileViewProps {
   readonly tabId: string;
 }
 
+function useRepointReadOnly(): boolean {
+  const presentation = use(EpicSessionPresentationContext);
+  return presentation !== null && presentation.kind !== "ready";
+}
+
 /**
  * Phone (<768px) epic view: renders one canvas tile, or two side by side where
  * the width rule has room and the person has a second open, in place of the
@@ -95,17 +100,10 @@ interface MobileEpicTileViewProps {
  * visibility still comes from `EpicTabHost`, so a hidden keep-alive epic pane
  * stays non-visible.
  *
- * v1 keep-alive tradeoff (user-approved): only the shown tiles mount, so
- * switching tiles remounts the body - chat scroll position and terminal
- * scrollback reset, though the host PTY session itself survives. A later
- * iteration can mount hidden sibling layers like `TabGroupView` if per-tile
- * view state must persist across switches.
+ * Only shown tiles mount. Switching can remount the body, so chat scroll
+ * position depends on saved anchors and terminal scrollback can survive
+ * through a retained xterm instance. The host PTY survives the switch.
  */
-function useRepointReadOnly(): boolean {
-  const presentation = use(EpicSessionPresentationContext);
-  return presentation !== null && presentation.kind !== "ready";
-}
-
 export function MobileEpicTileView(props: MobileEpicTileViewProps) {
   const { epicId, tabId } = props;
   const readOnly = useRepointReadOnly();
@@ -234,15 +232,8 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
         }
       >
         <MobileDrawerTaskPaintReporter ready={tileChromePainted} />
-        {/* No bar here. The Epic's stream reports upward and the app shell renders
-          the only one, so a hand-off between surfaces changes what it says
-          rather than which element is saying it.
-
-          This view is mounted from `TileCanvasLive`'s `useIsMobileViewport()`
-          branch, which a narrow DESKTOP window also satisfies - so publishing
-          is not by itself a decision to show anything. Whether a report is
-          ever presented is the strip's call, and it gates on `isMobileApp()`
-          so the row stays absent on desktop exactly as it always has been. */}
+        {/* Narrow desktop windows also publish here. The app shell gates
+            surface reports on isMobileApp() in its single shared strip. */}
         <MobileTabSwitcherMount tabId={tabId} />
       </MobileTilePane>
       {secondary === null ? null : (

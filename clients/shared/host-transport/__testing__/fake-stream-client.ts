@@ -58,10 +58,8 @@ export class FakeStreamSession implements IStreamSession {
   }
 
   /**
-   * Replays the CURRENT status to a late subscriber, which the real session
-   * effectively does by having transitioned before the consumer mounted. A
-   * fixture that only pushed transitions left a consumer that subscribes after
-   * `open` waiting forever for a status the socket had already reached.
+   * `autoOpen` may run before registration. Replay `open` so a late
+   * subscriber does not wait forever for a transition it missed.
    */
   onStatusChange(handler: StatusChangeHandler): void {
     this.statusHandler = handler;
@@ -314,11 +312,7 @@ export class FakeStreamClient implements IHostStreamClient<HostStreamRpcRegistry
    * `cloudVerdictUpdate` onto every open session, so a test can observe that a
    * verdict transition reached the wire rather than only the store.
    *
-   * A DISTINCT frame kind from `credentialUpdate`, matching production. A fake
-   * that emitted one kind for both would make the two indistinguishable to any
-   * test asserting on what was sent - which is precisely the property the
-   * sibling-frame design exists to give, so collapsing it here would hide the
-   * thing under test.
+   * Keep the frame distinct from `credentialUpdate` as on the wire.
    */
   notifyCloudVerdictChanged(): void {
     for (const session of this.sessions) {

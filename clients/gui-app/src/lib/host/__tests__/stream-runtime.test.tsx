@@ -117,13 +117,8 @@ const runnerHostRef = vi.hoisted(() => {
 });
 
 const streamFactorySpy = vi.hoisted(() => ({
-  // Typed so the recorded build target reads back as concrete values, not
-  // `any` - the assertions that compare them against the published name and
-  // against the identity handed to the pacer depend on it. The public key is
-  // recorded alongside the host id because a same-host ROTATION is the only
-  // build-target move this provider can still observe under a host-pinned
-  // requester (see `remoteAwareOwnerIdentity`), so the host id alone can no
-  // longer discriminate which row a client was built from.
+  // Keep build arguments typed for name and pacer comparisons. A pinned host
+  // ID alone cannot distinguish rows across a public-key rotation.
   build: vi.fn<(hostId: string, publicKey: string | null) => void>(),
 }));
 
@@ -139,13 +134,9 @@ vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => runnerHostRef.host,
 }));
 
-// `createRemoteHostTransport` is the network boundary a remote-kind target
-// crosses (Noise-NK handshake + relay socket) - out of scope for a React
-// stream-lifecycle test. Every other named export of this barrel (notably
-// `RemoteHostMessenger` / `RemoteStreamClient`) stays REAL, and the mock
-// implementation below drives the REAL `acquireRemoteSession` cache, so the
-// test exercises the actual production ref-counting/rotation behavior, not a
-// hand-rolled substitute (mirrors `use-host-client-for-strict-mode.test.tsx`).
+// Stub the Noise-NK handshake and relay socket. Keep the real messenger,
+// stream client and acquireRemoteSession cache to exercise reference counting
+// and rotation.
 const mocks = vi.hoisted(() => ({
   createRemoteHostTransport: vi.fn(),
 }));
@@ -204,11 +195,8 @@ vi.mock("@/hooks/host/use-host-stream-client-for", async (importActual) => {
   };
 });
 
-// Records the transport identity the provider hands the shared backoff, while
-// the REAL pacing runs underneath - the streak semantics themselves (what a
-// changed identity does to a running streak) are owned by
-// the reconnect engine's own suite. What is only observable here is the input:
-// which endpoint the provider claims it just built for.
+// Observe which endpoint the provider reports while the real pacer runs. The
+// reconnect engine suite covers streaks.
 const backoffSpy = vi.hoisted(() => ({
   markBuilt: vi.fn<(transportIdentity: string | null) => void>(),
 }));
@@ -222,11 +210,8 @@ vi.mock(
       >();
     return {
       ...actual,
-      // The provider gets its pacer off the PROCESS-scoped engine
-      // (`processReconnectEngine().createRebuildPacer()`), not a module-level
-      // export - `createRebuildPacer` was never a named export of this module,
-      // even before the consolidation. Wrap the engine singleton instead so the
-      // spy sees the same calls production makes.
+      // Wrap the singleton because the provider creates its pacer on that
+      // engine.
       processReconnectEngine: () => {
         const real = actual.processReconnectEngine();
         return {
@@ -281,32 +266,11 @@ import {
   type HostReadinessController,
 } from "@/components/layout/host-readiness-controller-context";
 
-/**
- * HOW THIS SUITE POINTS THE PROVIDER AT A HOST, and why it never calls
- * `HostClient.bind()`.
- *
- * P4.2 deletes `bind()` and the active slot. Every case below therefore drives
- * the provider the way production will after that deletion: the window holds a
- * requester pinned to the EFFECTIVE host id (`createRequesterForHostId`), which
- * re-reads its directory row on every property access, and the thing that tells
- * a React consumer to look again is the connection registry's row-changed
- * signal - not a slot event.
- *
- * That gives the two spellings this file uses, and they are not
- * interchangeable:
- *
- *  - **A row move** (endpoint change, public-key rotation, the row landing or
- *    leaving) is a fact about ONE host: mutate the directory and emit. The
- *    pinned requester is untouched; the registry's coarse arm wakes the
- *    provider's three reactive projections and they re-read.
- *  - **A host SWAP** is not a row move at all post-slot - it is the effective
- *    host id changing, which re-points the window at a DIFFERENT requester.
- *    Spelled here as a new `bindingRef` value plus a `rerender()`, because
- *    `useHostBinding` is the reactive read that delivers it in production.
- *
- * Conflating the two is how a post-slot suite goes quietly vacuous: a "swap"
- * written as a row mutation under a pinned requester cannot change the host id
- * the provider resolves, so it would assert nothing.
+/*
+ * The requester looks up its pinned host when resolving a request.
+ * Publish row changes through the registry so the provider reads that
+ * host again. To switch hosts, call pointWindowAt and rerender. A row
+ * change alone cannot move the selection.
  */
 
 /** The window's directory. Rows move; the requester pinned to an id does not. */
@@ -327,7 +291,6 @@ class TestHostDirectory {
     return { dispose: () => this.listeners.delete(listener) };
   }
 
-  /** Moves the directory and announces it - the ordinary path. */
   publish(rows: readonly HostDirectoryEntry[]): void {
     this.rows = rows;
     for (const listener of [...this.listeners]) listener();
@@ -384,24 +347,17 @@ function installDirectory(directory: TestHostDirectory): void {
 }
 
 /**
- * Points the window at `hostId` - the post-slot replacement for `bind(entry)`.
- * `null` is ∅ ("no host is effective"), the replacement for `bind(null)`.
- *
- * Creates a NEW requester each call on purpose: re-pointing the window is a
- * change of binding, and the provider's build effect depends on the binding
- * identity. Callers that are not swapping hosts must call this exactly once.
+ * Null means no effective host. A new binding retriggers the build effect
+ * on rerender, so call once unless swapping hosts.
  */
 function pointWindowAt(
   client: HostClient<HostRpcRegistry>,
   hostId: string | null,
 ): void {
   bindingRef.value = { hostClient: client.createRequesterForHostId(hostId) };
-  // The POINTER moves too, and both halves are load-bearing. The binding is
-  // what production's `useHostBinding()` delivers; the store is what the
-  // provider resolves its own requester from (`createRequesterForHostId(
-  // effectiveHostId)`), because in production `binding.hostClient` is the
-  // SPINE and names no host of its own. Seeding only the binding would leave
-  // the provider resolving ∅ and every case asserting against no host at all.
+  // Seed both useHostBinding and the selection store. The production binding
+  // supplies a host-independent client, so the provider resolves its requester
+  // from the store’s effective ID. Without it every test gets no host.
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
     targetHostId: hostId,
@@ -413,7 +369,6 @@ function pointWindowAt(
   });
 }
 
-/** The common arrangement: one local host, resolvable, window pointed at it. */
 function mountLocalHost(): {
   readonly directory: TestHostDirectory;
   readonly client: HostClient<HostRpcRegistry>;
@@ -476,11 +431,8 @@ interface FakeRemoteSession extends IRemoteSession<
   ): void;
 }
 
-// A plain `closeCalls` counter - not a `vi.fn()` reference - so assertions
-// read `session.closeCalls` instead of the bare method (`@typescript-eslint/
-// unbound-method` flags referencing an interface method, since `close(): void`
-// is method-shorthand syntax). Mirrors `active-remote-sessions.test.ts`'s
-// `fakeSession()`.
+// Assert closeCalls to avoid referencing the bare close method, which violates
+// @typescript-eslint/unbound-method.
 function fakeRemoteSession(): FakeRemoteSession {
   let closeCalls = 0;
   let methodSupport: StreamMethodSupport = "unknown";
@@ -494,7 +446,6 @@ function fakeRemoteSession(): FakeRemoteSession {
     isClosed: () => closeCalls > 0,
     isReady: () => true,
     noiseSuite: () => 1,
-    // Structural member: this fake models readiness, never silence.
     isSilentFor: () => false,
     sendUnary: vi.fn(() => Promise.resolve({}) as never),
     subscribe: vi.fn(() => {
@@ -527,7 +478,6 @@ function fakeRemoteSession(): FakeRemoteSession {
         methodSupportListeners.delete(listener);
       };
     },
-    // These provider tests never exercise fatal verdicts.
     terminalFatal: () => null,
     setMethodSupport: (support, schemaVersion) => {
       methodSupport = support;
@@ -809,12 +759,9 @@ describe("HostStreamProvider", () => {
 
     const { result } = renderHook(() => useWsStreamClient(), { wrapper });
     expect(result.current).toBeInstanceOf(WsStreamClient);
-    // TWO registrants, and they answer different questions. One is this
-    // client's own wake subscription, which re-dials the client that owns it.
-    // The other is the process-wide remote-session resume sweep, installed
-    // once on the first subscription, which reaches every held remote session
-    // - including ones no stream client speaks for. Neither subsumes the
-    // other, so this is 2, not 1.
+    // One handler wakes this client. The first subscription also installs
+    // the process-wide sweep for held remote sessions, including those without
+    // a stream client.
     expect(runnerHostRef.handlers.size).toBe(2);
 
     act(() => {
@@ -841,11 +788,8 @@ describe("HostStreamProvider", () => {
     const first = result.current;
     expect(first).toBeInstanceOf(WsStreamClient);
 
-    // A host restart keeps the same hostId but moves to a new websocketUrl. The
-    // client is keyed on host IDENTITY, so the same instance survives - it is
-    // neither rebuilt nor closed - and the live `endpoint()` re-dials the new
-    // address. The endpoint move nudges an immediate re-dial instead of waiting
-    // out the reconnect backoff.
+    // A restart changes the URL but keeps the host ID. Reuse the client and
+    // redial the live endpoint immediately, bypassing backoff.
     act(() => {
       directory.publish([
         {
@@ -878,10 +822,7 @@ describe("HostStreamProvider", () => {
     const first = result.current;
     expect(first).toBeInstanceOf(WsStreamClient);
 
-    // A DIFFERENT hostId is a genuine identity change (host swap): the old
-    // client is replaced and closed, a fresh one built for the new host.
-    // Post-slot that is the window re-pointing at another host's requester,
-    // not a row moving under the one it holds.
+    // Changing the requester’s host ID replaces and closes the client.
     pointWindowAt(client, OTHER_HOST_ID);
     rerender();
 
@@ -916,7 +857,6 @@ describe("HostStreamProvider", () => {
     release?.();
     expect(closeSpy).toHaveBeenCalledTimes(1);
     expect(closeSpy.mock.contexts[0]).toBe(first?.wsStreamClient);
-    // Idempotent: a second release does not close anything else.
     release?.();
     expect(closeSpy).toHaveBeenCalledTimes(1);
   });
@@ -990,7 +930,6 @@ describe("HostStreamProvider", () => {
     await vi.waitFor(() =>
       expect(sentFramesOfKind(redial, "open")).toHaveLength(1),
     );
-    // The credential presented is the one held for the leased host.
     expect(sentFramesOfKind(redial, "open")[0].token).toBe(
       `host-token-${mockLocalHostEntry.hostId}`,
     );
@@ -1110,10 +1049,8 @@ describe("HostStreamProvider", () => {
     },
   );
 
-  // Steady state only: `act()` flushes render and effects together, so this
-  // cannot observe the commit-to-effect window (the test below does that).
-  // Read TOGETHER on purpose - the interesting failure is not "the name is
-  // wrong" but "the name and the client disagree".
+  // act() flushes render and effects together. Compare name and client here
+  // after settling and exercise the commit-to-effect gap separately.
   it("serves a client and a host name that agree once a swap settles", () => {
     const { directory, client } = mountLocalHost();
     directory.publishUnannounced([mockLocalHostEntry, OTHER_HOST]);
@@ -1136,46 +1073,14 @@ describe("HostStreamProvider", () => {
     expect(result.current.hostId).toBe(OTHER_HOST_ID);
   });
 
-  // WHERE THE OLD "publishes the host its client was built for, not the
-  // render's" CASE WENT.
-  //
-  // That case drove a `bind()` to a DIFFERENT hostId from a child's layout
-  // effect, so the render's `readiness.hostId` and the effect's live
-  // `getActiveHost()` named two machines, and publishing the render-time name
-  // would have shipped `{ client for B, hostId: A }`.
-  //
-  // Post-slot that divergence is structurally unreachable, and the reason is
-  // worth stating rather than leaving the case to rot green. The window holds a
-  // requester PINNED to one host id: `getActiveHostId()` answers either that id
-  // or `null` (row unresolved), and `getActiveHost()` answers either that host's
-  // row or `null`. Both are read from the same requester in the same render, so
-  // they move together - and the `null` arm cannot reach the publish at all,
-  // because `identityKey === null` returns from the build effect before `target`
-  // is ever read. The published pair therefore cannot disagree on the host id no
-  // matter what lands between commit and effect.
-  //
-  // The DISCIPLINE that case protected - read `target` inside the effect, never
-  // the render's value - is still reachable on the identity dimension (a remote
-  // row's public key is part of the owner identity and is not part of the host
-  // id), and that is what the case below now measures. Deleted with reason
-  // rather than kept green: a case that can no longer fail is not coverage.
-  //
-  // The `hostId: target.hostId` publish itself is deliberately LEFT IN PLACE in
-  // `stream-runtime.tsx`. It is correct, it is free, and the redesign re-points this
-  // provider next - a guard removed because today's binding shape cannot
-  // exercise it is a guard missing when the shape changes again.
+  // A pinned requester can resolve only its host or null, and a null identity
+  // skips the build. Keep publishing target.hostId from the effect so the name
+  // matches the client even if binding semantics change.
 
-  // The commit-to-effect window, on the dimension that still moves under a
-  // host-pinned requester. A child's LAYOUT effect rotates the row after the
-  // render that fixed `identityKey` but before the passive effect that builds
-  // the client - and it rotates it WITHOUT announcing, because "the live row
-  // already moved and nobody has been told" is precisely the gap.
-  //
-  // The backoff decides whether a streak CARRIES by comparing the identity it is
-  // handed against the previous build's, so a render-time value here names the
-  // PREVIOUS key for a client dialed with the new one: the two look equal, the
-  // streak survives the rotation, and a terminal-class close on the new session
-  // gets paced by the old key's failures instead of rebuilding at once.
+  // A child layout effect silently rotates the key between render and the
+  // passive build effect. Passing the render identity to backoff would make
+  // the keys look equal, delaying recovery from a terminal close on the new
+  // key because of failures on the old one.
   it("keys the rebuild streak on the identity its client was built for", () => {
     const directory = new TestHostDirectory();
     directory.publishUnannounced([remoteTarget("pubkey-a")]);
@@ -1241,10 +1146,8 @@ describe("HostStreamProvider", () => {
     const first = result.current;
     expect(first).toBeInstanceOf(WsStreamClient);
 
-    // Nothing legitimate closes the served client without also replacing it;
-    // if it happens anyway (the closed-client-in-context wedge), the liveness
-    // guard must mint a fresh client instead of serving the dead one until a
-    // window reload.
+    // Simulate a close without replacement. The liveness guard must recover
+    // without a window reload.
     act(() => {
       first?.close("test-external-close");
     });
@@ -1301,11 +1204,9 @@ describe("HostStreamProvider", () => {
   });
 
   it("backs off consecutive quick underneath-closes instead of hot-looping the rebuild", () => {
-    // A terminal-class close (incompatible protocol, revoked access) would
-    // otherwise loop: rebuild -> fresh dial (grant mint included) -> same
-    // fatal -> onClosed -> rebuild, one full mint/dial cycle per round trip.
-    // The first quick close still rebuilds immediately (the wedge-recovery
-    // case above); the SECOND consecutive quick close must wait.
+    // Rebuild immediately on the first quick close for recovery. Delay the
+    // next to avoid minting a grant and redialing every round trip on terminal
+    // failures.
     vi.useFakeTimers();
     try {
       mountLocalHost();
@@ -1314,7 +1215,6 @@ describe("HostStreamProvider", () => {
       const first = result.current;
       expect(first).toBeInstanceOf(WsStreamClient);
 
-      // Quick close #1: immediate rebuild.
       act(() => {
         first?.close("test-terminal-close");
       });
@@ -1322,9 +1222,8 @@ describe("HostStreamProvider", () => {
       expect(second).not.toBe(first);
       expect(second?.isClosed()).toBe(false);
 
-      // Quick close #2: the rebuild is DEFERRED. `useWsStreamClient` hides
-      // the dead instance during the handoff, so consumers see null - what
-      // must NOT happen is an instant fresh client (= a fresh mint+dial).
+      // Consumers see null during the deferred handoff because the hook hides
+      // the dead client.
       act(() => {
         second?.close("test-terminal-close");
       });
@@ -1345,10 +1244,8 @@ describe("HostStreamProvider", () => {
     const reconnectSpy = vi.spyOn(WsStreamClient.prototype, "reconnectAll");
     const { directory } = mountLocalHost();
 
-    // StrictMode runs each effect setup -> cleanup -> setup on mount. The
-    // ref-based dedup in `useReconnectStreamOnEndpointChange` must absorb the
-    // double-invoke: a stable mount fires NO nudge, and a later same-host
-    // endpoint change fires EXACTLY one - never a spurious or doubled re-dial.
+    // StrictMode repeats setup after cleanup on mount. The ref must suppress
+    // mount nudges and allow one redial on the later endpoint change.
     const strictWrapper = (props: {
       readonly children: ReactNode;
     }): ReactNode => (
@@ -1381,23 +1278,11 @@ describe("HostStreamProvider", () => {
     });
   });
 
-  // R-1: the owner-layer discriminator the S1 cache test cannot provide (see
-  // `active-remote-sessions.test.ts` for the cache-layer
-  // half). Drives the REAL production chain end to end - the directory row
-  // move, the registry's row-changed signal, this provider's
-  // `remoteAwareOwnerIdentity` `identityKey`, and the shared
-  // `acquireRemoteSession` cache - so a regression in any one of those layers
-  // fails this test.
-  //
-  // The rotation is the one row move that NOTHING else in this provider
-  // observes: `hostTransportKey` is `(hostId, kind, websocketUrl, owner)` and a
-  // rotation leaves all four byte-identical, so the transport-key projection
-  // cannot wake anyone. The registry's coarse arm is the only carrier, which is
-  // exactly why it is compared field-wise including the public key.
+  // Exercise the registry, remoteAwareOwnerIdentity and shared cache together.
+  // Rotation preserves host ID, kind, URL and owner, so hostTransportKey
+  // cannot signal it. The registry’s coarse comparison must include the public
+  // key.
   it("rebuilds and closes the client on a same-host remote public-key rotation, isolated from every other field", () => {
-    // Fake timers so the cache's keep-warm linger can be driven to expiry -
-    // a released stale-key session now closes when the window ends, not
-    // synchronously in the release.
     vi.useFakeTimers();
     const sessionForKeyA = fakeRemoteSession();
     const sessionForKeyB = fakeRemoteSession();
@@ -1425,25 +1310,18 @@ describe("HostStreamProvider", () => {
       directory.publish([remoteTarget("pubkey-b")]);
     });
 
-    // The old owner released its reference...
     expect(remoteSessionRefCountForTest(remoteIdentity("pubkey-a"))).toBe(0);
-    // ...and a FRESH one was acquired for the new key, not a resurrected
-    // stale-key session.
+    // Acquire a fresh session for the new key.
     expect(mocks.createRemoteHostTransport).toHaveBeenCalledTimes(2);
     expect(remoteSessionRefCountForTest(remoteIdentity("pubkey-b"))).toBe(1);
 
-    // The stale-key session is closed AT the rotation, not left to linger.
-    // Keep-warm exists so a prompt re-acquire of the SAME identity is free,
-    // and this identity can never be re-acquired - its cache key embeds the
-    // old public key. Lingering would only hold an obsolete authenticated
-    // relay socket open and, because `hasReadyRemoteSession` matches on
-    // `hostId` alone, report live-session evidence for a host whose real
-    // session is still dialing.
+    // Close immediately. The old key prevents reuse, and lingering would keep
+    // an obsolete authenticated socket open. hasReadyRemoteSession matches by
+    // host ID and could falsely report readiness while the replacement dials.
     expect(sessionForKeyA.closeCalls).toBe(1);
     expect(sessionForKeyB.closeCalls).toBe(0);
 
-    // ...and nothing is left armed to close the successor when the window
-    // that the old entry would have used elapses.
+    // No lingering timer may close the successor.
     act(() => {
       vi.advanceTimersByTime(REMOTE_SESSION_LINGER_MS);
     });
@@ -1553,7 +1431,7 @@ describe("HostStreamProvider", () => {
       );
       expect(first?.isClosed()).toBe(false);
 
-      // Its first send is refused, which closes it.
+      // Simulate the close caused by a refused first send.
       act(() => {
         superseded.close();
       });
@@ -1749,13 +1627,9 @@ describe("HostStreamProvider", () => {
   });
 
   it("stops stream work when the window points at no host and recreates it only on re-point", () => {
-    // The client is keyed on the resolved host identity, not on
-    // default-host surface readiness. Pointing the window at ∅ drops the
-    // client; pointing it back mints a fresh one. Same-id endpoint loss
-    // (websocketUrl null) is not an identity change for a local host - the
-    // client survives and re-dials via the live endpoint() callback, which is
-    // the whole point of holding the client across a restart so availability
-    // recovery can fire.
+    // Losing the resolved identity drops the client. A local restart can clear
+    // the URL without changing identity, so retain the client to redial the
+    // live endpoint and signal recovery.
     const closeSpy = vi.spyOn(WsStreamClient.prototype, "close");
     const { client } = mountLocalHost();
 
@@ -1766,7 +1640,6 @@ describe("HostStreamProvider", () => {
     expect(first).toBeInstanceOf(WsStreamClient);
     expect(streamFactorySpy.build).toHaveBeenCalledTimes(1);
 
-    // ∅ - `createRequesterForHostId(null)` is the post-slot `bind(null)`.
     pointWindowAt(client, null);
     rerender();
     expect(result.current).toBeNull();
@@ -1782,12 +1655,8 @@ describe("HostStreamProvider", () => {
   });
 
   it("builds the stream client from the resolved host identity even while default-host readiness is non-ready", () => {
-    // Availability recovery (notifyRecoveredForNamedHost) is the only
-    // designed un-strand signal for host-scoped queries. Gating the stream
-    // client on default-host readiness inverted that dependency - the
-    // mechanism that restores readiness was disabled for exactly as long as
-    // readiness was broken. The client is built from the resolved host
-    // identity; surface readiness must not withhold it.
+    // Gating the stream on default-host readiness would disable
+    // the stream’s recovery signal when host-scoped queries need it.
     mountLocalHost();
     const controller = streamController(false);
     const readinessWrapper = (props: {
@@ -1806,9 +1675,8 @@ describe("HostStreamProvider", () => {
   });
 
   it("forwards the kind of each recovery its stream reports, for the host it heartbeats", () => {
-    // G4: the sweep a recovery drives re-asks less after a stall than after a
-    // reconnect, so this wiring hands the transport's kind through rather
-    // than picking one.
+    // A stall prompts fewer requests than a reconnect, so forward the reported
+    // kind.
     const subscribeSpy = vi.spyOn(
       WsStreamClient.prototype,
       "subscribeAvailabilityRecovered",
@@ -1863,10 +1731,8 @@ describe("HostStreamProvider", () => {
       const hostId = mockLocalHostEntry.hostId;
       vi.useFakeTimers();
 
-      // Another stream of the same host, through the one HostClient, opens
-      // the window. This stream then reports twice inside it: a timer of its
-      // own would deliver the second report at 10.5s, after the trailing
-      // sweep, and owe a further sweep at 20s.
+      // Another stream opens the shared window. A per-stream timer would
+      // deliver the second report at 10.5s, forcing an extra sweep at 20s.
       client.notifyHostAvailabilityRecovered(hostId, "reconnect");
       await vi.advanceTimersByTimeAsync(500);
       reportFromStream();

@@ -28,6 +28,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useStoreWhen } from "@/hooks/use-store-when";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { useTaskBotsOrdering } from "@/hooks/organization/organization-bot-orders";
 import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
 import {
   TaskSearchCloudChatsContext,
@@ -49,6 +50,9 @@ import {
   tileChatIdentity,
 } from "../chat-authority";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
+import { useRowPressOpensMenu } from "./row-press-menu-context";
+import { ManagedWorkerRow } from "./thread-row-manage";
+import { rowMenuRoom, YIELDS_TO_ROW_MENU_READ_CLASS } from "./row-menu-room";
 import {
   useOpenTaskChatRows,
   useArchivedTaskBots,
@@ -304,6 +308,7 @@ function sameOutline(
   return (
     before.index === next.index &&
     before.showArchived === next.showArchived &&
+    before.ordering === next.ordering &&
     dirty.size === 0
   );
 }
@@ -328,6 +333,7 @@ function useBlocks(input: BlockInput, tabId: string) {
       same &&
       !dirty.has(botId) &&
       previous.showArchived === input.showArchived &&
+      previous.ordering === input.ordering &&
       byBot.get(botId) === cache?.pages.get(botId);
     blocks.set(botId, {
       ...input,
@@ -375,9 +381,10 @@ export function PanelWorkerProvider(props: {
   useLayoutEffect(() => {
     releaseWorkerExtras(tabId, path, source);
   }, [tabId, path, source]);
+  const ordering = useTaskBotsOrdering(epicId);
   const input = useMemo(
-    () => ({ index, order, held: heldPath, showArchived }),
-    [index, order, heldPath, showArchived],
+    () => ({ index, order, held: heldPath, showArchived, ordering }),
+    [index, order, heldPath, showArchived, ordering],
   );
   const outline = useBlocks(input, tabId);
   const [status] = useState(() => createStore<WorkerStatus>(() => current));
@@ -608,7 +615,12 @@ export const PanelWorkerRow = memo(
     const powers = usePanelRowPowers(chat);
 
     const title = displayTitle(chat.title, "agent");
-    return (
+    const { tabId } = useActions();
+    const pressOpensMenu = useRowPressOpensMenu();
+    const inDrawer = useTaskPanelDrawerClose() !== null;
+    // Set aside: it offers no menu, as a set-aside thread's row.
+    const managed = powers !== "set-aside";
+    const body = (
       <WorkerRowBody
         epicId={props.epicId}
         worker={{ chat, title, archived: props.archived }}
@@ -632,8 +644,26 @@ export const PanelWorkerRow = memo(
                 working={own === "working"}
               />
             ) : null,
+          menuRoom: managed ? rowMenuRoom(pressOpensMenu, inDrawer) : null,
+          timeYields:
+            managed && !pressOpensMenu && !inDrawer
+              ? YIELDS_TO_ROW_MENU_READ_CLASS
+              : undefined,
         }}
       />
+    );
+    if (!managed) return body;
+    return (
+      <ManagedWorkerRow
+        epicId={props.epicId}
+        tabId={tabId}
+        chatId={chat.id}
+        chatTitle={chat.title}
+        displayTitle={title}
+        className=""
+      >
+        {body}
+      </ManagedWorkerRow>
     );
   },
   (before, after) =>

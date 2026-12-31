@@ -24,11 +24,9 @@ import { worktreePathMatcher } from "@/lib/worktree/worktree-path-match";
  *   host: a read spawns git for every covered row that needs it. So a
  *   `worktreePath` event re-probes only the keys for the rows it names, and
  *   every activity-enriched surface caches one key per path precisely so this
- *   stays one row per named path - History's 27-row page used to be one key,
- *   so every frame re-derived all 27 rows, and a host that published a frame
- *   from a derive rode that edge into a feedback loop. A row no surface is
- *   observing is only MARKED (`refetchType: "active"`), so a frame for a row
- *   off screen re-probes nothing.
+ *   stays one row per named path. Recomputing other rows could feed more
+ *   events back into the same query. Only active observers trigger a refetch
+ *   (`refetchType: "active"`). Inactive rows are marked stale.
  * - The base listing (`activityPaths: null`) never spawns git, and the host
  *   RELIES on path events refetching it: it publishes one exactly when a row
  *   first resolves (Settings' merge gate refuses an overlay while the base row
@@ -158,9 +156,8 @@ export function invalidateWorktreeChangedCaches(
 // The host segment is not decoration. A DEFERRED create's mark outlives the
 // response for the whole provisioning hold, so a host-blind read would
 // downgrade another host's listing of the same epic to mark-only for up to
-// `EPIC_CREATE_SEED_HOLD_TIMEOUT_MS`, where before the hold the same blindness
-// lasted one round trip. `hostId` here is the burst's own host, which is also
-// the host segment of every key in this scope.
+// `EPIC_CREATE_SEED_HOLD_TIMEOUT_MS`. Use the burst's host, shared by
+// every key in this scope.
 function isPendingCreateSeedBindingsQuery(
   hostId: string,
   queryKey: QueryKey,

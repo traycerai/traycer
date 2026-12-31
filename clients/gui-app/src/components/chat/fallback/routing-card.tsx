@@ -79,9 +79,7 @@ import {
  * ONE family (spec principle 1): every routing surface above the composer is
  * this card with the same anatomy - a status line, a headline, a route line, an
  * optional cost line and one action row - and the state changes the words,
- * never the layout. It replaces the three cards that used to occupy this slot
- * (the countdown card, the waiting card and the return banner), which between
- * them had three frames and eight button styles.
+ * never the layout.
  *
  * - `countdown`: a turn failed and routing is about to act (`hold`,
  *   `choosing`, `switching`).
@@ -89,14 +87,13 @@ import {
  * - `return`: the preferred account's limit reset and routing offers to go
  *   back.
  *
- * Every state's action row is exactly two `Button`s - the productive action
- * filled, the refusal outlined - and no text links. On a countdown that names
- * a destination the picker opens from that destination's chip on the route
- * line (options Q1 B); where nothing is named (a wait, and the waiting card)
+ * The action row outlines the refusal and fills the primary action when
+ * present. It has no text links. A switch countdown opens the picker from
+ * the destination chip. For a wait countdown or the waiting card,
  * the picker IS the filled button, "Choose another model…".
  *
- * There is no hide control (clutter cuts, 2026-09-27): the card leaves when
- * the countdown ends, the user answers, or routing settles.
+ * There is no hide control. The card leaves when the countdown ends,
+ * the user answers, or routing settles.
  */
 export type RoutingCardState =
   | { readonly kind: "countdown"; readonly pending: PendingFallback }
@@ -380,7 +377,7 @@ function countdownActionNote(input: {
  * move with it", "1 other chat in this task is also switching". What a switch
  * does to the session is the picker footer's sentence, and that the
  * destination can be changed is the chip's own affordance, so neither is
- * repeated here (clutter cuts, 2026-09-27). With no count to state the line is
+ * repeated here. With no count to state the line is
  * not drawn at all. The clauses are the announcer's too
  * (`routingCountdownCountClauses`).
  */
@@ -576,8 +573,7 @@ function DrainBar({ fraction }: { readonly fraction: number }) {
 
 /**
  * One short sentence: what happens and when - for a wait, until when too
- * ("Waiting until 3:21 am starts in 14s"), which is where the wait's clock
- * badge used to sit.
+ * ("Waiting until 3:21 am starts in 14s").
  *
  * `choosing` says "paused" only because the HOST granted it - the frame says
  * `choosing` - never on the click.
@@ -798,7 +794,6 @@ function WaitingRoutingCard({
         onOpenSettings={openSettings}
       />
       <WaitingHeadline deadline={pending.deadline} />
-      {/* The tuple alone says what resumes. */}
       <RouteLine>
         <RouteTupleChip tuple={tuple} peer={null} end="single" />
       </RouteLine>
@@ -806,11 +801,7 @@ function WaitingRoutingCard({
         text={joinCostClauses([queuedWaitingClause(pending.queuedItemsMoving)])}
       />
       <RoutingActionRow note={canAct ? null : RECONNECTING_LABEL}>
-        {/*
-         * The filled button is the picker here, and this is the one card where
-         * the picker has a button: waiting is passive, so the only productive
-         * thing to do is leave, and there is no destination chip to click.
-         */}
+        {/* Waiting has no destination chip, so the button opens the picker. */}
         <RoutingDestinationPicker
           entry={{ kind: "waiting", pending }}
           triggerLabel={CHOOSE_ANOTHER_MODEL_LABEL}
@@ -889,9 +880,8 @@ function WaitingHeadline({ deadline }: { readonly deadline: number | null }) {
  * where it started, and switching back moves the queued messages too, which
  * the cost line counts when there are any.
  *
- * Two answers (clutter cuts, 2026-09-27): "Switch back", and "Stay on …",
- * which dismisses this offer. The per-chat "Don't ask for this chat" is gone
- * from this card; its host action stays for older clients.
+ * “Switch back” returns to the preferred account. “Stay on …” dismisses the
+ * offer. The host still supports per-chat opt-out for older clients.
  */
 function ReturnRoutingCard({
   offer,
@@ -1095,8 +1085,7 @@ const TONE_TEXT: Readonly<Record<RoutingTone, string>> = {
 /**
  * Cause · the account that failed · gear. Nothing else lives up here.
  *
- * The gear opens this chat's host's routing settings, once, where the card
- * used to carry a "Model routing" link twice. It is never disabled, not even
+ * The gear opens routing settings for the chat's host and stays enabled
  * for a reader who cannot steer the chat: reading the settings steers nothing.
  */
 function RoutingStatusLine({
@@ -1160,7 +1149,6 @@ function RoutingStatusLine({
   );
 }
 
-/** Only when something is true; hidden otherwise. */
 function RoutingCostLine({ text }: { readonly text: string | null }) {
   if (text === null) return null;
   return (

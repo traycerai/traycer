@@ -141,7 +141,6 @@ describe("<ModelRowsState /> catalog and model failure report actions", () => {
     expect(reportButton.closest('[role="option"]')).toBeNull();
     expect(reportButton.closest('[aria-disabled="true"]')).toBeNull();
     expect(reportButton.hasAttribute("disabled")).toBe(false);
-    // The option row itself is still present, describing the same failure.
     expect(
       screen.getByRole("option", { name: "Couldn't load providers" }),
     ).toBeTruthy();

@@ -42,7 +42,6 @@ export const HOST_NOT_SERVICE_RUN_CODE = "E_HOST_NOT_SERVICE_RUN";
  */
 export type ServiceTaskNotOwnedReason = "other-owner" | "unconfirmed";
 
-/** Another account's task. */
 export const SERVICE_TASK_NOT_OWNED_MESSAGE =
   "The Traycer Host task on this PC is owned by another Windows user, so Traycer can't run a background host for you here. Connect to a remote host, or ask that user to remove Traycer from their account first.";
 /**
@@ -53,10 +52,8 @@ export const SERVICE_TASK_NOT_OWNED_MESSAGE =
 export const SERVICE_TASK_OWNER_UNCONFIRMED_MESSAGE =
   "Traycer couldn't confirm that the Traycer Host task on this PC belongs to your Windows account, so it left the task alone. Try again, or run `traycer host doctor`.";
 
-/** A removal that finished this account's teardown beside another's task. */
 export const SERVICE_TASK_LEFT_IN_PLACE_MESSAGE =
   "The Traycer Host task on this PC is owned by another Windows user, so it was left in place; everything of yours was removed.";
-/** The same, beside a task whose owner could not be confirmed. */
 export const SERVICE_TASK_OWNER_UNCONFIRMED_LEFT_IN_PLACE_MESSAGE =
   "Traycer couldn't confirm that the Traycer Host task on this PC belongs to your Windows account, so it left the task in place; everything of yours was removed.";
 
@@ -83,7 +80,6 @@ export function serviceTaskNotOwnedMessage(
     : SERVICE_TASK_OWNER_UNCONFIRMED_MESSAGE;
 }
 
-/** What a removal that left the task in place says. */
 export function serviceTaskLeftInPlaceMessage(
   reason: ServiceTaskNotOwnedReason,
 ): string {
@@ -92,7 +88,6 @@ export function serviceTaskLeftInPlaceMessage(
     : SERVICE_TASK_OWNER_UNCONFIRMED_LEFT_IN_PLACE_MESSAGE;
 }
 
-/** Whether an outcome's message is either reason's not-owned notice. */
 export function isServiceTaskNotOwnedMessage(message: string): boolean {
   return (
     message === SERVICE_TASK_NOT_OWNED_MESSAGE ||

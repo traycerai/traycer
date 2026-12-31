@@ -177,7 +177,6 @@ class MockStreamSession implements IStreamSession {
     this.statusChangeHandler = handler;
   }
 
-  /** Never negotiates: this fake exercises no version-dependent path. */
   getNegotiatedSchemaVersion(): SchemaVersion | null {
     return this.negotiatedVersion;
   }
@@ -397,7 +396,6 @@ describe("host notifications store", () => {
       const revision =
         useHostNotificationsStore.getState().liveLifecycleRevision;
 
-      // Successful first page with remaining cursor still marks loaded-once.
       useHostNotificationsStore
         .getState()
         .mergeUnreadRecentPage(
@@ -416,7 +414,6 @@ describe("host notifications store", () => {
         chronologicalCursor(90, "page-1"),
       );
 
-      // applySnapshot clears the flag for a fresh Unread-only session.
       applySimpleSnapshot({
         entries: [entry("fresh", 200, null)],
         summary: { unreadCount: 1, attentionCount: 0 },
@@ -434,7 +431,6 @@ describe("host notifications store", () => {
       const nextRevision =
         useHostNotificationsStore.getState().liveLifecycleRevision;
 
-      // Successful terminal page (null nextCursor) also marks loaded-once.
       useHostNotificationsStore
         .getState()
         .mergeUnreadRecentPage([entry("last", 50, null)], null, {
@@ -772,7 +768,6 @@ describe("host notifications store", () => {
     expect(state.recentCursor).not.toEqual(
       chronologicalCursor(50, "stale-page"),
     );
-    // markReadLocally is epoch-guarded: stale epoch is a no-op.
     useHostNotificationsStore
       .getState()
       .markReadLocally(["fresh"], 250, staleEpoch);
@@ -1405,8 +1400,7 @@ describe("host notifications store", () => {
     expect(after.unreadRecentStatus).toBe("idle");
   });
 
-  // These three reproduce the exact ABA collision from the read-only
-  // repro: a page-request token is captured, `reset()` fires, and a fresh
+  // A page request captures a token, reset() runs, and a fresh
   // snapshot lands whose epoch/revision would equal the captured token again
   // if the counters were zeroed by reset. Because both counters are
   // monotonic across the store's entire lifetime (never reset to 0), the

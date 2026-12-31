@@ -1,25 +1,14 @@
 import { useSyncExternalStore } from "react";
 
-/**
+/*
  * A LEAF, and it has to stay one: `react` is the only thing this module may
  * import.
  *
- * Every jsdom suite resets this set from `__tests__/test-browser-apis.ts`, so
- * whatever this file imports is dragged into the setup of ~1950 test files -
- * and both ways that can go were paid for in a single round. Imported EAGERLY,
- * a module reached from here is evaluated before the test file, and it keeps
- * the REAL binding for every dependency that file later `vi.mock`s: reaching
- * `landing-browser-presentation` for the cap below pulled in
- * `use-landing-browser-reconciliation`, whose suite's `desktop-window-id` mock
- * then stopped applying. Imported LAZILY from the reset hook instead, the same
- * graph is evaluated during TEARDOWN, where a suite's partial `vi.mock` of
- * anything inside it throws for a missing export - which is how one file-edit
- * recovery suite started failing on a `@/lib/persist` constant it has never
- * heard of.
- *
- * So the cap lives HERE rather than beside the selector that also reads it.
- * `landing-browser-open-reservations-leaf.test.ts` enforces the property; a
- * comment alone would not have survived either of those two attempts.
+ * Every jsdom suite resets reservations from test-browser-apis.ts. Eager
+ * imports can bind real dependencies before vi.mock runs. Lazy imports in
+ * teardown can encounter partial mocks with missing exports. Keep the cap
+ * here to avoid importing the selector's dependencies. The leaf test in
+ * landing-browser-open-reservations-leaf.test.ts enforces this boundary.
  */
 
 /**
@@ -56,30 +45,12 @@ export interface LandingBrowserOpenHold {
  * The devices this window holds a browser stream for on account of an
  * unanswered open, and the ONE place that set is decided.
  *
- * Two properties, and both were learned the hard way.
+ * Both openers must check capacity and reserve synchronously. Two opens
+ * in one React batch can see the same stale state or separate refs and
+ * both claim the last stream. The selector reads this same set.
  *
- * ATOMIC. Admission has to hold across BOTH openers, so `reserve` decides and
- * records in one synchronous step. The chooser tested a rendered prop and the
- * popup queue tested a ref written in an effect, so two `open()` calls in one
- * React batch each read a value the other had not changed, both passed the
- * budget check, and an accepted open then lost its coordinator. Neither a
- * fresher ref nor a ref per opener closes that - both still read a pre-batch
- * value inside one act. Hence module state rather than React state: no await
- * and no render sits between deciding a host fits and recording that it does.
- *
- * OWNED PER ASK, which a count could never be. A count can say a device holds
- * nothing; it can never say whether the release in hand belongs to the ask that
- * took the hold. The case that proves it: a popup is in flight when the panel
- * unmounts, cleanup releases that ask and clears its queue, the panel remounts
- * and a new ask takes a fresh hold on the SAME device - and then the old
- * mutation answers. Its options-level `onSettled` is copied onto the Mutation
- * when it is built, so it runs with the observer long gone, and a release keyed
- * by host decremented the LIVE hold. Releasing the object instead makes that
- * settle a no-op, because the hold it carries is no longer in the set.
- *
- * It is also the SINGLE source the selector reads. The mutation cache and the
- * popup queue used to be consulted beside it, and two sources that agree by
- * argument are what this class of defect has been made of.
+ * Release by hold identity so a late or repeated settlement cannot remove a
+ * newer request's hold on the same device.
  *
  * Several holds per device are ordinary - a page raising popups faster than the
  * device answers, or the chooser opening on a device a page is also raising on.

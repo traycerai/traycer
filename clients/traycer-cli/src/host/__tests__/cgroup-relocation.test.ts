@@ -216,11 +216,8 @@ describe("findHostUnitCgroup", () => {
     expect(findHostUnitCgroup("")).toBeNull();
   });
 
-  // Ablation: in `findHostUnitCgroup`, change `if (unit !== null) return { unit, path };`
-  // to `return { unit, path };` unconditionally inside the loop (i.e. return
-  // after the FIRST candidate line regardless of match) → the hybrid test
-  // above fails because the bare `0::/` first line short-circuits before the
-  // v1 `name=systemd` line is ever checked.
+  // Returning on the first candidate would miss the v1 systemd unit after
+  // the bare 0::/ in the hybrid test above.
 });
 
 describe("relocationArgv", () => {
@@ -265,11 +262,6 @@ describe("relocationArgv", () => {
       "update",
     ]);
   });
-
-  // Ablation: in `relocationArgv`, change the packaged branch to
-  // `[run.execPath, ...run.argv.slice(1)]` (the doubled binary token) → the
-  // packaged test above fails: it would see `/slot/traycer` twice at the
-  // front of the argv instead of once.
 });
 
 describe("relocateOutOfHostCgroupIfNeeded", () => {
@@ -386,10 +378,6 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
     expect(
       call?.args.some((arg) => arg.startsWith("--expand-environment")),
     ).toBe(false);
-
-    // Ablation: in `runInTransientScope`, drop `detached: true` from the
-    // spawn options → this test fails: `call?.options.detached` is
-    // `undefined` instead of `true`.
   });
 
   it("forwards a non-zero exit code from a CLI that acknowledged - one result, no second envelope", async () => {
@@ -418,9 +406,6 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
     await expect(
       relocateOutOfHostCgroupIfNeeded("host update", {}),
     ).resolves.toEqual({ kind: "completed", exitCode: 1 });
-
-    // Ablation: in `runInTransientScope`, change `resolve(code ?? 1)` to
-    // `resolve(code ?? 0)` → this test fails (expects 1, gets 0).
   });
 
   it("rejects when systemd-run starts and exits WITHOUT the child ever acknowledging", async () => {
@@ -454,11 +439,7 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
     // And it is NOT reported as a successful relocation.
     expect(loggerMock.info).not.toHaveBeenCalled();
 
-    // Ablation: in `runInTransientScope`'s `settle`, replace everything after
-    // the `if (!exited) return` guard with an unconditional
-    // `resolve(exitCode ?? 1)` → this test fails: the call resolves
-    // `{kind:"completed", exitCode:1}` and the caller silently exits 1 with no
-    // error envelope, which is the bug this pin exists for.
+    // Without an acknowledgement, exit 1 alone would hide the error envelope.
   });
 
   it("resolves when the ack arrives AFTER the process exit - Bun does not drain fd 3 before it reports the child gone", async () => {
@@ -490,13 +471,6 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
       "relocated host-stopping command into a transient scope",
       { command: "host update", unit: "ai.traycer.host.service" },
     );
-
-    // Ablation: in `runInTransientScope`, decide on the child's `close` event
-    // alone again - `child.once("close", (code) => acknowledged ? resolve(code
-    // ?? 1) : reject(relocationNeverStarted(...)))`, with the fake emitting
-    // `close` in place of `exit` - → this test fails: the ack has not been
-    // delivered yet at that point, so a completed command is rejected as one
-    // that never started.
   });
 
   it("forwards SIGINT to the relocated child's PROCESS GROUP (-pid), and disposes the listener once settled", async () => {
@@ -528,10 +502,7 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
     // Spied BEFORE emitting: an unspied call would signal this test runner's
     // own process group.
     const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
-    // Settling the fake child lives in its own `finally`-reached step: if an
-    // assertion above throws, the relay's listener must still be disposed of
-    // before this test ends, or it leaks into every test that runs after -
-    // exactly what happened while running this round's ablation.
+    // Settle in finally so failed assertions cannot leak relay listeners.
     let settled = false;
     const settle = async (): Promise<void> => {
       if (settled) return;
@@ -561,10 +532,6 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
       await settle();
       killSpy.mockRestore();
     }
-
-    // Ablation: in `relayInterruptSignal`, change `process.kill(-pid,
-    // "SIGINT")` to `process.kill(pid, "SIGINT")` → this test fails:
-    // `killSpy` is called with the positive pid instead of `-pid`.
   });
 
   it("does NOT forward SIGTERM - unconditionally, because the likeliest sender is the host unit's own stop and relaying that would kill the update the child was sent away to finish", async () => {
@@ -591,11 +558,7 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
     await Promise.resolve();
 
     const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
-    // Settling the fake child lives in its own `finally`-reached step, same
-    // as the SIGINT test above: if an assertion throws (as the ablation for
-    // THIS test is designed to make happen), the promise must still be
-    // driven to completion, or this test's own relay listeners leak into
-    // every test that runs after it.
+    // Settle in finally so failed assertions cannot leak relay listeners.
     let settled = false;
     const settle = async (): Promise<void> => {
       if (settled) return;
@@ -621,13 +584,6 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
       await settle();
       killSpy.mockRestore();
     }
-
-    // Ablation (§ablation table): reinstate a SIGTERM listener/forwarding in
-    // `relayInterruptSignal` → this test reddens on the FIRST assertion
-    // (`listenerCount("SIGTERM")` grows by one the moment the relay
-    // installs), before the emitted-signal assertion even runs. Once the
-    // isolation fix above is in place, THIS is the only test that reddens -
-    // the "no pid" test below must not be collateral damage any more.
   });
 
   it("a child with no pid installs no relay - process.kill is never called", async () => {
@@ -695,10 +651,7 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
     }
     expect(caught).toMatchObject({ code: "E_SERVICE_CONTROL_FAILED" });
 
-    // Ablation: in `runInTransientScope`, change the `error` handler's
-    // `reject(relocationFailed(...))` to `resolve(0)` → this test fails: the
-    // relocation reports `{kind:"completed", exitCode:0}`, so a `systemd-run`
-    // that never existed is recorded as a command that ran and succeeded.
+    // A failed systemd-run spawn must never count as a successful command.
   });
 
   it("resolves on a late ack without waiting for the ack channel to end", async () => {
@@ -750,10 +703,6 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
       relocateOutOfHostCgroupIfNeeded("host service install", {}),
     ).resolves.toEqual({ kind: "completed", exitCode: 0 });
     expect(spawnMocks.recorded).toHaveLength(1);
-
-    // Ablation: remove the `"host service install"` entry from
-    // `HOST_STOPPING_COMMANDS` → this test fails on the first assertion and
-    // the relocation resolves `not-needed` without spawning.
   });
 
   it("host maintenance-lease is deliberately NOT in HOST_STOPPING_COMMANDS: its caller shares its cgroup, so the guard's refusal is the right outcome", async () => {
@@ -774,10 +723,6 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
       relocateOutOfHostCgroupIfNeeded("host maintenance-lease", {}),
     ).resolves.toEqual({ kind: "not-needed" });
     expect(spawnMocks.recorded).toHaveLength(0);
-
-    // Ablation: add `["host maintenance-lease", ALWAYS_STOPS]` to the map →
-    // this test fails on the first assertion, and the relocation spawns
-    // `systemd-run` for a lease whose caller is about to die with the host.
   });
 
   it("does nothing for a command outside HOST_STOPPING_COMMANDS, even inside a host unit", async () => {
@@ -790,10 +735,7 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
     ).resolves.toEqual({ kind: "not-needed" });
     expect(spawnMocks.recorded).toHaveLength(0);
 
-    // Ablation: in `cgroup-relocation.ts`, add
-    // `"agent turn-ended-from-hook"` to `HOST_STOPPING_COMMANDS` → this test
-    // fails: the relocation would spawn `systemd-run` for a command that is
-    // supposed to die with its host agent process.
+    // This hook must exit with its host agent.
   });
 
   it("does nothing when TRAYCER_CLI_RELOCATED is already set, even inside a host unit", async () => {
@@ -842,11 +784,6 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
     });
     // The refusal happens before anything is started.
     expect(spawnMocks.recorded).toHaveLength(0);
-
-    // Ablation: in `relocateOutOfHostCgroupIfNeeded`, delete the
-    // `assertArgvSurvivesSystemdRun(argv, commandPath, inside);` call → this
-    // test fails: the relocation spawns and hands the dollar-bearing path to
-    // systemd-run.
   });
 
   it("relocates normally when no composed argument contains a dollar sign", async () => {
@@ -883,10 +820,6 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
       details: { path: "/proc/self/cgroup" },
     });
     expect(spawnMocks.recorded).toHaveLength(0);
-
-    // Ablation: in `readHostUnitCgroup`, replace the `throw cliError(...)` in
-    // the catch with `return null` → this test fails: EACCES resolves
-    // `not-needed` and the command runs in the cgroup that is about to kill it.
   });
 
   it("REFUSES an ABSENT /proc/self/cgroup (ENOENT, ENOTDIR) - absence says where we cannot look, not where we are", async () => {
@@ -905,12 +838,6 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
       });
     }
     expect(spawnMocks.recorded).toHaveLength(0);
-
-    // Ablation: in `readHostUnitCgroup`, add `if (absent) return null;` right
-    // after `const absent = isAbsentPath(cause);` (the pre-#1755-follow-up
-    // behaviour) → this test fails: both errnos resolve `not-needed` and the
-    // command runs inside the cgroup its own stop is about to kill, while the
-    // EACCES test above stays green.
   });
 
   // The four commands whose reachability now depends on the parsed options,
@@ -944,12 +871,6 @@ describe("relocateOutOfHostCgroupIfNeeded", () => {
         }),
       ).resolves.toEqual({ kind: "not-needed" });
       expect(spawnMocks.recorded).toHaveLength(0);
-
-      // Ablation (§4): in `HOST_STOPPING_COMMANDS`, change the `host install`
-      // entry from `(options) => options.serviceRegister !== false` to
-      // `ALWAYS_STOPS` → this test fails: the `$` in `--from` now reaches
-      // `assertArgvSurvivesSystemdRun` and the call rejects with
-      // `E_SERVICE_CONTROL_FAILED` instead of resolving `not-needed`.
     });
 
     it("host install without --no-service-register still relocates (positive control)", async () => {
@@ -1063,10 +984,6 @@ describe("acknowledgeRelocationEntry", () => {
   it("writes nothing on an ordinary run - fd 3 belongs to whoever launched us", () => {
     acknowledgeRelocationEntry();
     expect(mocks.ackWrites).toEqual([]);
-
-    // Ablation: in `acknowledgeRelocationEntry`, drop the
-    // `TRAYCER_CLI_RELOCATED` early return → this test fails, and the CLI
-    // would write a stray byte into whatever fd 3 is on every ordinary run.
   });
 
   it("swallows a failed write - an older parent leaves no pipe on fd 3 (EBADF)", () => {
@@ -1081,10 +998,7 @@ describe("acknowledgeRelocationEntry", () => {
     const eio = Object.assign(new Error("write EIO"), { code: "EIO" });
     expect(() => process.stdout.emit("error", eio)).not.toThrow();
 
-    // Ablation: in `acknowledgeRelocationEntry`, remove the
-    // `process.stdout.on("error", ignore);` line → this test fails: an
-    // unhandled 'error' event on a stream throws, which would kill the
-    // update at exactly the moment relocation exists to survive.
+    // An unhandled stream error would kill the update when the PTY closes.
   });
 
   it("swallows an EIO write on stderr without throwing", () => {
@@ -1092,10 +1006,6 @@ describe("acknowledgeRelocationEntry", () => {
     acknowledgeRelocationEntry();
     const eio = Object.assign(new Error("write EIO"), { code: "EIO" });
     expect(() => process.stderr.emit("error", eio)).not.toThrow();
-
-    // Ablation: in `acknowledgeRelocationEntry`, remove the
-    // `process.stderr.on("error", ignore);` line → this test fails the same
-    // way as its stdout twin above.
   });
 });
 
@@ -1166,10 +1076,6 @@ describe("assertNotInsideHostUnit", () => {
       code: "E_SERVICE_CONTROL_FAILED",
     });
 
-    // Ablation: in `assertNotInsideHostUnit`, add an early
-    // `if (process.env.TRAYCER_CLI_RELOCATED) return;` before the cgroup
-    // re-read → this test fails: the guard would resolve instead of
-    // throwing, defeating the entire point of the second line of defence
-    // (a relocation that silently did nothing would go undetected).
+    // Recheck membership because relocation may silently do nothing.
   });
 });

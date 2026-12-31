@@ -58,8 +58,7 @@ describe("pane corridor geometry", () => {
 
   describe("the corridor is inert", () => {
     it("resolves the former nearest-edge fallback region to corridor", () => {
-      // Midway between the edge band and the centre box on a wide pane: under
-      // the old rule this fell back to the nearest edge and committed a SPLIT.
+      // Sample the gap between the edge band and the centre box on a wide pane.
       const w = 714;
       const h = 689;
       const x = paneEdgeBandPx(w) + 40;

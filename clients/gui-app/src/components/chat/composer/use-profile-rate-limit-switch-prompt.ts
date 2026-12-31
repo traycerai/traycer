@@ -288,18 +288,10 @@ function warningProjection(input: {
         : matchingScopes
             .map((scope) => `${scope.family ?? ""}\u0000${scope.severity}`)
             .toSorted(),
-      // Destination identity: each destination contributes {profileId,
-      // recommended} rather than mere membership in the selectable set. A
-      // probe that proves an unknown destination strictly better flips its
-      // `recommended` flag false -> true, changing the key and re-arming the
-      // dismissal - the banner just gained a confident one-click switch. A
-      // probe that instead proves it known-but-not-better only drops the
-      // destination out of the selectable set; `recommended` was false and
-      // stays false, so the key is unchanged - no fresh warning episode, and
-      // (because the composer keys the banner by this key) no remount to
-      // re-arm the banner's single automatic probe onto the next unknown
-      // profile. A destination that appears or disappears entirely still
-      // changes the array and re-arms, as before.
+      // Changes to destination membership or recommendation re-arm dismissal.
+      // A probe can rule out an unknown destination without changing its
+      // recommendation. Keep the key stable then to avoid remounting the
+      // banner and automatically probing the next unknown profile.
       destinations
         .map(
           (destination) =>
@@ -350,11 +342,7 @@ function warningProjection(input: {
  * row resolves to, and any other profile's is gated by every family
  * (`useProfileRoutedModels`).
  *
- * `client` is caller-resolved rather than looked up internally, so each
- * surface can scope the read to the host it actually cares about (e.g. the
- * chat composer's tab host vs. a future landing composer's default host) -
- * mirrors `useResolvedSeededProfileId`'s identical `client` parameter.
- * `hostId` names that same host.
+ * Resolve client and hostId for the same host at the calling surface.
  */
 export function useProfileRateLimitSwitchPrompt(input: {
   readonly harnessId: GuiHarnessId;

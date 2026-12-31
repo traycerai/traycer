@@ -118,6 +118,7 @@ import {
   setShowArchived,
   setWorking,
   thread,
+  worker,
 } from "./task-panel-bots-list-test-fixture";
 
 vi.mock("@tanstack/react-virtual", async (importOriginal) =>
@@ -257,18 +258,6 @@ const SEED = [
 ];
 
 const WORKER_IDS = ["w1", "w2", "w2x", "w3", "b1", "r1", "g1"];
-
-function worker(id: string, parentId: string | null, updatedAt: number) {
-  return chatProjection(id, {
-    title: `Worker ${id}`,
-    userId: OWNER,
-    hostId: HOST,
-    chatKind: "agent",
-    parentId,
-    updatedAt,
-    createdAt: 1,
-  });
-}
 
 function startedThread(
   id: string,
@@ -1885,6 +1874,7 @@ describe("the Bots panel lists bots, threads and workers", () => {
               revealActive={false}
               arrange={null}
               regionRef={null}
+              ordering={null}
             />
           </div>
         </ShowWorkersContext>
@@ -1900,46 +1890,57 @@ describe("the Bots panel lists bots, threads and workers", () => {
     expect(document.activeElement).toBe(title);
   });
 
-  it("hands focus to a surviving worker disclosure when its title becomes disabled", async () => {
-    mountBotsList([
-      bot("moving-bot", 900),
-      worker("moving-worker", "moving-bot", 800),
-      worker("moving-child", "moving-worker", 700),
-    ]);
-    act(() =>
-      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
-    );
-    const user = userEvent.setup();
-    const title = screen.getByRole("button", { name: "Worker moving-worker" });
-    const arrow = screen.getByRole("button", {
-      name: /workers of Worker moving-worker/,
-    });
-    await user.click(title);
-    expect(document.activeElement).toBe(title);
+  it.each([
+    {
+      control: "disclosure",
+      under: [worker("moving-child", "moving-worker", 700)],
+      name: "Show workers of Worker moving-worker",
+    },
+    {
+      control: "…",
+      under: [],
+      name: "Worker actions for Worker moving-worker",
+    },
+  ])(
+    "hands focus to a worker's own $control when its title becomes disabled",
+    async ({ under, name }) => {
+      mountBotsList([
+        bot("moving-bot", 900),
+        worker("moving-worker", "moving-bot", 800),
+        worker("next-worker", "moving-bot", 750),
+        ...under,
+      ]);
+      act(() =>
+        useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+      );
+      const user = userEvent.setup();
+      const title = screen.getByRole("button", {
+        name: "Worker moving-worker",
+      });
+      const control = screen.getByRole("button", { name });
+      await user.click(title);
+      expect(document.activeElement).toBe(title);
 
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error("task list is not warm");
-    const chat = handle.store.getState().chats.byId["moving-worker"];
-    act(() => {
-      handle.store.setState((state) => ({
-        chats: {
-          ...state.chats,
-          byId: {
-            ...state.chats.byId,
-            "moving-worker": { ...chat, pendingMove: true },
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error("task list is not warm");
+      const chat = handle.store.getState().chats.byId["moving-worker"];
+      act(() => {
+        handle.store.setState((state) => ({
+          chats: {
+            ...state.chats,
+            byId: {
+              ...state.chats.byId,
+              "moving-worker": { ...chat, pendingMove: true },
+            },
           },
-        },
-      }));
-    });
+        }));
+      });
 
-    expect(title.hasAttribute("disabled")).toBe(true);
-    expect(
-      screen.getByRole("button", {
-        name: /workers of Worker moving-worker/,
-      }),
-    ).toBe(arrow);
-    expect(document.activeElement).toBe(arrow);
-  });
+      expect(title.hasAttribute("disabled")).toBe(true);
+      expect(screen.getByRole("button", { name })).toBe(control);
+      expect(document.activeElement).toBe(control);
+    },
+  );
 
   it("lists a thread with an empty title as New thread, with or without an anchor message", () => {
     mountBotsList([

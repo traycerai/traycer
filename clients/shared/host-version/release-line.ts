@@ -163,15 +163,8 @@ export function isPreReleaseVersion(version: string): boolean {
  * host as "yanked". Production feeds never carry the shape, so the exemption
  * is inert there.
  *
- * WHY THIS IS A SEPARATE PREDICATE and not that exemption folded into
- * {@link isPreReleaseVersion}. It was folded in, and the exemption then
- * applied to EVERY caller — including a user who typed
- * `--no-include-pre-releases` explicitly, who kept receiving every
- * `-staging.*` row while the JSON and human output both reported that
- * pre-releases had been excluded. The exemption exists to keep an UNSTATED
- * default useful, so it belongs to the question about the default and nowhere
- * else. An explicit exclusion is an instruction, not a default to be improved
- * on.
+ * Keep this exemption separate from {@link isPreReleaseVersion} so an
+ * explicit `--no-include-pre-releases` also excludes staging builds.
  */
 export function isHiddenFromDefaultCatalog(version: string): boolean {
   return isPreReleaseVersion(version) && !isCanonicalStagingVersion(version);
@@ -188,13 +181,9 @@ export function isHiddenFromDefaultCatalog(version: string): boolean {
  * line" would let the beta follow the line's RCs and stable — exactly the
  * broadening the canonical predicate exists to prevent.
  *
- * MODULE-PRIVATE. It was exported for a caller that never materialized: every
- * consumer across the CLI, Desktop main, and the GUI asks `isSameReleaseLine`
- * instead. Keeping it public would publish a bare string whose only correct
- * use is equality against another line from this same function — an
- * invitation to compare cores by hand, which is how `2.0.0-beta.1` ends up on
- * the `2.0.0` line. Export it again only alongside a real caller that
- * genuinely needs to tell "different line" from "cannot classify".
+ * Keep the line private to prevent hand comparisons of cores. Expose it
+ * only if callers must distinguish different lines from versions that
+ * cannot be classified, including valid betas.
  */
 function hostReleaseLine(version: string): HostReleaseLine | null {
   const canonical = canonicalReleaseCandidateLine(version);

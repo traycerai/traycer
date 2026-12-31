@@ -31,9 +31,7 @@ import { LATE_WORD_WAIT_MS } from "@/lib/voice/utterance-boundary";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 type Step =
-  /** What the person says. */
   | { readonly person: string }
-  /** What the voice says. */
   | { readonly voice: string }
   /** The bot says this to the person, and the voice is given it. */
   | { readonly reply: string }

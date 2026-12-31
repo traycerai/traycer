@@ -172,10 +172,8 @@ function watchAttempts(): Attempts {
   const spawn = getEpicRuntimeWorkerFactoryOverride();
   assertTestFixture(spawn, "expected an installed worker factory");
   let prepares = 0;
-  let commits = 0;
   const commitUpdates: (Uint8Array | null)[] = [];
   let waiting: ((release: () => void) => void) | null = null;
-  let holding = false;
   let held = 0;
   const unanswered = new Set<number>();
   __setEpicRuntimeWorkerFactoryForTests(() => {
@@ -197,7 +195,6 @@ function watchAttempts(): Attempts {
           prepared.add(message.callId);
         }
         if (message.call.request.admission === "commit") {
-          commits += 1;
           commitUpdates.push(message.call.request.update);
         }
       },
@@ -209,12 +206,10 @@ function watchAttempts(): Attempts {
               ? frame.callId
               : undefined;
           if (
-            holding &&
             waiting !== null &&
             answered !== undefined &&
             prepared.has(answered)
           ) {
-            holding = false;
             const notify = waiting;
             waiting = null;
             held += 1;
@@ -233,19 +228,17 @@ function watchAttempts(): Attempts {
   });
   const attempts: Attempts = {
     prepares: () => prepares,
-    commits: () => commits,
+    commits: () => commitUpdates.length,
     commitUpdates: () => commitUpdates,
     nextPrepare: () =>
       new Promise((resolve) => {
-        holding = true;
         waiting = resolve;
       }),
     passThrough: () => {
-      holding = false;
       waiting = null;
     },
     unanswered: () => unanswered.size,
-    holding: () => holding || held > 0,
+    holding: () => waiting !== null || held > 0,
   };
   watching = attempts;
   return attempts;

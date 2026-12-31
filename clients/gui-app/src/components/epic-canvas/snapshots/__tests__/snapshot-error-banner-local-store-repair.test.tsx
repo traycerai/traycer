@@ -34,11 +34,9 @@ import { useEndedSandboxHostsStore } from "@/stores/sandboxes/ended-sandbox-host
  * `SnapshotGate` in `snapshot-loading-context.tsx` sits outside it too.
  *
  * So the hook behind the rebind button may not read `useTabHostClient()`:
- * `useTabHostId()` THROWS outside the provider, which took down the one screen
- * whose entire purpose is to offer the recovery. Only the host TRANSPORT is
- * faked below - the hook's own host resolution (`useEpicSessionHostId`, whose
- * context legitimately reads `null` here) runs for real, which is where the
- * crash occurred.
+ * `useTabHostId()` throws outside the provider. The test supplies the
+ * session host through a mock of `useEpicSessionHostId` and fakes the
+ * transport without mounting a tab host.
  */
 
 const updates = vi.hoisted(() => ({
@@ -376,8 +374,7 @@ describe("SnapshotErrorBanner", () => {
   it("withholds the rebind action from a session host that does not advertise host.rebindLocalStore", () => {
     // The error still arrives - `LOCAL_STORE_UNAVAILABLE` rides
     // `epic.subscribe` - but the repair RPC is an independently negotiated
-    // optional unary. RED before the fix: the button rendered and confirming
-    // dispatched an unsupported RPC, leaving only an error toast.
+    // optional unary.
     renderBannerForError(LOCAL_STORE_ERROR, HOST_WITHOUT_REBIND);
 
     expect(screen.queryByTestId("local-store-rebind")).toBeNull();

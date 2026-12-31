@@ -71,8 +71,6 @@ export function openCanvasPage(): CanvasPage | null {
   const viewport = page.createElement("meta");
   viewport.name = "viewport";
   page.head.append(viewport);
-  // The page is told how wide it is; the native side shows it in a smaller
-  // view, and WebKit scales it down to fit, as low as a sharpness goes.
   const layOut = (): void => {
     viewport.content = `width=${window.innerWidth}, minimum-scale=0.1, maximum-scale=1, user-scalable=no, viewport-fit=cover`;
   };

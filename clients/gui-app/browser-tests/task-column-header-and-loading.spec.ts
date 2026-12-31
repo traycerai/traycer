@@ -922,6 +922,9 @@ test("Collapse all closes stored worker rows while the bot inventory is loading"
   await bots.getByTestId("task-panel-bots-filter").click();
   await page.getByRole("menuitemcheckbox", { name: "Show workers" }).click();
   await page.keyboard.press("Escape");
+  // A closing menu hands focus back to its button once it has faded out. Until
+  // then, that takes the keys `fill` sends to the search box.
+  await expect(bots.getByTestId("task-panel-bots-filter")).toBeFocused();
   await expect(bots.getByTestId("task-panel-worker-row")).toBeVisible();
 
   await page.evaluate(() =>
@@ -947,6 +950,7 @@ test("Collapse all closes stored worker rows while the bot inventory is loading"
     page.getByRole("menuitem", { name: "Collapse all" }),
   ).toHaveAttribute("aria-disabled", "true");
   await page.keyboard.press("Escape");
+  await expect(bots.getByTestId("task-panel-bots-more")).toBeFocused();
   await page.evaluate(() => window.__taskColumnProbe?.answerBots("rows"));
   await search.fill("");
   await expect(bots.getByText("Release helper", { exact: true })).toBeVisible();

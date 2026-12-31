@@ -116,9 +116,7 @@ describe("a line in the bell whose change can't be opened", () => {
 
       await user.click(line);
 
-      expect(
-        await screen.findByRole("tab", { name: /^History/, selected: true }),
-      ).toBeTruthy();
+      await screen.findByRole("tab", { name: /^History/, selected: true });
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(
         screen.getByRole<HTMLInputElement>("searchbox", {
@@ -161,14 +159,8 @@ describe("a line in the bell whose change can't be opened", () => {
     );
 
     const skill = await screen.findByRole("dialog", { name: "migrations" });
-    expect(
-      await within(skill).findByRole("button", {
-        name: /Tightened the steps/,
-      }),
-    ).toBeTruthy();
-    expect(
-      within(skill).getByRole("tab", { name: "History", selected: true }),
-    ).toBeTruthy();
+    await within(skill).findByRole("button", { name: /Tightened the steps/ });
+    within(skill).getByRole("tab", { name: "History", selected: true });
   });
 
   it("shows no other change while the skill's History is being read, and where that read fails says so with Retry in a window that stays", async () => {

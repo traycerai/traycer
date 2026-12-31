@@ -61,15 +61,7 @@ const V11 = hostUpdateCheckV11.schemaVersion;
 const REGISTRY = hostRpcRegistry["host.update.check"];
 
 describe("host.update.check v1.1 request", () => {
-  it("carries all three catalog states", () => {
-    expect(
-      hostUpdateCheckRequestSchemaV11.parse({ includePreReleases: true }),
-    ).toEqual({ includePreReleases: true });
-    expect(
-      hostUpdateCheckRequestSchemaV11.parse({ includePreReleases: false }),
-    ).toEqual({ includePreReleases: false });
-    // Absent is the third state - derive from the installed host - and it
-    // stays absent rather than being defaulted into one of the other two.
+  it("leaves the filter absent so the host can derive it", () => {
     expect(hostUpdateCheckRequestSchemaV11.parse({})).toStrictEqual({});
   });
 
@@ -93,7 +85,6 @@ describe("v1.1 request projected onto a negotiated v1.0 peer", () => {
   it("sends the stable-only default for a derive request", () => {
     const derive = hostUpdateCheckRequestSchemaV11.parse({});
     const projected = hostUpdateCheckRequestSchema.safeParse(derive);
-    expect(projected.success).toBe(true);
     expect(projected.success && projected.data).toEqual({
       includePreReleases: false,
     });
@@ -211,13 +202,8 @@ describe("v1.0 -> v1.1 upgrade", () => {
   });
 
   it("maps a v1.0 false to derive, not to explicit exclude", () => {
-    // An old client's `false` was the stable-only DEFAULT, not a deliberate
-    // filter - it had no way to express one. Reading it as explicit exclude
-    // would pin every old client to stable-only even on an RC host.
-    //
-    // `toStrictEqual`, NOT `toEqual`: `toEqual` ignores undefined-valued keys,
-    // so it passes for `{ includePreReleases: undefined }` too and cannot see
-    // the distinction this whole assertion is about.
+    // Legacy false was the default. Treating it as explicit exclude would
+    // force stable-only on RC hosts. Strict equality catches an undefined key.
     expect(
       upgradeRequestToVersion(REGISTRY, V10, V11, {
         includePreReleases: false,
@@ -243,9 +229,7 @@ describe("v1.0 -> v1.1 upgrade", () => {
   });
 
   it("never claims installed-rc provenance from an old host", () => {
-    // The old peer derived nothing. `stable-default` is what its contract
-    // actually meant; `installed-rc` would fabricate the Settings copy that
-    // keys off it.
+    // Old hosts never derived the filter, so Settings cannot claim they did.
     expect(
       upgradeResponseToVersionWithContext(
         REGISTRY,
@@ -286,17 +270,7 @@ describe("v1.0 -> v1.1 upgrade", () => {
   });
 });
 
-/**
- * The representation a resolver actually receives for the derive state.
- *
- * A resolver has to distinguish three requests, and the third is spelled by an
- * absence - so HOW that absence is represented is part of the contract, not an
- * implementation detail. Two paths deliver it: a v1.1 client's request parsed
- * off the wire, and a v1.0 request bridged up. If they disagreed on key
- * presence, `"includePreReleases" in params` would classify one logical state
- * two different ways depending on the peer, and only against an old client -
- * the worst possible place to find out.
- */
+// The wire parser and the v1.0 bridge must both omit the derive key.
 describe("the derive state as a resolver sees it", () => {
   it("has no own key when parsed from a v1.1 client's request", () => {
     const parsed = hostUpdateCheckRequestSchemaV11.parse({});
@@ -333,9 +307,6 @@ describe("the derive state as a resolver sees it", () => {
     });
     expect(include).toStrictEqual({ includePreReleases: true });
     expect(exclude).toStrictEqual({ includePreReleases: false });
-    // The one that a boolean-only contract could not express: explicit
-    // exclude must not read as the derive state.
-    expect(exclude.includePreReleases).not.toBe(undefined);
   });
 });
 

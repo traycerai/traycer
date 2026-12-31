@@ -18,10 +18,8 @@ import type { DesktopJsHeapBreakdown } from "@/lib/resources/desktop-app-resourc
 /**
  * Fixtures shared by the two Diagnostics suites.
  *
- * Diagnostics is one feature rendered by two panels — the app's own logging and
- * heap under Application, the selected host's under the host picker — and both
- * are driven by the same desktop bridges. Every helper here belongs to BOTH, so
- * a change to what the bridge returns cannot land in one suite's copy only.
+ * Both panels use the same desktop bridges. Share their fixtures to keep app
+ * and host responses in sync.
  *
  * Deliberately not extended with panel-specific scaffolding: the host suite's
  * `HostScope` / `HostClient` wiring depends on module mocks that must be hoisted
@@ -36,10 +34,7 @@ import type { DesktopJsHeapBreakdown } from "@/lib/resources/desktop-app-resourc
  * merges rather than assigns: `getLogLevelsBridge` and
  * `getDesktopHeapSnapshotBridge` each reach into `platform` for their own key,
  * so a helper that replaced the whole object would silently uninstall the other
- * page half. That is not hypothetical — the heap capture went uncovered for
- * exactly this reason, since installing the log-levels bridge blanked
- * `platform.diagnostics` and the Memory group fell back to its unavailable
- * branch under a test that only ever checked the heading.
+ * page half and could silently skip heap capture.
  */
 interface TestHeapSnapshotBridge {
   readonly takeHeapSnapshot: (() => Promise<string | null>) | undefined;
@@ -206,10 +201,7 @@ export function installCustomLogLevelsBridge(bridge: LogLevelsBridge): void {
 }
 
 /**
- * Drops the WHOLE `runnerHost` — every installed bridge half, not only
- * `logLevels`. The doc block above names replacing the whole object as how a
- * heap capture went silently uncovered, so the name states the blast radius
- * rather than hiding it behind the one slot most callers think about.
+ * Clear all runnerHost bridge slots, including diagnostics.
  */
 export function clearRunnerHostBridges(): void {
   globalWithRunnerHost.runnerHost = undefined;

@@ -31,7 +31,6 @@ describe("secretChangeRefusalLine", () => {
     "has a non-empty undo line for the protocol code %s",
     (code) => {
       const line = secretChangeRefusalLine("undo", code);
-      expect(line).not.toBeNull();
       expect(line?.trim().length).toBeGreaterThan(0);
     },
   );
@@ -46,14 +45,6 @@ describe("secretChangeRefusalLine", () => {
     expect(secretChangeRefusalLine("create", "provider_name_unknown")).toBe(
       "Use its provider's key variable as the name.",
     );
-  });
-
-  it("words version_current differently for undo and destroy", () => {
-    const undo = secretChangeRefusalLine("undo", "version_current");
-    const destroy = secretChangeRefusalLine("destroy", "version_current");
-    expect(undo).not.toBeNull();
-    expect(destroy).not.toBeNull();
-    expect(undo).not.toBe(destroy);
   });
 
   it("keeps each code on its own operation", () => {

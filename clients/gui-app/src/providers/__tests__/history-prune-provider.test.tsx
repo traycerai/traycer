@@ -188,7 +188,6 @@ describe("HistoryPruneProvider", () => {
     // `/draft/new` route are kept.
     expect(controller.getEntries()).toEqual(["/epics/e1/t1", "/draft/new"]);
     expect(controller.canGoForward()).toBe(true); // still one forward entry
-    // Blocker 1: a prune is load-free.
     expect(loadSpy).not.toHaveBeenCalled();
   });
 

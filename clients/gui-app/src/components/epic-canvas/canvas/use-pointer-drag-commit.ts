@@ -115,8 +115,6 @@ export interface PointerDragSliderProps {
 }
 
 interface ActivePointerDrag {
-  readonly pointerId: number;
-  readonly handleElement: HTMLDivElement;
   /**
    * Cancels this exact drag: detaches this exact drag's window listeners,
    * releases pointer capture, stops the panel-resize interaction, and
@@ -185,13 +183,8 @@ export function usePointerDragCommit(
   const horizontal = axis === "horizontal";
   const dragRef = useRef<ActivePointerDrag | null>(null);
 
-  // Unmount safety net: a drag active when this component
-  // unmounts (e.g. a structural op removes the pane mid-gesture) would
-  // otherwise leak its window listeners and let a LATER pointerup commit
-  // through a dead component. `drag.cancel` was captured at drag-start with
-  // THAT render's exact closures/listener identities, so calling it here is
-  // correct no matter how many (or how few) renders happened between
-  // drag-start and unmount - this effect's own closure is never involved.
+  // Cancel through the original closures so unmount detaches the window
+  // listeners even after a re-render. A later release must not commit.
   useEffect(() => {
     return () => {
       dragRef.current?.cancel();
@@ -247,12 +240,8 @@ export function usePointerDragCommit(
       }
       finish(null);
     }
-    // Blur is a terminal event this hook owns directly:
-    // `beginPanelResizeInteraction`'s own blur listener only clears the
-    // shared interaction id for the panel-resize CSS class - it has no
-    // knowledge of `dragRef` and cannot stop this hook from continuing to
-    // mutate geometry on a later move. Blur always cancels, never commits;
-    // it carries no pointerId to match against.
+    // Blur has no pointer id. The shared CSS cleanup cannot stop later
+    // moves from changing geometry, so cancel the drag here.
     function handleBlur(): void {
       finish(null);
     }
@@ -313,8 +302,6 @@ export function usePointerDragCommit(
     );
 
     dragRef.current = {
-      pointerId,
-      handleElement,
       cancel: () => finish(null),
     };
   };

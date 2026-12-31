@@ -413,7 +413,6 @@ describe("floorPainter.floor: pushCivicGround tints every civic room (K2/K3 grou
       const drawables = floorPainter.floor(GROUND_LAYOUT, GROUND_TILES, lod);
       const blocks = civicBlocksIn(drawables);
 
-      // Not vacuous: both rooms produced a block, open and walled alike.
       expect(blocks.length).toBe(2);
       for (const bounds of [GROUND_OPEN_BOUNDS, GROUND_WALLED_BOUNDS]) {
         const match = blocks.find(
@@ -465,7 +464,6 @@ describe("floorPainter.floor: pushCivicGround tints every civic room (K2/K3 grou
       floorPainter.floor(GROUND_LAYOUT, GROUND_TILES, 0),
     );
 
-    // Not vacuous: the block map really does draw a civic block for each room.
     expect(blocks.length).toBe(2);
     // The discriminator: `blockMap`'s own `push` sets neither `alpha` nor
     // `ground` for any fill, civic included - only `pushCivicGround`'s lod

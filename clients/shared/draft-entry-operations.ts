@@ -22,10 +22,8 @@ export type DraftRecordKey = (typeof DRAFT_RECORD_KEYS)[number];
 /** The composer drafts' record, where submitted drafts' delete fences are kept. */
 export const COMPOSER_DRAFTS_KEY = DRAFT_RECORD_KEYS[0];
 
-/** The new-conversation modal drafts' record. */
 export const NEW_CONVERSATION_DRAFTS_KEY = DRAFT_RECORD_KEYS[2];
 
-/** The interview drafts' record. */
 export const INTERVIEW_DRAFTS_KEY = DRAFT_RECORD_KEYS[3];
 
 /** The three task-draft records that participate in per-account owner stamping. */

@@ -4,20 +4,16 @@ import { PICKER_NAME } from "./skill-store-test-support";
 
 export const encoder = new TextEncoder();
 
-/** What Add skill says of what was given when a skill cannot hold it. */
 export function tooLarge(name: string): string {
   return `${name} is too large. A skill can have up to 12 MB.`;
 }
 
-/** What is said of a name in `SKILL.md` that no skill can have, with one that a skill can. */
 export function nameRefused(name: string, asIn: string): string {
   return `The name "${name}" can't be used. Use lowercase letters, numbers and hyphens, as in ${asIn}.`;
 }
 
-/** What Add skill says of a name the environment has already, in one place. */
 export const NAME_IN_USE = "This name is in use. Rename it in the file.";
 
-/** What Add skill says while new skills go to `repository` as pull requests, and whether everyone can read it. */
 export function opensPullRequest(
   repository: string,
   isPublic: boolean,
@@ -63,7 +59,6 @@ async function openWho(
   return screen.findByRole("dialog", { name: PICKER_NAME });
 }
 
-/** Picks the team and everyone's Personal in the window, and applies. */
 export async function pickEveryone(
   user: UserEvent,
   dialog: HTMLElement,
@@ -76,7 +71,6 @@ export async function pickEveryone(
   await user.click(within(panel).getByRole("button", { name: "Apply" }));
 }
 
-/** Picks "only some" in the window, presses these tasks and bots, and applies. */
 export async function pickOnly(
   user: UserEvent,
   dialog: HTMLElement,
@@ -92,7 +86,6 @@ export async function pickOnly(
   await user.click(within(panel).getByRole("button", { name: "Apply" }));
 }
 
-/** Picks `files` with the window's folder picker. */
 export function giveFolderPicker(
   dialog: HTMLElement,
   files: readonly File[],

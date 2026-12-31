@@ -123,10 +123,7 @@ export function TerminalTile(props: TerminalTileProps) {
   // unavailable until the computer is back, not closed. A stopped or
   // destroyed sandbox keeps its own end.
   const hostOffline = sandboxEnd === null && isListedHostOffline(reachability);
-  // Invariant 6: the pre-bootstrap wait is bounded and it says which host it
-  // is waiting on. This tile used to render a wordless skeleton for both
-  // `checking` and `host-starting` - indistinguishable from a
-  // terminal that was about to appear, and it never ended.
+  // Bound the wait before bootstrap and name the host.
   const hostLoad = useBoundedHostLoad({
     hostId,
     hostLabel: resolvedHostLabel(reachability),
@@ -277,9 +274,8 @@ export function TerminalTile(props: TerminalTileProps) {
   }
   // "host-starting" = the bound host is coming back: the local host hasn't
   // published yet (boot/ensure/wake), or the host's lease vouches for a
-  // restart it announced. Rendering the dead banner there showed
-  // "permanently closed" for terminals that were seconds from reconnecting -
-  // so this stays a non-destructive wait, but a wait WITH WORDS and an end.
+  // restart it announced. Show a bounded wait because the terminal
+  // may reconnect.
   // Past its budget the reachability hook itself falls to `unreachable`,
   // which the arm above answers; `timed-out` here covers the directory that
   // never resolved at all.

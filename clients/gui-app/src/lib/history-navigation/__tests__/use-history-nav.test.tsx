@@ -142,7 +142,6 @@ describe("useHistoryNavState", () => {
   });
 
   it("derives canGoBack/canGoForward from the seeded stack position", () => {
-    // Stack of 3 sitting in the middle: can go both ways.
     const router = makeRouter(
       seedPersistentHistory(
         ["/settings/general", "/draft/d1", "/settings/appearance"],
@@ -166,21 +165,18 @@ describe("useHistoryNavState", () => {
     const { result } = renderHook(() => useHistoryNavState(), {
       wrapper: wrapperFor(router),
     });
-    // At index 0 of 3: forward only.
     expect(result.current).toEqual({ canGoBack: false, canGoForward: true });
 
     const controller = getHistoryController(history);
     expect(controller).not.toBeNull();
     if (controller === null) return;
 
-    // Prune both forward entries (everything but the current entry).
     act(() => {
       controller.prune((href) => href !== "/epics/e1/t1");
     });
 
     // The arrows recompute purely from the controller subscription.
     expect(result.current).toEqual({ canGoBack: false, canGoForward: false });
-    // Prune is load-free: it must never drive router.load().
     expect(loadSpy).not.toHaveBeenCalled();
   });
 

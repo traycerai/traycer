@@ -106,8 +106,6 @@ describe("defaultLifecycleObserverRuntime.scheduleTicks", () => {
     expect(calls).toBe(4);
   });
 
-  // Cancelling before the first immediate has fired must stop it too, not
-  // only the interval.
   it("the canceller stops a still-pending first tick", async () => {
     vi.useFakeTimers();
     const { defaultLifecycleObserverRuntime } =
@@ -190,7 +188,6 @@ describe("defaultLifecycleObserverRuntime.watchHostHome", () => {
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(changes).toBe(baseline);
 
-      // The presence file notifies too.
       writeFileSync(desktopPresencePath(home), "presence-write");
       await waitFor(() => changes > baseline, 5_000);
     } finally {

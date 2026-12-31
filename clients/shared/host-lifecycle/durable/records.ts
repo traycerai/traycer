@@ -1,7 +1,6 @@
 // Versioned durable-record payload shapes owned by the lifecycle layer.
 // Decoders in `decoder.ts` are total over raw bytes; these types describe
-// only the *valid* arms. Planner (T4) / transition (T6) / activation (T7)
-// own semantics — T3 only decodes.
+// only valid payloads. Callers decide how to act on them.
 
 /** `substrate.json` — active registration substrate (macOS dual-substrate). */
 import type { TransitionPhase } from "../transition/types";
@@ -12,10 +11,7 @@ export type SubstrateRecord = {
   readonly attestation: string | null;
 };
 
-/**
- * Transition journal payload (F2 / F5). T3 decodes structure only; phase
- * machinery is T6.
- */
+/** World probe projection of `LifecycleTransitionJournal`. */
 export type TransitionJournal = {
   readonly transitionId: string;
   readonly probeNonce: string;
@@ -28,12 +24,8 @@ export type TransitionJournal = {
   readonly governor: TransitionGovernor | null;
 };
 
-// `ActivationJournal` + `decodeActivationJournal` lived here and were dead:
-// no probe decoded an activation journal, no test exercised them, and only the
-// barrel re-exported them — while `activation/types.ts`'s
-// `LifecycleActivationJournal` and the CLI's `parseActivationJournal` each
-// defined a competing shape for the same file. Three decoders for one file is
-// how the shapes drift apart; this was the one with no callers.
+// For activation, see `activation/types.ts` and `parseActivationJournalPayload`
+// in `traycer-cli/src/host/lifecycle-probe.ts`.
 
 export type TransitionGovernor = {
   readonly lastAttemptedBuildId: string | null;

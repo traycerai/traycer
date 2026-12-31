@@ -51,7 +51,6 @@ const ANDROID_PAGE =
 // in the path, ahead of the tree path.
 const DESKTOP_PAGE = "traycer-sandbox://artifact-a1/m/m1/a/b/index.html";
 
-/** A link clicked on page a/b/index.html, served at `pageUrl`. */
 const linkAt = (href: string, pageUrl: string) => ({
   href,
   pagePath: PAGE_PATH,
@@ -59,7 +58,6 @@ const linkAt = (href: string, pageUrl: string) => ({
 });
 const linkOn = (href: string) => linkAt(href, TRAYCER_PAGE);
 
-/** An html artifact of the open task, at `relativePath` in the tree. */
 const htmlAt = (id: string, relativePath: string): ArtifactProjection => ({
   ...artifactProjection(id),
   kind: "html",
@@ -87,7 +85,6 @@ const TREE: readonly ArtifactProjection[] = [
     folderName: "2-child",
   },
   htmlAt("child-by-path", "a/b/3-child"),
-  // Loose files, each an artifact of its own.
   {
     ...artifactProjection("notes"),
     layout: "file",
@@ -100,7 +97,6 @@ const TREE: readonly ArtifactProjection[] = [
   htmlAt("release", "release"),
 ];
 
-/** The open task's session. */
 let openEpic: OpenedStoreForTest;
 
 function projectArtifacts(artifacts: readonly ArtifactProjection[]): void {
@@ -115,11 +111,9 @@ function projectArtifacts(artifacts: readonly ArtifactProjection[]): void {
   });
 }
 
-/** Renders the provider around a frame stand-in and returns what the frame calls on a click. */
 function mountFrame(options: {
   readonly viewTabId: string | null;
   readonly tileHost: string | null;
-  /** Whether the Epic session the tree is read through is around the frame. */
   readonly epicSession: boolean;
 }): (link: SandboxArtifactLink) => void {
   const opener: {
@@ -155,14 +149,12 @@ function mountFrame(options: {
   };
 }
 
-/** A frame in an Epic's tab, with a tile host and the Epic session around it. */
 const IN_EPIC_TAB = {
   viewTabId: "tab-1",
   tileHost: "tab-host",
   epicSession: true,
 } as const;
 
-/** The click opened exactly this artifact's tile, and said nothing. */
 function expectOpened(artifactId: string): void {
   expect(mocks.openTile.mock.calls.map(([intent]) => intent.node.id)).toEqual([
     artifactId,
@@ -170,7 +162,6 @@ function expectOpened(artifactId: string): void {
   expect(mocks.toast).not.toHaveBeenCalled();
 }
 
-/** The click opened no tile, and said this. */
 function expectToastOnly(message: string): void {
   expect(mocks.toast.mock.calls).toEqual([[message]]);
   expect(mocks.openTile).not.toHaveBeenCalled();

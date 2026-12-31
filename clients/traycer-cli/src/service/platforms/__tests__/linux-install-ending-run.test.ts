@@ -54,7 +54,6 @@ const describePosix = describe.skipIf(process.platform === "win32");
 function runningUnit() {
   const unit = { active: true, invocationId: "old-run" };
   let runsStarted = 0;
-  /** The `systemctl` verbs that change the unit, in order. */
   const changes: string[] = [];
   const controller = createLinuxController(async (command, args) => {
     const verb = args[1] ?? "";

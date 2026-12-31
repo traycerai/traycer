@@ -26,28 +26,14 @@ import type {
 } from "../../ipc-contracts/host-types";
 
 /**
- * Steady-state watchdog for the CLI-owned host. Runs on every platform (see
- * `desktop-startup.ts`); auto-respawn has historically mattered most on
- * Windows, while the snapshot-convergence duty matters everywhere.
+ * Steady-state watchdog for the CLI-owned host on all desktop platforms.
+ * On Windows the VBS launcher waits and the CLI stays attached to relay
+ * stderr. Task Scheduler can see the host fail without restarting it.
  *
- * This comment used to justify the Windows gap with "the Scheduled Task cannot
- * restart-on-failure (its hidden-launcher action detaches the host and exits,
- * so the job 'completed' long before the host can die)". That was FALSE, and
- * saying so here is worth the lines because it was the stated reason nobody
- * pursued the gap: `traycer host start` spawns the host with no `detached` and
- * no `unref()` (it must stay attached to tee the child's stderr), and the VBS
- * launcher uses `shell.Run(..., True)`, which waits. The chain therefore lives
- * as long as the host and exits with the host's own code - a crashed host DID
- * surface to Task Scheduler as a failed run, and it still was not restarted.
- *
- * The supervisor now relaunches its own child on any non-clean exit
- * (`MAX_CONSECUTIVE_RELAUNCHES` in `commands/host-start.ts`, int #4826), which
- * covers the case this monitor structurally cannot: a crash while the desktop
- * app is CLOSED, when nothing here is running to notice. The two layers do not
- * fight - the supervisor is faster, so a later tick's `reloadSnapshotFromDisk`
- * simply converges onto the replacement, and any respawn this monitor does
- * request goes through `traycer host restart`, which announces stop intent and
- * so suppresses the supervisor's own relaunch.
+ * The supervisor can relaunch a crashed child even while Desktop is closed,
+ * subject to MAX_CONSECUTIVE_RELAUNCHES. A later tick can discover that
+ * replacement. A monitor-initiated restart announces stop intent to suppress
+ * a competing supervisor relaunch.
  *
  * `HostLifecycle`'s steady state is pid.json-watcher driven plus a
  * retry-until-reachable ladder for metadata whose endpoint doesn't answer.
@@ -56,55 +42,26 @@ import type {
  * pid.json, so no watcher event fires, the cached snapshot stays
  * "reachable", and the renderer retries a dead WebSocket forever.
  *
- * This monitor closes the loop: it periodically re-probes the endpoint the
- * current snapshot advertises, and when the endpoint is confirmed dead it
- * first re-reads the disk - a supervisor (launchd KeepAlive / systemd
- * Restart) may already have respawned the host on a NEW port, in which case
- * a reload converges the stale snapshot and nothing needs restarting. Only
- * when the disk still names an unreachable host does it distinguish:
+ * After repeated probe failures, check liveness for the same published host
+ * before reloading. A supervisor may already have replaced it on a new port.
+ * If reload finds no host, re-read metadata to catch a stop during reload.
+ * Missing metadata prevents recovery so we respect stops and uninstalls.
+ * With metadata present, recovery still requires governor approval.
  *
- *  - pid.json still present  → the host died unexpectedly. Auto-respawn
- *    through `respawnHost` (the platform-correct entry point - it dedups
- *    concurrent respawns and refuses when the user removed the host).
- *  - pid.json gone           → a deliberate stop (`traycer host stop`,
- *    uninstall). Just demote the snapshot so the renderer's gate takes
- *    over; resurrecting the host would fight the user.
- *
- * While the snapshot is null (host known-down, respawn/provision flows in
- * progress) the monitor restarts nothing - recovery ownership stays with those
- * flows and the lifecycle's own reachability retry ladder. It still re-reads
- * pid.json every tick, because the pid-file watcher is a lossy edge source
- * (see `HostLifecycle.installWatcher`) and a missed edge on a null snapshot has
- * no other way back.
+ * With a null snapshot, retry recovery if recoveryPending retains ownership.
+ * Otherwise only reload from disk on each tick. A missed watcher event may
+ * never recur.
  *
  * ### Unreachable is not dead
  *
- * The endpoint probe answers "is the main thread serving?", which a host that
- * is merely BUSY also fails - opening a large epic blocks it for tens of
- * seconds in one un-yieldable `Y.applyUpdate`. Treating that as death is how
- * v1.1.8-rc.2 killed healthy hosts in a loop. So before this monitor concludes
- * anything from a failed probe it asks whether the process still EXISTS, and
- * an existing process ends the tick: no demote, no respawn, no escalation. The
- * renderer's own WebSocket retry rides the stall out.
+ * A large epic's `Y.applyUpdate` can block the host for tens of seconds.
+ * Check liveness before reload because demoting the snapshot would lock
+ * the renderer's session even if we prevented a restart. Hold a live host
+ * through the stall and let the renderer retry its WebSocket.
  *
- * That check happens BEFORE `reloadSnapshotFromDisk()` on purpose. The reload
- * demotes the snapshot when the endpoint is unreachable, which flips the
- * renderer to its unavailable card and hands recovery ownership to other
- * flows - so checking afterwards would prevent the SIGTERM while still
- * inflicting the outage it exists to avoid.
- *
- * That shield used to expire: after `UNREACHABLE_DEMOTE_MS` the monitor let the
- * demote through so the renderer would offer a Retry button. It no longer does,
- * and the deletion is the point of int #48. A demote is the renderer being told
- * the host is GONE, and on 2026-08-11 that verdict locked every chat on a
- * healthy staging machine read-only for two hours while the same host answered
- * renderer RPCs in milliseconds. "Unreachable for a long time" is still not
- * "dead", and a live host is now reported as `busy` for as long as it stays
- * live - a degraded badge, not a tombstone. Restarting a wedged host remains
- * the user's call: past `UNREACHABLE_WARN_MS` the monitor tells the renderer
- * (`onHostUnresponsive`), which asks the person whether to force a restart,
- * and Settings -> Host stays the other way there. Neither path is a card this
- * watchdog fabricates by lying about liveness.
+ * Prolonged silence warrants a warning, never automatic termination. The
+ * renderer can offer a force restart when we know the host's start identity.
+ * Users can also restart from Settings.
  */
 
 const HEALTH_POLL_INTERVAL_MS = 15_000;
@@ -115,13 +72,8 @@ const CONFIRMED_DOWN_AFTER_FAILURES = 2;
  * How long the endpoint may stay continuously unreachable - with the process
  * demonstrably alive - before this monitor says so at WARN.
  *
- * It used to gate a demote (show the renderer the unavailable card so manual
- * Retry became reachable); int #48 removed that, because a demote asserts the
- * host is gone and a process we just proved is alive is not gone. "Alive but
- * silent for ten minutes" is the signature of a real deadlock, as opposed to
- * the epic-open stall this shield exists for, so past it the monitor logs a
- * WARN and offers the person a force restart (`onHostUnresponsive`). It still
- * demotes and kills nothing.
+ * Ten minutes of silence can indicate deadlock beyond a typical epic-open
+ * stall. Warn once and leave the restart decision to the user.
  */
 const UNREACHABLE_WARN_MS = 600_000;
 
@@ -129,10 +81,9 @@ const UNREACHABLE_WARN_MS = 600_000;
  * How long to wait before asking the OS again about a host that is
  * demonstrably ALIVE and not answering.
  *
- * Each ask is not free: the liveness probe spawns a child process (`ps` on
- * POSIX, `tasklist` plus `powershell` on Windows). Since int #48 the busy hold
- * no longer expires, so a wedge lasting an afternoon would otherwise spawn one
- * every other tick, indefinitely, for an answer that changes at most once.
+ * Liveness probes can spawn children (`ps` on POSIX, `tasklist` and
+ * PowerShell on Windows). A busy hold has no expiry, so probing every
+ * other tick could keep spawning processes indefinitely.
  *
  * Two paths share the interval: the `alive` respawn denial, and the busy
  * shield's own liveness re-read. Only those two wait - a lock-deferred or
@@ -289,9 +240,8 @@ export function startHostHealthMonitor(
 ): HostHealthMonitor {
   const probe = deps.probe ?? canReachHostWebsocketUrl;
   const readMetadata = deps.readMetadata ?? readPidMetadata;
-  // Production needs the published start identity for A1's process-identity
-  // check. Existing test callers can continue supplying a structural reader;
-  // a missing identity deliberately falls through A1's indeterminate arm.
+  // Production reads the published start identity. Structural test readers
+  // supply no identity, so an inconclusive comparison defers to the probe.
   const readPublishedMetadata = async (
     path: string,
   ): Promise<PublishedHealthMetadata | null> => {
@@ -362,7 +312,7 @@ export function startHostHealthMonitor(
   };
   // When the endpoint first became unreachable in the CURRENT outage. Reset by
   // any reachable observation, so only a continuously unreachable host reaches
-  // the demote window.
+  // the warning threshold.
   let unreachableSince: number | null = null;
   // The host the current outage is about: the published snapshot's pid and
   // endpoint (the two `isCurrentPublishedSnapshot` compares) and the start
@@ -507,12 +457,9 @@ export function startHostHealthMonitor(
   ): Promise<boolean> => {
     const unreachableForMs =
       unreachableSince === null ? 0 : now - unreachableSince;
-    // The throttle arms only in the LONG-stall regime - the same boundary the
-    // demote used to sit on. Before it, a dying host is still checked every
-    // pass, because that is the window where a stall most often turns out to
-    // be a death and prompt detection is what keeps `absent` honest. After it,
-    // the answer has been the same for ten minutes and each re-ask spawns a
-    // child process, so it coasts and picks up a death within one interval.
+    // Check each confirmed failure promptly since a short stall may be
+    // a death. After the warning threshold, limit costly liveness probes
+    // while the PID still exists.
     const longStall = unreachableForMs >= UNREACHABLE_WARN_MS;
     if (
       longStall &&
@@ -536,10 +483,8 @@ export function startHostHealthMonitor(
       nextLivenessCheckAt = now + ALIVE_RECHECK_INTERVAL_MS;
     }
     if (longStall && !longStallLogged) {
-      // Alive, but nothing has answered for a very long time. Say so loudly -
-      // and then keep holding. This arm used to `return false`, letting the
-      // reload demote the snapshot; that is the 2026-08-11 outage, and the
-      // liveness answer we just read is the reason it is wrong.
+      // Warn once per long stall and keep holding the snapshot. Inconclusive
+      // liveness checks also take this path.
       longStallLogged = true;
       log.warn(
         "[host-health] host process alive but unreachable for a long time - holding it busy, not dead",
@@ -602,15 +547,8 @@ export function startHostHealthMonitor(
         if (!recoveryPending) {
           consecutiveFailures = 0;
           unreachableSince = null;
-          // Not idle: converge. A null snapshot with nothing scheduled to
-          // re-examine it is the exact shape of the two-hour 2026-08-11 wedge -
-          // the pid-file watcher is edge-triggered on WRITES, so a host that
-          // is already up and simply never rewrites pid.json produces no edge
-          // and nothing else here would ever look again. This is a read-only
-          // disk re-read plus a probe; it starts nothing and kills nothing, so
-          // recovery OWNERSHIP still belongs to the flows this branch defers
-          // to. Bounded at the tick cadence and cheap when there is no host
-          // (one ENOENT read).
+          // A running host may never rewrite pid.json after a missed watcher
+          // event. Recheck at tick cadence without taking over recovery.
           const surfaced = await deps.host.reloadSnapshotFromDisk();
           if (surfaced !== null) {
             // A discovery, not proof of a lost watcher edge: a superseded
@@ -679,18 +617,11 @@ export function startHostHealthMonitor(
         longStallLogged = false;
         clearUnresponsive();
         unreachableSince = null;
-        // The endpoint answered. Hand that straight to the lifecycle, which
-        // owns the renderer-facing verdict and may still be publishing `busy`
-        // from an earlier stall. On 2026-08-11 probes like this one succeeded
-        // for two hours while the renderer was never told - nothing carried
-        // the good news across. This is that edge; it no-ops once the verdict
-        // is already `available`.
+        // Prompt the lifecycle to recheck a stale busy verdict. It skips the
+        // read if already available.
         deps.host.noteEndpointAnswered();
-        // A reachable host is new information, so the next outage is judged
-        // immediately rather than serving out a throttle earned by the last one.
+        // A new outage needs fresh recovery and liveness decisions.
         nextRecoveryAttemptAt = 0;
-        // A reachable host is new information: the next outage gets a fresh
-        // liveness read rather than coasting on a throttle the last one earned.
         nextLivenessCheckAt = 0;
         governor.noteHealthy();
         return;
@@ -714,9 +645,8 @@ export function startHostHealthMonitor(
       // whatever pid.json currently holds, so when disk names a DIFFERENT host
       // - a supervisor respawned it on a new port and the watcher edge was
       // coalesced away, the case the reload below exists for - "alive" is about
-      // the replacement, not about the snapshot's process. Treating that as
-      // busy would pin the renderer to a dead endpoint for the whole
-      // unreachable-demote window instead of converging on the next tick.
+      // the replacement. Holding the old snapshot busy could leave the renderer
+      // on a dead endpoint until another update.
       if (
         published !== null &&
         isCurrentPublishedSnapshot(snapshot, published.snapshot) &&

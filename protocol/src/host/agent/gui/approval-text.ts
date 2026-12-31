@@ -37,7 +37,6 @@ function isTruncationOf(summary: string, full: string): boolean {
   return kept.length > 0 && collapse(full).startsWith(kept);
 }
 
-/** The pending card's two text lines. */
 export interface ApprovalCardText {
   /**
    * The first line's `· summary`: `null` when there is none, and when the
@@ -182,7 +181,6 @@ export function askedPost(
     : null;
 }
 
-/** What a file-edit approval is headed with: its description, else its tool. */
 export function fileEditApprovalHeading(
   approval: ChatFileEditApprovalState,
 ): string {

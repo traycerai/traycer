@@ -14,9 +14,8 @@ import {
 } from "@/lib/query/host-query-error-boundary";
 
 // The boundary is where a coordinator rejection becomes a TanStack
-// cancellation. The cancellation used to carry nothing, so a caller that
-// logged it could not tell a waiter it cancelled from an authority it lost;
-// it now keeps the coordinator's reason.
+// cancellation. Preserve the reason so logs distinguish waiter cancellation
+// from lost authority.
 
 const REASONS: readonly HostRequestControlFlowReason[] = [
   "waiter-cancelled",

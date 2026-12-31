@@ -68,7 +68,6 @@ describe("resolveScrollToEndPillState", () => {
   });
 
   it("prioritizes turnRunning over an unseen completion (streaming wins)", () => {
-    // Source order: hidden -> arrival -> turnRunning -> completion -> plain.
     // A turn still streaming after a prior unseen completion must not
     // collapse to "New reply" - the live stream is the more urgent signal.
     expect(

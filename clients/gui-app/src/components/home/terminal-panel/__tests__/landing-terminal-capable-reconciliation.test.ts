@@ -478,8 +478,8 @@ describe("capable landing-terminal reconciliation", () => {
   });
 
   it("retains an unacknowledged tombstone the host's list does not mention", async () => {
-    // The other half of the legacy arm, and the rule the whole PR turns on:
-    // absence from the list retires an ACKNOWLEDGED record and nothing else.
+    // A missing legacy session retires its tombstone only after the
+    // host acknowledged it and creation is no longer pending.
     const acknowledged: LandingTerminalPendingKill = {
       kind: "terminal",
       hostId: HOST_ID,

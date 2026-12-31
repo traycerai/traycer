@@ -26,14 +26,11 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicTerminalRef } from "@/stores/epics/canvas/types";
 
-// A terminal bound to a computer the account lists offline says the computer
-// is unreachable. Reachability is the real hook, fed by a directory that
-// lists the computer (`ListedComputerDirectory`).
+// Exercise real reachability with a listed computer in the directory.
 
 const testState = vi.hoisted(() => ({
   canMutate: true,
   closeMutateAsync: vi.fn(() => Promise.resolve()),
-  navigateResults: [] as Array<NestedFocusTarget | null>,
   navigateNested: vi.fn(),
   sandboxEntry: null as HostDirectoryEntry | null,
   closedNotification: vi.fn(),
@@ -48,15 +45,13 @@ const testState = vi.hoisted(() => ({
   }>,
 }));
 
-// A handle whose lifecycle status starts healthy and is flipped in-test, to
-// pin the `onSessionLost` recovery effect's status contract.
+// Change status after mount to exercise onSessionLost.
 const recoveryHandle = {
   scope: { kind: "epic" as const, epicId: "epic-1" },
   sessionId: "terminal-1",
   dispose: () => undefined,
   store: create(() => ({
-    // Not `as const`: the tests below mutate `status` post-mount, which a
-    // single-literal-narrowed type would reject at the `setState` call site.
+    // Keep status wide enough for post-mount transitions.
     status: "running",
     connectionStatus: "open" as const,
     exitCode: null as number | null,
@@ -70,9 +65,7 @@ const recoveryHandle = {
   })),
 };
 
-// A terminal's task directory is named by its host's directory row; this
-// suite has no host directory and no task terminal in the task's own folder.
-// The tile asks whether its host is a stopped sandbox; none is.
+// Supply sandbox state separately from the task home directory.
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: () => testState.sandboxEntry,
 }));
@@ -94,8 +87,7 @@ vi.mock(
   }),
 );
 
-// A ready relay session to a computer is named by `readySessionHostIds`; every
-// other host reads the real session registry.
+// Fall back to the real registry outside the explicitly ready sessions.
 vi.mock(
   "@traycer-clients/shared/host-transport/remote/active-remote-sessions",
   async (importOriginal) => {
@@ -274,7 +266,6 @@ function withTabHost(
 }
 
 function resetNavigationSpy(): void {
-  testState.navigateResults = [];
   testState.navigateNested.mockReset();
   testState.navigateNested.mockImplementation(
     (
@@ -282,9 +273,7 @@ function resetNavigationSpy(): void {
       _tabId: string,
       prepare: () => NestedFocusTarget | null,
     ) => {
-      const target = prepare();
-      testState.navigateResults.push(target);
-      return target;
+      return prepare();
     },
   );
 }
@@ -335,7 +324,6 @@ function renderTile(directory: readonly HostDirectoryEntry[]) {
   );
   const view = render(withTabHost(tile, directory));
   return {
-    view,
     update: (next: readonly HostDirectoryEntry[]) =>
       view.rerender(withTabHost(tile, next)),
   };

@@ -73,8 +73,7 @@ function ClaudeSessionNameGate(props: {
   const { hostId } = props;
   const client = useHostClient();
   const reachability = useHostReachability(hostId ?? "");
-  // Two statements, not one `&&` - a short-circuited hook call is a
-  // rules-of-hooks violation.
+  // Keep both hooks unconditional. Using && could skip the second call.
   const getSupported = useHostMethodSupport(hostId, SESSION_NAMES_GET);
   const setSupported = useHostMethodSupport(hostId, SESSION_NAMES_SET);
   const gate = resolveAutoCleanupGate({

@@ -37,11 +37,6 @@ import type {
 
 export type HostSandboxBucket = "awake" | "suspended" | "offline" | "excluded";
 
-/**
- * Exhaustive 12-state mapping of `HOST_SANDBOX_STATES` onto the Hosts list's
- * three visible sandbox groups (`Awake`, `Suspended`, `Offline`) plus
- * `excluded` (`destroyed`, `destroying`).
- */
 export function classifySandboxBucket(
   state: HostSandboxState,
 ): HostSandboxBucket {
@@ -161,10 +156,6 @@ export function isUpdateAsked(
   return (compareSemver(currentNorm, desiredNorm) ?? 0) < 0;
 }
 
-/**
- * Determines whether a host row can be updated via Traycer's update policy /
- * `Update N hosts` batch action.
- */
 export function computeHostUpdateEligibility(input: {
   readonly kind: "computer" | "sandbox";
   readonly isOnline: boolean;
@@ -211,7 +202,6 @@ export function computeHostUpdateEligibility(input: {
 /** A host's update facts, including registry fallbacks for older records. */
 export interface HostRowVersionFacts {
   readonly currentVersion: string | null;
-  /** The version line; `null` says nothing. */
   readonly line: string | null;
   readonly autoUpdate: boolean;
   /** An update was asked and the host does not run it yet. */
@@ -1039,7 +1029,6 @@ export type HostsVirtualItem =
       readonly hiddenCount: number;
     }
   | {
-      /** Folds an opened group back to what it showed at first. */
       readonly kind: "fold-group";
       readonly key: string;
       readonly group: HostsListFold;
@@ -1376,11 +1365,6 @@ export function buildHostsListPresentation(
   };
 }
 
-/**
- * Prototype `reach()` subtitle for environment pages and the Hosts page header:
- * `in Personal · Studio, Linux VM`, `in Personal · 283 hosts`,
- * `in traycerai · 5 hosts · View only`, or `on Pro`.
- */
 export function formatHostsPageSubtitle(input: {
   readonly isLocalPick: boolean;
   readonly envName: string;

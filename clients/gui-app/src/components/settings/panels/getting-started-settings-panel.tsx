@@ -13,10 +13,6 @@ import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { GETTING_STARTED } from "./getting-started-settings.definitions";
 
-/**
- * The Getting started page: the first steps, what changed in old tasks, and the
- * What's new tour.
- */
 export function GettingStartedSettingsPanel() {
   const { entries, complete, guideCount } = useGettingStartedChecklist();
   const userId = useAuthStore(accountUserId);

@@ -11,17 +11,9 @@ import type { WorktreeDisplayedPrState } from "@/components/worktree/worktree-pr
  * hover card's tinted pill (`worktree-pr-metadata.tsx`) and the sidebar row's
  * icon-only variant (`worktree-pr-state-icons.tsx`).
  *
- * Shared rather than copied because the two DID drift. The icon variant was
- * written as "same validated tokens as the pill", then the pill's redesign
- * moved colour off the label and onto the glyph at `-600`/`-400` - a ramp
- * nothing re-checked, because the contrast matrix was still pointed at the
- * label that had just stopped being coloured. That left the pill's glyph at
- * 2.12:1 over its own tint on Tokyo Night light, under the 3:1 WCAG 1.4.11
- * floor for a graphic that carries meaning - and the glyph is now the ONLY
- * thing carrying PR state in the pill.
- */
-
-/**
+ * Check the shared glyph against the pill tint for 3:1 contrast. The
+ * glyph conveys state, so label contrast alone is insufficient.
+ *
  * Distinct SHAPES, not just distinct colours: open / merged / closed stay
  * separable for a red-green colourblind reader, and they are the glyphs GitHub
  * trained everyone on, so the state is readable without a legend.
@@ -52,9 +44,7 @@ export const PR_STATE_TINT_CLASS: Record<WorktreeDisplayedPrState, string> = {
 
 /**
  * The pill's own surface: a borderless state tint under `text-foreground`.
- * Outline + fill + coloured label stacked three signals for one fact and read
- * as a warning box rather than a link; the tint alone carries the state, the
- * glyph above says WHICH state, and the label stays legible foreground text.
+ * The glyph identifies the state over the tint. Keep the label legible.
  *
  * Shared by the chat/owner hover card (`worktree-pr-metadata.tsx`) and the
  * Epic PR panel row, which renders the same "PR number + state" idea and must

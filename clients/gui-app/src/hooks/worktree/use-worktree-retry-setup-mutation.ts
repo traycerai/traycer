@@ -33,9 +33,8 @@ export interface RetrySetupMutationContext {
  * rejecting no-op - callers gate the affordance on a resolved client, matching
  * `useTerminalKillFor`'s behavior.
  *
- * Unlike `useTerminalKillFor` (one `terminal.list` scope), retry touches the
- * worktree binding caches, so it invalidates every method in
- * `WORKTREE_BINDING_INVALIDATIONS` on the captured host scope.
+ * On success, invalidate every method in WORKTREE_BINDING_INVALIDATIONS
+ * for the host captured at mutation start.
  */
 export function useWorktreeRetrySetupFor(
   client: HostClient<HostRpcRegistry> | null,

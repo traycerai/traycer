@@ -27,7 +27,6 @@ export interface GitlabConnect {
   readonly attempt: ReturnView | null;
   /** Null while this person can't connect GitLab from here. */
   readonly press: (() => void) | null;
-  /** Whether they can is still being read. */
   readonly reading: boolean;
   readonly environment: string | null;
 }
@@ -70,7 +69,6 @@ export function useGitlabConnect(args: {
   /** GitLab isn't connected yet, and this person may edit the bot. */
   readonly enabled: boolean;
   readonly connected: (installKey: string) => void;
-  /** Why a press opened nothing. */
   readonly refused: (line: string) => void;
 }): GitlabConnect {
   const { bot, hostId, enabled, connected, refused } = args;

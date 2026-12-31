@@ -1,10 +1,3 @@
-/**
- * Store integration for Phase 1.1's optimistic metadata overlay
- * (`beginRenameMutation` / `beginEpicTitleMutation` / `beginReparentMutation`
- * / `retirePendingMutation`). Drives a REAL `createOpenEpicStore` session
- * served over the lanes - so these assert the published projection, not a
- * mocked stand-in for it.
- */
 import { describe, expect, it, vi } from "vitest";
 import {
   openStoreForTest,
@@ -230,8 +223,6 @@ describe("beginRenameMutation", () => {
       .retirePendingMutation(requestId, "failed");
 
     expect(retired).toBe(true);
-    // The authoritative doc row was never actually renamed, so a failed
-    // retire reveals the ORIGINAL title.
     expect(handle.store.getState().artifacts.byId[id].title).toBe("New spec");
     handle.dispose();
   });
@@ -265,7 +256,6 @@ describe("beginRenameMutation", () => {
     const first = await handle.store.getState().beginRenameMutation(id, "B");
     if (first === null) throw new Error("expected a request id");
     await handle.store.getState().retirePendingMutation(first, "landed");
-    // Landed, no doc echo yet - display shows "B".
     expect(handle.store.getState().artifacts.byId[id].title).toBe("B");
 
     // Renaming back to the ORIGINAL title ("New spec") differs from what is
@@ -291,7 +281,6 @@ describe("beginRenameMutation", () => {
     if (requestId === null) throw new Error("expected a request id");
     await handle.store.getState().retirePendingMutation(requestId, "landed");
 
-    // The records lane echoes the host's own write of the acked value.
     await session.echoTitle(id, "Renamed live");
 
     expect(handle.store.getState().artifacts.byId[id].title).toBe(
@@ -343,9 +332,7 @@ describe("beginRenameMutation", () => {
       .getState()
       .beginRenameMutation(chatId, "Plan");
 
-    // Before this fix, a baseline read off the tree's fallback string could
-    // never match the row's actual "" title, so the patch silently never
-    // applied.
+    // The display fallback would never match the raw empty title.
     expect(requestId).not.toBeNull();
     expect(handle.store.getState().chats.byId[chatId].title).toBe("Plan");
     handle.dispose();
@@ -360,7 +347,6 @@ describe("beginRenameMutation", () => {
     const second = await handle.store.getState().beginRenameMutation(id, "C");
     if (second === null) throw new Error("expected a request id");
 
-    // The row shows the LATEST stamped value while both are pending.
     expect(handle.store.getState().artifacts.byId[id].title).toBe("C");
 
     // The host acks the FIRST rename's RPC ("B"). Retiring it as "landed"
@@ -377,8 +363,6 @@ describe("beginRenameMutation", () => {
     await session.echoTitle(id, "B");
     expect(handle.store.getState().artifacts.byId[id].title).toBe("C");
 
-    // Finally the second's own RPC acks too and the doc echoes it - the
-    // chain is now fully landed and caught up, so it goes dead.
     await handle.store.getState().retirePendingMutation(second, "landed");
     await session.echoTitle(id, "C");
     expect(handle.store.getState().artifacts.byId[id].title).toBe("C");
@@ -395,15 +379,10 @@ describe("beginRenameMutation", () => {
     if (second === null) throw new Error("expected a request id");
     expect(handle.store.getState().artifacts.byId[id].title).toBe("C");
 
-    // The SECOND (newer) rename's RPC acks FIRST, while the first ("B") is
-    // still pending. Filtering landed entries out of display selection (the
-    // pre-fix behavior) would fall back to the still-pending "B" here -
-    // regressing the newest thing the user asked for until "B" also settles.
+    // Ignoring landed entries would revert to pending "B" when "C" lands first.
     await handle.store.getState().retirePendingMutation(second, "landed");
     expect(handle.store.getState().artifacts.byId[id].title).toBe("C");
 
-    // "B" acks too - the chain is now fully landed. Continuity across the
-    // final settle: still "C", the last-stamped target.
     await handle.store.getState().retirePendingMutation(first, "landed");
     expect(handle.store.getState().artifacts.byId[id].title).toBe("C");
     handle.dispose();
@@ -474,7 +453,6 @@ describe("beginRenameMutation", () => {
     expect(
       await handle.store.getState().beginRenameMutation(id, "Nope"),
     ).toBeNull();
-    // A refused stamp patched nothing, so nothing is left marked in flight.
     expect(isRenameInFlight("epic-test", id)).toBe(false);
     handle.dispose();
   });
@@ -578,7 +556,6 @@ describe("beginReparentMutation", () => {
     const root = await session.addArtifact("spec", null);
     const child = await session.addArtifact("ticket", root);
 
-    // Dropping `root` onto its own child would create a cycle.
     expect(
       await handle.store.getState().beginReparentMutation(root, child),
     ).toBeNull();
@@ -652,7 +629,6 @@ describe("dispose", () => {
 
     handle.dispose();
 
-    // Nothing left to retire - dispose already cleared it.
     expect(
       await handle.store.getState().retirePendingMutation(requestId, "failed"),
     ).toBe(false);
@@ -873,10 +849,7 @@ describe("landed-entry TTL", () => {
       if (r2 === null) throw new Error("expected a request id");
       expect(handle.store.getState().artifacts.byId[id].title).toBe("C");
 
-      // r1's TTL fires here. Before the chain-scoped fix this deleted r1
-      // outright, stripping r2's anchor set and reading r2's own future echo
-      // as off-anchor supersession. Now it finds r2 unsettled and re-arms
-      // instead - r2 keeps showing normally.
+      // Rearm r1 while r2 still needs its anchor to recognize the echo.
       vi.advanceTimersByTime(30_000);
       expect(handle.store.getState().artifacts.byId[id].title).toBe("C");
 
@@ -930,11 +903,8 @@ describe("landed-entry TTL", () => {
       vi.advanceTimersByTime(19_999);
       expect(handle.store.getState().artifacts.byId[id].title).toBe("C");
 
-      // r2's timer fires at t=30_000. The whole chain is landed now and r2
-      // is the tail, so it deletes BOTH entries atomically in one pass -
-      // the display must never regress to r1's target "B" first, which
-      // per-entry deletion (the pre-fix bug) would have done by deleting
-      // only r2 here and leaving r1 to expire later.
+      // At 30,000 ms the tail expires the whole landed chain. Removing r2
+      // alone would briefly show "B".
       vi.advanceTimersByTime(1);
       expect(handle.store.getState().artifacts.byId[id].title).not.toBe("B");
       expect(handle.store.getState().artifacts.byId[id].title).toBe(baseline);
@@ -989,9 +959,7 @@ describe("chat-record revision guard protects a pending overlay chain from a del
         fenceBeforePush,
       );
 
-    // Rejected by the revision guard (item 2's monotonic merge) - the
-    // authoritative row is still "C", so the pending chain stays ANCHORED on
-    // its own baseline and the overlay keeps showing "B".
+    // Reject the older revision so "C" still anchors the overlay showing "B".
     expect(store.getState().chats.byId.c.title).toBe("B");
 
     // Proven not swept: the chain is still in the map to retire, and

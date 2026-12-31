@@ -39,7 +39,6 @@ export class SandboxOperationError extends Error {
   }
 }
 
-/** `shape_not_offered`'s `reason`, in words. */
 const SHAPE_REASON_COPY: Record<string, string> = {
   "os-not-offered": "That operating system isn't offered yet.",
   "region-not-offered": "That region isn't offered for this size.",

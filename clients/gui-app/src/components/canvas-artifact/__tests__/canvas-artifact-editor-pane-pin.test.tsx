@@ -469,7 +469,6 @@ describe("a comment on an item drawn on the canvas", () => {
     fireEvent.click(drawnItem("box"), { clientX: 40, clientY: 30 });
     typeIntoEditor(composerEditorAt(0), "about the box");
     const first = useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId;
-    // The item is rewritten between the two clicks.
     act(() => layout.updateNote("box", { text: "Start here" }, false));
 
     fireEvent.click(drawnItem("box"), { clientX: 90, clientY: 70 });
@@ -495,7 +494,6 @@ describe("a comment on an item drawn on the canvas", () => {
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]).toEqual(kept);
   });
 
-  /** The drawn items that have an outline on them. */
   function outlinedItems(): (string | null | undefined)[] {
     return Array.from(
       document.querySelectorAll("[data-canvas-selection-outline]"),

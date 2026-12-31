@@ -190,7 +190,7 @@ describe("<TerminalTile /> bootstrap error report action", () => {
   it("hides the report action when the support capability is unavailable", () => {
     renderErroredTile();
 
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    screen.getByRole("button", { name: "Retry" });
     expect(screen.queryByRole("button", { name: "Report issue" })).toBeNull();
   });
 
@@ -297,9 +297,7 @@ describe("<TerminalTile /> on an unreachable host", () => {
 
     renderErroredTile();
 
-    expect(
-      screen.getByText("e2e-sbx-p1 was destroyed by Priya at 11:01."),
-    ).toBeTruthy();
+    screen.getByText("e2e-sbx-p1 was destroyed by Priya at 11:01.");
     expect(screen.queryByText(/permanently closed/)).toBeNull();
     expect(closedMessage()).toBe("");
   });

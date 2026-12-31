@@ -11,8 +11,7 @@
  * the WHOLE document cannot be used - it could not be read, or its bytes do
  * not parse to a settings document - the host falls back to its defaults and
  * refuses every write, because a rewrite from defaults would replace every
- * saved choice and key with a fabrication. Nothing could get the user out of
- * that state from inside the app. These two methods are that way out:
+ * saved choice and key with defaults.
  *
  *  - `status` answers `unreadable: true` only for that whole-document state.
  *    One malformed provider row is NOT it: the rest of the document still

@@ -117,9 +117,7 @@ describe("Add skill while new skills become pull requests", () => {
       ).toBeNull();
 
       releaseRepositories();
-      expect(
-        await within(dialog).findByText(opensPullRequest("acme/skills", false)),
-      ).toBeTruthy();
+      await within(dialog).findByText(opensPullRequest("acme/skills", false));
       const button = await openPullRequestButton(dialog);
 
       const releaseWrite = shell.hold("write");
@@ -231,7 +229,6 @@ describe("Add skill while new skills become pull requests", () => {
     {
       why: "someone else changed the pull request",
       problem: { kind: "changed_there", file: "SKILL.md", number: 4 },
-      // The ticket words no sentence for this one.
       line: /^Couldn't open the pull request\. .*SKILL\.md.*#4/,
     },
   ])(

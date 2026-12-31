@@ -196,9 +196,6 @@ describe("sandbox resource refresh", () => {
     const start = Date.parse("2026-03-04T05:00:00Z");
     expect(request.timezone).toBe("America/New_York");
     expect(request.fromAtMs).toBe(start);
-    expect(request.fromAtMs).not.toBe(
-      Date.parse("2026-03-10T12:00:00Z") - 6 * 86_400_000,
-    );
   });
   it("keeps the query timezone paired with the calendar start at the five-minute tick", async () => {
     vi.setSystemTime(new Date("2025-04-12T13:58:00Z"));

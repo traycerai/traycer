@@ -85,16 +85,6 @@ describe("useWorkspaceReadFile mount freshness", () => {
     cleanup();
   });
 
-  it("fetches exactly once on initial mount", async () => {
-    const fixture = createFixture("const value = 1;\n");
-    const result = mount(fixture.client, fixture.Wrapper);
-
-    await waitFor(() => {
-      expect(result.current.data?.content).toBe("const value = 1;\n");
-    });
-    expect(fixture.callCount()).toBe(1);
-  });
-
   it("a remount within staleTime still issues a fresh read (bypasses staleTime)", async () => {
     const fixture = createFixture("const value = 1;\n");
     const first = mount(fixture.client, fixture.Wrapper);

@@ -190,10 +190,7 @@ describe("ComposerMobileToolbar", () => {
     expect(onSubmit).toHaveBeenCalled();
   });
 
-  // This row used to render the bare `ComposerMicButton` /
-  // `ComposerMicPreparing` components directly, bypassing `ComposerMicSlot`'s
-  // own `useRegionShown("mic")` read entirely. Routing through the slot is
-  // what makes Layout's Microphone Shown switch reach the phone toolbar.
+  // ComposerMicSlot registers the microphone with Layout on phones too.
   describe("mic slot", () => {
     // `ComposerMicButton` / `ComposerMicPreparing` already self-gate on
     // `useRegionShown` (their own suite covers hidden-means-nothing), so a
