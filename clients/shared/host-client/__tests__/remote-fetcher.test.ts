@@ -36,6 +36,14 @@ import {
 import { LIST_READ_HEADER } from "@traycer/protocol/common/list-read";
 import { clearRegistrations, memoryRegistrations } from "../host-registration";
 
+import type { DirectoryResult } from "../ordered-directory";
+
+function decision(result: DirectoryResult, id: string) {
+  if (result.kind === "discarded" || result.kind === "failed")
+    throw new Error("expected a directory result");
+  return result.lookup(id);
+}
+
 const AUTHN = "https://authn.example.test";
 
 /**
@@ -102,13 +110,19 @@ describe("ordered directory delivery", () => {
       signal: new AbortController().signal,
       canAccess: access,
     };
+    const live = { current, bearer: () => "jwt", changed: vi.fn() };
     const list = () =>
-      fetchRegisteredHostsViaHttp(AUTHN, "jwt", { authority, info, current });
+      fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+        authority,
+        info,
+        current,
+        live,
+      });
     return { list, access, current, info };
   }
   const reply = (...hosts: HostListItem[]) => jsonResponse(200, { hosts });
 
-  it("distinguishes a stale computer from an authorized removal", async () => {
+  it("distinguishes regression from unknown combined coverage", async () => {
     const { list } = reader();
     vi.stubGlobal(
       "fetch",
@@ -119,28 +133,29 @@ describe("ordered directory delivery", () => {
         .mockResolvedValueOnce(reply()),
     );
     await list();
-    expect(await list()).toMatchObject({
-      kind: "ok",
-      response: {
-        hosts: [],
-        withheld: [{ hostId: "host-1", reason: "stale" }],
-      },
+    expect(decision(await list(), "host-1")).toMatchObject({
+      kind: "withheld",
+      reason: "stale",
     });
-    expect(await list()).toEqual({ kind: "ok", response: { hosts: [] } });
+    expect(decision(await list(), "host-1")).toMatchObject({
+      kind: "withheld",
+      reason: "unknown",
+    });
   });
 
   it.each(["older", "newer"])(
-    "delivers the confirmed higher registration to the current read when the %s answer arrives first",
+    "delivers only the caller's answer before checking a higher hint (%s first)",
     async (first) => {
       const { list } = reader();
       const older = Promise.withResolvers<Response>();
       const newer = Promise.withResolvers<Response>();
+      const check = Promise.withResolvers<Response>();
       const send = vi
         .fn<typeof fetch>()
         .mockResolvedValueOnce(reply(row("7")))
         .mockReturnValueOnce(older.promise)
         .mockReturnValueOnce(newer.promise)
-        .mockResolvedValueOnce(reply(row("19")));
+        .mockReturnValueOnce(check.promise);
       vi.stubGlobal("fetch", send);
       await list();
       const previous = list();
@@ -148,29 +163,34 @@ describe("ordered directory delivery", () => {
       if (first === "older") {
         older.resolve(reply(row("19")));
         await previous;
-        newer.resolve(reply(row("15")));
-      } else {
-        const answer = reply(row("15"));
-        newer.resolve(answer);
-        await vi.waitFor(() => expect(answer.bodyUsed).toBe(true));
-        older.resolve(reply(row("19")));
       }
-      expect(await previous).toMatchObject({ discarded: true });
-      expect(await current).toMatchObject({
-        kind: "ok",
-        response: { hosts: [{ registrationRevision: "19" }] },
+      newer.resolve(reply(row("15")));
+      const result = await current;
+      expect(decision(result, "host-1")).toMatchObject({
+        kind: "present",
+        row: { registrationRevision: "15" },
       });
-      expect(
-        memoryRegistrations.get(registry, "host-1")?.accepted
-          .registrationRevision,
-      ).toBe("19");
+      if (first === "newer") older.resolve(reply(row("19")));
+      expect(await previous).toEqual({ kind: "discarded" });
       expect(send).toHaveBeenCalledTimes(4);
+      check.resolve(reply(row("19")));
+      await vi.waitFor(() =>
+        expect(
+          memoryRegistrations.get(registry, "host-1")?.accepted
+            .registrationRevision,
+        ).toBe("19"),
+      );
+      expect(decision(result, "host-1")).toMatchObject({
+        kind: "withheld",
+        reason: "stale",
+      });
     },
   );
 
-  it("rechecks a neighbour's access if confirmation fails", async () => {
+  it("rechecks a neighbour's original access when a correction fails", async () => {
     const { list, access } = reader();
     const neighbour = { ...row("3"), hostId: "neighbour" };
+    const check = Promise.withResolvers<Response>();
     vi.stubGlobal(
       "fetch",
       vi
@@ -179,60 +199,61 @@ describe("ordered directory delivery", () => {
         .mockResolvedValueOnce(
           reply({ ...row("7"), publicKey: staticKeyHex("other") }, neighbour),
         )
-        .mockImplementationOnce(async () => {
-          access.mockImplementation((id) => id !== neighbour.hostId);
-          throw new TypeError("offline");
-        }),
+        .mockReturnValueOnce(check.promise),
     );
     await list();
-    expect(await list()).toMatchObject({ kind: "ok", response: { hosts: [] } });
-    expect(access).toHaveReturnedWith(false);
+    const result = await list();
+    expect(decision(result, "neighbour").kind).toBe("present");
+    access.mockImplementation((id) => id !== neighbour.hostId);
+    check.reject(new TypeError("offline"));
+    await vi.waitFor(() =>
+      expect(decision(result, "neighbour").kind).toBe("withdrawn"),
+    );
   });
 
-  it.each(["older", "newer"])(
-    "gives a new read its own confirmation when the %s confirmation finishes first",
+  it.each(["check", "independent"])(
+    "keeps an independent answer separate from the one active correction (%s first)",
     async (first) => {
       const { list } = reader();
-      const conflict = { ...row("7"), publicKey: staticKeyHex("other") };
-      const older = Promise.withResolvers<Response>();
+      const check = Promise.withResolvers<Response>();
       const newer = Promise.withResolvers<Response>();
       const send = vi
         .fn<typeof fetch>()
         .mockResolvedValueOnce(reply(row("7")))
-        .mockResolvedValueOnce(reply(conflict))
-        .mockReturnValueOnce(older.promise)
-        .mockResolvedValueOnce(reply(conflict))
+        .mockResolvedValueOnce(
+          reply({ ...row("7"), publicKey: staticKeyHex("other") }),
+        )
+        .mockReturnValueOnce(check.promise)
         .mockReturnValueOnce(newer.promise);
       vi.stubGlobal("fetch", send);
       await list();
-      const previous = list();
-      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
-      const current = list();
-      try {
-        await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(5));
-        if (first === "older") {
-          older.resolve(reply(row("19")));
-          await previous;
-          newer.resolve(reply(row("10")));
-        } else {
-          newer.resolve(reply(row("10")));
-          await current;
-          older.resolve(reply(row("19")));
-        }
-        expect(await previous).toMatchObject({ discarded: true });
-        expect(await current).toMatchObject({
-          kind: "ok",
-          response: { hosts: [{ registrationRevision: "10" }] },
-        });
+      expect(decision(await list(), "host-1")).toMatchObject({
+        kind: "withheld",
+        reason: "conflict",
+      });
+      const independent = list();
+      if (first === "check") {
+        check.resolve(reply(row("19")));
+        await vi.waitFor(() =>
+          expect(
+            memoryRegistrations.get(registry, "host-1")?.accepted
+              .registrationRevision,
+          ).toBe("19"),
+        );
+      }
+      newer.resolve(reply(row("10")));
+      const result = await independent;
+      expect(decision(result, "host-1").kind).toBe(
+        first === "check" ? "withheld" : "present",
+      );
+      if (first === "independent") check.resolve(reply(row("19")));
+      await vi.waitFor(() =>
         expect(
           memoryRegistrations.get(registry, "host-1")?.accepted
             .registrationRevision,
-        ).toBe("10");
-      } finally {
-        older.resolve(reply());
-        newer.resolve(reply());
-        await Promise.all([previous, current]);
-      }
+        ).toBe("19"),
+      );
+      expect(send).toHaveBeenCalledTimes(4);
     },
   );
 
@@ -242,7 +263,7 @@ describe("ordered directory delivery", () => {
       stubHangingFetch();
       const pending = reader().list();
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(await pending).toEqual({ kind: "network-error" });
+      expect(await pending).toEqual({ kind: "failed", cause: "timeout" });
     } finally {
       vi.useRealTimers();
     }
@@ -258,12 +279,13 @@ describe("ordered directory delivery", () => {
         .mockImplementation(async () => reply(row("10"))),
     );
     await list();
-    const update = memoryRegistrations.update.bind(memoryRegistrations);
+    const settle = memoryRegistrations.settle.bind(memoryRegistrations);
     const save = vi
-      .spyOn(memoryRegistrations, "update")
+      .spyOn(memoryRegistrations, "settle")
       .mockImplementationOnce(async (...args) => {
-        await update(...args);
+        const receipts = await settle(...args);
         current.mockReturnValue(false);
+        return receipts;
       });
     try {
       await list();
@@ -449,15 +471,14 @@ describe("fetchRegisteredHostsViaHttp", () => {
       info: vi.fn(),
     });
 
-    if (result.kind !== "ok")
-      throw new Error("expected an ordered directory response");
+    const slot = decision(result, "host-1");
+    if (slot.kind !== "present") throw new Error("expected the projected host");
+    const host = slot.row;
     const [url] = fetchMock.mock.calls[0];
-    const [host] = result.response.hosts;
-    if (!host) throw new Error("expected the projected host");
     expect(
       new URL(String(url)).searchParams.get("include")?.split(","),
     ).toContain("registrationRevision");
-    expect(result.response.hosts[0]).toMatchObject({
+    expect(host).toMatchObject({
       owner,
       kind: "sandbox",
       registrationRevision: "9223372036854775807",
@@ -517,8 +538,7 @@ describe("fetchRegisteredHostsViaHttp", () => {
     );
 
     await expect(pending).resolves.toMatchObject({
-      kind: "network-error",
-      discarded: true,
+      kind: "discarded",
     });
     expect((await observedSignal)?.aborted).toBe(true);
     expect(
@@ -537,7 +557,12 @@ describe("fetchRegisteredHostsViaHttp", () => {
       canAccess: () => true,
     };
     const info = vi.fn();
-    const read = { authority, current: () => true, info };
+    const read = {
+      authority,
+      current: () => true,
+      info,
+      live: { current: () => true, bearer: () => "jwt-abc", changed: vi.fn() },
+    };
     const original = {
       ...onlineItem(),
       owner,
@@ -575,16 +600,14 @@ describe("fetchRegisteredHostsViaHttp", () => {
       );
     vi.stubGlobal("fetch", calls);
     const seed = await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc", read);
-    expect(seed.kind).toBe("ok");
-
+    expect(decision(seed, "host-1").kind).toBe("present");
     const result = await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc", read);
-
-    expect(result.kind).toBe("ok");
-    if (result.kind === "ok")
-      expect(result.response.hosts.map(({ hostId }) => hostId)).toEqual([
-        "host-1",
-        "neighbour",
-      ]);
+    expect(decision(result, "host-1")).toMatchObject({
+      kind: "withheld",
+      reason: "conflict",
+    });
+    expect(decision(result, "neighbour").kind).toBe("present");
+    await vi.waitFor(() => expect(info).toHaveBeenCalledOnce());
     expect(calls).toHaveBeenCalledTimes(3);
     expect(calls.mock.calls.slice(1).map(([, init]) => init?.method)).toEqual([
       "GET",
@@ -609,7 +632,12 @@ describe("fetchRegisteredHostsViaHttp", () => {
       canAccess: () => true,
     };
     const info = vi.fn();
-    const read = { authority, current: () => true, info };
+    const read = {
+      authority,
+      current: () => true,
+      info,
+      live: { current: () => true, bearer: () => "jwt-abc", changed: vi.fn() },
+    };
     const seed = {
       ...onlineItem(),
       publicKey: staticKeyHex("late-seed"),
@@ -658,22 +686,27 @@ describe("fetchRegisteredHostsViaHttp", () => {
     await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc", read);
     const old = fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc", read);
     await oldStarted;
+    const delivered = vi.fn();
     const pendingLatest = fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc", read);
-    resolveOld?.(
-      jsonResponse(200, { hosts: [higherButSuperseded, neighbour] }),
-    );
+    void pendingLatest.then(delivered);
+    try {
+      await vi.waitFor(() => expect(delivered).toHaveBeenCalledOnce());
+      expect(send).toHaveBeenCalledTimes(3);
+    } finally {
+      resolveOld?.(
+        jsonResponse(200, { hosts: [higherButSuperseded, neighbour] }),
+      );
+    }
 
     await expect(old).resolves.toMatchObject({
-      kind: "network-error",
-      discarded: true,
+      kind: "discarded",
     });
     const latest = await pendingLatest;
-    expect(latest.kind).toBe("ok");
-    if (latest.kind === "ok")
-      expect(latest.response.hosts.map(({ hostId }) => hostId)).toEqual([
-        "host-1",
-        "neighbour",
-      ]);
+    expect(decision(latest, "host-1")).toMatchObject({
+      kind: "present",
+      row: { registrationRevision: "10" },
+    });
+    expect(decision(latest, "neighbour").kind).toBe("present");
     expect(send).toHaveBeenCalledTimes(4);
     expect(
       memoryRegistrations.get(

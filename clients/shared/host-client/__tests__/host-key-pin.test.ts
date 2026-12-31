@@ -27,11 +27,40 @@ import {
   hostListItemToDirectoryEntry,
 } from "../remote-fetcher";
 import {
-  admitHostRegistrations,
-  isRegistrationCurrent,
+  registrationStatus,
+  type RegistrationStore,
   memoryRegistrations,
   type RegistrationRead,
 } from "../host-registration";
+
+import type { DirectoryResult } from "../ordered-directory";
+
+function visibleRows(result: DirectoryResult) {
+  if (result.kind === "discarded") return [];
+  if (result.kind === "failed") throw new Error("expected directory response");
+  return Array.from(result.ids).flatMap((id) => {
+    const slot = result.lookup(id);
+    return slot.kind === "present" ? [slot.row] : [];
+  });
+}
+
+async function readWithStore(
+  store: RegistrationStore,
+  registry: string,
+  rows: readonly HostListItem[],
+  read: RegistrationRead,
+) {
+  const { store: base } = memoryStore({}, {});
+  installHostKeyPinStore({
+    store: { ...base, registrations: store },
+    onMismatch: vi.fn(),
+    onPinWriteFailed: vi.fn(),
+  });
+  vi.stubGlobal("fetch", async () => Response.json({ hosts: rows }));
+  return visibleRows(
+    await fetchRegisteredHostsViaHttp(new URL(registry).origin, "bearer", read),
+  );
+}
 
 const PIN_LOCATION = "/tmp/host-key-pins.json";
 
@@ -431,8 +460,8 @@ describe("host post-quantum identity key pin", () => {
         "bearer",
         read,
       );
-      if (result.kind !== "ok") throw new Error("expected a directory");
-      return result.response.hosts.map((host) =>
+
+      return visibleRows(result).map((host) =>
         hostListItemToDirectoryEntry(host, "wss://relay.example.test"),
       );
     };
@@ -532,9 +561,7 @@ describe("host post-quantum identity key pin", () => {
       read,
     );
 
-    if (result.kind !== "ok")
-      throw new Error("expected an authorized directory response");
-    expect(result.response.hosts.map(({ hostId }) => hostId)).toEqual([
+    expect(visibleRows(result).map(({ hostId }) => hostId)).toEqual([
       "personal",
       "team",
       "personal-sandbox",
@@ -606,9 +633,8 @@ describe("host post-quantum identity key pin", () => {
           "bearer",
           read,
         );
-        if (result.kind !== "ok")
-          throw new Error("expected a valid directory response");
-        return result.response.hosts;
+
+        return visibleRows(result);
       };
       expect(await get(firstRevision, firstS, firstK)).toHaveLength(1);
       expect(await get(nextRevision, nextS, nextK)).toHaveLength(acceptedCount);
@@ -650,7 +676,7 @@ describe("host post-quantum identity key pin", () => {
         read,
       );
 
-      expect(result.kind).toBe("network-error");
+      expect(result.kind).toBe("failed");
       expect(
         memoryRegistrations.get(
           "https://authn.example.test/api/v3/hosts",
@@ -686,13 +712,13 @@ describe("host post-quantum identity key pin", () => {
         "bearer",
         read,
       );
-      if (result.kind !== "ok") throw new Error("expected directory response");
-      return result.response.hosts;
+
+      return visibleRows(result);
     };
     await fetchRow("7", "old-s", "old-k");
     expect(await fetchRow("15", "new-s", null)).toHaveLength(0);
     expect(
-      isRegistrationCurrent(
+      registrationStatus(
         memoryRegistrations,
         hostRegistryUrl("https://authn.example.test"),
         read.authority,
@@ -702,7 +728,7 @@ describe("host post-quantum identity key pin", () => {
           registrationRevision: "15",
         },
       ),
-    ).toBe(false);
+    ).toBe("stale");
     expect(await fetchRow("11", "late-s", "late-k")).toHaveLength(0);
     read = {
       authority: {
@@ -715,7 +741,7 @@ describe("host post-quantum identity key pin", () => {
     };
     expect(await fetchRow("15", "new-s", "new-k")).toHaveLength(1);
     expect(
-      isRegistrationCurrent(
+      registrationStatus(
         memoryRegistrations,
         hostRegistryUrl("https://authn.example.test"),
         read.authority,
@@ -725,7 +751,7 @@ describe("host post-quantum identity key pin", () => {
           registrationRevision: "15",
         },
       ),
-    ).toBe(true);
+    ).toBe("current");
     expect(await fetchRow("19", "higher-s", "higher-k")).toHaveLength(1);
     expect(
       memoryRegistrations.get(
@@ -767,8 +793,8 @@ describe("host post-quantum identity key pin", () => {
         "bearer",
         read,
       );
-      if (result.kind !== "ok") throw new Error("expected directory response");
-      return result.response.hosts;
+
+      return visibleRows(result);
     };
 
     expect(await offer("7", "unkeyed-old")).toHaveLength(1);
@@ -815,8 +841,8 @@ describe("host post-quantum identity key pin", () => {
         "bearer",
         read,
       );
-      if (result.kind !== "ok") throw new Error("expected directory response");
-      return result.response.hosts;
+
+      return visibleRows(result);
     };
 
     await offer("7", "old", "old-k");
@@ -864,8 +890,8 @@ describe("host post-quantum identity key pin", () => {
         "bearer",
         read,
       );
-      if (result.kind !== "ok") throw new Error("expected directory response");
-      return result.response.hosts;
+
+      return visibleRows(result);
     };
 
     expect(await offer("7", "A", "K1")).toHaveLength(1);
@@ -922,8 +948,7 @@ describe("host post-quantum identity key pin", () => {
     firstAbort.abort();
     finish?.(Response.json({ hosts: [row] }));
     await expect(pending).resolves.toMatchObject({
-      kind: "network-error",
-      discarded: true,
+      kind: "discarded",
     });
 
     const secondRead: RegistrationRead = {
@@ -946,8 +971,7 @@ describe("host post-quantum identity key pin", () => {
       secondRead,
     );
 
-    expect(fresh.kind).toBe("ok");
-    if (fresh.kind === "ok") expect(fresh.response.hosts).toHaveLength(1);
+    expect(visibleRows(fresh)).toHaveLength(1);
     expect(freshFetch).toHaveBeenCalledTimes(1);
     expect(
       memoryRegistrations.get(
@@ -990,8 +1014,8 @@ describe("host post-quantum identity key pin", () => {
         "bearer",
         read,
       );
-      if (result.kind !== "ok") throw new Error("expected directory response");
-      return result.response.hosts;
+
+      return visibleRows(result);
     };
     const s1 = staticKeyHex("transition-s1");
     const s2 = staticKeyHex("transition-s2");
@@ -1017,7 +1041,7 @@ describe("host post-quantum identity key pin", () => {
       pending: null,
     });
     expect(
-      isRegistrationCurrent(
+      registrationStatus(
         memoryRegistrations,
         hostRegistryUrl("https://authn.example.test"),
         authority,
@@ -1027,7 +1051,7 @@ describe("host post-quantum identity key pin", () => {
           registrationRevision: "15",
         },
       ),
-    ).toBe(true);
+    ).toBe("current");
   });
 
   it("does not let an unnumbered legacy row advance ordered history", async () => {
@@ -1055,7 +1079,7 @@ describe("host post-quantum identity key pin", () => {
       "bearer",
       read,
     );
-    expect(first.kind).toBe("ok");
+    expect(visibleRows(first)).toHaveLength(1);
 
     const unnumbered = {
       ...item("legacy", staticKeyHex("legacy-new"), null),
@@ -1071,8 +1095,12 @@ describe("host post-quantum identity key pin", () => {
       read,
     );
 
-    expect(oldReader.kind).toBe("ok");
-    if (oldReader.kind === "ok") expect(oldReader.response.hosts).toEqual([]);
+    expect(visibleRows(oldReader)).toEqual([]);
+    if ("lookup" in oldReader)
+      expect(oldReader.lookup("legacy")).toMatchObject({
+        kind: "withheld",
+        reason: "unnumbered",
+      });
     expect(
       memoryRegistrations.get(
         hostRegistryUrl("https://authn.example.test"),
@@ -1106,27 +1134,21 @@ describe("host post-quantum identity key pin", () => {
       registrationRevision: "7",
     };
     const delayedStore = {
-      has: memoryRegistrations.has.bind(memoryRegistrations),
-      get: memoryRegistrations.get.bind(memoryRegistrations),
-      async update(
-        registry: string,
-        hostId: string,
-        decide: Parameters<typeof memoryRegistrations.update>[2],
-      ) {
+      ...memoryRegistrations,
+      async settle(...args: Parameters<RegistrationStore["settle"]>) {
         allowed = false;
         await Promise.resolve();
-        return memoryRegistrations.update(registry, hostId, decide);
+        return memoryRegistrations.settle(...args);
       },
     };
-    const refused = await admitHostRegistrations(
+    const refused = await readWithStore(
       delayedStore,
       "https://authn.example.test/api/v3/hosts",
       [row],
       read,
-      () => null,
     );
 
-    expect(refused.hosts).toEqual([]);
+    expect(refused).toEqual([]);
     expect(
       memoryRegistrations.get(
         "https://authn.example.test/api/v3/hosts",
@@ -1134,23 +1156,21 @@ describe("host post-quantum identity key pin", () => {
       ),
     ).toBeNull();
     allowed = true;
-    const firstRegistry = await admitHostRegistrations(
+    const firstRegistry = await readWithStore(
       memoryRegistrations,
       "https://authn.example.test/api/v3/hosts",
       [row],
       read,
-      () => null,
     );
-    const secondRegistry = await admitHostRegistrations(
+    const secondRegistry = await readWithStore(
       memoryRegistrations,
       "https://other.example.test/api/v3/hosts",
       [row],
       read,
-      () => null,
     );
-    expect(firstRegistry.hosts).toHaveLength(1);
-    expect(secondRegistry.hosts).toHaveLength(1);
-    await admitHostRegistrations(
+    expect(firstRegistry).toHaveLength(1);
+    expect(secondRegistry).toHaveLength(1);
+    await readWithStore(
       memoryRegistrations,
       "https://authn.example.test/api/v3/hosts",
       [
@@ -1161,7 +1181,6 @@ describe("host post-quantum identity key pin", () => {
         },
       ],
       read,
-      () => null,
     );
     expect(
       memoryRegistrations.get(
@@ -1209,19 +1228,14 @@ describe("host post-quantum identity key pin", () => {
     });
     let writes = 0;
     const delayedStore = {
-      has: memoryRegistrations.has.bind(memoryRegistrations),
-      get: memoryRegistrations.get.bind(memoryRegistrations),
-      async update(
-        registry: string,
-        hostId: string,
-        decide: Parameters<typeof memoryRegistrations.update>[2],
-      ) {
+      ...memoryRegistrations,
+      async settle(...args: Parameters<RegistrationStore["settle"]>) {
         writes += 1;
         if (writes === 1) {
           firstStarted?.();
           await release;
         }
-        await memoryRegistrations.update(registry, hostId, decide);
+        return memoryRegistrations.settle(...args);
       },
     };
     const row = (revision: string, s: string) => ({
@@ -1229,28 +1243,26 @@ describe("host post-quantum identity key pin", () => {
       owner,
       registrationRevision: revision,
     });
-    const olderWrite = admitHostRegistrations(
+    const olderWrite = readWithStore(
       delayedStore,
       "https://authn.example.test/api/v3/hosts",
       [row("11", "old")],
       read,
-      () => null,
     );
     await firstIsWaiting;
-    const currentWrite = await admitHostRegistrations(
+    const currentWrite = await readWithStore(
       delayedStore,
       "https://authn.example.test/api/v3/hosts",
       [row("15", "current")],
       read,
-      () => null,
     );
     releaseFirst?.();
     const staleWrite = await olderWrite;
 
-    expect(currentWrite.hosts.map(({ publicKey }) => publicKey)).toEqual([
+    expect(currentWrite.map(({ publicKey }) => publicKey)).toEqual([
       staticKeyHex("current"),
     ]);
-    expect(staleWrite.hosts).toEqual([]);
+    expect(staleWrite).toEqual([]);
     expect(
       memoryRegistrations.get(
         "https://authn.example.test/api/v3/hosts",
@@ -1278,15 +1290,10 @@ describe("host post-quantum identity key pin", () => {
       info: vi.fn(),
     };
     const staleStore = {
-      has: memoryRegistrations.has.bind(memoryRegistrations),
-      get: memoryRegistrations.get.bind(memoryRegistrations),
-      async update(
-        registry: string,
-        hostId: string,
-        decide: Parameters<typeof memoryRegistrations.update>[2],
-      ) {
+      ...memoryRegistrations,
+      async settle(...args: Parameters<RegistrationStore["settle"]>) {
         current = false;
-        await memoryRegistrations.update(registry, hostId, decide);
+        return memoryRegistrations.settle(...args);
       },
     };
     const row = {
@@ -1295,15 +1302,14 @@ describe("host post-quantum identity key pin", () => {
       registrationRevision: "7",
     };
 
-    const result = await admitHostRegistrations(
+    const result = await readWithStore(
       staleStore,
       hostRegistryUrl("https://authn.example.test"),
       [row],
       read,
-      () => null,
     );
 
-    expect(result.hosts).toEqual([]);
+    expect(result).toEqual([]);
     expect(
       memoryRegistrations.get(
         hostRegistryUrl("https://authn.example.test"),
@@ -1331,14 +1337,13 @@ describe("host post-quantum identity key pin", () => {
       owner,
       registrationRevision: "7",
     });
-    const personal = await admitHostRegistrations(
+    const personal = await readWithStore(
       memoryRegistrations,
       hostRegistryUrl("https://authn.example.test"),
       [row(firstOwner)],
       firstRead,
-      () => null,
     );
-    expect(personal.hosts).toHaveLength(1);
+    expect(personal).toHaveLength(1);
 
     const viewerAbort = new AbortController();
     const teamRead: RegistrationRead = {
@@ -1351,31 +1356,30 @@ describe("host post-quantum identity key pin", () => {
       current: () => true,
       info: vi.fn(),
     };
-    const team = await admitHostRegistrations(
+    const team = await readWithStore(
       memoryRegistrations,
       hostRegistryUrl("https://authn.example.test"),
       [row(teamOwner)],
       teamRead,
-      () => null,
     );
-    expect(team.hosts).toHaveLength(1);
+    expect(team).toHaveLength(1);
     expect(
-      isRegistrationCurrent(
+      registrationStatus(
         memoryRegistrations,
         hostRegistryUrl("https://authn.example.test"),
         teamRead.authority,
         row(teamOwner),
       ),
-    ).toBe(true);
+    ).toBe("current");
     viewerAbort.abort();
     expect(
-      isRegistrationCurrent(
+      registrationStatus(
         memoryRegistrations,
         hostRegistryUrl("https://authn.example.test"),
         teamRead.authority,
         row(teamOwner),
       ),
-    ).toBe(false);
+    ).toBe("stale");
     expect(
       memoryRegistrations.get(
         hostRegistryUrl("https://authn.example.test"),

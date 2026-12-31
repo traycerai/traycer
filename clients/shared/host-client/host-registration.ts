@@ -9,78 +9,75 @@ import {
   decodeHostPublicKey,
 } from "@traycer/protocol/host-transport/remote/noise-channel";
 
-/** One authenticated directory scope. Abort it on withdrawal, even for the same user. */
+/** One access source and login generation. A narrow listing has its own population. */
 export interface RegistryAuthority {
   readonly userId: string;
   readonly signal: AbortSignal;
   canAccess(hostId: string, owner: HostOwnerPrincipal): boolean;
+  /** Captured at issue. A loss and regrant must still invalidate the old read. */
+  captureAccess?(): (hostId: string, owner: HostOwnerPrincipal) => boolean;
+  /** Evidence from the source, never inferred from a successful response.
+   * The combined service cannot supply this until all readers are coherent. */
+  readonly coverage?: "coherent";
 }
 
 export interface RegistrationRead {
   readonly authority: RegistryAuthority;
-  /** Includes supersession by another request in this scope. */
+  /** Independent callers sharing this population use distinct stable handles. */
+  readonly caller?: object;
   current(): boolean;
   info(line: string): void;
 }
 
-interface Registration {
+export interface Registration {
   readonly publicKey: string;
   readonly pqPublicKey: string | null;
   readonly registrationRevision: string | undefined;
 }
 
-/** The only incomplete observation retained is an explicit null after a held K. */
 export interface RegistrationHistory {
   readonly accepted: Registration;
+  /** A higher observation fences use even while storage is outstanding. */
   readonly pending: {
     readonly registrationRevision: string;
     readonly publicKey: string;
+    readonly pqPublicKey?: string | null;
   } | null;
 }
 
-export interface RegistrationStore {
-  /** An unscoped legacy caller cannot supply proof for an ordered registration. */
-  has(hostId: string): boolean;
-  get(registry: string, hostId: string): RegistrationHistory | null;
-  /**
-   * Decide against the latest history inside the writer. Null leaves it intact.
-   * Publish the same object to get() only after the commit succeeds.
-   */
-  update(
-    registry: string,
-    hostId: string,
-    decide: (
-      previous: RegistrationHistory | null,
-    ) => RegistrationHistory | null,
-  ): Promise<void>;
+export type RegistrationRefusal =
+  | "stale"
+  | "unnumbered"
+  | "missing-key"
+  | "conflict";
+export type Settlement =
+  | { kind: "accepted" | "unchanged" | "dirty" }
+  | {
+      kind:
+        | RegistrationRefusal
+        | "retired"
+        | "unavailable"
+        | "disk-disagreement";
+    }
+  | { kind: "save-failed"; cause: unknown };
+
+export interface RegistrationOffer {
+  readonly hostId: string;
+  readonly value: Registration;
+  readonly minimum: RegistrationHistory | null;
+  current(): boolean;
 }
 
-const registries = new Map<string, Map<string, RegistrationHistory>>();
-
-export const memoryRegistrations: RegistrationStore = {
-  has(hostId) {
-    for (const entries of registries.values()) {
-      if (entries.has(hostId)) return true;
-    }
-    return false;
-  },
-  get(registry, hostId) {
-    return registries.get(registry)?.get(hostId) ?? null;
-  },
-  async update(registry, hostId, decide) {
-    const next = decide(this.get(registry, hostId));
-    if (next === null) return;
-    let entries = registries.get(registry);
-    if (!entries) {
-      entries = new Map();
-      registries.set(registry, entries);
-    }
-    entries.set(hostId, next);
-  },
-};
-
-export function clearRegistrations(): void {
-  registries.clear();
+export interface RegistrationStore {
+  get(registry: string, hostId: string): RegistrationHistory | null;
+  legacy(registry: string, hostId: string): Registration | null;
+  /** Reserve the entire batch synchronously before callbacks. Equal offers
+   * still require a receipt. Only the writer knows when acceptance occurred. */
+  settle(
+    registry: string,
+    offers: readonly RegistrationOffer[],
+    info: (line: string) => void,
+  ): ReadonlyMap<string, Settlement> | Promise<ReadonlyMap<string, Settlement>>;
 }
 
 type RegistrationRow = Pick<
@@ -90,22 +87,22 @@ type RegistrationRow = Pick<
   readonly owner?: HostOwnerPrincipal | null;
 };
 
-function authorized(
+export function authorized(
   authority: RegistryAuthority,
   row: RegistrationRow,
 ): boolean {
   const { owner, hostId } = row;
+
   return (
-    hostId.length > 0 &&
-    owner !== undefined &&
-    owner !== null &&
-    (owner.kind === "team" || owner.id === authority.userId) &&
+    !!owner &&
+    !!hostId &&
     !authority.signal.aborted &&
+    (owner.kind === "team" || owner.id === authority.userId) &&
     authority.canAccess(hostId, owner)
   );
 }
 
-function registration(row: HostListItem): Registration | null {
+export function registration(row: RegistrationRow): Registration | null {
   const { registrationRevision, pqPublicKey } = row;
   if (
     pqPublicKey === undefined ||
@@ -122,7 +119,10 @@ function registration(row: HostListItem): Registration | null {
   }
 }
 
-function newer(next: string | undefined, floor: string | undefined): boolean {
+export function newer(
+  next: string | undefined,
+  floor: string | undefined,
+): boolean {
   return (
     next !== undefined && (floor === undefined || BigInt(next) > BigInt(floor))
   );
@@ -135,202 +135,133 @@ function changed(before: Registration, after: Registration): boolean {
   );
 }
 
-function decideRegistration(
+export function decideRegistration(
   previous: RegistrationHistory | null,
   offer: Registration,
-): RegistrationHistory | "stale" | "conflict" {
-  const accepted: RegistrationHistory = { accepted: offer, pending: null };
-  if (previous === null) return accepted;
+): RegistrationHistory | RegistrationRefusal {
+  const accepted = { accepted: offer, pending: null };
+  if (!previous) return accepted;
   const floor = previous.pending ?? previous.accepted;
   const { registrationRevision, publicKey, pqPublicKey } = offer;
   if (
     registrationRevision !== undefined &&
     newer(registrationRevision, floor.registrationRevision)
   ) {
-    if (previous.accepted.pqPublicKey !== null && pqPublicKey === null)
+    if (
+      (previous.accepted.pqPublicKey !== null || floor.pqPublicKey != null) &&
+      pqPublicKey === null
+    )
       return {
         accepted: previous.accepted,
         pending: { registrationRevision, publicKey },
       };
     return accepted;
   }
-  if (registrationRevision !== floor.registrationRevision) return "stale";
+  if (registrationRevision !== floor.registrationRevision)
+    return registrationRevision === undefined ? "unnumbered" : "stale";
   if (publicKey !== floor.publicKey) return "conflict";
-  // At the floor only a first fill can add material. For a pending
-  // registration this completes the replacement over the older accepted pair.
-  if (previous.pending !== null)
-    return pqPublicKey === null ? "stale" : accepted;
-  if (pqPublicKey === previous.accepted.pqPublicKey) return previous;
-  return previous.accepted.pqPublicKey === null ? accepted : "conflict";
+  if (floor.pqPublicKey != null && floor.pqPublicKey !== pqPublicKey)
+    return pqPublicKey === null ? "missing-key" : "conflict";
+  if (
+    previous.pending &&
+    pqPublicKey === null &&
+    previous.accepted.pqPublicKey !== null
+  )
+    return previous;
+  return accepted;
 }
 
-/** Check the captured registration at use without learning anything from it. */
-export function isRegistrationCurrent(
+const registries = new Map<string, Map<string, RegistrationHistory>>();
+
+export const memoryRegistrations: RegistrationStore = {
+  get(registry, hostId) {
+    const state = registries.get(registry)?.get(hostId);
+    return (state?.pending ?? state?.accepted)?.registrationRevision ===
+      undefined
+      ? null
+      : (state ?? null);
+  },
+  legacy(registry, hostId) {
+    const state = registries.get(registry)?.get(hostId);
+    return state &&
+      !state.pending &&
+      state.accepted.registrationRevision === undefined
+      ? state.accepted
+      : null;
+  },
+  settle(registry, offers, info) {
+    const entries =
+      registries.get(registry) ?? new Map<string, RegistrationHistory>();
+    registries.set(registry, entries);
+
+    const changes: string[] = [];
+    const receipts = new Map(
+      offers.map(
+        ({ hostId, value, minimum, current }): [string, Settlement] => {
+          if (!current()) {
+            return [hostId, { kind: "retired" }];
+          }
+          const before = entries.get(hostId) ?? minimum;
+          const next = decideRegistration(before, value);
+          if (typeof next === "string") {
+            return [hostId, { kind: next }];
+          }
+          entries.set(hostId, next);
+          if (next.pending) {
+            return [hostId, { kind: "missing-key" }];
+          }
+          const prior = before?.accepted;
+          const replaced = prior && changed(prior, value);
+          if (replaced) changes.push(hostId);
+          return [
+            hostId,
+            {
+              kind:
+                prior &&
+                !replaced &&
+                prior.pqPublicKey === value.pqPublicKey &&
+                prior.registrationRevision === value.registrationRevision
+                  ? "unchanged"
+                  : "accepted",
+            },
+          ];
+        },
+      ),
+    );
+    for (const id of changes)
+      info(
+        `[host-key-pin] accepted changed key host=${id.replace(/[^a-zA-Z0-9_.-]/g, "_")}`,
+      );
+    return receipts;
+  },
+};
+
+export function clearRegistrations(): void {
+  registries.clear();
+}
+
+/** Never use first-k for a new dial. Only an already attached legacy leg
+ * may continue its dispatched work after the first fill on the same S. */
+export function registrationStatus(
   store: RegistrationStore,
   registry: string,
   authority: RegistryAuthority,
   row: RegistrationRow,
-): boolean {
+): "current" | "first-k" | "stale" {
+  if (!authorized(authority, row)) return "stale";
   const state = store.get(registry, row.hostId);
-  if (state === null || state.pending !== null || !authorized(authority, row))
-    return false;
-  const accepted = state.accepted;
-  if (
-    accepted.registrationRevision !== row.registrationRevision ||
-    accepted.pqPublicKey !== row.pqPublicKey
-  )
-    return false;
+  if (state?.pending) return "stale";
+  const accepted = state?.accepted ?? store.legacy(registry, row.hostId);
+  if (!accepted || accepted.registrationRevision !== row.registrationRevision)
+    return "stale";
   try {
-    return (
-      accepted.publicKey === bytesToHex(decodeHostPublicKey(row.publicKey))
-    );
-  } catch {
-    return false;
-  }
-}
-
-export interface WithheldRegistration {
-  readonly hostId: string;
-  readonly reason:
-    | "access"
-    | "duplicate"
-    | "invalid"
-    | "unnumbered"
-    | "stale"
-    | "conflict"
-    | "missing-key"
-    | "unconfirmed"
-    | "store-unavailable"
-    | "save-failed";
-}
-
-interface RegistrationDecision {
-  readonly hosts: HostListItem[];
-  readonly withheld: WithheldRegistration[];
-  readonly reconcile: boolean;
-}
-
-/** A retained result can outlive a neighbour's access or registration during a confirmation. */
-export function recheckRegistrations(
-  store: RegistrationStore | undefined,
-  registry: string,
-  read: RegistrationRead,
-  decision: RegistrationDecision,
-): RegistrationDecision {
-  const withheld = [...decision.withheld];
-  const hosts = decision.hosts.filter((row) => {
-    if (
-      store &&
-      read.current() &&
-      isRegistrationCurrent(store, registry, read.authority, row)
-    )
-      return true;
-    const reason = authorized(read.authority, row) ? "stale" : "access";
-    withheld.push({ hostId: row.hostId, reason });
-    return false;
-  });
-  return { hosts, withheld, reconcile: decision.reconcile };
-}
-
-// An overtaken reply can ask the current reader to confirm a higher
-// number. It cannot supply a row, a key or an admission.
-function needsConfirmation(
-  observations: readonly HostListItem[] | undefined,
-  authority: RegistryAuthority,
-  offer: Registration,
-  previous: RegistrationHistory | null,
-): boolean {
-  const floor = previous?.pending ?? previous?.accepted;
-  return (
-    observations?.some((row) => {
-      if (!authorized(authority, row)) return false;
-      const hint = registration(row);
-      return (
-        hint !== null &&
-        newer(hint.registrationRevision, offer.registrationRevision) &&
-        !newer(floor?.registrationRevision, hint.registrationRevision)
-      );
-    }) ?? false
-  );
-}
-
-/** For a full authorized directory response, before any ownership partition. */
-export async function admitHostRegistrations(
-  store: RegistrationStore | undefined,
-  registry: string,
-  rows: readonly HostListItem[],
-  read: RegistrationRead,
-  legacy: (hostId: string) => RegistrationHistory | null,
-  superseded: readonly HostListItem[] | void,
-): Promise<RegistrationDecision> {
-  const { authority } = read;
-  const groups = Map.groupBy(rows, (row) => row.hostId);
-  const earlier = Map.groupBy(superseded ?? [], (row) => row.hostId);
-  async function decide(
-    group: HostListItem[],
-  ): Promise<WithheldRegistration["reason"] | null> {
-    const row = group[0];
-    const { hostId } = row;
-    if (!read.current() || !authorized(authority, row)) return "access";
-    if (group.length !== 1) return "duplicate";
-    if (row.registrationRevision === undefined) return "unnumbered";
-    const offer = registration(row);
-    if (!offer) return "invalid";
-    if (!store) return "store-unavailable";
-    let reason: WithheldRegistration["reason"] | null = "stale";
-    let committed: RegistrationHistory | null = null;
-    let logChange = false;
-    try {
-      await store.update(registry, hostId, (stored) => {
-        if (!read.current() || !authorized(authority, row)) return null;
-        const previous = stored ?? legacy(hostId);
-        if (
-          needsConfirmation(earlier.get(hostId), authority, offer, previous)
-        ) {
-          reason = "unconfirmed";
-          return null;
-        }
-        const decision = decideRegistration(previous, offer);
-        if (typeof decision === "string") {
-          reason = decision;
-          return null;
-        }
-        committed = decision;
-        reason = decision.pending === null ? null : "missing-key";
-        logChange =
-          previous !== null &&
-          decision.pending === null &&
-          changed(previous.accepted, offer);
-        return decision === stored ? null : decision;
-      });
-    } catch {
-      return "save-failed";
-    }
-    // A completed save owns the log even if a newer request now owns delivery.
-    if (logChange) {
-      const safeId = hostId.replace(/[^a-zA-Z0-9_.-]/g, "_");
-      read.info(`[host-key-pin] accepted changed key host=${safeId}`);
-    }
-    if (committed !== null && store.get(registry, hostId) !== committed)
+    if (accepted.publicKey !== bytesToHex(decodeHostPublicKey(row.publicKey)))
       return "stale";
-    return reason;
+  } catch {
+    return "stale";
   }
-  const decisions = await Promise.all(Array.from(groups.values(), decide));
-  const hosts: HostListItem[] = [];
-  const withheld: WithheldRegistration[] = [];
-  let index = 0;
-  for (const [hostId, group] of groups) {
-    const reason = decisions[index++];
-    if (reason === null) hosts.push(group[0]);
-    else withheld.push({ hostId, reason });
-  }
-  return recheckRegistrations(store, registry, read, {
-    hosts,
-    withheld,
-    reconcile:
-      !authority.signal.aborted &&
-      withheld.some(
-        ({ reason }) => reason === "unconfirmed" || reason === "conflict",
-      ),
-  });
+  if (accepted.pqPublicKey === row.pqPublicKey) return "current";
+  return row.pqPublicKey === null && accepted.pqPublicKey !== null
+    ? "first-k"
+    : "stale";
 }

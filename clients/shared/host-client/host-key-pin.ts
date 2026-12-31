@@ -7,11 +7,10 @@ import {
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { TimerHandle } from "../host-transport/timer-handle";
 import {
-  admitHostRegistrations,
-  recheckRegistrations,
   clearRegistrations,
   memoryRegistrations,
-  type RegistrationRead,
+  type RegistrationOffer,
+  type Settlement,
   type RegistrationHistory,
   type RegistrationStore,
 } from "./host-registration";
@@ -181,7 +180,6 @@ function persistPqKey(
   const active = (): boolean =>
     !attempt.cancelled &&
     installed === pinning &&
-    !hasRegistration(hostId) &&
     attempt.isCurrent() &&
     !conflictingPqKeys.has(identity);
   const schedule = (): void => {
@@ -375,9 +373,7 @@ function fenceHostPqKeyConflict(hostId: string, publicKey: string): void {
  * refuses exactly as this one does.
  */
 export function snapshotHostPqKeySignals(): readonly HostPqKeySignal[] {
-  return [...heldPqKeys.values(), ...conflictingPqKeys.values()].filter(
-    (signal) => !hasRegistration(signal.hostId),
-  );
+  return [...heldPqKeys.values(), ...conflictingPqKeys.values()];
 }
 
 /**
@@ -387,7 +383,6 @@ export function snapshotHostPqKeySignals(): readonly HostPqKeySignal[] {
  * rules as for a K learned here: a missing or different K is refused.
  */
 export function applyHostPqKeySignal(signal: HostPqKeySignal): void {
-  if (hasRegistration(signal.hostId)) return;
   if (signal.kind === "conflict") {
     fenceHostPqKeyConflict(signal.hostId, signal.publicKey);
     return;
@@ -515,10 +510,6 @@ function pqDigest(key: string): Uint8Array {
   );
 }
 
-function hasRegistration(hostId: string): boolean {
-  return (installed?.store.registrations ?? memoryRegistrations).has(hostId);
-}
-
 function legacyKey(
   hostId: string,
 ): Extract<HostPqKeySignal, { kind: "held" }> | null {
@@ -573,7 +564,6 @@ function acceptPqKey(
 ): boolean {
   const identity = identityKey(hostId, publicKey);
   if (
-    hasRegistration(hostId) ||
     conflictingPqKeys.has(identity) ||
     (rejectedStaticKeys.has(identity) &&
       !(allowPendingRead && pqReadsInFlight.has(identity))) ||
@@ -608,11 +598,7 @@ export function isHostKeyRowAdmitted(
   pqPublicKey: string | null,
 ): boolean {
   const identity = identityKey(hostId, publicKey);
-  if (
-    hasRegistration(hostId) ||
-    conflictingPqKeys.has(identity) ||
-    rejectedStaticKeys.has(identity)
-  )
+  if (conflictingPqKeys.has(identity) || rejectedStaticKeys.has(identity))
     return false;
   if (pqPublicKey === null) return !requiresPq(hostId);
   const held = heldPqKeys.get(identity)?.pqPublicKey;
@@ -663,39 +649,37 @@ export function clearHostKeyPinStore(): void {
   cancelPqPinAttempts();
 }
 
-/** Only a direct, credential-bound projected directory can advance history. */
+/** A shell that persists pins must also supply the ordered adapter. */
+export function directoryRegistrationStore(): RegistrationStore | undefined {
+  return installed === null
+    ? memoryRegistrations
+    : installed.store.registrations;
+}
+
+/** Initial legacy reads can discover a minimum. Never start another read
+ * here or allow a late result to switch to a different profile's store. */
 export async function applyDirectoryRegistrations(
+  store: RegistrationStore,
   registry: string,
-  rows: readonly HostListItem[],
-  read: RegistrationRead,
-  superseded: readonly HostListItem[] | void,
-) {
-  const pinning = installed;
-  // Never let process memory bypass an installed store's strict write.
-  const store =
-    pinning === null ? memoryRegistrations : pinning.store.registrations;
-  const active: RegistrationRead = {
-    authority: read.authority,
-    current: () => installed === pinning && read.current(),
-    info: read.info,
-  };
-  if (store && pqReadsInFlight.size > 0) {
+  offers: readonly RegistrationOffer[],
+  info: (line: string) => void,
+): Promise<ReadonlyMap<string, Settlement>> {
+  if (pqReadsInFlight.size > 0) {
     await Promise.all(
-      rows.map((row) => firstHostPqRead(row.hostId, row.publicKey)),
+      offers.map(({ hostId, value }) =>
+        firstHostPqRead(hostId, value.publicKey),
+      ),
     );
   }
-  const decision = await admitHostRegistrations(
-    store,
+  return store.settle(
     registry,
-    rows,
-    active,
-    legacyHistory,
-    superseded,
+    offers.map((offer) => ({
+      ...offer,
+      current: () => store === directoryRegistrationStore() && offer.current(),
+      minimum: legacyHistory(offer.hostId),
+    })),
+    info,
   );
-  return {
-    ...decision,
-    publish: () => recheckRegistrations(store, registry, active, decision),
-  };
 }
 
 /**
@@ -738,8 +722,7 @@ export async function applyHostKeyPinsGuarded(
   let sharedPqReading: Promise<HostPqPinReading | null> | null = null;
   for (const host of hosts) {
     if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
-    if (host.registrationRevision !== undefined || hasRegistration(host.hostId))
-      continue;
+    if (host.registrationRevision !== undefined) continue;
     const offered = host.pqPublicKey ?? null;
     const identity = identityKey(host.hostId, host.publicKey);
     // A fenced host is refused here as at the dial gate, whatever K the row
@@ -793,7 +776,7 @@ export async function applyHostKeyPinsGuarded(
         pinLocation: pinning.store.describeLocation(),
       });
       notices.push(() => {
-        if (!hasRegistration(host.hostId)) pinning.onMismatch(mismatch);
+        pinning.onMismatch(mismatch);
       });
     };
     if (pinning !== null) {
@@ -811,15 +794,10 @@ export async function applyHostKeyPinsGuarded(
         return { hosts: [...hosts], notify: () => undefined };
       }
       // An unreadable pin cannot prove this host is safe to admit.
-      if (hasRegistration(host.hostId)) {
-        finishFirstRead();
-        continue;
-      }
       if (unreadable !== null) {
         const { cause } = unreadable;
         notices.push(() => {
-          if (!hasRegistration(host.hostId))
-            pinning.onPinWriteFailed(host.hostId, cause);
+          pinning.onPinWriteFailed(host.hostId, cause);
         });
         rejectedStaticKeys.add(identity);
         finishFirstRead();
@@ -835,8 +813,7 @@ export async function applyHostKeyPinsGuarded(
           classical = await pinning.store.pin(host.hostId, host.publicKey);
         } catch (cause) {
           notices.push(() => {
-            if (!hasRegistration(host.hostId))
-              pinning.onPinWriteFailed(host.hostId, cause);
+            pinning.onPinWriteFailed(host.hostId, cause);
           });
         }
         if (!isCurrent()) {
@@ -911,8 +888,7 @@ export async function applyHostKeyPinsGuarded(
     // Re-read after the store awaits, then claim synchronously: a concurrent
     // first sight cannot replace a key held by this process.
     if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
-    if (hasRegistration(host.hostId) || conflictingPqKeys.has(identity))
-      continue;
+    if (conflictingPqKeys.has(identity)) continue;
     const memoryHeld = heldPqKeys.get(identity)?.pqPublicKey;
     if (
       memoryHeld !== undefined &&

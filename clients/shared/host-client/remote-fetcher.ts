@@ -26,16 +26,12 @@ import type { CloudBearerSource } from "../auth/bearer-source";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import type { AuthEra } from "../auth/request-context-provider";
 import { HOST_REGISTRATION_INCLUDE } from "@traycer/protocol/framework/host-registration";
+import { applyHostKeyPins, applyHostKeyPinsDeferred } from "./host-key-pin";
 import {
-  applyDirectoryRegistrations,
-  applyHostKeyPins,
-  applyHostKeyPinsDeferred,
-} from "./host-key-pin";
-import type {
-  RegistrationRead,
-  RegistryAuthority,
-  WithheldRegistration,
-} from "./host-registration";
+  DirectoryIssue,
+  type DirectoryRead,
+  type DirectoryResult,
+} from "./ordered-directory";
 import { isSandboxFrozenInEffect } from "./sandbox-control";
 import type { HostDirectoryEntry } from "./host-directory";
 import type { HostFleetRoute } from "../host-selection/selection-authority-contract";
@@ -71,8 +67,6 @@ export interface BlockedHost {
 
 export type RegisteredHostList = HostListResponse & {
   readonly blockedHosts?: readonly BlockedHost[];
-  /** Keep the caller's current entry for these ids. Only absence withdraws one. */
-  readonly withheld?: readonly WithheldRegistration[];
 };
 
 /**
@@ -137,124 +131,145 @@ export async function fetchRegisteredHostsViaHttpWithSignal(
 
 const ORDERED_INCLUDE = HOSTS_INCLUDE + "," + HOST_REGISTRATION_INCLUDE;
 
-// A caller generation owns one confirmation. An overlapping earlier GET
-// contributes evidence only, never another caller's admission or deadline.
-interface ListingScope {
-  latest: number;
-  readonly initial: Set<Promise<HostListFetchResult>>;
+export interface OrderedHostRead extends DirectoryRead {
+  readonly budgetMs?: number;
+  /** The base belongs to this caller, authority generation, credential and include set. */
+  readonly check?: HostRegistryCheck;
+  /** Same-login replacement aborts just the retired transport. */
+  credential?(): { bearer: string; signal: AbortSignal };
 }
-const listingScopes = new WeakMap<
-  RegistryAuthority,
-  Map<string, ListingScope>
->();
 
-/** Legacy calls keep their original include set and pinning path. */
-export async function fetchRegisteredHostsViaHttp(
+export function fetchRegisteredHostsViaHttp(
   service: string,
   bearerToken: string,
-  read: RegistrationRead | void,
-): Promise<HostListFetchResult> {
-  if (!read)
-    return fetchRegisteredHostsViaHttpWithSignal(service, bearerToken, null);
+  read: OrderedHostRead,
+): Promise<DirectoryResult>;
+export function fetchRegisteredHostsViaHttp(
+  service: string,
+  bearerToken: string,
+  read: void,
+): Promise<HostListFetchResult>;
+export function fetchRegisteredHostsViaHttp(
+  service: string,
+  bearerToken: string,
+  read: OrderedHostRead | void,
+): Promise<HostListFetchResult | DirectoryResult> {
+  return read
+    ? orderedHosts(service, bearerToken, read, false)
+    : fetchRegisteredHostsViaHttpWithSignal(service, bearerToken, null);
+}
+
+async function orderedHosts(
+  service: string,
+  bearer: string,
+  read: OrderedHostRead,
+  correction: boolean,
+): Promise<DirectoryResult> {
   const { authority } = read;
+  if (authority.signal.aborted || !read.current()) return { kind: "discarded" };
   let registry: string;
   try {
     registry = hostRegistryUrl(service);
-  } catch {
-    return { kind: "network-error" };
+  } catch (cause) {
+    return { kind: "failed", cause };
   }
-  const discarded = { kind: "network-error", discarded: true } as const;
-  if (authority.signal.aborted || !read.current()) return discarded;
-  const scopes =
-    listingScopes.get(authority) ?? new Map<string, ListingScope>();
-  listingScopes.set(authority, scopes);
-  const scope: ListingScope = scopes.get(registry) ?? {
-    latest: 0,
-    initial: new Set(),
-  };
-  scopes.set(registry, scope);
-  const order = ++scope.latest;
-  const current = () =>
-    !authority.signal.aborted && order === scope.latest && read.current();
-  const abort = composeRequestAbort(
+  const deadline = composeRequestAbort(
     authority.signal,
-    HOST_LIST_FETCH_TIMEOUT_MS,
+    correction
+      ? HOST_LIST_FETCH_TIMEOUT_MS
+      : Math.min(
+          read.budgetMs ?? HOST_LIST_FETCH_TIMEOUT_MS,
+          HOST_LIST_FETCH_TIMEOUT_MS,
+        ),
   );
-  const active: RegistrationRead = {
-    authority,
-    info: read.info,
-    current: () => !abort.signal.aborted && current(),
-  };
-  const get = (label: ListRead): Promise<HostListFetchResult> =>
-    untilAborted(
-      fetchRegisteredHostsWithSignal(
-        service,
-        bearerToken,
-        abort.signal,
-        label,
-        ORDERED_INCLUDE,
-      ),
-      abort.signal,
-    ).catch(() => ({ kind: "network-error" }) as const);
-
-  const label = "shared-client:user-action";
-  const earlier = [...scope.initial];
-  const initial = get(label);
-  scope.initial.add(initial);
+  const issue = new DirectoryIssue(registry, read, correction);
+  const failure = (cause: unknown): DirectoryResult =>
+    !issue.current()
+      ? { kind: "discarded" }
+      : { kind: "failed", cause: deadline.signal.aborted ? "timeout" : cause };
+  const label = correction
+    ? retryListRead("shared-client:user-action")
+    : "shared-client:user-action";
+  let check = issue.corrective ? undefined : read.check;
   try {
-    const result = await initial;
-    if (!current()) return discarded;
-    if (result.kind !== "ok") return result;
-    // Compare the overlapping answers before saving anything. In particular
-    // two identical first sightings do not need a third request.
-    const observations = await untilAborted(Promise.all(earlier), abort.signal);
-    if (!current()) return discarded;
-    const hints = observations.flatMap((answer) => {
-      if (answer.kind !== "ok") return [];
-      const groups = Map.groupBy(answer.response.hosts, (row) => row.hostId);
-      return answer.response.hosts.filter(
-        (row) => groups.get(row.hostId)?.length === 1,
-      );
-    });
-    let admission = await untilAborted(
-      applyDirectoryRegistrations(
-        registry,
-        result.response.hosts,
-        active,
-        hints,
-      ),
-      abort.signal,
-    );
-    if (!current()) return discarded;
-    if (admission.reconcile) {
-      const confirmed = await get(retryListRead(label));
-      if (!current()) return discarded;
-      if (confirmed.kind === "unauthorized") return confirmed;
-      if (abort.signal.aborted) return { kind: "network-error" };
-      if (confirmed.kind === "ok") {
-        admission = await untilAborted(
-          applyDirectoryRegistrations(
-            registry,
-            confirmed.response.hosts,
-            active,
-          ),
-          abort.signal,
+    for (;;) {
+      const credential = read.credential?.();
+      const token = credential?.bearer ?? bearer;
+      if (credential?.signal.aborted || !issue.current())
+        return { kind: "discarded" };
+      const attempt = new AbortController();
+      issue.useTransport(attempt.signal);
+      const stop = () => attempt.abort();
+      deadline.signal.addEventListener("abort", stop, { once: true });
+      credential?.signal.addEventListener("abort", stop, { once: true });
+      let candidate: ListCheckCandidate<HostListResponse> | undefined;
+      try {
+        const answer: HostRegistryResult = await untilAborted(
+          check
+            ? readRegistry(
+                service,
+                token,
+                label,
+                check,
+                ORDERED_INCLUDE,
+                attempt.signal,
+              )
+            : fetchRegisteredHostsWithSignal(
+                service,
+                token,
+                attempt.signal,
+                label,
+                ORDERED_INCLUDE,
+              ),
+          attempt.signal,
         );
+        candidate = answer.candidate;
+        if (deadline.signal.aborted) return failure("timeout");
+        if (credential?.signal.aborted) continue;
+        if (answer.kind !== "ok") return failure(answer);
+        const result = await untilAborted(
+          issue.accept(answer.response.hosts),
+          attempt.signal,
+        );
+        if (deadline.signal.aborted) return failure("timeout");
+        if (credential?.signal.aborted) continue;
+        if (!issue.current()) return { kind: "discarded" };
+        if (
+          result.kind === "complete" &&
+          result.enumerate() &&
+          check?.current()
+        )
+          candidate?.commit();
+        if (result.kind === "partial" || result.kind === "complete")
+          listVolume.note("hosts", "accepted");
+        return issue.current() ? result : { kind: "discarded" };
+      } catch (cause) {
+        if (
+          credential?.signal.aborted &&
+          !deadline.signal.aborted &&
+          issue.current()
+        )
+          continue;
+        return failure(cause);
+      } finally {
+        if (credential?.signal.aborted) check = undefined;
+        candidate?.discard();
+        deadline.signal.removeEventListener("abort", stop);
+        credential?.signal.removeEventListener("abort", stop);
       }
     }
-    if (!current()) return discarded;
-    listVolume.note("hosts", "accepted");
-    const { hosts, withheld } = admission.publish();
-    if (!current()) return discarded;
-    return {
-      kind: "ok",
-      response: { hosts, ...(withheld.length ? { withheld } : {}) },
-    };
-  } catch {
-    return current() ? { kind: "network-error" } : discarded;
   } finally {
-    abort.clear();
-    if (order === scope.latest) scopes.delete(registry);
+    deadline.clear();
+    const demand = issue.finish();
+    const live = demand?.live;
+    if (demand && live?.current() && !authority.signal.aborted) {
+      void orderedHosts(
+        service,
+        live.bearer(),
+        { ...demand, current: () => live.current() },
+        true,
+      );
+    }
   }
 }
 
@@ -290,7 +305,25 @@ export async function fetchRegisteredHostsUnpinned(
       read,
     );
 
-  const abort = composeRequestAbort(null, HOST_LIST_FETCH_TIMEOUT_MS);
+  return readRegistry(
+    authnBaseUrl,
+    bearerToken,
+    read,
+    check,
+    HOSTS_INCLUDE,
+    null,
+  );
+}
+
+async function readRegistry(
+  authnBaseUrl: string,
+  bearerToken: string,
+  read: ListRead | void,
+  check: HostRegistryCheck,
+  include: string,
+  signal: AbortSignal | null,
+): Promise<HostRegistryResult> {
+  const abort = composeRequestAbort(signal, HOST_LIST_FETCH_TIMEOUT_MS);
   const service = authnBaseUrl.endsWith("/")
     ? authnBaseUrl
     : `${authnBaseUrl}/`;
@@ -307,7 +340,7 @@ export async function fetchRegisteredHostsUnpinned(
         operation: "hosts",
         service,
         authority: check.authority,
-        query: { include: HOSTS_INCLUDE },
+        query: { include },
       },
       ...(check.order === undefined ? {} : { order: check.order }),
       current: () => !abort.signal.aborted && check.current(),
@@ -329,7 +362,7 @@ export async function fetchRegisteredHostsUnpinned(
           abort.signal,
           attribution,
           attempt,
-          HOSTS_INCLUDE,
+          include,
         );
         if (response.ok) {
           const answer = await readListCheckResponse(response);
@@ -396,7 +429,7 @@ export async function fetchRegisteredHostsUnpinned(
         bearerToken,
         abort.signal,
         retryListRead(label),
-        HOSTS_INCLUDE,
+        include,
       );
     }
     return candidate
@@ -504,6 +537,7 @@ async function fetchRegisteredHostsWithSignal(
 
   const parsed = hostListResponseSchema.safeParse(body);
   if (!parsed.success) {
+    if (include === ORDERED_INCLUDE) throw new SyntaxError("Invalid host list");
     // A 2xx that does not match the contract (proxy HTML, a server-side shape
     // drift) is treated as transient rather than mis-rendered — the mirror
     // fails closed (see `host-status.ts`).
