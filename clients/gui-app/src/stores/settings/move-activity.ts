@@ -39,17 +39,18 @@ function keyOf(move: MoveActivity) {
   return prefix(move.userId) + encodeURIComponent(move.hostId);
 }
 
-function read(key: string, removed: string | null): MoveActivity | null {
+function read(key: string, removed: string | null) {
   try {
     const live = window.localStorage.getItem(key);
     const value = live ?? removed;
     if (!value) return null;
     const move = activitySchema.parse(JSON.parse(value));
     if (keyOf(move) !== key) return null;
-    // A stored return commits and retires in the same turn. Only that
-    // terminal fact can be recovered from the deletion event.
-    if (!live && (!move.committed || move.acceptanceId !== null)) return null;
-    return move;
+    if (!live && !move.committed) return null;
+    return {
+      move,
+      retired: !live || (move.committed && move.acceptanceId === null),
+    };
   } catch {
     return null;
   }
@@ -89,7 +90,7 @@ function write(key: string, move: MoveActivity | null) {
 function retire(move: DisplayedMove) {
   const key = keyOf(move);
   if (move.writer) {
-    if (read(key, null)?.attemptId === move.attemptId) write(key, null);
+    if (read(key, null)?.move.attemptId === move.attemptId) write(key, null);
   } else if (move.acceptanceId || move.committed) {
     finished.set(key, move.attemptId);
   }
@@ -139,7 +140,7 @@ export function updateMove(attemptId: string, change: MoveUpdate | null): void {
   )
     return;
   const key = keyOf(current);
-  if (current.writer && read(key, null)?.attemptId === attemptId)
+  if (current.writer && read(key, null)?.move.attemptId === attemptId)
     write(key, next);
   publish(next, current.writer);
 }
@@ -253,15 +254,16 @@ export function useMoveActivityBridge(userId: string | null): void {
     if (userId === null) return;
     const start = prefix(userId);
     const observe = (key: string, removed: string | null) => {
-      const move = read(key, removed);
+      const record = read(key, removed);
       const entries = useMoveActivities.getState();
-      if (!move) {
+      if (!record) {
         // Once dispatched, only this window's own verdict ends the wait.
         for (const entry of entries.values()) {
           if (keyOf(entry) === key && !entry.acceptanceId) retire(entry);
         }
         return;
       }
+      const { move, retired } = record;
       if (finished.get(key) === move.attemptId) return;
       const local = entries.get(move.attemptId);
       if (local?.writer) return;
@@ -274,16 +276,19 @@ export function useMoveActivityBridge(userId: string | null): void {
       // Each window follows the acceptance itself. A shared commit can
       // start its placement read, but cannot replace a local answer.
       if (local?.acceptanceId) {
-        if (move.committed)
+        if (!retired && move.committed)
           updateMove(move.attemptId, {
             committed: true,
             commitGeneration: move.commitGeneration,
           });
         return;
       }
-      publish(move, false);
-      if (move.committed && move.acceptanceId === null)
+      // A suspended window can miss the entire dispatch. Deliver the
+      // committed removal once, without first replaying a silence timeout.
+      if (retired) {
+        publish({ ...move, lastAnswer: Date.now() }, false);
         updateMove(move.attemptId, null);
+      } else publish(move, false);
     };
     const sync = (event: StorageEvent) => {
       if (event.key?.startsWith(start))

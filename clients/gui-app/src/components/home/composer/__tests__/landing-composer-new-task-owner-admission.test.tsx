@@ -719,10 +719,19 @@ describe("a new task on the person's own computer admitted before Send", () => {
     setLandingDraftDesktopProjectionBridge(null);
   });
 
-  it("holds visible and captured Send when a sibling dispatch goes silent before its verdict", async ({
+  it("holds visible and captured Send when a sibling dispatch goes silent before its verdict", ({
     signal,
-  }) => {
-    const fixture = await makeAdmissionFixture("silent-sibling", signal);
+  }) => checkSiblingSend("silent", signal));
+
+  it("holds visible and captured Send when a sibling move retired before this window woke", ({
+    signal,
+  }) => checkSiblingSend("retired", signal));
+
+  async function checkSiblingSend(
+    order: "silent" | "retired",
+    signal: AbortSignal,
+  ) {
+    const fixture = await makeAdmissionFixture(order + "-sibling", signal);
     const { queryClient, queryKey } = fixture;
     const bridge = renderHook(
       () => {
@@ -739,7 +748,9 @@ describe("a new task on the person's own computer admitted before Send", () => {
       },
     );
     const send = () =>
-      screen.getByRole<HTMLButtonElement>("button", { name: "Submit landing" });
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: "Submit landing",
+      });
     const move: MoveActivity = {
       attemptId: crypto.randomUUID(),
       hostId: LOCAL_HOST_ID,
@@ -778,19 +789,30 @@ describe("a new task on the person's own computer admitted before Send", () => {
       expect(captured(null)).toMatchObject({ teamId: "t1" });
       expect(send().disabled).toBe(false);
 
-      vi.useFakeTimers({ toFake: ["Date"] });
-      const newValue = JSON.stringify(move);
-      window.localStorage.setItem(key, newValue);
-      act(() => {
-        window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
-      });
-      expect(bridge.result.current).toBe(move.attemptId);
-      expect(send().disabled).toBe(true);
-      act(() => {
-        vi.setSystemTime(move.lastAnswer + 60_000);
-        document.dispatchEvent(new Event("visibilitychange"));
-      });
-      vi.useRealTimers();
+      if (order === "retired") {
+        const oldValue = JSON.stringify({
+          ...move,
+          committed: true,
+          lastAnswer: Date.now() - 61_000,
+        });
+        act(() => {
+          window.dispatchEvent(new StorageEvent("storage", { key, oldValue }));
+        });
+      } else {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const newValue = JSON.stringify(move);
+        window.localStorage.setItem(key, newValue);
+        act(() => {
+          window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
+        });
+        expect(bridge.result.current).toBe(move.attemptId);
+        expect(send().disabled).toBe(true);
+        act(() => {
+          vi.setSystemTime(move.lastAnswer + 60_000);
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        vi.useRealTimers();
+      }
       expect(bridge.result.current).toBeNull();
       expect(send().disabled).toBe(true);
       const owner = captured({ teamId: "t1", slug: "orchard" });
@@ -805,7 +827,7 @@ describe("a new task on the person's own computer admitted before Send", () => {
       bridge.unmount();
       await fixture.dispose();
     }
-  });
+  }
 
   it("does not submit the new task after its sign-in ends during owner admission", async ({
     signal,

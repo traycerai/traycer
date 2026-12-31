@@ -784,8 +784,6 @@ function ConfirmPlacement({
     ) {
       return;
     }
-    // The binding effect runs before its parent. Record a simultaneous
-    // receipt before retirement can release the provisional claim.
     if (committed && move.attemptId)
       updateMove(move.attemptId, { committed: true });
     if (verdict === "mismatched") {

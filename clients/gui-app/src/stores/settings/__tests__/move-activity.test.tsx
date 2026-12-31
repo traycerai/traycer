@@ -148,18 +148,23 @@ function siblingDispatch() {
   return { entry, key, accepted, notify };
 }
 
-it.each([true, false])(
-  "refreshes the sibling owner after a stored return commits and retires before its events arrive (saw press %s)",
-  (sawPress) => {
+it.each([
+  ["local", true],
+  ["local", false],
+  ["personal", true],
+  ["personal", false],
+] as const)(
+  "refreshes the sibling owner once after a return to %s retires before its events arrive (saw press %s)",
+  (destinationKind, sawPress) => {
     const client = new QueryClient();
-    const entry = {
+    const entry: MoveActivity = {
       ...press(),
-      direction: "team_to_local",
+      direction:
+        destinationKind === "local" ? "team_to_local" : "team_to_personal",
       sourceEnvironmentId: "team",
-      targetEnvironmentId: null,
-      destinationKind: "local",
-      committed: true,
-    } as const;
+      targetEnvironmentId: destinationKind === "local" ? null : "personal",
+      destinationKind,
+    };
     const key = scopedPersistKey("moving", entry.userId, entry.hostId);
     const owner = authQueryKeys.hostOwnership({}, entry.userId, entry.hostId);
     client.setQueryData(owner, { owner: "old" });
@@ -175,8 +180,9 @@ it.each([true, false])(
         ),
       },
     );
+    const reset = vi.spyOn(client, "resetQueries");
     if (sawPress) {
-      const newValue = JSON.stringify({ ...entry, committed: false });
+      const newValue = JSON.stringify(entry);
       window.localStorage.setItem(key, newValue);
       act(() => {
         window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
@@ -184,8 +190,19 @@ it.each([true, false])(
       expect(view.result.current).toBe(entry.attemptId);
       window.localStorage.removeItem(key);
     }
-    const accepted = JSON.stringify(entry);
+    const dispatched = {
+      ...entry,
+      acceptanceId: destinationKind === "local" ? null : crypto.randomUUID(),
+    };
+    const accepted = JSON.stringify({ ...dispatched, committed: true });
     act(() => {
+      if (dispatched.acceptanceId)
+        window.dispatchEvent(
+          new StorageEvent("storage", {
+            key,
+            newValue: JSON.stringify(dispatched),
+          }),
+        );
       window.dispatchEvent(
         new StorageEvent("storage", { key, newValue: accepted }),
       );
@@ -194,6 +211,7 @@ it.each([true, false])(
       );
     });
     expect(client.getQueryData(owner)).toBeUndefined();
+    expect(reset).toHaveBeenCalledTimes(1);
     expect(view.result.current).toBeNull();
     view.unmount();
     client.clear();
@@ -279,7 +297,9 @@ it("keeps observing a sibling's dispatch when the record disappears before its c
   window.localStorage.removeItem(key);
   act(() => {
     notify(key, accepted);
-    notify(key, null);
+    window.dispatchEvent(
+      new StorageEvent("storage", { key, oldValue: accepted }),
+    );
   });
   expect(view.result.current).toBe(entry.attemptId);
   act(() => updateMove(entry.attemptId, { committed: true }));
