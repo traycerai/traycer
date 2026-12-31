@@ -18,6 +18,9 @@ const RENDERER_APP = normalizePath(
 const guiModule = (name: string) =>
   normalizePath(path.resolve(DESKTOP_ROOT, "../gui-app/src", name));
 const TASK_PAGE = guiModule("components/epic-tabs/epic-surface.tsx");
+const CHAT_SURFACES = guiModule(
+  "components/epic-canvas/surface-host/hosted-chat-surfaces.tsx",
+);
 const START_PAGE = guiModule("components/home/landing-draft-surface.tsx");
 const START_PAGE_PROVIDER = guiModule("providers/draft-surface-provider.tsx");
 const FIXTURE_ROOT = normalizePath(
@@ -78,6 +81,7 @@ Reflect.set(globalThis, "launchLazy", {
   a: () => import(${JSON.stringify(lazyA)}),
   b: () => import(${JSON.stringify(lazyB)}),
   page: () => import(${JSON.stringify(TASK_PAGE)}),
+  chats: () => import(${JSON.stringify(CHAT_SURFACES)}),
   start: () => import(${JSON.stringify(START_PAGE)}),
   provider: () => import(${JSON.stringify(START_PAGE_PROVIDER)}),
 });
@@ -121,6 +125,7 @@ void import(${JSON.stringify(RENDERER_APP)}).then(({ start }) => start());`,
         `import { a } from ${JSON.stringify(sharedA)}; import { part } from ${JSON.stringify(pagePart)}; import ${JSON.stringify(pageStyle)}; Reflect.set(globalThis, "taskPage", [a, part]);`,
       ],
       [pageStyle, ".task-page { color: green; }"],
+      [CHAT_SURFACES, 'Reflect.set(globalThis, "chats", "ready");'],
       [
         START_PAGE,
         `import ${JSON.stringify(TASK_PAGE)}; Reflect.set(globalThis, "startPage", "start");`,
@@ -222,7 +227,7 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
     expect([sharedA, sharedB].every((id) => inClosure(appClosure, id))).toBe(
       true,
     );
-    const pages = [TASK_PAGE, START_PAGE, START_PAGE_PROVIDER];
+    const pages = [TASK_PAGE, CHAT_SURFACES, START_PAGE, START_PAGE_PROVIDER];
     expect(pages.filter((id) => !existsSync(id))).toEqual([]);
     expect(
       [lazyA, lazyB, pagePart, ...pages].some((id) =>
@@ -273,7 +278,7 @@ export function start() { Reflect.set(globalThis, "startupShared", [a, b]); }`;
     const sortedNames = (modules: string[]) =>
       [...new Set(modules.map((id) => chunkFor(id).fileName))].toSorted();
     const pageNames = sortedNames([...pages, pagePart]);
-    expect(pageNames).toHaveLength(4);
+    expect(pageNames).toHaveLength(5);
     const scripts = linked(held, "modulepreload");
     expect(scripts.slice(0, 3).toSorted()).toEqual(
       sortedNames([sharedA, throughA, appTable]),

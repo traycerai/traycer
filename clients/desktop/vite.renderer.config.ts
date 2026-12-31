@@ -94,6 +94,7 @@ export default defineConfig((): UserConfig => {
   // comes in two halves.
   const firstPages = [
     "src/components/epic-tabs/epic-surface.tsx",
+    "src/components/epic-canvas/surface-host/hosted-chat-surfaces.tsx",
     "src/components/home/landing-draft-surface.tsx",
     "src/providers/draft-surface-provider.tsx",
   ].map((page) => normalizePath(resolve(guiAppRoot, page)));
