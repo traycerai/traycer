@@ -116,6 +116,7 @@ export function useSandboxSettingsStatus(
     return sandboxSettingsReadiness(current).ready ? "ready" : "unready";
   }
   function failureNow() {
+    if (episodeNow() !== episode.identity) return null;
     const current = cache.get<typeof query.data>(query.entryHash)?.state;
     if (current?.status === "error") return null;
     if (sandbox?.guestConfigured === false)
