@@ -504,6 +504,16 @@ for (const { latency, olderPageFirst } of [
         ? { olderFirst: key, previous: next.ordinal - 2 }
         : next.ordinal,
     );
+    // Focused can stop fetching at the first predecessor. Request the
+    // whole range below only after the first paint and list adjustment.
+    if (olderPageFirst) {
+      await page.evaluate((ordinal) => {
+        window.__chatScrollProbe.reportVisibleRange({
+          fromOrdinal: ordinal - 4,
+          toOrdinal: ordinal + 1,
+        });
+      }, next.ordinal);
+    }
     // Wait for both earlier messages, including the one that takes the
     // heading from the first predecessor.
     await page.waitForFunction((ordinal) => {

@@ -17,9 +17,9 @@ import {
 import { cn } from "@/lib/utils";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import {
+  PHONE_STRIP_MIN_WIDTH_PX,
+  PHONE_STRIP_PUT_AWAY_BELOW_PX,
   SIDE_STRIP_DEFAULT_WIDTH_PX,
-  SIDE_STRIP_MIN_WIDTH_PX,
-  SIDE_STRIP_SNAP_TO_RAIL_BELOW_PX,
 } from "./side-strip-tokens";
 
 /** One arrow-key press moves the edge by this much. */
@@ -55,12 +55,11 @@ interface PhoneStripDragState {
 }
 
 /**
- * Whether a drag to this width puts the sidebar away on release: the point
- * where the desktop strip's drag snaps to its rail, well under the minimum, so
- * a drag that only reaches the minimum keeps the sidebar.
+ * Whether a drag to this width puts the sidebar away on release: well under the
+ * minimum, so a drag that only reaches the minimum keeps the sidebar.
  */
 function putsAwayAt(rawWidth: number): boolean {
-  return rawWidth < SIDE_STRIP_SNAP_TO_RAIL_BELOW_PX;
+  return rawWidth < PHONE_STRIP_PUT_AWAY_BELOW_PX;
 }
 
 /**
@@ -86,7 +85,7 @@ export function PhoneStripResizeHandle(props: {
   const sign = edge === "right" ? -1 : 1;
   const maxWidth = mobileSidebarMaxWidth(room.contentWidth, room.tiles);
   const widthWithin = (width: number): number =>
-    Math.min(maxWidth, Math.max(SIDE_STRIP_MIN_WIDTH_PX, width));
+    Math.min(maxWidth, Math.max(PHONE_STRIP_MIN_WIDTH_PX, width));
   const besideAt = (width: number): string =>
     room.tiles === 2
       ? "tiles"
@@ -180,7 +179,7 @@ export function PhoneStripResizeHandle(props: {
     <div
       {...sliderProps}
       aria-valuenow={room.widthPx}
-      aria-valuemin={SIDE_STRIP_MIN_WIDTH_PX}
+      aria-valuemin={PHONE_STRIP_MIN_WIDTH_PX}
       aria-valuemax={maxWidth}
       aria-label="Resize sidebar"
       data-testid="phone-strip-resize-handle"

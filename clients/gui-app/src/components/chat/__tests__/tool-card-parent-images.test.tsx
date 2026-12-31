@@ -208,8 +208,9 @@ function live(
 }
 
 function Providers(props: { readonly children: ReactNode }) {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <ChatExpansionTestProviders tileInstanceId={TILE_INSTANCE_ID}>
         {props.children}
       </ChatExpansionTestProviders>

@@ -2076,7 +2076,7 @@ describe("WsRpcClient", () => {
       const verdict = { value: true };
       const authority = authorityWithVerdict("token-abc", verdict);
 
-      void inner.request(
+      const pending = inner.request(
         "host.status",
         {},
         {
@@ -2092,6 +2092,7 @@ describe("WsRpcClient", () => {
 
       const openFrame = expectOpenFrame(sockets[0].sent[0]);
       expect(openFrame.cloudAuthorized).toBe(true);
+      await completeReleasedStatusCall(sockets[0], pending);
     });
 
     it("an authority built with no `cloudAuthorized` source omits the key rather than sending a default", async () => {
@@ -2108,7 +2109,7 @@ describe("WsRpcClient", () => {
       });
       const authority = authorityForToken("token-abc");
 
-      void inner.request(
+      const pending = inner.request(
         "host.status",
         {},
         {
@@ -2124,6 +2125,7 @@ describe("WsRpcClient", () => {
 
       const openFrame = expectOpenFrame(sockets[0].sent[0]);
       expect(openFrame).not.toHaveProperty("cloudAuthorized");
+      await completeReleasedStatusCall(sockets[0], pending);
     });
   });
 
