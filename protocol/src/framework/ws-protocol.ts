@@ -239,6 +239,10 @@ export const CLIENT_CAPABILITY_FINAL_STOP = "host.finalStop/1";
 /** Retryable close carrying evidence of this process's final clean stop. */
 export const HOST_STOPPING_FATAL_CODE = "HOST_STOPPING";
 
+const hostRecoveryObservationWireFieldSchema = lazySchema(() =>
+  hostRecoveryObservationSchema.optional(),
+);
+
 const hostInstanceIdSchema = lazySchema(() => z.string().min(1).max(64));
 
 /** Opaque ID of one host process, sent on the session's successful OPEN_ACK. */
@@ -660,7 +664,7 @@ export const fatalErrorDetailsSchema = z.object({
   clientCompatibilityRequirement:
     clientCompatibilityRequirementSchema.optional(),
   doorReason: doorReasonWireFieldSchema,
-  recovery: hostRecoveryObservationSchema.optional(),
+  recovery: hostRecoveryObservationWireFieldSchema,
   // Additive/optional, same rule as `retryable`: why Traycer cloud could not
   // open a task on an `EPIC_NOT_FOUND`. An older pool omits it and an older
   // client strips it, and both read as today's refusal.
@@ -769,7 +773,7 @@ export const hostResponseErrorSchema = z.object({
   // a permanent `UNAUTHORIZED` and any host that predates the field.
   retryable: z.boolean().optional(),
   doorReason: doorReasonWireFieldSchema,
-  recovery: hostRecoveryObservationSchema.optional(),
+  recovery: hostRecoveryObservationWireFieldSchema,
   restartIntent: z
     .unknown()
     .transform((value) => {
