@@ -26,6 +26,7 @@ import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { HEADER_TAB_SLOT_DND_TYPE } from "@/components/layout/tabs/header-tab-dnd";
+import { BotsRailFilter } from "@/components/task-bots/task-panel/task-panel-bots-filter";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
 import { teammateTaskBots } from "@/components/task-bots/task-panel/teammate-task-chats";
 import { TeammateTaskBotsContext } from "@/components/task-bots/task-panel/use-teammate-task-bots";
@@ -577,6 +578,7 @@ function buildProbe(
     mentions,
     reset: () => {
       document.documentElement.style.fontSize = "";
+      useLeftPanelStore.getState().setBotsOrdering(EPIC_ID, null);
       outcome = "saved";
       heldSave = null;
       setTwoLists(false);
@@ -760,6 +762,9 @@ function FixtureApp(): ReactNode {
         ) : null}
         <div className="flex w-full max-w-96 flex-col gap-4">
           <output data-testid="unrelated-count">{unrelated}</output>
+          <div className="flex gap-1">
+            <BotsRailFilter epicId={EPIC_ID} tabId={viewTabId} />
+          </div>
           <CanvasHeaderTarget />
           <div
             data-testid="canvas-surface"
