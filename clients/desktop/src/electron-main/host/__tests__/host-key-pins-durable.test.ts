@@ -1,3 +1,4 @@
+import { observeHostRegistrations } from "@traycer-clients/shared/host-client/host-registration";
 import { DirectoryIssue } from "@traycer-clients/shared/host-client/ordered-directory";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,6 +26,7 @@ import {
 const electronState = vi.hoisted(() => ({ userDataPath: "", prompt: vi.fn() }));
 const writeFault = vi.hoisted(() => ({
   failOnce: false,
+  staged: null as { entered: () => void; wait: Promise<void> } | null,
   failSync: false,
   writes: 0,
   completedSyncs: 0,
@@ -117,7 +119,13 @@ vi.mock("../../app/durable-file-write", async (importOriginal) => {
         writeFault.failOnce = false;
         throw new Error("injected first write failure");
       }
-      return original.writeFileDurably(...args);
+      await original.writeFileDurably(...args);
+      const gate = writeFault.staged;
+      if (gate) {
+        writeFault.staged = null;
+        gate.entered();
+        await gate.wait;
+      }
     },
     syncDirectory: async (path: string) => {
       if (writeFault.failSync)
@@ -164,6 +172,7 @@ beforeEach(() => {
   logger.error.mockClear();
   writeFault.failOnce = false;
   writeFault.failSync = false;
+  writeFault.staged = null;
   writeFault.writes = 0;
   writeFault.completedSyncs = 0;
   writeFault.syncGate = null;
@@ -744,5 +753,205 @@ describe("desktop registration settlement", () => {
         line.includes("accepted changed key"),
       ),
     ).toEqual([["[host-key-pin] accepted changed key host=durable-host"]]);
+  });
+  function saved() {
+    return JSON.parse(
+      readFileSync(
+        join(electronState.userDataPath, "host-key-pins.json"),
+        "utf8",
+      ),
+    ) as {
+      pins: Record<string, string>;
+      pqPins: Record<string, { publicKey: string; pqPublicKey: string }>;
+      registrations: Record<
+        string,
+        Record<
+          string,
+          {
+            registrationRevision: string;
+            pending?: { registrationRevision: string; publicKey: string };
+          }
+        >
+      >;
+    };
+  }
+
+  function pause(at: string) {
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    if (at === "strict-check")
+      strictReadControl.nextGate = {
+        entered: entered.resolve,
+        wait: gate.promise,
+      };
+    else if (at === "sync") {
+      writeFault.syncGate = gate.promise;
+      writeFault.onSyncEntered = entered.resolve;
+    } else writeFault.staged = { entered: entered.resolve, wait: gate.promise };
+    return { entered: entered.promise, release: gate.resolve };
+  }
+
+  it("rebuilds the staged batch after one withdrawal and publishes the unrelated row immediately", async () => {
+    await list(seven);
+    const y = { ...seven, hostId: "Y" };
+    let active = true;
+    const events: string[][] = [];
+    const reader = new DirectoryIssue(
+      registry,
+      {
+        authority: {
+          userId: owner.id,
+          signal: new AbortController().signal,
+          canAccess: (id) => id === y.hostId || active,
+        },
+        current: () => true,
+        info: logger.info,
+        live: {
+          current: () => true,
+          bearer: () => "test",
+          changed(view) {
+            const x = view.lookup(seven.hostId);
+            events.push([
+              x.kind === "withheld" ? x.reason : x.kind,
+              view.lookup("Y").kind,
+            ]);
+          },
+        },
+      },
+      false,
+    );
+    const staged = pause("before-rename");
+    const waiting = reader.accept([fifteen, y]);
+    await staged.entered;
+    const before = events.slice();
+    active = false;
+    staged.release();
+    const result = await waiting;
+    reader.finish();
+    expect(before).toEqual([["pending", "present"]]);
+    expect("lookup" in result && result.lookup(seven.hostId).kind).toBe(
+      "withdrawn",
+    );
+    expect(
+      saved().registrations[seven.hostId][registry].registrationRevision,
+    ).toBe("7");
+    expect(saved().registrations.Y[registry].registrationRevision).toBe("7");
+    expect(logger.info).not.toHaveBeenCalled();
+  });
+
+  it("leaves only the current number on disk when 19 overtakes a staged 15", async () => {
+    await list(seven);
+    const staged = pause("before-rename");
+    const first = list(fifteen);
+    await staged.entered;
+    const newer = {
+      ...fifteen,
+      registrationRevision: "19",
+      publicKey: staticKeyHex("nineteen"),
+    };
+    const second = list(newer);
+    staged.release();
+    expect(await first).toMatchObject({ kind: "withheld" });
+    expect(await second).toMatchObject({ kind: "present" });
+    expect(logger.info).toHaveBeenCalledTimes(1);
+    expect(saved().pins[seven.hostId]).toBe(newer.publicKey);
+    reopen();
+    expect(await list(fifteen)).toMatchObject({
+      kind: "withheld",
+      reason: "stale",
+    });
+  });
+
+  it("accounts for the installed 15 before settling 19 during directory sync", async () => {
+    await list(seven);
+    const paused = pause("sync");
+    const first = list(fifteen);
+    await paused.entered;
+    const second = list({ ...fifteen, registrationRevision: "19" });
+    expect(logger.info).not.toHaveBeenCalled();
+    paused.release();
+    expect(await first).toMatchObject({ kind: "withheld" });
+    expect(await second).toMatchObject({ kind: "present" });
+    expect(logger.info).toHaveBeenCalledTimes(1);
+    expect(
+      saved().registrations[seven.hostId][registry].registrationRevision,
+    ).toBe("19");
+  });
+
+  it("lets another 15 save when the first request expires at the rename boundary", async () => {
+    await list(seven);
+    const staged = pause("before-rename");
+    const expiredInfo = vi.fn();
+    const reader = new DirectoryIssue(
+      registry,
+      {
+        authority: {
+          userId: owner.id,
+          signal: new AbortController().signal,
+          canAccess: () => true,
+        },
+        current: () => true,
+        info: expiredInfo,
+      },
+      false,
+    );
+    const timeout = new AbortController();
+    reader.useTransport(timeout.signal);
+    const first = reader.accept([fifteen]);
+    await staged.entered;
+    const second = list(fifteen);
+    timeout.abort();
+    staged.release();
+    expect(await first).toMatchObject({ kind: "discarded" });
+    reader.finish();
+    expect(expiredInfo).not.toHaveBeenCalled();
+    expect(await second).toMatchObject({ kind: "present" });
+    expect(logger.info).toHaveBeenCalledTimes(1);
+    expect(saved().pqPins[seven.hostId].pqPublicKey).toBe(fifteen.pqPublicKey);
+  });
+
+  it("reports the change before observer reentry even when the saving login retires", async () => {
+    const id = "host\nname";
+    await list({ ...seven, hostId: id });
+    const firstLogin = new AbortController();
+    const notices: string[] = [];
+    const reader = new DirectoryIssue(
+      registry,
+      {
+        authority: {
+          userId: owner.id,
+          signal: firstLogin.signal,
+          canAccess: () => true,
+        },
+        current: () => true,
+        info: (line) => notices.push(line),
+      },
+      false,
+    );
+    const stop = observeHostRegistrations((store, source, ids) => {
+      if (ids.includes(id)) {
+        const state = store.get(source, id);
+        notices.push(state?.pending ? "pending" : "accepted");
+      }
+    });
+    try {
+      const paused = pause("sync");
+      const first = reader.accept([{ ...fifteen, hostId: id }]);
+      await paused.entered;
+      firstLogin.abort();
+      const second = list({ ...fifteen, hostId: id });
+      paused.release();
+      expect(await first).toMatchObject({ kind: "discarded" });
+      expect(await second).toMatchObject({ kind: "present" });
+      expect(notices).toEqual([
+        "pending",
+        "[host-key-pin] accepted changed key host=host_name",
+        "accepted",
+      ]);
+      expect(logger.info).not.toHaveBeenCalled();
+    } finally {
+      stop();
+      reader.finish();
+    }
   });
 });
