@@ -71,7 +71,7 @@ export class CommGraphReaderPlace extends Component<
     this.release();
   }
 
-  private release(): void {
+  release(): void {
     this.props.list.current?.removeAttribute("data-holding-bottom");
     this.observer?.disconnect();
     this.observer = null;

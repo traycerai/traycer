@@ -86,6 +86,7 @@ import {
 } from "@/lib/comm-graph/comm-graph-model";
 
 export interface CommGraphEventRowProps {
+  readonly onToggle: () => void;
   readonly event: CommGraphEvent;
   /** Scopes the per-row expand state, which is stored per epic. */
   readonly epicId: string;
@@ -208,6 +209,7 @@ export const CommGraphEventRow = memo(function CommGraphEventRow(
   return (
     <CommGraphSectionedRow
       event={event}
+      onToggle={props.onToggle}
       agentNames={agentNames}
       foreignEnd={foreignEnd}
       epicId={epicId}
@@ -486,6 +488,7 @@ function CommGraphSubject(props: {
  * that fits has no chevron; a visually clamped preview always does.
  */
 function CommGraphSectionedRow(props: {
+  readonly onToggle: () => void;
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
   readonly foreignEnd: CommGraphEnd | null;
@@ -513,6 +516,7 @@ function CommGraphSectionedRow(props: {
     onJump,
     onJumpToCreated,
     onJumpToSender,
+    onToggle,
     openerOf,
     rowId,
     testIdPrefix,
@@ -521,8 +525,12 @@ function CommGraphSectionedRow(props: {
   const open = useCommGraphRowOpen(epicId, rowKey);
   const setRowOpen = useSetCommGraphRowOpen();
   const handleOpenChange = useCallback(
-    (next: boolean) => setRowOpen(epicId, rowKey, next),
-    [epicId, rowKey, setRowOpen],
+    (next: boolean) => {
+      // Expanding a message should leave its heading where the reader clicked.
+      onToggle();
+      setRowOpen(epicId, rowKey, next);
+    },
+    [epicId, onToggle, rowKey, setRowOpen],
   );
 
   const text = event.messageText;

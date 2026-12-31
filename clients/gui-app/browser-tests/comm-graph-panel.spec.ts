@@ -255,8 +255,14 @@ test.describe("communication graph message panel", () => {
     const toggle = newest.getByRole("button", { name: "Expand message" });
     const preview = newest.getByTestId(/^comm-graph-detail-preview-/);
     await expect(preview).toBeVisible();
+    await list.evaluate((element) => {
+      const panel = element.parentElement;
+      if (panel === null) throw new Error("no message panel");
+      panel.style.width = "520px";
+    });
     await nextFrames(page, 2);
     await expect(toggle).toHaveCount(0);
+    await scrollToNewest(list);
     await expect(newest).toBeInViewport({ ratio: 1 });
     const before = await preview.evaluate((text) => ({
       height: text.clientHeight,
@@ -302,6 +308,12 @@ test.describe("communication graph message panel", () => {
     );
     expect(await preview.evaluate((text) => text.scrollHeight)).toBeGreaterThan(
       before.height,
+    );
+    const sender = newest.getByTestId(/-sender$/);
+    const receiver = newest.getByTestId(/-receiver$/);
+    const top = (element: Element) => element.getBoundingClientRect().top;
+    expect(await receiver.evaluate(top)).toBeGreaterThan(
+      (await sender.evaluate(top)) + 1,
     );
     expect(await newest.evaluate((row) => row.clientHeight)).toBeGreaterThan(
       height,

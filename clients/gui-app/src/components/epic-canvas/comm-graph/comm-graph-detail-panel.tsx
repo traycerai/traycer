@@ -131,6 +131,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   } = props;
   const panelWidthPx = useCommGraphPanelWidthPx();
   const reader = useRef<CommGraphReaderPlace | null>(null);
+  const onToggle = useCallback(() => reader.current?.release(), []);
   const eventListRef = useRef<HTMLDivElement | null>(null);
   const { closeRef, panelRef } = useCommGraphPanelFocus();
   const passRetryFocus = usePassFocusTo(closeRef);
@@ -333,6 +334,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
               <CommGraphEventRow
                 key={commGraphEventKey(event)}
                 event={event}
+                onToggle={onToggle}
                 epicId={epicId}
                 agentNames={agentNames}
                 foreignEnd={foreignEndOf(event)}
