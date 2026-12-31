@@ -26,7 +26,11 @@ import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2
 import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 
 import { EMPTY_CHAT_RECORD_STARTERS } from "@/stores/epics/open-epic/chat-record-starters";
-import { useMaybeEpicStore, useEpicStore } from "@/hooks/use-epic-store";
+import {
+  useMaybeEpicStore,
+  useEpicStore,
+  useMaybeEpicStoreWhen,
+} from "@/hooks/use-epic-store";
 import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { censusOf, type TaskChatCensus } from "@/lib/bots-in-tasks";
 import {
@@ -253,13 +257,21 @@ function sharedTaskDerivation<T>(
 
 /** The open task's chats, as rows. */
 export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
-  const chats = useMaybeEpicStore(
+  return useTaskChatRowsWhen(true);
+}
+
+export function useTaskChatRowsWhen(
+  enabled: boolean,
+): ReadonlyArray<TaskChatRow> {
+  const chats = useMaybeEpicStoreWhen(
     (state) => state.chats,
     EMPTY_PROJECTED_SLICES.chats,
+    enabled,
   );
-  const starters = useMaybeEpicStore(
+  const starters = useMaybeEpicStoreWhen(
     (state) => state.chatRecordStarters,
     EMPTY_CHAT_RECORD_STARTERS,
+    enabled,
   );
   return useMemo(() => taskChatRows(chats, starters), [chats, starters]);
 }
@@ -550,7 +562,11 @@ export function useOpenTaskBotSummaries(
 }
 
 export function useOpenTaskCensus() {
-  return useMaybeEpicStore(taskChatCensus, EMPTY_TASK_CENSUS);
+  return useTaskCensusWhen(true);
+}
+
+export function useTaskCensusWhen(enabled: boolean) {
+  return useMaybeEpicStoreWhen(taskChatCensus, EMPTY_TASK_CENSUS, enabled);
 }
 
 function useBotSummariesFrom(
@@ -663,8 +679,12 @@ export function useOpenTaskAgentsOutsideBots(
 export function useArchivedTaskBots(
   enabled: boolean,
 ): ReadonlyArray<ArchivedTaskBot> {
-  const rows = useOpenTaskChatRows();
-  const { uncheckedChatIds } = useOpenTaskHoldings();
+  const rows = useTaskChatRowsWhen(enabled);
+  const uncheckedChatIds = useMaybeEpicStoreWhen(
+    uncheckedTaskChatIds,
+    NO_CHAT_IDS,
+    enabled,
+  );
   return useMemo(
     () =>
       enabled

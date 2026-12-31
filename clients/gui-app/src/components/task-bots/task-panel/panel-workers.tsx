@@ -1,6 +1,6 @@
 import type { WorkerCounts } from "./worker-branches";
 import "./worker-touch-targets.css";
-import { useWorkerIndex } from "./use-worker-index";
+import { useWorkerIndex, useWorkerOrder } from "./use-worker-index";
 import { WorkerRowBody } from "../bots-depth/bots-depth-worker-row";
 import { displayTitle } from "@/lib/display-title";
 import {
@@ -48,12 +48,7 @@ import {
   useTaskNeedsYou,
   useActivePanelTile,
 } from "./use-task-bots";
-import {
-  orderWorkers,
-  workerCounts,
-  workerListed,
-  type PanelWorker,
-} from "./worker-index";
+import { workerCounts, workerListed, type PanelWorker } from "./worker-index";
 import {
   heldWorkers,
   type WorkerFold,
@@ -68,6 +63,7 @@ import {
 } from "@/stores/task-bots/worker-pages";
 import {
   WorkerStatusContext,
+  ShowWorkersContext,
   KeptBotsContext,
   type WorkerStatus,
   PanelScrollContext,
@@ -96,14 +92,16 @@ export function WorkerStatusProvider(props: {
   const current = props.enabled ? snapshot : null;
   if (!props.enabled && snapshot) publish(null);
   return (
-    <WorkerStatusContext value={current}>
-      {props.enabled ? (
-        <WorkerStatusReader epicId={props.epicId} publish={publish} />
-      ) : null}
-      <KeptBotsContext value={current?.order.keptBots ?? null}>
-        {props.children}
-      </KeptBotsContext>
-    </WorkerStatusContext>
+    <ShowWorkersContext value={props.enabled}>
+      <WorkerStatusContext value={current}>
+        {props.enabled ? (
+          <WorkerStatusReader epicId={props.epicId} publish={publish} />
+        ) : null}
+        <KeptBotsContext value={current?.order.keptBots ?? null}>
+          {props.children}
+        </KeptBotsContext>
+      </WorkerStatusContext>
+    </ShowWorkersContext>
   );
 }
 
@@ -120,24 +118,11 @@ function WorkerStatusReader(props: {
   const failures = useTaskChatFailures(epicId, chats);
   const needs = useTaskNeedsYou(epicId, chats);
   const activity = useEpicAgentActivity(epicId);
-  const [last, setLast] = useState<WorkerStatus | null>(null);
-  let current = last;
-  if (
-    !current ||
-    current.order.index !== index ||
-    current.failures !== failures ||
-    current.needs !== needs ||
-    current.activity !== activity
-  ) {
-    const order = orderWorkers(
-      index,
-      { failures, needs, activity },
-      last?.order ?? null,
-    );
-    current = { chats, census, failures, needs, activity, order };
-    setLast(current);
-  }
-  const status = current;
+  const order = useWorkerOrder({ index, failures, needs, activity });
+  const status = useMemo(
+    () => ({ chats, census, failures, needs, activity, order }),
+    [chats, census, failures, needs, activity, order],
+  );
   useLayoutEffect(() => publish(status), [publish, status]);
   return null;
 }
