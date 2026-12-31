@@ -1,5 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
-import { fixture, holdFrames, nextFrames } from "./support/fixtures.ts";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { boxOf, fixture, holdFrames, nextFrames } from "./support/fixtures.ts";
 
 const first = "const first = 1;";
 const second = "const second = 2;";
@@ -133,36 +133,44 @@ for (const commit of [false, true]) {
   );
 }
 
-test("an ordinary key after a dropped composition end unlocks the next click", async ({
+test("a click after a dropped composition end places the next key", async ({
   page,
 }) => {
   await start(page, "plain");
-  await nextFrames(page, 4);
+  const caret = page.locator("diffs-container [data-caret]");
+  const caretIsOn = (line: Locator) =>
+    expect
+      .poll(async () => {
+        const [at, row] = [await caret.boundingBox(), await boxOf(line)];
+        if (at === null) return false;
+        const middle = at.y + at.height / 2;
+        return middle > row.y && middle < row.y + row.height;
+      })
+      .toBe(true);
+  await caretIsOn(lines(page).first());
+  await page.evaluate(() => {
+    window.addEventListener(
+      "compositionend",
+      (event) => event.stopImmediatePropagation(),
+      true,
+    );
+  });
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Input.imeSetComposition", {
     text: "あ",
     selectionStart: 1,
     selectionEnd: 1,
   });
-  await nextFrames(page, 2);
+  await expect(lines(page).first()).toHaveText("あ" + first);
   await lines(page)
     .last()
     .click({ position: { x: 1, y: 8 } });
-  await nextFrames(page, 4);
+  // The editor paints its own caret once it has taken the click.
+  await caretIsOn(lines(page).last());
   await page.keyboard.type("x");
-  await nextFrames(page, 4);
-  // The first click can be consumed by the input method. The next one must work.
-  await page.keyboard.press("ArrowRight");
-  await lines(page)
-    .last()
-    .click({ position: { x: 1, y: 8 } });
-  await nextFrames(page, 4);
-  await page.keyboard.type("z");
-  await expect(lines(page).last()).toHaveText(/^zx?const second = 2;$/);
-  await expect(page.locator("#test-state")).toHaveAttribute(
-    "data-saved",
-    /\nzx?const second = 2;$/,
-  );
+  const state = page.locator("#test-state");
+  await expect(state).toHaveAttribute("data-model", first + "\nx" + second);
+  await expect(state).toHaveAttribute("data-saved", first + "\nx" + second);
 });
 
 for (const data of ["", "あ"]) {
