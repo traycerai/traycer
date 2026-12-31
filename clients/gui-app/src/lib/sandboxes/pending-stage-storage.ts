@@ -403,8 +403,14 @@ async function writeTerminalRequest(input: {
   readonly allow: (() => boolean) | null;
 }): Promise<boolean> {
   const { key, expected, value, allow } = input;
-  const holdsExpected = (raw: string | null): boolean =>
-    sameStoredReturnedSandbox(parseReturnedSandbox(parse(raw)), expected);
+  // A record that cannot be read still stands for a create that may have been
+  // sent, so it is never taken for an empty place.
+  const holdsExpected = (raw: string | null): boolean => {
+    if (raw === null || raw === UNDELIVERED_SEND_TOMBSTONE)
+      return expected === null;
+    const saved = parseReturnedSandbox(parse(raw));
+    return saved !== null && sameStoredReturnedSandbox(saved, expected);
+  };
   try {
     if (desktopUndeliveredSends()) {
       if (allow !== null && !allow()) return false;

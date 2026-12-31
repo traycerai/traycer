@@ -163,7 +163,7 @@ export function stageIsReturnedSandbox(
   );
 }
 
-/** Whether two returned sandboxes name the same destination and create key. */
+/** Whether two returned sandboxes name the same destination, create key and payer. */
 export function sameReturnedSandbox(
   a: ReturnedSandbox | null,
   b: ReturnedSandbox | null,
@@ -172,8 +172,14 @@ export function sameReturnedSandbox(
   return (
     a.clientRequestId === b.clientRequestId &&
     a.createTaskId === b.createTaskId &&
+    payingTeamId(a) === payingTeamId(b) &&
     JSON.stringify(a.target) === JSON.stringify(b.target)
   );
+}
+
+/** A key kept with no account is from before the field, when Personal paid. */
+function payingTeamId({ createAccount }: ReturnedSandbox): string | null {
+  return createAccount?.type === "TEAM" ? createAccount.teamId : null;
 }
 
 /** The same destination, returned under the same account. */
