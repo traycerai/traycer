@@ -13,7 +13,7 @@ function isSandboxEntry(entry: HostDirectoryEntry): boolean {
  * Whether the signed-in person's list of computers is complete and holds none
  * the app may use by itself: only sandboxes, a team's computers, or nothing.
  */
-export function listsNoOwnComputer(
+function listsNoOwnComputer(
   directory: Pick<HostDirectoryService, "hasSettledFleet" | "snapshot">,
 ): boolean {
   return (
