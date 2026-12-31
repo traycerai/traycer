@@ -1,8 +1,15 @@
+import type { VerifiedDesktopAuthSessionSnapshot } from "../auth/desktop-auth-session";
+import {
+  beginDirectoryRead,
+  checkDirectoryPins,
+  eligibleDirectoryRows,
+  registeredHostList,
+  stillAdmitted,
+} from "../host/registered-host-list";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
   acceptHostPqKeyForDial,
   admittedHostKeyIdentity,
-  applyHostKeyPinsGuarded,
   observeHostPqKeySignals,
   sameHostStaticKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -153,6 +160,7 @@ export interface BrowserSessionsHostDirectory {
 }
 
 export interface BrowserSessionsHostDirectoryDeps {
+  readonly directorySession?: () => VerifiedDesktopAuthSessionSnapshot;
   /**
    * Read at call time, not at registration: the IPC layer is wired before the
    * bridge's options are anything a directory read could use, and a value
@@ -197,6 +205,7 @@ export function createBrowserSessionsHostDirectory(
   let cachedRemote = new Map<string, HostDirectoryEntry>();
   let listed: ReadonlySet<string> | null = null;
   let inFlight: Promise<void> | null = null;
+  let readingSession: VerifiedDesktopAuthSessionSnapshot | undefined;
   let lastRefreshAt: number | null = null;
   let forced = false;
   /** Registry reads that completed and were adopted. */
@@ -211,6 +220,8 @@ export function createBrowserSessionsHostDirectory(
 
   const refresh = async (): Promise<void> => {
     const startedIn = generation;
+    const session = deps.directorySession?.();
+    const attempt = session && beginDirectoryRead(session);
     const bearerToken = deps.bearerToken();
     if (bearerToken === null) return;
     const result = await deps.listRegisteredHosts(
@@ -224,15 +235,33 @@ export function createBrowserSessionsHostDirectory(
     )
       return;
     const isCurrent = (): boolean =>
-      startedIn === generation && deps.bearerToken() === bearerToken;
-    const admitted = await applyHostKeyPinsGuarded(
-      result.response.hosts,
+      startedIn === generation &&
+      deps.bearerToken() === bearerToken &&
+      (!session ||
+        (session.verified &&
+          session.token === bearerToken &&
+          deps.directorySession?.() === session &&
+          attempt?.current() === true));
+    if (!isCurrent() || (attempt && !attempt.observe())) return;
+    const offered = result.response.hosts;
+    const admitted = await checkDirectoryPins(
+      session
+        ? eligibleDirectoryRows(offered, session.profile?.userId)
+        : offered,
       isCurrent,
     );
     if (!isCurrent()) return;
     admitted.notify();
     if (!isCurrent()) return;
-    const hosts = admitted.hosts;
+    const hosts = admitted.hosts.filter(stillAdmitted);
+    attempt?.publish(
+      registeredHostList({
+        hosts,
+        offered,
+        changedStaticKeys: admitted.changedStaticKeys,
+        userId: session?.profile?.userId,
+      }),
+    );
     const next = new Map<string, HostDirectoryEntry>();
     for (const item of hosts) {
       next.set(
@@ -249,7 +278,8 @@ export function createBrowserSessionsHostDirectory(
 
   const refreshOnce = (): Promise<void> => {
     const running = inFlight;
-    if (running !== null) return running;
+    if (running !== null && readingSession === deps.directorySession?.())
+      return running;
     // No bearer, no read - and therefore nothing to spend. Checked HERE as
     // well as inside `refresh`, because reaching that early return still
     // consumed the forced flag and still stamped the cooldown from the
@@ -269,6 +299,7 @@ export function createBrowserSessionsHostDirectory(
     // invalidation asks for one fresh read, and a failing registry must not
     // turn that request into a standing exemption from the floor.
     forced = false;
+    readingSession = deps.directorySession?.();
     const started = refresh()
       .catch((error: unknown) => {
         log.warn("[browser-sessions] host registry read failed", {
@@ -284,6 +315,7 @@ export function createBrowserSessionsHostDirectory(
         if (inFlight !== started) return;
         lastRefreshAt = deps.now();
         inFlight = null;
+        readingSession = undefined;
       });
     inFlight = started;
     return started;
@@ -366,6 +398,7 @@ export function createBrowserSessionsHostDirectory(
     reset: () => {
       generation += 1;
       inFlight = null;
+      readingSession = undefined;
       cachedRemote = new Map();
       listed = null;
       lastRefreshAt = null;

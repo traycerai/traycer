@@ -107,6 +107,7 @@ const RENDERER = { sender: { id: 0 }, senderFrame: { parent: null } };
 
 const PINNED: HostListItem = {
   hostId: "sbx-host",
+  owner: { kind: "user", id: "user-a" },
   displayName: null,
   platform: null,
   kind: "sandbox",
@@ -295,10 +296,10 @@ describe("overlapping window registry checks", () => {
     },
   );
 
-  it("checks pins on the late caller's recovery without installing its hint", async () => {
+  it("returns the current admitted list when a late recovery conflicts without installing its hint", async () => {
     const { fetcher, read, finishNewerFallback, older, reply } =
       await pendingCheck();
-    await finishNewerFallback(1);
+    const winner = await finishNewerFallback(1);
     const changed = { ...PINNED, publicKey: staticKeyHex("replacement") };
     fetcher
       .mockResolvedValueOnce(
@@ -309,10 +310,7 @@ describe("overlapping window registry checks", () => {
       )
       .mockResolvedValueOnce(Response.json(updated));
     reply.resolve(Response.json({}, { status: 404 }));
-    expect(await older).toMatchObject({
-      kind: "ok",
-      response: { hosts: [], blockedHosts: [{ hostId: PINNED.hostId }] },
-    });
+    expect(await older).toStrictEqual(winner);
     await read(1);
     expect(fetcher.mock.calls[5][1]?.method).toBe("GET");
   });

@@ -1195,6 +1195,7 @@ export function registerBrowserViewIpc(
         version: snapshot.version,
       };
     },
+    directorySession: () => bridge.authSession.get(),
     bearerToken: () => jarPlanePrincipal()?.token ?? null,
     listRegisteredHosts: (url, token) =>
       fetchRegisteredHostsUnpinned(url, token, "desktop-browser:user-action"),

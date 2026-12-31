@@ -165,6 +165,7 @@ export interface AuthBridgeSurface {
   listRegisteredHosts(
     bearerToken: string,
     read: ListRead | void,
+    capability: string | void,
   ): Promise<DesktopHostListFetchResult>;
   listUserSessions(bearerToken: string): Promise<ListUserSessionsFetchResult>;
   revokeUserSession(
@@ -362,11 +363,12 @@ export function buildAuthBridge(): AuthBridgeSurface {
         token,
       ) as Promise<AuthIdentityValidationResult>,
 
-    listRegisteredHosts: (bearerToken, read) =>
+    listRegisteredHosts: (bearerToken, read, capability) =>
       invokeRunnerHost(
         RunnerHostInvoke.listRegisteredHosts,
         bearerToken,
         read,
+        capability,
       ) as Promise<DesktopHostListFetchResult>,
 
     listUserSessions: (bearerToken) =>

@@ -255,8 +255,7 @@ export function startLocalHostInventorySubscription(
      *
      * Two conditions, and they fail in different situations: the token catches
      * a stream that has been torn down or replaced, and the generation catches
-     * an account change that has not reached the teardown yet. Only arming
-     * needs this - `setPushActive(false)` never claims anything a retired
+     * an account change that has not reached the teardown yet. Both forwarding and arming need this. `setPushActive(false)` never claims anything a retired
      * stream could make untrue.
      */
     const speaksForTheSubscription = (): boolean =>
@@ -267,7 +266,7 @@ export function startLocalHostInventorySubscription(
       wsStreamClient: client,
       callbacks: {
         onSnapshot: (snapshot) => {
-          if (disposed) return;
+          if (disposed || !speaksForTheSubscription()) return;
           // A @1.0 host strips every sandbox row, so its rows are the
           // personal hosts without their sandboxes. Adopted, they would
           // replace the personal rows and remove every personal sandbox each
@@ -277,8 +276,7 @@ export function startLocalHostInventorySubscription(
           if (!snapshot.includesPqKeys) {
             snapshotCoversSubscription = false;
             setPushActive(false);
-            if (speaksForTheSubscription())
-              deps.onLegacySnapshot(generationAtOpen);
+            deps.onLegacySnapshot(generationAtOpen);
             return;
           }
           // An active personal host lists itself. A team inventory (or one
@@ -288,7 +286,7 @@ export function startLocalHostInventorySubscription(
             !snapshot.hosts.some(
               (row) =>
                 row.hostId === sourceHostId &&
-                row.owner?.kind !== "team" &&
+                row.owner?.kind === "user" &&
                 row.kind !== "machine",
             )
           ) {
@@ -296,12 +294,6 @@ export function startLocalHostInventorySubscription(
             setPushActive(false);
             return;
           }
-          // Forwarded whatever its staleness, and whatever stream it came
-          // from: rows the host could not refresh are still rows, and a
-          // retired stream's rows are fenced by the generation they carry, at
-          // the consumer, where the comparison has the account to compare
-          // against. Coverage is the separate question, and it is the one this
-          // callback can get wrong on its own.
           deps.onRows({
             response: { hosts: [...snapshot.hosts] },
             readAtMs: snapshot.fetchedAtMs,

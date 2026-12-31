@@ -226,6 +226,7 @@ const silentLog: AuthorityLog = {
 function buildRow(hostId: string): HostListItem {
   return {
     hostId,
+    owner: { kind: "user", id: "user-a" },
     displayName: null,
     platform: null,
     kind: "personal",
@@ -480,7 +481,9 @@ describe("startLocalHostInventorySubscription", () => {
     session.negotiated = { major: 1, minor: 0 };
 
     // Fresh, with personal rows: on @1.1 this would be adopted and arm push.
-    session.emitSnapshot([buildRow("host-1")], false, 1_000);
+    const legacy = buildRow("host-1");
+    delete legacy.owner;
+    session.emitSnapshot([legacy], false, 1_000);
 
     expect(harness.rowsCalls).toEqual([]);
     expect(harness.pushActiveCalls).not.toContain(true);
@@ -500,7 +503,9 @@ describe("startLocalHostInventorySubscription", () => {
 
     // The session renegotiated down (a host downgrade across a reconnect).
     session.negotiated = { major: 1, minor: 0 };
-    session.emitSnapshot([buildRow("host-1")], false, 2_000);
+    const legacy = buildRow("host-1");
+    delete legacy.owner;
+    session.emitSnapshot([legacy], false, 2_000);
 
     expect(harness.pushActiveCalls).toEqual([true, false]);
     expect(harness.rowsCalls).toHaveLength(1);
@@ -740,20 +745,7 @@ describe("startLocalHostInventorySubscription", () => {
     subscription.dispose();
   });
 
-  it("B3: a late snapshot on the OLD session stays stamped with the OLD generation, so A's rows can never be adopted as B's", () => {
-    // The race this pins: a frame arrives on the pre-switch session after the
-    // identity has already moved. A real socket would generally not deliver
-    // after `close()`, and this double deliberately does - the point is that
-    // the stamp must be right WITHOUT relying on that, because "the transport
-    // probably cannot" is not a guarantee a membership decision should rest on.
-    //
-    // The generation is captured per OPEN (a `const` threaded into the
-    // stream's callbacks), not read out of module state when the frame lands.
-    // The first version of this read it at delivery time, and this case caught
-    // it: the late frame was stamped with the NEW account's generation, which
-    // the consumer's own fence then compared against that same new
-    // generation - and admitted. The stamp meant to prevent the
-    // mis-attribution was reintroducing it.
+  it("B3: a late frame from a retired subscription cannot request a directory read or arm coverage", () => {
     const harness = buildHarness();
     harness.setLocalHost(HOST_1);
     const subscription = startLocalHostInventorySubscription(harness.deps);
@@ -766,16 +758,7 @@ describe("startLocalHostInventorySubscription", () => {
 
     firstSession.emitSnapshot([buildRow("host-1")], false, 9_000);
 
-    // Stamped 0 - the generation the OLD session was opened under - so the
-    // consumer's fence, which compares against the CURRENT generation (1),
-    // rejects it before anything is published or adopted.
-    expect(harness.rowsCalls).toEqual([
-      {
-        response: { hosts: [buildRow("host-1")] },
-        readAtMs: 9_000,
-        openedAtGeneration: 0,
-      },
-    ]);
+    expect(harness.rowsCalls).toEqual([]);
 
     // The late frame must not gain a `true` on top of the teardown's `false`:
     // arming coverage from a retired stream would leave the new account

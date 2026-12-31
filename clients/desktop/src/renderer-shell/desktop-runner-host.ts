@@ -5,10 +5,9 @@ import type {
   RemoteMcpLoginResult,
 } from "@traycer/protocol/host/mcp-remote-login";
 import { type SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import {
-  applyHostPqKeySignal,
-  type HostPqKeySignal,
-} from "@traycer-clients/shared/host-client/host-key-pin";
+import { CLIENT_CAPABILITY_HOST_RECOVERY } from "@traycer/protocol/framework/host-registration";
+import { applyDirectorySignal } from "./start-with-host-pq-signals";
+import type { DesktopKeySignal } from "../ipc-contracts/platform-types";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
@@ -300,6 +299,7 @@ export interface DesktopPreloadBridge {
   listRegisteredHosts(
     bearerToken: string,
     read: ListRead | void,
+    capability: string | void,
   ): Promise<DesktopHostListFetchResult>;
   updateHostVersionPolicy(
     bearerToken: string,
@@ -816,11 +816,13 @@ export interface DesktopPlatformBridge {
     onMismatch(handler: (entry: HostKeyPinMismatch) => void): {
       dispose: () => void;
     };
-    onPqSignal(handler: (entry: HostPqKeySignal) => void): {
+    onPqSignal(handler: (entry: DesktopKeySignal) => void): {
       dispose: () => void;
     };
     verify(hostId: string, code: string): Promise<boolean>;
-    snapshotPqSignals(): Promise<readonly HostPqKeySignal[]>;
+    snapshotPqSignals(
+      capability: string | void,
+    ): Promise<readonly DesktopKeySignal[]>;
   };
   display: {
     list(): Promise<DisplayTopology>;
@@ -1150,8 +1152,7 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.platform = options.bridge.platform;
     this.bridgeSubscriptions.push(
       this.platform.hostKeyPin.onPqSignal((signal) => {
-        this.adoptedListingFenceSeq += 1;
-        applyHostPqKeySignal(signal);
+        if (applyDirectorySignal(signal)) this.adoptedListingFenceSeq += 1;
       }),
       toDisposable(
         this.windows.authSession.onChange(() => {
@@ -1409,7 +1410,11 @@ export class DesktopRunnerHost implements IRunnerHost {
     read: ListRead | void,
   ): Promise<HostListFetchResult> {
     const fence = this.adoptedListingFenceSeq;
-    const result = await this.bridge.listRegisteredHosts(bearerToken, read);
+    const result = await this.bridge.listRegisteredHosts(
+      bearerToken,
+      read,
+      CLIENT_CAPABILITY_HOST_RECOVERY,
+    );
     if (result.kind !== "ok") return result;
     if (typeof result.adoptedInFleetRevision === "number") {
       this.adoptedListings.set(result.response, {

@@ -134,6 +134,8 @@ const localHostIdentityTestDoubles = vi.hoisted(() => {
   };
 });
 
+vi.mock("electron", () => ({ app: { isPackaged: false } }));
+
 vi.mock("../../host/local-host-identity", async (importOriginal) => {
   const mod =
     await importOriginal<typeof import("../../host/local-host-identity")>();
@@ -427,6 +429,7 @@ class FakeHostLifecycle extends EventEmitter implements IpcHostLifecycle {
 function buildHostListItem(hostId: string): HostListItem {
   return {
     hostId,
+    owner: { kind: "user", id: "user-a" },
     displayName: null,
     platform: null,
     kind: "personal",
@@ -915,7 +918,12 @@ describe("conditional desktop registry reads", () => {
       const personal = buildHostListItem("personal");
       const local = buildHostListItem("pushed");
       const team = buildTeamHostListItem("team");
-      const partial = queue([personal, team], null);
+      queue([local, team], null).release();
+      await fleet.refresh();
+      const partial = queue([personal, team], {
+        base: [local, team],
+        order: [personal, team],
+      });
       const poll = fleet.refresh();
       await partial.sent;
       await fleet.acceptPushedRows({
@@ -929,12 +937,20 @@ describe("conditional desktop registry reads", () => {
       expect(fleet.snapshot().registryComplete).toBe(false);
       setNow(3000);
       const complete = [personal, team];
-      queue(complete, null).release();
+      queue(complete, {
+        base: [local, team],
+        order: [personal, team],
+      }).release();
       await fleet.refresh();
       queue(complete, { base: complete, order: null }).release();
       await fleet.refresh();
-      expect(requests.map((r) => r.method)).toEqual(["GET", "GET", "POST"]);
-      expect(await requests[2].text()).toBe(proof(complete));
+      expect(requests.map((r) => r.method)).toEqual([
+        "GET",
+        "POST",
+        "POST",
+        "POST",
+      ]);
+      expect(await requests[3].text()).toBe(proof(complete));
       expect(fleet.snapshot().registryHostIds).toEqual(["personal", "team"]);
     } finally {
       fleet.dispose();
@@ -2212,7 +2228,10 @@ describe("DesktopHostFleetSource.refresh outcome", () => {
     registry.calls[0]?.resolve({
       kind: "ok",
       response: {
-        hosts: [buildHostListItem("host-a"), buildTeamHostListItem("team-a")],
+        hosts: [
+          buildHostListItem("host-a-pushed"),
+          buildTeamHostListItem("team-a"),
+        ],
       },
     });
     await expect(first).resolves.toEqual({ kind: "published" });
@@ -2271,7 +2290,14 @@ describe("DesktopHostFleetSource.refresh outcome", () => {
     await registry.started(2);
     const bResponse: HostListFetchResult = {
       kind: "ok",
-      response: { hosts: [buildHostListItem("host-b")] },
+      response: {
+        hosts: [
+          {
+            ...buildHostListItem("host-b"),
+            owner: { kind: "user", id: "user-b" },
+          },
+        ],
+      },
     };
     registry.calls[1]?.resolve(bResponse);
     registry.calls[2]?.resolve(bResponse);
@@ -2295,7 +2321,14 @@ describe("DesktopHostFleetSource.refresh outcome", () => {
     await registry.started(1);
     const bResponse: HostListFetchResult = {
       kind: "ok",
-      response: { hosts: [buildHostListItem("host-b")] },
+      response: {
+        hosts: [
+          {
+            ...buildHostListItem("host-b"),
+            owner: { kind: "user", id: "user-b" },
+          },
+        ],
+      },
     };
     const second = fleet.refresh();
     await registry.started(2);
@@ -2319,7 +2352,13 @@ describe("DesktopHostFleetSource.refresh outcome", () => {
     registry.calls[1]?.resolve({
       kind: "ok",
       response: {
-        hosts: [buildHostListItem("host-b"), buildTeamHostListItem("team-b")],
+        hosts: [
+          {
+            ...buildHostListItem("host-b"),
+            owner: { kind: "user", id: "user-b" },
+          },
+          buildTeamHostListItem("team-b"),
+        ],
       },
     });
     await vi.waitFor(() => {
@@ -2335,8 +2374,14 @@ describe("DesktopHostFleetSource.refresh outcome", () => {
       kind: "ok",
       response: {
         hosts: [
-          buildHostListItem("host-b"),
-          buildHostListItem("host-b-added"),
+          {
+            ...buildHostListItem("host-b"),
+            owner: { kind: "user", id: "user-b" },
+          },
+          {
+            ...buildHostListItem("host-b-added"),
+            owner: { kind: "user", id: "user-b" },
+          },
           buildTeamHostListItem("team-b"),
           buildTeamHostListItem("team-b-added"),
         ],
@@ -2646,7 +2691,7 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
 // ---------------------------------------------------------------------------
 
 describe("DesktopHostFleetSource acceptPushedRows", () => {
-  it("C1: publishes through publishRegistryResponse with the CURRENT identity key, and the fleet snapshot carries the pushed host ids - without ever calling listRegisteredHosts", async () => {
+  it("C1: publishes through publishRegistryResponse with the CURRENT identity key, and the fleet snapshot carries the pushed host ids - after confirming the new ids", async () => {
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
     const authSession = new DesktopAuthSession();
@@ -2662,11 +2707,10 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       identity,
       authSession,
       host,
-      listRegisteredHosts: async () => {
-        throw new Error(
-          "must not be called - acceptPushedRows adopts rows it is handed, it does not fetch",
-        );
-      },
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        response: { hosts: pushedRows },
+      }),
     });
 
     await fleet.acceptPushedRows({
@@ -2781,7 +2825,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       fleet.dispose();
     });
 
-    it("control: the same personal-only snapshot on @1.1 IS adopted, so the wiring above is live", async () => {
+    it("control: the same personal-only snapshot on @1.3 triggers confirmation and keeps the sandbox, so the wiring above is live", async () => {
       const { fleet, published, hostIds, subscription, session, coverage } =
         await wired();
       const publishedBefore = published.length;
@@ -2801,7 +2845,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
         expect(published.length).toBeGreaterThan(publishedBefore);
       });
 
-      expect(hostIds()).toEqual(["local-host"]);
+      expect(hostIds()).toEqual(["local-host", "sbx-1"]);
       expect(coverage).toEqual([true]);
 
       subscription.dispose();
@@ -2883,9 +2927,10 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       identity,
       authSession,
       host,
-      listRegisteredHosts: async () => {
-        throw new Error("must not be called - acceptPushedRows does not fetch");
-      },
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        response: { hosts: [buildHostListItem("remote-host")] },
+      }),
       publishRegistryResponse: () => {
         throw new Error("publish boom");
       },
@@ -2908,7 +2953,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
 
     expect(warnCalls).toHaveLength(1);
     expect(warnCalls[0]?.message).toBe(
-      "[selection-fleet] pushed registry adopt threw",
+      "[selection-fleet] registry refresh threw",
     );
     fleet.dispose();
   });
@@ -2970,7 +3015,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     fleet.dispose();
   });
 
-  it("T2: the reverse order adopts the push", async () => {
+  it("T2: a newer hint triggers confirmation and cannot add an unconfirmed id", async () => {
     const authSession = new DesktopAuthSession();
     setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
     const identity = new FakeIdentitySource("user-a", 0);
@@ -3001,26 +3046,17 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       openedAtGeneration: 0,
     });
 
-    // Adopted: the publisher fires again and the snapshot carries "host-c".
     expect(published).toHaveLength(2);
     expect(
       fleet
         .snapshot()
         .hosts.map((entry) => entry.hostId)
         .sort(),
-    ).toEqual(["host-a", "host-b", "host-c"]);
+    ).toEqual(["host-a", "host-b"]);
     fleet.dispose();
   });
 
-  it("T3: a poll that STARTS first but completes LAST has its personal rows refused on seq before it ever publishes", async () => {
-    // The bug this closes: the same-identity seq fence used to run only
-    // inside `applyFetched`, AFTER `publishRegistryResponse` had already been
-    // called from `publishAndAdopt`. A poll that starts before a push but
-    // completes after it passes the READ-TIME check (its own `readAtMs` is
-    // genuinely newer than what the push adopted) and so reached the publish
-    // call before the seq check downstream ever got to refuse it - windows
-    // saw one fleet, the authority adopted another. The fix moved the seq
-    // fence up into `publishAndAdopt`, before the publish.
+  it("T3: a late poll cannot replace the direct answer confirming a newer hint", async () => {
     const authSession = new DesktopAuthSession();
     setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
     const identity = new FakeIdentitySource("user-a", 0);
@@ -3028,12 +3064,21 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     const rowA = buildHostListItem("host-a");
     const rowB = buildHostListItem("host-b");
     const rowC = buildHostListItem("host-c");
+    let first = true;
     const poll = deferred<HostListFetchResult>();
+    const started = deferred<void>();
     const { fleet, published, setNow } = buildFleetSourceWithPublisher({
       identity,
       authSession,
       host,
-      listRegisteredHosts: async () => poll.promise,
+      listRegisteredHosts: async () => {
+        if (first) {
+          first = false;
+          started.resolve();
+          return poll.promise;
+        }
+        return { kind: "ok", response: { hosts: [rowA, rowB, rowC] } };
+      },
     });
 
     // a. Nothing adopted yet.
@@ -3045,9 +3090,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     setNow(T1_MS);
     const refreshing = fleet.refresh();
 
-    // c. A push arrives with readAtMs = T0_MS, strictly before T1_MS. It
-    // takes seq 2. It passes the read-time check (nothing adopted yet), is
-    // published, and is adopted - adoptedSeq is now 2.
+    await started.promise;
     await fleet.acceptPushedRows({
       response: { hosts: [rowA, rowB, rowC] },
       readAtMs: T0_MS,
@@ -3067,25 +3110,13 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
         .sort(),
     ).toEqual(["host-a", "host-b", "host-c"]);
 
-    // d. The poll's promise resolves. Its readAtMs (T1_MS) is NEWER than the
-    // read time already adopted (T0_MS), so the read-time check alone would
-    // let it through - but the same-identity seq fence on the personal scope
-    // (seq 1 < the push's 2) must refuse its personal rows BEFORE the publish.
-    // Resolved with a DIFFERENT row set - "host-a" only - so any leak of the
-    // poll's personal rows into the publisher or the snapshot is unmistakable.
     poll.resolve({
       kind: "ok",
       response: { hosts: [rowA] },
     });
     await refreshing;
 
-    // The poll still speaks for the team scope, which no push ever covers, so
-    // it is adopted for that scope alone and published once more: the merged
-    // fleet, whose personal rows are still the push's. The poll's [A]-only
-    // set never appeared in either place.
-    expect(published).toHaveLength(2);
-    expect(published[0]?.response.hosts).toEqual([rowA, rowB, rowC]);
-    expect(published[1]?.response.hosts).toEqual([rowA, rowB, rowC]);
+    expect(published).toHaveLength(1);
     expect(
       fleet
         .snapshot()
@@ -3163,11 +3194,10 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       identity,
       authSession,
       host,
-      listRegisteredHosts: async () => {
-        throw new Error(
-          "must not be called - acceptPushedRows adopts rows it is handed, it does not fetch",
-        );
-      },
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        response: { hosts: [buildHostListItem("remote-host")] },
+      }),
     });
 
     await fleet.acceptPushedRows({
@@ -3216,7 +3246,18 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       identity,
       authSession,
       host,
-      listRegisteredHosts: async () => ({ kind: "network-error" }),
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        response: {
+          hosts: [
+            {
+              ...buildHostListItem("stale-push-host"),
+              publicKey: rowKey,
+              pqPublicKey: offeredPqKey,
+            },
+          ],
+        },
+      }),
     });
 
     try {
@@ -3408,13 +3449,23 @@ describe("DesktopHostFleetSource fences a read on its credential", () => {
   );
 
   it("drops a push whose session lost verification during pin admission", async () => {
-    const { authSession, fleet, published, row, pqRead, pqReadStarted, pinPq } =
-      await keyedFleet();
+    const {
+      authSession,
+      fleet,
+      published,
+      registry,
+      row,
+      pqRead,
+      pqReadStarted,
+      pinPq,
+    } = await keyedFleet();
     const pushing = fleet.acceptPushedRows({
       response: { hosts: [row] },
       readAtMs: 1_000,
       openedAtGeneration: 0,
     });
+    await registry.started(0);
+    registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [row] } });
     await pqReadStarted.promise;
     changeCredential(authSession, "revoked");
     pqRead.resolve(null);
@@ -3426,25 +3477,28 @@ describe("DesktopHostFleetSource fences a read on its credential", () => {
     fleet.dispose();
   });
 
-  it("keeps a push whose same-user bearer rotated during pin admission", async () => {
-    // A push is not bound to the bearer a poll was sent with: it needs only a
-    // session that is still verified.
-    const { authSession, fleet, published, row, pqRead, pqReadStarted } =
+  it("refreshes equivalent status across same-user rotation without a second directory call", async () => {
+    const { authSession, fleet, published, registry, row, pqRead } =
       await keyedFleet();
+    pqRead.resolve(null);
+    const first = fleet.refresh();
+    await registry.started(0);
+    registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [row] } });
+    await first;
+    const updated = { ...row, status: { ...row.status, appVersion: "2.1.0" } };
     const pushing = fleet.acceptPushedRows({
-      response: { hosts: [row] },
+      response: { hosts: [updated] },
       readAtMs: 1_000,
       openedAtGeneration: 0,
     });
-    await pqReadStarted.promise;
     changeCredential(authSession, "rotated");
-    pqRead.resolve(null);
     await pushing;
-
-    expect(published).toEqual([
-      { identityKey: "user-a", response: { hosts: [row] }, fleetRevision: 1 },
-    ]);
-    expect(hostIds(fleet)).toContain("remote-host");
+    expect(registry.calls).toHaveLength(1);
+    expect(published[1]).toEqual({
+      identityKey: "user-a",
+      response: { hosts: [updated] },
+      fleetRevision: 2,
+    });
     fleet.dispose();
   });
 });
@@ -3572,7 +3626,7 @@ describe("DesktopHostFleetSource projects a held K onto retained rows only", () 
       host,
       listRegisteredHosts: async () => ({
         kind: "ok",
-        response: { hosts: [keyless, keyedOtherwise] },
+        response: { hosts: [pushed, keyless, keyedOtherwise] },
       }),
     });
     await fleet.refresh();
@@ -3874,6 +3928,10 @@ describe("a bearer read overtaken by a newer push", () => {
       pollStarted.resolve();
       return overtakenPoll.promise;
     });
+    polls.push(async () => ({
+      kind: "ok",
+      response: { hosts: [other, keyed] },
+    }));
     polls.push(async () => ({ kind: "ok", response: { hosts: [other] } }));
     const identity = new FakeIdentitySource("user-a", 0);
     const { fleet, setNow } = buildFleetSourceWithPublisher({
@@ -3949,6 +4007,7 @@ describe("a registry read that completes while a push is turned away or admitted
     const polled = deferred<void>();
     const keyed: HostListItem = {
       ...buildHostListItem("keyed-host"),
+      owner: { kind: "user", id: "user-b" },
       publicKey: staticKeyHex("keyed-host"),
       pqPublicKey: pqKeyWire("keyed-host"),
     };
@@ -3971,11 +4030,15 @@ describe("a registry read that completes while a push is turned away or admitted
       onPinWriteFailed: () => undefined,
     });
     // The second account: generation 1, after account A left at generation 0.
+    let first = true;
     const { fleet, setNow } = buildFleetSourceWithPublisher({
       identity: new FakeIdentitySource("user-b", 1),
       authSession,
       host,
       listRegisteredHosts: () => {
+        if (!first)
+          return Promise.resolve({ kind: "ok", response: { hosts: [keyed] } });
+        first = false;
         polled.resolve();
         return answer.promise;
       },
@@ -4252,12 +4315,14 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       ]);
     };
     try {
+      wired.setRegistry([personal]);
       await wired.push([personal], 2_000);
       check(personal);
       // An older poll can still update the team while the push owns personal.
       wired.setNow(1_500);
       await wired.fleet.refresh();
       check(personal);
+      wired.setRegistry([team]);
       wired.setNow(3_000);
       await wired.fleet.refresh();
       check(team);
@@ -4300,10 +4365,12 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
     const other = buildHostListItem("other-host");
     const wired = await wiredWithCadence([local]);
     try {
+      wired.setRegistry([local, other]);
       await wired.push([local, other], 2_000);
       expect(hostIdsOf(wired.fleet)).toEqual(["local-host", "other-host"]);
       await wired.push([buildTeamHostListItem(local.hostId)], 3_000);
       expect(hostIdsOf(wired.fleet)).toEqual(["local-host", "other-host"]);
+      wired.setRegistry([local]);
       await wired.push([local], 4_000);
       expect(hostIdsOf(wired.fleet)).toEqual(["local-host"]);
       expect(wired.coverage).toEqual([true, false, true]);
@@ -4319,6 +4386,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
     try {
       await wired.push([], 2_000);
       expect(hostIdsOf(wired.fleet)).toEqual(["local-host", "other-host"]);
+      wired.setRegistry([local]);
       await wired.push([local], 3_000);
       expect(hostIdsOf(wired.fleet)).toEqual(["local-host"]);
     } finally {
@@ -4435,13 +4503,18 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
     wired.dispose();
   });
 
-  it("a push still replaces the personal rows, and only those", async () => {
+  it("a confirmed change to personal membership keeps the team sandbox", async () => {
     const wired = await wiredWithCadence([
       buildHostListItem("local-host"),
       buildHostListItem("old-personal"),
       teamSandbox("team-sbx", "awake", "connectable"),
     ]);
 
+    wired.setRegistry([
+      buildHostListItem("local-host"),
+      buildHostListItem("new-personal"),
+      teamSandbox("team-sbx", "awake", "connectable"),
+    ]);
     await wired.push(
       [buildHostListItem("local-host"), buildHostListItem("new-personal")],
       2_000,
@@ -4485,7 +4558,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       response: {
         hosts: [
           buildHostListItem("local-host"),
-          buildHostListItem("personal-a"),
+          buildHostListItem("personal-b"),
           teamSandbox("team-sbx", "awake", "connectable"),
         ],
       },
@@ -5369,7 +5442,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
           ...buildHostListItem("replaced"),
           kind,
           publicKey: staticKeyHex("new"),
-          ...(owner === null ? {} : { owner }),
+          owner: owner ?? undefined,
         };
         registry.calls[0]?.resolve({
           kind: "ok",
@@ -5481,7 +5554,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     expect(published.at(-1)?.fleetRevision).toBe(1);
 
     await fleet.acceptPushedRows({
-      response: { hosts: [buildHostListItem("remote-2")] },
+      response: { hosts: [buildHostListItem("remote-1")] },
       readAtMs: 2_000,
       openedAtGeneration: identity.current().generation,
     });

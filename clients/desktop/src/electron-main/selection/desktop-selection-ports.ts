@@ -30,11 +30,11 @@ import {
   type HostListFetchResult,
   type HostRegistryCheck,
   type HostRegistryResult,
+  type RegisteredHostList,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
-  applyHostKeyPinsGuarded,
   heldHostPqKey,
-  isHostKeyRowAdmitted,
+  sameHostStaticKey,
   observeHostPqKeySignals,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import type { FleetRefreshOutcome } from "@traycer-clients/shared/platform/runner-host";
@@ -58,7 +58,14 @@ import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-type
 import type { VerifiedDesktopAuthSessionSnapshot } from "../auth/desktop-auth-session";
 import type { HostControllerStatus } from "../host/host-controller-types";
 import { readLastKnownLocalHostId } from "../host/local-host-identity";
-import { registeredHostList } from "../host/registered-host-list";
+import { withDirectoryStatus } from "@traycer-clients/shared/host-client/host-registration";
+import {
+  beginDirectoryRead,
+  checkDirectoryPins,
+  eligibleDirectoryRows,
+  registeredHostList,
+  stillAdmitted,
+} from "../host/registered-host-list";
 import { appliedLocalHostCapability } from "../host/local-host-capability";
 import type {
   IpcDesktopAuthSession,
@@ -283,6 +290,11 @@ export class DesktopHostFleetSource implements HostFleetSource {
   private currentSnapshot: HostFleetSnapshot;
   private revisionCounter = 0;
   private registryPublishRevision = 0;
+  private confirmation: {
+    generation: number;
+    session: VerifiedDesktopAuthSessionSnapshot;
+    promise: Promise<FleetRefreshOutcome>;
+  } | null = null;
   /** The registry rows this port serves, held per scope. */
   private readonly rows: Record<RegistryScope, readonly HostListItem[]> = {
     personal: [],
@@ -550,13 +562,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.options.now() - completed.adoptedAtMs >
         VERIFICATION_READ_CLAIM_WINDOW_MS ||
       completed.result.result.kind !== "ok" ||
-      !completed.result.result.response.hosts.every((host) =>
-        isHostKeyRowAdmitted(
-          host.hostId,
-          host.publicKey,
-          host.pqPublicKey ?? null,
-        ),
-      )
+      !completed.result.result.response.hosts.every(stillAdmitted)
     ) {
       return null;
     }
@@ -660,37 +666,17 @@ export class DesktopHostFleetSource implements HostFleetSource {
     }
   }
 
-  /**
-   * The same adoption, for rows this process did not fetch.
-   *
-   * The local host reads `GET /api/v3/hosts` for its own reasons and can push
-   * the answer (`local-host-inventory-subscription.ts`), which is one fewer
-   * read of the same lease. What arrives is a registry RESPONSE, identical in
-   * shape and provenance to the one `listRegisteredHosts` returns - so it goes
-   * through the same path rather than a second, subtly different one: the same
-   * identity generation captured before the local-identity read, the same
-   * `refreshSeq` ordering against a poll that may be in flight, the same
-   * signed-out and unverified branches, the same publish-then-adopt order.
-   *
-   * The subscription forwards only personal inventory. A push replaces the
-   * personal rows and leaves team rows to the account poll.
-   *
-   * TOTAL, like {@link refresh}: its caller is a stream callback with nobody
-   * to reject to.
-   */
+  /** The host supplies a status hint. A membership or key change needs a
+   * bearer read, shared by hints for the same login while it is outstanding. */
   async acceptPushedRows(read: PushedRegistryRead): Promise<void> {
     if (this.disposed) return;
     try {
-      await this.adoptRegistryResponse(read);
+      await this.refreshWith(read, null);
     } catch (error: unknown) {
       this.options.log.warn("[selection-fleet] pushed registry adopt threw", {
         error: String(error),
       });
     }
-  }
-
-  private async adoptRegistryResponse(read: PushedRegistryRead): Promise<void> {
-    await this.refreshWith(read, null);
   }
 
   /**
@@ -738,6 +724,12 @@ export class DesktopHostFleetSource implements HostFleetSource {
       );
       return { kind: "superseded" };
     }
+    if (
+      pushed &&
+      this.confirmation?.generation === generation &&
+      this.confirmation.session === this.options.authSession.get()
+    )
+      return this.confirmation.promise;
     this.refreshSeq += 1;
     const seq = this.refreshSeq;
     // The time the registry was OBSERVED, which is what adoption is ordered
@@ -749,13 +741,16 @@ export class DesktopHostFleetSource implements HostFleetSource {
     // together and a second `get()` could straddle a revoke, spending a bearer
     // this snapshot had already disowned.
     const authSnapshot = this.options.authSession.get();
+    const attempt = pushed === null ? beginDirectoryRead(authSnapshot) : null;
     const bearerToken = authSnapshot.token;
     const isAuthorized = (): boolean => {
       const live = this.options.authSession.get();
       return (
         live.verified &&
         live.token !== null &&
-        (pushed !== null || live === authSnapshot)
+        (pushed !== null
+          ? live.profile?.userId === authSnapshot.profile?.userId
+          : live === authSnapshot)
       );
     };
     if (bearerToken === null) {
@@ -811,23 +806,51 @@ export class DesktopHostFleetSource implements HostFleetSource {
       return { kind: "unavailable" };
     }
     if (pushed !== null) {
-      // The host has already made the read this branch would make. It arrives
-      // with no `kind` to check because a snapshot IS the host's successful
-      // read - a host that could not read sends nothing, and a host serving
-      // rows it could not refresh marks them stale, which the subscription
-      // forwards anyway: they are still the freshest personal rows anyone has.
-      // It speaks for the personal scope alone (see `RegistryScope`).
-      const response = pushed.response;
+      if (
+        this.disposed ||
+        generation !== this.options.identity.current().generation ||
+        !this.admitScope(
+          "personal",
+          { personal: pushed.response.hosts, team: null },
+          true,
+          seq,
+          readAtMs,
+          { generation, bearer: false },
+        )
+      )
+        return { kind: "superseded" };
+      const personal = refreshedStatus(
+        this.rows.personal,
+        pushed.response.hosts,
+        authSnapshot.profile?.userId,
+      );
+      if (personal === null) {
+        const session = this.options.authSession.get();
+        if (
+          this.confirmation?.generation === generation &&
+          this.confirmation.session === session
+        )
+          return this.confirmation.promise;
+        const promise = this.refresh("desktop-fleet:reconcile");
+        this.confirmation = { generation, session, promise };
+        try {
+          return await promise;
+        } finally {
+          if (this.confirmation?.promise === promise) this.confirmation = null;
+        }
+      }
       await this.publishAndAdopt(
         identity,
         generation,
         seq,
         identitySeq,
         localHostId,
-        scopeRows(response, PUSH_SCOPES),
+        { personal, team: null },
         readAtMs,
         false,
         isAuthorized,
+        null,
+        null,
         null,
         null,
       );
@@ -925,18 +948,37 @@ export class DesktopHostFleetSource implements HostFleetSource {
       return { kind: "unavailable" };
     }
     try {
+      if (!current() || !attempt?.observe()) {
+        this.options.log.debug(
+          "[selection-fleet] dropped a superseded registry read before publish",
+          { seq },
+        );
+        this.activity.count(read, "discard", 1);
+        if (!isAuthorized()) this.reissueIfInitialDiscoveryPending(generation);
+        return this.fleetOutcome(
+          generation,
+          REGISTRY_SCOPES,
+          isAuthorized() ? null : seq,
+        );
+      }
+      const eligible = eligibleDirectoryRows(
+        result.response.hosts,
+        authSnapshot.profile?.userId,
+      );
       const adopted = await this.publishAndAdopt(
         identity,
         generation,
         seq,
         identitySeq,
         localHostId,
-        scopeRows(result.response, REGISTRY_SCOPES),
+        scopeRows({ hosts: eligible }, REGISTRY_SCOPES),
         readAtMs,
         true,
-        isAuthorized,
+        () => isAuthorized() && attempt.current(),
         authSnapshot,
         verificationSink,
+        result.response.hosts,
+        attempt.publish,
       );
       if (!adopted) this.activity.count(read, "discard", 1);
       else {
@@ -980,6 +1022,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
     isAuthorized: () => boolean,
     authSnapshot: VerifiedDesktopAuthSessionSnapshot | null,
     verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
+    offered: readonly HostListItem[] | null,
+    publish: ((list: RegisteredHostList) => void) | null,
   ): Promise<boolean> {
     if (
       this.disposed ||
@@ -1017,9 +1061,15 @@ export class DesktopHostFleetSource implements HostFleetSource {
     const personal =
       admitted.personal === null
         ? null
-        : await applyHostKeyPinsGuarded(admitted.personal, () =>
-            isScopeCurrent("personal"),
-          );
+        : !bearer
+          ? {
+              hosts: admitted.personal,
+              notify: () => undefined,
+              changedStaticKeys: undefined,
+            }
+          : await checkDirectoryPins(admitted.personal, () =>
+              isScopeCurrent("personal"),
+            );
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
@@ -1028,9 +1078,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     const team =
       admitted.team === null
         ? null
-        : await applyHostKeyPinsGuarded(admitted.team, () =>
-            isScopeCurrent("team"),
-          );
+        : await checkDirectoryPins(admitted.team, () => isScopeCurrent("team"));
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
@@ -1124,34 +1172,36 @@ export class DesktopHostFleetSource implements HostFleetSource {
         localHostId,
         admitted,
         readAtMs,
-        scoped,
+        offered,
         bearer,
         heldKeys,
       );
-      if (verificationSink !== null && authSnapshot !== null) {
-        const adoptedInFleet =
-          this.completeRegistry !== null &&
-          this.completeRegistry.session === authSnapshot &&
-          this.registryPublishRevision === fleetRevision;
-        verificationSink({
+      if (
+        adopted &&
+        isCurrent() &&
+        authSnapshot !== null &&
+        offered !== null &&
+        admitted.personal !== null &&
+        admitted.team !== null
+      ) {
+        const response = registeredHostList({
+          hosts: this.mergedHosts(admitted),
+          offered,
+          changedStaticKeys: new Set([
+            ...(personal?.changedStaticKeys ?? []),
+            ...(team?.changedStaticKeys ?? []),
+          ]),
+          userId: authSnapshot.profile?.userId,
+        });
+        publish?.(response);
+        verificationSink?.({
           kind: "result",
-          result: {
-            kind: "ok",
-            response: registeredHostList({
-              hosts: this.mergedHosts(admitted),
-              // Never describe a row from a superseded scope as blocked.
-              offered: [
-                ...(admitted.personal === null ? [] : (scoped.personal ?? [])),
-                ...(admitted.team === null ? [] : (scoped.team ?? [])),
-              ],
-              changedStaticKeys: new Set([
-                ...(personal?.changedStaticKeys ?? []),
-                ...(team?.changedStaticKeys ?? []),
-              ]),
-              userId: authSnapshot.profile?.userId,
-            }),
-          },
-          adoptedInFleetRevision: adoptedInFleet ? fleetRevision : null,
+          result: { kind: "ok", response },
+          adoptedInFleetRevision:
+            this.completeRegistry?.session === authSnapshot &&
+            this.registryPublishRevision === fleetRevision
+              ? fleetRevision
+              : null,
         });
       }
       return adopted;
@@ -1373,7 +1423,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     localHostId: string | null,
     scoped: ScopedRows,
     readAtMs: number,
-    observed: ScopedRows | null,
+    observed: readonly HostListItem[] | null,
     bearer: boolean,
     heldKeys: Map<HostListItem, string | null> | null,
   ): boolean {
@@ -1417,15 +1467,11 @@ export class DesktopHostFleetSource implements HostFleetSource {
       bearer &&
       seq === this.refreshSeq &&
       adopting.length === REGISTRY_SCOPES.length &&
-      observed?.personal !== null &&
-      observed?.personal !== undefined &&
-      observed.team !== null
+      observed !== null
         ? {
             generation,
             session: this.options.authSession.get(),
-            hostIds: [...observed.personal, ...observed.team].map(
-              (row) => row.hostId,
-            ),
+            hostIds: observed.map((row) => row.hostId),
           }
         : null;
     for (const scope of adopting) {
@@ -1590,10 +1636,35 @@ function projectFleetRows(
  */
 type RegistryScope = "personal" | "team";
 
+function refreshedStatus(
+  known: readonly HostListItem[],
+  hints: readonly HostListItem[],
+  userId: string | undefined,
+): HostListItem[] | null {
+  if (!known.length || known.length !== hints.length) return null;
+  const byId = new Map(hints.map((row) => [row.hostId, row]));
+  const refreshed: HostListItem[] = [];
+  for (const row of known) {
+    const hint = byId.get(row.hostId);
+    if (
+      !hint ||
+      hint.kind !== row.kind ||
+      row.owner?.kind !== "user" ||
+      row.owner.id !== userId ||
+      hint.owner?.kind !== "user" ||
+      hint.owner.id !== userId ||
+      !sameHostStaticKey(row.hostId, row.publicKey, hint.publicKey) ||
+      hint.pqPublicKey !== row.pqPublicKey ||
+      !stillAdmitted(row)
+    )
+      return null;
+    refreshed.push(withDirectoryStatus(row, hint.status));
+  }
+  return refreshed;
+}
+
 function admittedRows(rows: readonly HostListItem[]): HostListItem[] {
-  return rows.filter((row) =>
-    isHostKeyRowAdmitted(row.hostId, row.publicKey, row.pqPublicKey ?? null),
-  );
+  return rows.filter(stillAdmitted);
 }
 
 function retainedRows(
@@ -1602,7 +1673,7 @@ function retainedRows(
 ): HostListItem[] {
   return rows.flatMap((row) => {
     let matching: string | null = null;
-    if (row.pqPublicKey == null) {
+    if (row.registrationRevision === undefined && row.pqPublicKey == null) {
       if (!heldKeys.has(row)) {
         heldKeys.set(row, heldHostPqKey(row.hostId, row.publicKey));
       }
@@ -1610,13 +1681,7 @@ function retainedRows(
     }
     const candidate =
       matching === null ? row : { ...row, pqPublicKey: matching };
-    return isHostKeyRowAdmitted(
-      candidate.hostId,
-      candidate.publicKey,
-      candidate.pqPublicKey ?? null,
-    )
-      ? [candidate]
-      : [];
+    return stillAdmitted(candidate) ? [candidate] : [];
   });
 }
 
@@ -1624,7 +1689,8 @@ const REGISTRY_SCOPES: readonly RegistryScope[] = ["personal", "team"];
 const PUSH_SCOPES: readonly RegistryScope[] = ["personal"];
 
 function registryScopeOf(row: HostListItem): RegistryScope {
-  return row.owner?.kind === "team" ? "team" : "personal";
+  if (!row.owner) throw new Error("An admitted host needs an owner");
+  return row.owner.kind === "team" ? "team" : "personal";
 }
 
 /**

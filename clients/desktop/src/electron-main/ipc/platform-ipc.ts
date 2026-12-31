@@ -1,3 +1,5 @@
+import { CLIENT_CAPABILITY_HOST_RECOVERY } from "@traycer/protocol/framework/host-registration";
+import { snapshotRegistrations } from "@traycer-clients/shared/host-client/host-registration";
 import { snapshotHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { captureWindowRegion } from "../app/window-capture";
 import { appIconBadgeWindows } from "../windows/app-icon-badge-windows";
@@ -123,10 +125,18 @@ import { parseRendererCrashTelemetryInput } from "../../ipc-contracts/renderer-c
  * can call them unconditionally without platform-specific branches.
  */
 export function registerPlatformIpc(
-  bridge: Pick<RunnerIpcBridge, "handleInvoke" | "resolveSenderWindowId">,
+  bridge: Pick<RunnerIpcBridge, "handleInvoke" | "resolveSenderWindowId"> &
+    Partial<Pick<RunnerIpcBridge, "registerDirectoryReader">>,
 ): void {
-  bridge.handleInvoke(RunnerHostInvoke.hostPqKeySignalsSnapshot, () =>
-    snapshotHostPqKeySignals(),
+  bridge.handleInvoke(
+    RunnerHostInvoke.hostPqKeySignalsSnapshot,
+    (event, capability) => {
+      const signals = snapshotHostPqKeySignals();
+      if (capability !== CLIENT_CAPABILITY_HOST_RECOVERY) return signals;
+      if (event.senderFrame)
+        bridge.registerDirectoryReader?.(event.senderFrame);
+      return [...snapshotRegistrations(), ...signals];
+    },
   );
   bridge.handleInvoke(
     RunnerHostInvoke.rendererCrashPersist,

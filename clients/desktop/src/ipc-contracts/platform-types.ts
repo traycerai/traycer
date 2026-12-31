@@ -3,7 +3,9 @@ import type { LogLevel } from "@traycer/protocol/config/log-level";
 // Re-exported so the preload bridge (which must import only from
 // `src/ipc-contracts/`) can reach the protocol's `LogLevel` through this layer.
 export type { LogLevel };
-export type { HostPqKeySignal } from "@traycer-clients/shared/host-client/host-key-pin";
+import type { HostPqKeySignal } from "@traycer-clients/shared/host-client/host-key-pin";
+import type { RegistrationSignal } from "@traycer-clients/shared/host-client/host-registration";
+export type DesktopKeySignal = HostPqKeySignal | RegistrationSignal;
 
 export interface AccessibilityThemeSnapshot {
   readonly prefersReducedTransparency: boolean;

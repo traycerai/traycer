@@ -1,3 +1,4 @@
+import { observeRegistrations } from "@traycer-clients/shared/host-client/host-registration";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
 import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -1457,6 +1458,13 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     bridge.fanOut(RunnerHostEvent.hostKeyPinMismatch, entry);
   });
   bridge.disposeFns.push(
+    observeRegistrations((signal) => {
+      bridge.fanOutDirectory(
+        RunnerHostEvent.hostPqKeySignal,
+        signal,
+        undefined,
+      );
+    }),
     observeHostPqKeySignals((signal) => {
       bridge.fanOut(RunnerHostEvent.hostPqKeySignal, signal);
     }),

@@ -1393,6 +1393,7 @@ describe("DesktopRunnerHost list read attribution", () => {
     expect(listRegisteredHosts).toHaveBeenCalledWith(
       "bearer",
       "desktop-window:user-action",
+      "hostRecovery.v1",
     );
   });
 });

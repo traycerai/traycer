@@ -242,6 +242,7 @@ export interface IpcManagedWindow {
   hide?(): void;
   focus(): void;
   readonly webContents: {
+    readonly mainFrame?: object;
     send(channel: string, payload: unknown): void;
     on?(event: "unresponsive", listener: () => void): void;
     removeListener?(event: "unresponsive", listener: () => void): void;
@@ -2090,6 +2091,23 @@ export class RunnerIpcBridge {
         windowId,
       });
       return false;
+    }
+  }
+
+  private readonly registrationReaders = new WeakSet<object>();
+
+  registerDirectoryReader(frame: object): void {
+    this.registrationReaders.add(frame);
+  }
+
+  /** Subscribe the document, never the window id that survives a reload. */
+  fanOutDirectory(channel: string, current: unknown, legacy: unknown): void {
+    for (const record of this.windowRegistry.records()) {
+      const frame = record.window.webContents.mainFrame;
+      const payload =
+        frame && this.registrationReaders.has(frame) ? current : legacy;
+      if (payload !== undefined)
+        this.safeSendToWindow(record.windowId, channel, payload);
     }
   }
 

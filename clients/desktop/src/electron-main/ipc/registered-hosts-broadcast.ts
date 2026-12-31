@@ -1,3 +1,4 @@
+import { projectHostList } from "../host/registered-host-list";
 import { RunnerHostEvent } from "../../ipc-contracts/ipc-channels";
 import type { RegisteredHostsPush } from "../../ipc-contracts/host-types";
 import type { DesktopHostFleetSource } from "../selection/desktop-selection-ports";
@@ -24,6 +25,7 @@ const REGISTERED_HOSTS_POLL_MS = 60_000;
 export interface RegisteredHostsBroadcastBridge {
   readonly disposeFns: Array<() => void>;
   fanOut(channel: string, payload: unknown): void;
+  fanOutDirectory?(channel: string, current: unknown, legacy: unknown): void;
 }
 
 /**
@@ -35,16 +37,19 @@ export interface RegisteredHostsBroadcastBridge {
  * many windows are open. Before this, each window ran its own 60s timer and
  * its own fetch through the `listRegisteredHosts` invoke.
  *
- * Blind fan-out is correct here for the same reason it is on the selection
- * channels: a window that is not listening yet has done its own initial read
- * and will hear the next tick, and the payload asserts nothing a late listener
- * could act on wrongly.
+ * Only frames which opted in during startup receive registration numbers.
  */
 export function createRegisteredHostsPublisher(
   bridge: RegisteredHostsBroadcastBridge,
 ): (push: RegisteredHostsPush) => void {
   return (push) => {
-    bridge.fanOut(RunnerHostEvent.registeredHostsChange, push);
+    const legacy = projectHostList(push.response, undefined);
+    const channel = RunnerHostEvent.registeredHostsChange;
+    if (legacy === push.response) return bridge.fanOut(channel, push);
+    const projected = { ...push, response: legacy };
+    if (bridge.fanOutDirectory)
+      bridge.fanOutDirectory(channel, push, projected);
+    else bridge.fanOut(channel, projected);
   };
 }
 

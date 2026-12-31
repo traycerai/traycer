@@ -75,13 +75,19 @@ import {
   verifyStepUpChallengeViaHttp,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
-import { registeredHostList } from "../host/registered-host-list";
-import { verifyDesktopHostKey } from "../host/host-key-pins";
-import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
-  applyHostKeyPinsGuarded,
-  isHostKeyRowAdmitted,
-} from "@traycer-clients/shared/host-client/host-key-pin";
+  beginDirectoryRead,
+  checkDirectoryPins,
+  eligibleDirectoryRows,
+  projectHostList,
+  registeredHostList,
+  stillAdmitted,
+} from "../host/registered-host-list";
+import { verifyDesktopHostKey } from "../host/host-key-pins";
+import {
+  fetchRegisteredHostsUnpinned,
+  type HostListFetchResult,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import { updateHostVersionPolicyViaHttp } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
 import { deregisterHostViaHttp } from "@traycer-clients/shared/host-client/host-deregister-fetcher";
 import {
@@ -1412,48 +1418,57 @@ export function registerAuthIpc(
 
   bridge.handleInvoke(
     RunnerHostInvoke.listRegisteredHosts,
-    async (_event, bearerToken: unknown, read: unknown) => {
+    async (
+      _event,
+      bearerToken: unknown,
+      read: unknown,
+      capability: unknown,
+    ) => {
       assertString(bearerToken, "listRegisteredHosts.bearerToken");
       // Run in main so renderer-origin CORS does not block authn-v3's
       // `GET /api/v3/hosts` (Remote Host Support §7).
       const session = bridge.authSession.get();
       if (!session.verified || session.token !== bearerToken)
         return { kind: "network-error" };
+      const attempt = beginDirectoryRead(session);
+      const isCurrent = () => !disposed && bridge.authSession.get() === session;
+      const superseded = (): HostListFetchResult => {
+        const response = isCurrent() ? attempt.winner() : null;
+        return response
+          ? { kind: "ok", response: projectHostList(response, capability) }
+          : { kind: "network-error", discarded: true };
+      };
       const joined = bridge.joinPendingVerificationFleetRead?.(session) ?? null;
       if (joined !== null) {
         const joinedOutcome = await joined;
-        if (bridge.authSession.get() !== session) {
-          return { kind: "network-error" };
-        }
+        if (!isCurrent()) return { kind: "network-error" };
         if (joinedOutcome.kind === "result") {
-          if (joinedOutcome.result.kind !== "ok") {
-            return joinedOutcome.result;
-          }
-          const admittedHosts = joinedOutcome.result.response.hosts.filter(
-            (host) =>
-              isHostKeyRowAdmitted(
-                host.hostId,
-                host.publicKey,
-                host.pqPublicKey ?? null,
-              ),
+          if (!attempt.current()) return superseded();
+          if (joinedOutcome.result.kind !== "ok") return joinedOutcome.result;
+          const { response } = joinedOutcome.result;
+          if (!attempt.canJoin(response)) return superseded();
+          const hosts = eligibleDirectoryRows(
+            response.hosts,
+            session.profile?.userId,
           );
-          const allStillAdmitted =
-            admittedHosts.length === joinedOutcome.result.response.hosts.length;
-          return {
-            kind: "ok",
-            response: {
-              ...joinedOutcome.result.response,
-              hosts: admittedHosts,
-            },
-            ...(joinedOutcome.adoptedInFleetRevision !== null &&
-            allStillAdmitted
-              ? { adoptedInFleetRevision: joinedOutcome.adoptedInFleetRevision }
-              : {}),
-          };
+          if (
+            hosts.length === response.hosts.length &&
+            hosts.every(stillAdmitted)
+          ) {
+            return {
+              kind: "ok",
+              response: projectHostList(response, capability),
+              ...(joinedOutcome.adoptedInFleetRevision !== null
+                ? {
+                    adoptedInFleetRevision:
+                      joinedOutcome.adoptedInFleetRevision,
+                  }
+                : {}),
+            };
+          }
         }
       }
       const label = isListRead(read) ? read : "desktop-window:user-action";
-      const isCurrent = () => !disposed && bridge.authSession.get() === session;
       const result = await fetchRegisteredHostsUnpinned(
         bridge.options.authnBaseUrl,
         bearerToken,
@@ -1475,32 +1490,27 @@ export function registerAuthIpc(
       );
       try {
         if (!isCurrent()) return { kind: "network-error" };
+        if (!attempt.current()) return superseded();
         if (result.kind !== "ok") return result;
-        const admitted = await applyHostKeyPinsGuarded(
-          result.response.hosts,
-          isCurrent,
+        if (!attempt.observe()) return superseded();
+        const live = () => isCurrent() && attempt.current();
+        const admitted = await checkDirectoryPins(
+          eligibleDirectoryRows(result.response.hosts, session.profile?.userId),
+          live,
         );
-        if (!isCurrent()) return { kind: "network-error" };
+        if (!live()) return superseded();
+        if (result.candidate && !result.candidate.commit()) return superseded();
         admitted.notify();
-        if (!isCurrent()) return { kind: "network-error" };
-        result.candidate?.commit();
+        if (!live()) return superseded();
+        const response = registeredHostList({
+          hosts: admitted.hosts.filter(stillAdmitted),
+          offered: result.response.hosts,
+          changedStaticKeys: admitted.changedStaticKeys,
+          userId: session.profile?.userId,
+        });
+        attempt.publish(response);
         listVolume.note("hosts", "accepted");
-        const hosts = admitted.hosts.filter((host) =>
-          isHostKeyRowAdmitted(
-            host.hostId,
-            host.publicKey,
-            host.pqPublicKey ?? null,
-          ),
-        );
-        return {
-          kind: "ok",
-          response: registeredHostList({
-            hosts,
-            offered: result.response.hosts,
-            changedStaticKeys: admitted.changedStaticKeys,
-            userId: session.profile?.userId,
-          }),
-        };
+        return { kind: "ok", response: projectHostList(response, capability) };
       } finally {
         result.candidate?.discard();
       }

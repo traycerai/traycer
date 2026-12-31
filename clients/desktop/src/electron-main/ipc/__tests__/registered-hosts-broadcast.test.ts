@@ -13,6 +13,8 @@ import {
   type RegisteredHostsBroadcastBridge,
 } from "../registered-hosts-broadcast";
 
+vi.mock("electron", () => ({ app: { isPackaged: false } }));
+
 const silentLog: AuthorityLog = {
   debug: () => undefined,
   warn: () => undefined,

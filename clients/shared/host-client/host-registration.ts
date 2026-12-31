@@ -81,6 +81,8 @@ export const memoryRegistrations: RegistrationStore = {
 
 export function clearRegistrations(): void {
   registries.clear();
+  approved = new WeakMap();
+  observations.clear();
 }
 
 type RegistrationRow = Pick<
@@ -249,6 +251,15 @@ export async function admitHostRegistrations(
         store.get(registry, hostId) !== committed
       )
         return false;
+      if (offer.registrationRevision !== undefined) {
+        approved.set(row, { store, registry, authority });
+        publishRegistration({
+          kind: "registration",
+          registry,
+          hostId,
+          history: committed,
+        });
+      }
       if (logChange) {
         const safeId = hostId.replace(/[^a-zA-Z0-9_.-]/g, "_");
         read.info(`[host-key-pin] accepted changed key host=${safeId}`);
@@ -265,4 +276,100 @@ export async function admitHostRegistrations(
     ),
     reconcile: reconcile && !authority.signal.aborted,
   };
+}
+
+// A parsed field alone is never evidence that this row came through the
+// opt-in read. Keep the proof in this process and out of every DTO.
+interface Approval {
+  readonly store: RegistrationStore;
+  readonly registry: string;
+  readonly authority: RegistryAuthority;
+}
+let approved = new WeakMap<HostListItem, Approval>();
+
+export function stillApproved(row: HostListItem): boolean {
+  const proof = approved.get(row);
+  return (
+    proof !== undefined &&
+    isRegistrationCurrent(proof.store, proof.registry, proof.authority, row)
+  );
+}
+
+export function withDirectoryStatus(
+  row: HostListItem,
+  status: HostListItem["status"],
+): HostListItem {
+  const updated = { ...row, status };
+  const proof = approved.get(row);
+  if (proof) approved.set(updated, proof);
+  return updated;
+}
+
+/** Only committed directory decisions flow from desktop main to a renderer.
+ * A pending observation raises the floor but carries no new dial authority. */
+export interface RegistrationSignal {
+  readonly kind: "registration";
+  readonly registry: string;
+  readonly hostId: string;
+  readonly history: RegistrationHistory;
+}
+
+const observations = new Map<string, RegistrationSignal>();
+const observers = new Set<(signal: RegistrationSignal) => void>();
+
+export function observeRegistrations(
+  listener: (signal: RegistrationSignal) => void,
+): () => void {
+  observers.add(listener);
+  return () => {
+    observers.delete(listener);
+  };
+}
+
+export function snapshotRegistrations(): RegistrationSignal[] {
+  return [...observations.values()];
+}
+
+function publishRegistration(signal: RegistrationSignal): void {
+  const key = JSON.stringify([signal.registry, signal.hostId]);
+  if (observations.get(key)?.history === signal.history) return;
+  observations.set(key, signal);
+  for (const observer of observers) {
+    try {
+      observer(signal);
+    } catch {
+      console.error("[host-key-pin] registration observer failed");
+    }
+  }
+}
+
+/** Mirror main's decision without running a second admission or writing disk.
+ * The startup subscription overlaps the runner's subscription. A late snapshot
+ * cannot undo a live replacement or a first K at the accepted revision. */
+export function mirrorRegistration(signal: RegistrationSignal): boolean {
+  const { registry, hostId, history } = signal;
+  const next = history.pending ?? history.accepted;
+  if (next.registrationRevision === undefined) return false;
+  const previous = memoryRegistrations.get(registry, hostId);
+  if (previous !== null) {
+    const floor = previous.pending ?? previous.accepted;
+    if (floor.registrationRevision === next.registrationRevision) {
+      if (
+        next.publicKey !== floor.publicKey ||
+        history.pending !== null ||
+        history.accepted.pqPublicKey === null ||
+        (previous.pending === null && previous.accepted.pqPublicKey !== null)
+      )
+        return false;
+    } else if (!newer(next.registrationRevision, floor.registrationRevision))
+      return false;
+  }
+  let entries = registries.get(registry);
+  if (!entries) {
+    entries = new Map();
+    registries.set(registry, entries);
+  }
+  entries.set(hostId, history);
+  publishRegistration(signal);
+  return true;
 }
