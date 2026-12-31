@@ -575,7 +575,11 @@ describe("buildHostEnsureCommand", () => {
   it("waits for a registered computer to start before giving it to the team", async () => {
     registerHostOnMachine();
     mocks.ensureHostMock.mockResolvedValue(
-      baseEnsureResult({ running: false, serviceLifecycle: lifecycle({}) }),
+      baseEnsureResult({
+        action: "installed",
+        running: false,
+        serviceLifecycle: lifecycle({}),
+      }),
     );
     mocks.probeHostHealth.mockResolvedValue({ healthy: true, detail: "ready" });
 
@@ -589,6 +593,7 @@ describe("buildHostEnsureCommand", () => {
     expect(result).toMatchObject({
       exitCode: 0,
       data: { running: true, teamBinding: teamBindingFixture },
+      human: expect.stringMatching(/^installed and started host 1\.2\.3/),
     });
   });
 
@@ -1498,6 +1503,22 @@ describe("buildHostEnsureCommand", () => {
       "host authorization not confirmed (the host is still recovering)",
     );
   });
+
+  it.each([
+    ["installed", "installed host 1.2.3"],
+    ["noop", "host already installed (version=1.2.3)"],
+  ] as const)(
+    "reports a stopped %s host as installed with --no-service-register",
+    async (action, expected) => {
+      mocks.ensureHostMock.mockResolvedValue(
+        baseEnsureResult({ action, running: false, registered: false }),
+      );
+      const command = buildHostEnsureCommand(
+        baseArgs({ noServiceRegister: true }),
+      );
+      expect((await command(fakeCtx())).human).toBe(expected);
+    },
+  );
 
   it("a no-op run never invokes the pre-flight, so authPreflight stays honest ('not-checked') and the human line makes no unprovisioned claim", async () => {
     // Reviewer finding this pins directly: the pre-flight used to run

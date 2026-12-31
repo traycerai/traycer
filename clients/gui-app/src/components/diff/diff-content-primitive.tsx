@@ -1,9 +1,9 @@
+import type { DiffEditorOptions } from "@/components/diff/use-diff-click-to-edit";
 import {
   useEffect,
   useEffectEvent,
   useId,
   useMemo,
-  useState,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -19,7 +19,7 @@ import {
   type FileDiffContentsLoader,
   type FileDiffMetadata,
 } from "@pierre/diffs";
-import type { EditorOptions } from "@pierre/diffs/edit";
+
 import {
   useResolvedTheme,
   type ResolvedTheme,
@@ -62,7 +62,8 @@ export interface DiffContentPrimitiveProps {
   readonly loadDiffFiles?: FileDiffContentsLoader;
   readonly editAdapter?: DiffClickToEditAdapter;
   readonly editSession?: {
-    readonly editorOptions: EditorOptions<undefined>;
+    readonly editorOptions: DiffEditorOptions;
+    readonly ignoreWhitespace?: boolean;
     /**
      * Full baseline file contents, already fetched before this prop is ever
      * set. Hydrated into the parsed diff synchronously (see
@@ -75,7 +76,6 @@ export interface DiffContentPrimitiveProps {
      */
     readonly oldFile: FileContents | null;
     readonly newFile: FileContents;
-    readonly seedDiffersFromDisk?: boolean;
   };
   /**
    * Host metadata hint that the target file has zero bytes on disk. The
@@ -177,18 +177,13 @@ export function DiffContentPrimitive(
     [props.patch, themeName, props.cacheScope],
   );
   const privateKey = `${readKey}:${surface}`;
-  // Expansion fills in the read model in place. Never hand it to the editor.
-  const readComparison = () => {
-    const files = parsePatchFiles(props.patch, readKey).flatMap(
-      (group) => group.files,
-    );
-    return {
-      key: readKey,
-      files,
-      partialAtParse: files.map((file) => file.isPartial),
-    };
-  };
-  const [comparison, setComparison] = useState(readComparison);
+  // Expansion hydrates the parsed object in place. Reparse before editing
+  // so an earlier expansion cannot supply the wrong full file.
+  const parseKey = props.editSession === undefined ? readKey : privateKey;
+  const parsed = useMemo(
+    () => parsePatchFiles(props.patch, { cacheKeyPrefix: parseKey }),
+    [props.patch, parseKey],
+  );
   const load = props.loadDiffFiles;
   const loadDiffFiles = useMemo<FileDiffContentsLoader | undefined>(() => {
     if (load === undefined) return undefined;
@@ -199,42 +194,27 @@ export function DiffContentPrimitive(
       return files;
     };
   }, [load, privateKey]);
+  const parsedFileDiffs = useMemo(
+    () => parsed.flatMap((patchGroup) => patchGroup.files),
+    [parsed],
+  );
   const editOldFile = props.editSession?.oldFile;
   const editNewFile = props.editSession?.newFile;
+  const ignoreWhitespace = props.editSession?.ignoreWhitespace === true;
   const fileDiffs = useMemo(() => {
-    if (editNewFile === undefined) return comparison.files;
-    return parsePatchFiles(props.patch, privateKey)
-      .flatMap((group) => group.files)
-      .map((fileDiff) =>
-        hydrateFileDiffForEdit(
-          {
-            ...fileDiff,
-            cacheKey: hydrationKey(
-              privateKey,
-              editOldFile ?? null,
-              editNewFile,
-            ),
-          },
-          editOldFile ?? null,
-          editNewFile,
-        ),
-      );
-  }, [comparison.files, props.patch, privateKey, editOldFile, editNewFile]);
-  // Git can still report the old OID after an outside write. An expanded
-  // pair is reusable only if it matches both the seed and the fresh read.
-  if (
-    comparison.key !== readKey ||
-    (editNewFile !== undefined &&
-      comparison.files.some(
-        (file, index) =>
-          comparison.partialAtParse[index] &&
-          !file.isPartial &&
-          (file.cacheKey !== fileDiffs[index]?.cacheKey ||
-            props.editSession?.seedDiffersFromDisk === true),
-      ))
-  ) {
-    setComparison(readComparison());
-  }
+    if (editNewFile === undefined) return parsedFileDiffs;
+    return parsedFileDiffs.map((fileDiff) =>
+      hydrateFileDiffForEdit(
+        {
+          ...fileDiff,
+          cacheKey: hydrationKey(privateKey, editOldFile ?? null, editNewFile),
+        },
+        editOldFile ?? null,
+        editNewFile,
+        ignoreWhitespace,
+      ),
+    );
+  }, [parsedFileDiffs, privateKey, editOldFile, editNewFile, ignoreWhitespace]);
   const highlightReady = useDiffsDiffHighlightReady({
     fileDiffs,
     theme: themeName,
@@ -267,9 +247,15 @@ export function DiffContentPrimitive(
     !props.editAdapter.attached
       ? props.editAdapter
       : null;
-  const reverted = isRevertedFileDiff(comparison.files, fileDiffs);
+  // FileDiff needs a rendered row to attach. A worktree restored to the
+  // index has no hunks either. Choose File from the pinned edit seed so
+  // the first keystroke creating a difference keeps the same editor.
   const plainFileEditSession =
-    (confirmedEmptyNewFile || reverted) && props.editSession !== undefined
+    props.editSession !== undefined &&
+    (confirmedEmptyNewFile ||
+      (fileDiffs.length === 1 &&
+        !fileDiffs[0].isPartial &&
+        fileDiffs[0].hunks.length === 0))
       ? props.editSession
       : null;
 
@@ -313,25 +299,7 @@ function resolvePierreOverflow(wordWrap: boolean): "wrap" | "scroll" {
   return wordWrap ? "wrap" : "scroll";
 }
 
-// File edits its input in place. Comparing live contents would unmount
-// the editor on the first key. The patch and its rebuilt hunks stay pinned.
-function isRevertedFileDiff(
-  original: ReadonlyArray<FileDiffMetadata>,
-  hydrated: ReadonlyArray<FileDiffMetadata>,
-): boolean {
-  return (
-    original.length === 1 &&
-    original[0].hunks.length > 0 &&
-    hydrated.length === 1 &&
-    hydrated[0].hunks.length === 0
-  );
-}
-
-/**
- * Only an empty new file needs an activation button in the read view.
- * Treat the host's byte-size field as a hint and require the parsed/hydrated
- * model to agree, preserving in-place `<FileDiff edit>` for every real diff.
- */
+// Only offer an empty-file click target if the model confirms the host's size hint.
 function isConfirmedEmptyNewFileDiff(
   fileDiffs: ReadonlyArray<FileDiffMetadata>,
 ): boolean {
@@ -345,7 +313,7 @@ function isConfirmedEmptyNewFileDiff(
   );
 }
 
-/** Extracted to avoid a nested ternary across the empty-file/diff/loading three-way branch. */
+/** Extracted to avoid a nested ternary across the plain-file/diff/loading three-way branch. */
 function renderDiffContentBody(args: {
   readonly loadDiffFiles: FileDiffContentsLoader | undefined;
   readonly plainFileEditSession: NonNullable<
@@ -367,7 +335,7 @@ function renderDiffContentBody(args: {
   const diffUnsafeCSS = args.nonEmptyEditorReady
     ? `${DIFF_PANEL_WITH_FIND_UNSAFE_CSS}\n/* traycer-edit-cache-ready */`
     : DIFF_PANEL_WITH_FIND_UNSAFE_CSS;
-  // Ahead of every branch below, including the plain file editor: the gate is
+  // Ahead of every branch below, including the empty-file editor: the gate is
   // what holds a `@pierre/diffs` component back until the worker pool is in
   // context, and a component that mounts without one highlights on the main
   // thread for the rest of its life (see `use-diff-highlight-ready.ts`). An
@@ -381,6 +349,7 @@ function renderDiffContentBody(args: {
       <File
         file={plainFileEditSession.newFile}
         edit
+        editStateKey={props.editAdapter?.editStateKey}
         editorOptions={plainFileEditSession.editorOptions}
         options={{
           disableFileHeader: !props.fileHeaders,
@@ -406,6 +375,7 @@ function renderDiffContentBody(args: {
       // read-only instead and let the caller's own validation (see
       // `validateGitEditContents`) surface the unavailable state.
       edit={args.nonEmptyEditorReady ? !fileDiff.isPartial : false}
+      editStateKey={props.editAdapter?.editStateKey}
       editorOptions={
         !args.nonEmptyEditorReady || fileDiff.isPartial
           ? undefined
@@ -450,9 +420,13 @@ function hydrateFileDiffForEdit(
   fileDiff: FileDiffMetadata,
   oldFile: FileContents | null,
   newFile: FileContents,
+  ignoreWhitespace: boolean,
 ): FileDiffMetadata {
   if (!fileDiff.isPartial) return fileDiff;
-  if (fileDiff.type === "rename-pure") {
+  if (
+    fileDiff.type === "rename-pure" &&
+    (oldFile === null || oldFile.contents === newFile.contents)
+  ) {
     return hydratePartialDiff("clone", fileDiff, { oldFile: null, newFile });
   }
   if (fileDiff.type === "change" || fileDiff.type === "rename-changed") {
@@ -461,34 +435,94 @@ function hydrateFileDiffForEdit(
       oldFile,
       newFile,
     });
-    // Git can still describe the previous worktree after Use disk. The
-    // unchanged tail must fit both files and have the same length on each side.
-    const last = hydrated.hunks.at(-1);
-    if (last === undefined) return hydrated;
-    const oldTail =
-      hydrated.deletionLines.length -
-      hunkEnd(last.deletionStart, last.deletionCount);
-    const newTail =
-      hydrated.additionLines.length -
-      hunkEnd(last.additionStart, last.additionCount);
-    if (newTail >= 0 && newTail === oldTail) return hydrated;
-    return parseDiffFromFile(oldFile, {
-      ...newFile,
-      cacheKey: `${fileDiff.cacheKey}:rebuilt`,
-    });
+    if (patchMatchesFiles(fileDiff, hydrated, ignoreWhitespace))
+      return hydrated;
   }
-  // "new" / "deleted": hydratePartialDiff has no case for these (they carry
-  // their full content in the patch already) - build a full, non-partial
-  // diff straight from file contents instead.
-  // Keep the edit session's scope when rebuilding an untracked file.
-  // Its stable path alone can restore tokens from a discarded draft.
-  return parseDiffFromFile(oldFile, {
-    ...newFile,
-    cacheKey: `${fileDiff.cacheKey}:edit`,
-  });
+  // New files and stale patches need fresh hunks. Scope the highlight cache
+  // to the actual pair of files, even when the path and Git patch are unchanged.
+  // Compare actual text here. A custom comparator disables jsdiff's fast
+  // path for lines unique to one file and stalls clicks on large rewrites.
+  return parseDiffFromFile(
+    oldFile,
+    {
+      ...newFile,
+      cacheKey: `${fileDiff.cacheKey}:edit`,
+    },
+    { stripTrailingCr: true },
+  );
 }
 
-// An empty side starts between lines, immediately after the numbered line.
-function hunkEnd(start: number, count: number): number {
-  return count === 0 ? start : start - 1 + count;
+function equalIgnoringGitWhitespace(a: string, b: string): boolean {
+  return (
+    a === b || a.replace(/[ \t\v\f\r]/g, "") === b.replace(/[ \t\v\f\r]/g, "")
+  );
+}
+
+// The patch predates the click's file read. Hydration retains its hunk
+// coordinates, so check both the recorded lines and the gaps Git omitted.
+function patchMatchesFiles(
+  patch: FileDiffMetadata,
+  full: FileDiffMetadata,
+  ignoreWhitespace: boolean,
+): boolean {
+  function sameLine(a: string, b: string): boolean {
+    return ignoreWhitespace
+      ? equalIgnoringGitWhitespace(a, b)
+      : a === b || a.replace(/\r\n$/, "\n") === b.replace(/\r\n$/, "\n");
+  }
+  let oldIndex = 0;
+  let newIndex = 0;
+  function matchesGap(oldEnd: number, newEnd: number): boolean {
+    if (
+      oldEnd > full.deletionLines.length ||
+      newEnd > full.additionLines.length ||
+      oldEnd < oldIndex ||
+      oldEnd - oldIndex !== newEnd - newIndex
+    )
+      return false;
+    while (oldIndex < oldEnd) {
+      if (
+        !sameLine(
+          full.deletionLines[oldIndex++],
+          full.additionLines[newIndex++],
+        )
+      )
+        return false;
+    }
+    return true;
+  }
+  for (const hunk of patch.hunks) {
+    // A zero-length side names the line before the insertion point.
+    if (
+      !matchesGap(
+        hunk.deletionStart - (hunk.deletionCount === 0 ? 0 : 1),
+        hunk.additionStart - (hunk.additionCount === 0 ? 0 : 1),
+      )
+    )
+      return false;
+    if (
+      oldIndex + hunk.deletionCount > full.deletionLines.length ||
+      newIndex + hunk.additionCount > full.additionLines.length
+    )
+      return false;
+    for (let i = 0; i < hunk.deletionCount; i++) {
+      if (
+        !sameLine(
+          patch.deletionLines[hunk.deletionLineIndex + i],
+          full.deletionLines[oldIndex++],
+        )
+      )
+        return false;
+    }
+    for (let i = 0; i < hunk.additionCount; i++) {
+      if (
+        !sameLine(
+          patch.additionLines[hunk.additionLineIndex + i],
+          full.additionLines[newIndex++],
+        )
+      )
+        return false;
+    }
+  }
+  return matchesGap(full.deletionLines.length, full.additionLines.length);
 }

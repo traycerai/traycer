@@ -10,7 +10,11 @@ import {
   tabUntilFocused,
   type Box,
 } from "./support/courier-bubble-line.ts";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  expectFixtureMessageButtonsPosition,
+  fixture,
+  nextFrames,
+} from "./support/fixtures.ts";
 
 // On a computer a message's actions stand at the bubble's right edge.
 // Showing and hiding them moves nothing, and a click on a message leaves
@@ -62,10 +66,13 @@ const BUBBLES: ReadonlyArray<Bubble> = [
 ];
 
 async function openSide(page: Page, query: string): Promise<void> {
-  await page.goto(`${fixture("courier-bubble-line-room")}?scene=side${query}`);
+  await page.goto(
+    `${fixture("courier-bubble-line-room")}?scene=side${query}&messageButtons=beside`,
+  );
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
+  await expectFixtureMessageButtonsPosition(page, "beside");
   await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
   await nextFrames(page, 10);
 }
@@ -297,13 +304,15 @@ test.describe("desktop 1280x900", () => {
     page,
   }) => {
     await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=capsule&width=1200`,
+      `${fixture("courier-bubble-line-room")}?scene=capsule&width=1200&messageButtons=beside`,
     );
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
     );
+    await expectFixtureMessageButtonsPosition(page, "beside");
     const subject = await subjectOf(page, "All green.");
     await focusByKey(subject);
+    expectRightEdge(await readStrip(subject));
     const reply = subject.line.getByRole("button", { name: "Reply" });
     await expect(reply).toBeFocused();
     await page.evaluate(() =>
@@ -706,10 +715,13 @@ test.describe("row hover handover, desktop 1280x900", () => {
   test("moving down the empty side across a two-bubble bot turn hands over from Yes to Hi with no gap or overlap", async ({
     page,
   }) => {
-    await page.goto(fixture("courier-bubble-line-room"));
+    await page.goto(
+      `${fixture("courier-bubble-line-room")}?messageButtons=beside`,
+    );
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
     );
+    await expectFixtureMessageButtonsPosition(page, "beside");
     await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
     await nextFrames(page, 10);
     const yes = await subjectOf(page, "block:running-two");

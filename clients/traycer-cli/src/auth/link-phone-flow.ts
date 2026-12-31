@@ -19,7 +19,7 @@ import type {
 } from "@traycer/protocol/auth/link-login";
 import { config } from "../config";
 import { makeColorizer, shouldUseColor, type Colorizer } from "../runner/ansi";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { CLI_ERROR_CODES, cliError, type CliError } from "../runner/errors";
 import type { CommandContext } from "../runner/runner";
 import { validateStoredCredentials } from "./validate";
 
@@ -166,6 +166,16 @@ function startCodeFooter(ctx: CommandContext, rotateAtMs: number): () => void {
   };
 }
 
+function approvalExpired(): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.AUTH_REJECTED,
+    message:
+      "The request expired before your answer reached the service. Run `traycer link-phone` again.",
+    details: null,
+    exitCode: 1,
+  });
+}
+
 /**
  * Asks the human at this terminal. Defaults to NO on anything but an explicit
  * yes, including a bare newline: the confirm gate exists to make an unwanted
@@ -189,6 +199,9 @@ async function askApproval(
   deadline: { readonly expiresAtMs: number } | null,
 ): Promise<boolean> {
   const c = stderrColors(ctx);
+  const expired = (): boolean =>
+    deadline !== null && Date.now() >= deadline.expiresAtMs;
+  if (expired()) throw approvalExpired();
   const render = (): string =>
     deadline === null
       ? question
@@ -198,11 +211,17 @@ async function askApproval(
     output: process.stderr,
   });
   const redraw =
-    deadline === null || !readlineRepaintsPrompt()
+    deadline === null
       ? null
       : setInterval(() => {
-          rl.setPrompt(render());
-          rl.prompt(true);
+          if (readlineRepaintsPrompt()) {
+            rl.setPrompt(render());
+            rl.prompt(true);
+          }
+          if (expired()) {
+            rl.close();
+            process.stderr.write("\n");
+          }
         }, 1_000);
   try {
     const answer = await new Promise<string>((resolve) => {
@@ -221,6 +240,7 @@ async function askApproval(
       });
       rl.question(render(), resolve);
     });
+    if (expired()) throw approvalExpired();
     const normalized = answer.trim().toLowerCase();
     return normalized === "y" || normalized === "yes";
   } finally {
@@ -613,13 +633,7 @@ export async function runLinkPhoneFlow(
         exitCode: 1,
       });
     case "gone":
-      throw cliError({
-        code: CLI_ERROR_CODES.AUTH_REJECTED,
-        message:
-          "The request expired before your answer reached the service. Run `traycer link-phone` again.",
-        details: null,
-        exitCode: 1,
-      });
+      throw approvalExpired();
     case "unauthorized":
       throw cliError({
         code: CLI_ERROR_CODES.AUTH_REJECTED,

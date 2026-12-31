@@ -5,6 +5,7 @@ import type {
   ChatServicesOfBot,
 } from "@traycer/protocol/environment/connector-chat-services";
 import { serviceName } from "@traycer/protocol/environment/custom-connector-form";
+import { botConnectorRefusal } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useTaskChatServicesQuery } from "@/hooks/bot-connectors/use-task-chat-services-query";
 import {
   setBotServiceNeeds,
@@ -23,8 +24,10 @@ const NONE_PAUSED: PausedServices = new Map();
  */
 export function BotServiceNeeds(props: { readonly epicId: string }): null {
   const { epicId } = props;
-  const { data } = useTaskChatServicesQuery(epicId);
+  const query = useTaskChatServicesQuery(epicId);
+  const data = botConnectorRefusal(query.error) === null ? query.data : null;
   useEffect(() => {
+    if (data === undefined) return;
     setBotServiceNeeds(epicId, data ? needsOf(epicId, data) : []);
   }, [data, epicId]);
   useEffect(() => {

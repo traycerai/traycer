@@ -33,6 +33,8 @@ interface ChatDraftFrameProps {
   readonly sentTo: OpeningChat | null;
   /** Draws the message the thread starts from, when the draft has one. */
   readonly startMessage: ReactNode;
+  /** The line under the box, where the chat draws its own. */
+  readonly footer: ReactNode;
   /** The message box. */
   readonly children: ReactNode;
 }
@@ -122,6 +124,7 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
           </div>
         </div>
       </div>
+      {props.footer}
     </div>
   );
 }

@@ -171,6 +171,12 @@ export function SkillDialog(props: {
     } else go();
   };
   const review = (change: WaitingChange) => leave(() => props.onReview(change));
+  const beforeDelete = (ask: () => void) =>
+    leave(() => {
+      setLeaves(null);
+      if (unsaved) editing?.onDiscard();
+      ask();
+    });
   const drawText = (path: string, text: string | null) => {
     if (editing !== null)
       return <EditableSkillFile path={path} text={text} editing={editing} />;
@@ -217,6 +223,7 @@ export function SkillDialog(props: {
                 environment={environment}
                 bot={props.bot}
                 skill={skill}
+                beforeDelete={beforeDelete}
                 onDeleted={props.onClose}
               />
             </>

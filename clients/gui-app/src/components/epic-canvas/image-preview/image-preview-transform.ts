@@ -72,8 +72,7 @@ const MIN_SAFE_SCALE = 1e-3;
  * `MIN_SCALE`: a huge image in a small pane must fit at
  * whatever scale that actually takes, even below the normal zoom-out floor.
  * `centerView`/`setTransform` bypass the library's own `minScale`/`maxScale`
- * setup entirely (verified against installed v4.0.4's `setState`), so this
- * clamp is the only one that applies to a caller-supplied fit scale. Used by
+ * settings, so this clamp alone applies to a caller-supplied fit scale. Used by
  * `ImageDiffView` to compute the SAME fit independently for each of its two
  * linked sides rather than forcing one side's shared number onto
  * a differently-sized peer.

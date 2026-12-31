@@ -298,7 +298,7 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
     ownerReady,
     false,
   );
-  const activityQuery = useUsageSummaryForClient(
+  const yearQuery = useUsageSummaryForClient(
     props.client,
     activityRequest,
     ownerReady,
@@ -320,12 +320,16 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
       }),
     [hostId, plane, owner],
   );
-  const activityFallbackQuery = useUsageSummaryForClient(
+  const showQuarter =
+    yearQuery.data === undefined && isWindowTooWideError(yearQuery.error);
+  const quarterQuery = useUsageSummaryForClient(
     props.client,
     activityFallbackRequest,
-    ownerReady && isWindowTooWideError(activityQuery.error),
+    ownerReady && showQuarter,
     false,
   );
+  // A disabled quarter can still hold the primary window's cached 90 days.
+  const activityQuery = showQuarter ? quarterQuery : yearQuery;
   const days = useMemo(() => daysForResponse(query.data), [query.data]);
 
   // The local plane only ever holds this machine's own executions, so there
@@ -364,13 +368,9 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
         [
           ...(query.data?.summary.hostBuckets ?? []),
           ...(activityQuery.data?.summary.hostBuckets ?? []),
-          // The fallback calendar is a real read too: an old host that
-          // rejected the year can still surface a host (active e.g. 60 days
-          // ago) that neither the directory nor the 30-day window knows.
-          ...(activityFallbackQuery.data?.summary.hostBuckets ?? []),
         ].map((bucket) => bucket.hostId),
       ),
-    [query.data, activityQuery.data, activityFallbackQuery.data],
+    [query.data, activityQuery.data],
   );
   // Host ids learned from the last UNFILTERED response.
   //
@@ -414,8 +414,7 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
   // can still answer from a cached stand-in key, but the body shows only its
   // loading placeholder, so there is no region to capture.
   const exportReady =
-    ownerReady &&
-    usageExportLanesSettled(query, activityQuery, activityFallbackQuery);
+    ownerReady && usageExportLanesSettled(query, activityQuery);
   const { pendingAction, copyImage, shareImage, downloadImage } =
     useUsageImageExport({
       getExportNode: () =>
@@ -443,7 +442,6 @@ export function UsageSummaryPanel(props: UsageSummaryPanelProps): ReactNode {
       ownerReady={ownerReady}
       query={query}
       activityQuery={activityQuery}
-      activityFallbackQuery={activityFallbackQuery}
       metric={metric}
       onMetricChange={setMetric}
       days={days}
@@ -802,15 +800,13 @@ function UsageSummaryPanelBody(props: {
   readonly ownerReady: boolean;
   readonly query: UsageSummaryQueryResult;
   /**
-   * The fixed-year activity read. The WHOLE result, not just its data: the
+   * The selected activity read. The WHOLE result, not just its data: the
    * page-level Retry refetches the primary window query only, so handing
    * this one's `data` alone would drop a failed activity read on the floor
    * - the section would silently vanish with no explanation and no way
    * back. It stays SECONDARY (its own inline error, never the page's).
    */
   readonly activityQuery: UsageSummaryQueryResult;
-  /** The narrower read that runs only once {@link activityQuery} has failed. */
-  readonly activityFallbackQuery: UsageSummaryQueryResult;
   readonly metric: UsageMetric;
   readonly onMetricChange: (metric: UsageMetric) => void;
   readonly days: readonly string[];
@@ -828,7 +824,6 @@ function UsageSummaryPanelBody(props: {
     ownerReady,
     query,
     activityQuery,
-    activityFallbackQuery,
     metric,
     onMetricChange,
     days,
@@ -971,7 +966,6 @@ function UsageSummaryPanelBody(props: {
         </div>
         <UsageActivitySection
           query={activityQuery}
-          fallbackQuery={activityFallbackQuery}
           metric={metric}
           currentHostId={currentHostId}
         />
@@ -1009,17 +1003,12 @@ function UsageSummaryPanelBody(props: {
  */
 function UsageActivitySection(props: {
   readonly query: UsageSummaryQueryResult;
-  readonly fallbackQuery: UsageSummaryQueryResult;
   readonly metric: UsageMetric;
   /** The host the panel's client reads through, which Retry asks to redial. */
   readonly currentHostId: string | null;
 }): ReactNode {
-  const { query, fallbackQuery, metric, currentHostId } = props;
-  // A host too old for the year window answers the narrower read instead -
-  // a shorter calendar, not an error. The fallback query is only ever
-  // ENABLED for that classified rejection (see `isWindowTooWideError`), so
-  // its data can't paper over an unrelated year-read failure.
-  const data = query.data ?? fallbackQuery.data;
+  const { query, metric, currentHostId } = props;
+  const { data, error } = query;
   if (data !== undefined) {
     return (
       <div className="flex flex-col gap-2" data-testid="usage-activity-section">
@@ -1039,17 +1028,15 @@ function UsageActivitySection(props: {
       </div>
     );
   }
-  const displayedError = usageActivityDisplayedError(query, fallbackQuery);
-  if (displayedError !== null) {
+  if (error !== null) {
     return (
       <div className="flex flex-col gap-2" data-testid="usage-activity-section">
         <h3 className="text-ui-sm font-medium text-foreground">Activity</h3>
         <UsageErrorCard
-          error={displayedError}
+          error={error}
           onRetry={() => {
             if (currentHostId !== null) redialHostForRetry(currentHostId);
             void query.refetch();
-            void fallbackQuery.refetch();
           }}
         />
       </div>
@@ -1058,60 +1045,13 @@ function UsageActivitySection(props: {
   return null;
 }
 
-/**
- * The error the activity section puts on screen, or `null` when it has none
- * to show yet.
- *
- * The year read failed for a reason the fallback does not exist for, or the
- * fallback itself failed too - either way the section owes the reader an
- * explanation and a way back, never a silent gap. A classified
- * too-wide-window rejection with the fallback still in flight is NOT that
- * state: the narrower read is the answer to it, so the section waits.
- *
- * Once that narrower read has failed too, the FALLBACK's error is the one
- * shown. The too-wide rejection is by then a resolved fact about the host's
- * age, not a problem the reader can act on - it says the year window was
- * refused, while what actually broke is whatever stopped the quarter.
- */
-function usageActivityDisplayedError(
-  query: UsageSummaryQueryResult,
-  fallbackQuery: UsageSummaryQueryResult,
-): HostRpcError | null {
-  const error = query.error;
-  if (error === null) return null;
-  if (isWindowTooWideError(error)) return fallbackQuery.error;
-  return error;
-}
-
-/**
- * Whether the activity lane has reached a state it actually RENDERS - the
- * calendar from either read, or the error card above. Anything else is the
- * section's loading branch, which draws nothing.
- *
- * Shared with the export gate rather than restated there: a second notion of
- * "settled" would drift from the branching in {@link UsageActivitySection},
- * and the failure that drift produces is invisible - an image that captured
- * the gap where the calendar was about to appear.
- */
-function usageActivityLaneSettled(
-  query: UsageSummaryQueryResult,
-  fallbackQuery: UsageSummaryQueryResult,
-): boolean {
-  return (
-    (query.data ?? fallbackQuery.data) !== undefined ||
-    usageActivityDisplayedError(query, fallbackQuery) !== null
-  );
-}
-
-/** The primary read answered and the activity lane is at rest. */
 function usageExportLanesSettled(
   query: UsageSummaryQueryResult,
-  activityQuery: UsageSummaryQueryResult,
-  activityFallbackQuery: UsageSummaryQueryResult,
+  activity: UsageSummaryQueryResult,
 ): boolean {
   return (
     query.data !== undefined &&
-    usageActivityLaneSettled(activityQuery, activityFallbackQuery)
+    (activity.data !== undefined || activity.error !== null)
   );
 }
 

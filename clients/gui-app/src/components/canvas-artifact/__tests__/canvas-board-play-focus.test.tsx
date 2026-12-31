@@ -65,7 +65,7 @@ vi.mock("@xyflow/react", () => ({
   NodeResizer: () => null,
   NodeToolbar: () => null,
   Position: { Top: "top" },
-  useStore: (select: (state: { transform: number[] }) => unknown) =>
+  useViewportStore: (select: (state: { transform: number[] }) => unknown) =>
     select({ transform: [0, 0, 1] }),
 }));
 
@@ -153,6 +153,35 @@ async function playBoardDuringReload() {
   expect(document.activeElement).toBe(first.iframe);
   return { first, next };
 }
+
+describe("<CanvasArtifactEditor /> closing the Pages menu", () => {
+  function choosePage(): void {
+    fireEvent.click(screen.getByRole("button", { name: "Pages" }));
+    fireEvent.click(screen.getByRole("button", { name: "Flow" }));
+  }
+
+  it("returns the keyboard to Pages when nothing else took it", async () => {
+    await mountEditor();
+    choosePage();
+    await flush();
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Pages" }),
+    );
+  });
+
+  it("leaves the keyboard in a board played before Pages returns focus", async () => {
+    const { first } = await mountEditor();
+    choosePage();
+    // Play before the popover's deferred close autofocus runs.
+    play();
+    expect(document.activeElement).toBe(first.iframe);
+
+    await flush();
+
+    expect(document.activeElement).toBe(first.iframe);
+  });
+});
 
 describe("<CanvasArtifactEditor /> a playing board that reloads", () => {
   it("gives the keyboard the old page had to the page that replaces it", async () => {

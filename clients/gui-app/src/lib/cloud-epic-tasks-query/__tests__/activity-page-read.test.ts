@@ -93,6 +93,8 @@ async function openWindow(onScreen: boolean) {
   vi.resetModules();
   const visibility = await import("@/lib/dom/document-visibility");
   const reads = await import("@/lib/cloud-epic-tasks-query/activity-page-read");
+  const firstPage =
+    await import("@/lib/cloud-epic-tasks-query/first-page-refresh");
   visibility.setDesktopWindowOnScreen(onScreen);
   reads.listenForSharedPageReads();
   const queryClient = new QueryClient();
@@ -123,6 +125,10 @@ async function openWindow(onScreen: boolean) {
       refresh({ notBefore, mayTakeShared: true }),
     show: () => visibility.setDesktopWindowOnScreen(true),
     readsOnShow: () => reads.claimPageReadOnShow(IDENTITY),
+    holdFirstPage: (identity: string) =>
+      firstPage.holdFirstPage(identity, "selection"),
+    observeFirstPage: (identity: string, onRelease: () => void) =>
+      firstPage.observeFirstPage(identity, onRelease),
     listed: () =>
       queryClient
         .getQueryData<ListTasksResponse>(QUERY_KEY)
@@ -210,6 +216,69 @@ describe("a task list read for hidden windows", () => {
 
     expect(hidden.serve).not.toHaveBeenCalled();
     expect(hidden.listed()).toEqual(["seen"]);
+  });
+
+  it("keeps another window's shared page out while its first page is held", async () => {
+    const reader = await openWindow(false);
+    const held = await openWindow(false);
+    const release = held.holdFirstPage(IDENTITY);
+
+    await reader.refreshSince(START);
+    await held.refreshSince(START);
+
+    expect(reader.serve).toHaveBeenCalledTimes(1);
+    expect(reader.listed()).toEqual(["served"]);
+    expect(held.listed()).toEqual(["first"]);
+
+    release();
+    await held.refreshSince(START);
+
+    expect(held.listed()).toEqual(["served"]);
+  });
+
+  it("wakes only the current observer after an unmount and remount", async () => {
+    const window = await openWindow(false);
+    const release = window.holdFirstPage(IDENTITY);
+    const oldObserver = vi.fn();
+    const currentWake = Promise.withResolvers<void>();
+    const otherWake = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const currentObserver = vi.fn(() => {
+      events.push("current");
+      currentWake.resolve();
+    });
+    const otherObserver = vi.fn(() => {
+      events.push("other");
+      otherWake.resolve();
+    });
+    oldObserver.mockImplementation(() => events.push("old"));
+    const unsubscribeOld = window.observeFirstPage(IDENTITY, oldObserver);
+    unsubscribeOld();
+    const unsubscribeCurrent = window.observeFirstPage(
+      IDENTITY,
+      currentObserver,
+    );
+
+    release();
+    const rehold = window.holdFirstPage(IDENTITY);
+    const releaseOther = window.holdFirstPage("other");
+    const unsubscribeOther = window.observeFirstPage("other", otherObserver);
+    expect(oldObserver).not.toHaveBeenCalled();
+    expect(currentObserver).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+
+    releaseOther();
+    await otherWake.promise;
+    expect(events).toEqual(["other"]);
+    expect(currentObserver).not.toHaveBeenCalled();
+
+    rehold();
+    await currentWake.promise;
+    expect(oldObserver).not.toHaveBeenCalled();
+    expect(currentObserver).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(["other", "current"]);
+    unsubscribeCurrent();
+    unsubscribeOther();
   });
 
   it("reads again once shown after taking another window's page", async () => {
@@ -552,5 +621,112 @@ describe("a task list read for hidden windows", () => {
     await read;
 
     expect(hidden.serve).toHaveBeenCalledTimes(1);
+  });
+
+  it("first-page-refresh helper holds a synchronously accepted page until renewal", async () => {
+    const {
+      checkFirstPageCommit,
+      completeFirstPageRefresh,
+      firstPageHeld,
+      holdFirstPage,
+      requestedFirstPage,
+    } = await import("@/lib/cloud-epic-tasks-query/first-page-refresh");
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(QUERY_KEY, page("before"));
+    let release: (() => void) | undefined;
+    queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" && event.action.type === "success") {
+        release = holdFirstPage(IDENTITY, "selection");
+      }
+    });
+
+    queryClient.setQueryData(QUERY_KEY, page("accepted"));
+    const query = queryClient.getQueryCache().find({
+      queryKey: QUERY_KEY,
+      exact: true,
+    });
+    if (!query) throw new Error("Expected the accepted query");
+    expect(
+      queryClient.getQueryData<ListTasksResponse>(QUERY_KEY)?.tasks[0]?.epic
+        ?.light?.id,
+    ).toBe("accepted");
+    expect(firstPageHeld(IDENTITY, true)).toBe(true);
+    expect(() => checkFirstPageCommit(IDENTITY, query, false)).toThrow();
+    expect(requestedFirstPage(IDENTITY, query, "resume", 0)).toBeNull();
+
+    release?.();
+    expect(firstPageHeld(IDENTITY, true)).toBe(false);
+    expect(requestedFirstPage(IDENTITY, query, "resume", 0)).toBe("list");
+    completeFirstPageRefresh(query);
+    expect(requestedFirstPage(IDENTITY, query, "resume", 0)).toBeNull();
+  });
+
+  it("overlaps cursor and selection holds and wakes only the current observer", async () => {
+    const {
+      checkFirstPageCommit,
+      completeFirstPageRefresh,
+      firstPageHeld,
+      holdFirstPage,
+      observeFirstPage,
+      requestedFirstPage,
+    } = await import("@/lib/cloud-epic-tasks-query/first-page-refresh");
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(QUERY_KEY, page("held"));
+    const query = queryClient.getQueryCache().find({
+      queryKey: QUERY_KEY,
+      exact: true,
+    });
+    const otherKey = ["other-task-list"];
+    queryClient.setQueryData(otherKey, page("other"));
+    const otherQuery = queryClient.getQueryCache().find({
+      queryKey: otherKey,
+      exact: true,
+    });
+    if (!query || !otherQuery) throw new Error("Expected both cached queries");
+    const releaseCursor = holdFirstPage(IDENTITY, "cursor");
+    const releaseSelection = holdFirstPage(IDENTITY, "selection");
+    expect(() => checkFirstPageCommit(IDENTITY, query, true)).toThrow();
+
+    const oldObserver = vi.fn();
+    const currentObserver = vi.fn();
+    const otherWake = Promise.withResolvers<void>();
+    const wake = Promise.withResolvers<void>();
+    const events: string[] = [];
+    oldObserver.mockImplementation(() => events.push("old"));
+    currentObserver.mockImplementation(() => {
+      events.push("current");
+      wake.resolve();
+    });
+    const otherObserver = vi.fn(() => {
+      events.push("other");
+      otherWake.resolve();
+    });
+    const stopOld = observeFirstPage(IDENTITY, oldObserver);
+    stopOld();
+    const stopCurrent = observeFirstPage(IDENTITY, currentObserver);
+    const releaseOther = holdFirstPage("other", "cursor");
+    const stopOther = observeFirstPage("other", otherObserver);
+    releaseCursor();
+    expect(firstPageHeld(IDENTITY, true)).toBe(true);
+    expect(currentObserver).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+    expect(requestedFirstPage(IDENTITY, otherQuery, "resume", 0)).toBeNull();
+
+    releaseOther();
+    await otherWake.promise;
+    expect(events).toEqual(["other"]);
+    expect(currentObserver).not.toHaveBeenCalled();
+
+    releaseSelection();
+    await wake.promise;
+    expect(oldObserver).not.toHaveBeenCalled();
+    expect(currentObserver).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(["other", "current"]);
+    expect(requestedFirstPage(IDENTITY, query, "resume", 0)).toBe("list");
+    expect(requestedFirstPage(IDENTITY, otherQuery, "resume", 0)).toBeNull();
+    completeFirstPageRefresh(query);
+    expect(requestedFirstPage(IDENTITY, query, "resume", 0)).toBeNull();
+    stopCurrent();
+    stopOther();
   });
 });

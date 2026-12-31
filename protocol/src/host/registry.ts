@@ -1207,7 +1207,9 @@ import {
   epicGetChatTitleV10,
   epicListTasksV111,
   epicListTasksV112,
+  epicListTasksV113,
   epicListTasksUpgradeV111ToV112,
+  epicListTasksUpgradeV112ToV113,
   epicMentionArtifactsV10,
   epicMentionEpicsV10,
   epicMentionReviewsV10,
@@ -1608,6 +1610,7 @@ import {
   hostNotificationsCloudFeedSubscribeV114,
   hostNotificationsCloudFeedSubscribeV115,
   hostNotificationsCloudFeedSubscribeV116,
+  hostNotificationsCloudFeedSubscribeV117,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -10011,7 +10014,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.listTasks": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 12,
+      latestMinor: 13,
       versions: {
         11: {
           contract: epicListTasksV111,
@@ -10020,6 +10023,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         12: {
           contract: epicListTasksV112,
           upgradeFromPreviousVersion: epicListTasksUpgradeV111ToV112,
+        },
+        13: {
+          contract: epicListTasksV113,
+          upgradeFromPreviousVersion: epicListTasksUpgradeV112ToV113,
         },
       },
       downgradePathsFromLatest: {},
@@ -17903,7 +17910,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 16,
+      latestMinor: 17,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -17946,6 +17953,8 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         15: { contract: hostNotificationsCloudFeedSubscribeV115 },
         // `@1.16`: `connector.request.ended`.
         16: { contract: hostNotificationsCloudFeedSubscribeV116 },
+        // `@1.17`: `team.computer.claimed`.
+        17: { contract: hostNotificationsCloudFeedSubscribeV117 },
       },
     },
   },

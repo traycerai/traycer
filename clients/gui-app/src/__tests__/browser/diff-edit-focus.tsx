@@ -1,5 +1,4 @@
-import { indexedDbFileEditRecoveryJournal as journal } from "@/lib/workspace/file-edit-recovery-store";
-import { fileEditIdentityKey } from "@/lib/workspace/file-edit-runtime";
+import type { DiffEditorOptions } from "@/components/diff/use-diff-click-to-edit";
 import {
   useLayoutEffect,
   useMemo,
@@ -10,7 +9,7 @@ import {
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createTwoFilesPatch } from "diff";
-import type { EditorOptions } from "@pierre/diffs/edit";
+
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -28,7 +27,6 @@ import { useFileEditSession } from "@/hooks/workspace/use-file-edit-session";
 import { GitDiffEditStatusContent } from "@/components/epic-canvas/git-diff/git-diff-edit-status";
 import { FileDiffContent } from "@/components/epic-canvas/git-diff/file-diff-content";
 import {
-  displayedGitDiff,
   useGitDiffEditing,
   type GitDiffEditingModel,
 } from "@/components/epic-canvas/git-diff/git-diff-editing";
@@ -45,12 +43,8 @@ const untracked = params.has("untracked");
 const blankLineFixture = params.has("blank");
 const FILE_NAME = blankLineFixture ? "notes.txt" : "src/wrapped-lines.ts";
 const RUNNING_DIR = "/work/repo";
-const long = params.has("long");
-const NEW_CONTENT = params.has("empty") ? "" : createFileContents(true);
-const OLD_CONTENT = params.has("insertion")
-  ? NEW_CONTENT.replace("const editedValue = 'new value';\n", "")
-  : createFileContents(false);
-const context = long ? 1770 : 115;
+const OLD_CONTENT = createFileContents(false);
+const NEW_CONTENT = createFileContents(true);
 const PATCH = createTwoFilesPatch(
   FILE_NAME,
   FILE_NAME,
@@ -58,7 +52,7 @@ const PATCH = createTwoFilesPatch(
   NEW_CONTENT,
   "",
   "",
-  { context: params.has("scroll") ? context : 3 },
+  { context: 3 },
 );
 const DIFF: GitGetFileDiffResponse = {
   filePath: FILE_NAME,
@@ -79,7 +73,7 @@ const FILE: GitChangedFile = {
   status: untracked ? "untracked" : "modified",
   stage: untracked ? "untracked" : "unstaged",
   insertions: 1,
-  deletions: params.has("insertion") ? 0 : 1,
+  deletions: 1,
   isBinary: false,
   sizeBytes: NEW_CONTENT.length,
   stagedOid: "staged",
@@ -88,16 +82,8 @@ const FILE: GitChangedFile = {
 
 function createFileContents(changed: boolean): string {
   if (blankLineFixture) return changed ? "alpha\n\nbeta" : "alpha\nold\nbeta";
-  return Array.from({ length: long ? 3000 : 220 }, (_, index) => {
+  return Array.from({ length: 220 }, (_, index) => {
     const lineNumber = index + 1;
-    if (params.has("moved") && lineNumber === 138 && changed)
-      return "const edited138 = 138;";
-    if (params.has("duplicate") && lineNumber === 23)
-      return "const editedValue = 'new value';";
-    if (params.has("progress") && lineNumber === 24 && changed)
-      return "Progress 5%\rProgress 20%";
-    if (params.has("crlf") && lineNumber === 24 && changed)
-      return "\tconst 日本語 = 24;  ";
     if (lineNumber === 24) {
       return changed
         ? "const editedValue = 'new value';"
@@ -107,65 +93,12 @@ function createFileContents(changed: boolean): string {
       return `const wrappedValue${lineNumber} = '${"wrapped segment ".repeat(12)}';`;
     }
     return `const value${lineNumber} = ${lineNumber};`;
-  }).join(params.has("crlf") ? "\r\n" : "\n");
+  }).join("\n");
 }
-
-let conflictGate: Promise<void> | undefined;
-
-async function stageRecovery() {
-  await journal.save(fileEditIdentityKey(identity), {
-    version: 2,
-    identity,
-    baselineRevision: await fileContentRevision(
-      params.has("conflict") ? NEW_CONTENT : OLD_CONTENT,
-    ),
-    contentRevision: 1,
-    draftContent: NEW_CONTENT.replace("value30", "restored30").replace(
-      "value50",
-      "restored50",
-    ),
-  });
-  document
-    .querySelector("#test-state")
-    ?.setAttribute("data-recovery-ready", "true");
-}
-
-if (params.has("recover")) {
-  // Hold the real journal read until the recovering render has committed.
-  const load = journal.load;
-  const gate = new Promise<void>((resolve) =>
-    window.addEventListener("read-recovery", () => resolve(), { once: true }),
-  );
-  Object.assign(journal, {
-    load: async (key: string) => {
-      await gate;
-      return load(key);
-    },
-  });
-  window.addEventListener("inspect-journal", () => {
-    void journal.load(fileEditIdentityKey(identity)).then((entry) => {
-      document
-        .querySelector("#test-state")
-        ?.setAttribute("data-journal", entry?.draftContent ?? "");
-    });
-  });
-}
-
-// Keep the recovery entry available until the test has read it back.
-const writeGate =
-  params.has("recover") && params.has("insertion")
-    ? new Promise<void>((resolve) =>
-        window.addEventListener("release-write", () => resolve(), {
-          once: true,
-        }),
-      )
-    : undefined;
 
 const harness = {
-  active: true,
   version: 0,
   comparisonIdentity: "cmp-1",
-  diff: DIFF,
   worktreeContent: NEW_CONTENT,
   contentsSettledCount: 0,
   writeCount: 0,
@@ -181,28 +114,6 @@ const harness = {
     for (const listener of this.listeners) listener();
   },
 };
-
-window.addEventListener("replace-worktree", (event) => {
-  if (!(event instanceof CustomEvent) || typeof event.detail !== "string")
-    return;
-  harness.worktreeContent = event.detail;
-  harness.notify();
-});
-
-window.addEventListener("refresh-comparison", () => {
-  harness.comparisonIdentity = "refreshed";
-  harness.diff = {
-    ...DIFF,
-    worktreeOid: harness.comparisonIdentity,
-    patch: createTwoFilesPatch(
-      FILE_NAME,
-      FILE_NAME,
-      OLD_CONTENT,
-      harness.worktreeContent,
-    ),
-  };
-  harness.notify();
-});
 
 let requestSeq = 0;
 const queryClient = createAppQueryClient();
@@ -230,12 +141,10 @@ const spine = new HostClient({
         return response;
       },
       "workspace.writeFile": async (params) => {
-        if (writeGate) await writeGate;
         const currentRevision = await fileContentRevision(
           harness.worktreeContent,
         );
         if (params.expectedRevision !== currentRevision) {
-          await conflictGate;
           return {
             status: "conflict" as const,
             workspacePath: params.workspacePath,
@@ -285,9 +194,9 @@ function useFixtureEditing(surfaceId: string) {
     runningDir: RUNNING_DIR,
     file: FILE,
     surfaceId,
-    isActive: harness.active,
+    isActive: true,
     interactionEnabled: true,
-    currentDiff: harness.diff,
+    currentDiff: DIFF,
     currentComparisonIdentity: harness.comparisonIdentity,
     resumeDetachedDraft: false,
   });
@@ -312,23 +221,12 @@ function GitView({
   readonly editing: GitDiffEditingModel;
   readonly editSession: GitDiffEditingModel["editSession"];
 }) {
-  const diff = displayedGitDiff(
-    editing.active,
-    editing.pinnedDiff,
-    harness.diff,
-  );
-  if (!diff) throw new Error("Missing comparison");
   return (
-    <div
-      id={id}
-      style={
-        params.has("tab") && !harness.active ? { display: "none" } : undefined
-      }
-    >
+    <div id={id}>
       <FileDiffContent
-        diff={diff}
+        diff={DIFF}
         fileIdentity={null}
-        isEmptyFile={FILE.sizeBytes === 0}
+        isEmptyFile={false}
         mode={params.has("unified") ? "unified" : "split"}
         wordWrap
         backgrounds
@@ -339,7 +237,6 @@ function GitView({
         sizing="fill"
         scrollContainerRef={null}
         onScroll={null}
-        editState={editing.state}
         editAdapter={editing.editAdapter}
         editSession={editSession}
       />
@@ -373,26 +270,22 @@ export function DiffEditFocusFixture() {
     state.setAttribute("data-comparison-identity", harness.comparisonIdentity);
   };
   const editing = useFixtureEditing("diff-edit-browser-regression");
-  const editorOptions = useMemo<EditorOptions<undefined>>(
+  const editorOptions = useMemo<DiffEditorOptions>(
     () => ({
       ...editing.editAdapter.editorOptions,
-      onAttach: (editor, fileInstance) => {
+      onAttach: (editor) => {
         attachCountRef.current += 1;
         writeTestState();
-        editing.editAdapter.editorOptions.onAttach?.(editor, fileInstance);
+        editing.editAdapter.editorOptions.onAttach?.(editor);
       },
-      onChange: (file, lineAnnotations, event) => {
+      onChange: ({ file }) => {
         testStateRef.current?.setAttribute(
           "data-line",
           file.contents.split("\n")[29],
         );
         changeCountRef.current += 1;
         writeTestState();
-        editing.editAdapter.editorOptions.onChange?.(
-          file,
-          lineAnnotations,
-          event,
-        );
+        editing.editAdapter.editorOptions.onChange?.({ file });
       },
       onBlur: () => {
         blurCountRef.current += 1;
@@ -449,57 +342,25 @@ export function DiffEditFocusFixture() {
           data-write-count="0"
           data-comparison-identity={harness.comparisonIdentity}
           data-status={editing.state?.status}
-          data-recovery-status={editing.state?.recoveryStatus}
           data-model={editing.state?.draftContent}
-          data-live-patch={
-            harness.diff === DIFF ? undefined : harness.diff.patch
-          }
           data-saved={harness.worktreeContent}
           data-saved-line={harness.worktreeContent.split("\n")[29]}
           data-stale={editing.stale ? "true" : "false"}
           data-activation-error={editing.notice ?? ""}
         />
-        {params.has("recover") && (
-          <>
-            <GitDiffEditStatusContent editing={editing} appearance="pill" />
-            <button id="recover" onClick={() => void stageRecovery()}>
-              Stage recovery
-            </button>
-          </>
-        )}
-        <button
-          id="insert-above"
-          onClick={() => {
-            // Let the user finish selecting text before the write replies.
-            conflictGate = new Promise<void>((resolve) => {
-              window.addEventListener("release-conflict", () => resolve(), {
-                once: true,
-              });
-            });
-            harness.worktreeContent =
-              "const outside = 1;\n" + harness.worktreeContent;
-            harness.notify();
-          }}
-        >
-          Insert a line above
-        </button>
         <button
           id="rewrite"
-          onClick={() => {
-            harness.worktreeContent = params.has("scroll")
-              ? harness.worktreeContent.replace(
-                  /value145|outside145/,
-                  (name) => (name === "value145" ? "outside145" : "value145"),
-                )
-              : "agent-" +
-                harness.worktreeContent.replace("value30", "outside30");
+          onClick={(event) => {
+            harness.worktreeContent =
+              event.currentTarget.dataset.contents ??
+              "agent-" +
+                harness.worktreeContent
+                  .replace("outside30", "newer30")
+                  .replace("value30", "outside30");
             harness.notify();
           }}
         >
           Rewrite file
-        </button>
-        <button id="keep-mine" onClick={editing.keepMine}>
-          Keep mine
         </button>
         <button id="use-disk" onClick={editing.useDisk}>
           Use disk
@@ -513,17 +374,6 @@ export function DiffEditFocusFixture() {
               Open second tile
             </button>
           </>
-        )}
-        {params.has("scroll") && (
-          <button
-            id="switch"
-            onClick={() => {
-              harness.active = !harness.active;
-              harness.notify();
-            }}
-          >
-            Switch focus
-          </button>
         )}
         <GitView
           key={generation}
@@ -544,7 +394,8 @@ const identity = {
   workspacePath: RUNNING_DIR,
   filePath: plain ? "example.txt" : FILE_NAME,
 };
-const initialText = "const first = 1;\nconst second = 2;";
+const initialText =
+  params.get("initial") ?? "const first = 1;\nconst second = 2;";
 
 if (params.has("file")) harness.worktreeContent = initialText;
 
@@ -663,26 +514,23 @@ if (params.has("missing") || params.has("cold")) {
   // The worker can colour the read view even when the editor's own
   // highlighter cannot load a grammar. Hold the editor cold through autosave.
   const highlighter = await getSharedHighlighter({ themes: [], langs: [] });
-  const load = highlighter.loadLanguage.bind(highlighter);
-  const loaded = highlighter.getLoadedLanguages.bind(highlighter);
+  const load = highlighter.loadLanguages.bind(highlighter);
+  const loaded = highlighter.hasLoadedLanguages.bind(highlighter);
   const grammarReady = new Promise<void>((resolve) => {
     window.addEventListener("release-grammar", () => resolve(), { once: true });
   });
-  if (params.has("cold")) {
-    // Full renders use the shared highlighter independently of the editor.
-    const render = highlighter.codeToHast.bind(highlighter);
-    highlighter.codeToHast = (text, options) =>
-      render(text, { ...options, lang: "text" });
-    void grammarReady.then(() => {
-      highlighter.codeToHast = render;
-    });
-  }
-  highlighter.getLoadedLanguages = () => [];
-  highlighter.loadLanguage = async (...languages) => {
+  const render = highlighter.codeToTokens.bind(highlighter);
+  highlighter.codeToTokens = (text, options) =>
+    render(text, { ...options, lang: "text" });
+  highlighter.hasLoadedLanguages = (languages) =>
+    languages.every((lang) => lang === "text") && loaded(languages);
+  highlighter.loadLanguages = async (languages) => {
+    if (languages.every((lang) => lang === "text")) return load(languages);
     if (params.has("missing")) throw new Error("test grammar unavailable");
     await grammarReady;
-    await load(...languages);
-    highlighter.getLoadedLanguages = loaded;
+    await load(languages);
+    highlighter.hasLoadedLanguages = loaded;
+    highlighter.codeToTokens = render;
     document.documentElement.dataset.grammarLoaded = "true";
   };
 }

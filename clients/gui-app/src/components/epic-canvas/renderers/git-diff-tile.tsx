@@ -767,7 +767,6 @@ function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
             <GitDiffEditStatusContent editing={editing} appearance="pill" />
           </DiffTabHeaderPortal>
         }
-        editState={editing.state}
         editAdapter={editing.editAdapter}
         editSession={editing.editSession}
       />

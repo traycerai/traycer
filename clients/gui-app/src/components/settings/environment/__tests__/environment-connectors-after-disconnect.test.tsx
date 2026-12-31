@@ -119,11 +119,11 @@ describe("a connector right after its Disconnect", () => {
       await waitFor(() =>
         expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
       );
-      expect(standingOf(connectorNamed(name))).toContain("Connected");
+      expect(standingOf(connectorNamed(name))).toBe("Disconnecting");
       expect(harness.queryClient.isMutating()).toBeGreaterThan(0);
       await rereadServices(harness);
       await act(answersShown);
-      expect(standingOf(connectorNamed(name))).toContain("Connected");
+      expect(standingOf(connectorNamed(name))).toBe("Disconnecting");
       applied.resolve();
       await late.asked();
 
@@ -135,7 +135,7 @@ describe("a connector right after its Disconnect", () => {
     },
   );
 
-  it("keeps GitLab connected and busy when both lists refresh with Settings closed", async () => {
+  it("keeps GitLab disconnecting and busy when both lists refresh with Settings closed", async () => {
     const harness = mountGitlabToDisconnect();
     const page = render(<EnvironmentMcpServersPage />, {
       wrapper: harness.Wrapper,
@@ -155,7 +155,7 @@ describe("a connector right after its Disconnect", () => {
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
     await act(answersShown);
     await waitFor(() =>
-      expect(standingOf(connectorNamed("GitLab"))).toContain("Connected"),
+      expect(standingOf(connectorNamed("GitLab"))).toBe("Disconnecting"),
     );
     expect(rowSnapshot("GitLab")).toContain("held/spin");
     applied.resolve();

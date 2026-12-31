@@ -1326,6 +1326,30 @@ describe("buildSessionImportView - Deleted Folders group", () => {
     expect(view.groups[0]?.selectedCount).toBe(1);
   });
 
+  it("clears only filtered deleted folders when more arrive later", () => {
+    const state = applyActions([
+      {
+        kind: "scanGroupArrived",
+        group: group(missingLocationA, [candidate({ nativeSessionId: "a" })]),
+      },
+      { kind: "queryChanged", query: "gone-a" },
+      {
+        kind: "groupSelectionSet",
+        groupKey: SESSION_IMPORT_DELETED_FOLDERS_GROUP_KEY,
+        selected: false,
+      },
+      {
+        kind: "scanGroupArrived",
+        group: group(missingLocationB, [candidate({ nativeSessionId: "b" })]),
+      },
+      { kind: "queryChanged", query: "" },
+    ]);
+
+    expect(state.selected).toEqual(
+      new Set([sessionImportSelectionKey("claude", "b")]),
+    );
+  });
+
   it("does not pre-select a missing folder arriving after the Deleted Folders header was cleared, but does pre-select one arriving after it was re-ticked", () => {
     const groupA = group(missingLocationA, [
       candidate({ nativeSessionId: "s1" }),

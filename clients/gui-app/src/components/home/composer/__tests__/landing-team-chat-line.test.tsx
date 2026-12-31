@@ -11,7 +11,13 @@ afterEach(cleanup);
 
 describe("<LandingTeamChatLine />", () => {
   it("says who will read the first chat when the owner is a team", () => {
-    render(<LandingTeamChatLine owner={{ teamId: "t1", slug: "acme" }} />);
+    render(
+      <LandingTeamChatLine
+        hostId="local"
+        pending={false}
+        owner={{ teamId: "t1", slug: "acme" }}
+      />,
+    );
 
     expect(screen.getByTestId("landing-team-first-chat-line").textContent).toBe(
       "Agents here are visible to everyone in acme",
@@ -19,7 +25,7 @@ describe("<LandingTeamChatLine />", () => {
   });
 
   it("is absent when the owner is Personal", () => {
-    render(<LandingTeamChatLine owner={null} />);
+    render(<LandingTeamChatLine hostId="local" pending={false} owner={null} />);
 
     expect(screen.queryByTestId("landing-team-first-chat-line")).toBeNull();
   });

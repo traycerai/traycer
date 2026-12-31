@@ -28,6 +28,7 @@ import {
   DISCLOSURE_HIDDEN_OPTIONS,
   DISCLOSURE_OPTIONS,
   DOCK_DISPLAY_OPTIONS,
+  MESSAGE_QUEUE_DISPLAY_OPTIONS,
   EDGE_SIDE_OPTIONS,
   LOCATION_ROW_ID,
   HIGHLIGHT_UNREAD_OPTIONS,
@@ -328,6 +329,7 @@ function sizeOptions(
   if (region === "thinking" || region === "toolActivity") {
     return hides ? DISCLOSURE_HIDDEN_OPTIONS : DISCLOSURE_OPTIONS;
   }
+  if (region === "messageQueue") return MESSAGE_QUEUE_DISPLAY_OPTIONS;
   return hides ? DOCK_DISPLAY_OPTIONS : ACCESS_DISPLAY_OPTIONS;
 }
 
@@ -641,29 +643,27 @@ function displayEntries(
 ): ReadonlyArray<SweepEntry> {
   const display = displayControl(region, values);
   if (display === null) return [];
-  return (
-    display.options
-      // Bots always stays shown: its Hidden is disabled, so no write reaches it.
-      .filter(
-        (option) =>
-          option.value !== display.current &&
-          !(region === "railBots" && option.value === "hidden"),
-      )
-      .map((option) => ({
-        id: `region-display:${region}:${option.value}`,
-        source: "region-display",
-        mirrors: display.mirrors(option.value),
-        given: NO_GIVEN,
-        write: {
-          label: `${display.ariaLabel}: ${option.label}`,
-          run: () => {
-            display.write(option.value);
-          },
+  return display.options
+    // Bots always stays shown: its Hidden is disabled, so no write reaches it.
+    .filter(
+      (option) =>
+        option.value !== display.current &&
+        !(region === "railBots" && option.value === "hidden"),
+    )
+    .map((option) => ({
+      id: `region-display:${region}:${option.value}`,
+      source: "region-display",
+      mirrors: display.mirrors(option.value),
+      given: NO_GIVEN,
+      write: {
+        label: `${display.ariaLabel}: ${option.label}`,
+        run: () => {
+          display.write(option.value);
         },
-        covers: [`display:${region}`],
-        controls: [radioControl(region, display.ariaLabel, option.label)],
-      }))
-  );
+      },
+      covers: [`display:${region}`],
+      controls: [radioControl(region, display.ariaLabel, option.label)],
+    }));
 }
 
 function positionHostEntries(

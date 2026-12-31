@@ -225,6 +225,7 @@ function makeFakeChild(): FakeChildHandle {
 
 // Imported AFTER the mocks so module-init evaluates against them.
 const {
+  canRefreshHostLoginItem,
   registerHostLoginItem,
   readHostLaunchdJobTarget,
   readHostLaunchdJobs,
@@ -2566,6 +2567,39 @@ describe("retireCompetingCliRegistrationAtLaunch", () => {
     });
   });
 
+  it("keeps the CLI job and marker through a refresh when the enabled agent is absent", async () => {
+    getLoginItemSettings.mockReturnValue({ status: "enabled" });
+    writeLegacyCliManifest();
+    writePendingRevisionMarker();
+    const bootout = vi.fn((): never => {
+      throw new Error("unexpected bootout");
+    });
+    setBootoutSpawnFnForTests(bootout);
+    overrideAgentPrintRunnerForTests(async () => agentJobNotFoundPrintResult());
+
+    await expect(
+      registerHostLoginItem(undefined, canRefreshHostLoginItem),
+    ).resolves.toBe("deferred-busy");
+    expect(bootout).not.toHaveBeenCalled();
+    expect(setLoginItemSettings).not.toHaveBeenCalled();
+    expect(existsSync(legacyCliManifestPath())).toBe(true);
+    expect(await hasPendingLoginItemRevision("production")).toBe(true);
+  });
+
+  it("requires a running agent and rules out a live or unreadable CLI job before refresh", async () => {
+    getLoginItemSettings.mockReturnValue({ status: "enabled" });
+    let cli = agentJobLoadedPrintResult();
+    overrideAgentPrintRunnerForTests(async (target) =>
+      target.endsWith(".agent") ? agentJobLoadedPrintResult() : cli,
+    );
+
+    await expect(canRefreshHostLoginItem()).resolves.toBe(false);
+    cli = { ...cli, timedOut: true };
+    await expect(canRefreshHostLoginItem()).resolves.toBe(false);
+    cli = agentJobNotFoundPrintResult();
+    await expect(canRefreshHostLoginItem()).resolves.toBe(true);
+  });
+
   it("removes a competing CLI manifest when the agent is enabled", async () => {
     getLoginItemSettings.mockReturnValue({ status: "enabled" });
     writeLegacyCliManifest();
@@ -2658,6 +2692,18 @@ describe("retireCompetingCliRegistrationAtLaunch", () => {
   // reopens. The CLI plist is the user's approved working fallback and must
   // survive until launchd positively identifies this SMAppService agent.
   it.each([
+    [
+      "a loaded but idle SMAppService job",
+      0,
+      "gui/501/ai.traycer.host.agent = {\n\ttype = Submitted\n\tstate = waiting\n}",
+      "",
+    ],
+    [
+      "a running job with no positive pid",
+      0,
+      "gui/501/ai.traycer.host.agent = {\n\ttype = Submitted\n\tstate = running\n\tpid = 0\n}",
+      "",
+    ],
     ["an absent job", 113, "", "Could not find specified service\n"],
     ["empty output", 0, "", ""],
     [

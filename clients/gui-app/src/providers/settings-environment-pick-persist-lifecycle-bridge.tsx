@@ -96,6 +96,7 @@ function savedMove(value: unknown): SavedMove | undefined {
   const hostId = text(field(value, "hostId"));
   const hostName = field(value, "hostName");
   const acceptanceId = text(field(value, "acceptanceId"));
+  const attemptId = text(field(value, "attemptId"));
   const planId = text(field(value, "planId"));
   const direction = moveDirectionSchema.safeParse(field(value, "direction"));
   const commitGeneration = field(value, "commitGeneration");
@@ -118,6 +119,7 @@ function savedMove(value: unknown): SavedMove | undefined {
     hostId,
     hostName,
     acceptanceId,
+    ...(attemptId === null ? {} : { attemptId }),
     ...(planId === null ? {} : { planId }),
     sourceEnvironmentId,
     direction: direction.data,

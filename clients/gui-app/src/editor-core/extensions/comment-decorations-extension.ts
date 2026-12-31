@@ -60,47 +60,30 @@ function buildDecorations(
     if (!node.isText) {
       return true;
     }
-    const anchor = node.marks.find((mark) => mark.type.name === "threadAnchor");
-    if (anchor === undefined) {
-      return true;
+    let attrs: Record<string, string> | null = null;
+    for (const mark of node.marks) {
+      if (mark.type.name !== "threadAnchor") continue;
+      const threadId: unknown = mark.attrs.threadId;
+      if (typeof threadId !== "string" || threadId.length === 0) continue;
+      if (
+        snapshot.liveThreadIds !== null &&
+        !snapshot.liveThreadIds.has(threadId)
+      )
+        continue;
+
+      if (snapshot.resolvedThreadIds.has(threadId)) {
+        attrs ??= { "data-resolved": "true" };
+        continue;
+      }
+      // An unresolved anchor keeps the overlap interactive even if another is resolved.
+      if (attrs?.["data-comment-anchor"] === undefined) {
+        attrs = { "data-comment-anchor": "true" };
+      }
+      if (snapshot.activeThreadId === threadId) attrs["data-active"] = "true";
+      if (snapshot.hoverThreadId === threadId) attrs["data-hover"] = "true";
+      if (snapshot.flashThreadId === threadId) attrs["data-flash"] = "true";
     }
-    const anchorAttrs = anchor.attrs as { threadId: unknown };
-    const threadId = anchorAttrs.threadId;
-    if (typeof threadId !== "string" || threadId.length === 0) {
-      return true;
-    }
-    if (
-      snapshot.liveThreadIds !== null &&
-      !snapshot.liveThreadIds.has(threadId)
-    ) {
-      return true;
-    }
-    if (snapshot.resolvedThreadIds.has(threadId)) {
-      decorations.push(
-        Decoration.inline(
-          pos,
-          pos + node.nodeSize,
-          { "data-resolved": "true" },
-          {
-            inclusiveStart: false,
-            inclusiveEnd: false,
-          },
-        ),
-      );
-      return true;
-    }
-    const attrs: Record<string, string> = {
-      "data-comment-anchor": "true",
-    };
-    if (snapshot.activeThreadId === threadId) {
-      attrs["data-active"] = "true";
-    }
-    if (snapshot.hoverThreadId === threadId) {
-      attrs["data-hover"] = "true";
-    }
-    if (snapshot.flashThreadId === threadId) {
-      attrs["data-flash"] = "true";
-    }
+    if (attrs === null) return true;
     decorations.push(
       Decoration.inline(pos, pos + node.nodeSize, attrs, {
         inclusiveStart: false,

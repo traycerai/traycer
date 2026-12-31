@@ -400,6 +400,7 @@ function automaticAccountAtPress(
 }
 
 interface PendingSteerConflict {
+  readonly draftStillCurrent: () => boolean;
   readonly automaticAccount: ComposerSubmitAccount | null;
   readonly press: WritePress;
   // The submit INTENT only - deliberately NOT the resolved `deliveryPolicy`. The
@@ -746,14 +747,16 @@ export function useChatComposerSubmit(
       const accepted =
         onSubmitMessage !== null
           ? attempt(submit, automaticAccount)
-          : (appendMessage(taskId, {
-              role: "user",
-              content: input.content,
-              contentText: input.contentText,
-              attachments: input.attachments,
-              settings: input.settings,
-            }),
-            true);
+          : (
+              appendMessage(taskId, {
+                role: "user",
+                content: input.content,
+                contentText: input.contentText,
+                attachments: input.attachments,
+                settings: input.settings,
+              }),
+              true
+            );
       if (accepted === "refusal-reported") return false;
       if (accepted === false) {
         noteRefusedSubmit("not-accepted");
@@ -1265,7 +1268,22 @@ export function useChatComposerSubmit(
               changed: decision.changed,
               agentSwitch: decision.agentSwitch,
             });
+            // Desktop writers can project different drafts at the same revision.
+            // Compare the original document, before preparing it for the wire.
+            const staged = readComposerDraftSnapshot(storedDraft);
             setPendingConflict({
+              draftStillCurrent: () => {
+                const current = readComposerDraftSnapshot(storedDraft);
+                const live = editorRef.current;
+                return (
+                  generation.stillCurrent() &&
+                  current.draftId === staged.draftId &&
+                  current.draftEditId === staged.draftEditId &&
+                  jsonValuesEqual(current.content, staged.content) &&
+                  live?.getEditorIncarnation() === incarnation &&
+                  jsonValuesEqual(live.getJSON(), liveContent)
+                );
+              },
               automaticAccount,
               press,
               content: submittedContent,
@@ -1800,7 +1818,10 @@ export function useChatComposerSubmit(
   const answerStagedConflict = useCallback(
     (answer: ConflictAnswer): void => {
       if (pendingConflict === null) return;
-      if (writePressEnded(pendingConflict.press)) {
+      if (
+        writePressEnded(pendingConflict.press) ||
+        !pendingConflict.draftStillCurrent()
+      ) {
         setPendingConflict(null);
         return;
       }
@@ -1854,7 +1875,7 @@ export function useChatComposerSubmit(
             // `conflictStagedRef` is the live value, not the closed-over one -
             // `pendingConflict` here is from the render that started the read.
             if (conflictStagedRef.current !== staged) return;
-            if (writePressEnded(staged.press)) {
+            if (writePressEnded(staged.press) || !staged.draftStillCurrent()) {
               setPendingConflict(null);
               return;
             }

@@ -22,6 +22,27 @@ const OVERRIDE = {
   harnessId: null,
 } as const;
 
+it("retains only the moving computer of this team through the registry gap", () => {
+  const { envHosts } = buildHostsPageRows({
+    isTeamEnvironment: true,
+    environmentId: "team",
+    envRecords: [],
+    fallbackMembers: [],
+    stillLocalRows: [],
+    scopeHosts: [
+      hostScopeOptionFixture({
+        hostId: "atlas",
+        movingFrom: "team",
+        connectable: false,
+      }),
+      hostScopeOptionFixture({ hostId: "other", movingFrom: "elsewhere" }),
+    ],
+    listedSandboxes: [],
+    summaryByHostId: null,
+  });
+  expect(envHosts).toMatchObject([{ hostId: "atlas", statusWord: "Moving…" }]);
+});
+
 it("keeps the local 1.x host setting up on the Hosts list", () => {
   const { envHosts } = buildHostsPageRows({
     isTeamEnvironment: false,
@@ -170,39 +191,43 @@ it("shows a failed status read instead of a green dot on a listed-online compute
   ]);
 });
 
-it("keeps a Personal member with a failed status read under its environment as unreachable", () => {
-  const { envHosts } = buildHostsPageRows({
-    isTeamEnvironment: false,
-    envRecords: [],
-    fallbackMembers: [
+it.each([true, false])(
+  "excludes a Personal member with failed status from updates (moving=%s)",
+  (moving) => {
+    const { envHosts } = buildHostsPageRows({
+      isTeamEnvironment: false,
+      envRecords: [],
+      fallbackMembers: [
+        {
+          hostId: "remote",
+          name: "Linux",
+          isThisComputer: false,
+          kind: "personal",
+          statusUnavailable: true,
+        },
+      ],
+      stillLocalRows: [],
+      scopeHosts: [
+        hostScopeOptionFixture({
+          hostId: "remote",
+          isLocalMachine: false,
+          ...(moving ? { movingFrom: "personal" } : {}),
+          updateState: "available",
+        }),
+      ],
+      listedSandboxes: [],
+      summaryByHostId: null,
+    });
+    expect(envHosts).toMatchObject([
       {
         hostId: "remote",
-        name: "Linux",
-        isThisComputer: false,
-        kind: "personal",
-        statusUnavailable: true,
+        dotTone: "idle",
+        statusWord: moving ? "Moving…" : "Can't reach",
+        canUpdate: false,
       },
-    ],
-    stillLocalRows: [],
-    scopeHosts: [
-      hostScopeOptionFixture({
-        hostId: "remote",
-        isLocalMachine: false,
-        updateState: "available",
-      }),
-    ],
-    listedSandboxes: [],
-    summaryByHostId: null,
-  });
-  expect(envHosts).toMatchObject([
-    {
-      hostId: "remote",
-      dotTone: "idle",
-      statusWord: "Can't reach",
-      canUpdate: false,
-    },
-  ]);
-});
+    ]);
+  },
+);
 
 it("keeps a host's own update signal when its directory release is missing", () => {
   const { envHosts } = buildHostsPageRows({

@@ -1,6 +1,6 @@
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { cancelActiveDockPanelResize } from "@/components/chat/chat-dock-panel-resize";
-import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import { escapeCancelsDrag } from "@/components/chat/chat-dock-row-drag";
 import { inHiddenChatRecord } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { TooltipsOnVisibleFocusContext } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
@@ -32,6 +32,7 @@ import {
   FileDiff,
   GitPullRequest,
   ListChecks,
+  ListOrdered,
   Target,
   type LucideIcon,
 } from "lucide-react";
@@ -101,6 +102,8 @@ const GLYPH_ICONS: Readonly<Record<ChatDockCompactChipGlyph, LucideIcon>> = {
   todo: ListChecks,
   // The mark the Goal row prints beside its name.
   goal: Target,
+  // The mark the Message queue's full row prints beside its count.
+  queue: ListOrdered,
 };
 
 /**
@@ -317,7 +320,7 @@ function useEscapeClosesOpen(
         event.preventDefault();
         return;
       }
-      if (useEpicDndStore.getState().activeSource !== null) return;
+      if (escapeCancelsDrag()) return;
       event.preventDefault();
       close();
     };
@@ -463,13 +466,14 @@ function lineSectionChip(
 
 /**
  * Most urgent first, for the phone's one chip and its switcher: the requests
- * that wait on the person, failed workers, then working ones (or a chat's own
- * agents), then changed files, pull requests, background work, sandboxes, the
- * todo and the goal.
+ * that wait on the person, failed workers, the messages waiting in the queue,
+ * working workers (or a chat's own agents), then changed files, pull requests,
+ * background work, sandboxes, the todo and the goal.
  */
 const PHONE_SECTION_ORDER: ReadonlyArray<string> = [
   "requests",
   "failed",
+  "queue",
   "working",
   "activeAgents",
   "filesChanged",
@@ -974,7 +978,7 @@ function useSwitcherEscape(
         event.preventDefault();
         return;
       }
-      if (useEpicDndStore.getState().activeSource !== null) return;
+      if (escapeCancelsDrag()) return;
       event.preventDefault();
       open.toggle();
       list

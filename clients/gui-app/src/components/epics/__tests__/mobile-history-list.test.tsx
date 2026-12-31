@@ -1,4 +1,5 @@
 import "./stub-sweep-dialog-host-hooks";
+import userEvent from "@testing-library/user-event";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
@@ -1830,7 +1831,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(onOpenItem).not.toHaveBeenCalled();
     });
 
-    it("disables the select checkbox for a row the user may not delete, and a click on it does not toggle selection", async () => {
+    it("disables both selection targets for a row the user may not delete", async () => {
       testState.items = [
         historyItem({}),
         historyItem({
@@ -1865,12 +1866,48 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(viewerCheckbox.getAttribute("aria-disabled")).toBe("true");
 
       tap(viewerCheckbox);
+      expect(viewerCheckbox.getAttribute("aria-checked")).toBe("false");
 
+      const overlay = screen.getByRole("button", {
+        name: "Toggle selection for Viewer only row",
+      });
+      overlay.focus();
+      expect(overlay.getAttribute("aria-disabled")).toBe("true");
+      await userEvent.keyboard(" ");
       expect(viewerCheckbox.getAttribute("aria-checked")).toBe("false");
     });
   });
 
   describe("selection mode versus the swipe tray", () => {
+    it.each(["touch", "mouse", "keyboard"])(
+      "accepts the first independent %s activation after a swipe that had no click",
+      async (source) => {
+        testState.items = [
+          historyItem({}),
+          historyItem({ id: "second", epicId: "second", title: "Second" }),
+        ];
+        renderPanel("page", "/");
+        const cards = await screen.findAllByTestId("epics-list-row-card");
+        openTrayByDrag(cards[0]);
+        await holdRow(cards[1]);
+
+        expect(screen.getByRole("status").textContent).toBe("1 selected");
+        const toggle = screen.getByRole("button", {
+          name: "Toggle selection for Open from landing",
+        });
+        if (source === "touch") tap(toggle);
+        else if (source === "keyboard") fireEvent.click(toggle, { detail: 0 });
+        else {
+          fireEvent.pointerDown(toggle, {
+            pointerType: "mouse",
+            isPrimary: true,
+          });
+          fireEvent.click(toggle, { detail: 1 });
+        }
+        expect(screen.getByRole("status").textContent).toBe("2 selected");
+      },
+    );
+
     // A few px of drift is included because a hold rarely lands perfectly
     // still, and it stays under the hold's own 6px slop.
     it("enters selection mode from a long-press with slight drift, with the tray absent", async () => {

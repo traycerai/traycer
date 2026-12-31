@@ -38,6 +38,7 @@ import {
   catalogOpencodeLineParam,
   useChatOpencodeLine,
 } from "@/hooks/harnesses/chat-opencode-line-context";
+import { isOpencodeFamilyHarness } from "@/lib/chat/opencode-line";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
@@ -678,8 +679,10 @@ export function useFallbackModelCatalogues(
     harnessIds.forEach((harnessId, index) => {
       const models = [
         ...(modelCatalogues[index].models ?? []),
-        // Last, so the merged list's name for a model wins.
-        ...(mergedCatalogues.at(index)?.models ?? []),
+        // The merged catalogue has no line and can describe a different binary.
+        ...(opencodeLine !== null && isOpencodeFamilyHarness(harnessId)
+          ? []
+          : (mergedCatalogues.at(index)?.models ?? [])),
       ];
       const inner = new Map<string, GuiAgentModelOption>();
       for (const model of models) {
@@ -688,7 +691,7 @@ export function useFallbackModelCatalogues(
       outer.set(harnessId, inner);
     });
     return outer;
-  }, [harnessIds, mergedCatalogues, modelCatalogues]);
+  }, [harnessIds, mergedCatalogues, modelCatalogues, opencodeLine]);
 
   // Keyed off the WANTED ids, not off `harnessIds`, and that distinction is the
   // whole of this memo.
@@ -788,7 +791,8 @@ export function useFallbackModelCatalogues(
     harnessIds.forEach((harnessId, index) => {
       if (
         !modelCatalogues[index].settled ||
-        mergedCatalogues.at(index)?.settled === false
+        ((opencodeLine === null || !isOpencodeFamilyHarness(harnessId)) &&
+          mergedCatalogues.at(index)?.settled === false)
       )
         pendingIds.add(harnessId);
     });
@@ -799,6 +803,7 @@ export function useFallbackModelCatalogues(
     harnessIds,
     mergedCatalogues,
     modelCatalogues,
+    opencodeLine,
     readsFrozen,
     wantedKey,
   ]);

@@ -231,16 +231,25 @@ export function rankRootSearchEntries(
     (document) => tierTextFor(document.candidate, trimmedQuery),
   );
   const matchedIndices = new Set(matches.map((match) => match.refIndex));
-  const matched = keepServerOrder([
-    ...matches.map((match) => match.item.candidate),
-    ...candidates.filter(
-      (candidate, index) =>
-        candidate.serverRank !== null && !matchedIndices.has(index),
-    ),
-  ]);
+  const words = trimmedQuery.toLowerCase().split(/\s+/);
+  // The fuzzy pass can miss a bot whose name holds the query's words far apart
+  // or in another order. Its name still matches, so it is ranked and counted.
+  const isMatch = (candidate: RootSearchCandidate, index: number): boolean =>
+    matchedIndices.has(index) ||
+    candidate.serverRank !== null ||
+    isBotNamed(candidate, words);
+  const matched = botsAbovePaths(
+    keepServerOrder([
+      ...matches.map((match) => match.item.candidate),
+      ...candidates.filter(
+        (candidate, index) =>
+          !matchedIndices.has(index) && isMatch(candidate, index),
+      ),
+    ]),
+    words,
+  );
   const unmatched = candidates.filter(
-    (candidate, index) =>
-      candidate.serverRank === null && !matchedIndices.has(index),
+    (candidate, index) => !isMatch(candidate, index),
   );
   return {
     candidates,
@@ -250,6 +259,45 @@ export function rankRootSearchEntries(
     ],
     matchedCount: matched.length,
   };
+}
+
+function isBotNamed(
+  { providerId, entry }: RootSearchCandidate,
+  words: ReadonlyArray<string>,
+): boolean {
+  return providerId === "bots" && labelHoldsWords(entry.label, words);
+}
+
+/** Whether `label` contains every one of `words` (lower case), in any order. */
+export function labelHoldsWords(
+  label: string,
+  words: ReadonlyArray<string>,
+): boolean {
+  const lowerLabel = label.toLowerCase();
+  return words.every((word) => lowerLabel.includes(word));
+}
+
+/**
+ * `matched` with every bot whose name contains each word of the query moved
+ * above the first file or folder, keeping all other order. Paths arrive after
+ * the bots and can match by the hundred, so a bot ranked among them would move
+ * under the highlight or out of view. A bot matched only fuzzily stays where it
+ * ranked, so a typed file name still finds its file first.
+ */
+function botsAbovePaths(
+  matched: ReadonlyArray<RootSearchCandidate>,
+  words: ReadonlyArray<string>,
+): ReadonlyArray<RootSearchCandidate> {
+  const firstPath = matched.findIndex(
+    ({ providerId }) => providerId === "files" || providerId === "folders",
+  );
+  if (firstPath === -1) return matched;
+  const below = matched.slice(firstPath);
+  return [
+    ...matched.slice(0, firstPath),
+    ...below.filter((candidate) => isBotNamed(candidate, words)),
+    ...below.filter((candidate) => !isBotNamed(candidate, words)),
+  ];
 }
 
 /**

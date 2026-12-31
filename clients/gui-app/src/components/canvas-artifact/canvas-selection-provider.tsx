@@ -31,6 +31,7 @@ import {
   CanvasCommentsControl,
 } from "./canvas-comments";
 import { useHtmlCommentedSurface } from "./canvas-commented-surface";
+import { commentedElementGuard } from "./commented-element-now";
 import { commentedOnPage, useCommentedInPage } from "./commented-in-page";
 import { CanvasCommentedSpotProvider } from "./canvas-commented-spot-provider";
 import { CanvasNoteOutline } from "./canvas-outlines";
@@ -208,6 +209,9 @@ export function CanvasSelectionProvider(
             bridge === entry.bridge &&
             sha256 !== null &&
             followInsertedIds(selection, sha256) !== null &&
+            // Its board can be out of sight by now: a teammate moved it, or the
+            // reader went back to the comment they have open.
+            isBoardOnShow(registry, selection.boardPath) &&
             useCanvasSelectionStore.getState().generation === generation
           );
         },
@@ -533,24 +537,36 @@ export function CanvasSelectionProvider(
     if (state.selection?.artifactId === artifactId) state.clear();
   }, [artifactId, selectionOwner]);
   /**
-   * Whether a board element is picked, or being picked, that is this view's to
-   * let go. Another view of the same artifact (a tile beside a chat card) keeps
-   * the selection it made; a selection nobody owns, such as a revealed
-   * comment's element, is this view's.
+   * The boards with an element that is picked, or being picked, and is this
+   * view's to let go. Another view of the same artifact (a tile beside a chat
+   * card) keeps the selection it made; a selection nobody owns, such as a
+   * revealed comment's element, is this view's.
    */
-  const holdsElement = useCallback((): boolean => {
-    const state = useCanvasSelectionStore.getState();
-    return (
-      (state.selection?.artifactId === artifactId &&
-        (state.selectionOwner === selectionOwner ||
-          state.selectionOwner === null)) ||
-      state.pendingPick?.owner === selectionOwner
-    );
+  const boardsHeld = useCallback((): readonly string[] => {
+    const {
+      selection,
+      selectionOwner: holder,
+      pendingPick,
+    } = useCanvasSelectionStore.getState();
+    const boards: string[] = [];
+    if (
+      selection?.artifactId === artifactId &&
+      (holder === selectionOwner || holder === null)
+    )
+      boards.push(selection.boardPath);
+    if (pendingPick?.owner === selectionOwner)
+      boards.push(pendingPick.boardPath);
+    return boards;
   }, [artifactId, selectionOwner]);
+  /** For an Escape, which is not spent on what is out of sight here. */
+  const holdsElementOnShow = useCallback(
+    (): boolean => boardsHeld().some((path) => isBoardOnShow(registry, path)),
+    [boardsHeld, registry],
+  );
   const escapeSelection = useCallback((): void => {
     registry.view?.setCommenting(false);
     requestSequence.current += 1;
-    const hadElement = holdsElement();
+    const hadElement = holdsElementOnShow();
     useCanvasSelectionStore.getState().retire(selectionOwner, null);
     const left = useCanvasSelectionStore.getState();
     if (
@@ -563,7 +579,7 @@ export function CanvasSelectionProvider(
       parent?.onBoardSelect?.(null);
     }
     setErrorAttachment(null);
-  }, [artifactId, selectionOwner, holdsElement, registry, parent]);
+  }, [artifactId, selectionOwner, holdsElementOnShow, registry, parent]);
   // Leaving comment mode settles this view's unsent comment the way Escape
   // does: typed text is asked about, and kept along with the mode if the
   // person says so; an empty box just closes.
@@ -610,7 +626,7 @@ export function CanvasSelectionProvider(
         parent?.onCanvasView?.(gated);
       },
       onLeaveCommentMode: leaveCommentMode,
-      holdsElement,
+      holdsElement: holdsElementOnShow,
       onPaneComment: (point) => {
         if (!commentsEnabled) return;
         const { byEpicId, setDraft } = useAnchoredDraftStore.getState();
@@ -702,7 +718,7 @@ export function CanvasSelectionProvider(
             if (
               !yielded &&
               registry.view?.commenting === true &&
-              holdsElement()
+              boardsHeld().length > 0
             )
               dropElement();
           }}
@@ -729,6 +745,7 @@ export function CanvasSelectionProvider(
           sendToChat={{
             scope,
             frameFor: (path) => registry.get(path).frame,
+            guardOf: (draft) => commentedElementGuard(registry, draft),
             authorityFor: (path) =>
               canvasSourceAuthority(registry.get(path).source),
           }}
@@ -961,7 +978,8 @@ export function CanvasSelectionProvider(
       retire,
       dropElement,
       escapeSelection,
-      holdsElement,
+      boardsHeld,
+      holdsElementOnShow,
       leaveCommentMode,
       scope,
       selectionOwner,

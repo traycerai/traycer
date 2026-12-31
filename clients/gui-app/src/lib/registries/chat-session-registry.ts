@@ -24,7 +24,11 @@ import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuse
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { chatRetractionReason } from "@/stores/epics/open-epic/chat-retraction";
 import { isEditableRole } from "@/lib/epic-permissions";
-import { hostDoorStateFor } from "@/stores/host/host-door-state-store";
+import { useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
+import {
+  hostDoorStateFor,
+  useHostDoorState,
+} from "@/stores/host/host-door-state-store";
 import {
   isDocumentVisible,
   subscribeDocumentVisibility,
@@ -177,6 +181,10 @@ const registry = new ChatSessionRegistry({
   // bootstrap selected it.
   maxWarmSessions: () => getRetentionProfile().maxWarmChatSessions,
 });
+
+export function readChatOwnerEntry({ epicId, chatId, hostId }: ChatServingKey) {
+  return registry.peekOwner(epicId, chatId, hostId);
+}
 
 const managedDataByteBudget = createManagedDataByteBudget({
   readAccountedBytes: () =>
@@ -1113,6 +1121,18 @@ function useChatSessionHandleInContainer(
   }, [hostId, ownerHandle, expectedOwner, reacquireOwner, retryRefusedOwner]);
   return {
     ...selected,
+    ownerVerdict,
+    ownerEnabled: ownerBinding.enabled,
+    ownerSessionAllowed: ownerBinding.sessionAllowed,
+    ownerScope: ownerBinding.hasScope,
+    retryComputer: () => {
+      if (ownerHandle) {
+        ownerHandle.store.getState().retryFromUser();
+        return;
+      }
+      redialHostForRetry(hostId);
+      reacquireOwner();
+    },
     ownerHandle,
     hostRefuses,
     hostCannotOpen,
@@ -1303,22 +1323,61 @@ function useReturningOwnerRead(input: {
   // The pool can release the owner binding for the entire outage. Remember
   // which chat lost its lease until its owner handle is reacquired.
   const { epicId, chatId, userId } = input;
-  const waitingForLease = useRef<string | null>(null);
+  const close = useChatSessionValue(
+    current,
+    (state) => {
+      if (state.connectionStatus !== "closed") return null;
+      return state.fatalClose?.code === "EPIC_ACCESS_DENIED"
+        ? "denied"
+        : "other";
+    },
+    null,
+  );
+  const denied = close === "denied";
+  const editable = useMaybeEpicStoreWhen(
+    (task) => (task.epicId === epicId ? taskAllowsChatCheck(task) : null),
+    null,
+    denied,
+  );
+  const door = useHostDoorState(denied ? hostId : null);
+  const waiting = useRef<{ scope: string; signal: "return" | "check" } | null>(
+    null,
+  );
   useEffect(() => {
     const scope = JSON.stringify([epicId, chatId, hostId, userId, ownerUserId]);
     if (!ready) {
-      waitingForLease.current = scope;
+      waiting.current = { scope, signal: "return" };
       return;
     }
-    if (waitingForLease.current !== scope) {
-      waitingForLease.current = null;
-      return;
-    }
+    if (waiting.current?.scope !== scope) waiting.current = null;
     if (current === null) return;
-    waitingForLease.current = null;
-    if (current.store.getState().fatalClose?.code === "EPIC_ACCESS_DENIED")
-      reopenClosedOwnerRead(current, "return");
-  }, [current, ready, epicId, chatId, hostId, userId, ownerUserId]);
+    if (!denied) {
+      waiting.current = null;
+      return;
+    }
+    // The replacement computer can admit us before the task restores its
+    // editable role. Keep that check until both answers permit a new read.
+    if (editable === false) {
+      waiting.current ??= { scope, signal: "check" };
+      return;
+    }
+    if (waiting.current === null || door !== null) return;
+    if (waiting.current.signal === "check" && editable !== true) return;
+    const { signal } = waiting.current;
+    waiting.current = null;
+    reopenClosedOwnerRead(current, signal);
+  }, [
+    current,
+    ready,
+    epicId,
+    chatId,
+    hostId,
+    userId,
+    ownerUserId,
+    denied,
+    editable,
+    door,
+  ]);
   const returningBaseline = useRef<number | null>(null);
   useEffect(() => {
     const state = current?.store.getState();
@@ -1330,10 +1389,7 @@ function useReturningOwnerRead(input: {
         ? state.transcriptBaselineEpoch
         : null;
   }, [current, pool]);
-  const closed = useChatSessionFact(
-    current,
-    (state) => state.connectionStatus === "closed",
-  );
+  const closed = close !== null;
   useEffect(() => {
     if (current !== null) return watchOwnerRefusal(current, hostId);
   }, [current, hostId]);
@@ -1369,13 +1425,16 @@ export function useHeldComputerRead(handle: ChatSessionStoreHandle): boolean {
   );
 }
 
+function taskAllowsChatCheck(task: OpenEpicState): boolean {
+  return !taskRefusesAccess(task) && isEditableRole(actingPermissionRole(task));
+}
+
 function mayCheckChatAccess(handle: ChatSessionStoreHandle): boolean {
   const task = getOpenEpicRegistry().peek(handle.epicId)?.store.getState();
   const hostId = handle.servingHostId;
   return (
     task !== undefined &&
-    !taskRefusesAccess(task) &&
-    isEditableRole(actingPermissionRole(task)) &&
+    taskAllowsChatCheck(task) &&
     hostId !== undefined &&
     hostId !== POOL_HOST_ID &&
     hostDoorStateFor(hostId) === null
@@ -1803,13 +1862,24 @@ function copyOwnerRead(state: ChatSessionState): CopyOwnerRead {
     : "unknown";
 }
 
+// The existing copy-owner subscription wakes the tile when a pending
+// read resolves. Its "unknown" result alone is not proof of a baseline.
+export function legacyOwnerBaseline(
+  handle: ChatSessionStoreHandle | null,
+  read: CopyOwnerRead,
+): boolean | "unknown" {
+  if (!handle) return "unknown";
+  if (read !== "unknown") return false;
+  return ownerStreamVerdict(handle.store.getState(), undefined) === "snapshot";
+}
+
 type OwnerStreamVerdict =
   | "snapshot"
   | "unproven"
   | "failed"
   | FatalErrorDetails;
 
-function ownerStreamVerdict(
+export function ownerStreamVerdict(
   state: ChatSessionState,
   expectedOwnerUserId: string | undefined,
 ): OwnerStreamVerdict {
@@ -1951,6 +2021,9 @@ export interface AcquiredChatSessionBinding {
 }
 
 interface ChatSessionPeerBinding {
+  readonly enabled: boolean;
+  readonly sessionAllowed: boolean;
+  readonly hasScope: boolean;
   readonly binding: AcquiredChatSessionBinding | null;
   readonly servingHostId: string;
   /** Re-runs this reader's gated acquisition when there is no store to retry. */
@@ -1959,6 +2032,11 @@ interface ChatSessionPeerBinding {
 }
 
 interface SelectedChatSessionBinding extends ChatSessionPeerBinding {
+  readonly ownerVerdict: OwnerStreamVerdict;
+  readonly ownerEnabled: boolean;
+  readonly ownerSessionAllowed: boolean;
+  readonly ownerScope: boolean;
+  readonly retryComputer: () => void;
   /** Only this session can decide access for messages waiting behind a cloud copy. */
   readonly ownerHandle: ChatSessionStoreHandle | null;
   /**
@@ -2278,6 +2356,7 @@ function useChatSessionBinding(
     let windowStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null =
       null;
     let activeHandle: ChatSessionStoreHandle | null = null;
+    let primarySend: ChatSessionStoreHandle["primarySend"];
     const readsComputerExpectation = !fromPool && expectation !== null;
     const openStream = (
       [
@@ -2286,6 +2365,7 @@ function useChatSessionBinding(
         callbacks,
       ]: Parameters<ChatStreamClientFactory>,
       bind: (ws: IHostStreamClient<HostStreamRpcRegistry>) => void,
+      primary: boolean,
     ): ChatStreamClientHandle => {
       if (streamClientFactoryOverride !== null) {
         return streamClientFactoryOverride(
@@ -2326,6 +2406,14 @@ function useChatSessionBinding(
             currentExpectation.checked;
           return new ChatStreamClient({
             wsStreamClient: ws,
+            onSubscribeWritten:
+              primary && primarySend
+                ? (lane) => {
+                    if (boundStreamClient !== ws || !primarySend) return;
+                    primarySend.writtenAt = Date.now();
+                    primarySend.lane = lane;
+                  }
+                : undefined,
             epicId: factoryEpicId,
             chatId: factoryChatId,
             expected: fromPool
@@ -2427,14 +2515,22 @@ function useChatSessionBinding(
           );
         },
       };
-      return openStream([factoryEpicId, factoryChatId, callbacks], (ws) => {
-        boundStreamClient = ws;
-      });
+      return openStream(
+        [factoryEpicId, factoryChatId, callbacks],
+        (ws) => {
+          boundStreamClient = ws;
+        },
+        true,
+      );
     };
     const windowFactory: ChatStreamClientFactory = (...stream) =>
-      openStream(stream, (ws) => {
-        windowStreamClient = ws;
-      });
+      openStream(
+        stream,
+        (ws) => {
+          windowStreamClient = ws;
+        },
+        false,
+      );
 
     // Decided on the host the stream is opened on, never the chat's own: a
     // chat at rest is served by the pool, which presents the sign-in.
@@ -2464,8 +2560,16 @@ function useChatSessionBinding(
           scopeKey,
           ...(tileInstanceId === undefined ? {} : { tileInstanceId }),
         },
-        (factoryEpicId, factoryChatId) =>
-          createChatSessionStore({
+        (factoryEpicId, factoryChatId) => {
+          // A ready mux can write synchronously during construction.
+          if (!fromPool && servingHostId === hostId)
+            primarySend = {
+              generation: 0,
+              lane: "unknown",
+              writtenAt: null,
+              disposal: "unknown",
+            };
+          const handle = createChatSessionStore({
             hostId,
             epicId: factoryEpicId,
             chatId: factoryChatId,
@@ -2556,7 +2660,13 @@ function useChatSessionBinding(
                     streamClientFactory: windowFactory,
                   },
                 }),
-          }),
+          });
+          if (primarySend) {
+            primarySend.generation = handle.sessionGeneration;
+            handle.primarySend = primarySend;
+          }
+          return handle;
+        },
       );
       activeHandle = next;
       if (readsComputerExpectation) {
@@ -2650,6 +2760,9 @@ function useChatSessionBinding(
   // Never render that prior peer's access as the new peer's verdict.
   return {
     servingHostId,
+    enabled,
+    sessionAllowed,
+    hasScope: scopeKey !== null,
     retryAcquisition,
     reacquire: retryAcquire,
     binding: selectCurrentChatBinding(

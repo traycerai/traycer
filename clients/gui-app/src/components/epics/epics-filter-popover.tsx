@@ -42,6 +42,7 @@ import {
 } from "@/lib/history-search";
 
 interface EpicsFilterPopoverProps {
+  readonly onOpenChange?: ((open: boolean) => void) | undefined;
   readonly availableRepos: ReadonlyArray<string>;
   readonly availableWorkspaces: ReadonlyArray<HistoryWorkspaceRef>;
   readonly search: HistorySearchState;
@@ -86,7 +87,7 @@ const TASK_KIND_OPTIONS: ReadonlyArray<{
 
 export function EpicsFilterPopover(props: EpicsFilterPopoverProps): ReactNode {
   return (
-    <Popover>
+    <Popover onOpenChange={props.onOpenChange}>
       <PopoverTrigger asChild>
         <EpicsFilterTrigger
           selectedCount={historyFilterActiveCount(props.search)}

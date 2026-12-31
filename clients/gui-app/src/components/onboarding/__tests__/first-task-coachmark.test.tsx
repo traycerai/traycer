@@ -594,6 +594,19 @@ describe("FirstTaskCoachmark", () => {
     expect(onNext).toHaveBeenCalledTimes(3);
   });
 
+  it("focuses the workspace guide when its target resolves after mount", async () => {
+    const onTarget = vi.fn();
+    render(<ActionCoachmarkHarness step="workspace" onTarget={onTarget} />);
+    makeTargetVisible(screen.getByTestId("workspace-settings"));
+    fireEvent(window, new Event("resize"));
+
+    const card = await screen.findByTestId("guide-coachmark");
+    await waitFor(() => expect(document.activeElement).toBe(card));
+    fireEvent.keyDown(card, { key: "Enter" });
+
+    expect(onTarget).toHaveBeenCalledOnce();
+  });
+
   it("leaves application input Enter and caret movement untouched", async () => {
     const onNext = vi.fn();
     const onBack = vi.fn();

@@ -11,6 +11,13 @@ import {
 } from "./support/canvas-play.ts";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { lineSays, NOT_FOUND } from "./support/comment-line.ts";
+import {
+  holdBoardAnswers,
+  installAnswerHold,
+  releaseAnswers,
+  waitForHeldAnswer,
+} from "./support/held-page-answers.ts";
+import { hoverUntilOutlined } from "./support/selection-outline.ts";
 
 // A comment being written on a canvas, after its reader has been away (another
 // tab, pane or task), has dragged the canvas, or has expanded the view: the box
@@ -262,6 +269,45 @@ test.describe("the keyboard on coming back to a comment", () => {
       await expectKeyboardBack(page);
       expect(asked).toEqual([]);
     });
+
+  for (const change of ["move", "extend", "clear"] as const) {
+    test(`keeps the selection on a quick return by the keys (${change})`, async ({
+      page,
+    }) => {
+      await open(page, "");
+      await comment(page);
+      await page.keyboard.press("End");
+      if (change === "clear") {
+        await page.keyboard.press("ArrowLeft");
+        await nextFrames(page, 2);
+      }
+
+      // Turn both ways in one task. Chrome can hide the box before delivering
+      // selectionchange, or clear the range before it blurs the hidden box.
+      await field(page).evaluate(async (box, change) => {
+        const turn = (code: string) =>
+          window.dispatchEvent(
+            new KeyboardEvent("keydown", { code, altKey: true }),
+          );
+        const selection = document.getSelection();
+        if (!selection) throw new Error("No comment selection");
+        if (change === "clear") selection.removeAllRanges();
+        else selection.modify(change, "backward", "character");
+        turn("Digit2");
+        await Promise.resolve();
+        if (box.getClientRects().length !== 0)
+          throw new Error("Comment still visible");
+        selection.removeAllRanges();
+        turn("Digit1");
+      }, change);
+
+      await expect(field(page)).toBeFocused();
+      await page.keyboard.type("smith");
+      await expect(field(page)).toHaveText(
+        change === "extend" ? "wordsmith" : "wordsmiths",
+      );
+    });
+  }
 
   for (const way of [
     { by: "its tab", back: (page: Page) => pressTab(page, "play-tile") },
@@ -729,21 +775,25 @@ test.describe("what the comment is on", () => {
   });
 });
 
-/** Turns the first pane's canvas to that page of `?twoPages`. */
-async function turnTo(page: Page, name: "Page" | "Page 2"): Promise<void> {
-  await first(page).getByRole("button", { name: "Pages", exact: true }).click();
+/** Turns that pane's canvas to a page of `?twoPages`. */
+async function turnTo(
+  page: Page,
+  pane: Locator,
+  name: "Page" | "Page 2",
+): Promise<void> {
+  await pane.getByRole("button", { name: "Pages", exact: true }).click();
   await page.getByRole("button", { name, exact: true }).click();
   const itsBoard = name === "Page" ? "A" : "B";
-  await expect(
-    first(page).locator(`iframe[title="${itsBoard}"]`),
-  ).toBeVisible();
+  await expect(pane.locator(`iframe[title="${itsBoard}"]`)).toBeVisible();
+  // Until it has faded out, the closed menu takes an Escape meant for others.
+  await expect(page.locator('[data-slot="popover-content"]')).toHaveCount(0);
 }
 
 /** Plays board A and stops it: the canvas then keeps it loaded, out of sight too. */
-async function keepBoardA(page: Page): Promise<void> {
-  const play = first(page).getByRole("button", { name: "Play A on canvas" });
+async function keepBoardA(pane: Locator): Promise<void> {
+  const play = pane.getByRole("button", { name: "Play A on canvas" });
   await play.click();
-  await first(page).getByRole("button", { name: "Stop A (Escape)" }).click();
+  await pane.getByRole("button", { name: "Stop A (Escape)" }).click();
   await expect(play).toHaveCount(1);
 }
 
@@ -789,7 +839,7 @@ function outlines(page: Page): Locator {
 async function tryBoardOfAnotherPage(page: Page): Promise<Locator> {
   await open(page, "&twoPages");
   await commentBesideTools(page);
-  await turnTo(page, "Page 2");
+  await turnTo(page, first(page), "Page 2");
   await first(page).getByRole("button", { name: "Play B on canvas" }).click();
   const stop = first(page).getByRole("button", { name: "Stop B (Escape)" });
   await expect(stop).toHaveCount(1);
@@ -868,11 +918,11 @@ async function selectWords(page: Page): Promise<void> {
  * As a press on the chip of a comment attached to the animated element of board
  * A. The chip is in a chat, which the fixture does not draw.
  */
-async function openAttachedComment(page: Page): Promise<void> {
+async function openAttachedComment(page: Page, tile: string): Promise<void> {
   await page.evaluate(`(async () => {
     const { requestAttachedCommentReveal } = await import("/src/lib/comments/comment-editor-registry.ts");
     requestAttachedCommentReveal(
-      { epicId: "play-epic", artifactId: "play-artifact", viewTabId: "play-view", tileInstanceId: "play-tile" },
+      { epicId: "play-epic", artifactId: "play-artifact", viewTabId: "play-view", tileInstanceId: "${tile}" },
       {
         boardPath: "boards/a.html",
         servedSha256: null,
@@ -887,7 +937,7 @@ test("copies no words selected on a page the canvas has turned from, and outline
   page,
 }) => {
   await open(page, "&twoPages");
-  await keepBoardA(page);
+  await keepBoardA(first(page));
   await pickOnBoard(page, first(page), "A", ANIMATED);
   await expect(outlines(page)).toHaveCount(1);
   await selectWords(page);
@@ -900,12 +950,12 @@ test("copies no words selected on a page the canvas has turned from, and outline
   await first(page).getByRole("button", { name: "Pages", exact: true }).focus();
   expect(await pressCopy(page)).toMatch(/^Ani/);
 
-  await turnTo(page, "Page 2");
+  await turnTo(page, first(page), "Page 2");
   await takeKeyboardToCanvas(page);
 
   expect(await pressCopy(page)).toBe("");
 
-  await turnTo(page, "Page");
+  await turnTo(page, first(page), "Page");
   await expect(outlines(page)).toHaveCount(1);
 });
 
@@ -914,17 +964,174 @@ test("copies no words of an attached comment's element once the canvas has turne
   page,
 }) => {
   await open(page, "&twoPages");
-  await keepBoardA(page);
-  await openAttachedComment(page);
+  await keepBoardA(first(page));
+  await openAttachedComment(page, "play-tile");
   await expect(outlines(page)).toHaveCount(1);
   // The chip glides the canvas to the board, which a drag has to wait out.
   await waitForViewportSteady(first(page));
   await selectWords(page);
 
-  await turnTo(page, "Page 2");
+  await turnTo(page, first(page), "Page 2");
   await takeKeyboardToCanvas(page);
 
   expect(await pressCopy(page)).toBe("");
+});
+
+/** What stands over a pane's canvas for what is selected on it. */
+function actionBar(pane: Locator): Locator {
+  return pane
+    .locator("[data-canvas-selection-action]")
+    .filter({ visible: true });
+}
+
+// The selection is one for every view of the canvas, and a view acts on it only
+// where the view has its board on show.
+test("takes the action bar of an attached comment's element away with its board, and outlines it again once turned back", async ({
+  page,
+}) => {
+  await open(page, "&twoPages");
+  await keepBoardA(first(page));
+  await openAttachedComment(page, "play-tile");
+  await expect(actionBar(first(page))).toHaveCount(1);
+
+  await turnTo(page, first(page), "Page 2");
+
+  await expect(actionBar(first(page))).toHaveCount(0);
+  // Nor is it there for Tab or a screen reader.
+  await expect(
+    first(page).getByRole("button", { name: "Comment", exact: true }),
+  ).toHaveCount(0);
+  await turnTo(page, first(page), "Page");
+  await expect(outlines(page)).toHaveCount(1);
+});
+
+// A press selects the board it lands on, and its page says later which element.
+// Escape is for that pick, which is on show, whatever page the element selected
+// before it is on.
+test("ends at the first Escape a pick its page has not answered, and keeps its board selected, with an attached comment's element on another page", async ({
+  page,
+}) => {
+  await installAnswerHold(page);
+  await open(page, "&twoPages");
+  await keepBoardA(first(page));
+  await openAttachedComment(page, "play-tile");
+  await expect(outlines(page)).toHaveCount(1);
+  await turnTo(page, first(page), "Page 2");
+  await waitForViewportSteady(first(page));
+  await holdBoardAnswers(page, "element", "B");
+  const name = await pointOnBoard(first(page), "B", '[data-tid="name"]');
+  await page.mouse.click(name.x, name.y);
+  await waitForHeldAnswer(page);
+
+  await page.keyboard.press("Escape");
+  await releaseAnswers(page);
+
+  // A board answers in turn, so the app is done with the held answer by the
+  // time it outlines an element of B for the pointer.
+  await hoverUntilOutlined(page, first(page), () =>
+    boxOnBoard(first(page), "B", '[data-tid="name"]'),
+  );
+  await expect(outlines(page)).toHaveCount(0);
+  await expect(
+    first(page).locator(".react-flow__node.selected"),
+  ).toHaveAttribute("data-id", "board:boards/b.html");
+});
+
+// Comment asks the page about the element before it opens a box, and nothing
+// lets go of a chip's selection as the canvas turns meanwhile.
+test("opens no box for an attached comment's element once the canvas has turned from its board while its page described it", async ({
+  page,
+}) => {
+  await installAnswerHold(page);
+  await open(page, "&twoPages");
+  await keepBoardA(first(page));
+  await openAttachedComment(page, "play-tile");
+  await expect(actionBar(first(page))).toHaveCount(1);
+  await waitForViewportSteady(first(page));
+  await holdBoardAnswers(page, "element", "A");
+  await first(page)
+    .getByRole("button", { name: "Comment", exact: true })
+    .click();
+  await waitForHeldAnswer(page);
+  await turnTo(page, first(page), "Page 2");
+
+  await releaseAnswers(page);
+
+  // A board answers in turn, so the app is done with A's answer by the time it
+  // outlines an element of B.
+  await hoverUntilOutlined(page, first(page), () =>
+    boxOnBoard(first(page), "B", '[data-tid="name"]'),
+  );
+  await expect(page.locator(BOX)).toHaveCount(0);
+});
+
+test("stands no action bar over a view that has the picked element's board behind another page", async ({
+  page,
+}) => {
+  await open(page, "&twoPages");
+  await keepBoardA(beside(page));
+  await turnTo(page, beside(page), "Page 2");
+
+  await pickOnBoard(page, first(page), "A", ANIMATED);
+
+  await expect(actionBar(first(page))).toHaveCount(1);
+  await nextFrames(page, 2);
+  await expect(actionBar(beside(page))).toHaveCount(0);
+  await expect(actionBar(first(page))).toHaveCount(1);
+});
+
+// A board whose file is gone is on no page.
+test("copies no words of an element whose board's file has gone", async ({
+  page,
+}) => {
+  await open(page, "");
+  await openAttachedComment(page, "play-tile");
+  await expect(outlines(page)).toHaveCount(1);
+  await waitForViewportSteady(first(page));
+  await selectWords(page);
+
+  await page.evaluate(() =>
+    (window as ProbeWindow).__playProbe?.removeBoardAFile(),
+  );
+  await expect(first(page).locator('iframe[title="A"]')).toHaveCount(0);
+  await takeKeyboardToCanvas(page);
+
+  expect(await pressCopy(page)).toBe("");
+});
+
+// Playing a board lets go of what is selected, so the selection here is one made
+// since, and in the pane beside.
+test("stops a board being tried out at the first Escape, with an element of another page's board selected from the pane beside", async ({
+  page,
+}) => {
+  await open(page, "&twoPages");
+  await turnTo(page, first(page), "Page 2");
+  await first(page).getByRole("button", { name: "Play B on canvas" }).click();
+  await expect(first(page).locator('iframe[title="B"]')).toBeFocused();
+  await openAttachedComment(page, "play-tile-beside");
+  await expect(actionBar(beside(page))).toHaveCount(1);
+  // To the canvas: the played board's own Escape stops it whatever is selected.
+  await takeKeyboardToCanvas(page);
+
+  await page.keyboard.press("Escape");
+
+  await expect(
+    first(page).getByRole("button", { name: "Stop B (Escape)" }),
+  ).toHaveCount(0);
+});
+
+// What another view shows is not for the pane beside to let go of.
+test("keeps an attached comment's outline while the pane beside turns its page", async ({
+  page,
+}) => {
+  await open(page, "&twoPages");
+  await openAttachedComment(page, "play-tile");
+  await expect(outlines(page)).toHaveCount(1);
+
+  await turnTo(page, beside(page), "Page 2");
+
+  await nextFrames(page, 2);
+  await expect(outlines(page)).toHaveCount(1);
 });
 
 // A board kept loaded says nothing new of its element as it comes back on show.
@@ -932,7 +1139,7 @@ test("outlines the commented element again once another board's full view is clo
   page,
 }) => {
   await open(page, "");
-  await keepBoardA(page);
+  await keepBoardA(first(page));
   await commentBesideTools(page);
   await expect(outlines(page)).toHaveCount(1);
   await first(page).getByRole("button", { name: "Play B fullscreen" }).click();

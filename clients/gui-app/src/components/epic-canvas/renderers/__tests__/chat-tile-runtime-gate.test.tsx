@@ -1,4 +1,11 @@
 import {
+  ChatComputerMoving,
+  useChatComputerMove,
+} from "@/hooks/epic/use-task-computer-move";
+import { createLegacyChatSessionHarness } from "@/stores/chats/__tests__/chat-session-test-support";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
+import {
   recordConfirmedSandboxEnd,
   forgetEndedSandboxes,
 } from "@/stores/sandboxes/listed-sandbox-states-store";
@@ -921,6 +928,126 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
     );
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
+
+  it.each(["before dispatch", "after commit"])(
+    "mounts a chat closed %s and keeps its verdict through Done",
+    (order) => {
+      const { contextMetadata } = useAuthStore.getState();
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer", username: "Viewer" },
+      });
+      const start = () => moveComputer(HOST_ID, "viewer", "team");
+      const alreadyMoving = order === "after commit" ? start() : null;
+      const chat = createLegacyChatSessionHarness({
+        hostId: HOST_ID,
+        snapshotHostId: HOST_ID,
+        userId: "viewer",
+        epicId: "epic-1",
+        chatId: "chat-1",
+      });
+      try {
+        chat.callbacks().onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "CHAT_INVALID",
+              reason: "CHAT_INVALID: nope",
+              retryable: false,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+        const finish = alreadyMoving ?? start();
+        const onRetry = vi.fn();
+        const frame = {
+          ...frameFor(firstRenderWait(), "reachable", vi.fn()),
+          servingHostId: HOST_ID,
+        };
+        function Pane() {
+          const moving = useChatComputerMove(HOST_ID, chat.handle) !== null;
+          const state = chat.handle.store.getState();
+          return (
+            <ChatComputerMoving value={moving}>
+              <div inert={moving}>
+                <ChatTilePreContent
+                  calmWait="body"
+                  chatId="chat-1"
+                  testId={TEST_ID}
+                  frame={frame}
+                  session={session({
+                    connectionStatus: state.connectionStatus,
+                    fatalClose: state.fatalClose,
+                    onRetry,
+                  })}
+                />
+              </div>
+            </ChatComputerMoving>
+          );
+        }
+        const view = render(<Pane />, { wrapper: WithQueryClient });
+        const check = () => {
+          if (order === "before dispatch") {
+            expect(arm()).toBe("loading");
+            expect(
+              screen.queryByRole("button", { name: "Try again" }),
+            ).toBeNull();
+          } else {
+            const retry = screen.getByRole("button", { name: "Try again" });
+            expect(retry.closest("[inert]")).toBeNull();
+            fireEvent.click(retry);
+          }
+        };
+        check();
+        finish();
+        check();
+        expect(onRetry).toHaveBeenCalledTimes(order === "after commit" ? 2 : 0);
+        view.unmount();
+      } finally {
+        chat.handle.dispose();
+        useAuthStore.setState({ contextMetadata });
+      }
+    },
+  );
+
+  it.each([HOST_ID, "host-2"])(
+    "offers retry for a refusal from the chat's serving host %s while the tab host moves",
+    (servingHostId) => {
+      const { contextMetadata } = useAuthStore.getState();
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer", username: "Viewer" },
+      });
+      try {
+        moveComputer(HOST_ID, "viewer", "team");
+        const onRetry = vi.fn();
+        const { unmount } = renderPreContent(
+          {
+            ...frameFor(firstRenderWait(), "reachable", vi.fn()),
+            servingHostId,
+          },
+          session({
+            connectionStatus: "closed",
+            fatalClose: {
+              code: "CHAT_INVALID",
+              reason: "CHAT_INVALID: nope",
+              upgradeGuidance: null,
+            },
+            onRetry,
+          }),
+        );
+        expect(arm()).toBe("failed");
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(onRetry).toHaveBeenCalledTimes(1);
+        unmount();
+      } finally {
+        useAuthStore.setState({ contextMetadata });
+      }
+    },
+  );
 
   it("starts a fresh budget after a Try again from the fatal body - time spent on the error was not loading time", () => {
     vi.useFakeTimers();

@@ -433,10 +433,12 @@ export const runnerQueryKeys = {
   supportFingerprintOccurrence: (
     supportScopeId: number | null,
     fingerprint: string,
+    draftId: number,
   ) =>
     [
       "runner.support.fingerprintOccurrence",
       supportScopeId,
       fingerprint,
+      draftId,
     ] as const,
 };

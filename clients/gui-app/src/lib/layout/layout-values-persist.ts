@@ -75,10 +75,13 @@ function resolveOverrides(
     resourceMonitor: resourceMonitorPatch(stored.resourceMonitor),
     minimap: shownPatch(stored.minimap),
     contextUsage: contextUsagePatch(stored.contextUsage),
-    // The same one-leaf `size` shape as Access, so the same resolver.
+    // The same one-leaf `size` shape as Access, so the same resolver, here
+    // and for the Message queue.
     toolActivity: accessPatch(stored.toolActivity),
     thinking: sizedPatch(stored.thinking),
     timestamps: shownPatch(stored.timestamps),
+    messageButtons: messageButtonsPatch(stored.messageButtons),
+    messageQueue: accessPatch(stored.messageQueue),
     runningAgents: sizedPatch(stored.runningAgents),
     changedFiles: sizedPatch(stored.changedFiles),
     background: sizedPatch(stored.background),
@@ -126,6 +129,15 @@ function shownPatch(value: unknown): Partial<ShownValues> {
   const stored: Record<string, unknown> = isRecord(value) ? value : {};
   return stored.shown === "shown" || stored.shown === "hidden"
     ? { shown: stored.shown }
+    : {};
+}
+
+function messageButtonsPatch(
+  value: unknown,
+): Partial<LayoutValues["messageButtons"]> {
+  const position = isRecord(value) ? value.position : undefined;
+  return position === "above" || position === "beside" || position === "below"
+    ? { position }
     : {};
 }
 

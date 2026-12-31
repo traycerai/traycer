@@ -14,7 +14,6 @@ import {
 } from "@/components/diff/diff-content-primitive";
 import { TruncatedBanner } from "./truncated-banner";
 import type { DiffClickToEditAdapter } from "@/components/diff/use-diff-click-to-edit";
-import type { FileEditRuntimeState } from "@/lib/workspace/file-edit-runtime";
 
 interface FileDiffContentProps {
   readonly diff: GitGetFileDiffResponse;
@@ -33,7 +32,6 @@ interface FileDiffContentProps {
     | ((element: HTMLDivElement | null) => void)
     | null;
   readonly onScroll: ((event: UIEvent<HTMLDivElement>) => void) | null;
-  readonly editState?: FileEditRuntimeState | null;
   readonly editStatus?: ReactNode;
   readonly editAdapter?: DiffClickToEditAdapter;
   readonly editSession?: NonNullable<
@@ -48,31 +46,15 @@ interface FileDiffContentProps {
  * parse cache invalidates on file/oid change.
  */
 export function FileDiffContent(props: FileDiffContentProps) {
-  // A changed draft needs a fresh cache scope even if Git still reports
-  // the old OID. An unchanged comparison keeps its expanded context.
+  // Readers can share highlighted lines. Isolate the editor before it can
+  // mutate them, then start fresh on release even if Git still has the old OID.
   const surface = useId();
   const editing = props.editSession !== undefined;
-  const discardedRevision = props.editState?.discardedRevision;
-  const contentRevision = props.editState?.contentRevision;
-  const [session, setSession] = useState({
-    editing,
-    generation: 0,
-    discardedRevision,
-    contentRevision,
-    mount: 0,
-  });
+  const [session, setSession] = useState({ editing, generation: 0 });
   if (session.editing !== editing) {
-    const changed = !editing && session.contentRevision !== contentRevision;
-    const discarded =
-      !editing && session.discardedRevision !== discardedRevision;
     setSession({
       editing,
-      discardedRevision,
-      contentRevision,
-      // Use disk can come from a peer. Remove discarded rows immediately,
-      // but keep the scroll position and expanded lines on ordinary release.
-      mount: discarded ? session.mount + 1 : session.mount,
-      generation: changed ? session.generation + 1 : session.generation,
+      generation: editing ? session.generation : session.generation + 1,
     });
   }
   const stagedOid = props.diff.stagedOid ?? "null";
@@ -104,7 +86,6 @@ export function FileDiffContent(props: FileDiffContentProps) {
         }
       >
         <DiffContentPrimitive
-          key={session.mount}
           patch={props.diff.patch}
           cacheScope={cacheScope}
           mode={props.mode}

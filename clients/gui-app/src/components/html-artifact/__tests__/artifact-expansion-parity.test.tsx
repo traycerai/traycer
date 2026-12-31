@@ -286,8 +286,9 @@ function PickerControl(props: {
 }
 
 function Providers(props: { readonly children: ReactNode }) {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <EpicSessionHostClientContext.Provider value={host.client}>
         <TooltipProvider>{props.children}</TooltipProvider>
       </EpicSessionHostClientContext.Provider>

@@ -184,6 +184,7 @@ import type {
   OrdinalRange,
   TranscriptWindow,
 } from "@/stores/chats/transcript-window";
+import { useVisibleRangeReports } from "@/hooks/chats/use-visible-range-reports";
 import { ChatListHandoff } from "./chat-list-handoff";
 import { needsFreshChatList } from "./chat-pane-transition";
 import type { ChatHistoryFact } from "@traycer/protocol/host/epic/chat-records";
@@ -2177,11 +2178,9 @@ function chatKeyboardScrollAction(
 
 function chatKeyboardScrollDelta(
   scroller: HTMLElement,
-  action: ChatKeyboardScrollAction,
+  action: Exclude<ChatKeyboardScrollAction, "bottom">,
 ): number {
   if (action === "top") return -scroller.scrollTop;
-  if (action === "bottom")
-    return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
   if (action === "page-up") return -scroller.clientHeight;
   if (action === "page-down") return scroller.clientHeight;
   if (action === "space-up" || action === "space-down") {
@@ -4090,6 +4089,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const dependentOmittedRowIds = joinedRowIds;
   const screenOwner =
     transcriptWindow?.screenScope ?? onVisibleOrdinalRangeChange;
+  const { report: reportVisibleRange, reportHeld: reportHeldRange } =
+    useVisibleRangeReports(screenOwner, onVisibleOrdinalRangeChange);
   useLayoutEffect(() => {
     if (visible) return showDrawnScreen(screenOwner, identity.tileInstanceId);
   }, [visible, screenOwner, identity.tileInstanceId]);
@@ -6283,14 +6284,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // then apply this key's deterministic step as the replacement
         // movement. A step that moves the view decides follow at its native
         // `scroll` event, via the latch's geometry observer.
+        const endScrollTop = chatTimelineEndScrollTop(timeline, scroller);
+        const keyEndScrollTop =
+          towardEnd && scrollAction !== "space-down" ? endScrollTop : undefined;
         cancelTimelineLiveFollowForUserNavigation({
           direction: towardEnd ? "toward-end" : "away-from-end",
-          stepPx: chatKeyboardScrollDelta(scroller, scrollAction),
+          stepPx:
+            scrollAction === "bottom"
+              ? endScrollTop - scroller.scrollTop
+              : chatKeyboardScrollDelta(scroller, scrollAction),
+          keyEndScrollTop,
           freezeInFlightScroll: true,
           publishesReaderPosition: true,
         });
         const scrollTopBefore = scroller.scrollTop;
-        const endScrollTop = chatTimelineEndScrollTop(timeline, scroller);
         applyChatKeyboardScroll(scroller, scrollAction, endScrollTop);
         const atIntendedEdge = towardEnd
           ? scrollTopBefore >=
@@ -6304,7 +6311,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // of the slice it is the reader asking for the rows beyond it.
         if (movedNothing) {
           if (towardEnd && resolvedRowSliceRef.current.touchesTail)
-            followLatchRef.current?.noteReaderKeyAtEnd();
+            followLatchRef.current?.noteReaderKeyAtEnd(keyEndScrollTop);
           checkRowSlice(true);
         }
       };
@@ -9877,7 +9884,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           row.ordinal === null ? [] : [row.ordinal],
         );
         if (ordinals.length > 0) {
-          onVisibleOrdinalRangeChange({
+          reportVisibleRange({
             fromOrdinal: Math.min(...ordinals),
             toOrdinal: Math.max(...ordinals) + 1,
           });
@@ -10291,7 +10298,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       rowIndex: number,
     ): void => {
       if (parkColdRow(row)) return;
-      onVisibleOrdinalRangeChange({
+      reportVisibleRange({
         fromOrdinal: row.ordinal,
         toOrdinal: row.ordinal + 1,
       });
@@ -10376,7 +10383,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     landOnFold,
     listRows,
     placeColdRestore,
-    onVisibleOrdinalRangeChange,
+    reportVisibleRange,
     rawSavedTabState,
     restoreSavedPosition,
     revealRowInSlice,
@@ -10704,7 +10711,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               : { token: picture.token, key },
           );
         }
-        onVisibleOrdinalRangeChange(picture.demand);
+        reportVisibleRange(picture.demand);
         return;
       }
       rememberScreenRef.current();
@@ -10736,7 +10743,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         published: effectiveRange,
         extended: !sameOrdinalRange(baseRange, effectiveRange),
       };
-      onVisibleOrdinalRangeChange(effectiveRange);
+      reportVisibleRange(effectiveRange);
       const top = currentRows.at(topIndex);
       onTopMessageChangeRef.current?.(
         top?.kind === "hydrated" ? top.model.id : null,
@@ -10751,7 +10758,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       checkRowSlice(false);
     },
-    [checkRowSlice, onVisibleOrdinalRangeChange, setMovedReader, visibleDemand],
+    [checkRowSlice, reportVisibleRange, setMovedReader, visibleDemand],
   );
 
   const usedDrawnScreen = useRef(false);
@@ -10779,7 +10786,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       else scheduleUnreadChipSync(undefined);
     }
     if (heldScreen) {
-      onVisibleOrdinalRangeChange(heldScreen.demand);
+      reportHeldRange(heldScreen.demand, transcriptWindow);
       return;
     }
     if (last === null) return;
@@ -10842,7 +10849,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       published: effectiveRange,
       extended,
     };
-    onVisibleOrdinalRangeChange(effectiveRange);
+    reportVisibleRange(effectiveRange);
   }, [
     mayExtendRange,
     visibleDemand,
@@ -10859,7 +10866,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     lineEnds,
     listIndex,
     listRows,
-    onVisibleOrdinalRangeChange,
+    reportHeldRange,
+    reportVisibleRange,
     resolvedRowSlice.start,
     transcriptWindow,
   ]);
@@ -11590,9 +11598,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                     <div className="contents max-md:hidden">
                       <ChatTurnMinimap
                         ref={minimapHotspotRef}
-                        rows={chatRows}
+                        rows={projectedRows}
+                        picture={heldScreen?.rows ?? null}
                         activity={
-                          activityTargets.size && !heldScreen
+                          activityTargets.size
                             ? {
                                 source: unfoldedChatRows,
                                 opened: openedActivity,

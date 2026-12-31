@@ -1287,8 +1287,12 @@ export function useChatMessageActions(
   // clear that turn's answer.
   useEffect(() => {
     const awaiting = awaitingScopeRef.current;
-    if (awaiting === null || revertScopeLoading) return;
-    if (canModifyMessages && sendWaits) return;
+    if (awaiting === null) return;
+    if (!canModifyMessages) {
+      awaitingScopeRef.current = null;
+      return;
+    }
+    if (revertScopeLoading || sendWaits) return;
     awaitingScopeRef.current = null;
     if (activeInlineEdit?.sessionId !== awaiting.sessionId) return;
     if (currentLiveInlineEdit()?.revision !== awaiting.revision) return;

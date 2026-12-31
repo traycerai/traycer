@@ -411,7 +411,6 @@ function SideFillableMember(
     "aria-label": unavailable ? label : "Choose a view for this split side",
     "data-testid": `split-tab-placeholder-${side}`,
     onClick: focusSide,
-    onFocus: focusSide,
     onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();

@@ -553,6 +553,8 @@ export function AppFrameComposerStack({
   );
 }
 
+const MESSAGE_QUEUE = "messageQueue" as const;
+
 /**
  * The dock, split the way the canvas splits it.
  *
@@ -565,9 +567,16 @@ function AppFrameDock({ values, arrangement }: AppFrame): ReactNode {
   const shown = arrangement.dock.filter(
     (regionId) => values[regionId].shown === "shown",
   );
-  const rows = shown.filter((regionId) => values[regionId].size === "full");
-  const chips = shown.filter((regionId) => values[regionId].size === "chip");
-  if (rows.length === 0 && chips.length === 0) return null;
+  const queueFolded = values.messageQueue.size === "chip";
+  const memberRows = shown.filter(
+    (regionId) => values[regionId].size === "full",
+  );
+  const memberChips = shown.filter(
+    (regionId) => values[regionId].size === "chip",
+  );
+  // The Message queue's fixed place: the last row, or the first chip.
+  const rows = queueFolded ? memberRows : [...memberRows, MESSAGE_QUEUE];
+  const chips = queueFolded ? [MESSAGE_QUEUE, ...memberChips] : memberChips;
   return (
     <div
       data-testid="app-frame-dock"

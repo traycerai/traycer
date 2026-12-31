@@ -85,8 +85,9 @@ function Harness(props: {
   readonly alwaysShowSearch: boolean;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <PickerPopover open={open} onOpenChange={setOpen}>
         <PickerPopoverTrigger asChild>
           <Button type="button">Open picker</Button>

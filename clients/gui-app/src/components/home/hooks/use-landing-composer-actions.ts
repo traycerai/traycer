@@ -1,4 +1,10 @@
+import {
+  awaitsPlacement,
+  placementDrain,
+  useAwaitsPlacement,
+} from "@/lib/query/placement-read";
 import type { EpicViewTab } from "@/stores/epics/canvas/types";
+import type { LandingCallSubmission } from "@/stores/voice/voice-session-store";
 import {
   deliverStartPageOpening,
   markStartPageSending,
@@ -26,7 +32,7 @@ import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
+import { type Query, useQueryClient } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import {
@@ -317,6 +323,7 @@ export interface LandingComposerSubmitArgs {
   /** The caller-owned draft; null creates one before the exact attempt starts. */
   readonly draftId: string | null;
   readonly onCreated?: ((epicId: string) => void) | undefined;
+  readonly call?: LandingCallSubmission | undefined;
   readonly editor: ComposerPromptEditorHandle | null;
   /**
    * The composer's loaded command catalog, or null when it has not loaded.
@@ -351,8 +358,31 @@ export interface LandingComposerSubmitArgs {
   readonly stagedIssueCurrent?: (() => boolean) | undefined;
 }
 
+/** A dispatch can succeed before the create itself settles. */
+function observeLandingCallSubmission(
+  runtime: DraftRuntime,
+  call: LandingCallSubmission | undefined,
+): LandingCallSubmission | undefined {
+  if (call === undefined) return undefined;
+  const stop = runtime.store.subscribe((state) => {
+    if (state.isSubmitting) return;
+    stop();
+    call.opened(null);
+  });
+  return {
+    ...call,
+    opened: (chat) => {
+      stop();
+      call.opened(chat);
+    },
+  };
+}
+
 function stagedSubmissionCurrent(args: LandingComposerSubmitArgs): boolean {
-  return args.stagedCurrent?.() ?? true;
+  return (
+    (args.stagedCurrent?.() ?? true) &&
+    (args.call?.empty !== true || args.call.current())
+  );
 }
 
 /** The editor and runtime a staged Send's create starts from, or `null` once it may not start. */
@@ -1054,6 +1084,27 @@ interface PreparedLandingSubmissionInput extends FinalizeLandingSubmissionInput 
   readonly files: SuppliedFiles;
 }
 
+/** The message the host gets and its hash-only handoff share a normalizer. */
+function prepareLandingContent(input: PreparedLandingSubmissionInput) {
+  const { args, resolvedContent, hashOnlyContent, files } = input;
+  const emptyCall = args.call?.empty === true;
+  const submittedContent = emptyCall
+    ? null
+    : sendableOrTold(
+        buildSubmittedChatJSONContent(resolvedContent, args.slashCatalog),
+        files,
+      );
+  if (!emptyCall && submittedContent === null) return null;
+  return {
+    submittedContent,
+    emptyCall,
+    handoffContent: buildSubmittedChatJSONContent(
+      hashOnlyContent,
+      args.slashCatalog,
+    ),
+  };
+}
+
 interface FinalizeLandingSubmissionInput {
   /** What the HOST receives: image hashes inlined back to base64. */
   readonly resolvedContent: JsonContent;
@@ -1128,6 +1179,24 @@ function createIssueCheck(
     return stop === null;
   };
 }
+
+// A press can arrive from the last render before the owner reset. Follow
+// the replacement fetch even when the previous retryer already fulfilled.
+function pendingOwnerRead(
+  query: Query<HostOwnership>,
+): Promise<unknown> | undefined {
+  const retiring = placementDrain(query);
+  if (retiring) return retiring.then(() => pendingOwnerRead(query));
+  if (awaitsPlacement(query))
+    return query.fetch(undefined, { cancelRefetch: false });
+  if (
+    query.state.status === "pending" &&
+    query.state.fetchStatus === "fetching"
+  )
+    return query.promise;
+  return undefined;
+}
+
 /**
  * Composes host mutations + store writes + navigation behind two stable
  * callbacks. Identities change only when the underlying mutation handles,
@@ -1211,6 +1280,7 @@ export function useLandingComposerActions(
       const readOwner = (): LandingOwnerTeam | null => {
         if (query.state.error instanceof SupersededAuthEraError)
           throw query.state.error;
+        if (awaitsPlacement(query)) throw new SupersededAuthEraError();
         const owner = query.state.data?.owner ?? null;
         if (owner?.kind !== "team") return null;
         return {
@@ -1223,12 +1293,9 @@ export function useLandingComposerActions(
         };
       };
       // A submit may hold a null owner from the render before this read settled.
-      if (
-        query.state.status === "pending" &&
-        query.state.fetchStatus === "fetching" &&
-        query.promise !== undefined
-      ) {
-        return query.promise
+      const pending = pendingOwnerRead(query);
+      if (pending) {
+        return pending
           .catch((error: unknown) => {
             if (error instanceof SupersededAuthEraError) throw error;
           })
@@ -1261,17 +1328,15 @@ export function useLandingComposerActions(
       const query = localOwnerQuery(hostId);
       if (query === undefined) return directoryHostOwner(hostId);
       const read = (): IntroHostOwner => {
+        if (awaitsPlacement(query)) return UNKNOWN_HOST_OWNER;
         const owner = query.state.data?.owner;
         return query.state.status === "success" && owner !== undefined
           ? owner
           : UNKNOWN_HOST_OWNER;
       };
-      if (
-        query.state.status === "pending" &&
-        query.state.fetchStatus === "fetching" &&
-        query.promise !== undefined
-      ) {
-        return query.promise.then(read, () => UNKNOWN_HOST_OWNER);
+      const pending = pendingOwnerRead(query);
+      if (pending) {
+        return pending.then(read, () => UNKNOWN_HOST_OWNER);
       }
       return read();
     },
@@ -1503,6 +1568,7 @@ export function useLandingComposerActions(
         }
         return createEpicMutateAsync({
           ...request,
+          restoreBindingSeed: seedBindings,
           ...(pending?.intentOpening ? { openingIntent: true as const } : {}),
           ...(input.deadline === null ? {} : { deadline: input.deadline }),
           ...(input.deadlineOwnsOutcome
@@ -1546,12 +1612,6 @@ export function useLandingComposerActions(
             }
             return response;
           }
-          // Re-assert the seed after success to overwrite a racing first fetch
-          // that returned `[]` before the host's warm-slot create seed landed
-          // (no flicker). `useEpicCreateForClient`'s invalidation then
-          // reconciles to the host's truth, including later removals, so the
-          // chip can't get stuck showing removed folders.
-          seedBindings();
           // UNHELD ONLY. A held entry has to survive its own response: the hold
           // was established at submit and `onSuccess` armed its timer before
           // this arm runs, so an unconditional delete here would leave nothing
@@ -1587,7 +1647,7 @@ export function useLandingComposerActions(
   // across both paths.
   const finalizePreparedSubmission = useCallback(
     (input: PreparedLandingSubmissionInput, launch: NewChatLaunch) => {
-      const { resolvedContent, text, args, workspaceContext, attempt } = input;
+      const { text, args, workspaceContext, attempt } = input;
       const startable = startablePreparedSubmission(args, attempt);
       if (startable === null) {
         draftRuntimeRegistry.complete(attempt);
@@ -1597,22 +1657,12 @@ export function useLandingComposerActions(
       const { toolbar } = args;
       const { editor, runtime } = startable;
 
-      const submittedContent = sendableOrTold(
-        buildSubmittedChatJSONContent(resolvedContent, args.slashCatalog),
-        input.files,
-      );
-      if (submittedContent === null) {
+      const prepared = prepareLandingContent(input);
+      if (prepared === null) {
         draftRuntimeRegistry.complete(attempt);
         return;
       }
-      // The same document the host gets, but hash-only — for the handoff entry,
-      // which is persisted and roots those bytes against GC. Built through the
-      // SAME normalizer so the two can only differ in the image payload, never
-      // in the slash-command chip or any other structural rewrite.
-      const handoffContent = buildSubmittedChatJSONContent(
-        input.hashOnlyContent,
-        args.slashCatalog,
-      );
+      const { submittedContent, handoffContent, emptyCall } = prepared;
       const profile = useAuthStore.getState().profile;
 
       const { settings } = launch;
@@ -1667,13 +1717,16 @@ export function useLandingComposerActions(
         const now = Date.now();
         const userId = profile?.userId ?? null;
         const sentTask = { epicId, chatId, hostId: activeHostId, userId };
-        const initialMessage =
-          userId !== null
+        const makeInitialMessage = (
+          user: string | null,
+          content: SendableMessage["content"] | null,
+        ) =>
+          user !== null && content !== null
             ? {
                 messageId,
                 clientActionId,
-                content: submittedContent,
-                sender: { type: "user" as const, userId },
+                content,
+                sender: { type: "user" as const, userId: user },
                 settings,
                 accountContext,
                 // The machine this composer runs on, NOT `activeHostId` (where
@@ -1694,6 +1747,7 @@ export function useLandingComposerActions(
         // The task and its first chat are stored untitled; the displayed
         // labels are derived at render via `epicDisplayTitle`, and the host
         // generates their titles.
+        const initialMessage = makeInitialMessage(userId, submittedContent);
         const epicTitle = "";
         const chatTitle = "";
         const confirmedAccountId = confirmedLandingSendAccount(
@@ -1815,6 +1869,10 @@ export function useLandingComposerActions(
           const reservedTab =
             landed !== null && landed.ids.tabId === tabId ? landed.tab : null;
           try {
+            args.call?.opened({
+              target: { epicId, chatId, hostId: activeHostId },
+              emptySettings: emptyCall ? settings : null,
+            });
             placeAnsweredEpic(settlement, reservedTab);
           } finally {
             runtime.pendingTask.settleLanded();
@@ -1928,7 +1986,9 @@ export function useLandingComposerActions(
           );
         };
 
-        const ownsDeadline = landingSendHasDeadline(initialMessage !== null);
+        const ownsDeadline = landingSendHasDeadline(
+          emptyCall || initialMessage !== null,
+        );
         // The deadline starts once the create's content is final, after any
         // upload, and only for a desktop first message, as main stamps it.
         const deadline = ownsDeadline ? startLandingSendDeadline(now) : null;
@@ -2182,6 +2242,7 @@ export function useLandingComposerActions(
               );
             };
             const prepareHandoff = (): boolean => {
+              if (emptyCall) return true;
               if (!negotiatedOpening)
                 return savedInitialChatHandoff(taskEnvironment, undefined);
               if (intentOpening) {
@@ -3145,7 +3206,8 @@ export function useLandingComposerActions(
       const hasAttachments =
         containsImageAtoms(editorContent) ||
         containsFileAttachments(editorContent);
-      if (text.trim().length === 0 && !hasAttachments) return false;
+      const empty = text.trim().length === 0 && !hasAttachments;
+      if (empty !== (args.call?.empty === true)) return false;
       const draftId = ensureSubmissionDraft(
         args.draftId,
         editorContent,
@@ -3175,6 +3237,7 @@ export function useLandingComposerActions(
         },
       );
       if (attempt === null) return false;
+      const call = observeLandingCallSubmission(runtime, args.call);
       releaseAttemptUpload = () => {
         if (submissionInFlightRef.current === attempt.id) {
           submissionInFlightRef.current = null;
@@ -3185,6 +3248,7 @@ export function useLandingComposerActions(
       runtime.pendingTask.attach(attempt, hostId);
       const exactArgs = {
         ...args,
+        call,
         draftId,
         originalEpoch,
         ...storage,
@@ -4072,6 +4136,12 @@ export function useLandingComposerActions(
     [queryClient],
   );
 
+  const awaitingOwner = useAwaitsPlacement(
+    localHostId === null ? undefined : localOwnerQuery(localHostId),
+  );
+  const ownerReadPending =
+    (awaitingOwner && !localOwnership.isError) ||
+    (localOwnership.fetchStatus === "fetching" && localOwnership.isPending);
   return useMemo(
     () => ({
       resolveOwnerForCreate,
@@ -4089,8 +4159,7 @@ export function useLandingComposerActions(
         preparing !== null ||
         supplyingAttemptId !== null,
       retryingActionId: preparing?.retryActionId ?? null,
-      ownerReadPending:
-        localOwnership.isPending && localOwnership.fetchStatus === "fetching",
+      ownerReadPending,
     }),
     [
       admitIntroDraft,
@@ -4099,8 +4168,7 @@ export function useLandingComposerActions(
       preparing,
       supplyingAttemptId,
       createEpic.isPending,
-      localOwnership.fetchStatus,
-      localOwnership.isPending,
+      ownerReadPending,
       resolveOwnerForCreate,
       placementAdmitsTask,
       startTaskOnStagedSandbox,
