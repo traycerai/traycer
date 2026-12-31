@@ -442,6 +442,7 @@ import {
 } from "@/hooks/composer/use-workspace-mention-roots";
 import {
   type CopyOwnerRead,
+  legacyOwnerBaseline,
   useChatTileSessionBinding,
   useOwnerStreamVerdict,
   useRecordTileSession,
@@ -1542,17 +1543,21 @@ function useChatTileTranscript(
   const shownArrival = useShownArrival(tile, opensForDropped, arriving, handle);
   const streamEvidence = useChatTileStreamEvidence(handle, servingKey);
   function attachmentInput() {
+    const baseline =
+      routedPoolState === "legacy"
+        ? legacyOwnerBaseline(ownerHandle, ownerRead)
+        : ownerVerdict === "snapshot";
+    const endpoint = row?.kind === "local" && !!row.websocketUrl;
     const attachment = localAttachmentMode(
       hostId,
       tile.parked || hostRefuses || hostCannotOpen,
-      routedPoolState === "legacy"
-        ? shown.binding?.servingHostId === hostId &&
-            streamEvidence.connectionStatus === "open"
-        : ownerVerdict === "snapshot",
-      row?.kind === "local" && !!row.websocketUrl,
+      baseline,
+      endpoint,
     );
     return attachment === "waiting"
       ? {
+          endpoint,
+          baseline,
           shown: shown.binding?.servingHostId,
           routed: routedPoolState,
           enabled: ownerEnabled,

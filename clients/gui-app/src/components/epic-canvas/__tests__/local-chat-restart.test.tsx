@@ -25,6 +25,7 @@ import {
   publishPoolDirectoryChange,
   chatTileTestTree,
 } from "./chat-tile-test-support";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import * as transcript from "@/lib/chats/transcript-index-to-open";
 import { SelectionAuthorityChannels } from "../../../../../desktop/src/ipc-contracts/ipc-channels";
 import {
@@ -341,7 +342,9 @@ function frame(
 function scenarioFlags(scenario: string) {
   const missing = scenario === "missing",
     booting = scenario === "booting",
-    stalled = ["stalled", "twin", "window", "unmount"].includes(scenario);
+    stalled = ["stalled", "twin", "window", "unmount", "signout"].includes(
+      scenario,
+    );
   const idle =
     missing || booting || ["idle", "mismatch", "flap"].includes(scenario);
   return {
@@ -385,6 +388,10 @@ describe("open local chat through a host replacement", () => {
     ["legacy", "missing"],
     ["legacy", "booting"],
     ["legacy", "slow"],
+    ["legacy", "untagged"],
+    ["legacy", "delayed"],
+    ["legacy", "signout"],
+    ["legacy", "early-clear"],
     ["legacy", "cancel"],
     ["legacy", "flap"],
   ] as const)("%s, %s", async (lane, scenario) => {
@@ -437,7 +444,21 @@ describe("open local chat through a host replacement", () => {
       directoryEntryHostId: HOST_ID,
     });
     poolComposerActionsTestState.directoryEntry = row;
-    const hosts = [fleetHost(HOST_ID, "local"), fleetHost(other, "remote")];
+    const access = vi.spyOn(
+      SelectionAuthorityEngineImpl.prototype,
+      "emittedLocalLease",
+      "get",
+    );
+    const hosts =
+      scenario === "healthy"
+        ? [
+            fleetHost(other, "remote"),
+            ...Array.from({ length: 30 }, (_, i) =>
+              fleetHost("extra" + i, "remote"),
+            ),
+            fleetHost(HOST_ID, "local"),
+          ]
+        : [fleetHost(HOST_ID, "local"), fleetHost(other, "remote")];
     let losing = false;
     const ensure = Promise.withResolvers<{ ok: true }>();
     const ensureReady = vi.fn(() =>
@@ -546,6 +567,9 @@ describe("open local chat through a host replacement", () => {
         subscribeEndpointChange: (listener) =>
           MOCK_HOST_DIRECTORY.onChange(listener).dispose,
       });
+    let delayOpen = false;
+    const untagged = ["untagged", "delayed"].includes(scenario);
+    const slow = untagged || scenario === "slow";
     let beforePrimaryWrite = true;
     const poolOpens: WireOpen[] = [];
     poolComposerActionsTestState.openTransport.mockImplementation((hostId) => {
@@ -610,12 +634,14 @@ describe("open local chat through a host replacement", () => {
                   : frame(MuxFrameType.STREAM_FRAME, id, snapshot),
               );
             if (returned && scenario === "unanswered") return;
-            if (scenario === "slow") setTimeout(answer, 6100);
+            if (slow) setTimeout(answer, 6100);
             else if (returned) setTimeout(answer, 1500);
             else queueMicrotask(answer);
           };
           const sendAck = (ack: () => void) => {
-            if (returned && Date.now() - start < 1330) setTimeout(ack, 300);
+            if (delayOpen) setTimeout(ack, 5400);
+            else if (returned && Date.now() - start < 1330)
+              setTimeout(ack, 300);
             else queueMicrotask(ack);
           };
           this.onTextSend = (data) => {
@@ -699,6 +725,36 @@ describe("open local chat through a host replacement", () => {
       }
       return seed;
     }
+    function beginEnsure() {
+      act(() =>
+        emitMutation({
+          mutation: {
+            kind: "ensure",
+            startedAt: new Date().toISOString(),
+            progress: null,
+          },
+        }),
+      );
+    }
+    function clearEnsure() {
+      act(() => emitMutation({ mutation: null }));
+    }
+    if (scenario === "early-clear") {
+      beginEnsure();
+      await advanceLegendListTime(0);
+      expect(main("lease").at(-1)).toMatchObject({
+        busy: true,
+        mutation: "ensure",
+      });
+      clearEnsure();
+      await advanceLegendListTime(0);
+      expect(main("mutation cleared").at(-1)).toMatchObject({
+        busy: false,
+        lease: authority.snapshot().leases.find((l) => l.hostId === HOST_ID)
+          ?.status,
+      });
+      return;
+    }
     const seed = await seedSessions();
     onTestFinished(() => seed.close());
     type AppStream = ContextType<typeof StreamRuntimeContext>;
@@ -726,7 +782,7 @@ describe("open local chat through a host replacement", () => {
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
       }),
       true,
-      { ...CHAT_ARTIFACT, ownerUserId: owner },
+      untagged ? CHAT_ARTIFACT : { ...CHAT_ARTIFACT, ownerUserId: owner },
     );
     function WithAppStream() {
       const base = useFixtureBinding();
@@ -765,22 +821,69 @@ describe("open local chat through a host replacement", () => {
     // answer is held so the second writer survives the outage.
     if (scenario === "window")
       vi.spyOn(transcript, "transcriptIndexToOpen").mockReturnValue("detailed");
+    delayOpen = scenario === "delayed";
     const mounted = render(<WithAppStream />);
     await advanceLegendListTime(0);
     const lastSocket = FakeNativeWebSocket.instances[0];
     await advanceLegendListTime(0);
-    if (scenario === "slow") {
+    function loseReaders() {
+      losing = true;
+      act(() => {
+        for (const socket of FakeNativeWebSocket.instances)
+          if (socket !== lastSocket && !socket.closed)
+            socket.fireClose(1006, "test");
+      });
+    }
+    async function checkFirstOpen() {
       await advanceLegendListTime(5200);
       expect(waits()).toMatchObject([
-        { elapsedMs: 5000, present: true, lane: "legacy" },
+        {
+          elapsedMs: 5000,
+          baseline: false,
+          baselineSeenThisMount: false,
+          present: true,
+          ...(untagged ? { routed: "legacy" } : {}),
+        },
       ]);
       expect(attached()).toEqual([]);
-      await advanceLegendListTime(1200);
+      if (delayOpen) {
+        expect(writes).toHaveLength(0);
+        await advanceLegendListTime(1200);
+      }
+      const state = registry
+        .__getChatSessionRegistryForTests()
+        .peek(EPIC_ID, CHAT_ARTIFACT.id, HOST_ID)
+        ?.store.getState();
+      expect(state).toMatchObject({
+        connectionStatus: "open",
+        snapshotLoaded: false,
+      });
+      expect(writes).toHaveLength(1);
+      expect(attached()).toEqual([]);
+      await advanceLegendListTime(6100);
       expect(attached()).toMatchObject([
-        { tile: waits()[0]?.tile, lane: "legacy" },
+        {
+          tile: waits()[0]?.tile,
+          lane: "legacy",
+          elapsedMs: delayOpen ? 11500 : 6100,
+          baselineSeenThisMount: true,
+        },
       ]);
-      return;
+      // Keep this mount and endpoint. A later disconnect is distinguishable
+      // from its slow initial open, even on the untagged route.
+      loseReaders();
+      await advanceLegendListTime(5100);
+      expect(waits()).toMatchObject([
+        { baselineSeenThisMount: false },
+        {
+          tile: waits()[0]?.tile,
+          baselineSeenThisMount: true,
+          elapsedMs: 5000,
+        },
+      ]);
+      expect(attached()).toHaveLength(1);
     }
+    if (slow) return checkFirstOpen();
     const controller = getEpicSessionController();
     const task = () =>
       controller.readTabSnapshot(EPIC_ID, EPIC_ID).sessionHostId;
@@ -822,41 +925,57 @@ describe("open local chat through a host replacement", () => {
       .__getChatSessionRegistryForTests()
       .peek(EPIC_ID, CHAT_ARTIFACT.id, HOST_ID);
     if (scenario === "cancel") return checkCancellations(waits, attached);
-    if (scenario === "healthy") {
-      // An authority-initiated ensure keeps the live local lease ready
-      // through its own mutation. A clear still needs a diagnostic.
-      expect(ensureReady).toHaveBeenCalledTimes(1);
+    async function checkHealthy() {
+      // Keep the local entry last. A change to another lease publishes one
+      // local projection without a fleet search or a live-session walk.
+      const before = access.mock.calls.length;
       const prior = main("lease").length;
       const scans = authority.scans.mock.calls.length;
       act(() =>
-        emitMutation({
-          mutation: {
-            kind: "ensure",
-            startedAt: new Date().toISOString(),
-            progress: null,
-          },
-        }),
+        relay.sessionEstablished(
+          "extra1",
+          "remote-sibling",
+          "remote-relay",
+          null,
+        ),
       );
+      await advanceLegendListTime(0);
+      expect(access.mock.calls.length - before).toBe(1);
+      expect(authority.scans).toHaveBeenCalledTimes(scans);
+      // A live local lease stays ready through the authority's own ensure.
+      expect(ensureReady).toHaveBeenCalledTimes(1);
+      beginEnsure();
       await advanceLegendListTime(100);
-      act(() => emitMutation({ mutation: null }));
+      clearEnsure();
       expect(main("lease")).toHaveLength(prior);
       expect(main("mutation cleared")).toMatchObject([
-        { mutation: "ensure", busyMs: 100, ready: true, lease: "ready" },
+        {
+          mutation: "ensure",
+          busy: false,
+          busyMs: 100,
+          ready: true,
+          lease: "ready",
+        },
       ]);
       expect(authority.scans).toHaveBeenCalledTimes(scans + 1);
+      for (let i = 0; i < 24; i++) {
+        beginEnsure();
+        clearEnsure();
+      }
+      expect(main("mutation cleared")).toHaveLength(12);
+      expect(authority.scans).toHaveBeenCalledTimes(scans + 12);
       ensure.resolve({ ok: true });
       await advanceLegendListTime(65000);
+      expect(main("mutation cleared suppressed")).toMatchObject([
+        { busy: false, suppressed: 13 },
+      ]);
       expect(waits()).toEqual([]);
       expect(attached()).toEqual([]);
-      return;
     }
+    if (scenario === "healthy") return checkHealthy();
     losing = true;
     await advanceLegendListTime(5800);
-    act(() => {
-      for (const socket of FakeNativeWebSocket.instances)
-        if (socket !== lastSocket && !socket.closed)
-          socket.fireClose(1006, "test");
-    });
+    loseReaders();
 
     let served = 0,
       answered = 0;
@@ -1029,6 +1148,15 @@ describe("open local chat through a host replacement", () => {
           act(() => emitMutation({ mutation: null }));
           await step(0);
           if (scenario === "unmount") mounted.unmount();
+          if (scenario === "signout")
+            act(() => {
+              useAuthStore.setState({
+                status: "signed-out",
+                profile: null,
+                contextMetadata: null,
+              });
+              registry.disposeAllChatSessions();
+            });
           if (scenario === "flap") {
             // Keep the first ready lease from reopening the chat and
             // supplying a permanent second session during this sequence.
@@ -1068,7 +1196,7 @@ describe("open local chat through a host replacement", () => {
         expect(JSON.stringify(line)).not.toContain(HOST_ID);
         expect(JSON.stringify(line)).not.toContain(CHAT_ARTIFACT.id);
       }
-      if (scenario === "unmount") {
+      if (["unmount", "signout"].includes(scenario)) {
         expect(lines.every((line) => Number(line.elapsedMs) < 20000)).toBe(
           true,
         );
@@ -1076,7 +1204,9 @@ describe("open local chat through a host replacement", () => {
         return;
       }
       if (scenario === "flap") {
-        expect(main("lease suppressed")).toMatchObject([{ suppressed: 28 }]);
+        expect(main("lease suppressed")).toMatchObject([
+          { busy: false, suppressed: 28 },
+        ]);
         // The silent-loss transition belongs to the next minute.
         expect(main("lease").slice(12)).toMatchObject([{ lease: "dead" }]);
         expect(authority.scans.mock.calls.length).toBe(
@@ -1086,7 +1216,13 @@ describe("open local chat through a host replacement", () => {
       }
       function checkDelivery() {
         const ready = required(main("lease").at(-1));
-        expect(ready).toMatchObject({ lease: "ready", ready: true, legacy: 1 });
+        expect(ready).toMatchObject({
+          lease: "ready",
+          ready: true,
+          legacy: 1,
+          busy: false,
+          mutation: "ensure",
+        });
         expect(Number(ready.emittedRevision)).toBeGreaterThan(
           Number(last.appliedRevision),
         );
@@ -1095,7 +1231,11 @@ describe("open local chat through a host replacement", () => {
       }
       if (scenario === "mismatch") return checkDelivery();
       function checkIdle() {
-        expect(lines.map((l) => l.elapsedMs)).toEqual([5000, 20000, 60000]);
+        expect(lines.map((l) => l.elapsedMs)).toEqual(
+          missing || booting
+            ? [5000, 20000, 60000]
+            : [5000, 5000, 20000, 60000],
+        );
         expect(clear).toMatchObject({ live: 0, ready: false });
         expect(last).toMatchObject({
           present: false,
@@ -1122,10 +1262,10 @@ describe("open local chat through a host replacement", () => {
       function checkUnanswered() {
         expect(writes).toEqual([{ lane: "mux", at: 1330 }]);
         expect(lines[1]).toMatchObject({
-          elapsedMs: 20000,
+          elapsedMs: 5000,
           lane: "mux",
           present: true,
-          sendAgoMs: 3070,
+          sendAgoMs: 3670,
           priorGeneration: handle?.sessionGeneration,
           disposal: "warm-overflow",
           ownerProbeReady: true,
@@ -1150,9 +1290,11 @@ describe("open local chat through a host replacement", () => {
       }
       if (stalled) return checkStalled();
       expect(writes).toHaveLength(1);
-      expect(attached()).toMatchObject([
-        { tile: last.tile, lane: writes[0]?.lane },
-      ]);
+      // The missing endpoint's wait cannot claim the replacement's fast baseline.
+      expect(attached()).toEqual([]);
+      // The fixture remounts the tile when the last local reader leaves.
+      // The new mount has never seen the original baseline.
+      expect(last.baselineSeenThisMount).toBe(false);
     }
     checkResults();
   });
@@ -1173,8 +1315,8 @@ async function checkCancellations(
   for (const change of [
     { parked: true },
     { refused: true },
-    { endpoint: false },
     { owner: "second" },
+    { endpoint: false },
   ]) {
     const count = waits().length;
     const hook = renderHook(
@@ -1191,6 +1333,8 @@ async function checkCancellations(
           null,
           mode === "waiting"
             ? {
+                endpoint: input.endpoint,
+                baseline: input.baseline,
                 shown: undefined,
                 routed: "ready",
                 enabled: true,
@@ -1207,10 +1351,27 @@ async function checkCancellations(
     );
     await advanceLegendListTime(5100);
     expect(waits()).toHaveLength(count + 1);
-    hook.rerender({ ...initial, ...change, baseline: true });
+    if (change.endpoint === false) {
+      hook.rerender({ ...initial, endpoint: false });
+      await advanceLegendListTime(1000);
+      hook.rerender({ ...initial, baseline: true });
+    } else hook.rerender({ ...initial, ...change, baseline: true });
     await advanceLegendListTime(61000);
     expect(attached()).toEqual([]);
     expect(waits()).toHaveLength(count + 1);
+    if (change.endpoint === false) {
+      hook.rerender({ ...initial, endpoint: false });
+      await advanceLegendListTime(61000);
+      hook.rerender(initial);
+      await advanceLegendListTime(61000);
+      expect(
+        waits()
+          .slice(count + 1)
+          .map((l) => l.elapsedMs),
+      ).toEqual([5000, 20000, 60000, 5000, 20000, 60000]);
+      hook.rerender({ ...initial, baseline: true });
+      expect(attached()).toMatchObject([{ elapsedMs: 61000 }]);
+    }
     hook.unmount();
   }
 }

@@ -22,7 +22,6 @@ import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 import { app } from "electron";
 import {
   leaseEquals,
-  type HostLeaseSnapshot,
   fleetConfirmsHostAbsent,
   parseSelectionAttachRequest,
   parseSelectionAttachSeq,
@@ -359,20 +358,38 @@ function localLeaseLog(
   engine: SelectionAuthorityEngineImpl,
   outage: DesktopLocalHostOutageSignal,
 ) {
-  let revision: number | undefined;
-  let previous: HostLeaseSnapshot | undefined;
-  let until = 0,
-    lines = 0,
-    suppressed = 0;
+  let previous = engine.emittedLocalLease;
+  let until = 0;
+  const lease = { lines: 0, suppressed: 0 };
+  const clear = { lines: 0, suppressed: 0 };
   let timer: NodeJS.Timeout | undefined;
   function flush() {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
-    if (suppressed)
-      log.info("[selection-authority] local lease suppressed", { suppressed });
-    suppressed = 0;
+    if (lease.suppressed)
+      log.info("[selection-authority] local lease suppressed", {
+        busy: outage.inExpectedOutage(),
+        suppressed: lease.suppressed,
+      });
+    if (clear.suppressed)
+      log.info("[selection-authority] local mutation cleared suppressed", {
+        busy: outage.inExpectedOutage(),
+        suppressed: clear.suppressed,
+      });
+    lease.lines = clear.lines = 0;
+    lease.suppressed = clear.suppressed = 0;
   }
-  function write(message: string) {
+  function write(message: string, counter: typeof lease) {
+    const now = Date.now();
+    if (now >= until) {
+      flush();
+      until = now + 60000;
+    }
+    if (++counter.lines > 12) {
+      counter.suppressed++;
+      timer ??= setTimeout(flush, until - now);
+      return;
+    }
     const rpcCounts = { rpc: 0, legacy: 0, mux: 0, other: 0 };
     const local = engine.visitLocalSessions((id, kind) => {
       if (kind !== "local-ws") rpcCounts.other++;
@@ -381,11 +398,12 @@ function localLeaseLog(
       else if (id.startsWith("remote-")) rpcCounts.mux++;
       else rpcCounts.other++;
     });
-    const now = Date.now();
+    const busy = outage.inExpectedOutage();
     const start = Date.parse(outage.mutationStarted ?? "");
-    const end = outage.inExpectedOutage() ? now : outage.lastClear;
+    const end = busy ? now : outage.lastClear;
     log.info(message, {
-      emittedRevision: revision ?? "unknown",
+      emittedRevision: engine.emittedLeasesRevision ?? "unknown",
+      busy,
       lease: previous?.status ?? "missing",
       ready: previous?.status === "ready",
       live: local
@@ -411,29 +429,17 @@ function localLeaseLog(
     });
   }
   outage.afterClear = () =>
-    write("[selection-authority] local mutation cleared");
+    write("[selection-authority] local mutation cleared", clear);
   return {
-    batch(next: number, leases: readonly HostLeaseSnapshot[]) {
-      revision = next;
-      const local = leases.find((l) => l.hostId === engine.localHostIdForLog);
+    batch() {
+      const local = engine.emittedLocalLease;
       if (
         local === previous ||
         (local && previous && leaseEquals(local, previous))
       )
         return;
       previous = local;
-      const now = Date.now();
-      if (now >= until) {
-        flush();
-        until = now + 60000;
-        lines = 0;
-      }
-      if (++lines > 12) {
-        suppressed++;
-        timer ??= setTimeout(flush, until - now);
-        return;
-      }
-      write("[selection-authority] local lease");
+      write("[selection-authority] local lease", lease);
     },
     dispose() {
       outage.afterClear = undefined;
@@ -453,7 +459,7 @@ function registerFanOut(
       bridge.fanOut(SelectionAuthorityChannels.event.selectionChanged, event);
     }),
     engine.onLeasesChanged((event) => {
-      diagnostic.batch(event.revision, event.change);
+      diagnostic.batch();
       bridge.fanOut(SelectionAuthorityChannels.event.leasesChanged, event);
     }),
     engine.onReattachRequired((event) => {

@@ -1862,6 +1862,17 @@ function copyOwnerRead(state: ChatSessionState): CopyOwnerRead {
     : "unknown";
 }
 
+// The existing copy-owner subscription wakes the tile when a pending
+// read resolves. Its "unknown" result alone is not proof of a baseline.
+export function legacyOwnerBaseline(
+  handle: ChatSessionStoreHandle | null,
+  read: CopyOwnerRead,
+): boolean | "unknown" {
+  if (!handle) return "unknown";
+  if (read !== "unknown") return false;
+  return ownerStreamVerdict(handle.store.getState(), undefined) === "snapshot";
+}
+
 type OwnerStreamVerdict =
   | "snapshot"
   | "unproven"

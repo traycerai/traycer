@@ -565,6 +565,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       )
         useHostCredentialStatusStore.getState().clear(local.hostId, null);
       if (snapshot !== null) {
+        this.localAvailability = snapshot.availability;
         const previous = processReleasedHosts.currentInstance(snapshot.hostId);
         processReleasedHosts.observeInstance(
           snapshot.hostId,
@@ -574,10 +575,11 @@ export class HostDirectoryService implements IHostDirectoryService {
           clearHostDoorStateOfKind(snapshot.hostId, "local-record-stalled");
           useHostCredentialStatusStore.getState().clear(snapshot.hostId, null);
         }
+      } else {
+        this.localAvailability = "missing";
       }
       // A shell with no local host has no local ENTRY either, whatever a
       // snapshot says: the directory answers for this launch's capability.
-      this.localAvailability = localProcessState(snapshot);
       this.localEntry = this.hasLocalHost ? toLocalEntry(snapshot) : null;
       if (
         this.hasLocalHost &&
@@ -2233,10 +2235,6 @@ function hostDirectorySnapshotsEqual(
   }
   // Index access is in-bounds for both arrays under the length check above.
   return a.every((entry, index) => hostDirectoryEntryEquals(entry, b[index]));
-}
-
-function localProcessState(snapshot: LocalHostSnapshot | null) {
-  return snapshot?.availability ?? "missing";
 }
 
 /**

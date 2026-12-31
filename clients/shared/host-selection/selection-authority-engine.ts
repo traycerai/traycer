@@ -623,6 +623,7 @@ type QueuedAuthorityEvent =
     }
   | {
       readonly kind: "leases";
+      readonly local: HostLeaseSnapshot | undefined;
       readonly event: SelectionRevisioned<readonly HostLeaseSnapshot[]>;
     }
   | { readonly kind: "reattach"; readonly event: SelectionReattachRequired };
@@ -1496,8 +1497,17 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     );
   }
 
-  get localHostIdForLog() {
-    return this.fleet.localHostId;
+  // Delivery can trail derivation during re-entrant commits. Publish just
+  // the local projection with its own batch, without changing the IPC event.
+  private publishedLocal: HostLeaseSnapshot | undefined;
+  private publishedLeaseRevision: number | undefined;
+
+  get emittedLocalLease() {
+    return this.publishedLocal;
+  }
+
+  get emittedLeasesRevision() {
+    return this.publishedLeaseRevision;
   }
 
   /** Same filters as lease derivation, across all attached windows. No dial. */
@@ -3338,10 +3348,18 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         };
   }
 
-  private deriveLeases(now: number): readonly HostLeaseSnapshot[] {
-    return this.fleet.hosts.map((entry) =>
-      this.deriveLease(entry.hostId, entry.kind === "local", now),
-    );
+  private deriveLeases(now: number): {
+    leases: readonly HostLeaseSnapshot[];
+    local: HostLeaseSnapshot | undefined;
+  } {
+    let local: HostLeaseSnapshot | undefined;
+    const leases = this.fleet.hosts.map((entry) => {
+      const isLocal = entry.kind === "local";
+      const lease = this.deriveLease(entry.hostId, isLocal, now);
+      if (isLocal) local = lease;
+      return lease;
+    });
+    return { leases, local };
   }
 
   /**
@@ -4080,7 +4098,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // ensure from raw evidence - would duplicate the arm order that IS the
     // evidence hierarchy.
     const initialLeases = this.deriveLeases(now);
-    const leases = this.requestLocalEnsureIfDown(initialLeases, now)
+    const { leases, local } = this.requestLocalEnsureIfDown(
+      initialLeases.leases,
+      now,
+    )
       ? this.deriveLeases(now)
       : initialLeases;
     this.trackUsability(leases, now);
@@ -4151,6 +4172,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.leases = leases;
       this.eventQueue.push({
         kind: "leases",
+        local,
         event: { revision: this.nextRevision(), change: leases },
       });
     }
@@ -4193,6 +4215,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (queued.kind === "leases") {
+      this.publishedLocal = queued.local;
+      this.publishedLeaseRevision = queued.event.revision;
       for (const listener of Array.from(this.leaseListeners)) {
         this.deliver(() => listener(queued.event), "leasesChanged");
       }
