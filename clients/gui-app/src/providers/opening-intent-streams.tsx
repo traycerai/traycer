@@ -2,6 +2,7 @@ import {
   useExistingChatSessionHandle,
   useFollowedChatSessionHandle,
 } from "@/lib/registries/chat-session-registry";
+import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import { useInitialChatLanded } from "@/lib/epics/landed-initial-chats";
 import type {
   OpeningStop,
@@ -82,6 +83,16 @@ export function OpeningIntentStreams({
   );
 }
 
+function servesOpening(
+  handle: ChatSessionStoreHandle | null,
+  stop: OpeningStop,
+): handle is ChatSessionStoreHandle {
+  return (
+    handle?.servingHostId === stop.target.hostId &&
+    handle.userId === stop.target.userId
+  );
+}
+
 function OpeningStopWatch({
   entry,
   navigate,
@@ -103,11 +114,7 @@ function OpeningStopWatch({
   }, [failed, stop]);
   if (failed) return null;
   const confirmed = committed || landed || seed?.opening?.committed;
-  if (
-    stop.confirmed ||
-    confirmed ||
-    (existing?.servingHostId === hostId && existing.userId === userId)
-  )
+  if (stop.confirmed || confirmed || servesOpening(existing, stop))
     return (
       <FollowOpeningStop stop={stop} ready={confirmed || stop.readyForIdle()} />
     );
@@ -132,14 +139,13 @@ function FollowOpeningStop({
   readonly stop: OpeningStop;
   readonly ready: boolean;
 }): ReactNode {
-  const { epicId, chatId, hostId, userId } = stop.target;
+  const { epicId, chatId, hostId } = stop.target;
   const handle = useFollowedChatSessionHandle(epicId, chatId, hostId);
   useEffect(() => {
-    if (!handle || handle.servingHostId !== hostId || handle.userId !== userId)
-      return;
+    if (!servesOpening(handle, stop)) return;
     if (ready) stop.confirmed = true;
     handle.store.getState().adoptOpeningStop?.(stop);
-  }, [handle, hostId, userId, stop, ready]);
+  }, [handle, stop, ready]);
   return null;
 }
 

@@ -936,61 +936,9 @@ function applyInitialChatHandoffStep(
   switch (input.step.kind) {
     case "noop":
       return;
-    case "send": {
-      if (input.handoff === null) return;
-      const owner = input.handoff.userId;
-      if (owner === null || !sendsAsQueueOwner(input.sender, owner)) return;
-      if (
-        input.handoff.messageId === null ||
-        input.handoff.clientActionId === null
-      ) {
-        return;
-      }
-      // Its images are still being resolved, or its files supplied. Holding is
-      // the whole point of the `null`: the transition fires again when that
-      // settles.
-      const { seededSend } = input;
-      if (seededSend === null) return;
-      const live = input.readState();
-      if (
-        live.connectionStatus !== "open" ||
-        connectionChatAccessVerdict(live).kind !== "allowed"
-      )
-        return;
-      const sender: UserMessageSender = { type: "user", userId: owner };
-      if (seededSend.kind === "stopped") {
-        returnStoppedOpening(live, input, input.handoff, {
-          sender,
-          refusal: seededSend.refusal,
-        });
-        return;
-      }
-      // Reuse the handoff's pre-minted ids so this send reconciles the
-      // optimistic seed in place (and matches the host turn-overlap
-      // idempotency gate) rather than rendering a second user message.
-      if (!maySendSeed(input, input.handoff)) return;
-      const sent = live.sendSeededUserMessage({
-        draftDeliveries: input.handoff.draftDeliveries,
-        messageId: input.handoff.messageId,
-        clientActionId: input.handoff.clientActionId,
-        content: seededSend.content,
-        browserAnnotations: input.handoff.browserAnnotations,
-        accountContext: input.handoff.accountContext,
-        sender,
-        settings: input.handoff.settings,
-        worktreeIntent: input.handoff.worktreeIntent,
-      });
-      if (sent === null) return;
-      useInitialChatHandoffStore
-        .getState()
-        .markSending(
-          input.scope,
-          input.nodeId,
-          sent.clientActionId,
-          sent.messageId,
-        );
+    case "send":
+      sendOpeningSeed(input);
       return;
-    }
     case "consume":
       consumeOpening(input, input.step.clientActionId);
       return;
@@ -1009,6 +957,61 @@ function applyInitialChatHandoffStep(
       restoreRefusedComposerDraft(input, input.step);
       return;
   }
+}
+
+function sendOpeningSeed(input: ApplyInitialChatHandoffStepInput): void {
+  if (input.handoff === null) return;
+  const owner = input.handoff.userId;
+  if (owner === null || !sendsAsQueueOwner(input.sender, owner)) return;
+  if (
+    input.handoff.messageId === null ||
+    input.handoff.clientActionId === null
+  ) {
+    return;
+  }
+  // Its images are still being resolved, or its files supplied. Holding is
+  // the whole point of the `null`: the transition fires again when that
+  // settles.
+  const { seededSend } = input;
+  if (seededSend === null) return;
+  const live = input.readState();
+  if (
+    live.connectionStatus !== "open" ||
+    connectionChatAccessVerdict(live).kind !== "allowed"
+  )
+    return;
+  const sender: UserMessageSender = { type: "user", userId: owner };
+  if (seededSend.kind === "stopped") {
+    returnStoppedOpening(live, input, input.handoff, {
+      sender,
+      refusal: seededSend.refusal,
+    });
+    return;
+  }
+  // Reuse the handoff's pre-minted ids so this send reconciles the
+  // optimistic seed in place (and matches the host turn-overlap
+  // idempotency gate) rather than rendering a second user message.
+  if (!maySendSeed(input, input.handoff)) return;
+  const sent = live.sendSeededUserMessage({
+    draftDeliveries: input.handoff.draftDeliveries,
+    messageId: input.handoff.messageId,
+    clientActionId: input.handoff.clientActionId,
+    content: seededSend.content,
+    browserAnnotations: input.handoff.browserAnnotations,
+    accountContext: input.handoff.accountContext,
+    sender,
+    settings: input.handoff.settings,
+    worktreeIntent: input.handoff.worktreeIntent,
+  });
+  if (sent === null) return;
+  useInitialChatHandoffStore
+    .getState()
+    .markSending(
+      input.scope,
+      input.nodeId,
+      sent.clientActionId,
+      sent.messageId,
+    );
 }
 
 /** Ends an opening that was stopped for its files as a refused send ends. */
