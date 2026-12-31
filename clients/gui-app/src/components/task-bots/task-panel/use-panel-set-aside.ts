@@ -5,6 +5,11 @@ import {
 } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { chatPowers } from "@/lib/bots-in-tasks/chat-powers";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  selectNewTaskHandoff,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
 
 import {
   ShowWorkersContext,
@@ -90,19 +95,38 @@ export const PanelListReaderContext = createContext<
   OpenChatRows["read"] | null
 >(null);
 
-// A retained button can outlive the record that gave it its powers.
-export function usePanelCanOpen() {
+// The first send can be replaced before the task lists its bot. An unlisted
+// first chat can also outlive that send and still open through the usual path.
+function matchesFirstSend(chat: PanelChatIdentity, epicId: string) {
+  const viewer = useAuthStore.getState().profile?.userId ?? null;
+  if (viewer !== null && viewer !== chat.userId) return false;
+  const handoff = selectNewTaskHandoff(
+    useInitialChatHandoffStore.getState(),
+    epicId,
+    viewer,
+  );
+  return (
+    handoff === null ||
+    (handoff.chatId === chat.id &&
+      (handoff.hostId === null || handoff.hostId === chat.hostId))
+  );
+}
+
+// List titles may precede any record. Only a conflicting record vetoes
+// their normal opener. Search and worker tiles require a current record.
+export function usePanelCanOpen(source: "title" | "record") {
   const enabled = use(ShowWorkersContext);
 
   const handle = useMaybeOpenEpicHandle();
-  const readList = use(PanelListReaderContext);
+  const readList = source === "title" ? use(PanelListReaderContext) : null;
   return useCallback(
-    (chat: PanelChatIdentity) => {
+    (chat: PanelChatIdentity, openingTaskId: string | undefined) => {
       if (!enabled) return true;
-      if (!handle) return false;
+      if (openingTaskId && !matchesFirstSend(chat, openingTaskId)) return false;
+      if (!handle) return readList !== null;
       const state = handle.store.getState();
       const rows = (readList ? readList(state) : state).chats.byId;
-      if (!Object.hasOwn(rows, chat.id)) return false;
+      if (!Object.hasOwn(rows, chat.id)) return readList !== null;
       const current = rows[chat.id];
       return (
         !current.pendingMove &&

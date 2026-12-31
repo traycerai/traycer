@@ -155,7 +155,7 @@ function DisplayedInventory({
   children: ReactNode;
 }) {
   const attention = use(AttentionContext);
-  const canOpen = usePanelCanOpen();
+  const canOpen = usePanelCanOpen("record");
   const displayed = useMemo(() => {
     if (!inventory) return attention;
     return {
@@ -166,7 +166,7 @@ function DisplayedInventory({
         if (
           item.kind === "chat" &&
           (!Object.hasOwn(inventory.records, item.id) ||
-            !canOpen(inventory.records[item.id]))
+            !canOpen(inventory.records[item.id], undefined))
         )
           return;
         attention.open(item);
@@ -380,7 +380,7 @@ export function PanelWorkerProvider(props: {
   const openTile = useOpenWorkerTile(epicId, tabId);
   const close = useTaskPanelDrawerClose();
   const handle = useMaybeOpenEpicHandle();
-  const canOpen = usePanelCanOpen();
+  const canOpen = usePanelCanOpen("record");
   const ahead = useChatsDrawnAhead();
   const ready = handle !== null && !ahead;
   const actions = useMemo<WorkerActions>(
@@ -390,7 +390,7 @@ export function PanelWorkerProvider(props: {
       status,
       ready,
       open: (worker, event) => {
-        if (!ready || !canOpen(worker)) return;
+        if (!ready || !canOpen(worker, undefined)) return;
         openTile(worker, event);
         close?.();
       },
