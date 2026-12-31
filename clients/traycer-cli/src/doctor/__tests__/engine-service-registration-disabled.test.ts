@@ -17,16 +17,9 @@ import "../engine";
  * lifecycle mode, unlike the definition issues above it which the
  * Background mode suppresses.
  *
- * Mocks `../../service/registration-disabled` (real exports via
- * `importOriginal`, plus a `vi.fn` `readServiceRegistrationDisabled`) so the
- * read is fully controlled. Follows `engine-service-definition.test.ts`'s
- * pattern: a real temp host home for the lifecycle-policy read, only the
- * install record / bootstrap log / service controller mocked.
- *
- * HOME isolation: the hoisted `node:os` mock below redirects `homedir()` to
- * a fresh per-test temp dir, and `HOME`/`USERPROFILE` are pointed at the
- * same dir - the same two-part isolation `engine-service-definition.test.ts`
- * uses. Nothing here touches the real `~/.traycer`.
+ * Control the registration probe while reading real lifecycle policy.
+ * Point homedir(), HOME and USERPROFILE at the same temporary directory
+ * to keep the real home untouched.
  */
 
 const osHome = vi.hoisted(() => ({ current: "" }));

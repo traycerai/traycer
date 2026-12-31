@@ -11,10 +11,8 @@ import { errorCode } from "@traycer/protocol/config/credentials-fs";
 // `?:` per project style), so every caller states whether it wants the position;
 // pass `null` when it has nowhere to report to.
 //
-// It exists because hashing the ~800MB host archive is a MULTI-SECOND phase that
-// emitted one event and then went silent, so a consumer watching for progress
-// could not tell it from a stall. The stream already knows the position - the
-// caller just had no way to see it.
+// Report progress during multi-second archive hashes so a large download
+// does not appear stalled during verification.
 export function hashFileSha256(
   path: string,
   onBytes: ((bytesHashed: number) => void) | null,

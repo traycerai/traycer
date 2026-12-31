@@ -373,18 +373,14 @@ export interface ServiceController {
   // exists, and Desktop's `retireLegacyLabelRegistrations` only runs inside
   // a full SMAppService register cycle).
   //
-  // Best-effort by contract: never throws. A launchctl that hangs or cannot
-  // spawn reads as "not loaded" and the repair is skipped, exactly like the
-  // advisory probes in `uninstallService` / `assertNotDesktopAgentManaged`.
+  // Backend repair is best effort. If launchctl hangs or fails to spawn,
+  // the job appears unloaded and repair is skipped. The surrounding removal
+  // transaction can still throw.
   retireCompetingRegistration(
     label: ServiceLabel,
   ): Promise<CompetingRegistrationRetirement>;
 }
 
-// Shared human-readable warning suffix for the host install/update
-// commands when the post-swap service action (start/restart/install)
-// fails. The host bytes are in place but the OS service didn't come
-// back up cleanly - direct the operator at the doctor.
 /**
  * The job a command's closing line names: the one the service manager runs
  * for this label, which on a Desktop-managed Mac is Desktop's agent, not the
@@ -404,6 +400,7 @@ export async function serviceJobIdFor(
   }
 }
 
+// After a swap, the host bytes can be installed even if service startup fails.
 export function formatServiceLifecycleWarning(
   action: "restart" | "start" | "install" | "none",
   error: string,
@@ -411,11 +408,6 @@ export function formatServiceLifecycleWarning(
   return `warning: service ${action} failed: ${error} - run 'traycer host doctor'`;
 }
 
-// Cross-platform service-controller facade. Lifted from the Desktop
-// implementation and re-shaped around the CLI's "manifest invokes the
-// CLI binary with `host start`" model - there is no Electron
-// `SMAppService` path here. The dispatch is fixed at construction time
-// so callers don't re-resolve per call.
 /**
  * Announce a deliberate stop before it happens, and withdraw the announcement
  * only when the host turns out to have SURVIVED it.
@@ -555,10 +547,6 @@ async function retireIntentIfHostSurvived(
  * remove it only after a confirmed matching uninstall. Wrapped HERE, at the
  * production factory, so Linux/macOS/Windows emitters stay unchanged and no
  * future install/uninstall path can skip the transaction.
- *
- * Inner relative to `withStopIntent`: a stop-intent write still precedes the
- * OS uninstall, and the invocation record is removed only after that
- * uninstall resolves.
  */
 export function withCliInvocationRecord(
   controller: ServiceController,
@@ -656,14 +644,10 @@ export function withStopIntent(
     // it (the process being retired) is silenced, and the one started after it
     // treats it as served and spawns normally. It then expires on its own.
     //
-    // The starts used to clear it in `finally`, on the reasoning that "a
-    // leftover intent would suppress the NEXT crash's recovery". The invocation
-    // cutoff had already made that false, and the clear was doing real damage:
-    // on win32 the killed host's supervisor SURVIVES as an orphan, and
-    // `restartService` returns once the replacement's `starting` marker is
-    // written - before it has spawned a child or published `pid.json`. Clearing
-    // there hands the old supervisor a window in which it sees neither intent
-    // nor an incumbent, and it relaunches. One restart, two hosts.
+    // On Windows the old supervisor can survive as an orphan. A restart
+    // can return after the replacement writes its starting marker but before
+    // it publishes pid.json. Clearing intent in that gap lets the orphan
+    // see no incumbent and launch a second host.
     //
     // Each route also carries the Linux self-protection guard, BEFORE its
     // announcement so a refusal leaves no record of a stop that never happened.
@@ -793,9 +777,8 @@ export function withStopIntent(
  * A launch (`start`, `restart`, the restart halves) would start or restart the
  * other home's host, and stopping this home's host for a restart that cannot
  * relaunch it would leave it down; so they are refused with the same sentence
- * as a registration. `retireCompetingRegistration` keeps
- * its never-throws contract and answers `not-applicable`: from this home there
- * is no registration of its own to repair.
+ * as a registration. `retireCompetingRegistration` returns `not-applicable`
+ * because this home has no registration of its own to repair.
  *
  * `relaunchRegistration` answers the backend's registration for this home
  * too. Its callers ask it before a launch, or after a launch went through,
@@ -889,6 +872,8 @@ export function withServiceHomeBinding(
 }
 
 /**
+ * Select the platform backend once per controller.
+ *
  * Decorator order is load-bearing: the invocation-record decorator is the
  * OUTER one. Its uninstall first validates the state directory and acquires
  * the record transaction, and either can fail before the OS backend is ever

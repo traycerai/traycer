@@ -3,7 +3,7 @@ import type { PipCaptureIpcPayload } from "../../../ipc-contracts/pip-capture-ty
 import type { BrowserViewWebContents } from "../browser-view-port";
 import { describeLogError, log } from "../../app/logger";
 
-// ponytail: Polling at 5 fps keeps hidden-tab painting reliable without paying
+// Polling at 5 fps keeps hidden-tab painting reliable without paying
 // full-frame capture cost; raise this ceiling only if PiP motion needs it.
 const PIP_CAPTURE_INTERVAL_MS = 200;
 

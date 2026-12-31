@@ -174,12 +174,10 @@ export class TypedWord {
     this.word = composing ? { ...this.word, seen: true } : null;
   }
 
-  /** The word is no longer open. */
   over(): void {
     this.word = null;
   }
 
-  /** Another page is there. */
   pageGone(): void {
     this.word = null;
     this.takenBack = false;
@@ -219,7 +217,6 @@ function keysBetween(
   ];
 }
 
-/** Where `keys` leave the caret of `field`. */
 export function caretAfterKeys(
   keys: readonly TypedKey[],
   field: FieldSelection,

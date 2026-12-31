@@ -230,7 +230,6 @@ const INSTALL_SCOOP_WORKFLOW =
   "workflows/publish-desktop-windows-package-managers.yml";
 const SCOOP_INSTALLER_URL = "https://get.scoop.sh";
 
-/** The steps of one parsed workflow or composite action. */
 function githubSteps(file) {
   const document = parseYaml(
     readFileSync(path.join(REPO_ROOT, ".github", file), "utf8"),

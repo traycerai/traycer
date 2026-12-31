@@ -10,11 +10,7 @@
  * detail, and no editor binds it).
  *
  * The rule that makes the runtime testable: an adapter emits events and never
- * touches a projection. The block being redesigned today does the opposite -
- * each of its thirty-odd callbacks applies bytes, sends a wire response,
- * mutates closure transport flags, AND writes UI state including modal and
- * editor-rebind signals, all in one function body. Untangling that into
- * decode-then-emit is the point of this interface.
+ * touches a projection.
  */
 import type {
   StreamCloseReason,
@@ -91,21 +87,12 @@ export interface AdapterHost<TEvent> {
   reportStatus(status: AdapterStatus): void;
 
   /**
-   * Ask the runtime to rebuild the replica this adapter feeds.
+   * The adapter detects a replacement condition. The runtime sequences it
+   * across lanes. During migration it holds the state snapshot while the
+   * control lane reports progress until the new authority epoch is known.
+   * Adapters can request authority resets only. The runtime adds
+   * `origin: "authority"` so adapters cannot initiate a client reseed.
    *
-   * The adapter detects the condition; the runtime decides and sequences. That
-   * split is what makes a cross-lane migration expressible: the state lane
-   * requests replacement while the control lane is still reporting progress,
-   * and the runtime holds both until the post-migration epoch is known.
-   */
-  /**
-   * Takes an authority reason, NOT the provenance-carrying `ReplicaResetCause`,
-   * and the narrowing is deliberate: an adapter speaks for the authority by
-   * construction, so it must not be able to originate a client-initiated
-   * reseed. The runtime widens this to `{ origin: "authority", reason }` when
-   * it drives the reset.
-   */
-  /**
    * `transition` names WHICH occurrence this is, so the runtime can collapse
    * the same one reported by two lanes without having to clear a guard between
    * genuine ones. Build it with the `*Transition` helpers in `replica.ts`;
@@ -120,10 +107,7 @@ export interface AdapterHost<TEvent> {
 /**
  * Why an adapter is being detached.
  *
- * `"transport-only"` is the member with history. `detachTransport()` already
- * exists in the open-epic store - keep the replica, drop the socket - and it is
- * one of the two artifacts proving the runtime/adapter distinction was latent
- * in the code before anyone named it. A session retained across a host re-point
+ * A session retained across a host re-point
  * MUST stop dialling (a retained handle that keeps its stream client reports
  * dial evidence for a host the window has left, into the host-selection
  * authority's death detection) while keeping every unsynced edit addressable.

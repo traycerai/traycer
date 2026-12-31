@@ -70,9 +70,7 @@ export interface RunOptions {
   readonly tolerateNonZeroExit: boolean;
 }
 
-// Promisified `child_process.execFile` with consistent error semantics
-// across platforms. Lifted from the Desktop service-installer so the
-// behaviour stays uniform after the move into the CLI.
+// Promisified `child_process.execFile` with consistent cross-platform errors.
 export function runCommand(
   command: string,
   args: readonly string[],

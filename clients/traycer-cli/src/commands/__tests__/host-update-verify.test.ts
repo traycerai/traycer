@@ -1,16 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// `buildHostUpdateVerifyCommand` is deliberately thin (see host-update-verify.ts's
-// module comment) - the executor-facing claim lives entirely in
-// `host/update-verify.ts` (covered exhaustively by
-// `host/__tests__/update-verify.test.ts`, which drives the REAL executor
-// machinery). This file's only job is the wrapper: does it forward
-// ctx.runtime.environment + args to `verifyHostUpdateAttempt`, and does it
-// build the right `CommandResult` (data / human / exitCode) from whatever
-// report comes back. Mocking `verifyHostUpdateAttempt` here (while keeping
-// the real `humanForVerifyReport`) is the correct boundary for that - this
-// suite is not re-proving the executor arms, only the plumbing on top of
-// them.
+// host/__tests__/update-verify.test.ts covers the executor. Keep the real
+// human formatter here to check how the command renders the report.
 const mocks = vi.hoisted(() => ({ verify: vi.fn() }));
 vi.mock("../../host/update-verify", async () => {
   const actual = await vi.importActual<

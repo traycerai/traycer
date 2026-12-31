@@ -283,12 +283,7 @@ export function describeReviewReasons(
 }
 
 /**
- * A single owned-submodule branch is proven merged the same two ways the
- * superproject greens, plus the submodule-specific at-pin proof: a
- * HEAD-validated merged PR (`prState === "merged"` with the host's live-HEAD
- * match), local `mergedIntoDefault` ancestry, or `atPinnedCommit`. `prState`
- * null (not probed) or `"none"` proves nothing on its own - the local proof bits
- * are then the only possible proof.
+ * Without a HEAD-matched merged PR, only local ancestry or a pin proves merge.
  */
 function submoduleMergeProven(fact: WorktreeSubmoduleMergeFactV12): boolean {
   if (fact.prState === "merged" && fact.mergedHeadShaMatches) return true;

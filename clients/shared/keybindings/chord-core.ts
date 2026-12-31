@@ -80,11 +80,7 @@ const CODE_TO_KEY: Readonly<Record<string, string>> = {
  * where US has `W` reports `key: "z"` and `code: "KeyW"`, and the physical
  * `1` reports `key: "&"` (or `"!"` shifted) with `code: "Digit1"`.
  *
- * Both halves of the guest-focused input policy must derive a token THIS way
- * or a shared table buys nothing: the renderer resolved `mod+1` from the code
- * while Electron main resolved nothing from `key: "&"`, so every digit and
- * every letter chord was forwarded to the guest on a non-US layout. See
- * `browser-view-chords.ts`.
+ * Renderer and main must both use physical codes for guest shortcuts.
  */
 export function normalizeCode(code: string): ChordKey | null {
   if (BARE_MODIFIER_CODES.has(code)) return null;
@@ -193,9 +189,7 @@ function isSupportedKey(key: ChordKey): boolean {
  * `f1`-`f24`, single letters/digits, and the punctuation keys
  * `normalizeCode` produces).
  *
- * Used at both the persistence and IPC boundaries (amended decision 3, added
- * after PR #533 review found `typeof chord === "string"` alone let malformed
- * values like `"mod+"` or non-canonical token order reach Electron): a
+ * Validate persisted and IPC values before registration. A
  * corrupt or hand-edited chord must resolve to the definition's default
  * rather than becoming a confusing OS-refusal or a silently wrong
  * registration.

@@ -65,10 +65,9 @@ import {
  * migration owns: service registrations, the user PATH entry of the CLI, and
  * the running hosts those registrations start.
  *
- * Windows (the v1 product) plans through the reversible ledger adapters of
- * ticket 718-5: disable each owned enabled task while quiescing, retarget
- * each task and its launcher plus the CLI's PATH entry while preparing, and
- * re-enable only tasks the migration disabled after activation.
+ * On Windows, reversible actions disable owned enabled tasks to quiesce,
+ * retarget tasks, launchers and the CLI PATH entry during preparation,
+ * then, after activation, re-enable only tasks the migration disabled.
  *
  * POSIX has no relocation adapter for launchd/systemd registrations, whose
  * launcher lives inside the data root: an existing registration blocks the

@@ -71,21 +71,9 @@ import type { RemoteDialInterest } from "./remote-dial-demand";
 import { reportTeamMemberRemovedClose } from "../team-member-removed-close";
 
 /**
- * Assembles the client remote transport for one host: one `RemoteSession`,
- * shared across every consumer for the same `(hostId, userId)` via the
- * get-or-create cache (Architecture §4, fix #4 / S1), behind a caller-owned
- * `RemoteHostMessenger` (unary) and `RemoteStreamClient` (streams) - one
- * connection carrying unary + N streams for every consumer that binds to it,
- * exactly as the transport-seam spike proved.
- *
- * The caller supplies the base URLs (relay + authn) and one `BearerSourceProvider`
- * that serves BOTH the in-channel `open{bearer}` identity (A2) and the user
- * bearer used to mint attach grants at CS (the grant HTTP derives its token from
- * the same source). Those two uses are one SOURCE but not one PERMISSION - see
- * {@link CreateRemoteTransportOptions.cloudAuthorized}, which gates the mint
- * alone. Returns `null` when the host's published public key is not a valid
- * X25519 key, so a malformed registry row degrades to "unconnectable" rather
- * than crashing the caller.
+ * Callers with the same full cache identity share one remote session for
+ * unary calls and streams. Invalid host keys or an unusable bearer source
+ * make the transport unconnectable (`null`).
  */
 export interface CreateRemoteTransportOptions<
   RpcRegistry extends VersionedRpcRegistry,
@@ -101,7 +89,7 @@ export interface CreateRemoteTransportOptions<
   /** The host's registry-published static public key (DTO string form). */
   readonly hostPublicKey: string;
   readonly hostPqPublicKey: string | null;
-  /** Serves the in-channel bearer AND (derived) the grant-mint user bearer. */
+  /** User sign-in for grant minting and permitted released-host fallback. */
   readonly bearer: BearerSourceProvider;
   readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
   readonly dialDemand?: RemoteDialInterest;
@@ -144,18 +132,10 @@ export interface CreateRemoteTransportOptions<
    * Whether this client currently holds a CLOUD capability - a session the
    * account's authn has confirmed - read live, per attach.
    *
-   * Gates the attach-grant mint ONLY, never the in-channel `open{bearer}`.
-   * The two are the same token from the same source, and they are not the same
-   * permission:
-   *
-   *   - Minting an attach grant asks authn to ISSUE a `role:"client"`
-   *     credential against this bearer. That is a capability, and a bearer
-   *     nothing has confirmed must not buy one.
-   *   - The in-channel `open{bearer}` PRESENTS the token to a host that
-   *     validates it and `UNAUTHORIZED`s if it is bad - which is precisely the
-   *     edge {@link RemoteSessionOptions.auth} revalidation exists to catch.
-   *     Refusing it here would duplicate that check while breaking the
-   *     recovery it drives.
+   * An unconfirmed sign-in must not mint a client grant. The host also
+   * receives the verdict for its own background work. On released hosts,
+   * leave sign-in validation to the host so an UNAUTHORIZED refusal can
+   * trigger {@link RemoteSessionOptions.auth} recovery.
    *
    * READ PER ATTACH, INSIDE THE MINT CLOSURE, and deliberately not folded into
    * {@link canProvideBearer}: that probe runs ONCE at build time, and the
@@ -165,32 +145,11 @@ export interface CreateRemoteTransportOptions<
    * with no event that ever rebuilds it. Live inside the closure, the next
    * attach after a verdict lands mints normally.
    *
-   * No invalidation is needed on the verdict transition, and that is measured
-   * rather than assumed: a refused mint returns `null`, which the grant client
-   * already folds into `unavailable`, whose arm calls `scheduleReconnect()` -
-   * an unbounded retry ladder capped at `RECONNECT_MAX_BACKOFF_MS`, with no
-   * terminal branch. (`noProgressUnauthorizedReconnects`, the one counter that
-   * does go terminal, is incremented only on the UNAUTHORIZED-revalidation
-   * path and never from the mint arm.) So the session self-heals within one
-   * backoff rung of the verdict arriving.
-   *
-   * THIS GATE HAS A DEPENDENCY OUTSIDE ITSELF, and it is written here because
-   * this is the line that would have to change. A refused mint reports
-   * `indeterminate` to the selection authority, and
-   * `selection-authority-engine.ts` returns on that outcome BEFORE the sole
-   * `evidence.refusalStreak += 1`. That is what keeps a refusal from marking the
-   * host confirmed-dead in the directory while the session itself is quietly
-   * retrying - the UI does not disagree with the transport.
-   *
-   * That inertness is not incidental to us: it is a pre-existing protection
-   * against one authn outage failing an entire remote fleet over to local, and
-   * this gate is a NEW producer of `unavailable` riding on it. If anyone ever
-   * makes `indeterminate` count toward the death streak, this gate acquires a
-   * wedge it does not have today - an unverified session would drive its own
-   * hosts to confirmed-dead, and the directory would stay wrong after the
-   * verdict lands, because nothing here clears it. No test will produce that
-   * sentence and no reviewer will re-derive it, so it lives at the gate rather
-   * than in a report.
+   * A blocked mint is `unavailable`. Reconnects retry with backoff capped
+   * at RECONNECT_MAX_BACKOFF_MS without advancing the terminal auth counter.
+   * Selection authority must exclude this `indeterminate` result from the
+   * refusal streak or a single authn outage could mark every host dead.
+   * A later cloud verdict would not clear those directory entries.
    */
   readonly cloudAuthorized: () => boolean;
   /**
@@ -264,12 +223,8 @@ export interface RemoteHostTransport<
   StreamRegistry extends VersionedStreamRpcRegistry,
 > {
   /**
-   * A per-caller view onto the shared `(hostId, userId)` session. Every
-   * method delegates to the same live connection as every other consumer's
-   * view; `close()` releases only THIS caller's reference (Architecture §4 /
-   * S1) - the underlying connection tears down only after every consumer has
-   * released AND the cache's keep-warm linger has expired, never on any
-   * single caller's `close()`.
+   * `close()` releases this caller's reference. An ordinary shared session
+   * stays warm for the linger window after its last caller releases it.
    */
   readonly session: IRemoteSession<RpcRegistry, StreamRegistry>;
   readonly messenger: RemoteHostMessenger<RpcRegistry, StreamRegistry>;

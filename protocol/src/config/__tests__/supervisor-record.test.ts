@@ -295,10 +295,7 @@ describe("supervisorRecordHasCapability", () => {
 // unattended CLI start) or `"foreground"` (a person's own terminal) - so a
 // reader can tell the two apart. Optional on the wire like `startIdentity`:
 // absent, `null` or unrecognized parses to `null` and never rejects the
-// record. These tests read the parsed value with `toHaveProperty` rather
-// than a typed field access, and construct raw literals rather than typed
-// `SupervisorRecord` values, so they run unmodified once the type gains the
-// field - vitest does not type-check.
+// record.
 describe("admittedAs", () => {
   it("parses admittedAs 'service'", () => {
     const raw = { ...VALID_RECORD, admittedAs: "service" };

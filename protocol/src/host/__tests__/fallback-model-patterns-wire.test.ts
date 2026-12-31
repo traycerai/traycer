@@ -31,8 +31,6 @@ import {
   SEED_GROUPS,
 } from "./fallback-model-patterns-fixtures";
 
-// Old behaviour that fails these: get/set/previewTierGroups topped out at
-// 1.0 (`latestMinor: 0`), with no 1.1 contract and no upgrade path.
 describe("registry lines and contract identity", () => {
   it("get, set and previewTierGroups are on latestMinor 1", () => {
     expect(hostRpcRegistry["providers.fallbackPolicy.get"][1].latestMinor).toBe(
@@ -395,7 +393,6 @@ describe("previewTierGroups response schemas", () => {
   });
 });
 
-// One `it` per "Done when" line of ticket 01.
 describe("ticket 01: done when", () => {
   it("`*opus*` matches {default, Default (Opus 5.5)} and `opus` does not", () => {
     const model = { slug: "default", label: "Default (Opus 5.5)" };

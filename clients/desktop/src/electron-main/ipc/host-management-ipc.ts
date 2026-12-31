@@ -136,10 +136,7 @@ export function optionalBoolean(raw: unknown, key: string): boolean {
  * Reading an unchecked filter as absent is what would leave an RC host still
  * listing release candidates after the user unticked the box.
  *
- * Anything that is not a boolean reads as absent — the renderer omits the key
- * for the derive state, and `structuredClone` across the context bridge drops
- * an explicitly-undefined property anyway, so absence is the only form that
- * state can arrive in.
+ * Non-booleans count as absent so the renderer can request derivation.
  */
 export function triStateBoolean(
   raw: unknown,
@@ -450,10 +447,7 @@ export function projectDoctorReport(raw: unknown): HostDoctorReport {
  *     accurate even when the host itself is down.
  *   - Unpackaged Desktop (`make dev-desktop`, dev environment) sees the dev
  *     install record and never falsely reads/mutates the user's
- *     production host state - Ticket 29cf341f.
- *
- * The hardcoded prod path is gone; the path comes from the active
- * environment's `HostFsLayout.installRecordFile`.
+ *     production host state.
  */
 async function readInstalledHostRecord(): Promise<HostInstalledRecord | null> {
   const recordPath = activeLayout().installRecordFile;
@@ -541,15 +535,8 @@ function desktopCacheDir(): string {
  * surface the wrong "installed/latest" comparison on Settings → Host and
  * the tray. Per-environment scoping keeps them isolated.
  *
- * Fixup B5: dev runs are per-worktree ("Dev run slots" D1-D4/D7) - every
- * other piece of dev state (`~/.traycer/{host,cli}/dev-runs/<slot>/...`, see
- * `devDesktopSlotForEnvironment`'s other callers in this file and in
- * `host-paths.ts`) is already slot-scoped so concurrent worktrees never
- * collide. This cache was the one piece left keyed on environment alone -
- * two dev worktrees running `make dev-desktop` simultaneously shared a
- * single `registry-update-cache-dev.json`, so one worktree's registry probe
- * (a different installed/latest pair, since each slot has its own install
- * record) could overwrite the other's cached `updateAvailable` state.
+ * Dev worktrees can have different installed versions. Include the run slot
+ * to keep one worktree's probe from overwriting another's update state.
  */
 function registryCacheFilePath(): string {
   if (activeEnvironment === "production") {
@@ -632,14 +619,8 @@ async function writeRegistryCache(
   }
 }
 
-// Fixup B1: `updateAvailable` used to be pure registry detection (`latest >
-// installed`), so a long session advertised "Update host" the moment the
-// registry published a newer version - before any bytes were ever staged,
-// violating quiet-until-ready (Tech Plan D3: never advertise an update the
-// desktop hasn't actually downloaded yet). It's now projected from
-// `HostController`'s own `updateReady` (`staged > installed`, Tech Plan
-// "Version identity") - the menu/banner only lights up once there is
-// something to actually apply.
+// Advertise updates only when the controller has a staged version ready.
+// A newer version in the registry alone gives the user nothing to apply.
 function buildUpdateState(
   cache: RegistryUpdateCacheFile,
   updateReady: boolean,
@@ -683,9 +664,8 @@ function isVerifyDisabledForBuild(err: unknown): boolean {
  * Whether this machine's host is still the one the caller meant, with the
  * refusal words when it is not.
  *
- * Every handler below acts on "the local host" implicitly — the channel
- * carries no host id — so a request aimed at A lands on its replacement B
- * without this. The scope that built the request can hold a FROZEN id (an
+ * Check a supplied host id locally so a request aimed at A cannot land on
+ * its replacement B. The scope that built the request can hold a FROZEN id (an
  * explicitly-scoped requester keeps answering with the row it was created
  * for), so the renderer cannot be the one to notice; main classifies the same
  * durable identity `lastKnownLocalHostId` projects, in the same order.
@@ -916,9 +896,6 @@ async function probeRegistry(): Promise<RegistryUpdateCacheFile> {
     const installed = await readInstalledHostRecord();
     const installedVersion = installed?.version ?? null;
     if (isVerifyDisabledForBuild(err)) {
-      // Pin `latestVersion = installedVersion` so `buildUpdateState`'s
-      // diff yields `updateAvailable: false` - the Updates row reads
-      // "Up to date" instead of a generic error chip.
       return {
         checkedAt,
         latestVersion: installedVersion,
@@ -1300,12 +1277,8 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       if (settled.kind === "declined") return settled;
       const result = settled.value;
 
-      // Refresh the registry cache so `installedVersion` (now absent) drives
-      // `updateAvailable` to false. That makes every update-driven reinstall
-      // vector - the launch/quit auto-update reconciles and the tray "update
-      // available" affordance - naturally no-op through their existing
-      // `updateAvailable` guards. Tolerated: a failed probe must never fail
-      // an otherwise-complete uninstall.
+      // Refresh the cached installation state after removal. A failed probe
+      // must not turn a completed uninstall into a failure.
       await refreshRegistryUpdateState(bridge.options.hostController, {
         force: true,
         maxAgeMs: null,
@@ -1431,12 +1404,6 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
   bridge.handleInvoke(
     RunnerHostInvoke.traycerHostLogs,
     async (_event, raw: unknown) => {
-      // Fenced because this reads THIS machine's log, so a scope frozen on
-      // host A that has since
-      // been replaced would render B's log — its paths, ports and workspace
-      // names — under A's name. The fence SPANS the CLI call: `traycer host
-      // logs` takes long enough for A to be replaced while it runs, and the
-      // tail that comes back would be B's.
       const expectedHostId = optionalString(raw, "expectedHostId") ?? "";
       return fencedLocalHostRead(bridge, expectedHostId, async () => {
         const tail = optionalNumber(raw, "tailLines") ?? 200;
@@ -1498,12 +1465,8 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
             ),
           );
         }
-        // Dev builds reject this command with `E_HOST_VERIFY_FAILED`
-        // because no trusted signing keys are bundled. Surface that as an
-        // empty version list rather than leaking the CLI's stderr to the
-        // Settings → Host "Pick a different version" row, where there
-        // is no user action that can recover from it. Production builds
-        // carry the keys, so the same error there still propagates.
+        // Follow isVerifyDisabledForBuild in every environment. An empty list
+        // keeps CLI diagnostics out of the Settings version picker.
         if (isVerifyDisabledForBuild(err)) {
           return emptyAvailableSnapshot();
         }
@@ -1821,10 +1784,6 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       // mismatch reads as `host-changed` when the handler catches it and as a
       // failed dispatch when the lane head does. The `abandoned` arm rides
       // the SHARED outcome, so a coalesced waiter classifies it identically.
-      //
-      // The queued twin above deliberately needs no branch: its early check
-      // THROWS, and `okOrThrow` throws the late `abandoned` too, so early
-      // and late refusals already look alike there.
       if (outcome.kind === "abandoned") {
         return {
           kind: "host-changed",
@@ -1859,13 +1818,6 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
     try {
       text = await readFile(manifestPath, { encoding: "utf8" });
     } catch {
-      // No per-user manifest. Mirror the CLI's prod-only Linux system
-      // marker fallback (`readSystemSourceMarker` in
-      // `traycer-cli/src/manifest/cli-manifest.ts`) so Settings → Host
-      // doesn't show "no install record" for an apt/rpm-installed CLI
-      // that has yet to write its in-home manifest. The schema is
-      // duplicated here intentionally - see `readSystemSourceMarker`
-      // below for the rationale.
       const synthesized = await readSystemSourceMarker();
       if (synthesized === null) return null;
       return { ...synthesized, packageManagerUpgrade: null };
@@ -2012,8 +1964,7 @@ function projectPackageManagerHint(
   if (reconcile === null) return null;
   const pkg = reconcile.packageManagerUpgrade;
   if (!isPlainObject(pkg)) return null;
-  // If the manifest now reports a version >= the version we recorded the
-  // hint against, the user has upgraded since launch - drop the stale hint.
+  // When both versions are known, any mismatch invalidates the hint.
   if (
     typeof pkg.installedVersion === "string" &&
     manifestVersion !== null &&

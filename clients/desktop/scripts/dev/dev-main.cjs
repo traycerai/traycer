@@ -22,11 +22,8 @@ const bundledPreloadPath = path.resolve(
   "index.js",
 );
 
-// `build:main` (esbuild) produces these two self-contained CommonJS bundles
-// before this script is invoked. Both dev and production now load the same
-// bundles - dropping the prior tsx-shim path means we lose hot-reload for
-// the main process, but main edits already required an Electron restart
-// to take effect, and the renderer keeps Vite HMR independently.
+// Run `build:main` first. Main and preload changes require an Electron
+// restart even though the renderer has Vite HMR.
 if (!existsSync(bundledMainPath)) {
   throw new Error(`Desktop main bundle not found: ${bundledMainPath}`);
 }

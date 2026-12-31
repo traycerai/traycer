@@ -19,15 +19,8 @@ import "../engine";
  *   host is running, but the running supervisor does not advertise the
  *   `lifecycle-policy-v1` capability (no record, or a stale one).
  *
- * `result.lifecycle` (`DoctorResult.lifecycle`) carries the underlying
- * snapshot in every case - facts, not findings - and is asserted directly
- * alongside the issue list.
- *
- * These tests go through the REAL `readHostLifecycleSnapshot` /
- * `readHostPidMetadata` readers against real files in a temp host home,
- * following the pattern in `engine-layer0-degraded.test.ts`: only the
- * install record, bootstrap markers and service controller are mocked, so
- * `runDoctor` still exercises its full lifecycle read.
+ * Check the lifecycle snapshot alongside findings. Read real lifecycle
+ * and PID files in a temporary host home.
  */
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
@@ -264,7 +257,6 @@ describe("runDoctor host lifecycle policy issues", () => {
   it("neither issue fires for mode 'background' (default, no policy file) regardless of supervisor state", async () => {
     stageQuietEnvironment("running");
     writeLivePidJson();
-    // No policy file - defaults to background.
     writeSupervisor({ pid: 999_999, capabilities: [] });
 
     const result = await runDoctorHere();
@@ -302,14 +294,10 @@ describe("runDoctor host lifecycle policy issues", () => {
     expect(result.lifecycle.policy.mode).toBe("background");
   });
 
-  // `HOST_LIFECYCLE_POLICY_NOT_ENFORCED` (engine.ts:1007) requires
-  // `hostProcessAlive` as well as a non-background mode and a
-  // non-enforcing supervisor. A non-background mode with no running host
-  // (no pid.json) must never fire the issue, even beside a non-enforcing
-  // supervisor record - there is no live host to restart.
+  // Even a non-enforcing supervisor cannot warrant a restart without
+  // a live host.
   it("HOST_LIFECYCLE_POLICY_NOT_ENFORCED never fires for a linked mode with no running host", async () => {
     stageQuietEnvironment("stopped");
-    // No pid.json: no running host.
     writePolicy("linked");
     writeSupervisor({ pid: 999_999, capabilities: [] });
 

@@ -38,16 +38,10 @@ export type NegotiatedManifestRecorder = (
 ) => void;
 
 /**
- * The STREAM counterpart of {@link NegotiatedManifestRecorder}: what a
- * subscribe on each named method would negotiate with this host, published at
- * the same `openAck`.
- *
- * A computed map rather than the peer's raw manifest, because a stream version
- * is not a manifest lookup - it is the result of checking the two manifests
- * against this composition's served majors, which only the session can do. A
- * method the pairing cannot bridge is ABSENT from the map rather than present
- * with a null, so a reader can tell "this host cannot serve it" from "this host
- * has not been asked yet".
+ * At `openAck`, publish stream versions alongside the unary manifest.
+ * The session pairs both manifests against the majors it serves. A missing
+ * method in the resulting map means no bridge is possible. An unqueried
+ * host has no map yet.
  */
 export type NegotiatedStreamVersionRecorder = (
   hostId: string,

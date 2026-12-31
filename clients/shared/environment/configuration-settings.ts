@@ -1,6 +1,4 @@
-// The configuration, MCP, policy and plans methods answered by authn directly,
-// in the shapes the host's forwarder answered. The history is
-// `configuration-hosts.ts`'s.
+// Direct authn calls must preserve the host forwarder's response shapes.
 import { z } from "zod";
 import {
   environmentA2aScreeningPolicySchema,
@@ -189,7 +187,6 @@ export interface ConfigurationItemPutRefusal {
   readonly refusedAt: "from" | "key" | null;
 }
 
-/** What a write's answer proves about its environment. */
 export interface ConfigurationItemWriteProof {
   /**
    * The revision this write, and nothing else, moved its environment to. Null
@@ -298,7 +295,6 @@ function refusalOf(
     : "key";
 }
 
-/** One row's put or delete. */
 export type ConfigurationItemWrite =
   | {
       readonly method: "PUT";

@@ -2340,14 +2340,8 @@ describe("buildHostRestartCommand", () => {
     );
   });
 
-  // Codex P2 (round 5): `reconcilePostFinalizeMarker` used to drop the
-  // marker's `serviceStartError` on the floor while consuming the marker
-  // - the one durable record of why the host was left stopped rather
-  // than merely un-upgraded. `describeMarkerReconcile` is where that
-  // value (if any) is supposed to surface in `host restart`'s human
-  // output, so these two tests pin the human-output half of the fix
-  // (the reconcile-outcome half is covered by
-  // `upgrade/__tests__/finalize-helper.test.ts`).
+  // The consumed marker is the only durable record of why the service
+  // stayed stopped. Surface its `serviceStartError` in the restart output.
   function writePriorSwapFailedMarker(opts: {
     readonly serviceStartError: string | null;
     readonly stagedBinaryName?: string;

@@ -166,11 +166,7 @@ function sortSmallestFirst(
   });
 }
 
-/**
- * Visible candidates -> containment -> include already-marked
- * representatives -> collapse complete descendant sets to parent ->
- * drop already-marked -> smallest-first -> bundle-wide element cap.
- */
+// Include existing marks in the collapse before capping new elements.
 export function resolveRegionSelection(input: {
   readonly candidates: readonly RegionCandidate[];
   readonly region: BrowserAnnotationCssRect;

@@ -8,9 +8,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // calls the installer, with the nonce it was given (or `null` when it was
 // not) — with the module mocked so the assertion is on the call, not on the
 // validator's own behaviour.
-//
-// Must go RED if the call to `installDispatchAckStamper` is removed from
-// `buildHostUpdateCommand`.
 
 // SANDBOXED HOST HOME. The stamper module is mocked here, so nothing in the
 // happy path writes - but the plan mock is what stops the run, and a future

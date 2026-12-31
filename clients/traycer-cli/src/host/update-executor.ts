@@ -121,20 +121,9 @@ export type ExecutorClaimSelection =
        */
       readonly boundAttemptId: string | null;
       /**
-       * The FULL identity the verb bound to, or `null` when the dispatcher
-       * sent only an id.
-       *
-       * `boundAttemptId` is not the whole binding any more. A bound verb can
-       * now carry `--expect-generation`/`--expect-sequence`, and an attempt
-       * that advances and parks again keeps its id while moving both - so an
-       * id-only comparison reads "this is the record you named" about a record
-       * the verb did NOT authorize.
-       *
-       * That is not hypothetical: `refused-attempt-moved` is minted precisely
-       * when those components missed, and it carries the matching id by
-       * construction, so an id-only guard waves it straight through into the
-       * close (ea8ce20c, at assembly). A refusal for staleness must have no
-       * side effects.
+       * Null for an id-only binding. An attempt can advance and park again
+       * under the same id. When generation and sequence are bound,
+       * `refused-attempt-moved` must leave the changed record untouched.
        */
       readonly boundIdentity: HostUpdateAttemptIdentity | null;
     };
@@ -639,21 +628,9 @@ async function completeAttemptExecutorSegment(
   ) {
     return { kind: "rejected", reason: "intent-not-legal", canonical };
   }
-  // Q1, and note where the target comes from: the CANONICAL record this
-  // function just read under its own lock, never a caller's argument.
-  //
-  // This is the terminal write for an ordinary successful run - not a recovery
-  // path - and it re-observes the same host the verify leg just polled. If it
-  // decided strictly on its own, a pre-stamp host accepted through the
-  // fallback would be refused `intent-not-legal` here and surface as a
-  // verify-timeout: Q1 moved from the poll loop to the commit, and worse than
-  // the original because by then the host is demonstrably healthy.
-  //
-  // Deriving it here rather than accepting it as a parameter is what keeps the
-  // terminal write's strictness out of a caller's hands. The two decisions
-  // still agree because both read the same target - the leg from the claim, and
-  // this from the record under the lock, which is the authority - so there is
-  // one answer per host rather than two that can drift.
+  // Derive stamp policy from the canonical target under lock so callers cannot
+  // relax verification. Use the same rule as the verify poll or the terminal
+  // commit could reject a healthy pre-stamp host as a timeout.
   const stampPolicy = decideHostStampPolicy(
     canonical.value.targetVersion,
     HOST_START_STAMP_FLOOR,
@@ -709,30 +686,10 @@ export type ExecutorSegmentOutcome<T> =
   | Exclude<ExecutorClaimOutcome, { readonly kind: "claimed" }>;
 
 /**
- * Claim, positively acknowledge, and execute one executor segment while the
- * exact outer capability remains held. This is the only API that hands a
- * capability to execution work. There is deliberately no claim-only API, so
- * a returned identity can never be misused as a transferable post-lock lease.
- */
-/**
- * Does the canonical record name a live continuation this executor owns?
- *
- * The CLI half of Ticket 07 Finding 2, and deliberately the same shape as
- * Desktop's `hasAdoptedActivationContinuation` - the cohort gate stops NEW
- * attempts and must never abandon an ADOPTED one.
- *
- * Broader than Desktop's on exactly one axis, because the two executors own
- * different work: Desktop performs `activate` and nothing else, while this
- * executor owns every continuation the vocabulary has (`resume-apply` and
- * `activate`). So "a continuation this build owns" is any non-null
- * continuation on a live record.
- *
- * Consumes the canonical `isTerminalPhase` rather than listing phase names,
- * for the reason round 2 of Ticket 05 established: a second copy of that
- * classification is a bug with a plausible comment attached.
- *
- * An absent or unreadable record answers `false` and routes to the gate - the
- * fail-closed direction. Nothing is adopted, so refusing strands nothing.
+ * The cohort gate can stop new attempts but must honour adopted work. The CLI
+ * owns both `resume-apply` and `activate`, while Desktop handles activation.
+ * Use the canonical terminal classification. Missing or unreadable records
+ * cannot prove adoption and go through the gate.
  */
 async function hasAdoptedContinuation(home: string): Promise<boolean> {
   const record = await readUpdateAttemptRecord(home);
@@ -743,6 +700,10 @@ async function hasAdoptedContinuation(home: string): Promise<boolean> {
   );
 }
 
+/**
+ * Claim, acknowledge and execute under one outer capability. Only execution
+ * receives it. A returned identity grants no authority after lock release.
+ */
 export async function runAttemptExecutorSegment<T>(
   options: RunAttemptExecutorClaimOptions,
   acknowledge: (
@@ -818,10 +779,10 @@ export async function runAttemptExecutorSegment<T>(
       // Built HERE for the same reason `complete` is: it is the only way an
       // executing caller can write, and building it anywhere else would put a
       // second production importer on `contender.ts`.
-      // `commitCliExecutorAttemptMutation` recomputes the host home from these
-      // options rather than forwarding a caller's, which is also what keeps it
-      // out of the shared suite's verbatim-forwarder ("transparent
-      // laundering") detector.
+      // Resolve the home from contender options, including any override.
+      // The execution callback cannot pass a different path to advance.
+      // This also keeps the mutation distinct from a verbatim forwarder in
+      // the shared architecture check.
       const advance: AdvanceExecutorSegment = (intent) =>
         commitCliExecutorAttemptMutation(capability, options.contender, intent);
       try {
@@ -886,60 +847,6 @@ async function claimUnderExecutorCapability(
 }
 
 /**
- * A decline, plus the one thing a decline must not leave behind.
- *
- * ## The leak (Codex #1773, `update-run.ts`'s no-op arm)
- *
- * Recovery lives on the CLAIM path: `decideAttemptClaim` refuses an ACTIVE
- * record with `requires-recovery` and only then is `recoverInterruptedAttempt`
- * reached. A release returns above, before that decision is ever taken. So an
- * INTERRUPTED attempt for target A, met by a run whose plan is a no-op for B,
- * was released as `nothing-to-do` with A still active - and nothing would ever
- * close it, because no later default run names A while every contender keeps
- * refusing it as active. The selector's own comment promised "an interrupted
- * record for the next `host update` naming THAT target"; there is no such run.
- *
- * ## What is closed, and what is deliberately not
- *
- * Only `execution === "active"` - an interrupted attempt whose holder is gone,
- * since a live holder never reaches this executor (admission refuses it as
- * `nonterminal-attempt`). A PARK is left exactly as it was: a park is waiting
- * for its own continuation and is resumable by design (D-49), and closing one
- * here would destroy work a later run is entitled to finish. A terminal record
- * has nothing to close.
- *
- * ## Why nothing can be minted, and nothing can be STARTED
- *
- * Two different arms of `decideAttemptRecovery` create work, and each is shut
- * by its own structural argument. Both are needed: closing only the first
- * turns this decline into an executed claim (cold review, final round).
- *
- * 1. `supersede` mints a replacement attempt, and is returned from exactly one
- *    place, guarded by `requestedTargetVersion !== current.targetVersion`. The
- *    recovery is driven with the RECORD'S OWN target, so both operands are two
- *    reads of one property of one object with no re-read between them: `!==`
- *    is always false and the arm is unreachable.
- *
- * 2. `resume-new-generation` starts the interrupted attempt again - it commits
- *    generation N+1 and the caller then RUNS the segment. It is gated by
- *    `actionMayResume(request.action, continuation)`, and the action is
- *    `defer` precisely because `actionMayResume` refuses `defer` for BOTH
- *    continuations. The core states the rule itself: "a defer request can
- *    reconcile to a terminal fact but can never start work." `continue` would
- *    be the worst available choice - it adopts either continuation
- *    unconditionally, so an ordinary interrupted-mid-apply record would be
- *    resumed and applied by a run whose own plan was a no-op.
- *
- * Both are reachability arguments, so the pins that matter assert the
- * observable: after this path the record on disk is still A's attemptId, now
- * terminal; no new attempt exists; and for a resumable record nothing was
- * written and nothing ran.
- *
- * A recovery that cannot conclude (flapped evidence, a refusal, a rejected
- * commit) falls back to the plain release. Declining is still the honest
- * answer, and nothing was written.
- */
-/**
  * The decline's reason with the cleanup noted, WITHOUT overflowing the ACK.
  *
  * `UPDATE_DISPATCH_ACK_REASON_PATTERN` is `^[a-z0-9-]{1,64}$` and the suffix is
@@ -956,6 +863,25 @@ function staleAttemptClosedReason(reason: string): string {
   return isValidUpdateDispatchAckReason(suffixed) ? suffixed : reason;
 }
 
+/**
+ * ## The leak (Codex #1773, `update-run.ts`'s no-op arm)
+ *
+ * Normal recovery runs only on claim. A no-op for another target can
+ * otherwise leave an interrupted attempt active with no future claimant.
+ *
+ * ## What is closed, and what is deliberately not
+ *
+ * Admission excludes live holders. Only close an interrupted active record
+ * within the request's binding. Preserve parks for their own continuations.
+ * Inconclusive recovery leaves the original decline intact.
+ *
+ * ## Why nothing can be minted, and nothing can be STARTED
+ *
+ * The record's own target precludes supersession. `defer` permits terminal
+ * reconciliation but cannot resume either continuation, unlike `continue`.
+ * A resumable attempt must remain unwritten and unexecuted. A terminal
+ * result keeps the same attempt id.
+ */
 async function releaseAfterClosingStaleAttempt(
   capability: UpdateMutationCapability,
   options: RunAttemptExecutorClaimOptions,
@@ -967,33 +893,10 @@ async function releaseAfterClosingStaleAttempt(
   if (current.kind !== "valid" || current.value.execution !== "active") {
     return { kind: "released", reason, outcome: null };
   }
-  // You may close what you could have NAMED (cold review; ticket-02 owner).
-  //
-  // #1773's justification is that the record is unreferenced DEBRIS - a claim
-  // about a record nobody will ever name. A decline that named nothing
-  // (`nothing-to-do` under plain `install`) satisfies that. A BOUND verb whose
-  // id missed does not: it named something specific, and the record actually
-  // present is a bystander that a correct `--expect-attempt` would resume.
-  //
-  // The case that decides it is not a human typo, it is automated: the
-  // reconciler dispatches bound verbs on a timer, reading a park's `attemptId`
-  // and passing it as `--expect-attempt`. If the record moves between that read
-  // and this lock acquisition - an ordinary race on a level-triggered loop -
-  // the id mismatches, and without this guard the CLI would terminalize a
-  // record nothing named and no human ever saw.
-  //
-  // The id test below used to be the second half of a two-term guard, and its
-  // comment said that half "does no work today" - a bound release on a matched
-  // id no longer occurs, because ticket 02's recovery fix turns that case into
-  // a claim - while adding that the rule would hold "if such a release ever
-  // reappears".
-  //
-  // IT REAPPEARED, and not in the shape that anticipation assumed.
-  // `refused-attempt-moved` is minted on a MATCHED id: the id is checked one
-  // branch earlier in `selectBoundResume`, and what missed is the generation
-  // or sequence the verb bound to. So the rule was right and its UNIT was too
-  // small - "what you could have named" is the whole identity, not a third of
-  // one - and the guard is now two tests rather than two disjuncts.
+  // A plain no-op can clean up an unreferenced attempt. A bound dispatch can
+  // race a change between the reconciler's read and this lock. Leave a
+  // different attempt for its own correctly bound dispatch, even if its holder
+  // is gone.
   if (boundAttemptId !== null && boundAttemptId !== current.value.attemptId) {
     return { kind: "released", reason, outcome: null };
   }
@@ -1011,51 +914,21 @@ async function releaseAfterClosingStaleAttempt(
   ) {
     return { kind: "released", reason, outcome: null };
   }
-  // Which reasons can pass this guard is a property of the PRODUCER, not of
-  // the grammar: the ACK permits the `-stale-attempt-closed` suffix on any
-  // base, and what decides whether a base ever wears it is which declines
-  // reach the close. After this widening exactly one does - `nothing-to-do`,
-  // from a plain `install` whose plan is a no-op meeting an ACTIVE
-  // interrupted record (`update-run.ts`). `refused-attempt-moved` cannot, and
-  // cannot STRUCTURALLY rather than incidentally: it is minted precisely
-  // because the generation or sequence moved, which is the condition this
-  // guard now refuses to close over. The rest never arrive: `recovered-
-  // complete` / `recovered-failed` are emitted by `afterTerminalizingRecovery`
-  // (:1099-1112), which RETURNS rather than routing through the decline path
-  // that calls this function - under `report` as a `terminalized` outcome and
-  // under the run's own `reselect` (`update-run.ts:431`) as a `released` one.
-  // So it is the direct return that keeps them out, NOT the outcome kind:
-  // `released` is exactly the kind this function's callers produce, and an
-  // earlier version of this comment said the two kinds were mutually
-  // exclusive, which is false for the disposition the run actually uses.
-  // Every remaining release reason is stopped either by the
-  // validity-and-active test above (a parked, absent or undecodable record has
-  // nothing to close) or by this guard's id test.
-  //
-  // Split three ways rather than tidied into "everything else is caught
-  // above", because the reasons are stopped by DIFFERENT tests
-  // (ea8ce20c/26f0b9d7): a one-clause version reads better and stays true only
-  // until someone moves a test.
+  // The ACK grammar allows the suffix on any reason. A no-op install can
+  // reach this point with `nothing-to-do` on an interrupted attempt. Invalid or
+  // inactive records and missed bindings returned above.
+  // `afterTerminalizingRecovery` returns directly rather than routing
+  // through this decline path. `report` gives a `terminalized` outcome.
+  // A decline after `reselect` gives a `released` outcome with reason
+  // `recovered-complete` or `recovered-failed`.
   const record = current.value;
   const outcome = await recoverInterruptedAttempt(
     capability,
-    // `report`, NEVER the caller's disposition. `defer` shuts
-    // `resume-new-generation`, but that check sits below the terminalize arms,
-    // which return first - so under the caller's `reselect` a terminalizing
-    // recovery reaches `afterTerminalizingRecovery`, calls the selector a
-    // SECOND time (in a different world: `selectClaim` maps the now-terminal
-    // record to `null`), and can commit a brand-new claim. Cold review probed
-    // it: a fresh attempt on disk, generation 1, `downloading`, ACTIVE and
-    // unheld, while this call returned "nothing to do" with a null outcome.
-    // That is the leak this function closes, recreated one level down and
-    // strictly worse - #1773 stranded an EXISTING record; this mints one.
-    //
-    // The reselect contributes nothing here in exchange. Of its three
-    // outcomes: a release returns `recovered-complete`/`recovered-failed`,
-    // whose reason `staleAttemptClosedReason` overrides anyway, keeping only
-    // the record - which is what `report` hands back; a `rejected` reaches the
-    // same fallback either way; and a `claimed` is the defect. This call site
-    // is cleanup after a DECLINE, not a second bite at claiming.
+    // Force `report` even if the caller requested `reselect`. Terminal
+    // recovery returns before the `defer` check. A second selector call would
+    // see the terminal record as null and could commit a fresh, unheld attempt
+    // while reporting nothing to do. Cleanup only needs the recovered record,
+    // since we override the reason below.
     { ...options, afterRecovery: "report" },
     record,
     {
@@ -1105,29 +978,16 @@ async function releaseAfterClosingStaleAttempt(
       outcome: outcome.record,
     };
   }
-  // Anything else is a recovery that could not conclude - a refusal, a
-  // rejected commit. It is NOT this call's answer: the selector already
-  // decided to decline, and reporting a `rejected` from a path whose plan was
-  // a no-op would turn "nothing to do" into a failure the caller never asked
-  // for. Fall back to the plain release, which is what the decline meant and
-  // what the doc above promises.
-  //
-  // `claimed` cannot occur, and it takes BOTH guards above to say that: `defer`
-  // shuts `resume-new-generation`, and `report` stops the terminalize arms from
-  // reaching the second selector call that could commit a fresh claim. It
-  // collapses here rather than being given an arm of its own, so if a later
-  // edit re-opens either route the result is a silent decline rather than an
-  // unannounced install - but the pin below is what actually holds the line,
-  // because a collapse alone would HIDE the very defect the review found.
+  // Preserve the original decline if recovery refuses or the commit fails.
+  // `defer` prevents resumption and `report` prevents a fresh claim. Check the
+  // disk record in tests too, since this fallback alone could hide an
+  // unexpected claim.
   return { kind: "released", reason, outcome: null };
 }
 
 /**
- * Act on a claim decision the core did NOT refuse.
- *
- * Shared by the ordinary claim and by the post-recovery reselect so the two
- * cannot drift: a second copy of this ladder is how a reselect would quietly
- * grow its own supersede semantics.
+ * Share claim handling between ordinary claims and post-recovery reselection
+ * so supersession follows the same rules.
  */
 async function commitDecidedClaim(
   capability: UpdateMutationCapability,
@@ -1461,10 +1321,8 @@ async function parkResumedActivation(
  * The claim baseline a park writes, from the install and stage facts an
  * observation already read under this lock.
  *
- * `installGeneration` goes through `encodeInstallGeneration` - the one
- * encoder every producer calls (`apply.ts`, `install.ts`, `provision.ts`) -
- * so a baseline written here and the generation a later resume re-reads are
- * byte-equal strings rather than two encodings that merely look alike.
+ * Use the producers' `encodeInstallGeneration` so resume compares
+ * byte-identical generation strings.
  *
  * `null` when nothing could be read: the core reads that as "carry the
  * record's prior baseline unchanged", which is strictly better than minting
@@ -1723,32 +1581,11 @@ export type DispatchAttemptExecutorOutcome =
 export async function dispatchAttemptExecutor(
   options: DispatchAttemptExecutorOptions,
 ): Promise<DispatchAttemptExecutorOutcome> {
-  // This gate is UNCONDITIONAL, and that is the ruled design rather than an
-  // omission (Ticket 07, attempt-core ruling on the Finding-2 dispatch gate).
-  //
-  // Dispatch is **admission-only new-attempt transport**. "Stop admitting new
-  // attempts" applies exactly here - before any spawn, before any
-  // reconciliation - so an admission actor refusing admission IS the ruled
-  // semantics, not a violation of them. There is no adopted continuation for
-  // this gate to abandon, because continuations never arrive through dispatch:
-  // they route `host update-verify` -> `runLocalAttemptExecutorSegment`, and
-  // the SEGMENT's gate is the one scoped to skip for an adopted continuation.
-  //
-  // Two resolutions were considered and rejected, and the reasons generalize:
-  //
-  //  - Reading the adoption question from a caller-supplied field is
-  //    authority-from-testimonial, the same forgeable shape as trusting
-  //    `request.expected` instead of the record.
-  //  - Consulting `reconcile()` here duplicates policy into an intentionally
-  //    INERT path, and breaks the certified invariant that a disabled dispatch
-  //    performs zero spawn, reconcile, timeout-wait, child-waiter and fault
-  //    calls. That invariant is load-bearing: it is what makes the shipped
-  //    shadow fence observably do nothing.
-  //
-  // The segment-level scoped gate is DEFENSE IN DEPTH beneath this one. It
-  // never justifies relaxing this fence - a continuation reaching dispatch at
-  // all would mean the routing invariant broke, and the correct response is to
-  // fix the routing, not to teach dispatch to accept continuations.
+  // Dispatch admits new attempts only. When disabled, do nothing, including
+  // spawn, reconciliation, waits and fault hooks. A caller's fields cannot
+  // establish adoption. Route continuations via `host update-verify` and
+  // `runLocalAttemptExecutorSegment`, where the segment gate checks the
+  // canonical record. Fix misrouting there without relaxing this gate.
   if (decideUpdateExecutorCohort(options.platform).kind !== "eligible") {
     return { kind: "disabled" };
   }

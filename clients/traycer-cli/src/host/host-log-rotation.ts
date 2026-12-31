@@ -35,12 +35,9 @@ import {
  * (`traycer-host/src/bootstrap/host-logger.ts`: at 10 MB it shifts
  * `host.log.1` onto `host.log.2` and `host.log` onto `host.log.1`, three files
  * in all). This module's rotations run against the same directory, so they
- * must move the same set the same way. An earlier version renamed `host.log`
- * straight onto `host.log.1`: every start of an oversized dead-host log then
- * destroyed the generation the host had just rotated out, and its `host.log.2`
- * went stale beside a `.1` it did not precede. Now the shift is the same as
- * the host's - `.1` moves onto `.2` (replacing it) and then `host.log` onto
- * `.1` - so a restart costs one generation at the far end, never the newest,
+ * must match the host’s rotation order. First move `.1` onto `.2`
+ * (replacing it), then move `host.log` onto `.1`. That way a restart
+ * costs one generation at the far end, never the newest,
  * and a shift that cannot happen stops the rotation rather than paying with
  * the newest (see `shiftGenerations`). Two retained generations is the whole
  * design: a forensic trail across the previous sessions, not an archive.

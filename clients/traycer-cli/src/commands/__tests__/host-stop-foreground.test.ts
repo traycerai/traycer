@@ -21,16 +21,11 @@ import {
 } from "vitest";
 import type { CommandContext } from "../../runner/runner";
 
-// A plain or `--if-idle` `host stop` asks the
-// SERVICE manager, and a host started by `traycer host start` in a terminal
-// (a `foreground` supervisor run) is not the service's - the service stop
-// reaches nothing and the command used to report success while that host ran
-// on. `refuseIfForegroundHostSurvived` (`../host-stop.ts`) checks this AFTER
-// the service stop, inside the same lock: it withdraws the stop intent the
-// stop just announced (a foreground supervisor must not read it and refuse to
-// relaunch its own crashed child), then rejects `E_HOST_NOT_SERVICE_RUN`.
-// `--force` skips this refusal outright - that host is the terminal's, and
-// force means "kill it directly", which reaches it just fine.
+// Check for a foreground run before the busy probe or service stop. Only
+// terminal `--force` bypasses this check and kills the host directly.
+// A non-force stop checks again under the lock because a foreground run
+// can appear during the service stop. Withdraw our stop intent before
+// refusing so the foreground supervisor can still relaunch a crashed child.
 //
 // The "live foreground run" fixture writes REAL `supervisor.json` /
 // `supervisor-run.json` records naming this test PROCESS's own pid and its

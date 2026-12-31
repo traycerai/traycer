@@ -537,7 +537,6 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   }
 }
 
-/** The renderer's attachment request, checked field by field before it is sent. */
 function attachmentRequestOf(value: unknown): TaskEnvironmentAttachmentRequest {
   if (typeof value !== "object" || value === null) {
     throw new Error(
@@ -551,7 +550,6 @@ function attachmentRequestOf(value: unknown): TaskEnvironmentAttachmentRequest {
   return { taskId, environmentId };
 }
 
-/** The renderer's bot settings call, checked against the wire before it is sent. */
 function botConnectorSettingsRequestOf(
   value: unknown,
 ): BotConnectorSettingsRequest {
@@ -562,7 +560,6 @@ function botConnectorSettingsRequestOf(
   return parsed.data;
 }
 
-/** The renderer's task move call, checked against the wire before it is sent. */
 function taskMoveCallOf(value: unknown): TaskMoveCall {
   const parsed = taskMoveCallSchema.safeParse(value);
   if (!parsed.success) {
@@ -571,7 +568,6 @@ function taskMoveCallOf(value: unknown): TaskMoveCall {
   return parsed.data;
 }
 
-/** The renderer's mint request, checked field by field before it is sent. */
 function voiceSessionMintRequestOf(value: unknown): VoiceSessionMintRequest {
   if (typeof value !== "object" || value === null) {
     throw new Error("mintVoiceSession.request requires an object argument");
@@ -599,7 +595,6 @@ function isVoiceSelectionPolicy(value: unknown): value is VoiceSelectionPolicy {
   return value === "fallback" || value === "exact";
 }
 
-/** The renderer's voice indicator, checked field by field. */
 function voiceSessionIndicatorOf(value: unknown): VoiceSessionIndicator {
   if (typeof value !== "object" || value === null) {
     throw new Error("setVoiceSessionIndicator requires an object argument");
@@ -609,20 +604,6 @@ function voiceSessionIndicatorOf(value: unknown): VoiceSessionIndicator {
   return { muted };
 }
 
-/**
- * The identity the provisioning memo is scoped to. Only a fully signed-in
- * session names one: `signing-in` and `signed-out` both collapse to null, so a
- * sign-out clears the memo and a sign-in as the same user restores it.
- */
-
-/**
- * Auth IPC handlers: token *validation* against the authn service, plus the
- * credentials-file token store (tech plan §3). Credential persistence now lives
- * in the main-process `FileTokenStore` (single machine-local file + lock/WAL),
- * reached through the `authTokenStore*` channels; the renderer's `ITokenStore`
- * is an IPC client of it. Validation stays access-only here — a token *spend*
- * happens only inside `tokenStore.rotate`, under the file lock.
- */
 /**
  * The sandbox control plane, the team environment and the secret decisions:
  * the IPC the gui-app's sandbox, environment and bot surfaces call.
@@ -1313,6 +1294,14 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
   );
 }
 
+/**
+ * Auth IPC handlers: token *validation* against the authn service, plus the
+ * credentials-file token store (tech plan §3). Credential persistence now lives
+ * in the main-process `FileTokenStore` (single machine-local file + lock/WAL),
+ * reached through the `authTokenStore*` channels; the renderer's `ITokenStore`
+ * is an IPC client of it. Validation stays access-only here — a token *spend*
+ * happens only inside `tokenStore.rotate`, under the file lock.
+ */
 export function registerAuthIpc(
   bridge: RunnerIpcBridge,
 ): RegisteredAuthSessionIpc {
@@ -1326,9 +1315,7 @@ export function registerAuthIpc(
    * holding it grants nothing - but it is still a secret sitting in main-process
    * memory with no remaining reason to be there, kept alive until some later
    * `step-up-required`, `revokeAllSessions`, or session change happens to clear
-   * it. `MockRunnerHost.activeRetainedStepUpToken` self-nulls for the same
-   * reason; a closure rather than a free function is what lets this one do it
-   * too, so the pair cannot drift.
+   * it.
    */
   const activeRetainedStepUpToken = (nowMs: number): string | null => {
     if (retainedStepUpCredential === null) {
@@ -1629,9 +1616,7 @@ export function registerAuthIpc(
   registerSandboxControlPlaneIpc(bridge);
   registerHostTokensIpc(bridge);
 
-  // Fan the owned-watcher change events out to every window (source lands in §4;
-  // a live registration that never fires until then). Torn down on dispose,
-  // which also disposes the underlying mutation store.
+  // Dispose the watcher and its underlying store with the bridge.
   const unsubscribeTokenStore = bridge.authTokenStore.subscribe((change) => {
     bridge.fanOut(RunnerHostEvent.authTokenStoreChange, change);
   });

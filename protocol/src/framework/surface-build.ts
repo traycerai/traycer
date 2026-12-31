@@ -10,10 +10,8 @@ import type { UncheckedVersionedStreamRpcRegistry } from "@traycer/protocol/fram
  * `{ major, minor }` a peer advertises at the handshake, the installed
  * version/bridge graph the compatibility checkers walk, and a canonicalized
  * JSON Schema per installed version for wire-shape diffing. CI dumps this
- * from an immutable released tag and compares the working tree against it -
- * the baseline never lives in the PR-editable tree, so a red check cannot be
- * silenced by editing a fixture (the failure mode that let `terminal.defaultCwd`
- * ship handshake-incompatible in #227).
+ * from an immutable released tag so a PR cannot silence a failure by editing
+ * its own baseline.
  *
  * BACKFILL CONSTRAINT: this module (and the `dump-protocol-surface.ts` CLI
  * that wraps it) is copied verbatim into checkouts of already-released tags

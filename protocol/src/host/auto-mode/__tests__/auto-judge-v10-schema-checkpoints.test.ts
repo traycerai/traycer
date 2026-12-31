@@ -41,9 +41,7 @@ function schemaDigest(schema: z.ZodType, io: "input" | "output"): string {
 // Captured ON TIME, from OSS commit 1b6c05a3b - the parent of the commit that
 // opened 1.1 - by rendering that commit's own `auto-mode/contracts.ts`; the
 // modules it imports (`framework/`, `host/agent/shared.ts`) are unchanged
-// since. The response digests also match the reviewer's independent capture
-// from a protocol-only archive of the same commit. The current tree
-// reproduces all eight exactly.
+// since.
 //
 // Each response pair is shared across the two methods, because the 1.0
 // responses are the same shape. The requests are not frozen copies: 1.1

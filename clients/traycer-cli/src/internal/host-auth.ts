@@ -23,11 +23,8 @@ export interface HostAuth {
 export async function resolveHostAuth(
   use: "required" | "optional",
 ): Promise<HostAuth | null> {
-  // `createCliLogger` (via `cliLogPath`) resolves the dev-desktop slot, which
-  // throws on a malformed `DEV_DESKTOP_SLOT`. Pre-check it here so that failure
-  // surfaces as "no usable host auth" (matching this function's
-  // `HostAuth | null` contract) instead of an uncaught throw - the same slot
-  // value, so if this doesn't throw, neither will the downstream call.
+  // A malformed DEV_DESKTOP_SLOT makes createCliLogger throw via cliLogPath.
+  // Check first so unusable host auth returns null.
   try {
     devDesktopSlotForEnvironment(config.environment, process.env);
   } catch {

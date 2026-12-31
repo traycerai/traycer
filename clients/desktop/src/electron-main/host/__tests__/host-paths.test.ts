@@ -47,10 +47,8 @@ describe("getHostFsLayout", () => {
     );
   });
 
-  // Ticket 03 / plan D3: hand-mirrors `traycer-host/src/paths.ts`'s
-  // `browserTraceLogPath`/`browserTelemetryLogPath` - same filenames, beside
-  // `host.log` in the same slot-resolved `rootDir`, plus the `.1` rotation
-  // siblings the shared writer (plan D2) renames the live file to.
+  // Match traycer-host/src/paths.ts in each slot, including the shared
+  // writer's .1 rotation siblings beside host.log.
   it("resolves the browser telemetry/trace files (+ .1 rotation siblings) beside host.log", () => {
     const layout = getHostFsLayout("production");
     const root = join(homedir(), ".traycer", "host"); // home-use homedir read expected host directory
@@ -78,11 +76,8 @@ describe("getHostFsLayout", () => {
     );
   });
 
-  // Channel-aware install record paths (Ticket 29cf341f). The host-
-  // management IPC reads the install record from `installRecordFile`;
-  // dev Desktop must point at `~/.traycer/host/dev/install/install.json`
-  // so a `make dev-desktop` session never reads the production install
-  // record (and never mutates prod via host-install/uninstall).
+  // Host management reads installRecordFile. Keep dev under host/dev so
+  // installing or removing a dev host cannot affect production.
   it("exposes the prod install dir + install record at ~/.traycer/host/install/install.json", () => {
     const layout = getHostFsLayout("production");
     expect(layout.installDir).toBe(
@@ -163,15 +158,10 @@ describe("labelForEnvironment", () => {
 });
 
 /**
- * The desktop and the CLI each derive the SMAppService agent label
- * (`<cli-label>.agent`) with their own copy of the rule - separate bundles,
- * so neither can import the other at runtime. Unlike the injector/installer
- * copies (pinned by packaging tests against real bundles), this pair had no
- * parity guard, and its drift would be the quietest failure: the CLI would
- * silently probe a label nobody registers, so `service install` stops
- * refusing on Desktop machines and status/uninstall stop seeing the agent.
- * This test imports the REAL CLI derivation across the workspace boundary
- * and pins the two rules - and the underlying label ids - together.
+ * Desktop and the CLI ship separately and cannot import each other at
+ * runtime, so each derives the agent label independently.
+ * Label drift would hide the registered agent from CLI status and uninstall
+ * and allow a second installation.
  */
 describe("smAppServiceAgentLabelId", () => {
   it("derives `<cli-label>.agent`", () => {

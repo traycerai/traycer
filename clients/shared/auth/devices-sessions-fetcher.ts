@@ -123,10 +123,8 @@ const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([
 ]);
 
 /**
- * Every call is bounded by the same timeout. `callerSignal` additionally lets a
- * caller abandon the request early - today only the session list, whose reader
- * is a TanStack query that can be cancelled by a refetch, an unmount, or an
- * account switch. Callers with no cancellation of their own pass `null`.
+ * Every call has the same timeout. Pass callerSignal for early cancellation
+ * on refetch, unmount or account switch, or null without cancellation.
  *
  * The timeout is `composeRequestAbort`, not `AbortSignal.timeout`/`any`, which
  * the iOS WebView floor lacks (see `request-abort.ts`). It must be cleared

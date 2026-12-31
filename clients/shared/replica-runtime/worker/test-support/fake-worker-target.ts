@@ -1,16 +1,6 @@
 /**
- * A `Worker`-shaped message target over a {@link FakeBridgePair}'s main side.
- *
- * jsdom has no `Worker`, so every suite that spawns one supplies a constructor.
- * This is the adapter that makes the fake pair look like the real thing to
- * `spawnEpicRuntimeWorker`: the caller posts into `pair.main`, and what the
- * worker side posts back arrives as a `message` event.
- *
- * It lives here rather than inside one suite because there are now two callers
- * — the spawner's own tests and gui-app's vitest setup file, which installs a
- * default worker factory so no suite needs its own `beforeEach`. Two copies of
- * a transport adapter is two places for the transfer-list handling below to
- * drift.
+ * jsdom lacks Worker. Share one adapter for consistent transfer handling
+ * across suites. It posts via pair.main and dispatches replies as messages.
  */
 import type {
   BridgeMessageEventLike,

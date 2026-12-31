@@ -41,13 +41,9 @@ import {
 } from "@traycer/protocol/utils/text/sentry-scrub";
 
 /**
- * Every string these hooks walk: recognized credentials, then the OS
- * home-folder name an absolute path carries (an installed app's paths sit
- * under it, and the SDK's own worker and child-process breadcrumbs quote them).
- */
-/**
- * The credential and home-folder redaction every hook below applies to text.
- * The phone's transport applies it to each string it keeps as well, so a
+ * Every hook redacts credentials, then home-folder names. SDK worker
+ * and child-process breadcrumbs can include absolute installation paths.
+ * The phone's transport applies both steps to every retained string, so a
  * report the hooks never see (the SDK's own processing failures) gets it too.
  */
 export function scrubClientText(value: string): string {
@@ -226,7 +222,6 @@ export interface ClientSentrySpan {
 /** Span attributes holding a URL or a request target. */
 const URL_BEARING_SPAN_ATTRIBUTES = ["url.full", "http.url", "http.target"];
 
-/** The attribute that is nothing but the query string. */
 const QUERY_SPAN_ATTRIBUTE = "url.query";
 
 /**

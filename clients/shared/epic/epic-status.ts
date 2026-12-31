@@ -63,12 +63,8 @@ export type EpicCloudSyncDurability = {
 };
 
 /**
- * "The host told us nothing about durability." Exported so a test fixture
- * states that intent once instead of spelling five `undefined`s, which is
- * indistinguishable from having forgotten one.
- *
- * `peerSpeaksDurabilityLegs: false` belongs to that same statement: a peer we
- * heard nothing from is a peer we cannot hold to the absence rule.
+ * No durability report. Without evidence of peer support, omitted fields
+ * cannot be interpreted under the supported protocol's absence rule.
  */
 export const NO_CLOUD_SYNC_DURABILITY: EpicCloudSyncDurability = {
   durability: undefined,

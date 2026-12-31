@@ -10,20 +10,9 @@ import {
 } from "../status-subscribe";
 import { hostStreamRpcRegistry } from "../../registry";
 
-/**
- * `epic.status.subscribe@1.0` shipped in cli-v1.3.0 WITHOUT the durability
- * legs. They were originally written onto `@1.0` itself, on the reading that
- * five optional keys cannot break a peer; the release baseline named that as a
- * breaking change on a host->client slot, because optionality protects a new
- * client reading an old host and does nothing for the case that matters - an
- * old client strict-decoding a new host's extra keys.
- *
- * These pin the resulting split from both directions. The compat gate
- * (`released-baseline-compat.test.ts`) already fails on any drift in `@1.0`'s
- * shape; what it cannot see is whether the LEGS still reach a peer that asked
- * for them, or whether the bridge that strips them leaves the rest of the
- * frame intact.
- */
+// Strict @1.0 decoders can reject extra keys, even optional ones.
+// The compatibility baseline freezes that schema. Projection tests check
+// that newer peers get the legs and older peers keep the rest of the frame.
 const LEGS = {
   durability: "cloud",
   pauseReason: undefined,
@@ -134,9 +123,6 @@ describe("epic.status.subscribe durability legs", () => {
     expect(
       epicStatusSubscribeServerFrameSchemaV10.safeParse(projected).success,
     ).toBe(true);
-    // Narrowed rather than read off the union: `pong` carries no epoch, so
-    // reading one straight off the projection would be asserting on a type
-    // that does not have it.
     if (
       projected === null ||
       (projected.kind !== "snapshot" && projected.kind !== "cloudSyncStatus")

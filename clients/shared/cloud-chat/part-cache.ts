@@ -13,10 +13,7 @@
  *
  * That is what makes a returning reader incremental. After a new turn the chat's
  * head names one new tail shard and the same digests as before for everything
- * else, so the reader asks the host for the head and exactly one part. v1 had no
- * equivalent: its reader refetched the base and every segment after each
- * compaction, which is the read-side half of why the incremental layer was
- * abandoned.
+ * else, so the reader asks the host for the head and exactly one part.
  *
  * ## What an adapter must guarantee
  *

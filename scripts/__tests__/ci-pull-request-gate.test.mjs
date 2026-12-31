@@ -1033,10 +1033,8 @@ describe("trunk-red.yml", () => {
     expect(workflow.on.workflow_run.types).toEqual(["completed"]);
   });
 
-  // The owner ruled that no test may need a retry: a test passes on its first
-  // attempt (3 Nov 2026), so a failure is red on attempt 1 and is fixed
-  // forward. Re-running a run needs `actions: write`; the one job holds no
-  // scope, so it cannot re-run anything.
+  // A first-attempt failure stays red until fixed. Rerunning would require
+  // `actions: write`, which the job must lack.
   it("holds no permission at the top or on its one job, so it re-runs nothing", () => {
     expect(workflow.permissions).toEqual({});
     const jobs = Object.values(workflow.jobs);
@@ -1056,9 +1054,7 @@ describe("trunk-red.yml", () => {
   // The job answers every conclusion except the three that are not a break:
   // success, skipped and a person's cancellation. The release gates refuse
   // every other conclusion (neutral, action_required, stale too), so the alert
-  // covers the same set. Read from the parsed `if`: it names exactly those
-  // three with `!=`, and holds no `conclusion ==` comparison at all, so
-  // nobody can bring a list of bad conclusions back.
+  // covers the same set.
   it("answers every conclusion except success, skipped and cancelled, with no conclusion == list", () => {
     const condition = normalize(Object.values(workflow.jobs)[0].if);
     const excluded = [
@@ -1080,11 +1076,8 @@ describe("trunk-red.yml", () => {
     }
   });
 
-  // The owner decided a red `main` is reported by FAILING, not by a message:
-  // the failed `trunk-red` run is the one signal an alert has to watch. So
-  // nothing here may carry a webhook or a secret, and every run of the job
-  // ends non-zero. Asserted on the parsed step, so a reformat of the YAML
-  // cannot hide a path that went quiet.
+  // The failed `trunk-red` run is the sole alert signal. Require a non-zero
+  // exit and forbid webhooks and secrets in the parsed step.
   describe("reports a red main by failing the job and sends nothing anywhere", () => {
     const step = Object.values(workflow.jobs)[0].steps[0];
     const env = step?.env ?? {};

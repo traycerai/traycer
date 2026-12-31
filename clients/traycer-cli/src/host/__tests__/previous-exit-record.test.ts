@@ -237,14 +237,12 @@ describe("writePreviousExitRecord", () => {
       renameFault.unremovablePath = null;
     }
 
-    // The old record's removal WAS attempted, and failed.
     expect(renameFault.removalAttempts).toBe(1);
     // The write's error, not the cleanup's EPERM.
     expect(thrown).toBe(failure);
     // Nothing promises the stale record is gone: here it is still on disk,
     // byte for byte, because it could not be removed.
     expect(readFileSync(path, "utf8")).toBe(before);
-    // The temporary file, which could be removed, is gone.
     expect(
       readdirSync(dirname(path)).filter((n) => n.endsWith(".tmp")),
     ).toEqual([]);

@@ -201,7 +201,6 @@ export function focusedTurnBody(
     input.records[0]?.timestamp ??
     0;
 
-  // What rides, and as what.
   const parts = new Map<string, OpenContentBlock>();
   const stubs = new Set<string>();
   const anchors = new Set<string>();

@@ -25,25 +25,13 @@ function ownedToken(metadata: LockMetadata): string {
   return metadata.token;
 }
 
-// This file exercises the win32 rename-onto-an-open-handle regression fixed
-// in `tryAcquireOnce`: `rewriteLockLivenessIfToken` publishes liveness via a
-// same-directory temp file + `rename(temp, lockPath)`. On win32,
-// `MoveFileExW` refuses to replace a file that still has an open handle -
-// including the acquiring process's own handle on the canonical lock file -
-// so every liveness rebind failed for as long as the write handle stayed
-// open for the lock's whole life. The fix closes that handle right after
-// the initial metadata write; `release()`, which used to close it, now only
-// does its path-based compare-and-delete.
+// Windows can refuse to replace an open lock file, so acquisition must
+// close its write handle before resolving or liveness updates can fail.
+// Intercept `open` to track handles and `rename` to simulate EPERM.
+// All other filesystem calls use the real implementation.
 //
-// `open` and `rename` are the only two `node:fs/promises` calls this file
-// needs to intercept: `open` to track which paths currently have a handle
-// live (so we know whether a simulated win32 rename should refuse), and
-// `rename` to simulate `MoveFileExW`'s refusal. Every other function
-// (`mkdtemp`, `readFile`, `rm`, `stat`, `writeFile`, and every call this
-// module makes to `lstat`/`stat`/`unlink`/`writeFile` internally) passes
-// straight through to the real implementation.
 // An armed rename failure for `rewriteLockLivenessIfToken`'s retry-loop
-// coverage below. Independent of `simulateWin32RenameEperm` above,
+// coverage below. Independent of `simulateWin32RenameEperm` below,
 // which models the open-handle refusal; this models a THIRD PARTY (a reader
 // holding the file open, antivirus, etc.) making the rename to `path` fail
 // for reasons the acquiring process does not control.
@@ -208,9 +196,6 @@ function stubWin32Platform(): void {
   });
 }
 
-// Unconditional: a test that never stubbed the platform leaves it already
-// equal to the original descriptor, so redefining it here is a no-op for
-// that test and a genuine restore for one that did.
 afterEach(() => {
   Object.defineProperty(process, "platform", ORIGINAL_PLATFORM_DESCRIPTOR);
   expect(process.platform).toBe(ORIGINAL_PLATFORM_DESCRIPTOR.value);
@@ -230,10 +215,6 @@ describe("tryAcquireOnce - write-handle lifecycle", () => {
     expect(outcome.kind).toBe("acquired");
     if (outcome.kind !== "acquired") return;
 
-    // Mechanism: by the time acquireLock() has resolved, the handle
-    // tryAcquireOnce opened to write the lock record must already be
-    // closed - zero handles open on the canonical path - not held open
-    // until release() the way it used to be.
     expect(fsPromisesMockState.openHandleCounts.get(lockPath) ?? 0).toBe(0);
 
     await outcome.handle.release();
@@ -277,10 +258,6 @@ describe("rewriteLockLivenessIfToken - win32 rename onto the held lock path", ()
       ownedToken(handle.metadata),
       next,
     );
-    // This is the regression this file exists to catch: on the original
-    // code the acquiring process's own write handle was still open on
-    // `lockPath` at this point, the simulated `MoveFileExW` refused the
-    // rename with EPERM, and this resolved to `false` instead.
     expect(rewritten).toBe(true);
 
     const persisted = JSON.parse(await readFile(lockPath, "utf8")) as {
@@ -331,11 +308,7 @@ describe("tryAcquireOnce - close failure on the canonical lock handle", () => {
     const lockPath = join(dir, "host.lock");
     fsPromisesMockState.closeFailureOnceForPath = lockPath;
 
-    // `tryAcquireOnce`'s post-write close failure mirrors its write-failure
-    // path: unlink what was just created, then rethrow. `acquireLockAtPath`
-    // has no try/catch around its call to `tryAcquireOnce`, so that
-    // rejection propagates all the way out of `acquireLock()` - it rejects
-    // the returned promise rather than resolving to a "busy" outcome.
+    // Close failures must clean up and reject just like write failures.
     await expect(
       acquireLock({
         lockPath,

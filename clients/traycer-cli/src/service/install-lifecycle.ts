@@ -102,9 +102,9 @@ function hostWasRunningBefore(priorState: ServiceState): boolean {
 //     lifecycle's `bootstrap` option we either register the service
 //     post-swap (Core Flow 1 / Flow 7 - `host install` on a clean
 //     machine) or skip touching the service (`host update`, which
-//     assumes the service is already there). `externally-managed`
-//     (macOS, SMAppService-owned label) always skips the service work:
-//     Desktop owns that registration and the CLI must not touch it.
+//     assumes the service is already there). For `externally-managed`,
+//     preserve Desktop's SMAppService registration even when stopping
+//     and starting the host.
 //   - `stoppedBeforeSwap` - true iff `controller.stop()` RESOLVED (the
 //     service was running, or Windows needed a force-kill of stray host
 //     processes before the install-dir rename). REPORTING ONLY, and
@@ -190,15 +190,12 @@ export interface CreateServiceInstallLifecycleOptions {
   /** The standalone apply command reports the committed swap even if start is deferred. */
   readonly reportPostSwapDeferralInResult?: true;
   /**
-   * Runs once the pre-swap stop's mutation-capability check has passed and
-   * immediately before the actuator stops the host: the first point at
-   * which this lifecycle can have disturbed it. NOT before that check, and
-   * not on the status probe: a probe that throws, or an authority that is
-   * refused, has touched nothing - and `host update` restores a marker it
-   * took over only for a failure that touched nothing. The `service-stop`
-   * progress line precedes both and says nothing about either. A lifecycle
-   * that decides not to stop (a stopped or unregistered service on POSIX)
-   * never calls it; the swap itself reports that boundary
+   * After authorization, ordinary stops notify immediately before dispatch.
+   * Strict updates notify after `stopForRestart` resolves and only if it
+   * addressed a running host. A status probe alone cannot disturb the host.
+   * `host update` restores its marker only if nothing was disturbed. The
+   * `service-stop` progress line proves neither authorization nor dispatch.
+   * When the lifecycle skips the stop, only the swap reports that boundary
    * (`CommitInstallFromSourceOptions.onWillSwap`). `null` when no caller is
    * tracking the boundary.
    */
@@ -440,8 +437,8 @@ export function createServiceInstallLifecycle(
      * update that owes a restart may already have a healthy successor.
      *
      * Gated on TWO things, because `stoppedBeforeSwap` alone is not the
-     * question. It is set whenever `controller.stop` was issued - and on
-     * Windows that happens even for a service the probe found `stopped`,
+     * question. A resolved `controller.stop` sets the flag even on
+     * Windows when the probe found the service `stopped`,
      * because the stop there is a force-kill of stray processes whose handles
      * inside the install directory would fail the rename, not a host
      * shutdown. Restoring on that alone would START a host the user had
@@ -498,21 +495,14 @@ export function createServiceInstallLifecycle(
       // machine waits for Desktop's own register cycle only when that
       // kickstart throws (`postSwapError`, `postSwapAction` left "none").
       //
-      // The hook is CAPTURED here rather than allowed to propagate
-      // (CodeRabbit T6). It runs at the top, so a rejection from it used to
-      // skip every actuator below - leaving the machine on NEW bytes with
-      // nothing registered and nothing started, because a durable
-      // bookkeeping write was refused. The bytes are already committed by
-      // now; bringing the host back is not optional, and the error is
-      // rethrown once the actuators have run.
+      // The swap is committed. Attempt to restore service before propagating
+      // any bookkeeping hook failure.
       let hookFailure: unknown = null;
       try {
         await options.hooks.afterSwap();
       } catch (err) {
         hookFailure = err;
       }
-      // Extracted verbatim so the branches keep their early returns; every
-      // one of them has to stay reachable with a hook failure pending.
       const runPostSwapActuators = async (): Promise<void> => {
         if (strictUpdate) {
           const stopped = restartStop;
@@ -569,9 +559,8 @@ export function createServiceInstallLifecycle(
           // Traycer Desktop's SMAppService owns registration here. Any
           // launchctl bootstrap/bootout (or manifest rewrite) against ITS
           // label would corrupt the BTM registration it manages -
-          // `installService` refuses exactly that. Leave the service alone:
-          // the swapped bytes go live at Desktop's next SMAppService register
-          // cycle (ensure fast path / pending-revision monitor / relaunch).
+          // `installService` refuses exactly that. The host can still be
+          // started without rewriting Desktop's registration.
           state.postSwapAction = "none";
           // ...but a COMPETING CLI-label registration is a different object
           // from the one Desktop owns, and leaving it alone is what produced
@@ -820,10 +809,7 @@ export function createServiceInstallLifecycle(
       try {
         await runPostSwapActuators();
       } catch (cause) {
-        // An actuator throw is only ever an authority loss here - every other
-        // failure above is recorded as `postSwapError` instead. That is the
-        // harder stop, so it wins the throw; the captured hook error is
-        // logged rather than dropped, so neither fact is lost.
+        // Surface the actuator failure first and log any pending hook failure.
         if (hookFailure !== null) {
           createCliLogger(options.environment).error(
             "The install phase hook rejected and a post-swap actuator then failed; surfacing the actuator error.",

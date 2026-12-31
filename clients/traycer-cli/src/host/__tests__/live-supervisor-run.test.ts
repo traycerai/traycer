@@ -52,13 +52,9 @@ afterAll(() => {
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
-// `readLiveSupervisorRun` (host/live-supervisor-run.ts, NEW for
-// the crash-relaunch race with `host ensure`) is the one reader that answers "is a
-// supervisor alive here, and how was it admitted?" - every doubt reads as
-// `null`. These tests use REAL processes for identity (this test process
-// itself for "alive", a spawned-then-killed child for "dead") and real
-// on-disk records, never a stub of the identity verdict - the finding is
-// specifically about that verdict's plumbing.
+// Use real records and process identities to exercise readLiveSupervisorRun
+// during crash recovery. The test process is alive and an exited child is
+// dead. An uncertain verdict must return null.
 
 const homeRef = vi.hoisted(() => ({ current: "" }));
 vi.mock("../../store/paths", () => ({

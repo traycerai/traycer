@@ -60,15 +60,10 @@ export const STOP_INTENT_STALE_MS = 300_000;
  * Never throws, but returns the record it published, and the caller has to
  * care on Windows.
  *
- * An earlier version of this comment claimed a failed write was harmless
- * because "the worst case is one unwanted relaunch, which the supervisor's own
- * budget and incumbent re-check then contain". That is false, and the
- * containment argument is what made it sound safe. If the write fails on
- * win32, `/End` and the kill still run, the orphaned supervisor is never
- * signalled and sees no intent, so it reads the killed child's nonzero exit as
- * a crash and relaunches. A replacement that then stays healthy resets the
- * budget and IS the incumbent - so neither mechanism stops it, and `host stop`
- * has reported success while the host is still running.
+ * If intent writing fails on Windows, /End and the kill can leave an
+ * unsignalled supervisor that sees a crash and relaunches despite a successful
+ * stop. A healthy replacement becomes the incumbent and resets the retry
+ * budget.
  */
 export async function writeStopIntent(
   environment: Environment | undefined,
@@ -91,9 +86,7 @@ export async function writeStopIntent(
 }
 
 /**
- * Drop a served intent. Called when a start succeeds: a host that is being
- * started is no longer a host anyone is stopping, and leaving the file behind
- * would suppress the NEXT crash's recovery.
+ * Explicitly withdraw a stop so it cannot suppress later crash recovery.
  */
 export async function clearStopIntent(
   environment: Environment | undefined,
@@ -208,29 +201,11 @@ export function readStopIntentAtWindowsDemand(
  *
  * ### Why not a timestamp cutoff
  *
- * This compared the record's stamp against the supervisor's own start stamp:
- * two readings of a clock that can move between them. Both directions bite, and
- * both end the same way, with a machine that has no host:
- *
- *   - a BACKWARD step larger than our uptime makes a stop issued NOW look older
- *     than our start, so a live request reads as served, the orphaned win32
- *     supervisor sees nothing actionable, and it relaunches the host the user
- *     just stopped;
- *   - the same step leaves a PRE-EXISTING record looking future-dated, so a
- *     supervisor starting afterwards reads an already-answered stop as aimed at
- *     it, declines to spawn, and exits 0 - which `KeepAlive.SuccessfulExit=false`,
- *     `Restart=on-failure` and Task Scheduler all decline to answer. The host
- *     then stays down until the next logon rather than for the intended five
- *     minutes.
- *
- * Neither is exotic: a machine that boots with a wrong RTC - a dead CMOS cell, a
- * restored VM snapshot - takes its largest correction seconds after the logon
- * task started this process, exactly when uptime is smallest.
- *
- * The cutoff was only ever a PROXY for "did my own start answer this record",
- * and identity answers that question directly and without a clock. So the proxy
- * is gone rather than refined: the two cases it distinguished were the same
- * record either way, and no clock reading can separate them.
+ * A backward clock correction after boot can make a new stop look served and
+ * cause a Windows orphan to restart the host. It can also make a served stop
+ * look future-dated, so a new supervisor declines to spawn and exits
+ * successfully. Neither launchd, systemd nor Task Scheduler retries that clean
+ * exit. Compare record identities instead.
  *
  * KNOWN LIMIT: a stop written between this supervisor's invocation and its first
  * read of the file is remembered as pre-existing, and therefore read as served.
@@ -252,7 +227,7 @@ export async function hasActionableStopIntent(
 }
 
 /**
- * The same question, answered with WHY rather than whether (Q13).
+ * Distinguish stop reasons for the supervisor's exit code.
  *
  * The supervisor's exit code depends on which stop this was, and the two
  * answers must come from ONE read: a boolean followed by a second read for
@@ -319,11 +294,8 @@ export async function stopIntentState(
  * Whether `intent` is recent enough for the SUPERVISOR to still act on - the
  * shared symmetric window, bound here to `STOP_INTENT_STALE_MS`.
  *
- * The window has to outlive stop -> kill -> settle, so a few minutes is
- * generous; past that the supervisor resumes normal crash recovery. Why the
- * window is symmetric rather than backward-only (an unbounded forward half
- * would be a wedge with no expiry, which is the one thing this sentinel must
- * never become) is argued at `isStopIntentWithin`.
+ * Allow time for stop, kill and settlement. Even future-dated records must
+ * expire so crash recovery resumes. See `isStopIntentWithin`.
  *
  * The host binds the SAME predicate to a much tighter window: it is only
  * covering the gap between the CLI's write and the SIGTERM landing, and it is

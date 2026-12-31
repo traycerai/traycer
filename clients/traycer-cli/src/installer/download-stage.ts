@@ -82,8 +82,6 @@ import {
   requireSafeStageMutation,
 } from "./stage-reconcile";
 
-// `host download` - the CLI's half of the two-phase split (Host Update
-// Layer Redesign Tech Plan, "CLI: two-phase split with a staged store").
 // Download+verify+extract runs with NO `cli-lock` held (no busy check
 // either - the running host is never touched); only the brief
 // eligibility-check-and-promote sections take the lock.
@@ -280,12 +278,8 @@ async function replaceStagedDir(
   await renameWithRetry(tempDir, target, verifyMutationCapability);
   await flushRename(dirname(target));
   if (targetExists) {
-    // Layered invalidation (rename to a `.dead-*` sibling, else unlink
-    // just the sidecar, else a full recursive removal) so a partial
-    // failure can never leave a fully intact, restorable aside behind -
-    // shared with `stage-reconcile.ts`'s own pure-litter cleanup, which
-    // creates and discards asides via the identical explicit-replace
-    // shape.
+    // Invalidate the replaced stage so partial cleanup is less likely to
+    // leave stale bytes eligible for restore.
     await verifyMutationCapability();
     await invalidateAsideDir(
       target,
@@ -468,12 +462,9 @@ export async function downloadAndStageHostInSegment(
       // an installed 2.0.0), or another build of the same release
       // (`2.0.0+bar` over a requested `2.0.0+foo`: the comparator ignores
       // build metadata) - is not the artifact the caller named. Reporting
-      // it as up to date handed `host update` a no-op, exit 0, with the
-      // requested artifact never delivered: a request that delivered
-      // nothing does not report success, the rule the promote gate and the
-      // version binding under the activation lock already apply to the same
-      // fact. Refused HERE, before `onWillDownload` and any transfer, with
-      // the code that fact carries everywhere else and its remedy. An
+      // a different artifact as up to date would falsely signal success.
+      // Refuse before `onWillDownload` and transfer, with the same code and
+      // remedy as at promotion and activation. An
       // implicit "latest" keeps the at-or-above reading: the registry's
       // release is installed, in a build the promote gate would not
       // replace.
@@ -933,10 +924,7 @@ async function transferHostStage(
         } satisfies HostDownloadOutcome;
       },
     );
-    // Reached only by a normal return from the promote phase - promoted, or
-    // deliberately discarded because the install record vanished or the
-    // version is not newer. Either way this download is over and the archive
-    // will not be wanted again.
+    // Both promotion and deliberate discard finish with the archive.
     archiveConsumed = true;
     return outcome;
   } catch (err) {
@@ -958,7 +946,6 @@ async function transferHostStage(
     // runs, it must never be a plain `rm(dirname(...))` - that directory is
     // now the SHARED download cache, not a private per-invocation temp.
     if (archiveConsumed) {
-      // Drop the archive AND the claim on it.
       if (await cleanupAdmitted("host-download-archive-release")) {
         await releaseDownloadSlot(opts.environment, verified.archivePath).catch(
           () => undefined,
@@ -1049,9 +1036,6 @@ export interface HostUpdatePlanIdentity {
 }
 
 /**
- * The advisory outcome. Every variant but `not-installed` carries the
- * identity facts.
- *
  * The RUNNING half of an activation debt is deliberately absent: reading the
  * live host is the activation reading's job, and it belongs to the caller
  * that owns the run (it pairs `activate` - or an `install` plan that turned
@@ -1094,7 +1078,6 @@ export type HostUpdatePlan =
       readonly identity: HostUpdatePlanIdentity;
     }
   | {
-      // The `activate` intent: nothing to fetch, nothing to stage.
       readonly kind: "activate";
       readonly identity: HostUpdatePlanIdentity;
     }
@@ -1275,13 +1258,9 @@ export async function resolveUpdatePlan(
 // (`registry/client.ts`'s `resolveAsset`), so "manifest, asset, floor" is one
 // call, not three.
 async function resolvePlanAsset(
-  // Threaded rather than created here (CodeRabbit T5). A second client means a
-  // second trusted-key load and a second `versions.json` fetch for a plan that
-  // is already resolved - a second chance for a registry hiccup to fail a run
-  // whose target version is already decided. It is NOT an integrity fix: the
-  // manifest fetch above yields only a version STRING, and both the entry and
-  // its digest come from this call, so there is no earlier snapshot for a
-  // later one to disagree with.
+  // Reuse the client to avoid another key load and fallible manifest fetch.
+  // When a prior lookup selects a version, this call supplies both the entry
+  // and digest, so reuse is independent of the integrity check.
   client: RegistryClient,
   opts: ResolveUpdatePlanOptions,
   versionRequest: string,

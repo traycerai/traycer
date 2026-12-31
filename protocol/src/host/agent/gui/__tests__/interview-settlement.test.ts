@@ -1082,17 +1082,9 @@ describe("delivery monotonicity", () => {
   });
 
   it("reports a generation-only bump as changed, so a stale replay cannot outrank it", () => {
-    // `changed` is what tells a caller whether to persist, so a field omitted
-    // from `sameDelivery` is a field that can be silently dropped. `generation`
-    // was omitted once: `mergeDelivery` returned the newer generation, `changed`
-    // said false, a caller honouring it skipped the write, and the block kept
-    // the OLD generation - after which a stale update at the new generation
-    // outranked it.
-    //
-    // Pinned on `pending` rather than `delivered`, because `delivered` is now
-    // absorbing across generations (see the test below) and so can no longer
-    // exhibit this even if the equality regressed. `pending` is where a
-    // generation bump still has to be persisted to mean anything.
+    // `changed` guides persistence. Ignoring generation in
+    // `sameDelivery` would let a stale replay outrank the stored value. Use
+    // `pending` because `delivered` is absorbing across generations.
     const first = reduce(
       streamingBlock(),
       settlementWith(makeDeliveryProjection(BASE_ID, "pending", false, 0), 10),

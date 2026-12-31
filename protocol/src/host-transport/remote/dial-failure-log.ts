@@ -2,15 +2,9 @@
  * Throttled "this session cannot connect, here is why" logging for the client
  * remote session's forever-retrying connect loop (`RemoteSession`).
  *
- * The loop is, by design, infinite: any failure - grant mint, relay dial,
- * Noise handshake, open/openAck - re-arms the backoff timer and nothing
- * escalates. That is the right BEHAVIOUR (the session self-heals the moment
- * the fault clears), but with no logging it produced a renderer that dialed a
- * relay hostname that did not even resolve in DNS, failed every attempt in
- * milliseconds, and wrote NOTHING anywhere: the only visible symptom was
- * every host-scoped query erroring "Remote session is not ready" while the
- * host itself showed Online. Diagnosing that took authn request logs plus
- * relay-side telemetry to prove the dial never left the machine.
+ * Retrying indefinitely lets the session recover when a fault clears.
+ * A host can still appear online while grant, DNS, relay, handshake or
+ * open failures leave requests unready. Log the cause locally.
  *
  * Two failure modes to avoid, hence this type rather than a bare
  * `console.warn` (same contract as the host's `UplinkFailureLog` - the other

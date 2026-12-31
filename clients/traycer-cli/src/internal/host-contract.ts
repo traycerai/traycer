@@ -1,11 +1,8 @@
 /**
- * The full host contract, read when a command first calls a host.
- *
- * It is the largest single part of the CLI's program text, and `traycer host
- * start` keeps its text for as long as the host runs, yet calls the host only
- * to stop it, to check an interrupted update, or to sign it in. So no module
- * the supervisor loads may import the registry's values: the build refuses it
- * (`scripts/cli-sea-parts.cjs`).
+ * Load the large registry only on the first host call. The long-lived
+ * `traycer host start` supervisor would retain its code for the host’s
+ * lifetime. `scripts/cli-sea-parts.cjs` rejects static value imports of the
+ * registry in modules the supervisor loads.
  */
 export function loadHostContract() {
   return import("@traycer/protocol/host/registry");

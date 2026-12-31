@@ -161,9 +161,7 @@ export type SandboxSecretSwapSite = (typeof SANDBOX_SECRET_SWAP_SITES)[number];
 // ---------------------------------------------------------------------------
 
 /**
- * THE PROTOCOL FAMILIES NOT BROKERED IN V1 (user decisions
- * 2026-10-12 for RDP and 2026-10-13 for the message brokers, mail, Oracle and
- * Cassandra). The broker's intake refuses a secret on any of these protocols,
+ * The broker's intake refuses a secret on any of these protocols,
  * in either mode, with `protocol_not_brokered` and the row's line, and every
  * add form greys them with the same line.
  *

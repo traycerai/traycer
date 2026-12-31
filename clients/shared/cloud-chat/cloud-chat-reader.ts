@@ -52,8 +52,7 @@ import type { ChatPartCache } from "@traycer-clients/shared/cloud-chat/part-cach
  * Environment-agnostic on purpose. The renderer supplies a host-RPC port and a
  * Cache-API store; the CLI supplies the same port over its own transport and a
  * disk store; a test supplies a map and counts calls. All three run this
- * pipeline, so none of them can drift on which check happens when - which was
- * the whole reason 02 shaped `assembleChat` around an injected fetch port.
+ * pipeline, so none of them can drift on which check happens when.
  *
  * ## Requests, which is the property this exists to make true
  *
@@ -500,7 +499,7 @@ function stageBytes(
   return sha256Hex(bytes).then((sha256) => ({
     byteLength: bytes.byteLength,
     sha256,
-    // Lazy, per 02's contract: a part that FAILS verification is discarded
+    // Decode lazily. A part that fails verification is discarded
     // without ever being decoded, so substituted bytes cost a hash comparison
     // rather than a decode of attacker-chosen input.
     readText: () => Promise.resolve(utf8Text(bytes)),

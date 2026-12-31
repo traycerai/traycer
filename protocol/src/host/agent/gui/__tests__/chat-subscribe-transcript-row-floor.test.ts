@@ -8,14 +8,9 @@ import {
 } from "../chat-frame-compat";
 import { chatSubscribeV116 } from "../subscribe";
 
-/**
- * `minimumChatSubscribeMinorForTranscriptEvent` and `supportsTranscriptRowsFor`
- * are the transcript-row half of the `1.11` floor: the durable
- * `auto-judge-unattended-denial` row survives a chat's `permissionMode`
- * switching back out of Auto, because it is folded from `chat.events` rather
- * than read off `chat.settings`. See the doc on
- * `minimumChatSubscribeMinorForTranscriptEvent` in `chat-frame-compat.ts`.
- */
+// The auto-judge-unattended-denial event stays in chat.events even
+// after permissionMode leaves Auto, so settings alone cannot tell us
+// whether a peer can read the transcript.
 
 function makeChatEvent(fields: {
   eventId: string;
@@ -63,13 +58,7 @@ const UNRELATED_EVENT = makeChatEvent({
   metadata: { fromMessageId: "m-1" },
 });
 
-/**
- * Derives the transcript-row floor from `supportsAutoPermissionMode`'s own
- * observable cliff rather than restating the "11" literal: the row's floor
- * and the client-frame auto-mode floor are the same minor
- * (`CHAT_SUBSCRIBE_AUTO_MODE_MINOR`) by construction, so the smallest minor at
- * which that predicate turns true IS the floor this suite checks against.
- */
+// Transcript rows and Auto client frames share the same minor boundary.
 function smallestMinorWhereAutoPermissionModeIsSupported(): number {
   for (let minor = 0; minor <= 50; minor += 1) {
     if (supportsAutoPermissionMode({ major: 1, minor })) return minor;

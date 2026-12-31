@@ -20,12 +20,6 @@ import { HostRpcError, markRequestNotSent } from "./rpc-types";
  * persist-on-next-send). A generic `RPC_ERROR` here reads as a real failure
  * and breaks those fallbacks.
  *
- * It lives here rather than inside either transport because the remote mux
- * session originally had no degrade path at all: its handshake fataled on any
- * method-set skew, so "host lacks an optional method" was unreachable, and
- * when the floor/optional split made it reachable the behavior had to be
- * written twice or shared once. Shared once - a third transport inherits it.
- *
  * Transport-specific execution (framing, timeouts, session plumbing) is
  * injected as {@link UnavailableMethodDegradeOptions.execute}; everything
  * else - which degrade applies, whether a fallback target is usable, and how

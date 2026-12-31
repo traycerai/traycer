@@ -89,7 +89,6 @@ describe("confirmAndLaunchExternalScheme (arbitrary app deep link)", () => {
     expect(await confirmAndLaunchExternalScheme("slack://open?team=2")).toBe(
       true,
     );
-    // Still one dialog; the second open goes straight through.
     expect(electronState.messageBoxCalls).toBe(1);
     expect(electronState.openExternalCalls).toEqual([
       "slack://open?team=1",
@@ -100,7 +99,6 @@ describe("confirmAndLaunchExternalScheme (arbitrary app deep link)", () => {
   it("tracks the grant per scheme, not globally - a different scheme re-prompts", async () => {
     await confirmAndLaunchExternalScheme("zoommtg://join");
     expect(electronState.messageBoxCalls).toBe(1);
-    // A DIFFERENT scheme is not covered by the first grant: it prompts again.
     expect(await confirmAndLaunchExternalScheme("slack://open")).toBe(true);
     expect(electronState.messageBoxCalls).toBe(2);
     expect(electronState.openExternalCalls).toEqual([
@@ -117,7 +115,6 @@ describe("confirmAndLaunchExternalScheme (arbitrary app deep link)", () => {
   });
 
   it("dedupes concurrent same-scheme confirms into ONE dialog", async () => {
-    // Both fired before either settles: the second joins the first's dialog.
     const [a, b] = await Promise.all([
       confirmAndLaunchExternalScheme("zoommtg://a"),
       confirmAndLaunchExternalScheme("zoommtg://b"),

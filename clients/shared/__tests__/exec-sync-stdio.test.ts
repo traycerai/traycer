@@ -8,17 +8,10 @@ import {
   type ExecSyncStdioRepoScanResult,
 } from "./exec-sync-stdio-checker";
 
-// `execFileSync`/`execSync` copy a failing child's stderr straight into THIS
-// process's stderr unless the caller passes an `stdio` option - on Windows
-// that meant raw PowerShell "InvokeMethodOnNull" text landing in the CLI's
-// own stderr. The 11 runtime call sites across `clients/shared/host-lock/
-// process-identity.ts`, `clients/traycer-cli/src/doctor/engine.ts`,
-// `clients/traycer-cli/src/service/platforms/windows.ts`,
-// `clients/desktop/src/electron-main/app/updater.ts` and
-// `protocol/src/config/credentials-lock.ts` were fixed by adding
-// `stdio: ["ignore", "pipe", "pipe"]`. This suite is the class gate: every
-// production `execFileSync`/`execSync` call in this batch's scope must carry
-// an `stdio` option, forever, not just at these 5 sites today.
+// Capture or discard stderr from production `execFileSync`, `execSync` and
+// `spawnSync` calls so raw child errors (such as PowerShell diagnostics)
+// stay out of the CLI's stderr. The exact count makes changes in scan
+// coverage visible even when the scan reports no violations.
 //
 // Resolved from the test file's OWN location (never `process.cwd()`), so the
 // gate scans the same tree whichever directory `vitest` happens to be

@@ -66,15 +66,8 @@ function isSpawnFailedJobState(run: LaunchdRunState): boolean {
 /**
  * `EX_CONFIG` (78) wedge evidence — annex "Loaded-but-dead wedge evidence":
  * matched on the **exit-reason field**, not a bare `"config"` substring.
- *
- * The previous predicate was `r.includes("ex_config") || r.includes("config")`.
- * The first term is subsumed by the second, and bare `"config"` is far too
- * loose for a signal that routes to a destructive transition — the field is
- * free text that can name a configuration daemon, a config path, or a
- * jetsam reason mentioning configuration. Sampling every live job on a
- * healthy Mac, the real values are `JETSAM_REASON_MEMORY_IDLE_EXIT` and
- * `JETSAM_REASON_MEMORY_PERPROCESSLIMIT`, so today's exposure is low — that
- * is luck, not a guard.
+ * Require a whole EX_CONFIG token because free text can name a config
+ * path or daemon, and a false match can trigger a destructive transition.
  */
 function isExConfigLastExit(run: LaunchdRunState): boolean {
   if (run.lastExitCode.kind === "observed" && run.lastExitCode.value === 78) {

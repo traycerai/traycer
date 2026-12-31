@@ -383,10 +383,8 @@ afterEach(async () => {
   if (home !== null) await disposeAndRemoveCredentialsDirectory(home, []);
 });
 
-// The readonly-surface refusal moved out of this command: `worktree delete` is
-// now one entry in `READONLY_REFUSED_COMMANDS`, enforced for every gated
-// command in `withRunner` before the body runs. Its coverage lives with that
-// gate, in `__tests__/readonly-surface-gate.test.ts`.
+// withRunner enforces the read-only refusal before the command runs.
+// See __tests__/readonly-surface-gate.test.ts.
 
 describe("buildWorktreeDeleteCommand input validation", () => {
   it("rejects an empty --path before any network call", async () => {

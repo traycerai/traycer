@@ -51,15 +51,9 @@ export type MockHandlerMap<Registry extends VersionedRpcRegistry> = {
 };
 
 /**
- * Discriminated trace event mirroring the per-request WebSocket lifecycle so
- * tests and dev tooling can assert that the simulated messenger walks the same
- * `open → auth → manifest → request → response → close` phases as the real
- * `WsRpcClient`.
- *
- * Every event carries `method` and `requestId` so multi-call traces remain
- * attributable. `request` carries the canonical params; `response` carries
- * either the canonical result or the surfaced `HostRpcError` so callers can
- * inspect both happy and error paths without subscribing to handler internals.
+ * Mirror WsRpcClient's open → auth → manifest → request → response → close
+ * order. Method and request id distinguish concurrent traces and link
+ * params to the result or HostRpcError.
  */
 export type MockPhaseEvent =
   | {
@@ -109,15 +103,9 @@ export interface MockHostMessengerOptions<
 }
 
 /**
- * In-memory `IHostMessenger` used by dev, preview, and shared tests.
- *
- * Keeps the same typed surface as `WsRpcClient` so `gui-app` can bind to
- * either without branching in UI code. The mock only implements the unary
- * request path - streaming/push is deferred at the interface level.
- *
- * The `phases` log and `subscribe()` listener mirror the lifecycle of the
- * real WebSocket client so observability assertions work identically across
- * mock and prod transports.
+ * In-memory unary messenger for dev, preview and tests. The shared
+ * interface, phase log and listeners let the UI and lifecycle checks
+ * work with either transport.
  */
 export class MockHostMessenger<
   Registry extends VersionedRpcRegistry,
@@ -136,11 +124,8 @@ export class MockHostMessenger<
     readonly idempotencyKey: string | null;
     readonly authority: HostRequestAuthority;
     /**
-     * Recorded, not enforced. The mock has no handshake to check a floor
-     * against, so honouring one here would be a fiction; what a test CAN pin
-     * on this seam is that the caller attached the requirement it claims to.
-     * Enforcement is pinned where it lives, against a real negotiated
-     * manifest (`ws-rpc-client.test.ts`).
+     * Record the caller's floor. Only a real handshake can enforce it
+     * against a negotiated manifest (see ws-rpc-client.test.ts).
      */
     readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;
   }> = [];
@@ -324,15 +309,9 @@ function methodVersionKey(method: string, version: SchemaVersion): string {
 }
 
 /**
- * Re-stamp a handler-thrown `HostRpcError` with THIS request's id/method while
- * preserving its class.
- *
- * The class is part of the contract, not decoration: `HostTransportFailureError`
- * is what tells a caller the host never answered, and `RetryableTransportError`
- * is what the retrying messenger and the compat gate branch on. Rebuilding
- * every throw as a plain `HostRpcError` silently downgraded those to
- * "the host answered with an error", so no test could reach the code paths that
- * exist precisely to tell the two apart.
+ * Preserve transport subclasses when updating the request id and method.
+ * HostTransportFailureError distinguishes no reply from an error reply.
+ * Retry and compatibility checks depend on RetryableTransportError.
  */
 function restampHostRpcError(
   cause: HostRpcError,
@@ -351,10 +330,7 @@ function restampHostRpcError(
   };
   let error: HostRpcError;
   if (cause instanceof RetryableTransportError) {
-    // Carried from the cause, not re-decided: the whole point of this restamp
-    // is to preserve the contract the caller's error already states, and
-    // `replaySafetyFromKey` is the part of it that decides whether a retry of
-    // this call may go out unkeyed.
+    // Preserve the caller's decision on whether an unkeyed retry is safe.
     error = new RetryableTransportError({
       ...details,
       replaySafetyFromKey: cause.replaySafetyFromKey,

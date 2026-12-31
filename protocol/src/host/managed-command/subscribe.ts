@@ -1,6 +1,5 @@
 /**
- * The managed-command output stream - the transport half of the "Monitors &
- * Shells" surface described in the host's `domain/managed-command/UI.md`.
+ * The managed-command output stream for "Monitors & Shells".
  *
  * ## Where the LIST lives
  *
@@ -11,14 +10,6 @@
  * filtered to the commands that chat created. That also binds the set to the
  * tab's host the way every other chat surface is bound, which an epic-wide
  * stream on the app-wide active-host connection could not be.
- *
- * Re-entry path: a future GLOBAL panel (one that lists an epic's commands
- * across chats) needs what the chat stream cannot give it, and would re-add an
- * epic-level `managedCommand.subscribeList@1.0` here - a `snapshot` of every
- * command in the epic followed by `changed`/`removed` upserts, served off the
- * supervisor's events exactly as the output stream below is. It is a new
- * method at that point, not a revival: nothing on the wire depends on its
- * absence today.
  *
  * ## `managedCommand.subscribeOutput@1.0` - the viewer
  *
@@ -33,8 +24,8 @@
  *
  * Every line on this stream is read out of the log file, and every read is
  * bounded by a `LogPosition` - the log store's rotation-stable cursor. The
- * opening `snapshot` names the position its lines end at; `output` frames
- * continue from exactly there. The host's live signal (the supervisor's own
+ * snapshot sends `start` for paging back. The host keeps the end position
+ * to resume `output` frames. The live signal (the supervisor's own
  * events) is only a wake-up telling it to read again, never itself a source of
  * lines. So the tail-to-live handoff cannot duplicate a line or skip one, and a
  * rotation in the middle of it changes nothing.

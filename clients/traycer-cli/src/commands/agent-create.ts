@@ -87,8 +87,7 @@ export function buildAgentCreateCommand(opts: {
       surface: null,
       harnessId: opts.harness,
       model: opts.model,
-      // Epic Mode was removed from the product; the protocol still carries the
-      // field, so every create states the one remaining mode.
+      // Older hosts require the field even with only one mode.
       agentMode: "regular",
       reasoningEffort: opts.reasoningEffort,
       fastMode: opts.fast ? true : null,
