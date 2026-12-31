@@ -214,6 +214,172 @@ describe.each(["blockquote", "sourcedQuote"] as const)(
   "jsonContentToMarkdown %s quote boundary cases",
   (quoteType) => {
     const wrap = quoteType === "blockquote" ? wrapBlockquote : wrapSourced;
+
+    it("keeps code selections intact and separates following instructions", () => {
+      const quote: JsonContent = {
+        type: quoteType,
+        attrs: quoteType === "sourcedQuote" ? sourcedAttrs() : undefined,
+        content: [
+          {
+            type: "codeBlock",
+            attrs: { language: "sh" },
+            content: [text("write\n\n```\nread\nlast  ")],
+          },
+          paragraph([
+            text("inline "),
+            { type: "text", text: "a`b", marks: [{ type: "code" }] },
+          ]),
+        ],
+      };
+      const doc: JsonContent = {
+        type: "doc",
+        content: [quote, paragraph([text("Keep this instruction outside.")])],
+      };
+      expect(prompt(doc, "llm")).toBe(
+        `${wrap("````sh\nwrite\n\n```\nread\nlast  \n````\ninline ``a`b``")}\n\nKeep this instruction outside.`,
+      );
+    });
+
+    it("escapes fenced code pipes in a quoted list without splitting the adjacent cell", () => {
+      const quote: JsonContent = {
+        type: quoteType,
+        attrs: quoteType === "sourcedQuote" ? sourcedAttrs() : undefined,
+        content: [
+          {
+            type: "bulletList",
+            content: [
+              item([
+                paragraph([text("do")]),
+                { type: "codeBlock", content: [text("a|b\\c")] },
+              ]),
+            ],
+          },
+        ],
+      };
+      const table: JsonContent = {
+        type: "table",
+        content: [
+          {
+            type: "tableRow",
+            content: [
+              { type: "tableHeader", content: [paragraph([text("quoted")])] },
+              { type: "tableHeader", content: [paragraph([text("sentinel")])] },
+            ],
+          },
+          {
+            type: "tableRow",
+            content: [
+              { type: "tableCell", content: [quote] },
+              { type: "tableCell", content: [paragraph([text("end")])] },
+            ],
+          },
+        ],
+      };
+      const body = wrap("- do<br>  ```<br>  a\\|b\\c<br>  ```");
+      expect(prompt(table, "llm")).toBe(
+        `| quoted | sentinel |\n| --- | --- |\n| ${body} | end |`,
+      );
+    });
+
+    it("protects nested table separators inside a quoted table cell", () => {
+      const nested: JsonContent = {
+        type: "table",
+        content: [
+          {
+            type: "tableRow",
+            content: [
+              {
+                type: "tableHeader",
+                content: [paragraph([text("inner|head")])],
+              },
+            ],
+          },
+          {
+            type: "tableRow",
+            content: [
+              {
+                type: "tableCell",
+                content: [paragraph([text("inner|value")])],
+              },
+            ],
+          },
+        ],
+      };
+      const quote: JsonContent = {
+        type: quoteType,
+        attrs: quoteType === "sourcedQuote" ? sourcedAttrs() : undefined,
+        content: [nested],
+      };
+      const outer: JsonContent = {
+        type: "table",
+        content: [
+          {
+            type: "tableRow",
+            content: [
+              { type: "tableHeader", content: [paragraph([text("quote")])] },
+              { type: "tableHeader", content: [paragraph([text("sentinel")])] },
+            ],
+          },
+          {
+            type: "tableRow",
+            content: [
+              { type: "tableCell", content: [quote] },
+              { type: "tableCell", content: [paragraph([text("end")])] },
+            ],
+          },
+        ],
+      };
+      const escaped = wrap(
+        "\\| inner\\|head \\|<br>\\| --- \\|<br>\\| inner\\|value \\|",
+      );
+      expect(prompt(outer, "llm")).toBe(
+        `| quote | sentinel |\n| --- | --- |\n| ${escaped} | end |`,
+      );
+    });
+
+    it("keeps adjacent paragraphs and link breaks inside a quoted table", () => {
+      const quotedTable: JsonContent = {
+        type: "table",
+        content: [
+          {
+            type: "tableRow",
+            content: [
+              { type: "tableHeader", content: [paragraph([text("quoted")])] },
+            ],
+          },
+          {
+            type: "tableRow",
+            content: [
+              {
+                type: "tableCell",
+                content: [
+                  paragraph([text("first")]),
+                  paragraph([
+                    text("second "),
+                    {
+                      type: "text",
+                      text: "link",
+                      marks: [
+                        {
+                          type: "link",
+                          attrs: { href: "https://e.test/a\r\nb\rc\nd" },
+                        },
+                      ],
+                    },
+                  ]),
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      expect(prompt(quotedDoc(quoteType, [quotedTable]), "llm")).toBe(
+        wrap(
+          "| quoted |\n| --- |\n| first&lt;br&gt;second [link](https://e.test/a&lt;br&gt;b&lt;br&gt;c&lt;br&gt;d) |",
+        ),
+      );
+    });
+
     const nestedReview = {
       type: "orderedList",
       content: [

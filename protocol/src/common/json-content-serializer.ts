@@ -114,6 +114,7 @@ interface SerializerContext {
   // escaped per text node, mark-aware, so a literal `|` cannot split the cell
   // (see `escapeTableCellText` / `escapeTableCellCode`).
   inTableCell: boolean;
+  inPromptQuote: boolean;
   // True for an artifact body (`jsonContentToArtifactMarkdown`): plain text
   // is escaped wherever the parser would otherwise read markup, so the
   // md -> doc -> md pass every agent write and every projection runs is a
@@ -132,11 +133,10 @@ interface SerializerContext {
   imageListKind: "bullet" | "ordered" | null;
   // True while rendering a heading's content, which is one line.
   inHeading: boolean;
-  // The placeholder for the space after an empty ordered or task marker; see
-  // `keptMarkerSpaceFor`. Empty in the first rendering, which chooses it.
+  // The first rendering chooses a placeholder absent from the block. It
+  // stands for an empty list marker's space or guards a quoted code line.
   keptMarkerSpace: string;
-  // How many empty items' marker spaces the rendering wrote, shared by every
-  // context derived from this one.
+  // Shared so a nested list or code block can request the second pass.
   keptMarkerSpaceUses: { count: number };
   checks: MarkBudget | null;
 }
@@ -157,6 +157,7 @@ function createContext(
     orderedListIndex: 0,
     inListItem: false,
     inTableCell: false,
+    inPromptQuote: false,
     escapeText,
     imageKept: true,
     imageListKind: null,
@@ -1401,20 +1402,35 @@ function fencedSource(node: JsonContent, ctx: SerializerContext) {
     const child = node.content?.[i];
     return child?.type === "text" ? (child.text ?? "") : "";
   };
-  const char = ctx.escapeText && language.includes("`") ? "~" : "`";
+  const sizeFence = ctx.escapeText || ctx.inPromptQuote;
+  const char = sizeFence && language.includes("`") ? "~" : "`";
   let size = 3;
   let run = 0;
   let newline = false;
   for (let i = 0; i < length; i++) {
     const text = part(i);
     if (text) newline = text.endsWith("\n");
-    if (ctx.escapeText)
+    if (sizeFence)
       for (let j = 0; j < text.length; j++) {
         run = text[j] === char ? run + 1 : 0;
         if (run >= size) size = run + 1;
       }
   }
   return { language, char, size, length, part, endsInBreak: plain && newline };
+}
+
+// Quoted code still passes through the block writer's prose cleanup. Use
+// its collision-free marker before line breaks that would otherwise lose
+// spaces or collapse into the preceding break. Cells encode breaks first.
+function keepCodeLines(text: string, ctx: SerializerContext): string {
+  if (ctx.inTableCell || !/[ \t\n][\r\n\u2028\u2029]/.test(text)) return text;
+  ctx.keptMarkerSpaceUses.count++;
+  return ctx.keptMarkerSpace
+    ? text.replace(
+        /([ \t\n])(?=[\r\n\u2028\u2029])/g,
+        "$1" + ctx.keptMarkerSpace,
+      )
+    : text;
 }
 
 function serializeFencedBlock(node: JsonContent, ctx: SerializerContext) {
@@ -1424,7 +1440,7 @@ function serializeFencedBlock(node: JsonContent, ctx: SerializerContext) {
   let code = "";
   for (let i = 0; i < source.length; i++) code += source.part(i);
   if (source.endsInBreak) code = code.slice(0, -1);
-  return (
+  const block =
     indent +
     fence +
     source.language +
@@ -1433,8 +1449,11 @@ function serializeFencedBlock(node: JsonContent, ctx: SerializerContext) {
     code.replaceAll("\n", () => "\n" + indent) +
     "\n" +
     indent +
-    fence
-  );
+    fence;
+  if (!ctx.inPromptQuote) return block;
+  return ctx.inTableCell
+    ? escapeTableCellCode(block)
+    : keepCodeLines(block, ctx);
 }
 
 function serializeHeading(node: JsonContent, ctx: SerializerContext): string {
@@ -1715,6 +1734,7 @@ function serializePromptQuoteBody(
     listDepth: 0,
     listColumn: 0,
     inListItem: false,
+    inPromptQuote: true,
   };
   const author = replyAuthorText(node);
   const quoted = (node.content ?? [])
@@ -1722,8 +1742,6 @@ function serializePromptQuoteBody(
       if (index === 0 && author !== null)
         return ctx.inTableCell ? escapeTableCellText(author) : author;
       if (!ctx.inTableCell) return serializeNode(child, quoteCtx);
-      if (FENCED_BLOCK_TYPES.has(child.type ?? ""))
-        return escapeTableCellCode(serializeNode(child, quoteCtx));
       return serializeChildren([child], quoteCtx);
     })
     .join("\n");
@@ -1734,7 +1752,9 @@ function serializePromptQuoteBody(
     marker !== "" && quoted.endsWith(marker)
       ? quoted.slice(0, -marker.length) + " "
       : quoted;
-  return escapeXmlContent(body);
+  return escapeXmlContent(
+    ctx.inTableCell ? body.replace(/\r\n?/g, "\n") : body,
+  );
 }
 
 function serializeBlockquote(
@@ -1926,8 +1946,8 @@ const BARE_BULLET_LINE = /^[ \t]*[-*+][ \t]*$/;
  * private-use code point that rendering does not contain, else the first pair
  * of them that never occurs side by side in it. A pair is always free: a string
  * holds fewer adjacent pairs than the 71,966 squared there are. The placeholder
- * sits only between a marker and a line end, ASCII on one side and a line
- * break on the other, so no occurrence can straddle it either.
+ * sits after an ASCII marker or whitespace, before a line break or the
+ * end of the block, so no occurrence can straddle it either.
  */
 function keptMarkerSpaceFor(rendered: string): string {
   const present = new Set<number>();
@@ -2182,6 +2202,11 @@ function* tableLines(node: JsonContent, ctx: SerializerContext) {
       row.type === "tableRow" &&
       row.content?.some((cell) => cell.type === "tableHeader"),
   );
+  // Only the outer table owns the row separators. Inner cell content
+  // already passed through the cell escaper, including its code spans.
+  const pipe = ctx.inPromptQuote && ctx.inTableCell ? "\\|" : "|";
+  const joinRow = (cells: string[]) =>
+    `${pipe} ${cells.join(` ${pipe} `)} ${pipe}`;
   function line(row: JsonContent) {
     const source = row.content ?? [];
     const check =
@@ -2193,15 +2218,16 @@ function* tableLines(node: JsonContent, ctx: SerializerContext) {
         ? ctx.checks
         : null;
     function renderCell(cell: JsonContent, checks: MarkBudget | null) {
-      const render = (context: SerializerContext) =>
-        tableCellLine(
-          serializeChildren(cell.content, {
-            ...context,
-            inTableCell: true,
-            checks,
-          }),
-          context.keptMarkerSpace,
-        );
+      const render = (context: SerializerContext) => {
+        const cellCtx = { ...context, inTableCell: true, checks };
+        const rendered = context.inPromptQuote
+          ? (cell.content ?? [])
+              .map((block) => serializeChildren([block], cellCtx))
+              .join("\n")
+              .replace(/\r\n?/g, "\n")
+          : serializeChildren(cell.content, cellCtx);
+        return tableCellLine(rendered, context.keptMarkerSpace);
+      };
       const previous = ctx.keptMarkerSpaceUses.count;
       const raw = render(ctx);
       if (ctx.keptMarkerSpace || previous === ctx.keptMarkerSpaceUses.count)
@@ -2213,13 +2239,11 @@ function* tableLines(node: JsonContent, ctx: SerializerContext) {
     // cell-local validation if every span and escaped pipe stays in its cell.
     if (check && cells.some((cell) => !closedCell(cell)))
       cells = source.map((cell) => renderCell(cell, null));
-    return "| " + cells.join(" | ") + " |";
+    return joinRow(cells);
   }
   if (header >= 0) {
     yield line(rows[header]);
-    yield (
-      "| " + (rows[header].content ?? []).map(() => "---").join(" | ") + " |"
-    );
+    yield joinRow((rows[header].content ?? []).map(() => "---"));
   }
   for (const [i, row] of rows.entries())
     if (i !== header && row.type === "tableRow") yield line(row);
@@ -2236,13 +2260,25 @@ function serializeChildren(
   // hardBreak, …) end the run and close any open marks.
   const parts: string[] = [];
   let textRun: JsonContent[] = [];
-  const escaping = ctx.inTableCell
+  const base = ctx.inTableCell
     ? ctx.escapeText
       ? artifactTableCellEscaping
       : tableCellEscaping
     : ctx.escapeText
       ? artifactTextEscaping
       : noEscaping;
+  const escaping: TextRunEscaping = ctx.inPromptQuote
+    ? {
+        ...base,
+        sizeCodeSpans: true,
+        text: (text, marks) => {
+          const rendered = base.text(text, marks);
+          return marks.some((mark) => mark.type === "code")
+            ? keepCodeLines(rendered, ctx)
+            : rendered;
+        },
+      }
+    : base;
   const complete =
     ctx.checks &&
     content.every(
@@ -2271,6 +2307,7 @@ function serializeChildren(
       const escapesItsOwnText =
         (child.type !== undefined &&
           TABLE_CELL_CONTAINER_TYPES.has(child.type)) ||
+        (ctx.inPromptQuote && FENCED_BLOCK_TYPES.has(child.type ?? "")) ||
         child.type === "image";
       parts.push(
         ctx.inTableCell && !escapesItsOwnText && !promptQuote
@@ -2869,7 +2906,15 @@ function markdownSerializer(
     if (start === end) return;
     while (lines[end - 1] === "\n") end--;
     const body = lines.slice(start, end);
-    append(marker ? body.replace(keptMarkerSpaceLine(marker), "$1 ") : body);
+    // An empty item needs its marker space back. A quoted code line
+    // already has its whitespace and only needs the guard removed.
+    append(
+      marker
+        ? body
+            .replace(keptMarkerSpaceLine(marker), "$1 ")
+            .replaceAll(marker, "")
+        : body,
+    );
     pending = lines.length - end;
   }
   return { block, finish: () => flush(true) };

@@ -108,10 +108,21 @@ const neighbours = ["plain", "code", "double", "triple", "escaped"] as const;
 const positions = ["first", "middle", "last"] as const;
 const layouts = ["body", "header", "quoted", "consecutive"] as const;
 type Layout = (typeof layouts)[number];
-function linkText({ label, href, title }: Sample) {
+function sizedCodeText(value: string) {
+  const runs = [...value.matchAll(/`+/g)].map(([run]) => run.length);
+  const delimiter = "`".repeat(Math.max(1, ...runs) + 1);
+  return `${delimiter}${value}${delimiter}`;
+}
+
+function linkText(
+  { label, href, title }: Sample,
+  quotedTableExpected: boolean,
+) {
   const value = { text: "Link", code: "Link", embedded: "a`b", auto: href }[
     label
   ];
+  if (quotedTableExpected && label === "embedded")
+    return inline(sizedCodeText(value), false, { href, title });
   return inline(value, label === "code" || label === "embedded", {
     href,
     title,
@@ -120,11 +131,12 @@ function linkText({ label, href, title }: Sample) {
 
 function fixture(
   sample: Sample,
-  layout: Layout,
+  layout: Layout | "expectedQuotedBody",
   position: (typeof positions)[number],
   neighbour: (typeof neighbours)[number],
 ) {
-  const target = [linkText(sample)];
+  const quotedTableExpected = layout === "expectedQuotedBody";
+  const target = [linkText(sample, quotedTableExpected)];
   if (layout === "consecutive")
     target.push(inline("Next", false, { href: "next", title: "Second" }));
   const fence = {
@@ -134,11 +146,16 @@ function fixture(
     triple: "`b``",
     escaped: "`",
   }[neighbour];
-  const adjacent = (id: string) => [
-    neighbour === "escaped"
-      ? inline(fence, false, null)
-      : inline(id + fence + "Y", neighbour !== "plain", null),
-  ];
+  const adjacent = (id: string) => {
+    if (neighbour === "escaped") return [inline(fence, false, null)];
+    const value = id + fence + "Y";
+    if (
+      quotedTableExpected &&
+      (neighbour === "double" || neighbour === "triple")
+    )
+      return [inline(sizedCodeText(value), false, null)];
+    return [inline(value, neighbour !== "plain", null)];
+  };
   const focus = [target];
   if (position !== "first") focus.unshift(adjacent("A"));
   if (position !== "last") focus.push(adjacent("Z"));
@@ -197,8 +214,12 @@ it("preserves all unquoted prompt and outside-table bytes", () => {
     }
 
     quotedCount += 1;
+    const normalizedSample = {
+      ...sample,
+      href: sample.href.replace(/\r\n?/g, "\n"),
+    };
     const outside = prompt(
-      fixture(sample, "body", position, neighbour),
+      fixture(normalizedSample, "expectedQuotedBody", position, neighbour),
       output,
     );
     const expected = `<user_quoted_section>${escapeXmlContent(outside)}</user_quoted_section>`;
@@ -208,7 +229,7 @@ it("preserves all unquoted prompt and outside-table bytes", () => {
       );
   }
   const outside = samples.map((sample) => {
-    const block = { type: "paragraph", content: [linkText(sample)] };
+    const block = { type: "paragraph", content: [linkText(sample, false)] };
     const doc = { type: "doc", content: [block] };
     return [
       sample,
