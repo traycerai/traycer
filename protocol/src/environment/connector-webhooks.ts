@@ -266,17 +266,22 @@ const connectorWebhookRequestReaderSchema = lazySchema(() =>
     .extend({ landed: landedSchema.strip().nullable() }),
 );
 
+/** Last raw row consumed by a page, including rows grouped into one line. */
+export const connectorWebhookRequestCursorSchema = lazySchema(() =>
+  z.string().regex(/^\d{1,15}\.[A-Za-z0-9_-]{1,36}$/u),
+);
+
 /** `GET /:bindingId/requests`: up to 50 lines, newest first. */
 export const connectorWebhookRequestsResponseSchema = lazySchema(() =>
   z.strictObject({
     requests: z.array(connectorWebhookRequestSchema).max(50),
-    nextCursor: z.string().min(1).max(128).optional(),
+    nextCursor: connectorWebhookRequestCursorSchema.optional(),
   }),
 );
 export const connectorWebhookRequestsResponseReaderSchema = lazySchema(() =>
   z.object({
     requests: z.array(connectorWebhookRequestReaderSchema).max(50),
-    nextCursor: z.string().min(1).max(128).optional(),
+    nextCursor: connectorWebhookRequestCursorSchema.optional().catch(undefined),
   }),
 );
 

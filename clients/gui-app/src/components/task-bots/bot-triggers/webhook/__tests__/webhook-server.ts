@@ -78,6 +78,11 @@ export interface WebhookServer {
       }>
     >
   >;
+  /** A held read can resolve after another request has changed access. */
+  requestHolds: Partial<Record<string, Promise<void>>>;
+  requestFailures: Partial<Record<string, BotConnectorSettingsFailure>>;
+  requestSendAnswers: Partial<Record<string, BotConnectorSettingsResult>>;
+  requestSendFailures: Partial<Record<string, BotConnectorSettingsFailure>>;
   failures: Partial<Record<WebhookOp, BotConnectorSettingsFailure>>;
   answers: Partial<Record<WebhookOp, BotConnectorSettingsResult>>;
   holds: Partial<Record<WebhookOp, Promise<void>>>;
@@ -96,6 +101,10 @@ export function webhookServer(
     webhooks,
     requests: {},
     requestPages: {},
+    requestHolds: {},
+    requestFailures: {},
+    requestSendAnswers: {},
+    requestSendFailures: {},
     failures: {},
     answers: {},
     holds: {},
@@ -327,7 +336,8 @@ function answerOne(
       });
     case "webhooks.requests":
       {
-        const page = state.requestPages[bindingId]?.find(
+        const pages = state.requestPages[bindingId];
+        const page = pages?.find(
           (candidate) => candidate.before === request.before,
         );
         if (page !== undefined) {
@@ -335,6 +345,11 @@ function answerOne(
             kind: "ok",
             answer: { op: request.op, ...page },
           };
+        }
+        if (pages !== undefined) {
+          throw new Error(
+            `No webhook request page for cursor ${request.before ?? "head"}`,
+          );
         }
       }
       return {
@@ -379,8 +394,37 @@ export function answerWebhookRequest(
 ): Promise<BotConnectorSettingsResult> | null {
   const call = webhookCallOf(state, request);
   if (call === null) return null;
+  if (call.op === "webhooks.requests" || call.op === "webhooks.requests.send")
+    return answerPagedRequest(state, call);
   const settle = (): BotConnectorSettingsResult =>
     state.failures[call.op] ?? state.answers[call.op] ?? answer(state, call);
   const hold = state.holds[call.op];
   return hold === undefined ? Promise.resolve(settle()) : hold.then(settle);
+}
+
+type PagedWebhookCall = Extract<
+  WebhookCall,
+  { op: "webhooks.requests" | "webhooks.requests.send" }
+>;
+
+function answerPagedRequest(
+  state: WebhookServer,
+  call: PagedWebhookCall,
+): Promise<BotConnectorSettingsResult> {
+  const result =
+    call.op === "webhooks.requests"
+      ? (state.requestFailures[call.before ?? "head"] ??
+        state.failures[call.op] ??
+        state.answers[call.op] ??
+        answer(state, call))
+      : (state.requestSendAnswers[call.requestId] ??
+        state.requestSendFailures[call.requestId] ??
+        state.failures[call.op] ??
+        state.answers[call.op] ??
+        answer(state, call));
+  const hold =
+    call.op === "webhooks.requests"
+      ? (state.requestHolds[call.before ?? "head"] ?? state.holds[call.op])
+      : state.holds[call.op];
+  return hold === undefined ? Promise.resolve(result) : hold.then(() => result);
 }

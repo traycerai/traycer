@@ -88,7 +88,7 @@ export function useBotWebhooksForm(args: {
     query.isError && botConnectorRefusal(query.error) === "not_found";
   const [absent, setAbsent] = useState(notFound);
   if (!query.isPending && absent !== notFound) setAbsent(notFound);
-  const [view, setView] = useState<WebhookView>(() => openingView(opening));
+  const [view, setView] = useWebhookView(opening, args.removalsOnly);
   const text = useWebhookDraft(webhooks, canEdit);
   const { leave } = text;
   const typing = useLiveFlag(text.draft !== null);
@@ -103,11 +103,8 @@ export function useBotWebhooksForm(args: {
     onListed: args.onListed,
   });
   // A refresh that failed keeps the list, and with it what can be added.
-  const offered =
-    canEdit &&
-    !args.removalsOnly &&
-    args.takesConnectors &&
-    query.data !== undefined;
+  const editable = canEdit && !args.removalsOnly;
+  const offered = editable && args.takesConnectors && query.data !== undefined;
   // The press that opened the settings waits, so a refused person adds nothing.
   useAddAtOpening(opening, offered && !args.canEditUnread, adding.add);
 
@@ -140,7 +137,7 @@ export function useBotWebhooksForm(args: {
         opener,
       ),
     open: (bindingId) => setView((shown) => ({ ...shown, openId: bindingId })),
-    requestsOf: canEdit
+    requestsOf: editable
       ? (webhooks.find((webhook) => webhook.bindingId === view.requestsId) ??
         null)
       : null,
@@ -157,6 +154,18 @@ export function useBotWebhooksForm(args: {
     rowFocused: () => setView((shown) => ({ ...shown, focusId: null })),
     ...text,
   };
+}
+
+/** A removed sandbox closes history, including a request to open it from chat. */
+function useWebhookView(
+  opening: BotWebhookOpening | null,
+  removalsOnly: boolean,
+) {
+  const [view, setView] = useState<WebhookView>(() => openingView(opening));
+  if (removalsOnly && view.requestsId !== null) {
+    setView({ ...view, requestsId: null });
+  }
+  return [view, setView] as const;
 }
 
 function openingView(opening: BotWebhookOpening | null): WebhookView {

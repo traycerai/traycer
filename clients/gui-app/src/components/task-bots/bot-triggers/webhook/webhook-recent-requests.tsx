@@ -68,7 +68,7 @@ function RequestList(props: {
   readonly onOpenLanding: (landing: WebhookLanding) => void;
   readonly send: (requestId: string) => Promise<WebhookOutcome>;
 }) {
-  const { first: requests, rows, showOlder, loadingOlder } = props.requests;
+  const { query: requests, rows, showOlder, loadingOlder } = props.requests;
   const now = useSampledNow();
   const slot = useWriteSlot<string>();
   const [failed, setFailed] = useState<{

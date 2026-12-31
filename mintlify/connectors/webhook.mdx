@@ -27,6 +27,6 @@ Check that the sender uses POST, that the request fits within 1 MB, and that the
 
 Switch the webhook off to pause it. You can send a paused request for up to seven days after it arrives. In **Recent requests**, choose **Show older** below the newest 50 to find an earlier request. Choose **Send to bot** to send it, even while paused. Switching the webhook back on sends no backlog.
 
-Each webhook saves up to 1,000 requests for resending, including tests and requests still waiting for the bot. The next request replaces the oldest saved copy. A delivery already waiting can still arrive. If **Expired** appears without **Send to bot**, the saved copy is gone.
+Each webhook saves up to 1,000 requests for resending, including tests and requests still waiting for the bot. When 1,000 copies are saved, saving another replaces the oldest. A delivery already waiting can still arrive. If **Expired** appears without **Send to bot**, the saved copy is gone.
 
 **Replace address** invalidates the old address, so update the sender before testing again. **Remove** stops requests to that address.

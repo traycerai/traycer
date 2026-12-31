@@ -228,6 +228,7 @@ import {
   connectorWebhookKeyRevealResponseReaderSchema,
   connectorWebhookParamsSchema,
   connectorWebhookRequestAnswerReaderSchema,
+  connectorWebhookRequestCursorSchema,
   connectorWebhookRequestParamsSchema,
   connectorWebhookRequestsResponseReaderSchema,
   connectorWebhookUpdateSchema,
@@ -631,7 +632,7 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   }),
   z.strictObject({
     op: z.literal("webhooks.requests"),
-    before: z.string().min(1).max(128).optional(),
+    before: connectorWebhookRequestCursorSchema.optional(),
     ...connectorWebhookParamsSchema.shape,
     bot: connectorBotKeySchema,
   }),
