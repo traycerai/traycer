@@ -142,8 +142,8 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   applyHostKeyPinsGuarded,
-  heldHostPqKey,
   isHostKeyRowAdmitted,
+  sameHostStaticKey,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   updateHostVersionPolicyViaHttp,
@@ -334,6 +334,28 @@ type MobileFleetRead = {
   readonly rows: readonly FleetHostRow[];
   readonly registryHostIds: readonly string[] | null;
 };
+
+/** A late answer may refresh status only for the same established target. */
+function refreshListingStatus(
+  current: HostListResponse,
+  late: HostListResponse,
+): HostListResponse {
+  const byId = new Map(late.hosts.map((host) => [host.hostId, host]));
+  return {
+    hosts: current.hosts.map((host) => {
+      const row = byId.get(host.hostId);
+      if (
+        !row ||
+        row.owner?.kind !== host.owner?.kind ||
+        row.owner?.id !== host.owner?.id ||
+        (row.pqPublicKey ?? null) !== (host.pqPublicKey ?? null) ||
+        !sameHostStaticKey(host.hostId, host.publicKey, row.publicKey)
+      )
+        return host;
+      return { ...host, status: row.status };
+    }),
+  };
+}
 
 /** The fleet rows one registry listing describes. */
 function fleetRowsOfListing(
@@ -654,10 +676,13 @@ export class MobileRunnerHost implements IRunnerHost {
     HostListResponse,
     { read: number; generation: number; adopted: boolean }
   >();
-  private readonly listingRegistryHostIds = new WeakMap<
-    HostListResponse,
-    readonly string[]
-  >();
+  // A failed or outstanding read cannot displace an admitted listing. Keep
+  // the full registry rows even when their selection routes compare equal.
+  private latestListing: {
+    readonly read: number;
+    readonly response: HostListResponse;
+    readonly registryHostIds: readonly string[];
+  } | null = null;
   // Mobile runs the same selection engine as desktop in this window.
   // With no local host it can use a remote computer or the configured pool.
   readonly selectionFleet = new InMemoryHostFleetSource({
@@ -830,6 +855,7 @@ export class MobileRunnerHost implements IRunnerHost {
       return;
     }
     this.listChecks.clear();
+    this.latestListing = null;
     this.selectionIdentity.set(userId);
     void this.refreshHostFleet();
   }
@@ -875,6 +901,10 @@ export class MobileRunnerHost implements IRunnerHost {
         this.selectionFleet.publishReadFailed(identity.generation);
       }
       return { kind: "unavailable" };
+    }
+    if (this.fleetHostIds === null && this.isLateListing(read)) {
+      fleetRead.candidate?.discard();
+      return { kind: "published" };
     }
     this.settleListing(read, fleetRead.candidate);
     this.publishFleetRead(
@@ -1000,10 +1030,14 @@ export class MobileRunnerHost implements IRunnerHost {
         return "discarded";
       return null;
     }
+    if (this.latestListing?.read !== read) {
+      result.candidate?.discard();
+      return "discarded";
+    }
     return {
       candidate: result.candidate,
       rows: fleetRowsOfListing(result.response),
-      registryHostIds: this.listingRegistryHostIds.get(result.response) ?? null,
+      registryHostIds: this.latestListing.registryHostIds,
     };
   }
 
@@ -1076,16 +1110,20 @@ export class MobileRunnerHost implements IRunnerHost {
     )
       return { kind: "network-error" };
     if (result.kind !== "ok") return result;
-    const hosts = result.response.hosts.filter((host) => {
-      const key = host.pqPublicKey ?? null;
-      return (
-        (read === this.fleetReadsStarted ||
-          key === heldHostPqKey(host.hostId, host.publicKey)) &&
-        isHostKeyRowAdmitted(host.hostId, host.publicKey, key)
-      );
-    });
-    const whole = hosts.length === result.response.hosts.length;
-    const response = whole ? result.response : { ...result.response, hosts };
+    const latest = this.latestListing;
+    const listing =
+      latest && read < latest.read
+        ? refreshListingStatus(latest.response, result.response)
+        : result.response;
+    const hosts = listing.hosts.filter((host) =>
+      isHostKeyRowAdmitted(
+        host.hostId,
+        host.publicKey,
+        host.pqPublicKey ?? null,
+      ),
+    );
+    const whole = hosts.length === listing.hosts.length;
+    const response = whole ? listing : { ...listing, hosts };
     this.listings.set(response, {
       read,
       generation: identity.generation,
@@ -1094,8 +1132,11 @@ export class MobileRunnerHost implements IRunnerHost {
     return { kind: "ok", response };
   }
 
-  // An older observation can still supply routes and its caller's result.
-  // Only the latest start can establish a complete registry snapshot.
+  private isLateListing(read: number): boolean {
+    return this.latestListing !== null && read < this.latestListing.read;
+  }
+
+  // A usable route does not entitle an earlier start to seed HTTP checks.
   private settleListing(
     read: number,
     candidate: ListCheckCandidate<HostListResponse> | undefined,
@@ -1164,17 +1205,20 @@ export class MobileRunnerHost implements IRunnerHost {
       }
       const admitted = await applyHostKeyPinsGuarded(
         result.response.hosts,
-        () => order === this.fleetReadsStarted && isCurrent(),
+        () => isCurrent() && !this.isLateListing(order),
       );
       if (!isCurrent()) return { kind: "network-error" };
       admitted.notify();
       if (!isCurrent()) return { kind: "network-error" };
       listVolume.note("hosts", "accepted");
       const response = { ...result.response, hosts: admitted.hosts };
-      this.listingRegistryHostIds.set(
-        response,
-        result.response.hosts.map((host) => host.hostId),
-      );
+      if (this.latestListing === null || order > this.latestListing.read) {
+        this.latestListing = {
+          read: order,
+          response,
+          registryHostIds: result.response.hosts.map((host) => host.hostId),
+        };
+      }
       delivered = true;
       return { kind: "ok", response, candidate: result.candidate };
     } finally {
@@ -1213,12 +1257,12 @@ export class MobileRunnerHost implements IRunnerHost {
       return false;
     }
     this.settleListing(read, candidate);
-    if (read !== this.fleetReadsStarted) return false;
+    if (this.latestListing?.read !== read) return false;
     this.publishFleetRead(
       read,
       identity.generation,
       fleetRowsOfListing(response),
-      this.listingRegistryHostIds.get(response) ?? null,
+      this.latestListing.registryHostIds,
     );
     return true;
   }
@@ -1227,9 +1271,7 @@ export class MobileRunnerHost implements IRunnerHost {
     const state = this.listings.get(listing);
     if (state?.generation !== this.selectionIdentity.current().generation)
       return false;
-    return state.read === this.fleetReadsStarted
-      ? state.adopted
-      : "routes-only";
+    return this.isLateListing(state.read) ? "routes-only" : state.adopted;
   }
 
   listUserSessions(

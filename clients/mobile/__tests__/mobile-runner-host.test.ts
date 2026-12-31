@@ -1816,7 +1816,7 @@ describe("MobileRunnerHost", () => {
         const outcome = recovery ?? status;
         expect(await listing).toStrictEqual(
           outcome === 200
-            ? { kind: "ok", response: seed }
+            ? { kind: "ok", response: latest }
             : outcome === 500
               ? { kind: "network-error" }
               : { kind: "unauthorized", status: outcome },
@@ -5815,9 +5815,9 @@ describe("MobileRunnerHost", () => {
      * `registry.answers` is empty, and otherwise answers each read with the
      * next scripted answer. The directory is built but not started.
      */
-    async function signedInPhone() {
+    async function signedInPhone(initial: "ok" | "fail") {
       const registry = {
-        answers: [] as Array<"ok" | "fail">,
+        answers: [initial],
         reads: 0,
       };
       vi.stubGlobal(
@@ -5842,6 +5842,7 @@ describe("MobileRunnerHost", () => {
         }),
       );
       const host = runner(null);
+      const refreshes = vi.spyOn(host, "refreshHostFleet");
       await host.tokenStore.signIn(
         { token: "access-token", refreshToken: "refresh-token" },
         { id: "user-1", email: "user@example.com", name: "User" },
@@ -5849,6 +5850,7 @@ describe("MobileRunnerHost", () => {
       await vi.waitFor(() => {
         expect(host.selectionIdentity.current().identityKey).toBe("user-1");
       });
+      await refreshes.mock.results.at(-1)?.value;
       const auth = new AuthService({ runnerHost: host });
       await auth.start();
       await vi.waitFor(() => {
@@ -5862,7 +5864,7 @@ describe("MobileRunnerHost", () => {
         onRegistryPollTick: null,
       });
       opened.push({ auth, directory });
-      return { host, directory, registry };
+      return { host, auth, directory, registry, refreshes };
     }
 
     async function listedHostIds(
@@ -5897,7 +5899,7 @@ describe("MobileRunnerHost", () => {
         return { ...row, status: { ...row.status, connectivity: "offline" } };
       }
       async function overlap(rows: HostListItem[]) {
-        const { host, directory } = await signedInPhone();
+        const { host, auth, directory } = await signedInPhone("ok");
         const sent = Promise.withResolvers<void>();
         const late = Promise.withResolvers<Response>();
         const second = Promise.withResolvers<void>();
@@ -5926,6 +5928,7 @@ describe("MobileRunnerHost", () => {
         await second.promise;
         return {
           host,
+          auth,
           directory,
           saved,
           fleet,
@@ -5995,10 +5998,32 @@ describe("MobileRunnerHost", () => {
         expect(readRememberedHosts("user-1")).toEqual(saved);
       });
 
+      it("returns the complete adopted fleet to a joined query without installing late targets", async () => {
+        const { directory, auth, saved, fleet, pending, deliver } =
+          await overlap([priorStatic, y]);
+        const established = { ...unkeyed, displayName: "Current" };
+        pending.resolve(Response.json({ hosts: [established, y] }));
+        await fleet;
+        const query = auth.fetchRegisteredHosts(
+          auth.currentAuthEra(),
+          "registry-query:user-action",
+        );
+        await deliver([x, offline(y)]);
+        expect(await query).toEqual({ hosts: [established, offline(y)] });
+        expect(heldHostPqKey("x", x.publicKey)).toBeNull();
+        expect(directory.findById("x")).toMatchObject({
+          publicKey: priorStatic.publicKey,
+        });
+        expect(directory.findById("y")).toMatchObject({
+          remoteStatus: { connectivity: "offline" },
+        });
+        expect(readRememberedHosts("user-1")).toEqual(saved);
+      });
+
       it.each(["pending", "failed"])(
-        "keeps X and applies Y while the newer fleet is %s",
+        "accepts the first key and saves the listing while the newer fleet is %s",
         async (state) => {
-          const { directory, saved, fleet, pending, deliver } = await overlap([
+          const { directory, fleet, pending, deliver } = await overlap([
             unkeyed,
             y,
           ]);
@@ -6008,30 +6033,85 @@ describe("MobileRunnerHost", () => {
             fail();
             expect(await fleet).toEqual({ kind: "unavailable" });
           }
+          await deliver([x, offline(y)]);
+          if (state === "pending") {
+            fail();
+            await fleet;
+          }
+          expect(readRememberedHosts("user-1")).toEqual([x]);
+          expect(heldHostPqKey("x", x.publicKey)).toBe(x.pqPublicKey);
+          expect(directory.findById("x")).toMatchObject({
+            pqPublicKey: x.pqPublicKey,
+          });
+          expect(directory.findById("y")).toMatchObject({
+            remoteStatus: { connectivity: "offline" },
+          });
+        },
+      );
+
+      it.each(["pending", "failed"])(
+        "concludes on the first listing without another read when the fleet retry is %s",
+        async (state) => {
+          const { host, auth, directory, registry, refreshes } =
+            await signedInPhone("fail");
+          expect(registry.reads).toBe(1);
+          const kernel = new SelectionEvidenceKernel({
+            client: host.selectionAuthority,
+            now: Date.now,
+            log: silentAuthorityLog,
+          });
+          const answer = Promise.withResolvers<Response>();
+          const retry = Promise.withResolvers<Response>();
+          const transport = vi
+            .fn<typeof fetch>()
+            .mockReturnValueOnce(answer.promise)
+            .mockReturnValueOnce(retry.promise)
+            .mockImplementation(
+              async () => new Response(null, { status: 503 }),
+            );
+          vi.stubGlobal("fetch", transport);
+          const fail = async () => {
+            retry.resolve(new Response(null, { status: 503 }));
+            await refreshes.mock.results.at(-1)?.value;
+          };
+          const checkDiscovery = () => {
+            expect(transport).toHaveBeenCalledTimes(2);
+            expect(directory.hasConcludedDiscovery()).toBe(true);
+            expect(directory.hasFailedDiscovery()).toBe(false);
+            expect(kernel.snapshot().effectiveHostId).toBe("x");
+            expect(readRememberedHosts("user-1")).toEqual([x]);
+          };
           try {
-            await deliver([x, offline(y)]);
-            expect(readRememberedHosts("user-1")).toEqual(saved);
-            expect(heldHostPqKey("x", x.publicKey)).toBeNull();
-            expect(directory.findById("x")).toMatchObject({
-              publicKey: x.publicKey,
-              pqPublicKey: null,
-            });
-            expect(directory.findById("y")).toMatchObject({
-              publicKey: y.publicKey,
-              remoteStatus: { connectivity: "offline" },
-            });
-          } finally {
+            await kernel.start();
+            const started = directory.start();
+            await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+            fireNetworkStatus({ connected: true, connectionType: "cellular" });
+            await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(2));
+            if (state === "failed") await fail();
+            const query = auth.fetchRegisteredHosts(
+              auth.currentAuthEra(),
+              "registry-query:user-action",
+            );
+            answer.resolve(Response.json({ hosts: [x] }));
+            await started;
+            expect(await query).toEqual({ hosts: [x] });
+            checkDiscovery();
             if (state === "pending") {
-              fail();
-              await fleet;
+              await fail();
+              checkDiscovery();
             }
+            transport.mockResolvedValueOnce(Response.json({ hosts: [y] }));
+            await directory.refresh();
+            expect(kernel.snapshot().effectiveHostId).toBe("y");
+          } finally {
+            kernel.dispose();
           }
         },
       );
     });
 
     it("concludes on a listing the fleet adopted, though a second read of the registry would fail", async () => {
-      const { directory, registry } = await signedInPhone();
+      const { directory, registry } = await signedInPhone("ok");
       const readsBefore = registry.reads;
       registry.answers.push("ok", "fail", "fail");
 
@@ -6044,7 +6124,7 @@ describe("MobileRunnerHost", () => {
     });
 
     it("shows the failure when a later listing fails, after an earlier one was adopted", async () => {
-      const { directory, registry } = await signedInPhone();
+      const { directory, registry } = await signedInPhone("ok");
       registry.answers.push("ok");
       await directory.start();
       expect(directory.hasConcludedDiscovery()).toBe(true);
