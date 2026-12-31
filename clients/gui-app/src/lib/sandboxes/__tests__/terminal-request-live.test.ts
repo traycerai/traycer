@@ -30,6 +30,11 @@ import {
   composerSurfaceKey,
   tabSurfaceKey,
 } from "@/stores/host/surface-host-selection-store";
+import {
+  ACME_ACCOUNT,
+  chooseAcme,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -287,55 +292,132 @@ describe("a terminal request while another window's run is live", () => {
 });
 
 describe("a terminal press on the Start Page window surface", () => {
-  it("declines a terminal press without overwriting an unreadable draft request", async () => {
+  function draftTerminal(kind: string) {
     signIn();
-    installLocks();
-    const surface = composerSurfaceKey("broken-window");
+    chooseAcme();
+    if (kind !== "legacy" && kind !== "matching")
+      useAccountContextStore.setState({
+        accountContext: { type: "PERSONAL" },
+      });
+    const locks = installLocks();
+    const surface = composerSurfaceKey("terminal-window");
     const drafts = useLandingDraftStore.getState();
-    const anchor = "draft-broken";
+    const anchor = "draft-saved";
     drafts.createDraftWithId(anchor, null);
     useLandingDraftStore.setState({ activeDraftId: anchor });
+    const target = { ...PERSONAL_NEW, name: "kept-box" };
+    const saved = { userId: "user-a", target, clientRequestId: "original" };
+    const valid = { ...saved, createAccount: ACME_ACCOUNT };
     const key = recordMapStorageKey(
       persistKey(STORE_KEYS.stagedSandboxSend),
       `terminal-request:user-a:${anchor}`,
     );
-    const raw = JSON.stringify({
-      userId: "user-a",
-      clientRequestId: "saved",
-      target: PERSONAL_NEW,
-      createAccount: { type: "TEAM", teamId: "" },
-    });
+    const bad = kind === "broken" || kind === "replaced";
+    const readable = kind === "legacy" ? saved : valid;
+    const record = bad
+      ? { ...saved, createAccount: { type: "TEAM" } }
+      : readable;
+    const raw = JSON.stringify(
+      kind === "unreadable key" ? { ...valid, clientRequestId: 17 } : record,
+    );
     localStorage.setItem(key, raw);
     const { auth, deps, directory } = harness(
       { createSandbox: () => LOST },
       true,
       1_000_000,
     );
+    const store = useStagedSandboxStore.getState();
+    store.stage(surface, target);
     onTestFinished(() => {
       directory.dispose();
-      useStagedSandboxStore.getState().clear(surface);
-      localStorage.removeItem(key);
+      store.clear(surface);
       useLandingDraftStore.setState({
         drafts: drafts.drafts,
         activeDraftId: drafts.activeDraftId,
       });
+      localStorage.removeItem(key);
     });
-    useStagedSandboxStore.getState().stage(surface, PERSONAL_NEW);
-    const runs: Promise<void>[] = [];
-    openLandingStagedTerminal(
-      surface,
-      WINDOW_SURFACE_KEY,
-      (id, fresh, request) => {
-        runs.push(
-          runStagedSandbox(id, fresh, request, { ...deps, userId: "user-a" }),
+    const open = async () => {
+      const runs: Promise<void>[] = [];
+      const ask = openLandingStagedTerminal(
+        surface,
+        WINDOW_SURFACE_KEY,
+        (id, fresh, request) => {
+          runs.push(
+            runStagedSandbox(id, fresh, request, {
+              ...deps,
+              userId: "user-a",
+            }),
+          );
+        },
+      );
+      expect(ask.kind).toBe("taken");
+      await Promise.all(runs);
+    };
+    return { auth, open, locks, valid, key, surface, raw, anchor, saved };
+  }
+
+  it.each([
+    "Acme",
+    "unreadable key",
+    "matching",
+    "legacy",
+    "broken",
+    "replaced",
+  ])(
+    "opens a terminal on the active draft with a saved request (%s)",
+    async (kind) => {
+      const { auth, open, locks, valid, key, surface, raw, anchor, saved } =
+        draftTerminal(kind);
+      if (kind === "replaced") {
+        const write = locks.pauseNext((name) => name === `traycer:${key}`);
+        const pending = open();
+        await Promise.race([
+          write.requested,
+          pending.then(() => {
+            throw new Error("press stopped before writing");
+          }),
+        ]);
+        localStorage.setItem(key, JSON.stringify(valid));
+        write.release();
+        await pending;
+        expect(auth.requests).toEqual([]);
+        expect(readTerminalRequest("user-a", anchor)).toEqual(valid);
+        return;
+      }
+      await open();
+      if (kind === "unreadable key") {
+        expect(readStagedSandbox(surface)?.failure?.kind).toBe("refused");
+        expect(auth.requests).toEqual([]);
+        expect(localStorage.getItem(key)).toBe(raw);
+        return;
+      }
+      if (kind === "Acme" || kind === "legacy") {
+        expect(auth.requests).toEqual([]);
+        const credits = kind === "legacy" ? "your" : "Acme's";
+        expect(readStagedSandbox(surface)?.failure).toMatchObject({
+          message: `This sandbox was already requested and uses ${credits} credits. Open the terminal again to start it.`,
+        });
+        await open();
+      }
+      expect(auth.requests).toHaveLength(1);
+      const bad = kind === "broken";
+      const accountContext = bad ? { type: "PERSONAL" } : ACME_ACCOUNT;
+      if (kind === "legacy")
+        expect(auth.requests[0].accountContext).toBeUndefined();
+      else expect(auth.requests[0].accountContext).toEqual(accountContext);
+      if (bad) {
+        expect(auth.requests[0].clientRequestId).not.toBe(
+          saved.clientRequestId,
         );
-      },
-    );
-    await Promise.all(runs);
-    expect(readStagedSandbox(surface)?.failure?.kind).toBe("refused");
-    expect(auth.requests).toEqual([]);
-    expect(localStorage.getItem(key)).toBe(raw);
-  });
+        expect(readTerminalRequest("user-a", anchor)).toMatchObject({
+          clientRequestId: auth.requests[0].clientRequestId,
+          createAccount: accountContext,
+        });
+      } else
+        expect(auth.requests[0].clientRequestId).toBe(saved.clientRequestId);
+    },
+  );
 
   it("declines a terminal press when the stored key now names another payer", async () => {
     signIn();

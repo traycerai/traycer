@@ -247,7 +247,7 @@ describe("<HostIdentityCard /> a sandbox's state word against its health", () =>
     expect(screen.queryByTestId("host-identity-health")).toBeNull();
   });
 
-  it("shows Personal's frozen credits beside the state when its owner is known", () => {
+  it("keeps the payer unknown for a user-owned sandbox without its summary", () => {
     renderCard(sandboxHost("suspended", "offline", true, "user"), null);
 
     expect(screen.getByTestId("host-identity-sandbox-state").textContent).toBe(
@@ -257,9 +257,7 @@ describe("<HostIdentityCard /> a sandbox's state word against its health", () =>
       screen.getByTestId("host-identity-sandbox-state").parentElement
         ?.textContent,
     ).toContain(HOST_FROZEN_WORD);
-    expect(screen.getByTestId("sandbox-card-state-line").textContent).toBe(
-      "Your credits ran out",
-    );
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
   });
 
   it("does not assign frozen credits to Personal while the sandbox owner is unknown", () => {

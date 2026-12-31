@@ -1376,6 +1376,17 @@ describe("facts as the scope resolves them", () => {
     },
   );
 
+  it("waits for a private sandbox's summary before naming its frozen credits", () => {
+    const sandbox = sandboxOf("suspended", true, {});
+    renderCard({ ...sandbox, summary: null });
+    expect(screen.queryByTestId("sandbox-card-state-line")).toBeNull();
+    cleanup();
+    renderCard(sandbox);
+    expect(screen.getByTestId("sandbox-card-state-line").textContent).toBe(
+      "Your credits ran out",
+    );
+  });
+
   it("shows the control plane's frozen flag, not the host list's thaw", () => {
     const sandbox = resolvedSandbox({
       listed: { state: "suspended", frozen: false },

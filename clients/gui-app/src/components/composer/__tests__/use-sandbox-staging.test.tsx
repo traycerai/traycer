@@ -1196,7 +1196,7 @@ describe("useSandboxStaging New rows", () => {
     });
 
     expect(composer.newRows[0]).toMatchObject({
-      subLine: "Sizes and regions couldn't be loaded.",
+      subLine: "Sizes and regions couldn't be loaded. Uses your credits.",
       disabled: false,
     });
 
