@@ -978,7 +978,9 @@ export class HostDirectoryService implements IHostDirectoryService {
   private endpointAt: number | undefined;
 
   private localAvailability:
-    LocalHostSnapshot["availability"] | "missing" | "unknown" = "unknown";
+    | LocalHostSnapshot["availability"]
+    | "missing"
+    | "unknown" = "unknown";
 
   private recordLocalEntry(snapshot: LocalHostSnapshot | null) {
     const local = this.localEntry;
