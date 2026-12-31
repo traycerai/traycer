@@ -3877,7 +3877,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     and a line under it only when one kind of use is low or trial credit is
     about to end. When the record carries neither
     field, the two cards show a consumed/total bar per bucket instead -
-    **Plan**, **Bonus**, **Bundle**, each only when that bucket's total > 0. There is no
+    **Plan**, **Bonus**, **Bundle**, each only when that bucket's total > 0 -
+    and Account ▸ Credits shows the same bars for a team, and for the personal
+    account what is left outside offers. There is no
     tier badge and no Trial badge (feedback: "badge is not needed"); the tier
     chip lives on the header popover's account cards instead. Amounts
     are `$`-denominated. Credit-based vs rate-limit-based is decided by

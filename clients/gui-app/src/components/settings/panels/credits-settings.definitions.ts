@@ -9,6 +9,9 @@ export const CREDITS_PAGE = {
   description: "Credits pay for model use and sandboxes.",
   /** The card's figure: the balance as the card formats it, then "left". */
   remaining: (balance: string): string => `${balance} left`,
+  /** The figure from a server that does not say all that is left. */
+  remainingOutsideOffers: (balance: string): string =>
+    `${balance} left outside offers`,
   readFailed: "Couldn't read your credits.",
   offersTitle: "Credit offers",
   offersAbout: "About credit offers",

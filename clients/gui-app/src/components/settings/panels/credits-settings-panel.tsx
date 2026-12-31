@@ -1,20 +1,25 @@
 /**
  * Account ▸ Credits. E4 mounts this under the `credits` row. It shows what the
  * selected account has left (`CreditLeftView`), or, when the server does not
- * say, the signed-in user's own remaining credits, $0.00 included (a user with
- * no subscription has none); `Add credits ↗` opens the dashboard billing page.
+ * say, what it still tells of that account (`CreditsBalance`); `Add credits ↗`
+ * opens the dashboard billing page.
  * In the personal account context, credit offers are listed under it: the
  * claimed ones the user record carries, then the ones still open to claim.
  */
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
-import type { AuthenticatedUserCampaignCredit } from "@traycer/protocol/auth";
+import type {
+  AuthenticatedUser,
+  AuthenticatedUserCampaignCredit,
+} from "@traycer/protocol/auth";
 import type { CreditOffer } from "@traycer/protocol/auth/credit-offers";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { formatDistanceStrict } from "date-fns";
 import { ExternalLink, Info, Timer } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { CreditLeftView } from "@/components/settings/panels/credit-left-views";
 import { CREDITS_PAGE } from "@/components/settings/panels/credits-settings.definitions";
+import { TraycerSubscriptionView } from "@/components/settings/panels/traycer-subscription-views";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -34,7 +39,6 @@ import { useRefreshCreditsOnTraycerTurn } from "@/hooks/auth/use-refresh-credits
 import {
   formatCreditAmount,
   selectCreditLeft,
-  type AccountCreditLeft,
 } from "@/lib/auth/traycer-subscription-content";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
 import { useOpenLink, type OpenLink } from "@/lib/links/open-link";
@@ -120,7 +124,6 @@ export function CreditsSettingsPanel(): ReactNode {
   const installedApp = isMobileApp();
 
   const user = query.data ?? null;
-  const remainingMc = accountBalanceMc(user);
 
   // Offers belong to the personal account, so a team context neither asks for
   // nor shows them. Resolved against the loaded user's teams, as the subscription card
@@ -131,7 +134,6 @@ export function CreditsSettingsPanel(): ReactNode {
     new Set(user?.teamSubscriptions.map((t) => t.team.id)),
   );
   const personal = user !== null && accountContext.type === "PERSONAL";
-  const creditLeft = selectCreditLeft(user, accountContext);
   const offersQuery = useAuthListCreditOffers(personal);
   const claim = useAuthClaimCreditOffer();
   // A failed read keeps the last list cached; the claimable rows hide instead.
@@ -162,14 +164,19 @@ export function CreditsSettingsPanel(): ReactNode {
         pending={query.isPending}
         error={query.isError}
         onRetry={() => void query.refetch()}
-        creditLeft={creditLeft}
-        remainingMc={remainingMc}
+        balance={
+          <CreditsBalance
+            user={user}
+            accountContext={accountContext}
+            installedApp={installedApp}
+          />
+        }
         offers={
           personal
             ? offerRows(
                 user.campaignCredits ?? NO_OFFERS,
                 listed,
-                creditLeft !== null,
+                user.creditLeft !== undefined,
               )
             : NO_OFFER_ROWS
         }
@@ -187,8 +194,7 @@ function CreditsBody(props: {
   readonly pending: boolean;
   readonly error: boolean;
   readonly onRetry: () => void;
-  readonly creditLeft: AccountCreditLeft | null;
-  readonly remainingMc: number | null;
+  readonly balance: ReactNode;
   readonly offers: ReadonlyArray<OfferRow>;
   /** The offer a claim is in flight for; every Claim waits on it. */
   readonly claimingId: string | null;
@@ -239,21 +245,7 @@ function CreditsBody(props: {
         className="flex flex-col items-start gap-3 rounded-lg border border-border/60 bg-card/40 px-5 py-6"
         data-testid="credits-ready"
       >
-        {props.creditLeft === null ? (
-          <p
-            className="text-title-md font-semibold tabular-nums text-foreground"
-            data-testid="credits-remaining"
-          >
-            {CREDITS_PAGE.remaining(
-              formatCreditAmount(
-                (props.remainingMc ?? 0) / MC_PER_CREDIT,
-                props.installedApp,
-              ),
-            )}
-          </p>
-        ) : (
-          <CreditLeftView account={props.creditLeft} />
-        )}
+        {props.balance}
         {props.installedApp ? null : (
           <AddCreditsButton
             billingUrl={props.billingUrl}
@@ -268,6 +260,54 @@ function CreditsBody(props: {
         installedApp={props.installedApp}
       />
     </div>
+  );
+}
+
+/**
+ * What the selected account has left. When the server does not say: the
+ * reader's use of the team's credit, as the Traycer provider card shows it, or
+ * their own plan, bonus and bundle credit, $0.00 included.
+ */
+function CreditsBalance(props: {
+  readonly user: AuthenticatedUser | null;
+  readonly accountContext: AccountContext;
+  readonly installedApp: boolean;
+}): ReactNode {
+  const { user, accountContext } = props;
+  const creditLeft = selectCreditLeft(user, accountContext);
+  if (creditLeft !== null) {
+    return <CreditLeftView account={creditLeft} />;
+  }
+  const team =
+    accountContext.type === "TEAM"
+      ? user?.teamSubscriptions.find((t) => t.team.id === accountContext.teamId)
+      : undefined;
+  if (team !== undefined) {
+    return (
+      <div className="flex w-full flex-col gap-3" data-testid="credits-team">
+        <p className="text-ui-sm font-medium text-foreground wrap-anywhere">
+          {`Your credit in ${team.team.slug}`}
+        </p>
+        <TraycerSubscriptionView
+          subscription={team}
+          accountContext={accountContext}
+          creditLeft={null}
+        />
+      </div>
+    );
+  }
+  return (
+    <p
+      className="text-title-md font-semibold tabular-nums text-foreground"
+      data-testid="credits-remaining"
+    >
+      {CREDITS_PAGE.remainingOutsideOffers(
+        formatCreditAmount(
+          (accountBalanceMc(user) ?? 0) / MC_PER_CREDIT,
+          props.installedApp,
+        ),
+      )}
+    </p>
   );
 }
 

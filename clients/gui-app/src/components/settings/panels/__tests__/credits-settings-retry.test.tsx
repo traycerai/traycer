@@ -78,7 +78,7 @@ describe("CreditsSettingsPanel read failure", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("credits-remaining").textContent).toBe(
-        "$70.00 left",
+        "$70.00 left outside offers",
       );
     });
     expect(auth.fetchAuthenticatedUser).toHaveBeenCalledTimes(2);

@@ -164,6 +164,22 @@ describe("CreditsSettingsPanel", () => {
     expect(screen.queryByText("Only for model use")).toBeNull();
   });
 
+  it("uses the selected team's bars when only personal credit lines are available", () => {
+    mocks.data = {
+      ...fundedUser,
+      teamCreditLeft: undefined,
+      teamSubscriptions: [teamSubscription(100)],
+    };
+    useAccountContextStore
+      .getState()
+      .setAccountContext({ type: "TEAM", teamId: "team-1" });
+    renderPanel();
+    const team = within(screen.getByTestId("credits-team"));
+    expect(team.getByText("Your credit in acme")).toBeTruthy();
+    expect(team.getByText("$0.00 / $100.00")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/\$(70|88)\.00/);
+  });
+
   it.each([true, false])(
     "distinguishes a zero budget from an unassigned seat (assigned: %s)",
     (assigned) => {
@@ -226,7 +242,7 @@ describe("CreditsSettingsPanel", () => {
     expect(member.textContent).not.toContain("$");
   });
 
-  it("shows only $0.00 left and Add credits at a zero balance, with the subtitle once", () => {
+  it("shows $0.00 left outside offers and Add credits at a zero balance, with the subtitle once", () => {
     mocks.data = userWith(
       userSubscription({
         totalPlanCredits: 0,
@@ -241,7 +257,7 @@ describe("CreditsSettingsPanel", () => {
     renderPanel();
 
     expect(screen.getByTestId("credits-ready").textContent).toBe(
-      "$0.00 leftAdd credits",
+      "$0.00 left outside offersAdd credits",
     );
     expect(screen.getAllByText(CREDITS_PAGE.description)).toHaveLength(1);
   });
@@ -262,7 +278,7 @@ describe("CreditsSettingsPanel", () => {
     renderPanel();
 
     expect(screen.getByTestId("credits-remaining").textContent).toMatch(
-      /^[\d,.]+ credits left$/,
+      /^[\d,.]+ credits left outside offers$/,
     );
     expect(screen.queryByRole("button", { name: /Add credits/ })).toBeNull();
   });
@@ -293,7 +309,7 @@ describe("CreditsSettingsPanel", () => {
     renderPanel();
 
     expect(screen.getByTestId("credits-ready").textContent).toBe(
-      "$70.00 leftAdd credits",
+      "$70.00 left outside offersAdd credits",
     );
   });
 
@@ -498,7 +514,7 @@ describe("CreditsSettingsPanel credit offers", () => {
     renderPanel();
 
     expect(screen.getByTestId("credits-remaining").textContent).toBe(
-      "$70.00 left",
+      "$70.00 left outside offers",
     );
     expect(screen.getByTestId("credits-offer-remaining").textContent).toBe(
       "$12.50",
