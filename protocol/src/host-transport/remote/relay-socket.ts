@@ -182,7 +182,27 @@ export interface RelayResumeClaim {
   readonly key: string;
 }
 
+type RelayOperation =
+  | "dial"
+  | "claim"
+  | "handshake"
+  | "open"
+  | "resume"
+  | "replay"
+  | "request"
+  | "subscribe"
+  | "continuation"
+  | "maintenance"
+  | "reauth";
+
 interface RelayLegOptions {
+  readonly permit?: (operation: {
+    readonly kind: RelayOperation;
+    readonly leg: object;
+    readonly attached: boolean;
+    readonly streamId: number | null;
+  }) => boolean;
+  readonly attached?: (leg: RelaySocket) => boolean;
   readonly priority?: DialPriority;
   readonly attachBaseUrl: string;
   readonly grantJws: string;
@@ -221,6 +241,9 @@ export type RelaySocketOptions =
 
 export class RelaySocket {
   private readonly handlers: RelaySocketHandlers;
+  private readonly permit: RelayLegOptions["permit"];
+  private readonly attached: RelayLegOptions["attached"];
+  private readonly leg = {};
   /** A direct leg: the socket's open is the attach, and control frames are dropped. */
   private readonly direct: boolean;
   private readonly local: {
@@ -329,7 +352,17 @@ export class RelaySocket {
       "directUrl" in options || "localUrl" in options
         ? "interactive"
         : (options.priority ?? "interactive");
+    this.permit = "permit" in options ? options.permit : undefined;
+    this.attached = "attached" in options ? options.attached : undefined;
+    const kind =
+      "resumeClaim" in options && options.resumeClaim !== null
+        ? "claim"
+        : "dial";
+    const admitted = (): boolean => this.permits(kind, null);
+    if (!admitted()) throw new Error("Relay dial withheld");
     const socket = options.webSocketFactory.create(dialUrl, priority);
+    // The gate defers even an immediately available slot until after wiring.
+    if (this.permit) socket.setDialAdmission?.(admitted);
     this.socket = socket;
     this.wireSocket(socket);
     // Time queued for a dial slot says nothing about the relay.
@@ -370,14 +403,43 @@ export class RelaySocket {
     return true;
   }
 
-  /** Sends an opaque DATA frame (client leg: raw `[ciphertext]`, no sid). */
+  permits(kind: RelayOperation, streamId: number | null): boolean {
+    return (
+      this.permit?.({
+        kind,
+        leg: this.leg,
+        streamId,
+        attached: this.attached?.(this) === true,
+      }) ?? true
+    );
+  }
+
+  private write(
+    socket: StreamWebSocketLike,
+    data: string | Uint8Array,
+    kind: RelayOperation,
+    streamId: number | null,
+  ): void {
+    if (!this.permits(kind, streamId) || socket !== this.socket)
+      throw new Error("Relay write withheld");
+    socket.send(data);
+  }
+
   sendData(ciphertext: Uint8Array): boolean {
+    return this.sendOperation(ciphertext, "handshake", null);
+  }
+
+  sendOperation(
+    ciphertext: Uint8Array,
+    kind: RelayOperation,
+    streamId: number | null,
+  ): boolean {
     const socket = this.socket;
     if (socket === null || !this.opened) {
       return false;
     }
     try {
-      socket.send(ciphertext);
+      this.write(socket, ciphertext, kind, streamId);
       this.noteOutbound();
       return true;
     } catch {
@@ -567,7 +629,7 @@ export class RelaySocket {
       return false;
     }
     try {
-      socket.send(JSON.stringify(message));
+      this.write(socket, JSON.stringify(message), "reauth", null);
       this.noteOutbound();
       return true;
     } catch {
@@ -647,7 +709,7 @@ export class RelaySocket {
       const socket = this.socket;
       if (socket !== null) {
         try {
-          socket.send(SOCKET_KEEPALIVE_PONG);
+          this.write(socket, SOCKET_KEEPALIVE_PONG, "maintenance", null);
         } catch {
           // ignore
         }
@@ -860,7 +922,8 @@ export class RelaySocket {
       }
       this.lastPingSentAt = now;
       try {
-        if (this.local === null) socket.send(SOCKET_KEEPALIVE_PING);
+        if (this.local === null)
+          this.write(socket, SOCKET_KEEPALIVE_PING, "maintenance", null);
         else {
           const sent = this.local.sendPing();
           if (sent === null) return;
@@ -905,7 +968,8 @@ export class RelaySocket {
     this.path.retireRun();
     this.lastPingSentAt = Date.now();
     try {
-      if (this.local === null) socket.send(SOCKET_KEEPALIVE_PING);
+      if (this.local === null)
+        this.write(socket, SOCKET_KEEPALIVE_PING, "maintenance", null);
       else {
         const sent = this.local.sendPing();
         if (sent === false) throw new Error("local ping not sent");
