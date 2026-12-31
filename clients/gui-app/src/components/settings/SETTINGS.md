@@ -3868,8 +3868,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     Credits): one total and up to three lines that add up to it - **Only for
     model use**, **Only for sandboxes**, **For anything** - each with what it is
     made of and when that ends or starts again. A line with nothing left is not
-    shown. On a team account it is the reader's own share: **With your seat**
-    and **Your budget**. authn computes the amounts (`creditLeft` and
+    shown. On a team account it is the reader's own share, **With your seat**
+    and **Your budget**, over the same lines for **The team's shared credit**,
+    which every member sees. authn computes the amounts (`creditLeft` and
     `teamCreditLeft` on the user record) and
     `@traycer/protocol/auth/credit-left` holds the words, shared with the web
     dashboard. The header popover's account cards show the small version

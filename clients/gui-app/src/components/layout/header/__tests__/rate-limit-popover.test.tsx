@@ -1,5 +1,5 @@
 import {
-  fundedUser,
+  sharedUser,
   legacyUser,
   trialLine,
 } from "@/lib/auth/__tests__/credit-left-fixture";
@@ -4676,7 +4676,7 @@ describe("<RateLimitPopover /> Traycer tab", () => {
     "shows only a total and low-credit notes per account (installed mobile: %s)",
     (mobile) => {
       setMobileApp(mobile);
-      mocks.authUser = readyAuthUser(fundedUser);
+      mocks.authUser = readyAuthUser(sharedUser);
       renderPopover();
       fireEvent.click(screen.getByRole("tab", { name: "Traycer Inference" }));
       const personal = within(

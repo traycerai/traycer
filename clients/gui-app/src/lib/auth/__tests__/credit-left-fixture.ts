@@ -69,3 +69,23 @@ export const fundedUser: AuthenticatedUser = {
   creditLeft,
   teamCreditLeft,
 };
+
+export const sharedUser: AuthenticatedUser = {
+  ...fundedUser,
+  teamCreditLeft: [
+    {
+      ...teamCreditLeft[0],
+      account: {
+        total: 9,
+        lines: [
+          {
+            pays: "any",
+            left: 9,
+            low: false,
+            parts: [creditLeft.lines[1].parts[2]],
+          },
+        ],
+      },
+    },
+  ],
+};

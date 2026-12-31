@@ -1,10 +1,13 @@
 import {
   fundedUser,
+  sharedUser,
   teamCreditLeft,
+  trialLine,
 } from "@/lib/auth/__tests__/credit-left-fixture";
 import type {
   AuthenticatedUser,
   AuthenticatedUserCampaignCredit,
+  AuthenticatedUserCreditLeft,
   TraycerTeamSubscription,
 } from "@traycer/protocol/auth";
 import {
@@ -169,6 +172,23 @@ describe("CreditsSettingsPanel", () => {
       screen.getByText(/^Of your \$15\.00 budget\. Starts again on /),
     ).toBeTruthy();
     expect(screen.queryByText("Only for model use")).toBeNull();
+    expect(screen.queryByTestId("team-credit-left")).toBeNull();
+  });
+
+  it("shows the team's shared credit separately below the member's own total", () => {
+    mocks.data = sharedUser;
+    useAccountContextStore
+      .getState()
+      .setAccountContext({ type: "TEAM", teamId: "team-1" });
+    renderPanel();
+    expect(screen.getByText("$23.00")).toBeTruthy();
+    const shared = within(screen.getByTestId("team-credit-left"));
+    expect(shared.getByText("The team's shared credit")).toBeTruthy();
+    expect(
+      shared.getByText("Your own use of it is limited to your budget."),
+    ).toBeTruthy();
+    expect(shared.getByText("$9.00")).toBeTruthy();
+    expect(shared.getByText("For anything")).toBeTruthy();
   });
 
   it("uses the selected team's bars when only personal credit lines are available", () => {
@@ -923,12 +943,28 @@ describe("CreditsSettingsPanel claiming offers", () => {
   });
 });
 
-it.each(["personal plan renewal", "team budget reset"])(
+it.each(["personal plan renewal", "team budget reset", "shared offer expiry"])(
   "reads the account once at %s",
   async (change) => {
     vi.useFakeTimers();
     vi.setSystemTime(Math.max(Date.now(), sampledMinuteNow()));
     const changesAt = new Date(Date.now() + 10000).toISOString();
+    const shared: AuthenticatedUserCreditLeft = {
+      total: trialLine.left,
+      lines: [
+        {
+          ...trialLine,
+          parts: [
+            {
+              ...trialLine.parts[0],
+              source: "offer",
+              name: "Launch",
+              endsAt: changesAt,
+            },
+          ],
+        },
+      ],
+    };
     const read = vi.fn(() => Promise.resolve(25));
     function Balance() {
       const { data: left } = useQuery(
@@ -972,11 +1008,16 @@ it.each(["personal plan renewal", "team budget reset"])(
                   creditLeft: {
                     ...teamCreditLeft[0],
                     total: left,
+                    account:
+                      change === "shared offer expiry" ? shared : undefined,
                     budget: {
                       left: left - 20,
                       of: 5,
                       low: left === 20,
-                      renewsAt: changesAt,
+                      renewsAt:
+                        change === "team budget reset"
+                          ? changesAt
+                          : teamCreditLeft[0].budget.renewsAt,
                     },
                   },
                 }

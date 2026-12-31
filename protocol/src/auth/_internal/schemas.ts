@@ -355,8 +355,8 @@ const creditLeftSchema = lazySchema(() =>
 
 /**
  * What a member can still use on one team's account, in credits and whole
- * cents. `budget` is their seat's allowance of the team's shared credit, which
- * can be more than the team has left.
+ * cents. `budget` is their seat's allowance of the team's shared credit
+ * (`account`), which can be more than the team has left.
  */
 const teamCreditLeftSchema = lazySchema(() =>
   z.object({
@@ -377,6 +377,11 @@ const teamCreditLeftSchema = lazySchema(() =>
       /** When it starts again; null when nothing is set. */
       renewsAt: z.iso.datetime({ offset: true }).nullable(),
     }),
+    /**
+     * What the team's own account has left, its claimed offers and trial
+     * included. Not in `total`. Absent when it could not all be read.
+     */
+    account: creditLeftSchema.optional().catch(undefined),
   }),
 );
 

@@ -16,6 +16,8 @@ import {
   CREDIT_FOR_ANYTHING_USES,
   CREDIT_LEFT_LINE_TITLES,
   TEAM_CREDIT_TITLES,
+  TEAM_SHARED_CREDIT_LIMIT,
+  TEAM_SHARED_CREDIT_TITLE,
   budgetText,
   creditLeftAt,
   creditLeftChangesAt,
@@ -60,8 +62,11 @@ export function CreditLeftView({
   useRefreshCreditsAtChange(accountChangesAt(account));
   return account.kind === "personal" ? (
     <AccountCreditLeftView
+      title="Credit left"
+      note={null}
       creditLeft={account.creditLeft}
       updating={updating}
+      testId="credit-left"
     />
   ) : (
     <MemberCreditLeftView
@@ -122,11 +127,17 @@ function accountChangesAt(account: AccountCreditLeft): number | null {
  * the amount nor the bar.
  */
 function AccountCreditLeftView({
+  title,
+  note,
   creditLeft,
   updating,
+  testId,
 }: {
+  readonly title: string;
+  readonly note: string | null;
   readonly creditLeft: AuthenticatedUserCreditLeft;
   readonly updating: boolean;
+  readonly testId: string;
 }): ReactNode {
   const now = useSampledNow();
   const installedApp = isMobileApp();
@@ -136,13 +147,18 @@ function AccountCreditLeftView({
   return (
     <div
       className="usage-chart-root flex w-full flex-col gap-3"
-      data-testid="credit-left"
+      data-testid={testId}
     >
-      <CreditLeftHeadline
-        title="Credit left"
-        credits={updating ? null : total}
-        unit="in total"
-      />
+      <div>
+        <CreditLeftHeadline
+          title={title}
+          credits={updating ? null : total}
+          unit="in total"
+        />
+        {note === null ? null : (
+          <p className="mt-0.5 text-ui-xs text-muted-foreground">{note}</p>
+        )}
+      </div>
       {split ? (
         // Decoration for the lines below, which already say it.
         <div aria-hidden="true" className="flex h-1.5 w-full gap-0.5">
@@ -186,7 +202,10 @@ function AccountCreditLeftView({
   );
 }
 
-/** What the reader can still use on a team's account, as one number in two parts. */
+/**
+ * What the reader can still use on a team's account, as one number in two
+ * parts, over what the team's account itself has left.
+ */
 function MemberCreditLeftView({
   teamName,
   creditLeft,
@@ -195,7 +214,7 @@ function MemberCreditLeftView({
   readonly creditLeft: AuthenticatedUserTeamCreditLeft;
 }): ReactNode {
   const amountInText = isMobileApp() ? formatCreditsPlain : formatCredits;
-  const { total, seat, budget } = creditLeft;
+  const { total, seat, budget, account } = creditLeft;
   const seatText = seatCreditText(seat);
   // A budget of nothing is still one the team's admin set.
   const budgetSet = budget.renewsAt !== null;
@@ -242,6 +261,17 @@ function MemberCreditLeftView({
           ) : null}
         </ul>
       ) : null}
+      {account === undefined ? null : (
+        <div className="border-t border-border/60 pt-3">
+          <AccountCreditLeftView
+            title={TEAM_SHARED_CREDIT_TITLE}
+            note={TEAM_SHARED_CREDIT_LIMIT}
+            creditLeft={account}
+            updating={false}
+            testId="team-credit-left"
+          />
+        </div>
+      )}
     </div>
   );
 }

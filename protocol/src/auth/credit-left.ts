@@ -31,6 +31,11 @@ export const TEAM_CREDIT_TITLES = {
   budget: "Your budget",
 } as const;
 
+/** Over what the team's own account has left, where a member sees it. */
+export const TEAM_SHARED_CREDIT_TITLE = "The team's shared credit";
+export const TEAM_SHARED_CREDIT_LIMIT =
+  "Your own use of it is limited to your budget.";
+
 const KIND_WORDS: Record<CreditLeftLine["pays"], string> = {
   model: "Model use",
   sandbox: "Sandboxes",
@@ -224,19 +229,28 @@ export function teamCreditLeftWarnings(
 export function creditLeftChangesAt(
   creditLeft: AuthenticatedUserCreditLeft,
 ): number | null {
-  return firstOf(
-    creditLeft.lines.flatMap((line) =>
-      line.parts.flatMap((part) => [part.endsAt, part.renewsAt]),
-    ),
-  );
+  return firstOf(creditDates(creditLeft));
 }
 
-/** The same, for a member's own share. */
+/** The same, for a member's own share and what the team's account has. */
 export function teamCreditLeftChangesAt({
   seat,
   budget,
+  account,
 }: AuthenticatedUserTeamCreditLeft): number | null {
-  return firstOf([seat.renewsAt, budget.renewsAt]);
+  return firstOf([
+    seat.renewsAt,
+    budget.renewsAt,
+    ...(account === undefined ? [] : creditDates(account)),
+  ]);
+}
+
+function creditDates({
+  lines,
+}: AuthenticatedUserCreditLeft): (string | null)[] {
+  return lines.flatMap((line) =>
+    line.parts.flatMap((part) => [part.endsAt, part.renewsAt]),
+  );
 }
 
 function firstOf(dates: readonly (string | null)[]): number | null {

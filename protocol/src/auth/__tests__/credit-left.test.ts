@@ -209,6 +209,13 @@ it("chooses the earliest expiry or renewal and leaves undated balances alone", (
       lines: [{ ...model, pays: "any", parts: [bundle] }],
     }),
   ).toBeNull();
+  const offer = { ...trial, source: "offer" as const, name: "Launch" };
+  expect(
+    teamCreditLeftChangesAt({
+      ...member,
+      account: { total: 2, lines: [{ ...model, parts: [offer] }] },
+    }),
+  ).toBe(end);
   expect(teamCreditLeftChangesAt(member)).toBe(
     Date.parse("2026-06-15T00:00:00.000Z"),
   );

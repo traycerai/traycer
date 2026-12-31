@@ -13,7 +13,7 @@ import {
 import type { AuthenticatedUserCampaignCredit } from "@traycer/protocol/auth";
 import { creditLeft, member } from "./credit-left-fixture";
 
-const teamCreditLeft = [member];
+const teamCreditLeft = [{ ...member, account: creditLeft }];
 
 type V200 = ValueOf<typeof authenticatedUserResponseRecordV200>;
 type V300 = ValueOf<typeof authenticatedUserResponseRecordV300>;
@@ -104,6 +104,14 @@ describe("authenticated-user-response campaign credits and balances", () => {
       });
       expect(parsed.creditLeft).toBeUndefined();
       expect(parsed).toMatchObject({ user: base().user, teamCreditLeft });
+    });
+
+    it("keeps the member's balance when only the shared account is malformed", () => {
+      const parsed = record.schema.parse({
+        ...base(),
+        teamCreditLeft: [{ ...member, account: { ...creditLeft, total: -1 } }],
+      });
+      expect(parsed.teamCreditLeft).toEqual([member]);
     });
 
     it("drops only a malformed seat allowance", () => {
