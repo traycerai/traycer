@@ -1747,7 +1747,8 @@ function McpServerRow(props: {
           <CollapsibleTrigger asChild>
             <button
               type="button"
-              className="flex min-w-[min(10rem,100%)] flex-1 items-center gap-2 text-left"
+              // Beside the phone sentence the name takes nearly all spare room.
+              className={`flex min-w-[min(10rem,100%)] flex-1 items-center gap-2 text-left ${signInHint === null ? "" : "grow-999"}`}
               aria-label={
                 open ? `Collapse ${server.name}` : `Expand ${server.name}`
               }
@@ -1916,12 +1917,17 @@ function ServerRowActions(props: {
   readonly onRemedy: () => void;
 }): ReactNode {
   return (
-    <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1">
+    // On its own line the phone sentence's group fills the row, so the
+    // controls end at the right edge like a connected row's.
+    <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1 has-[>[data-sign-in-hint]]:grow">
       {props.pending ? <MutedAgentSpinner /> : null}
       {props.signInHint === null ? null : (
         // Takes what the controls leave, so the sentence wraps and the
         // switch stays in their row.
-        <span className="min-w-24 flex-1 basis-0 text-ui-xs text-muted-foreground">
+        <span
+          data-sign-in-hint
+          className="min-w-24 flex-1 basis-0 text-ui-xs text-muted-foreground"
+        >
           {props.signInHint}
         </span>
       )}
