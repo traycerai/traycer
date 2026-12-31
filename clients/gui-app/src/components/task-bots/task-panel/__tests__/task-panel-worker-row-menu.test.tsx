@@ -30,9 +30,11 @@ import {
   setBackground,
   setShowArchived,
   setWorking,
+  TEAMMATE,
   thread,
   worker,
 } from "./task-panel-bots-list-test-fixture";
+import { setCloudChats } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
 import { setAsideChats } from "./set-aside-chats";
 import { SET_CLOUD_CHAT_VISIBILITY_METHOD } from "@/hooks/epic/use-chat-sharing-support";
 import { takeComposerMention } from "@/lib/composer/composer-mention-request";
@@ -122,6 +124,18 @@ const SEED = [
   worker("w1", "botA", 800),
   worker("w2", "th1", 750),
 ];
+
+/** The person's own chat as the cloud lists it, not yet shared. */
+function published(chatId: string) {
+  return {
+    ...TEAMMATE,
+    identity: { taskId: EPIC_ID, chatId, ownerUserId: OWNER },
+    ownerHostId: HOST,
+    visibility: "private" as const,
+    isOwnedByViewer: true,
+    chatKind: "thread" as const,
+  };
+}
 
 const MANAGE_METHODS = {
   "epic.setChatArchived": { major: 1, minor: 1 },
@@ -292,6 +306,7 @@ describe.each<MenuKind>(["more", "context"])(
 
 describe("a worker row's menu", () => {
   it("offers sharing on a thread's row and none on a worker's", async () => {
+    setCloudChats([published("th1"), published("w1")]);
     mountWorkers(SEED);
     await openMenu("more", "th1");
     expect(entryLabels()).toContain("Share with task");
