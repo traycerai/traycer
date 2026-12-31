@@ -1958,7 +1958,7 @@ describe("MobileRunnerHost", () => {
     });
 
     it.each(["ordinary", "hinted", "recovery", "patch"])(
-      "pins a late %s fleet answer without replacing the newer keyless directory",
+      "does not learn a key from a late %s fleet answer after a newer directory listing",
       async (mode) => {
         clearHostKeyPinStore();
         try {
@@ -2029,13 +2029,9 @@ describe("MobileRunnerHost", () => {
           expect(await refresh).toEqual({ kind: "published" });
           expect(phone.host.selectionFleet.snapshot()).toEqual(published);
           expect
-            .soft(heldHostPqKey(row.hostId, row.publicKey) === pqPublicKey)
+            .soft(heldHostPqKey(row.hostId, row.publicKey) === null)
             .toBe(true);
-          const next = await phone.host.listRegisteredHosts(phone.stored.token);
-          expect(next).toStrictEqual({
-            kind: "ok",
-            response: { hosts: [listRows.hosts[1]] },
-          });
+          expect(await phone.hosts()).toStrictEqual(newer);
           expect(transport.mock.calls.map(([, init]) => init?.method)).toEqual([
             ...(mode === "recovery" ? ["POST"] : []),
             mode === "patch" ? "POST" : "GET",

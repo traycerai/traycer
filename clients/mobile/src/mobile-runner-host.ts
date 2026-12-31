@@ -141,6 +141,7 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   applyHostKeyPinsGuarded,
+  heldHostPqKey,
   isHostKeyRowAdmitted,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
@@ -1072,6 +1073,18 @@ export class MobileRunnerHost implements IRunnerHost {
     )
       return { kind: "network-error" };
     if (result.kind !== "ok") return result;
+    // The directory applies pins again. An overtaken answer can supply routes,
+    // but passing on a new key would let the caller learn it there. Discard
+    // the whole answer so a withheld row cannot look like a removal.
+    if (
+      read !== this.fleetReadsStarted &&
+      result.response.hosts.some(
+        (host) =>
+          (host.pqPublicKey ?? null) !==
+          heldHostPqKey(host.hostId, host.publicKey),
+      )
+    )
+      return { kind: "network-error", discarded: true };
     const hosts = result.response.hosts.filter((host) =>
       isHostKeyRowAdmitted(
         host.hostId,
@@ -1132,8 +1145,6 @@ export class MobileRunnerHost implements IRunnerHost {
               identity.generation,
               credentialVersion,
             ],
-            // A valid late answer can still teach us a host key. Ordering
-            // fences new requests and publication, credentials fence pinning.
             current: () => isCurrent() && matches(),
             fleetSuperseded: () =>
               consumer === "fleet" && order < this.newestPublishedFleetRead,
@@ -1161,7 +1172,7 @@ export class MobileRunnerHost implements IRunnerHost {
       }
       const admitted = await applyHostKeyPinsGuarded(
         result.response.hosts,
-        isCurrent,
+        () => order === this.fleetReadsStarted && isCurrent(),
       );
       if (!isCurrent()) return { kind: "network-error" };
       admitted.notify();
