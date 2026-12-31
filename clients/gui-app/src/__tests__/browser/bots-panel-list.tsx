@@ -91,7 +91,8 @@ import {
  * `?archivedPath=1` makes the existing Release reviewer archived and leaves
  * its worker path idle so the probe can add and clear a real unread failure.
  * Add `liveParent=1` to leave only that path under its live bot, or
- * `promotion=1` with `many=101` to add a child under worker 00.
+ * `promotion=1` with `many=101` to add a child under worker 00. The
+ * `lastRootFocus=1` case keeps only the archived Triage helper path.
  *
  * `?pending=` picks what waits on the person: `none`; `all`, two unread
  * replies, a worker's failure and a bot's approval; or `hidden`, an unread
@@ -189,6 +190,8 @@ const ARCHIVED_PATH =
   new URLSearchParams(window.location.search).get("archivedPath") === "1";
 const LIVE_PARENT_ARROW =
   new URLSearchParams(window.location.search).get("liveParent") === "1";
+const LAST_ROOT_FOCUS =
+  new URLSearchParams(window.location.search).get("lastRootFocus") === "1";
 const NEEDS_YOU_CHAT = "wp-anchor-check";
 const MANY_WORKER_COUNT = Number(
   new URLSearchParams(window.location.search).get("many") ?? 0,
@@ -212,7 +215,9 @@ const HIDDEN_WORKERS = Array.from(
 
 /** The workers with an unread failure; the probe changes it. */
 let failedChatIds: ReadonlySet<string> = new Set(
-  PENDING === null || PENDING === "all" ? ["wp-glossary"] : [],
+  !LAST_ROOT_FOCUS && (PENDING === null || PENDING === "all")
+    ? ["wp-glossary"]
+    : [],
 );
 
 /**
@@ -234,7 +239,8 @@ function unreadChatIds(): ReadonlySet<string> {
 
 function indicatorAnswer() {
   const flags = (chatId: string) => ({
-    pendingApproval: !ARCHIVED_PATH && chatId === NEEDS_YOU_CHAT,
+    pendingApproval:
+      !ARCHIVED_PATH && !LAST_ROOT_FOCUS && chatId === NEEDS_YOU_CHAT,
     pendingInterview: false,
     pendingFork: false,
     unreadFailure: failedChatIds.has(chatId),
@@ -572,7 +578,7 @@ const BASE_CHATS = [
     kind: "agent",
     parentId: "wp-triage-a",
     age: 400,
-    archived: true,
+    archived: !LAST_ROOT_FOCUS,
   }),
   ...(PENDING === "hidden"
     ? [
@@ -644,7 +650,11 @@ const nestedChats = chatRecordsSlice(NESTED_FAMILY_ROWS, VIEWER_ID, null);
 const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
   INVENTORY === null
     ? [
-        ...BASE_CHATS,
+        ...(LAST_ROOT_FOCUS
+          ? BASE_CHATS.filter((row) =>
+              ["wp-triage-bot", "wp-triage-a", "wp-triage-b"].includes(row.id),
+            )
+          : BASE_CHATS),
         ...Object.values(nestedChats.byId),
         ...(MANY_WORKER_COUNT > 0
           ? [
@@ -708,11 +718,11 @@ const ARTIFACTS_SLICE: ArtifactsSlice = {
 };
 const TREE = projectTreeSlice(ARTIFACTS_SLICE, CHATS_SLICE);
 
-const WORKING = new Set(
-  ARCHIVED_PATH
-    ? ["wp-deps", "wp-api-ref", "wp-screens"]
-    : ["wp-changelog", "wp-deps", "wp-api-ref", "wp-screens"],
-);
+const workingChatIds = LAST_ROOT_FOCUS
+  ? []
+  : ["wp-deps", "wp-api-ref", "wp-screens"];
+if (!LAST_ROOT_FOCUS && !ARCHIVED_PATH) workingChatIds.push("wp-changelog");
+const WORKING = new Set(workingChatIds);
 
 useAgentActivityStore.setState((state) => {
   const next = new Map(state.byHost);

@@ -106,6 +106,10 @@ function eligibleRoots(
   return roots;
 }
 
+function archivedRoot(parent: TaskChatRow, bot: TaskChatRow) {
+  return parent.archivedAt !== null || bot.archivedAt !== null;
+}
+
 /** Start only at recorded roots. Walking outwards preserves parentage through archives and leaves disconnected cycles out. */
 export function indexWorkers(
   chats: readonly TaskChatRow[],
@@ -126,7 +130,9 @@ export function indexWorkers(
     if (!bot) continue;
     for (const chat of pending.get(parent.id) ?? []) {
       if (workers.has(chat.id)) continue;
-      const archived = above?.archived === true || chat.archivedAt !== null;
+      const archived =
+        chat.archivedAt !== null ||
+        (above ? above.archived : archivedRoot(parent, bot));
       const worker = {
         chat,
         bot,
@@ -232,6 +238,7 @@ export interface WorkerOrder {
   readonly index: WorkerIndex;
   readonly states: ReadonlyMap<string, Urgency>;
   readonly branches: BranchPage;
+  readonly keptRoots: ReadonlySet<string>;
   readonly dirtyBots: ReadonlySet<string>;
 }
 
@@ -466,6 +473,28 @@ function affectedBranches(
   return { dirtyBots, dirtyParents };
 }
 
+// A thread owns the disclosure. Keep its removed bot in the section without
+// giving that bot a second count or an empty disclosure.
+function keptRoots(
+  index: WorkerIndex,
+  states: ReadonlyMap<string, Urgency>,
+  previous: WorkerOrder | null,
+) {
+  const kept = new Set<string>();
+  for (const id of states.keys()) {
+    const worker = index.workers.get(id);
+    if (!worker) continue;
+    if (worker.root.archivedAt !== null) kept.add(worker.root.id);
+    if (worker.bot.archivedAt !== null) kept.add(worker.bot.id);
+  }
+  const prior = previous?.keptRoots;
+  return prior &&
+    kept.size === prior.size &&
+    [...kept].every((id) => prior.has(id))
+    ? prior
+    : kept;
+}
+
 export function orderWorkers(
   index: WorkerIndex,
   signals: WorkerSignals,
@@ -499,7 +528,13 @@ export function orderWorkers(
     before,
     previous,
   );
-  return { index, states, branches, dirtyBots };
+  return {
+    index,
+    states,
+    branches,
+    dirtyBots,
+    keptRoots: keptRoots(index, states, previous),
+  };
 }
 
 function updateBranches(

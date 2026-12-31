@@ -56,7 +56,15 @@ const WORKERS = [
 async function open(page: Page, query: string): Promise<void> {
   await page.goto(`${fixture("bots-panel-list")}${query}`);
   await page.waitForFunction(() => window.__botsPanelProbe?.ready === true);
-  await expect(page.getByTestId("task-panel-bot-row").first()).toBeVisible();
+  const lastRootFocus = new URLSearchParams(query).get("lastRootFocus") === "1";
+  if (lastRootFocus) {
+    await expect(page.getByTestId("task-panel-bots-search-bar")).toBeVisible();
+    await expect(
+      page.getByTestId("task-panel-bots-filter").first(),
+    ).toBeVisible();
+  } else {
+    await expect(page.getByTestId("task-panel-bot-row").first()).toBeVisible();
+  }
   await nextFrames(page, 6);
 }
 
@@ -413,6 +421,42 @@ test("a bot with 51 workers starts closed, pages 50 plus one, and resets its pag
   });
   await expect(workerRowOf(page, "wp-many-worker-01")).toBeVisible();
   await expect(page.getByRole("button", { name: "Show 1 more" })).toBeVisible();
+});
+
+test("focus returns to Bots search when the last kept archived root leaves", async ({
+  page,
+}) => {
+  await open(page, "?lastRootFocus=1");
+  await setShowWorkers(page, true);
+  await expect(
+    page.getByTestId("task-panel-bots-filter").first(),
+  ).toBeFocused();
+
+  const archivedBot = page.getByTestId("task-panel-archived-bot-row");
+  await expect(archivedBot).toHaveCount(0);
+  await page.evaluate(() => window.__botsPanelProbe?.failed(["wp-triage-b"]));
+  await expect(archivedBot).toBeVisible();
+  await expect(archivedBot).toHaveAttribute("data-chat-id", TRIAGE_BOT);
+  const archivedWorker = workerRowOf(page, "wp-triage-a");
+  await expect(archivedWorker).toBeVisible();
+  const workerArrow = page.getByRole("button", {
+    name: "Show workers of Issue labeler",
+  });
+  await expect(workerArrow).toBeVisible();
+  await workerArrow.click();
+
+  const lastWorker = workerRowOf(page, "wp-triage-b");
+  await expect(lastWorker).toBeVisible();
+  await lastWorker.focus();
+  await expect(lastWorker).toBeFocused();
+  await page.evaluate(() => window.__botsPanelProbe?.failed([]));
+  await expect(archivedBot).toHaveCount(0);
+  await expect(page.getByTestId("task-panel-bot-row")).toHaveCount(0);
+  await expect(page.getByTestId("task-panel-worker-row")).toHaveCount(0);
+  await expect(page.getByTestId("task-panel-thread-row")).toHaveCount(0);
+  await expect(
+    page.getByTestId("task-panel-bots-search-bar").locator("input"),
+  ).toBeFocused();
 });
 
 test("a failed worker path entering and leaving above a visible anchor preserves its position", async ({

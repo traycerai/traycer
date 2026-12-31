@@ -1,5 +1,9 @@
 import { workerListed } from "./worker-index";
-import { PanelWorkersContext, type PanelWorkers } from "./panel-worker-context";
+import {
+  WorkerStatusContext,
+  PanelWorkersContext,
+  type PanelWorkers,
+} from "./panel-worker-context";
 import {
   PanelWorkerProvider,
   WorkerStatusProvider,
@@ -351,15 +355,75 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   );
   const searching = query.trim().length > 0;
   useReportSearching(searching);
+  const body = (
+    <BotsTabContent
+      {...props}
+      query={query}
+      searching={searching}
+      revealActive={activePanel === "bots"}
+    />
+  );
+  return (
+    <>
+      <TaskBotsSearchField
+        epicId={props.epicId}
+        value={query}
+        onValueChange={setQuery}
+      />
+      {showWorkers ? (
+        <WorkerStatusProvider epicId={props.epicId}>
+          {body}
+        </WorkerStatusProvider>
+      ) : (
+        body
+      )}
+    </>
+  );
+}
+
+function useListedArchivedBots(
+  epicId: string,
+  searching: boolean,
+  kept: ReadonlySet<string> | undefined,
+) {
+  const unfiltered = use(AttentionContext).filter.length === 0;
+  const showArchived =
+    useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived &&
+    unfiltered;
+  const removed = useArchivedTaskBots(
+    !searching && unfiltered && (showArchived || !!kept?.size),
+  );
+  const archived = useMemo(() => {
+    if (showArchived || !kept) return removed;
+    return removed
+      .filter((bot) => kept.has(bot.chat.id))
+      .map((bot) => ({
+        chat: bot.chat,
+        threads: bot.threads.filter((thread) => kept.has(thread.id)),
+      }));
+  }, [removed, kept, showArchived]);
+  return { archived, showArchived };
+}
+
+function BotsTabContent(
+  props: TaskPanelBotsTabProps & {
+    query: string;
+    searching: boolean;
+    revealActive: boolean;
+  },
+) {
+  const { query, searching, revealActive } = props;
+  const kept = use(WorkerStatusContext)?.order.keptRoots;
+  const showWorkers = kept !== undefined;
   const bots = use(BotsAheadContext) ?? props.bots;
   const drafts = useDraftTaskBots(props.epicId, props.tabId, bots);
   const total =
     bots.length + drafts.length + use(TeammateTaskBotsContext).length;
-  const showArchived =
-    useChatArchiveVisibility(props.epicId) !==
-      CHAT_ARCHIVE_VISIBILITY.Unarchived &&
-    use(AttentionContext).filter.length === 0;
-  const archived = useArchivedTaskBots(showArchived && !searching);
+  const { archived, showArchived } = useListedArchivedBots(
+    props.epicId,
+    searching,
+    kept,
+  );
   const { count, pending, failed } = useBotListPresentation({
     epicId: props.epicId,
     tabId: props.tabId,
@@ -386,7 +450,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
       drafts={drafts}
       archived={archived}
       showArchived={showArchived}
-      revealActive={activePanel === "bots"}
+      revealActive={revealActive}
     />
   );
   const content =
@@ -402,18 +466,8 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
     ) : (
       rows
     );
-  const list = showWorkers ? (
-    <WorkerStatusProvider epicId={props.epicId}>{content}</WorkerStatusProvider>
-  ) : (
-    content
-  );
   return (
     <>
-      <TaskBotsSearchField
-        epicId={props.epicId}
-        value={query}
-        onValueChange={setQuery}
-      />
       {searching ? null : (
         <TaskBotsHeading
           epicId={props.epicId}
@@ -423,7 +477,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
         />
       )}
       {searching ? null : <TaskBotsOrderSyncNote epicId={props.epicId} />}
-      {pending ? <PanelLoadingRows /> : list}
+      {pending ? <PanelLoadingRows /> : content}
       {failed ? <PanelListFailure list="bots" /> : null}
     </>
   );
@@ -562,13 +616,14 @@ function TaskBotsList(
     tabId,
     sessionHostId: props.sessionHostId,
     bots: visibleBots,
+    filtered,
     viewerId,
     threadFilter,
     showArchived,
     levels,
   });
   const removed =
-    showArchived && (complete || archived.length > 0)
+    (showArchived && complete) || archived.length > 0
       ? archivedBotSection({
           workers,
           levels,
@@ -578,7 +633,11 @@ function TaskBotsList(
           archived,
         })
       : NO_SECTION;
-  const empty = complete && props.bots.length === 0 && !props.taskShown;
+  const empty =
+    complete &&
+    props.bots.length === 0 &&
+    !props.taskShown &&
+    !(workers && !showArchived && archived.length);
   // A teammate's threads are listed under All threads only: the person
   // started none of them. The person's own under a teammate's bot, which only
   // a team's computer has, are listed either way. Each of their bots is its
@@ -1130,6 +1189,7 @@ function withShownThreads(
 
 /** What a live bot's rows are drawn from, beside the bot itself. */
 interface LiveBotInput extends RowPlace {
+  readonly filtered: boolean;
   readonly workers: PanelWorkers | null;
   readonly cloud: ThreadsOfOwnBots | null;
   readonly open: CloudOpener;
@@ -1157,6 +1217,7 @@ function liveBotSection(
     input.sessionHostId,
     input.viewerId,
     input.threadFilter,
+    input.filtered,
     input.showArchived,
     input.levels,
   ];
@@ -1235,7 +1296,12 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
       projection,
       rows,
       focusChats,
-      archivedThreads: hasArchived ? bot.archivedThreads : [],
+      archivedThreads: hasArchived
+        ? bot.archivedThreads
+        : bot.archivedThreads.filter(
+            (chat) =>
+              !input.filtered && projection.order.keptRoots.has(chat.id),
+          ),
       live: { bot, display: displayRows, shown, cloud, open: input.open },
     });
   } else {

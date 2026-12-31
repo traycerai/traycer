@@ -262,10 +262,9 @@ export function taskSearchIndex(input: SearchIndexInput): TaskSearchIndex {
           const worker = input.workers?.workers.get(row.id);
           if (
             !workerOrder ||
-            !worker ||
-            worker.root.archivedAt !== null ||
-            worker.bot.archivedAt !== null ||
-            !workerListed(workerOrder, worker)
+            !(worker
+              ? workerListed(workerOrder, worker)
+              : workerOrder.keptRoots.has(row.id))
           )
             return [];
         }
@@ -402,13 +401,7 @@ function searchedInOwnWords(subject: TaskSearchSubject): boolean {
 
 function archivedTitle(chat: TaskChatRow, workers: WorkerIndex | null) {
   const worker = workers?.workers.get(chat.id);
-  return (
-    chat.archivedAt !== null ||
-    (worker &&
-      (worker.archived ||
-        worker.root.archivedAt !== null ||
-        worker.bot.archivedAt !== null))
-  );
+  return chat.archivedAt !== null || worker?.archived;
 }
 
 /**

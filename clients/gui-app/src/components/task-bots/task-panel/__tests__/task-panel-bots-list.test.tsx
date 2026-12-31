@@ -2024,6 +2024,110 @@ describe("Show archived", () => {
     archived(worker("zw", "botZ", 40)),
   ];
 
+  it("keeps only archived roots with qualifying descendants and drops the final path", async () => {
+    const mounted = mountBotsList([
+      bot("live-root", 900),
+      thread("live-thread", "live-root", 850),
+      archived(thread("kept-thread", "live-root", 800)),
+      archived(thread("empty-thread", "live-root", 750)),
+      worker("kept-leaf", "kept-thread", 700),
+      worker("idle-leaf", "empty-thread", 650),
+      archived(bot("archived-root", 600)),
+      archived(thread("archived-root-thread", "archived-root", 550)),
+      worker("root-leaf", "archived-root-thread", 500),
+      archived(bot("quiet-archived-root", 450)),
+      archived(thread("quiet-archived-thread", "quiet-archived-root", 400)),
+      worker("quiet-leaf", "quiet-archived-thread", 350),
+    ]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    expect(headings()).toEqual([]);
+    expect(screen.queryAllByTestId("task-panel-worker-row")).toHaveLength(0);
+    expect(
+      screen.queryAllByTestId("task-panel-archived-thread-row"),
+    ).toHaveLength(0);
+
+    botsListState.unreadFailures = new Set(["kept-leaf", "root-leaf"]);
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    expect(headings()).toEqual(["Archived"]);
+    expect(
+      screen
+        .getAllByTestId("task-panel-archived-threads-row")
+        .map((row) => row.textContent),
+    ).toEqual(["1 archived thread"]);
+    const archivedBot = screen.getByTestId("task-panel-archived-bot-row");
+    expect(archivedBot.getAttribute("data-chat-id")).toBe("archived-root");
+    expect(archivedBot.textContent).toContain("1 thread");
+    expect(
+      within(archivedBot).queryByRole("button", {
+        name: "Show workers of Bot archived-root",
+      }),
+    ).toBeNull();
+    expect(
+      screen
+        .getAllByTestId("task-panel-archived-thread-row")
+        .map((row) => row.getAttribute("data-chat-id")),
+    ).toEqual(["kept-thread", "archived-root-thread"]);
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", {
+        name: "Show workers of Thread kept-thread",
+      }),
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: "Show workers of Thread archived-root-thread",
+      }),
+    );
+    expect(
+      screen
+        .getAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id")),
+    ).toEqual(["kept-leaf", "root-leaf"]);
+    expect(screen.getByText("Worker kept-leaf")).not.toBeNull();
+    expect(screen.getByText("Worker root-leaf")).not.toBeNull();
+
+    botsListState.unreadFailures = new Set();
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    expect(headings()).toEqual([]);
+    expect(screen.queryAllByTestId("task-panel-archived-bot-row")).toHaveLength(
+      0,
+    );
+    expect(
+      screen.queryAllByTestId("task-panel-archived-thread-row"),
+    ).toHaveLength(0);
+    expect(screen.queryAllByTestId("task-panel-worker-row")).toHaveLength(0);
+
+    setBackground(["root-leaf"]);
+    expect(headings()).toEqual(["Archived"]);
+    expect(
+      screen
+        .getAllByTestId("task-panel-worker-row")
+        .some((row) => row.getAttribute("data-chat-id") === "root-leaf"),
+    ).toBe(true);
+    setBackground([]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("Expected a mounted task");
+    const leaf = handle.store.getState().chats.byId["root-leaf"];
+    const archivedLeaf = { ...leaf, archivedAt: Date.now() };
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: { ...state.chats.byId, [archivedLeaf.id]: archivedLeaf },
+        },
+      }));
+    });
+    expect(
+      handle.store.getState().chats.byId["root-leaf"].archivedAt,
+    ).not.toBeNull();
+    expect(headings()).toEqual([]);
+    expect(screen.queryAllByTestId("task-panel-archived-bot-row")).toHaveLength(
+      0,
+    );
+  });
+
   it("lists an archived bot under Archived, and no archived worker, only while it is on", () => {
     mountBotsList(ARCHIVED);
     expect(headings()).toEqual([]);

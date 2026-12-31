@@ -1224,6 +1224,124 @@ describe("TaskPanelBotsTab task search", () => {
     expect(searchIndexSpy).toHaveBeenCalledTimes(searchIndexed);
   });
 
+  it("finds archived bot and thread titles with their active worker while excluding an archived worker", async () => {
+    const user = userEvent.setup();
+    const indexSpy = vi.spyOn(workerIndexModule, "indexWorkers");
+    const searchIndexSpy = vi.spyOn(taskSearchModelModule, "taskSearchIndex");
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const { chats } = handle.store.getState();
+    const archivedBot = chatProjection("archived-search-root", {
+      title: "Saffron archived root",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "bot",
+      archivedAt: 9,
+    });
+    const archivedThread = chatProjection("archived-search-thread", {
+      title: "Saffron archived thread",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "thread",
+      threadOf: archivedBot.id,
+      firstMessageAt: null,
+      archivedAt: 10,
+    });
+    const activeWorker = chatProjection("active-root-worker", {
+      title: "Saffron thread worker",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      parentId: archivedThread.id,
+      chatKind: "agent",
+    });
+    const archivedWorker = chatProjection("archived-root-worker", {
+      title: "Saffron archived worker",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      parentId: archivedBot.id,
+      chatKind: "agent",
+      archivedAt: 10,
+    });
+    onTestFinished(() => {
+      indexSpy.mockRestore();
+      searchIndexSpy.mockRestore();
+      useTaskPanelStore.getState().setShowWorkers(tabId, false);
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
+      __resetAgentActivityStoreForTests();
+    });
+    act(() => {
+      handle.store.setState({
+        chats: {
+          byId: {
+            ...chats.byId,
+            [archivedBot.id]: archivedBot,
+            [archivedThread.id]: archivedThread,
+            [activeWorker.id]: activeWorker,
+            [archivedWorker.id]: archivedWorker,
+          },
+          allIds: [
+            ...chats.allIds,
+            archivedBot.id,
+            archivedThread.id,
+            activeWorker.id,
+            archivedWorker.id,
+          ],
+        },
+      });
+      useTaskPanelStore.getState().setShowWorkers(tabId, true);
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
+      __setHostAgentActivityStateForTests(
+        HOST_ID,
+        {
+          [EPIC_ID]: {
+            working: [activeWorker.id, archivedWorker.id],
+            turn: [activeWorker.id, archivedWorker.id],
+            awaitingReplies: [],
+          },
+        },
+        "local",
+        null,
+      );
+    });
+
+    render(<SearchPanel />);
+    await user.type(searchInput(), "Saffron");
+    expect(resultNamed(/^Bot:\s*Saffron archived root$/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: /^Worker of Saffron archived root:\s*Saffron thread worker$/,
+      }),
+    ).toBeTruthy();
+    expect(resultNamed(/^Thread:\s*Saffron archived thread$/)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /Saffron archived worker/ }),
+    ).toBeNull();
+    const indexedWorkers = indexSpy.mock.calls.length;
+    const indexedSearches = searchIndexSpy.mock.calls.length;
+
+    act(() => {
+      __setHostAgentActivityStateForTests(
+        HOST_ID,
+        {
+          [EPIC_ID]: {
+            working: [],
+            turn: [],
+            awaitingReplies: [],
+          },
+        },
+        "local",
+        null,
+      );
+    });
+    await screen.findByTestId("task-panel-bots-search-empty");
+    expect(indexSpy).toHaveBeenCalledTimes(indexedWorkers);
+    expect(searchIndexSpy).toHaveBeenCalledTimes(indexedSearches);
+  });
+
   it("finds no worker and no unknown chat by a message", async () => {
     const user = userEvent.setup();
     setMessageMatches([
