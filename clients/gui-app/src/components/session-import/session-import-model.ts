@@ -515,7 +515,7 @@ function applyGroupSelectionSet(
     }
   }
   const deletedFoldersCleared =
-    groupKey === SESSION_IMPORT_DELETED_FOLDERS_GROUP_KEY
+    groupKey === SESSION_IMPORT_DELETED_FOLDERS_GROUP_KEY && needle.length === 0
       ? !select
       : state.deletedFoldersCleared;
   return { ...state, selected, deletedFoldersCleared };

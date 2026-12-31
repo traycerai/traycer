@@ -5005,6 +5005,7 @@ describe("<LandingTerminalPanel />", () => {
     mocks.activeHostId = "host-a";
     mocks.clientActiveHostId = "host-a";
     mocks.primaryWorkspacePath = "/workspace/project";
+    mocks.workspacePaths = ["/workspace/project", "/workspace/other"];
     mocks.probeData = emptyList("/Users/dev");
     mocks.freshProbeData = mocks.probeData;
     mocks.browserSessionsByHost = {
@@ -5042,6 +5043,9 @@ describe("<LandingTerminalPanel />", () => {
     expect(
       screen.getByTestId("landing-browser-tile-browser-instance"),
     ).toBeTruthy();
+    expect(
+      screen.queryByTestId("landing-terminal-directory-picker"),
+    ).toBeNull();
   });
 
   it("does not park a terminal focus request when a browser tab is activated", async () => {
