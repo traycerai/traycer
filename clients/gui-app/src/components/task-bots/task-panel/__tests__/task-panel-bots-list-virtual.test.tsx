@@ -314,7 +314,10 @@ describe("virtual Bots rows", () => {
     await chooseStatus("Unread");
     await userEvent.setup().keyboard("{Escape}");
 
-    expect(screen.getByTestId("task-panel-thread-row").textContent).toContain(
+    const threadAction = screen.getByRole("button", {
+      name: "Thread matching-thread, unread",
+    });
+    expect(threadAction.closest("[data-row-key]")?.textContent).toContain(
       "Thread matching-thread",
     );
     expect(
