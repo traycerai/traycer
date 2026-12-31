@@ -22,12 +22,9 @@ interface TraycerMobileBakedConfig {
   readonly signInUrl: string;
   /** The relay's WS attach endpoint, baked the way the desktop bakes its own. */
   readonly relayBaseUrl: string;
-  /**
-   * The server pool's session endpoint, or `""` for a build with no pool:
-   * set for staging only, empty for production and the dev loop.
-   */
+  /** The server pool's session endpoint, empty in the dev loop. */
   readonly poolBaseUrl: string;
-  /** The web app's public address, or `null` while it is not open. */
+  /** The web app's public address, or `null` in the dev loop. */
   readonly webAppBaseUrl: string | null;
   /** Device-flow display label authn shows on the sign-in approval page. */
   readonly hostLabel: string;

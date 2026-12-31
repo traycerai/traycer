@@ -1,20 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { shippedConfig } from "../scripts/shipped-config";
 
-describe("shipped mobile pool endpoint", () => {
-  it("ships staging with the pool endpoint and production without one", () => {
-    const crashReportingOff = {
-      sentryDsn: "",
-      sentryRelease: "",
-      buildCommit: "",
-    };
-    expect(shippedConfig("staging", crashReportingOff, "").poolBaseUrl).toBe(
-      "wss://pool.sandbox.dev.traycer.ai/v1/session",
-    );
-    expect(shippedConfig("production", crashReportingOff, "").poolBaseUrl).toBe(
-      "",
-    );
-  });
+describe("shipped mobile config", () => {
+  it.each([
+    ["staging" as const, "dev.traycer.ai", "traycer-staging"],
+    ["production" as const, "traycer.ai", "traycer"],
+  ])(
+    "uses the %s app for task links and keeps the native sign-in return",
+    (environment, domain, returnScheme) => {
+      const baked = shippedConfig(
+        environment,
+        { sentryDsn: "", sentryRelease: "", buildCommit: "" },
+        "",
+      );
+      expect(baked).toMatchObject({
+        webAppBaseUrl: `https://app.${domain}`,
+        poolBaseUrl: `wss://pool.sandbox.${domain}/v1/session`,
+        signInUrl: `https://${domain}/sign-in`,
+        returnScheme,
+      });
+    },
+  );
 
   it("carries the sentry release through", () => {
     const baked = shippedConfig(

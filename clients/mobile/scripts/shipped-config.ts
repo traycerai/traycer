@@ -19,15 +19,6 @@ const SHIPPED_RETURN_SCHEMES = {
 } as const;
 
 /**
- * The web app's public address per lane, or `null` until it is open there.
- * Mirrors the release target's `cloud.webAppBaseUrl`: a lane gets its address
- * in the release that opens the website, never before.
- */
-const SHIPPED_WEB_APP_BASE_URLS: Readonly<
-  Record<ShippedEnvironment, string | null>
-> = { staging: null, production: null };
-
-/**
  * The baked config of a shipped (staging or production) bundle. `iapAudience`
  * is `shippedIapFromEnv`'s (`iap-key-asset.ts`): set only for a staging build
  * that packages the IAP key, `""` otherwise.
@@ -47,7 +38,7 @@ export function shippedConfig(
     serverBaseUrl: backends.serverBaseUrl,
     iapAudience,
     signInUrl: new URL("/sign-in", backends.cloudUiBaseUrl).toString(),
-    webAppBaseUrl: SHIPPED_WEB_APP_BASE_URLS[environment],
+    webAppBaseUrl: backends.webAppBaseUrl,
     relayBaseUrl: backends.relayBaseUrl,
     poolBaseUrl: backends.poolBaseUrl,
     // Authn shows this on the device-flow approval page as who is asking.

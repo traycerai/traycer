@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { webPdfjsAssetDir } from "../../gui-app/src/components/epic-canvas/pdf-preview/pdf-asset-dir";
 import { pdfjsDistRoot, pdfjsVersion } from "../../gui-app/vite/pdfjs-assets";
 import { pageHeaders } from "../scripts/page-headers";
+import { shippedConfig } from "../scripts/shipped-config";
 
 const webRoot = resolve(import.meta.dirname, "..");
 const configFile = resolve(webRoot, "vite.config.ts");
@@ -201,8 +202,8 @@ describe("the folder pages' frame source", () => {
 });
 
 describe.each([
-  ["staging", "https://app.dev.traycer.ai"],
-  ["production", "https://app.traycer.ai"],
+  ["staging" as const, "https://app.dev.traycer.ai"],
+  ["production" as const, "https://app.traycer.ai"],
 ])("a %s build", (environment, origin) => {
   let outDir: string;
 
@@ -257,9 +258,16 @@ describe.each([
     );
 
     // The rules for this origin, with nothing from the dev server's set.
-    expect(written).toEqual(
-      pageHeaders({ environment: "production", origin, artifactPages: null }),
-    );
+    const { artifactPages } = shippedConfig(environment, {
+      sentryDsn: "",
+      sentryRelease: "",
+      buildCommit: "",
+    });
+    const expected = pageHeaders({ environment, origin, artifactPages });
+    expect(written).toEqual(expected);
+    expect(
+      directive(expected.default["Content-Security-Policy"], "frame-src"),
+    ).toEqual([`${origin}/sandbox/index.html`, artifactPages]);
     expect(JSON.stringify(written)).not.toMatch(/nonce|localhost|127\.0\.0\.1/);
   });
 });

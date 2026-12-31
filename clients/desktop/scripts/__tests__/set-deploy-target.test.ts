@@ -54,6 +54,7 @@ function stamp(): Record<string, unknown> {
       authnApiUrl: "https://authn.staging.example",
       cloudUiBaseUrl: "https://app.staging.example",
       relayAttachUrl: "wss://relay.staging.example/attach",
+      webAppBaseUrl: "https://tasks.staging.example",
     },
     sentryEnvironment: "staging",
     cliFeedTag: "cli-manifest-staging",
@@ -323,23 +324,27 @@ describe("set-deploy-target scripts", () => {
   });
 
   it.each(["production", "staging"] as const)(
-    "stamps the %s desktop pool URL from the target input",
+    "stamps the %s desktop task and pool URLs from the target input",
     (target) => {
       const fixture = createFixture("desktop");
       const input = desktopStamp(target);
       const poolUrl = `wss://pool.${target}.example/v1/session`;
+      const webAppBaseUrl = `https://tasks.${target}.example`;
       writeFileSync(
         fixture.targetInputPath,
-        JSON.stringify({ ...input, cloud: { ...input.cloud, poolUrl } }),
+        JSON.stringify({
+          ...input,
+          cloud: { ...input.cloud, poolUrl, webAppBaseUrl },
+        }),
       );
       const result = run(fixture, [
         `--target=${target}`,
         `--target-input=${fixture.targetInputPath}`,
       ]);
       expect(result.status, result.stderr).toBe(0);
-      expect(readFileSync(fixture.configPath, "utf8")).toContain(
-        `poolBaseUrl: "${poolUrl}"`,
-      );
+      const source = readFileSync(fixture.configPath, "utf8");
+      expect(source).toContain(`poolBaseUrl: "${poolUrl}"`);
+      expect(source).toContain(`webAppBaseUrl: "${webAppBaseUrl}"`);
     },
   );
 
@@ -457,70 +462,35 @@ describe("set-deploy-target scripts", () => {
   });
 });
 
-/** Renames the fixture stamp to the identity a production build checks for. */
-function asProductionStamp(input: Record<string, unknown>): void {
-  delete input.serviceLabelId;
-  delete input.hostInstallRoot;
-  Object.assign(input, {
-    target: "production",
-    environment: "production",
-    sentryEnvironment: "production",
-    cliFeedTag: "cli-manifest",
-    hostDiscoveryTag: "released-host-versions",
-    cliInstallRoot: "~/.traycer/cli",
-    windowsTaskName: "\\Traycer\\Host",
-    appId: "ai.traycer.desktop",
-    productName: "Traycer",
-    protocolScheme: "traycer",
-    releaseChannel: "stable",
-    credentialEnvironmentVariable: null,
-    credentialSources: [],
-    authorizedOrigins: [],
-    mac: {
-      bundleName: "Traycer",
-      helperBundleId: "ai.traycer.desktop.host",
-      launchAgentLabel: "ai.traycer.host.agent",
-    },
-    windows: {
-      appUserModelId: "ai.traycer.desktop",
-      executableName: "Traycer",
-      installerDisplayName: "Traycer",
-    },
+describe("set-deploy-target website defaults", () => {
+  it("uses the live app and pool in a standalone production build", () => {
+    const fixture = createFixture("desktop");
+    const result = runWithoutReleaseRepo(fixture, ["--target=production"]);
+    expect(result.status, result.stderr).toBe(0);
+    const source = readFileSync(fixture.configPath, "utf8");
+    expect(source).toContain('webAppBaseUrl: "https://app.traycer.ai"');
+    expect(source).toContain(
+      'poolBaseUrl: "wss://pool.sandbox.traycer.ai/v1/session"',
+    );
   });
-}
 
-describe("set-deploy-target web app address", () => {
-  it.each(["staging", "production"])(
-    "stamps the target's address for %s, and nothing when it has none",
+  it.each(["staging", "production"] as const)(
+    "refuses a %s release stamp without its task destination before writing",
     (target) => {
-      const args = (fixture: Fixture) => [
+      const fixture = createFixture("desktop");
+      const original = readFileSync(fixture.configPath, "utf8");
+      writeFileSync(
+        fixture.targetInputPath,
+        JSON.stringify(desktopStamp(target)),
+      );
+      const result = run(fixture, [
         `--target=${target}`,
         `--target-input=${fixture.targetInputPath}`,
-      ];
-      const writeInput = (fixture: Fixture, webAppBaseUrl: string | null) => {
-        const input = stamp() as {
-          cloud: Record<string, unknown>;
-        };
-        if (target === "production") asProductionStamp(input);
-        if (webAppBaseUrl !== null) input.cloud.webAppBaseUrl = webAppBaseUrl;
-        writeFileSync(fixture.targetInputPath, JSON.stringify(input), "utf8");
-      };
-      const without = createFixture("desktop");
-      writeInput(without, null);
-      expect(run(without, args(without))).toMatchObject({
-        status: 0,
-        stderr: "",
-      });
-      expect(readFileSync(without.configPath, "utf8")).toContain(
-        'webAppBaseUrl: ""',
-      );
-
-      const fixture = createFixture("desktop");
-      writeInput(fixture, "https://app.example");
-      expect(run(fixture, args(fixture)).status).toBe(0);
-      expect(readFileSync(fixture.configPath, "utf8")).toContain(
-        'webAppBaseUrl: "https://app.example"',
-      );
+      ]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("webAppBaseUrl");
+      expect(existsSync(fixture.stampPath)).toBe(false);
+      expect(readFileSync(fixture.configPath, "utf8")).toBe(original);
     },
   );
 });

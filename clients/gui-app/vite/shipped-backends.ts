@@ -9,9 +9,8 @@ export const RELAY_BASE_URL = "wss://relay.traycer.ai/attach";
  * so a stray env var cannot repoint it; only a dev config reads `TRAYCER_DEV_*`
  * overrides (`dev-stack.ts`).
  *
- * `poolBaseUrl` is the server pool's session endpoint, the staging release
- * target's `cloud.poolUrl`. Staging only: production has no pool, and its
- * empty value keeps a production build on today's routing and screens.
+ * `webAppBaseUrl` is the origin of task links and the hosted web app.
+ * `poolBaseUrl` is the release target's `cloud.poolUrl` session endpoint.
  */
 export const SHIPPED_BACKENDS = {
   staging: {
@@ -20,6 +19,7 @@ export const SHIPPED_BACKENDS = {
     // carries only the user bearer is refused there.
     serverBaseUrl: "https://server.dev.traycer.ai",
     cloudUiBaseUrl: "https://dev.traycer.ai",
+    webAppBaseUrl: "https://app.dev.traycer.ai",
     relayBaseUrl: "wss://relay.dev.traycer.ai/attach",
     poolBaseUrl: "wss://pool.sandbox.dev.traycer.ai/v1/session",
   },
@@ -27,8 +27,9 @@ export const SHIPPED_BACKENDS = {
     authnBaseUrl: "https://authn.traycer.ai",
     serverBaseUrl: "https://server.traycer.ai",
     cloudUiBaseUrl: "https://traycer.ai",
+    webAppBaseUrl: "https://app.traycer.ai",
     relayBaseUrl: RELAY_BASE_URL,
-    poolBaseUrl: "",
+    poolBaseUrl: "wss://pool.sandbox.traycer.ai/v1/session",
   },
 } as const;
 

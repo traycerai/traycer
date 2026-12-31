@@ -66,9 +66,8 @@ const bakedConfig = {
   // value from the client target stamp's `cloud.iapAudience`.
   iapAudience: "",
   cloudUiBaseUrl: "https://traycer.ai",
-  // The web app's public address, which a copied task link starts with. Empty
-  // means the web app is not open yet for this target, and nothing offers a
-  // link. Release builds stamp the target's `cloud.webAppBaseUrl`.
+  // The origin of copied task links. Empty in dev. Release builds stamp
+  // the target's `cloud.webAppBaseUrl`.
   webAppBaseUrl: "",
   // Remote Host Support (ticket T14): the relay worker's WebSocket attach
   // endpoint (`workers/relay-do`, ticket T10) — mirrors the host build's own

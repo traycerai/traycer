@@ -3,10 +3,10 @@ import {
   type ShippedEnvironment,
 } from "../../gui-app/vite/shipped-backends";
 
-/** Where Traycer serves the web app. */
-const WEB_APP_ORIGINS = {
-  staging: "https://app.dev.traycer.ai",
-  production: "https://app.traycer.ai",
+/** Each folder site serves pages for exactly one web app origin. */
+const ARTIFACT_PAGES = {
+  staging: "https://*.traycer-relay.com",
+  production: "https://*.traycerusercontent.com",
 } as const;
 
 /**
@@ -14,12 +14,12 @@ const WEB_APP_ORIGINS = {
  * the web app's own address serves it at this path.
  */
 const SERVER_BASE_URLS = {
-  staging: `${WEB_APP_ORIGINS.staging}/server-api`,
+  staging: `${SHIPPED_BACKENDS.staging.webAppBaseUrl}/server-api`,
   production: SHIPPED_BACKENDS.production.serverBaseUrl,
 } as const;
 
-/** Set only once a stable host release at or above MINIMUM_HOST_VERSION is public. */
-const PRODUCTION_HOST_REPAIR_VERSION: string | null = null;
+/** A published stable host, independent of the protocol floor. */
+const PRODUCTION_HOST_REPAIR_VERSION = "2.0.0";
 
 /**
  * The build's environment from `TRAYCER_WEB_ENV`: `dev` when unset. An unknown
@@ -58,10 +58,10 @@ export function shippedConfig(
     signInUrl: new URL("/sign-in", backends.cloudUiBaseUrl).toString(),
     relayBaseUrl: backends.relayBaseUrl,
     poolBaseUrl: backends.poolBaseUrl,
-    webAppOrigin: WEB_APP_ORIGINS[environment],
+    webAppOrigin: backends.webAppBaseUrl,
     hostRepairVersion:
       environment === "production" ? PRODUCTION_HOST_REPAIR_VERSION : null,
-    artifactPages: null,
+    artifactPages: ARTIFACT_PAGES[environment],
     ...crashReports,
     devHost: null,
   };

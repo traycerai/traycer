@@ -58,6 +58,11 @@ try {
       target === "staging",
       "desktop",
     );
+    if (targetInput !== null && targetInput.cloud.webAppBaseUrl === undefined) {
+      throw new ClientTargetStampError(
+        "A desktop release target must supply cloud.webAppBaseUrl",
+      );
+    }
   }
 } catch (error) {
   console.error(
@@ -80,8 +85,6 @@ const iapKeyPath = path.resolve(
 );
 const iapAudience =
   targetInput === null ? "" : (targetInput.cloud.iapAudience ?? "");
-const webAppBaseUrl =
-  targetInput === null ? "" : (targetInput.cloud.webAppBaseUrl ?? "");
 
 // Written from `TRAYCER_IAP_SA_KEY` (the service-account JSON) and never
 // committed, as the host build writes its own. A staging target that names an
@@ -144,13 +147,13 @@ if (process.argv.includes("--restore")) {
   }
 }
 
-const poolBaseUrl = targetInput?.cloud.poolUrl ?? "";
-
 const production = {
   cloud: {
     authnApiUrl: "https://authn.traycer.ai",
     traycerServerBaseUrl: "https://server.traycer.ai",
     cloudUiBaseUrl: "https://traycer.ai",
+    webAppBaseUrl: "https://app.traycer.ai",
+    poolUrl: "wss://pool.sandbox.traycer.ai/v1/session",
     relayAttachUrl: "wss://relay.traycer.ai/attach",
   },
   appId: "ai.traycer.desktop",
@@ -158,6 +161,10 @@ const production = {
   protocolScheme: "traycer",
   releaseChannel: "stable",
 };
+
+// An explicit stamp owns its destinations. Only a standalone production
+// build without a stamp uses the built-in production addresses.
+const cloud = targetInput?.cloud ?? production.cloud;
 
 runConfigTargetCli({
   sourcePath: path.resolve(__dirname, "..", "src", "config.ts"),
@@ -209,14 +216,13 @@ runConfigTargetCli({
     },
     poolBaseUrl: {
       dev: "",
-      staging: poolBaseUrl,
-      production: poolBaseUrl,
+      staging: cloud.poolUrl ?? "",
+      production: cloud.poolUrl ?? "",
     },
-    // Empty until the target's web app is open; see `config.ts`.
     webAppBaseUrl: {
       dev: "",
-      staging: webAppBaseUrl,
-      production: webAppBaseUrl,
+      staging: cloud.webAppBaseUrl,
+      production: cloud.webAppBaseUrl,
     },
     releaseRepo: {
       dev: "traycerai/traycer",

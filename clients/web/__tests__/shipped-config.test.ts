@@ -17,21 +17,23 @@ describe("shipped web config", () => {
       "staging" as const,
       "https://app.dev.traycer.ai/server-api",
       "https://app.dev.traycer.ai",
+      "wss://pool.sandbox.dev.traycer.ai/v1/session",
     ],
     [
       "production" as const,
       "https://server.traycer.ai",
       "https://app.traycer.ai",
+      "wss://pool.sandbox.traycer.ai/v1/session",
     ],
   ])(
     "ships %s with no development shortcut",
-    (environment, serverBaseUrl, webAppOrigin) => {
+    (environment, serverBaseUrl, webAppOrigin, poolBaseUrl) => {
       const config = shippedConfig(environment, NO_CRASH_REPORTS);
 
       expect(config).toMatchObject({
         serverBaseUrl,
         webAppOrigin,
-        artifactPages: null,
+        poolBaseUrl,
         devHost: null,
       });
       expect(JSON.stringify(config)).not.toMatch(
@@ -39,6 +41,14 @@ describe("shipped web config", () => {
       );
     },
   );
+
+  it("uses a separate HTTPS folder site for each app origin", () => {
+    const staging = shippedConfig("staging", NO_CRASH_REPORTS);
+    const production = shippedConfig("production", NO_CRASH_REPORTS);
+    expect(staging.artifactPages).toBe("https://*.traycer-relay.com");
+    expect(production.artifactPages).toMatch(/^https:\/\/\*\.[a-z0-9-]+\.com$/);
+    expect(production.artifactPages).not.toBe(staging.artifactPages);
+  });
 
   it("asks an old computer for no release on staging", () => {
     expect(
@@ -51,17 +61,10 @@ describe("shipped web config", () => {
       "production",
       NO_CRASH_REPORTS,
     ).hostRepairVersion;
-    const comparison = compareHostVersions(
-      version ?? MINIMUM_HOST_VERSION,
-      MINIMUM_HOST_VERSION,
-    );
-
-    expect(
-      version === null ||
-        (STABLE_VERSION_PATTERN.test(version) &&
-          comparison.comparable &&
-          comparison.ordering !== "less"),
-    ).toBe(true);
+    if (version === null) throw new Error("No production repair release");
+    expect(version).toMatch(STABLE_VERSION_PATTERN);
+    const comparison = compareHostVersions(version, MINIMUM_HOST_VERSION);
+    expect(comparison.comparable && comparison.ordering !== "less").toBe(true);
   });
 
   it("stops the build on an unknown TRAYCER_WEB_ENV", () => {
