@@ -783,9 +783,7 @@ for (const kind of ["expanded", "untracked"]) {
       diffRoot(page).locator('[contenteditable="true"]'),
     ).toHaveCount(0);
     if (kind === "expanded") await reexpandAfterUseDisk(page);
-    else await expect(lineThirty(page)).toBeAttached();
-    const point = await lineClickPoint(page);
-    await page.mouse.click(point.x, point.y);
+    await lineThirty(page).click({ position: { x: 120, y: 8 } });
     await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
     const { character } = await lineCaret(page);
     const text = disk.split("\n")[29];
@@ -884,10 +882,16 @@ test("Use disk from a second tile retires the editor holding the discarded draft
     .locator("#second")
     .getByRole("button", { name: "Conflict" })
     .click();
-  await page
+  const useDisk = page
     .getByRole("dialog")
-    .getByRole("button", { name: "Use disk", exact: true })
-    .click();
+    .getByRole("button", { name: "Use disk", exact: true });
+  await expect(useDisk).toBeVisible();
+  // Start a shared file read without an outside pointer press dismissing the menu.
+  const peer = page.locator("#peer diffs-container");
+  await peer.locator(TRAILING_EXPANDER).first().dispatchEvent("click");
+  await expect(peer.locator(LINE_30)).toHaveText("const outside30 = 30;");
+  await useDisk.click();
+  expect(await state.getAttribute("data-attach-count")).toBe("1");
   await expect(state).toHaveAttribute("data-status", "clean");
   await expect(diffRoot(page).locator('[contenteditable="true"]')).toHaveCount(
     0,
