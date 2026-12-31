@@ -4520,7 +4520,9 @@ export class RemoteSession<
       ) {
         return;
       }
-      if (!connection.socket.sendData(msg0)) {
+      const result = connection.socket.sendOperation(msg0, "handshake", null);
+      if (result === "withheld") this.writeWithheld(generation);
+      else if (result === "failed") {
         this.handleConnectionLost(
           generation,
           "handshake-send-failed",
@@ -7133,7 +7135,9 @@ export class RemoteSession<
     if (!this.isCurrent(generation) || connection.resumeExchange !== exchange) {
       return;
     }
-    if (!connection.socket.sendOperation(sealed, "resume", null)) {
+    const result = connection.socket.sendOperation(sealed, "resume", null);
+    if (result === "withheld") return this.writeWithheld(generation);
+    if (result === "failed") {
       this.handleLegLost(
         generation,
         "resume-send-failed",
@@ -9309,6 +9313,16 @@ export class RemoteSession<
     return index;
   }
 
+  // The counted gap cannot omit a frame or replay it under a different
+  // permission. Retire the session and keep its dispatch evidence intact.
+  private writeWithheld(generation: number): void {
+    this.handleConnectionLost(
+      generation,
+      "write-withheld",
+      "not-host-evidence",
+    );
+  }
+
   private commitRequest(pending: PendingUnary): void {
     pending.detachAbort();
     pending.dispatch = "committed";
@@ -9819,12 +9833,7 @@ export class RemoteSession<
         // Handoff can re-enter the session. A revoked attempt cannot become
         // an unsent retry or escape later as a replay on a different leg.
         if (!leg.permits(kind, streamId)) {
-          if (this.connection === connection)
-            this.handleConnectionLost(
-              generation,
-              "write-withheld",
-              "not-host-evidence",
-            );
+          if (this.connection === connection) this.writeWithheld(generation);
           return;
         }
         if (!current()) return;
@@ -9864,14 +9873,17 @@ export class RemoteSession<
     ) {
       this.noteInboundCreditSent();
     }
-    if (!leg.sendOperation(sealed, kind, streamId)) {
+    const result = leg.sendOperation(sealed, kind, streamId);
+    if (result !== "sent") {
       if (inSendersStep) {
         // Losing the leg ends streams, and their listeners may not run inside
         // the call that is still sending on one of them.
         await Promise.resolve();
         if (!current()) return;
       }
-      this.handleLegLost(generation, "write-failed", "host-transport-plane");
+      if (result === "withheld") this.writeWithheld(generation);
+      else
+        this.handleLegLost(generation, "write-failed", "host-transport-plane");
       return;
     }
     provision?.done(true);
