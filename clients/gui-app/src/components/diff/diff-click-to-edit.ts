@@ -163,9 +163,11 @@ function findAnchors(
   return { before, after, nearest };
 }
 
-// When a comment and an edit arrive together, the offset can point at the
-// comment. Require substantial shared text, ignoring indentation and never
-// counting the same character in both ends.
+// A commented copy can contain the entire old statement. Prefer candidates
+// starting with the same word or punctuation, then compare the fraction of
+// both lines that survived without counting overlapping ends twice.
+const firstToken = /^(?:[\p{ID_Continue}$]+|\S)/u;
+
 function sharedEnds(clicked: string, candidate: string): number {
   const limit = Math.min(clicked.length, candidate.length);
   let prefix = 0;
@@ -176,10 +178,12 @@ function sharedEnds(clicked: string, candidate: string): number {
     clicked.at(-suffix - 1) === candidate.at(-suffix - 1)
   )
     suffix++;
-  const score = prefix + suffix;
-  return score >= 6 && score * 2 >= Math.max(clicked.length, candidate.length)
-    ? score
-    : 0;
+  const shared = prefix + suffix;
+  if (shared < 6 || shared * 2 < limit) return 0;
+  const similarity = (2 * shared) / (clicked.length + candidate.length);
+  const sameStart =
+    firstToken.exec(clicked)?.[0] === firstToken.exec(candidate)?.[0];
+  return sameStart ? 1 + similarity : similarity;
 }
 
 function replacementRow(
@@ -188,11 +192,15 @@ function replacementRow(
   original: string,
   offset: number,
 ): number {
+  // Only an empty interval represents a deletion. Otherwise even a stale
+  // offset beyond the interval must land inside it, never on a boundary.
+  if (start === end) return Math.min(end, lines.length - 1);
+  let best = Math.max(start, Math.min(offset, end - 1));
   // A wide replacement has little reliable local context. Bound the work
   // even for a very long clicked line or a completely rewritten file.
-  if (end - start < 2 || end - start > 64 || offset >= end) return offset;
+  if (end - start > 64) return best;
   const clicked = original.trim();
-  let best = offset;
+
   let score = 0;
   for (let i = start; i < end; i++) {
     const shared = sharedEnds(clicked, lines[i].trim());
@@ -235,13 +243,9 @@ function mapClickedRow(
   );
   if (exact !== undefined) return exact + 1;
 
-  // A deletion lands on the following row or the last row at EOF.
   const end = after?.match ?? lines.length;
   const start = (before?.match ?? -1) + 1;
-  const offset = Math.max(
-    0,
-    Math.min(anchor.match + rows.index - anchor.index, end, lines.length - 1),
-  );
+  const offset = anchor.match + rows.index - anchor.index;
   return replacementRow(lines, { start, end }, clicked, offset) + 1;
 }
 

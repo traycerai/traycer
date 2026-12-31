@@ -429,6 +429,39 @@ describe("click-to-edit adapter", () => {
     }
   });
 
+  it("keeps the edited declaration through comment changes and reindentation", () => {
+    const random = mulberry32(657315);
+    const editor = new Editor("file-diff", {});
+    const getText = vi.spyOn(editor, "getText");
+    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
+    for (let trial = 0; trial < 500; trial++) {
+      const removed = Array.from(
+        { length: Math.floor(random() * 4) },
+        (_, i) => "  // old note " + String(i),
+      );
+      const indent = random() < 0.5 ? "    " : "\t";
+      const declaration = "const count = 1;";
+      const before = ["function f() {", ...removed, "  " + declaration, "}"];
+      const edited = indent + "const count = " + String(2 + trial) + ";";
+      const block = [edited];
+      if (random() < 0.7)
+        block.splice(Math.floor(random() * 2), 0, indent + "// " + declaration);
+      if (random() < 0.5) block.unshift(indent + "// updated");
+      const after = ["function f() {", ...block, "}"];
+      if (random() < 0.5) after.unshift("// new header");
+      getText.mockReturnValue(after.join("\n"));
+      const index = removed.length + 1;
+      focusDiffEditor(editor, {
+        lineNumber: index + 1,
+        character: 9,
+        rows: { lines: before, index },
+      });
+      expect(focus.mock.lastCall?.[0]?.lineNumber).toBe(
+        after.indexOf(edited) + 1,
+      );
+    }
+  });
+
   it.each([
     {
       name: "lone CR",
@@ -462,6 +495,27 @@ describe("click-to-edit adapter", () => {
       name: "an edited declaration after a comment",
       clicked: "const editedValue = 'new value';",
       text: "a\n// added here\nconst editedValue = 12;\nc",
+      lineNumber: 2,
+      expected: 3,
+    },
+    {
+      name: "a commented copy before the declaration",
+      clicked: "const count = 1;",
+      text: "a\n// const count = 1;\nconst count = 2;\nc",
+      lineNumber: 2,
+      expected: 3,
+    },
+    {
+      name: "a commented copy after a longer replacement",
+      clicked: "const count = 1;",
+      text: "a\nconst count = currentSession.getVisibleItems().length;\n// const count = 1;\nc",
+      lineNumber: 2,
+      expected: 2,
+    },
+    {
+      name: "two declarations with the same shared ends but different lengths",
+      clicked: "const count = 1;",
+      text: "a\nconst count = total;\nconst count = 2;\nc",
       lineNumber: 2,
       expected: 3,
     },

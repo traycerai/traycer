@@ -800,6 +800,7 @@ for (const [layout, rewrite] of [
   ["unified", "shifted and edited"],
   ["split", "shifted and duplicated"],
   ["unified", "edited below a comment"],
+  ["split", "edited after a removal"],
 ]) {
   test(`clicking a ${layout} diff edits and saves the ${rewrite} file before Git refreshes`, async ({
     page,
@@ -834,6 +835,10 @@ for (const [layout, rewrite] of [
     }
     if (rewrite === "edited below a comment")
       lines.splice(23, 1, "// added here", "const editedValue = 12;");
+    if (rewrite === "edited after a removal") {
+      lines.splice(22, 2, "const editedValue = 12;");
+      lines.unshift("// new header");
+    }
     if (rewrite === "restored")
       lines[23] = clicked.replace("new value", "old value");
     const disk = lines.join("\n");
