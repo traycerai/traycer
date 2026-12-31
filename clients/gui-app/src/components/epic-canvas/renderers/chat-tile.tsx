@@ -609,6 +609,7 @@ import {
   type ChatServingKey,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
+import { useRecoveredLocalReader } from "./use-recovered-local-reader";
 import { useHostBinding } from "@/lib/host";
 import {
   ChatTileSessionContext,
@@ -1319,20 +1320,45 @@ function useRoutingHeldWhileComposing(
   return routed;
 }
 
+interface ReturnHold {
+  chat: ChatServingKey;
+  continued: boolean;
+}
+
+function heldForChat(hold: ReturnHold | null, chat: ChatServingKey) {
+  return hold?.chat.hostId === chat.hostId &&
+    hold.chat.epicId === chat.epicId &&
+    hold.chat.chatId === chat.chatId
+    ? hold
+    : null;
+}
+
 // The restart announcement may outlive the third confirmed refusal.
 // Only a tile that actually waited can observe the end of this hold.
 function useReturningRoute(
-  hostId: string | null,
-  waiting: boolean,
+  chat: ChatServingKey,
+  waiting: "recovery" | "directory" | null,
   peer: ChatPeerState,
+  { liveOwner, continued }: { liveOwner: boolean; continued: boolean },
 ): ChatPeerState {
-  const [held, setHeld] = useState<string | null>(null);
+  const [held, setHeld] = useState<ReturnHold | null>(null);
+  const current = heldForChat(held, chat);
+  if (waiting) {
+    // Keeping the editor through a directory gap does not start another
+    // recovery. Only a matching authority deadline can reset the marker.
+    if (!current || (current.continued && waiting === "recovery"))
+      setHeld({ chat, continued: false });
+    return peer === "offline" ? "connecting" : peer;
+  }
+  // A refusal can take away the live owner in the very commit that
+  // retires a continued reader. Its expired hold still owes the fallback.
   const ended =
-    hostId !== null && !waiting && held === hostId && peer === "holding";
-  const next = waiting || ended ? hostId : null;
-  if (next !== held) setHeld(next);
-  if (ended) return "offline";
-  return waiting && peer === "offline" ? "connecting" : peer;
+    current && peer === "holding" && (liveOwner || current.continued);
+  if (ended) {
+    if (continued && !current.continued) setHeld({ chat, continued: true });
+  } else if (held) setHeld(null);
+  if (ended && !continued) return "offline";
+  return peer;
 }
 
 function sameChatOwner(
@@ -1387,7 +1413,7 @@ function useReturningChatOwner(
   servingKey: ChatServingKey,
   previous: ChatSessionStoreHandle | null,
   ownerPoolState: ChatPeerState,
-  parked: boolean,
+  { parked, continued }: { parked: boolean; continued: boolean },
 ) {
   const { hostId } = servingKey;
   const viewer = useAuthStore(signedInUserId);
@@ -1405,10 +1431,12 @@ function useReturningChatOwner(
     useOwnerStreamVerdict(ownerSession, viewer, undefined) === "snapshot",
   );
   const binding = editorBinding(recovery, ownerPoolState, listed);
+  const wait = recovery.recovering ? "recovery" : "directory";
   const route = useReturningRoute(
-    liveOwner ? hostId : null,
-    binding.keepOwner,
+    servingKey,
+    binding.keepOwner ? wait : null,
     recovery.fallback ? "offline" : ownerPoolState,
+    { liveOwner, continued },
   );
   return { ...binding, viewer, servingKey, route };
 }
@@ -1495,11 +1523,17 @@ function useChatTileTranscript(
     sessionOwnerUserId,
   } = useChatTileOwnerScope(node, servingKey);
   const [previous, setPrevious] = useState<ChatSessionStoreHandle | null>(null);
+  const recovery = useRecoveredLocalReader(
+    servingKey,
+    node.instanceId,
+    routingOwnerUserId,
+    { parked: tile.parked, dropHeld, peer: ownerPoolState },
+  );
   const returning = useReturningChatOwner(
     servingKey,
     previous,
     ownerPoolState,
-    tile.parked,
+    { parked: tile.parked, continued: recovery.continued },
   );
   const { keepOwner, route, canAcquire, keepShown, deferRelay } = returning;
   const routedPoolState = useRoutingHeldWhileComposing(route, tile.composing);
@@ -1535,6 +1569,18 @@ function useChatTileTranscript(
     ownerProbeReady,
     holdOwnerReturn: tile.composing,
     recordedOnceShown: true,
+  });
+  useLayoutEffect(() => {
+    // A displayed writer can outlive its selected reader.
+    recovery.remember(
+      next?.handle === ownerHandle &&
+        ownerVerdict === "snapshot" &&
+        ownerEnabled &&
+        ownerSessionAllowed &&
+        ownerScope
+        ? next
+        : null,
+    );
   });
   const sandboxRow = useSandboxRow("hostId", hostId, true);
   const returnsToHost = useDroppedChatReturns(ownerPoolState);
