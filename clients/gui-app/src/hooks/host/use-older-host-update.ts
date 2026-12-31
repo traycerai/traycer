@@ -89,17 +89,25 @@ export function useOlderHostUpdate(hostId: string): OlderHostUpdate {
   // The registry can acknowledge a request for the newest version before
   // the host resolves a target. Its directory row may never say "pending".
   const remoteRequested = !local && remoteWritable && remoteUpdate.isSuccess;
-  const { desiredVersion, ...remoteStatus } = remoteUpdateDetails(
-    !local && entry !== null && isRemoteHostDirectoryEntry(entry)
-      ? entry
-      : null,
-    remoteRequested ? remoteUpdate.variables.desiredVersion : undefined,
-  );
+  const { desiredVersion, confirmAppUpdates, ...remoteStatus } =
+    remoteUpdateDetails(
+      !local && entry !== null && isRemoteHostDirectoryEntry(entry)
+        ? entry
+        : null,
+      remoteRequested ? remoteUpdate.variables.desiredVersion : undefined,
+    );
   return {
     update: () => {
       if (local) {
         localUpdate.run(false);
       } else {
+        if (
+          confirmAppUpdates &&
+          !window.confirm(
+            "Update this computer now?\n\nFirst update the Traycer desktop and phone apps you use with this computer. Older apps will no longer connect to it.",
+          )
+        )
+          return;
         remoteUpdate.mutate({
           desiredVersion,
           updatePolicy: undefined,
@@ -135,11 +143,19 @@ function remoteUpdateDetails(
     ? MINIMUM_HOST_VERSION
     : HOST_DESIRED_VERSION_LATEST;
   let repairNotice: OlderHostUpdate["repairNotice"] = null;
+  let confirmAppUpdates = false;
   // Older releases compare "latest" as zero. Only a published number can
   // ask them to cross the compatibility floor.
   if (isWebApp() && entry !== null && isPersonalComputer(entry) && belowFloor) {
     const version = getHostRepairVersion();
-    if (version !== null) desiredVersion = version;
+    if (version !== null) {
+      desiredVersion = version;
+      // Host 2.0 stops accepting the previous desktop and phone apps. The
+      // registry reports the host version, not the apps that still use it.
+      confirmAppUpdates =
+        entry.remoteStatus.appVersion?.startsWith("1.") === true &&
+        version.startsWith("2.");
+    }
     if (remotePending || (version !== null && requestedVersion === version)) {
       repairNotice =
         entry.remoteStatus.connectivity === "offline" ? "offline" : "check-in";
@@ -147,7 +163,13 @@ function remoteUpdateDetails(
       repairNotice = "manual";
     }
   }
-  return { desiredVersion, remotePending, remoteRequired, repairNotice };
+  return {
+    desiredVersion,
+    confirmAppUpdates,
+    remotePending,
+    remoteRequired,
+    repairNotice,
+  };
 }
 
 /** `local`: whether the host in question is this computer's. */

@@ -23,7 +23,7 @@ import {
 } from "@/stores/layout/layout-store";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -732,22 +732,37 @@ describe("the Copy link item", () => {
   afterEach(() => {
     cleanup();
     copyLink.webAppBaseUrl = null;
+    setWebApp(false);
+    vi.unstubAllEnvs();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     vi.unstubAllGlobals();
   });
 
-  it("copies the task's web address, without this window's tab", async () => {
-    copyLink.webAppBaseUrl = "https://app.test";
-    const writeText = vi.fn(() => Promise.resolve());
-    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
-    renderPinMenu(() => undefined, CLOUD_UNPINNED_KNOWN);
+  it.each([
+    ["desktop RC", false, "2.0.0-rc.1", "?release=rc"],
+    ["web RC", true, "2.0.0-rc.2", "?release=rc"],
+    ["stable", false, "2.0.0", ""],
+    ["staging", true, "2.0.1-staging.42.gabcdef0", ""],
+    ["unknown version", false, undefined, ""],
+  ] as const)(
+    "copies just the task and its release choice on %s",
+    async (_build, web, version, suffix) => {
+      setWebApp(web);
+      vi.stubEnv("VITE_APP_VERSION", version);
+      copyLink.webAppBaseUrl = "https://app.test/other?ignore=me#section";
+      const writeText = vi.fn(() => Promise.resolve());
+      vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+      renderPinMenu(() => undefined, CLOUD_UNPINNED_KNOWN);
 
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" }));
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Copy link" }),
+      );
 
-    expect(writeText).toHaveBeenCalledExactlyOnceWith(
-      `https://app.test/task/${EPIC_TAB.epicId}`,
-    );
-  });
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(
+        `https://app.test/task/${EPIC_TAB.epicId}${suffix}`,
+      );
+    },
+  );
 
   it("is absent when the shell gives no web address", async () => {
     renderPinMenu(() => undefined, CLOUD_UNPINNED_KNOWN);

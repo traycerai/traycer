@@ -492,8 +492,32 @@ async function renderWeb(
 describe("useOlderHostUpdate on the web, for a computer below the floor", () => {
   const old = remoteHost("current", "1.5.4");
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("waits for confirmation before a repair that cuts off older desktop and phone apps", async () => {
+    const confirm = vi
+      .spyOn(window, "confirm")
+      .mockReturnValueOnce(false)
+      .mockReturnValue(true);
+    await renderWeb("2.0.1", old);
+
+    updateButton().click();
+
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(
+        /desktop and phone apps.*older apps will .*connect/i,
+      ),
+    );
+    expect(patchCalls).toHaveLength(0);
+
+    updateButton().click();
+    await waitFor(() => expectPatch("2.0.1"));
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
-    ["a person's own computer below the floor", old, "2.0.1"],
     [
       "a computer of unknown version",
       { ...old, remoteStatus: { ...old.remoteStatus, appVersion: null } },
@@ -515,10 +539,12 @@ describe("useOlderHostUpdate on the web, for a computer below the floor", () => 
       TEST_FLOOR,
     ],
   ])("asks %s for %s", async (_label, entry, desiredVersion) => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     await renderWeb("2.0.1", entry);
 
     updateButton().click();
 
+    expect(confirm).not.toHaveBeenCalled();
     await waitFor(() => {
       expect(patchCalls.map((call) => call.body)).toEqual([
         JSON.stringify({ desiredVersion }),
@@ -539,7 +565,8 @@ describe("useOlderHostUpdate on the web, for a computer below the floor", () => 
   );
 
   it("replaces the button after the press even while the registry still says required", async () => {
-    await renderWeb("2.0.1", ownOld("required", "connectable"));
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    await renderWeb(TEST_FLOOR, ownOld("required", "connectable"));
 
     updateButton().click();
 

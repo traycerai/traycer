@@ -498,17 +498,26 @@ describe("the website's Start page while the person's computer is off", () => {
     }).publishRegistry(["host-test"]);
   }
 
-  it("offers the update for a computer that is too old, and the button asks for it", async () => {
+  it("asks before updating a computer that would stop accepting older apps", async () => {
+    const confirm = vi
+      .spyOn(window, "confirm")
+      .mockReturnValueOnce(false)
+      .mockReturnValue(true);
+    onTestFinished(() => confirm.mockRestore());
     setWebApp(true);
-    setHostRepairVersion("2.0.1");
+    setHostRepairVersion("2.0.0");
     tooOldComputer();
     await mountComposer();
 
     expect(
       screen.getByText("Laptop needs an update before you can use it here."),
     ).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Update now" }));
+    const update = screen.getByRole("button", { name: "Update now" });
+    await userEvent.click(update);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Sign in to update this host.")).toBeNull();
 
+    await userEvent.click(update);
     // This suite has no sign-in, which is as far as the request can get.
     expect(
       await screen.findByText("Sign in to update this host."),
