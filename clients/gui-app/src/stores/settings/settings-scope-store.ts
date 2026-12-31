@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { useSettingsHostScopeStore } from "./settings-host-scope-store";
+import type { CreditsDestination } from "@/stores/tabs/system-overlay-types";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { create } from "zustand";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderTabKey } from "@/components/settings/panels/provider-settings-tabs";
@@ -17,6 +19,7 @@ export interface ScopedProviderLocation {
 
 /** Navigation is independent of the host selection. */
 interface SettingsScopeState {
+  readonly credits: CreditsDestination | null;
   readonly location: {
     readonly key: string;
     readonly provider: ScopedProviderLocation;
@@ -32,6 +35,7 @@ interface SettingsScopeState {
 }
 
 export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
+  credits: null,
   location: null,
   handoffPending: false,
   opens: { providers: 0, shell: 0 },
@@ -45,7 +49,7 @@ export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
   endHandoff: () => set({ handoffPending: false }),
   reset: () => {
     useSettingsHostScopeStore.getState().editEnvironment();
-    set({ location: null, handoffPending: false });
+    set({ credits: null, location: null, handoffPending: false });
   },
 }));
 
@@ -54,6 +58,12 @@ export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
 export function useSettingsVisit(
   surface: "modal" | "tab" | "route" | null,
 ): void {
+  const userId = useAuthStore(accountUserId);
+  useLayoutEffect(() => {
+    const { credits } = useSettingsScopeStore.getState();
+    if (credits !== null && credits.userId !== userId)
+      useSettingsScopeStore.setState({ credits: null });
+  }, [userId]);
   const previous = useRef(surface);
   useLayoutEffect(() => {
     const store = useSettingsScopeStore.getState();

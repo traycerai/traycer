@@ -25,9 +25,6 @@ vi.mock("@/lib/links/open-link", () => ({
 vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
   useRefreshCreditsOnTraycerTurn: () => {},
 }));
-vi.mock("@/hooks/auth/use-platform-billing-url", () => ({
-  usePlatformBillingUrl: () => "https://traycer.ai/billing",
-}));
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://traycer.ai/sign-in" }),
 }));
@@ -36,12 +33,19 @@ import { CreditsSettingsPanel } from "../credits-settings-panel";
 
 beforeEach(() => {
   auth.fetchAuthenticatedUser.mockReset();
-  useAuthStore.setState({ status: "signed-in" });
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "u1", userName: "Ada", email: "ada@example.com" },
+      { userId: "u1", username: "ada" },
+      [],
+    );
 });
 
 afterEach(() => {
   cleanup();
-  useAuthStore.setState({ status: "signed-out" });
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
 });
 
 describe("CreditsSettingsPanel read failure", () => {
@@ -78,7 +82,7 @@ describe("CreditsSettingsPanel read failure", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("credits-remaining").textContent).toBe(
-        "$70.00 left",
+        "Personal · $70.00 left",
       );
     });
     expect(auth.fetchAuthenticatedUser).toHaveBeenCalledTimes(2);

@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
   isPending: false,
   isError: false,
   isFetching: false,
+  teamTransport: vi.fn<() => Promise<{ status: number; text: string }>>(),
   refetch: vi.fn(() => Promise.resolve({})),
   openLink: vi.fn(() => Promise.resolve()),
   auth: {
@@ -50,6 +51,16 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/host", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/host")>()),
   useAuthService: () => mocks.auth,
+  useHostBinding: () => ({
+    auth: {
+      environmentCloud: () => ({
+        authnBaseUrl: "https://traycer.test",
+        bearer: { kind: "cloud", getBearerToken: () => "local" },
+        transport: mocks.teamTransport,
+        onOriginSignIn: () => true,
+      }),
+    },
+  }),
 }));
 
 vi.mock("@/lib/auth-error-toast", () => ({
@@ -72,10 +83,6 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
 
 vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
   useRefreshCreditsOnTraycerTurn: () => {},
-}));
-
-vi.mock("@/hooks/auth/use-platform-billing-url", () => ({
-  usePlatformBillingUrl: () => "https://traycer.ai/billing",
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -102,6 +109,15 @@ beforeEach(() => {
   mocks.auth.listCreditOffers.mockResolvedValue({ kind: "ok", offers: [] });
   mocks.auth.claimCreditOffer.mockReset();
   mocks.toastFromAuthError.mockReset();
+  mocks.teamTransport.mockReset();
+  mocks.teamTransport.mockResolvedValue({
+    status: 200,
+    text: JSON.stringify({
+      organization: { id: "team-1" },
+      bundleSummary: { bundleRemaining: 18.25 },
+      isOrgAdmin: true,
+    }),
+  });
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useAuthStore
     .getState()
@@ -120,6 +136,22 @@ afterEach(() => {
 });
 
 describe("CreditsSettingsPanel", () => {
+  function selectTeam(): void {
+    mocks.data = userWith(
+      userSubscription({
+        totalPlanCredits: 0,
+        consumedFromPlan: 0,
+        bonusCredits: 0,
+        consumedFromBonus: 0,
+        bundleRemaining: 0,
+      }),
+      [teamSubscription(0)],
+    );
+    useAccountContextStore.setState({
+      accountContext: { type: "TEAM", teamId: "team-1" },
+    });
+  }
+
   beforeEach(() => {
     mocks.data = null;
     mocks.isPending = false;
@@ -150,7 +182,7 @@ describe("CreditsSettingsPanel", () => {
     renderPanel();
 
     expect(screen.getByTestId("credits-ready").textContent).toBe(
-      "$0.00 leftAdd credits",
+      "Personal · $0.00 leftAdd credits",
     );
     expect(screen.getAllByText("Credits pay for your sandboxes.")).toHaveLength(
       1,
@@ -173,7 +205,7 @@ describe("CreditsSettingsPanel", () => {
     renderPanel();
 
     expect(screen.getByTestId("credits-remaining").textContent).toMatch(
-      /^[\d,.]+ credits left$/,
+      /^Personal · [\d,.]+ credits left$/,
     );
     expect(screen.queryByRole("button", { name: /Add credits/ })).toBeNull();
   });
@@ -204,7 +236,7 @@ describe("CreditsSettingsPanel", () => {
     renderPanel();
 
     expect(screen.getByTestId("credits-ready").textContent).toBe(
-      "$70.00 leftAdd credits",
+      "Personal · $70.00 leftAdd credits",
     );
   });
 
@@ -223,6 +255,176 @@ describe("CreditsSettingsPanel", () => {
     renderPanel();
     fireEvent.click(screen.getByRole("button", { name: /Add credits/ }));
 
+    expect(mocks.openLink).toHaveBeenCalledWith(
+      "https://traycer.ai/billing",
+      "account",
+      expect.objectContaining({ type: "click" }),
+    );
+  });
+
+  it.each([
+    [true, "Add credits"],
+    [false, "View team billing"],
+  ] as const)(
+    "shows the verified team balance and team billing action for admin=%s",
+    async (isOrgAdmin, label) => {
+      selectTeam();
+      mocks.teamTransport.mockResolvedValue({
+        status: 200,
+        text: JSON.stringify({
+          organization: { id: "team-1" },
+          bundleSummary: { bundleRemaining: 18.25 },
+          isOrgAdmin,
+        }),
+      });
+      renderPanel();
+      expect(await screen.findByTestId("credits-remaining")).toHaveProperty(
+        "textContent",
+        "acme · $18.25 left",
+      );
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      expect(mocks.openLink).toHaveBeenCalledWith(
+        "https://traycer.ai/team/acme/billing",
+        "account",
+        expect.objectContaining({ type: "click" }),
+      );
+    },
+  );
+
+  it.each([
+    ["missing summary", { organization: { id: "team-1" }, isOrgAdmin: true }],
+    [
+      "missing role",
+      { organization: { id: "team-1" }, bundleSummary: { bundleRemaining: 9 } },
+    ],
+    [
+      "mismatched organization",
+      {
+        organization: { id: "other" },
+        bundleSummary: { bundleRemaining: 9 },
+        isOrgAdmin: true,
+      },
+    ],
+  ])(
+    "shows a retryable error for a team response with %s",
+    async (_name, answer) => {
+      selectTeam();
+      mocks.teamTransport.mockResolvedValue({
+        status: 200,
+        text: JSON.stringify(answer),
+      });
+      renderPanel();
+      expect(await screen.findByTestId("credits-error")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    },
+  );
+
+  it("retries a team read, refreshes its role and balance on focus, then refreshes both reads", async () => {
+    selectTeam();
+    mocks.teamTransport
+      .mockResolvedValueOnce({ status: 503, text: "" })
+      .mockResolvedValueOnce({
+        status: 200,
+        text: JSON.stringify({
+          organization: { id: "team-1" },
+          bundleSummary: { bundleRemaining: 18.25 },
+          isOrgAdmin: true,
+        }),
+      });
+    renderPanel();
+    expect(await screen.findByTestId("credits-error")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("acme · $18.25 left")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add credits" })).toBeTruthy();
+
+    mocks.teamTransport.mockResolvedValueOnce({
+      status: 200,
+      text: JSON.stringify({
+        organization: { id: "team-1" },
+        bundleSummary: { bundleRemaining: 40 },
+        isOrgAdmin: false,
+      }),
+    });
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(await screen.findByText("acme · $40.00 left")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "View team billing" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+
+    mocks.teamTransport.mockResolvedValueOnce({
+      status: 200,
+      text: "not-json",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh credits" }));
+    expect(await screen.findByTestId("credits-error")).toBeTruthy();
+    expect(screen.queryByText("acme · $40.00 left")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "View team billing" }),
+    ).toBeNull();
+    expect(mocks.refetch).toHaveBeenCalled();
+    mocks.teamTransport.mockResolvedValueOnce({
+      status: 200,
+      text: JSON.stringify({
+        organization: { id: "team-1" },
+        bundleSummary: { bundleRemaining: 40 },
+        isOrgAdmin: false,
+      }),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("acme · $40.00 left")).toBeTruthy();
+  });
+
+  it("shows zero team credits as credits in the installed app without a billing link", async () => {
+    setMobileApp(true);
+    selectTeam();
+    mocks.teamTransport.mockResolvedValue({
+      status: 200,
+      text: JSON.stringify({
+        organization: { id: "team-1" },
+        bundleSummary: { bundleRemaining: 0 },
+        isOrgAdmin: true,
+      }),
+    });
+    renderPanel();
+    expect(await screen.findByText("acme · 0.00 credits left")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "View team billing" }),
+    ).toBeNull();
+  });
+
+  it("drops a late team balance after switching to Personal", async () => {
+    selectTeam();
+    const late = Promise.withResolvers<{ status: number; text: string }>();
+    mocks.teamTransport.mockImplementationOnce(() => late.promise);
+    const lateQueryClient = new QueryClient();
+    render(
+      <QueryClientProvider client={lateQueryClient}>
+        <CreditsSettingsPanel />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(mocks.teamTransport).toHaveBeenCalledTimes(1));
+    act(() => {
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    });
+    expect(await screen.findByText("Personal · $0.00 left")).toBeTruthy();
+    await act(async () => {
+      late.resolve({
+        status: 200,
+        text: JSON.stringify({
+          organization: { id: "team-1" },
+          bundleSummary: { bundleRemaining: 1000 },
+          isOrgAdmin: true,
+        }),
+      });
+      await late.promise;
+    });
+    await waitFor(() => expect(lateQueryClient.isFetching()).toBe(0));
+    expect(screen.queryByText(/acme ·/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
     expect(mocks.openLink).toHaveBeenCalledWith(
       "https://traycer.ai/billing",
       "account",
@@ -281,7 +483,7 @@ describe("CreditsSettingsPanel credit offers", () => {
     setMobileApp(false);
   });
 
-  it("neither asks for nor shows offers in a team context", () => {
+  it("neither asks for nor shows offers in a team context", async () => {
     mocks.data = {
       ...userWithOffers([offer({})]),
       teamSubscriptions: [teamSubscription(100)],
@@ -292,7 +494,7 @@ describe("CreditsSettingsPanel credit offers", () => {
 
     renderPanel();
 
-    expect(screen.getByTestId("credits-ready")).toBeTruthy();
+    expect(await screen.findByTestId("credits-ready")).toBeTruthy();
     expect(screen.queryByTestId("credits-offers")).toBeNull();
     expect(mocks.auth.listCreditOffers).not.toHaveBeenCalled();
   });
@@ -410,7 +612,7 @@ describe("CreditsSettingsPanel credit offers", () => {
     renderPanel();
 
     expect(screen.getByTestId("credits-remaining").textContent).toBe(
-      "$70.00 left",
+      "Personal · $70.00 left",
     );
     expect(screen.getByTestId("credits-offer-remaining").textContent).toBe(
       "$12.50",
