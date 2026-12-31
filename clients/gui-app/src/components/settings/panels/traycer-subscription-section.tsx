@@ -30,6 +30,7 @@ import { ReportIssueAction } from "@/components/report-issue/report-issue-action
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
 import { CreditLeftView } from "@/components/settings/panels/credit-left-views";
+import { CREDITS_PAGE } from "@/components/settings/panels/credits-settings.definitions";
 import {
   TraycerAccountSelect,
   TraycerSubscriptionView,
@@ -46,6 +47,7 @@ import {
 } from "@/lib/auth/traycer-subscription-content";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useRefreshCreditsOnTraycerTurn } from "@/hooks/auth/use-refresh-credits-on-traycer-turn";
+import { useTeamBillingAdmin } from "@/hooks/sandboxes/use-team-billing-admin";
 import { isMobileApp } from "@/lib/mobile-app";
 import { useOpenLink } from "@/lib/links/open-link";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -72,6 +74,9 @@ export function TraycerSubscriptionSection() {
   const teamIds = new Set(teams.map((t) => t.team.id));
   const resolved = resolveAccountContext(stored, teamIds);
   const subscription = selectSubscription(user, resolved, teams);
+  const teamAdmin = useTeamBillingAdmin(
+    resolved.type === "TEAM" ? resolved.teamId : null,
+  );
 
   // The Billing page of the account the picker below shows, resolved against
   // the same team list, so the link and the card can never disagree.
@@ -105,7 +110,9 @@ export function TraycerSubscriptionSection() {
               }}
               className="inline-flex w-fit items-center gap-1.5 rounded px-1 text-ui-xs font-medium text-primary transition-colors hover:text-primary/80 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
             >
-              Manage subscription
+              {resolved.type === "PERSONAL" || teamAdmin
+                ? "Manage subscription"
+                : CREDITS_PAGE.viewTeamBilling}
               <ExternalLink className="size-3" />
             </button>
           )}

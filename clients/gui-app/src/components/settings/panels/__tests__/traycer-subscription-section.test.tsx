@@ -26,6 +26,13 @@ const mocks = vi.hoisted(() => ({
   openLink: vi.fn(),
 }));
 
+const billingAdmin = vi.hoisted(() =>
+  vi.fn<(id: string | null) => boolean>(() => false),
+);
+vi.mock("@/hooks/sandboxes/use-team-billing-admin", () => ({
+  useTeamBillingAdmin: billingAdmin,
+}));
+
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => mocks.openLink }));
 
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
@@ -196,22 +203,28 @@ describe("TraycerSubscriptionSection", () => {
     );
   });
 
-  it("opens the selected team's Billing page by its slug", () => {
-    useAccountContextStore.setState({
-      accountContext: { type: "TEAM", teamId: "team-1" },
-    });
-    render(<TraycerSubscriptionSection />);
+  it.each([true, false])(
+    "opens the selected team's billing page (admin: %s)",
+    (admin) => {
+      billingAdmin.mockImplementation((id) => id === "team-1" && admin);
+      useAccountContextStore.setState({
+        accountContext: { type: "TEAM", teamId: "team-1" },
+      });
+      render(<TraycerSubscriptionSection />);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: /Manage subscription/ }),
-    );
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: admin ? "Manage subscription" : "View team billing",
+        }),
+      );
 
-    expect(mocks.openLink).toHaveBeenCalledWith(
-      "https://traycer.ai/team/acme/billing",
-      "account",
-      expect.objectContaining({ type: "click" }),
-    );
-  });
+      expect(mocks.openLink).toHaveBeenCalledWith(
+        "https://traycer.ai/team/acme/billing",
+        "account",
+        expect.objectContaining({ type: "click" }),
+      );
+    },
+  );
 
   it("opens the personal Billing page when the stored team is no longer the user's", () => {
     // The picker falls back to Personal for a team the user left; the link

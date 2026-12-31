@@ -1,8 +1,9 @@
 /**
  * Account ▸ Credits. E4 mounts this under the `credits` row. It shows what the
  * selected account has left (`CreditLeftView`), or, when the server does not
- * say, what it still tells of that account (`CreditsBalance`); `Add credits ↗`
- * opens the dashboard billing page.
+ * say, what it still tells of that account (`CreditsBalance`); the link under
+ * it opens the dashboard billing page, where only a team's admin buys credits
+ * for the team.
  * In the personal account context, credit offers are listed under it: the
  * claimed ones the user record carries, then the ones still open to claim.
  */
@@ -38,6 +39,7 @@ import { useAuthListCreditOffers } from "@/hooks/auth/use-credit-offers-query";
 import { useCreditsWithOffers } from "@/hooks/auth/use-credits-with-offers";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
 import { useRefreshCreditsOnTraycerTurn } from "@/hooks/auth/use-refresh-credits-on-traycer-turn";
+import { useTeamBillingAdmin } from "@/hooks/sandboxes/use-team-billing-admin";
 import {
   formatCreditAmount,
   offerWords,
@@ -149,6 +151,9 @@ export function CreditsSettingsPanel(): ReactNode {
     new Set(user?.teamSubscriptions.map((t) => t.team.id)),
   );
   const personal = user !== null && accountContext.type === "PERSONAL";
+  const teamAdmin = useTeamBillingAdmin(
+    accountContext.type === "TEAM" ? accountContext.teamId : null,
+  );
   const offersQuery = useAuthListCreditOffers(personal);
   const claim = useAuthClaimCreditOffer();
   // A failed read keeps the last list, for what it says of the claimed offers.
@@ -201,6 +206,11 @@ export function CreditsSettingsPanel(): ReactNode {
         onClaim={(campaignId) => claim.mutate(campaignId)}
         installedApp={installedApp}
         billingUrl={billingUrl}
+        billingLabel={
+          accountContext.type === "PERSONAL" || teamAdmin
+            ? CREDITS_PAGE.addCredits
+            : CREDITS_PAGE.viewTeamBilling
+        }
         openLink={openLink}
       />
     </SettingsPanelShell>
@@ -218,6 +228,7 @@ function CreditsBody(props: {
   readonly onClaim: (campaignId: string) => void;
   readonly installedApp: boolean;
   readonly billingUrl: string;
+  readonly billingLabel: string;
   readonly openLink: OpenLink;
 }): ReactNode {
   if (props.pending) {
@@ -264,8 +275,9 @@ function CreditsBody(props: {
       >
         {props.balance}
         {props.installedApp ? null : (
-          <AddCreditsButton
+          <BillingLink
             billingUrl={props.billingUrl}
+            label={props.billingLabel}
             openLink={props.openLink}
           />
         )}
@@ -557,8 +569,9 @@ function CreditOfferTimeLeft(props: { readonly endsAt: string }): ReactNode {
   );
 }
 
-function AddCreditsButton(props: {
+function BillingLink(props: {
   readonly billingUrl: string;
+  readonly label: string;
   readonly openLink: OpenLink;
 }): ReactNode {
   return (
@@ -576,7 +589,7 @@ function AddCreditsButton(props: {
       }}
       className="inline-flex w-fit items-center gap-1.5 rounded px-1 text-ui-xs font-medium text-primary transition-colors hover:text-primary/80 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
     >
-      Add credits
+      {props.label}
       <ExternalLink className="size-3" />
     </button>
   );

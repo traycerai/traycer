@@ -88,8 +88,11 @@ vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
   useRefreshCreditsOnTraycerTurn: () => {},
 }));
 
-vi.mock("@/hooks/auth/use-platform-billing-url", () => ({
-  usePlatformBillingUrl: () => "https://traycer.ai/billing",
+const billingAdmin = vi.hoisted(() =>
+  vi.fn<(id: string | null) => boolean>(() => false),
+);
+vi.mock("@/hooks/sandboxes/use-team-billing-admin", () => ({
+  useTeamBillingAdmin: billingAdmin,
 }));
 
 vi.mock("@/providers/use-runner-host", () => ({
@@ -339,6 +342,31 @@ describe("CreditsSettingsPanel", () => {
       "$70.00 left outside offersAdd credits",
     );
   });
+
+  it.each([true, false])(
+    "opens team billing with the available action (admin: %s)",
+    (admin) => {
+      billingAdmin.mockImplementation((id) => id === "team-1" && admin);
+      mocks.data = fundedUser;
+      useAuthStore.setState({
+        shareableTeams: [{ teamId: "team-1", slug: "acme", avatarUrl: null }],
+      });
+      useAccountContextStore
+        .getState()
+        .setAccountContext({ type: "TEAM", teamId: "team-1" });
+      renderPanel();
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: admin ? "Add credits" : "View team billing",
+        }),
+      );
+      expect(mocks.openLink).toHaveBeenCalledWith(
+        "https://traycer.ai/team/acme/billing",
+        "account",
+        expect.objectContaining({ type: "click" }),
+      );
+    },
+  );
 
   it("opens the dashboard billing page as an account link", () => {
     mocks.data = userWith(

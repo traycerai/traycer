@@ -13,6 +13,9 @@ export const CREDITS_PAGE = {
   remainingOutsideOffers: (balance: string): string =>
     `${balance} left outside offers`,
   readFailed: "Couldn't read your credits.",
+  addCredits: "Add credits",
+  /** Instead, for a team the reader is not known to be an admin of. */
+  viewTeamBilling: "View team billing",
   offersTitle: "Credit offers",
   offersAbout: "About credit offers",
   offersTerms: "Unused credit expires.",
