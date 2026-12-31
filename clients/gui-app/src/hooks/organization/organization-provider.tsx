@@ -481,6 +481,14 @@ export function OrganizationProvider({
     options: {
       mutationKey: organizationKeys.command(),
       onError: (error, variables) => {
+        // A Bots-order save with no answer that the view already shows the
+        // computer took has not failed.
+        if (
+          variables.command.action.kind === "botOrder" &&
+          mayHaveReachedHost(error) &&
+          edits.shownTaken(variables.command.commandId)
+        )
+          return;
         // A Bots-order save the pool refused is told as the host tells the
         // same outcome, which it records as a failure: a conflict as one, any
         // other refusal with its own words. A request that never got an

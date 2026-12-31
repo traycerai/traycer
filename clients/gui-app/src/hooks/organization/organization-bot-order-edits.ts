@@ -164,6 +164,11 @@ export interface BotOrderEdits {
   /** Whether the host reported a save of this window's command failed. */
   readonly failed: (commandId: string) => boolean;
   /**
+   * Whether the latest view shows the computer took the save `commandId`
+   * has out: so a send of it that ends with no answer has not failed.
+   */
+  readonly shownTaken: (commandId: string) => boolean;
+  /**
    * Lets the order request of `taskIds` be read for one of them (`read`):
    * `onRead` resolves once its own request settles, served or not. Returns
    * the release.
@@ -264,31 +269,15 @@ export function createBotOrderEdits(): BotOrderEdits {
     }
     return showsSave(view, save);
   };
-  // What `view` says of a save no answer came for, which may never have
-  // arrived: its command named waiting makes it a save the host took, and a
-  // newer version ends it, kept only with the order it left. A view that
-  // does not serve its task says nothing of it.
+  // Ends a save no answer came for once `view` says what came of it: named
+  // waiting, it becomes a save the host took.
   const settleLate = (save: BotOrderSave, view: OrganizationView): void => {
-    if (namesCommand(view.failures, save)) {
-      late.delete(save.commandId);
-      failedSave(save, view);
-      return;
-    }
-    if (namesCommand(view.pending, save)) {
-      late.delete(save.commandId);
-      taken.set(save.commandId, save);
-      return;
-    }
-    const served = view.botOrders?.find(
-      (order) => order.taskId === save.taskId,
-    );
-    if (
-      served === undefined ||
-      !newerBotOrderVersion(served.version, save.version)
-    )
-      return;
+    const outcome = unansweredOutcome(view, save);
+    if (outcome === "waiting") return;
     late.delete(save.commandId);
-    if (sameEntries(served.entries, save.entries)) keptSortedDrop(save);
+    if (outcome === "failed") failedSave(save, view);
+    else if (outcome === "taken") taken.set(save.commandId, save);
+    else if (outcome === "kept") keptSortedDrop(save);
     else sortedDrops.delete(save.commandId);
   };
   const notify = (): void => {
@@ -410,6 +399,15 @@ export function createBotOrderEdits(): BotOrderEdits {
       publish({ ...snapshot, unconfirmed, projected });
     },
     failed: (commandId) => failedCommands.has(commandId),
+    shownTaken: (commandId) => {
+      const view = latestView;
+      if (view === undefined) return false;
+      return [...snapshot.saves.values()].some(({ save }) => {
+        if (save.commandId !== commandId) return false;
+        const outcome = unansweredOutcome(view, save);
+        return outcome === "taken" || outcome === "kept";
+      });
+    },
     registerRead: (taskIds, onRead) => {
       const entry = { taskIds: new Set(taskIds), read: onRead };
       readers.add(entry);
@@ -454,6 +452,28 @@ function sameEntries(
     left.length === right.length &&
     left.every((entry, index) => entry === right[index])
   );
+}
+
+/**
+ * What `view` says of a save no answer came for, which may never have
+ * arrived: `failed` or `taken` once it names the save's command failed or
+ * waiting, and at a newer version of its task `kept` with the order the save
+ * left, `gone` with another. A view that does not serve the task, or serves
+ * it as it was, says nothing of the save: `waiting`.
+ */
+function unansweredOutcome(
+  view: OrganizationView,
+  save: BotOrderSave,
+): "failed" | "taken" | "kept" | "gone" | "waiting" {
+  if (namesCommand(view.failures, save)) return "failed";
+  if (namesCommand(view.pending, save)) return "taken";
+  const served = view.botOrders?.find((order) => order.taskId === save.taskId);
+  if (
+    served === undefined ||
+    !newerBotOrderVersion(served.version, save.version)
+  )
+    return "waiting";
+  return sameEntries(served.entries, save.entries) ? "kept" : "gone";
 }
 
 /** Whether one of a view's waiting or failed `items` is `save`'s command. */
