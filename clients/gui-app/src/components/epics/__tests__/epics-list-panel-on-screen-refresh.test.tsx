@@ -13,6 +13,7 @@ import {
   computerHistoryServer,
   heldReply,
   historyServer,
+  historyServerWithFacetOmission,
   historyServerWithAppRetries,
   onePage,
   row,
@@ -47,9 +48,7 @@ import {
   EpicsListPanel,
   PickerEpicsListPanel,
 } from "@/components/epics/epics-list-panel";
-import { SidebarTaskHistory } from "@/components/layout/shell/sidebar-task-history";
 import { useTrayEpicsSource } from "@/hooks/tray/use-tray-epics-source";
-import { observeOwnHistoryRecordChange } from "@/hooks/home/use-optimistic-activity-history-items";
 import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import {
   completeLocalHistoryRead,
@@ -72,31 +71,21 @@ import {
   hasInFlightCloudEpicTasksNextPage,
   useCloudEpicTasksPagesStore,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
-
-/** Past the activity layer's debounce. */
-const AFTER_ACTIVITY_DEBOUNCE_MS = 1_000;
-
-function twoPages(params: ListTasksRequest): Promise<ListTasksResponse> {
-  return Promise.resolve(
-    params.cursor === undefined
-      ? settledPoolHistoryPage([row("listed")], true, "page-two")
-      : settledPoolTailPageAt16([row("older")], {
-          hasMore: false,
-          nextCursor: undefined,
-        }),
-  );
-}
-
-function shortFirstPage(params: ListTasksRequest): Promise<ListTasksResponse> {
-  return Promise.resolve(
-    params.cursor === undefined
-      ? settledPoolHistoryPage([row("top"), row("bottom")], true, "page-two")
-      : settledPoolTailPageAt16([row("older")], {
-          hasMore: false,
-          nextCursor: undefined,
-        }),
-  );
-}
+import {
+  AFTER_ACTIVITY_DEBOUNCE_MS,
+  twoPages,
+  shortFirstPage,
+  unavailable,
+  type MountedPanel,
+  mountPanel,
+  ownActivity,
+  openMoreMenu,
+  press,
+  startSelecting,
+  showMore,
+  phoneSidebar,
+  SidebarShown,
+} from "@/lib/history-composition/test-support/history-refresh-fixtures";
 
 /** As {@link shortFirstPage}, once a new task has pushed "bottom" off it. */
 function newTaskOnTop(params: ListTasksRequest): Promise<ListTasksResponse> {
@@ -133,8 +122,6 @@ function localFirst(revalidated: Reply): Reply {
       : Promise.resolve(computerPage([], "pending"));
 }
 
-const unavailable: Reply = () => Promise.reject(new Error("list unavailable"));
-
 /** What the panel says instead of, or beside, its rows. */
 function statements(): ReadonlyArray<string> {
   return [
@@ -145,30 +132,6 @@ function statements(): ReadonlyArray<string> {
     "epics-list-reduced-coverage",
     "epics-list-empty",
   ].filter((id) => screen.queryByTestId(id) !== null);
-}
-
-interface MountedPanel {
-  readonly showPane: (visible: boolean) => void;
-  readonly unmount: () => void;
-}
-
-async function mountPanel(
-  server: HistoryServer,
-  search: object,
-): Promise<MountedPanel> {
-  const panel = historyPanelElement(
-    server.queryClient,
-    server.binding,
-    parseHistorySearch({ ...search }),
-  );
-  const inPane = (visible: boolean): ReactElement =>
-    createElement(PaneVisibilityContext.Provider, { value: visible }, panel);
-  const view = render(inPane(true));
-  await server.settle();
-  return {
-    showPane: (visible) => view.rerender(inPane(visible)),
-    unmount: view.unmount,
-  };
 }
 
 /** Ticks to times counted from now: waiting for a read moves the clock. */
@@ -186,52 +149,10 @@ function gate(): { readonly opened: Promise<void>; readonly open: () => void } {
   return { opened, open };
 }
 
-function ownActivity(taskId: string): void {
-  act(() => {
-    observeOwnHistoryRecordChange(USER_ID, taskId, Date.now());
-  });
-}
-
-function openMoreMenu(): void {
-  fireEvent.keyDown(screen.getByRole("button", { name: "More" }), {
-    key: "Enter",
-  });
-}
-
-async function press(name: string): Promise<void> {
-  fireEvent.click(screen.getByRole("button", { name }));
-  await tick(0);
-}
-
-async function startSelecting(): Promise<void> {
-  openMoreMenu();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Select tasks" }));
-  await tick(0);
-}
-
 async function refreshByHand(server: HistoryServer): Promise<void> {
   if (screen.queryByTestId("epics-list-refresh") === null) openMoreMenu();
   fireEvent.click(screen.getByTestId("epics-list-refresh"));
   await server.settle();
-}
-
-async function showMore(): Promise<void> {
-  fireEvent.click(screen.getByTestId("epics-list-show-more"));
-  await tick(0);
-}
-
-const SidebarShown = createContext(true);
-
-function PhoneSidebar(): ReactElement {
-  return createElement(SidebarTaskHistory, {
-    onNavigate: () => undefined,
-    shown: useContext(SidebarShown),
-    surface: "menu",
-  });
-}
-
-function phoneSidebar(server: HistoryServer): ReactElement {
-  return routedHistoryElement(server.queryClient, server.binding, PhoneSidebar);
 }
 
 /** The History panel in a pane, reporting each of its commits. */
@@ -299,8 +220,12 @@ describe("History reads its page while it is on screen", () => {
 
     await tick(15_000);
     expect(server.reads()).toHaveLength(before + 1);
+    // This shared fixture negotiates epic.listTasks@1.11, so the tick keeps
+    // the full legacy response shape on this host.
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
     await tick(15_000);
     expect(server.reads()).toHaveLength(before + 2);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
 
     act(() => panel.showPane(false));
     await tick(45_000);
@@ -376,7 +301,7 @@ describe("History reads its page while it is on screen", () => {
   );
 
   it("states a failed read only when the person asked for it", async () => {
-    const server = await historyServer(onePage);
+    const server = await historyServerWithFacetOmission(onePage);
     await mountPanel(server, {});
     const error = () => screen.queryByTestId("epics-list-error");
 
@@ -388,6 +313,7 @@ describe("History reads its page while it is on screen", () => {
     expect(error()).toBeNull();
 
     await refreshByHand(server);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
     expect(error()).not.toBeNull();
 
     await tick(15_000);
@@ -523,7 +449,7 @@ describe("History reads its page while it is on screen", () => {
   it("keeps saying nothing matches while an empty filtered list is re-read", async () => {
     const nothing: Reply = () =>
       Promise.resolve(settledPoolHistoryPage([], false, undefined));
-    const server = await historyServer(nothing);
+    const server = await historyServerWithFacetOmission(nothing);
     await mountPanel(server, { historyQuery: "absent" });
     expect(screen.getByTestId("epics-list-filtered-empty")).toBeTruthy();
     const held = heldReply(nothing);
@@ -533,6 +459,7 @@ describe("History reads its page while it is on screen", () => {
     await tick(15_000);
 
     expect(server.reads()).toHaveLength(before + 1);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
     expect(server.queryClient.isFetching()).toBe(1);
     expect(screen.getByTestId("epics-list-filtered-empty")).toBeTruthy();
     expect(screen.queryByTestId("epics-list-filter-loading")).toBeNull();
@@ -1087,7 +1014,7 @@ describe("History reads its page while it is on screen", () => {
   });
 
   it("reads once as the split destination picker opens, and not again", async () => {
-    const server = await historyServer(onePage);
+    const server = await historyServerWithFacetOmission(onePage);
     const picker = (): ReactElement =>
       routedHistoryElement(server.queryClient, server.binding, () =>
         createElement(PickerEpicsListPanel, {
@@ -1107,6 +1034,7 @@ describe("History reads its page while it is on screen", () => {
     render(picker());
     await server.settle();
     expect(server.reads()).toHaveLength(before + 1);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
 
     await tick(30_000);
     expect(server.reads()).toHaveLength(before + 1);
