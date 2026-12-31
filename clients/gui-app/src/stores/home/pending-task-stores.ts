@@ -179,14 +179,16 @@ export const pendingTaskStores: TaskReservationStores = {
     }
     return paragraphs;
   },
-  moveTask: (task, ids) => {
+  retireIssuedStop: (clientActionId) => {
     const entry = useInitialChatHandoffStore
       .getState()
       .openingStops.find(
-        ({ stop }) => stop.target.clientActionId === task.ids.clientActionId,
+        ({ stop }) =>
+          stop.target.clientActionId === clientActionId && !stop.reserved,
       );
-    if (entry && !entry.stop.reserved) entry.stop.finish(false);
-
+    entry?.stop.finish(false);
+  },
+  moveTask: (task, ids) => {
     const queued = queuedFollowUps(task);
     if (queued.length > 0)
       useInitialChatHandoffStore

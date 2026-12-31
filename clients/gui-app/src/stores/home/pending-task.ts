@@ -92,6 +92,7 @@ export interface TaskReservationStores {
    * withdraws `task`'s record and its names' marks.
    */
   readonly moveTask: (task: ReservedTask, ids: TaskLaunchIds) => void;
+  readonly retireIssuedStop: (clientActionId: string) => void;
   /** Ends the window's "just sent" presentation of the task. */
   readonly retireOpening: (epicId: string) => void;
   readonly isTabOpen: (tabId: string) => boolean;
@@ -326,6 +327,7 @@ interface SentTask {
 }
 
 interface HeldReservation extends ReservedTask, SentTask {
+  readonly stopDeadline: number | null;
   readonly tab: EpicViewTab;
   readonly close: () => void;
   readonly saveHandoff: (ids: TaskLaunchIds) => boolean;
@@ -503,12 +505,14 @@ export class PendingTask {
       close();
       return false;
     }
-    holdReservedChat(ids.chatId, input.stopDeadline ?? null);
+    const stopDeadline = input.stopDeadline ?? null;
+    holdReservedChat(ids.chatId, stopDeadline);
     this.unmade = null;
     this.nothingMade = null;
     this.shown = true;
     this.hold({
       ids,
+      stopDeadline,
       hostId: input.hostId,
       userId: input.userId,
       content: input.content,
@@ -560,7 +564,11 @@ export class PendingTask {
       this.issued = null;
       // The draft changed since the press took the lost create's ids.
       const underLostIds = this.reservation?.ids === issued.ids;
-      if (outcome === "absent") return !underLostIds || this.moveToFreshIds();
+      if (outcome === "absent") {
+        // The old chat cannot appear, even if saving the edit's new IDs fails.
+        reservation.stores.retireIssuedStop(issued.ids.clientActionId);
+        return !underLostIds || this.moveToFreshIds();
+      }
       // The original is open in another tab. The edited draft stays unsent.
       this.giveBack(underLostIds);
       this.hide();
@@ -577,6 +585,7 @@ export class PendingTask {
     if (from === null) return false;
     const ids = freshTaskIds(null);
     if (!from.saveHandoff(ids)) return false;
+    holdReservedChat(ids.chatId, from.stopDeadline);
     from.stores.moveTask(from, ids);
     this.settleRetryStop(ids);
     const selection = pendingTaskSelection(from.ids.epicId);

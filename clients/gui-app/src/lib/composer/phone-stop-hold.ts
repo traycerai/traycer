@@ -9,26 +9,14 @@
  * Stop, and opening another chat does not inherit the hold.
  */
 const STOP_HOLD_AFTER_SEND_MS = 500;
-/** Chat id → the timer that ends its hold. */
-const stopHoldTimers = new Map<string, number>();
+const stopHolds = new Map<
+  string,
+  { readonly deadline: number; readonly timer: number }
+>();
 const stopHoldListeners = new Set<() => void>();
 
 function notifyStopHold(): void {
   for (const listener of stopHoldListeners) listener();
-}
-
-/** Starts this chat's hold, or restarts it from now on a second send. */
-function holdStopAfterSend(chatId: string, remaining: number): void {
-  const running = stopHoldTimers.get(chatId);
-  if (running !== undefined) window.clearTimeout(running);
-  stopHoldTimers.set(
-    chatId,
-    window.setTimeout(() => {
-      stopHoldTimers.delete(chatId);
-      notifyStopHold();
-    }, remaining),
-  );
-  if (running === undefined) notifyStopHold();
 }
 
 export function subscribeStopHold(listener: () => void): () => void {
@@ -57,10 +45,18 @@ export function holdReservedChat(
 ): void {
   if (deadline === null) return;
   const remaining = deadline - Date.now();
-  if (remaining > 0 && !stopHoldTimers.has(chatId))
-    holdStopAfterSend(chatId, remaining);
+  const running = stopHolds.get(chatId);
+  // A deferred reservation can arrive after a newer Send to the same chat.
+  if (remaining <= 0 || (running && running.deadline >= deadline)) return;
+  if (running) window.clearTimeout(running.timer);
+  const timer = window.setTimeout(() => {
+    stopHolds.delete(chatId);
+    notifyStopHold();
+  }, remaining);
+  stopHolds.set(chatId, { deadline, timer });
+  if (!running) notifyStopHold();
 }
-export const stopHeld = (chatId: string): boolean => stopHoldTimers.has(chatId);
+export const stopHeld = (chatId: string): boolean => stopHolds.has(chatId);
 export function holdChatStop(chatId: string): void {
-  holdStopAfterSend(chatId, STOP_HOLD_AFTER_SEND_MS);
+  holdReservedChat(chatId, Date.now() + STOP_HOLD_AFTER_SEND_MS);
 }
