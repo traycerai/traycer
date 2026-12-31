@@ -32,6 +32,7 @@ import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-he
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
 import { epicOpenAssistantV10 } from "./epic/open-assistant";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
+import { epicGetSpendLimitV10, epicSetSpendLimitV10 } from "./epic/spend-limit";
 import { epicCreateIntentSubscribeV10 } from "./epic/create-intent-subscribe";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
@@ -10048,6 +10049,28 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       latestMinor: 0,
       versions: {
         0: { contract: epicSetTaskKindV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  // A task's spending limit. Optional (non-floor): a host without it shows no
+  // limit control.
+  "epic.getSpendLimit": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicGetSpendLimitV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "epic.setSpendLimit": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicSetSpendLimitV10, upgradeFromPreviousVersion: null },
       },
       downgradePathsFromLatest: {},
     },
