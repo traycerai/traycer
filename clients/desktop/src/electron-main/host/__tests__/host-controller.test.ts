@@ -568,6 +568,7 @@ import {
   registerHostLoginItem,
   retireCompetingCliRegistrationAtLaunchGuarded,
   unregisterHostLoginItemGuarded,
+  type RegisterHostLoginItemResult,
 } from "../../app/host-login-item";
 import {
   readBundledCliVersion,
@@ -13578,6 +13579,138 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
     expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
     expect(stopped).toBe(false);
     expect(waitForHostReady).not.toHaveBeenCalled();
+  });
+
+  // A host stopped without a restart note announces a final stop, and every
+  // client drops it instead of waiting for it to come back.
+  describe("restart note", () => {
+    const notePath = (): string =>
+      hostStopIntentPath(getHostFsLayout("production").rootDir);
+
+    function idleHostOwedRefresh(): HostController {
+      vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+      const controller = newController("production");
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      writePidMetadata("production", {
+        version: "1.7.0",
+        pid: process.pid,
+        websocketUrl: "ws://127.0.0.1:55555/rpc",
+      });
+      vi.mocked(hasUnappliedPendingLoginItemRevision).mockResolvedValue(true);
+      vi.mocked(probeHostActivityBusy).mockResolvedValue(false);
+      vi.mocked(waitForHostReady).mockResolvedValue({
+        ready: true,
+        version: "1.7.0",
+        pid: process.pid,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        reason: "ready",
+      });
+      return controller;
+    }
+
+    /** Answers with `result` once the caller has allowed the bootout. */
+    function registerAfterConfirm(result: RegisterHostLoginItemResult): {
+      readonly noteAtBootout: () => unknown;
+    } {
+      let noteAtBootout: unknown = null;
+      vi.mocked(registerHostLoginItem).mockImplementationOnce(
+        async (_revalidate, confirmTarget) => {
+          if (confirmTarget === null || !(await confirmTarget())) {
+            return "deferred-busy";
+          }
+          noteAtBootout = existsSync(notePath())
+            ? JSON.parse(readFileSync(notePath(), "utf8"))
+            : "no restart note";
+          return result;
+        },
+      );
+      return { noteAtBootout: () => noteAtBootout };
+    }
+
+    it("is on disk when the idle host is stopped, and stays for the host that comes back", async () => {
+      const controller = idleHostOwedRefresh();
+      const register = registerAfterConfirm("enabled");
+
+      const outcome =
+        await controller.applyPendingLoginItemRevisionIfIdle("outside-lane");
+
+      expect(register.noteAtBootout()).toMatchObject({ reason: "restart" });
+      expect(existsSync(notePath())).toBe(true);
+      expect(outcome).toEqual({
+        kind: "ok",
+        value: { running: true, version: "1.7.0" },
+      });
+    });
+
+    it.each([
+      "parked",
+      "deferred-busy",
+      "removed-by-user",
+      "requires-approval",
+    ] as const)(
+      "is removed when the cycle ends %s and no host comes back from it",
+      async (result) => {
+        const controller = idleHostOwedRefresh();
+        const register = registerAfterConfirm(result);
+
+        await controller.applyPendingLoginItemRevisionIfIdle("outside-lane");
+
+        expect(register.noteAtBootout()).toMatchObject({ reason: "restart" });
+        expect(existsSync(notePath())).toBe(false);
+      },
+    );
+
+    it("is removed when the cycle throws", async () => {
+      const controller = idleHostOwedRefresh();
+      vi.mocked(registerHostLoginItem).mockImplementationOnce(
+        async (_revalidate, confirmTarget) => {
+          await confirmTarget?.();
+          expect(existsSync(notePath())).toBe(true);
+          throw new Error("register exploded");
+        },
+      );
+
+      await expect(
+        controller.applyPendingLoginItemRevisionIfIdle("outside-lane"),
+      ).rejects.toThrow("register exploded");
+
+      expect(existsSync(notePath())).toBe(false);
+    });
+
+    it("is not written for a host that picked up work", async () => {
+      const controller = idleHostOwedRefresh();
+      vi.mocked(registerHostLoginItem).mockImplementationOnce(
+        async (_revalidate, confirmTarget) => {
+          vi.mocked(probeHostActivityBusy).mockResolvedValue(true);
+          expect(await confirmTarget?.()).toBe(false);
+          expect(existsSync(notePath())).toBe(false);
+          return "deferred-busy";
+        },
+      );
+
+      expect(
+        await controller.applyPendingLoginItemRevisionIfIdle("outside-lane"),
+      ).toBeNull();
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves the host running when it cannot be written", async () => {
+      const controller = idleHostOwedRefresh();
+      // A folder in its place: the note's rename fails.
+      mkdirSync(join(notePath(), "occupied"), { recursive: true });
+      const register = registerAfterConfirm("enabled");
+
+      expect(
+        await controller.applyPendingLoginItemRevisionIfIdle("outside-lane"),
+      ).toBeNull();
+
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      expect(register.noteAtBootout()).toBeNull();
+      expect(waitForHostReady).not.toHaveBeenCalled();
+    });
   });
 
   it("pre-flights requires-approval, quarantines, and fails without ever bootout-ing the running host", async () => {

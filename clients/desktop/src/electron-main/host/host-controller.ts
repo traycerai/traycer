@@ -4275,24 +4275,71 @@ export class HostController {
         // queued isn't killed anyway. Only up to the bootout: after it there
         // is no host to be idle, and asking again would leave the service
         // stopped and unregistered.
-        const status = await registerHostLoginItemWithAttempt(
-          capability,
-          this.layout.rootDir,
-          async () => true,
-          async () => {
-            // Inside the registration lock, before manifest removal and
-            // each bootout. Leave a working fallback to the next explicit
-            // activation instead of tearing it down on every app launch.
-            if (!(await canRefreshHostLoginItem())) {
-              this.pendingRevisionRefreshQuarantined = true;
-              return false;
-            }
-            return (
-              (await probeHostBusyVerdict(this.layout)) === "idle" &&
-              !(await this.hasPublishedBelowFloorHost())
-            );
-          },
-        );
+        let restartNoted = false;
+        let restarting = false;
+        let status: RegisterHostLoginItemResult;
+        try {
+          status = await registerHostLoginItemWithAttempt(
+            capability,
+            this.layout.rootDir,
+            async () => true,
+            async () => {
+              // Inside the registration lock, before manifest removal and
+              // each bootout. Leave a working fallback to the next explicit
+              // activation instead of tearing it down on every app launch.
+              if (!(await canRefreshHostLoginItem())) {
+                this.pendingRevisionRefreshQuarantined = true;
+                return false;
+              }
+              if (
+                (await probeHostBusyVerdict(this.layout)) !== "idle" ||
+                (await this.hasPublishedBelowFloorHost())
+              ) {
+                return false;
+              }
+              // Last, so nothing sits between the note and the bootout this
+              // answer allows: without it the stopping host announces a final
+              // stop and every client drops it. Written again at each edge,
+              // because the host only honours a note under 30s old. A first
+              // write that fails refuses the cycle while the host still runs;
+              // a later one leaves the earlier note in place.
+              const note = await publishRestartTombstoneWithAttempt(
+                capability,
+                this.layout,
+              ).catch(() => null);
+              // Thrown only when this cycle has lost its authority.
+              if (note === null) return false;
+              if (note.kind === "published") {
+                restartNoted = true;
+              } else if (!restartNoted) {
+                log.warn(
+                  "[host-controller] pending LaunchAgent revision deferred - restart note not written",
+                  { cause: note.cause },
+                );
+              }
+              return restartNoted;
+            },
+          );
+          // After these four, this cycle brings no host back. Every other
+          // status is a host that returns: registered, or restored below by
+          // the CLI takeover.
+          restarting =
+            status !== "removed-by-user" &&
+            status !== "deferred-busy" &&
+            status !== "parked" &&
+            status !== "requires-approval";
+        } finally {
+          if (restartNoted && !restarting) {
+            // Safe even after a bootout: the cycle waits for the stopped job
+            // to be gone, so its host has read the note. Refused only once
+            // this cycle lost its authority, when the note may be another
+            // holder's; ours expires by itself.
+            await clearRestartTombstoneWithAttempt(
+              capability,
+              this.layout,
+            ).catch(() => undefined);
+          }
+        }
         return {
           status,
           prePid,
