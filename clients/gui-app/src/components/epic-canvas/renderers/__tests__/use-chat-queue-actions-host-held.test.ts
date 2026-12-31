@@ -407,7 +407,10 @@ describe("Move identity follows real composer transactions", () => {
     const { handle, actions, cancel, editable } = await moveAThenB();
     const editor = editorOf(editable);
     const a = paragraphPosition(editor, "A");
-    vi.stubGlobal("ClipboardEvent", Event);
+    class PasteEvent extends Event {
+      readonly clipboardData = null;
+    }
+    vi.stubGlobal("ClipboardEvent", PasteEvent);
     try {
       act(() => {
         editor.commands.setTextSelection(a.start + 1);
