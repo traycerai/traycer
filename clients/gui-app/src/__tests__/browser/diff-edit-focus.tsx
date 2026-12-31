@@ -147,15 +147,11 @@ if (params.has("recover")) {
   });
 }
 
-// Keep the recovery entry available until the test has read it back.
-const writeGate =
-  params.has("recover") && params.has("insertion")
-    ? new Promise<void>((resolve) =>
-        window.addEventListener("release-write", () => resolve(), {
-          once: true,
-        }),
-      )
-    : undefined;
+const writeGate = params.has("hold-write")
+  ? new Promise<void>((resolve) =>
+      window.addEventListener("release-write", () => resolve(), { once: true }),
+    )
+  : undefined;
 
 const harness = {
   active: true,
@@ -226,7 +222,12 @@ const spine = new HostClient({
         return response;
       },
       "workspace.writeFile": async (params) => {
-        if (writeGate) await writeGate;
+        if (writeGate) {
+          document
+            .querySelector("#test-state")
+            ?.setAttribute("data-write-started", "true");
+          await writeGate;
+        }
         const currentRevision = await fileContentRevision(
           harness.worktreeContent,
         );

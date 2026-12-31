@@ -821,11 +821,6 @@ for (const kind of ["expanded", "untracked"]) {
   });
 }
 
-async function openInsertion(page: Page) {
-  await page.goto(fixture("diff-edit-focus") + "?insertion");
-  return readInsertion(page);
-}
-
 async function readInsertion(page: Page) {
   const row = diffRoot(page).locator(
     '[data-additions] [data-content] > [data-line="24"]',
@@ -843,7 +838,8 @@ async function readInsertion(page: Page) {
 test("a reverted insertion needs a fresh click and keeps typing and undo through Git refresh", async ({
   page,
 }) => {
-  const { row, reverted } = await openInsertion(page);
+  await page.goto(fixture("diff-edit-focus") + "?insertion");
+  const { row, reverted } = await readInsertion(page);
   await replaceWorktree(page, reverted);
   await row.click({ position: { x: 10, y: 8 } });
   const state = testState(page);
@@ -890,12 +886,18 @@ test("a reverted insertion needs a fresh click and keeps typing and undo through
 test("a reverted insertion keeps unsaved typing in the comparison", async ({
   page,
 }) => {
-  const { row, reverted } = await openInsertion(page);
-  await row.click({ position: { x: 1, y: 8 } });
-  await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
-  await page.keyboard.type("h");
-  await replaceWorktree(page, reverted);
+  await page.goto(fixture("diff-edit-focus") + "?insertion&hold-write");
+  const { row, reverted } = await readInsertion(page);
   const state = testState(page);
+  try {
+    await row.click({ position: { x: 1, y: 8 } });
+    await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+    await page.keyboard.type("h");
+    await expect(state).toHaveAttribute("data-write-started", "true");
+    await replaceWorktree(page, reverted);
+  } finally {
+    await page.evaluate(() => window.dispatchEvent(new Event("release-write")));
+  }
   await expect(state).toHaveAttribute("data-status", "conflict");
   await expect(row).toHaveText("hconst editedValue = 'new value';");
   await expect(state).toHaveAttribute("data-saved", reverted);
@@ -907,7 +909,7 @@ for (const conflict of [true, false]) {
   }) => {
     await page.goto(
       fixture("diff-edit-focus") +
-        "?insertion&recover" +
+        "?insertion&recover&hold-write" +
         (conflict ? "&conflict" : ""),
     );
     const state = testState(page);
