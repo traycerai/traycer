@@ -542,7 +542,7 @@ export interface ChatTimelineFollowLatch {
    * lift went to the holding surface rather than the transcript.
    */
   readonly holdContact: () => () => void;
-  /** A handled toward-end key moved nothing at the physical end. */
+  /** A handled toward-end key moved nothing at the content end. */
   readonly noteReaderKeyAtEnd: () => void;
   /** Owns an explicit animated/non-animated "go live" operation. */
   readonly beginOwnedEndNavigation: () => void;
@@ -691,6 +691,9 @@ export type ChatTimelineReaderScrollDirection =
 export interface ChatTimelineReaderGestureIntent {
   /** Distance requested by a keyboard step, before the browser clamps it. */
   readonly stepPx?: number;
+  /** The limit used by the key's write, excluding temporary list padding. */
+  readonly keyEndScrollTop?: number | undefined;
+  readonly smooth?: boolean;
   readonly direction: ChatTimelineReaderScrollDirection;
   readonly freezeInFlightScroll: boolean;
   readonly publishesReaderPosition: boolean;
@@ -794,6 +797,8 @@ interface ReaderEndTracking {
 }
 
 interface ReaderEndCandidate {
+  /** Space can send many scroll reports for one step to the end. */
+  readonly smooth: boolean;
   /** A remeasurement invalidated the old target before the step landed. */
   readonly lostRow?: true;
   readonly shorterBottom?: number;
@@ -1028,6 +1033,19 @@ function readScrollGeometry(node: HTMLElement): ChatTimelineScrollGeometry {
   return {
     scrollTop: node.scrollTop,
     scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+  };
+}
+
+function readerInputGeometry(
+  node: HTMLElement | undefined,
+  keyEndScrollTop: number | undefined,
+): ChatTimelineScrollGeometry | null {
+  if (!node || node.clientHeight <= 0) return null;
+  if (keyEndScrollTop === undefined) return readScrollGeometry(node);
+  return {
+    scrollTop: node.scrollTop,
+    scrollHeight: keyEndScrollTop + node.clientHeight,
     clientHeight: node.clientHeight,
   };
 }
@@ -1889,6 +1907,7 @@ function readerEndOffset(
  *  reattaches only at the live strict end (`reconcileStrictBottom`). */
 function readerEndCandidateFor(input: {
   readonly stepPx?: number | undefined;
+  readonly smooth?: boolean | undefined;
   readonly direction: ChatTimelineReaderScrollDirection;
   readonly geometry: ChatTimelineScrollGeometry | null;
   readonly arm: ArmedReaderDeparture;
@@ -1911,6 +1930,11 @@ function readerEndCandidateFor(input: {
     readerGestureGeneration: input.readerGestureGeneration,
     viewportAtGesture: geometry.clientHeight,
     stepPx: input.stepPx,
+    smooth:
+      input.smooth === true &&
+      input.stepPx !== undefined &&
+      geometry.scrollTop < maxScrollTop(geometry) &&
+      geometry.scrollTop + input.stepPx >= maxScrollTop(geometry),
     scrollTopAtGesture: input.accountedOrigin ?? geometry.scrollTop,
     end: input.tailOutside
       ? null
@@ -2061,6 +2085,16 @@ function readerEndCandidateMet(
     return "short";
   }
   if (candidate.reached) return "met";
+  // A smooth step can still be travelling when the reply grows past its
+  // destination. Passing the old end partway through is not a landing.
+  if (candidate.smooth) {
+    const end =
+      list === null
+        ? maxScrollTop(geometry)
+        : chatTimelineEndScrollTop(list, list.getScrollableNode());
+    if (geometry.scrollTop < end - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX)
+      return "short";
+  }
   if (candidate.end === null)
     return isChatTimelineAtStrictBottom(geometry) ? "met" : "short";
   if (
@@ -3042,6 +3076,12 @@ export function useChatTimelineFollowLatch(
   const typedFieldRef = useRef<TypedField | null>(null);
   const readerEndCandidateRef = useRef<ReaderEndCandidate | null>(null);
   const shortReaderGestureRef = useRef<number | null>(null);
+  const retireSmoothStep = useCallback(() => {
+    const candidate = readerEndCandidateRef.current;
+    if (!candidate?.smooth || candidate.reached) return;
+    shortReaderGestureRef.current = candidate.readerGestureGeneration;
+    readerEndCandidateRef.current = null;
+  }, []);
   // From a touch lift until the next reader input or owned navigation: the
   // momentum after the lift is the reader's own motion, with no touch event
   // to say where it is heading.
@@ -3078,8 +3118,9 @@ export function useChatTimelineFollowLatch(
   // zero, so a box that collapses at its hide or later while hidden is
   // covered alike.
   const forgetCollapsedView = useCallback((): void => {
+    retireSmoothStep();
     expectedScrollTopRef.current = null;
-  }, []);
+  }, [retireSmoothStep]);
   // The whole geometry this latch last saw, which the ledger above keeps only
   // the offset of. A viewport resize can clamp the view with nothing to announce
   // it, and the only way to know the browser did that is to compare the end
@@ -3431,6 +3472,7 @@ export function useChatTimelineFollowLatch(
       droppedEndWrite: boolean,
     ): void => {
       if (move.source !== "list") {
+        retireSmoothStep();
         readerAnchorTravelRef.current = null;
         // A resize or history load can displace the sole visible card.
         // Revealing it must not cancel the hold that resumes follow on exit.
@@ -3448,7 +3490,7 @@ export function useChatTimelineFollowLatch(
       }
       accountReaderAnchorRange(travel, geometry, false);
     },
-    [retireReaderAnchorForMove],
+    [retireReaderAnchorForMove, retireSmoothStep],
   );
 
   // A concealed tile's view is nothing a detached reader did: no reading of
@@ -3777,12 +3819,16 @@ export function useChatTimelineFollowLatch(
   );
 
   const noteReaderKeyAtEnd = useCallback((): void => {
-    const node = listRef.current?.getScrollableNode();
-    if (!node) return;
-    const geometry = readScrollGeometry(node);
+    const list = listRef.current;
+    const node = list?.getScrollableNode();
     if (
-      isChatTimelineGeometryMeasurable(geometry) &&
-      isChatTimelineAtStrictBottom(geometry)
+      !concealedRef.current &&
+      list &&
+      node &&
+      node.clientHeight > 0 &&
+      node.scrollTop >=
+        chatTimelineEndScrollTop(list, node) -
+          CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
     ) {
       grantFollow("reader-key-at-end");
     }
@@ -3907,13 +3953,12 @@ export function useChatTimelineFollowLatch(
       wheel: WheelEvent | null,
       stepPx: number | undefined,
     ): void => {
+      if (intent.keyEndScrollTop !== undefined && concealedRef.current) return;
       const accountedBeforeInput = expectedScrollTopRef.current;
-      const node = listRef.current?.getScrollableNode();
-      const liveGeometry = node ? readScrollGeometry(node) : null;
-      const geometry =
-        liveGeometry !== null && isChatTimelineGeometryMeasurable(liveGeometry)
-          ? liveGeometry
-          : null;
+      const geometry = readerInputGeometry(
+        listRef.current?.getScrollableNode(),
+        intent.keyEndScrollTop,
+      );
       const blocksAutomaticCorrection = readerGestureMayMove(
         geometry,
         accountedBeforeInput,
@@ -3975,6 +4020,7 @@ export function useChatTimelineFollowLatch(
       const origin = gestureAccountedOrigin(readerAnchorTravelRef.current);
       readerEndCandidateRef.current = readerEndCandidateFor({
         stepPx,
+        smooth: intent.smooth,
         direction: intent.direction,
         geometry,
         wheelEnds: queuedWheelEnds({
@@ -4483,13 +4529,14 @@ export function useChatTimelineFollowLatch(
     const node = listRef.current?.getScrollableNode();
     if (!node) return;
     // Explicit go-live supersedes any pending reader/free-navigation arm.
+    retireSmoothStep();
     readerAnchorTravelRef.current = null;
     armedReaderDepartureRef.current = null;
     readerMomentumEndRef.current = null;
     ownsFreeNavigationRef.current = false;
     ownedFreeNavigationTargetEndRef.current = null;
     if (grantFollow("owned-end-navigation")) createActiveCorrection();
-  }, [createActiveCorrection, grantFollow, listRef]);
+  }, [createActiveCorrection, grantFollow, listRef, retireSmoothStep]);
 
   const beginOwnedFreeNavigation = useCallback((): void => {
     // The navigation owns the view from here: the reader's anchor goes before
@@ -5349,12 +5396,19 @@ export function useChatTimelineFollowLatch(
     [publishArmedDeparture, setFollowIntent],
   );
 
-  const readerTraveledToEnd = useCallback(
+  const observeReaderEndTravel = useCallback(
     (geometry: ChatTimelineScrollGeometry): boolean => {
       const previous = lastObservedGeometryRef.current;
       const expected = expectedScrollTopRef.current;
       const departure = readerDepartureScrollTopRef.current;
       const candidate = readerEndCandidateRef.current;
+      if (
+        candidate?.smooth &&
+        candidate.viewportAtGesture !== geometry.clientHeight
+      ) {
+        retireSmoothStep();
+        return false;
+      }
       return (
         shortReaderGestureRef.current !== readerGestureGenerationRef.current &&
         previous !== null &&
@@ -5373,7 +5427,7 @@ export function useChatTimelineFollowLatch(
           ) === "met")
       );
     },
-    [listRef],
+    [listRef, retireSmoothStep],
   );
 
   const retireShortReaderCandidate = useCallback(
@@ -5381,6 +5435,7 @@ export function useChatTimelineFollowLatch(
       const travel = readerAnchorTravelRef.current;
       if (
         readerEndCandidateRef.current !== null &&
+        !readerEndCandidateRef.current.smooth &&
         !readerEndCandidateRef.current.reached &&
         travel?.kind === "gesture" &&
         travel.credited &&
@@ -5405,7 +5460,7 @@ export function useChatTimelineFollowLatch(
     if (!node) return;
     const geometry = readScrollGeometry(node);
     if (!isChatTimelineGeometryMeasurable(geometry)) return;
-    const observedReaderTravel = readerTraveledToEnd(geometry);
+    const observedReaderTravel = observeReaderEndTravel(geometry);
     // A resize can move the browser's offset before this report arrives.
     noteViewportResizeClamp(geometry);
     noteReportAfterLiftLanding(geometry);
@@ -5476,7 +5531,7 @@ export function useChatTimelineFollowLatch(
     publishArmedReport,
     publishFreeTouchWhileSuppressed,
     publishUnannouncedDeparture,
-    readerTraveledToEnd,
+    observeReaderEndTravel,
     retireShortReaderCandidate,
     reconcileStrictBottom,
     startEndCorrection,
@@ -5687,7 +5742,7 @@ export function useChatTimelineFollowLatch(
       return;
     }
     // A maintenance read can observe the resize before the scroll event.
-    const observedReaderTravel = readerTraveledToEnd(geometry);
+    const observedReaderTravel = observeReaderEndTravel(geometry);
     noteViewportResizeClamp(geometry);
     const movedAway = noteViewRead(geometry);
     noteObservedTravel(geometry, movedAway);
@@ -5761,7 +5816,7 @@ export function useChatTimelineFollowLatch(
     noteViewportResizeClamp,
     publishArmedDeparture,
     publishUnannouncedDeparture,
-    readerTraveledToEnd,
+    observeReaderEndTravel,
     reconcileMaintenanceAtStrictBottom,
     setFollowIntent,
     startEndCorrection,
@@ -5864,9 +5919,10 @@ export function useChatTimelineFollowLatch(
 
   useLayoutEffect(
     () => () => {
+      retireSmoothStep();
       readerAnchorTravelRef.current = null;
     },
-    [scrollNode],
+    [scrollNode, retireSmoothStep],
   );
 
   useLayoutEffect(() => {
@@ -6132,6 +6188,7 @@ export function useChatTimelineFollowLatch(
           travel.credited) ||
         (event.detail === "touch" && travel?.kind === "touch" && travel.lifted)
       ) {
+        retireSmoothStep();
         finishReaderAnchorTravel();
       }
       scheduleHeldRecheck();
@@ -6490,6 +6547,7 @@ export function useChatTimelineFollowLatch(
     // The app is about to scroll an element into view for a detached reader
     // (`announceChatTimelineReveal`).
     const handleAppReveal = (): void => {
+      retireSmoothStep();
       readerAnchorTravelRef.current = null;
       retireReaderAnchorForMove("move");
     };
@@ -6546,7 +6604,10 @@ export function useChatTimelineFollowLatch(
       // Focus on an element already in full view scrolls nothing. A scroll
       // that comes anyway is the reader's, unannounced
       // (`noteUnannouncedDetachedMove`).
-      if (!isInFullView(event.target, node)) retireReaderAnchorForMove("move");
+      if (!isInFullView(event.target, node)) {
+        retireSmoothStep();
+        retireReaderAnchorForMove("move");
+      }
       onReaderContactRef.current?.();
     };
     node.addEventListener(CHAT_TIMELINE_APP_REVEAL_EVENT, handleAppReveal);
@@ -6736,6 +6797,7 @@ export function useChatTimelineFollowLatch(
     readerAnchorStore,
     retireEndWrites,
     retireReaderAnchorForMove,
+    retireSmoothStep,
     supersedePendingEndCorrection,
   ]);
 
