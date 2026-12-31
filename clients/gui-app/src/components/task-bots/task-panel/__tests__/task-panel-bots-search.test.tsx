@@ -749,6 +749,21 @@ describe("TaskPanelBotsTab task search", () => {
     },
   );
 
+  it("keeps the native result and message names with workers off", async () => {
+    setMessageMatches([messageMatch(BOT_ID, "user", "the matching passage")]);
+    render(<SearchPanel />);
+    await enterQuery(userEvent.setup(), "passage");
+    const results = within(
+      await screen.findByRole("region", { name: "Results" }),
+    );
+    for (const name of ["Bot:Needle helper", "You: the matching passage"]) {
+      expect(
+        (await results.findByRole("button", { name, description: "" }))
+          .localName,
+      ).toBe("button");
+    }
+  });
+
   it("shows the message line of a bot's own-words hit", async () => {
     const user = userEvent.setup();
     setMessageMatches([messageMatch(BOT_ID, "user", "the matching passage")]);
@@ -2198,6 +2213,12 @@ describe("TaskPanelBotsTab task search", () => {
         expect.stringContaining("Lone thread"),
       ]);
       expect(screen.queryByRole("region", { name: "Results" })).toBeNull();
+      for (const name of ["Bot:Lone bot", "Thread:Lone thread"]) {
+        expect(
+          within(region).getByRole("button", { name, description: "" })
+            .localName,
+        ).toBe("button");
+      }
       expect(screen.queryByText(/Lone agent|Far agent/)).toBeNull();
       expect(screen.queryByText(/Artifact chat/)).toBeNull();
     });

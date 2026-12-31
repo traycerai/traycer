@@ -1850,6 +1850,35 @@ function canFocusBotRow(
   return chat === undefined || !input.isSetAside(chat) || input.reportAvailable;
 }
 
+function ArchivedBotHeading({
+  fold,
+  title,
+  children,
+}: {
+  readonly fold: WorkerFold | undefined;
+  readonly title: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (!use(ShowWorkersContext)) return children;
+  return (
+    <div className={fold ? "flex min-w-0 items-center gap-1" : "contents"}>
+      {children}
+      {fold ? (
+        <>
+          <WorkerArrow fold={fold} title={title} />
+          <span className="ms-auto" />
+          <HiddenWorkerMark
+            fold={fold}
+            failed={false}
+            asking={false}
+            working={false}
+          />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * An archived bot, with Unarchive in its menu. Its name wraps rather than
  * truncates: the name is how the person tells which bot to bring back.
@@ -1914,18 +1943,15 @@ function ArchivedBotRow(props: {
             drawn !== null && botControlsInset(true, revealed),
           )}
         >
-          <div
-            className={cn(
-              props.fold ? "flex min-w-0 items-center gap-1" : "contents",
-            )}
-          >
+          <ArchivedBotHeading fold={props.fold} title={title}>
             {opens ? (
               <button
                 type="button"
                 data-slot="task-panel-bot-open"
                 className={cn(
-                  "text-start text-ui-sm text-muted-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
+                  "text-start text-ui-sm",
                   props.fold ? "min-w-0 truncate" : "wrap-anywhere",
+                  "text-muted-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
                 )}
                 onClick={() => {
                   if (!canOpen(bot.chat, undefined)) return;
@@ -1937,26 +1963,15 @@ function ArchivedBotRow(props: {
             ) : (
               <span
                 className={cn(
-                  "text-ui-sm text-muted-foreground",
+                  "text-ui-sm",
                   props.fold ? "min-w-0 truncate" : "wrap-anywhere",
+                  "text-muted-foreground",
                 )}
               >
                 {title}
               </span>
             )}
-            {props.fold ? (
-              <>
-                <WorkerArrow fold={props.fold} title={title} />
-                <span className="ms-auto" />
-                <HiddenWorkerMark
-                  fold={props.fold}
-                  failed={false}
-                  asking={false}
-                  working={false}
-                />
-              </>
-            ) : null}
-          </div>
+          </ArchivedBotHeading>
           <span className="truncate text-ui-xs text-muted-foreground">
             {threads === 1 ? "1 thread" : `${String(threads)} threads`}
           </span>
@@ -2145,6 +2160,7 @@ function TaskBotRow(props: {
   readonly revealed: boolean;
 }): ReactNode {
   const canOpen = usePanelCanOpen("title");
+  const workers = use(ShowWorkersContext);
   const preview = use(AttentionPreviewContext);
   const nameTone = botNameToneClass(props.unread);
   const { epicId, bot, revealed } = props;
@@ -2323,7 +2339,7 @@ function TaskBotRow(props: {
                   </ChatRowTooltip>
                   {arrow}
                   <NotificationWatch
-                    surface="indicator"
+                    surface={workers ? "described-indicator" : "indicator"}
                     epicId={epicId}
                     chatId={bot.chat.id}
                     hostId={bot.chat.hostId}
@@ -2520,6 +2536,34 @@ function ThreadPress({
   );
 }
 
+// A native button takes its name from its children. Only the separate
+// press target needs to reference marks outside the button.
+function useThreadButtonText(
+  workers: boolean,
+  title: string,
+  unread: boolean,
+  reason: string | null,
+) {
+  const stateId = useId();
+  if (!workers) return { includeUnread: unread };
+  const providerId = stateId + "-provider";
+  const reasonId = stateId + "-reason";
+  const details = stateId + "-details";
+  return {
+    stateId,
+    providerId,
+    reasonId,
+    details,
+    includeUnread: false,
+    attributes: {
+      "aria-label": unread ? `${title}, unread` : title,
+      "aria-describedby": reason
+        ? `${providerId} ${reasonId} ${details} ${stateId}`
+        : `${providerId} ${details} ${stateId}`,
+    },
+  };
+}
+
 function TaskThreadRow(props: {
   readonly fold?: WorkerFold | undefined;
   readonly epicId: string;
@@ -2536,10 +2580,6 @@ function TaskThreadRow(props: {
   const canOpen = usePanelCanOpen("title");
   const workers = use(ShowWorkersContext);
   const Press = workers ? ThreadPress : "button";
-  const stateId = useId();
-  const reasonId = stateId + "-reason";
-  const details = stateId + "-details";
-  const providerId = stateId + "-provider";
   const mobileTarget = use(MobileTileOpenTargetContext);
   const { thread } = props;
   const preview = use(AttentionPreviewContext);
@@ -2550,17 +2590,18 @@ function TaskThreadRow(props: {
   const powers = usePanelRowPowers(thread.chat);
   const move = useChatRowMove(props.epicId, thread.chat.id);
   const reason = threadReason(powers, move !== null);
+  const text = useThreadButtonText(workers, title, props.unread, reason);
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const pressOpensMenu = useRowPressOpensMenu();
   const swapsWithMenu = !pressOpensMenu && !inDrawer;
   const menuRoom = threadRowMenuRoom(pressOpensMenu, inDrawer);
   const externalMark = (
-    <ThreadProviderMark chat={thread.chat} descriptionId={providerId} />
+    <ThreadProviderMark chat={thread.chat} descriptionId={text.providerId} />
   );
   const marks = (
     <ThreadRowStateMarks
       fold={props.fold}
-      stateId={stateId}
+      stateId={text.stateId}
       thread={thread}
       swapsWithMenu={swapsWithMenu}
       movingLabel={move?.activity.word ?? null}
@@ -2645,12 +2686,7 @@ function TaskThreadRow(props: {
         needsYou={move === null ? thread.needsYou : null}
       >
         <Press
-          aria-label={props.unread ? `${title}, unread` : title}
-          aria-describedby={
-            reason
-              ? `${providerId} ${reasonId} ${details} ${stateId}`
-              : `${providerId} ${details} ${stateId}`
-          }
+          {...text.attributes}
           ref={dragRef}
           onPointerDown={onPointerDown}
           onTouchStart={onTouchStart}
@@ -2685,18 +2721,19 @@ function TaskThreadRow(props: {
             fold={props.fold}
             title={title}
             line={reason}
-            reasonId={reasonId}
+            reasonId={text.reasonId}
             shown={inDrawer}
           />
-          <span className="contents" id={details}>
+          <ThreadDescription id={text.details}>
             <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
+            {text.includeUnread ? <UnreadWord /> : null}
             <NotificationWatch
-              surface="indicator"
+              surface={workers ? "described-indicator" : "indicator"}
               epicId={props.epicId}
               chatId={thread.chat.id}
               hostId={thread.chat.hostId}
             />
-          </span>
+          </ThreadDescription>
           {marks}
         </Press>
       </ChatRowTooltip>
@@ -2706,6 +2743,22 @@ function TaskThreadRow(props: {
 
 function threadReason(powers: ChatPowers, moving: boolean): string | null {
   return moving || powers === "full" ? null : CHAT_POWERS_ROW_LINE[powers];
+}
+
+function ThreadDescription({
+  id,
+  children,
+}: {
+  readonly id: string | undefined;
+  readonly children: ReactNode;
+}): ReactNode {
+  return id ? (
+    <span className="contents" id={id}>
+      {children}
+    </span>
+  ) : (
+    children
+  );
 }
 
 function ThreadWorkingMark({ label }: { readonly label: string }): ReactNode {
@@ -2726,7 +2779,7 @@ function ThreadWorkingMark({ label }: { readonly label: string }): ReactNode {
 
 /** A closed branch adds only the state the thread isn't already showing. */
 function ThreadRowStateMarks(props: {
-  readonly stateId: string;
+  readonly stateId: string | undefined;
   readonly fold: WorkerFold | undefined;
   readonly movingLabel: string | null;
   readonly powers: ChatPowers;
@@ -2747,14 +2800,14 @@ function ThreadRowStateMarks(props: {
           }
         />
       ) : null}
-      <span className="contents" id={props.stateId}>
+      <ThreadDescription id={props.stateId}>
         <ThreadActivityMarks
           thread={thread}
           movingLabel={props.movingLabel}
           powers={props.powers}
           swapsWithMenu={props.swapsWithMenu}
         />
-      </span>
+      </ThreadDescription>
     </>
   );
 }
@@ -2956,8 +3009,7 @@ function ArchivedThreadRow(props: {
       className={threadElbowClass(props.first)}
     >
       <Press
-        aria-label={title}
-        aria-describedby={watchId}
+        {...(workers && { "aria-label": title, "aria-describedby": watchId })}
         type="button"
         data-testid="task-panel-archived-thread-row"
         data-chat-id={thread.id}
@@ -2983,14 +3035,14 @@ function ArchivedThreadRow(props: {
         ) : (
           <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
         )}
-        <span id={watchId} className="contents">
+        <ThreadDescription id={workers ? watchId : undefined}>
           <NotificationWatch
-            surface="indicator"
+            surface={workers ? "described-indicator" : "indicator"}
             epicId={props.epicId}
             chatId={thread.id}
             hostId={thread.hostId}
           />
-        </span>
+        </ThreadDescription>
         {props.fold ? (
           <HiddenWorkerMark
             fold={props.fold}
@@ -3017,7 +3069,7 @@ function ThreadRowTitle(props: {
   readonly fold?: WorkerFold | undefined;
   readonly title: string;
   readonly line: string | null;
-  readonly reasonId?: string;
+  readonly reasonId?: string | undefined;
   readonly shown: boolean;
 }): ReactNode {
   const { line } = props;
@@ -3279,7 +3331,7 @@ function ThreadProviderMark({
   descriptionId,
 }: {
   chat: TaskChatRow;
-  descriptionId: string;
+  descriptionId: string | undefined;
 }) {
   const external = useEpicStore((state) =>
     chat.hostId !== null &&
@@ -3292,6 +3344,9 @@ function ThreadProviderMark({
   const listensIn = useListensIn(chat.id);
   const service = external?.provider ?? listensIn;
   return service === null ? null : (
-    <ExternalProviderMark provider={service} descriptionId={descriptionId} />
+    <ExternalProviderMark
+      provider={service}
+      {...(descriptionId && { descriptionId })}
+    />
   );
 }

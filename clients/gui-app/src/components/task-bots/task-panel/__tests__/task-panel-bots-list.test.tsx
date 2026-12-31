@@ -561,6 +561,13 @@ describe("the Bots panel lists bots, threads and workers", () => {
   }
 
   it("shows Moving without lifting the restrictions on an updating bot and a set-aside thread", () => {
+    setGivenPlaces(EPIC_ID, "botA", "slack", [
+      givenPlace("th1", {
+        name: "#engineering",
+        level: "mentions",
+        posts: null,
+      }),
+    ]);
     mountBotsList([
       chatProjection("botA", { title: "Bot A", userId: OWNER, hostId: HOST }),
       thread("th1", "botA", 760),
@@ -599,6 +606,12 @@ describe("the Bots panel lists bots, threads and workers", () => {
     expect(movingBot.textContent).not.toContain("Read-only until updated");
     const movingThread = screen.getByTestId("task-panel-thread-row");
     expect(movingThread.dataset.chatPowers).toBe("set-aside");
+    const provider = within(movingThread).getByRole("img", {
+      name: "Slack",
+      description: "",
+    });
+    expect(provider.getAttribute("aria-label")).toBe("Slack");
+    expect(provider.hasAttribute("aria-labelledby")).toBe(false);
     expect(movingThread.textContent).toContain("Moving");
     expect(movingThread.textContent).not.toContain("Couldn't be updated");
   });
@@ -1984,6 +1997,58 @@ describe("the Bots panel lists bots, threads and workers", () => {
     ).toHaveLength(0);
   });
 
+  // In jsdom adjacent inline marks contribute their text to the native
+  // button name without the spaces Chromium inserts between flex items.
+  it("keeps status marks inside the thread name with workers off", () => {
+    mountBotsList([bot("botA", 900), thread("th1", "botA", 800)]);
+    act(() => askApprovalOf(["th1", "botA"]));
+    setWorking(["th1", "botA"]);
+    const target = screen.getByRole("button", {
+      name: "Thread th1WorkingNeeds you",
+      description: "",
+    });
+    expect(target.localName).toBe("button");
+    expect(target.hasAttribute("aria-label")).toBe(false);
+    expect(target.hasAttribute("aria-describedby")).toBe(false);
+    expect(
+      target.querySelectorAll(
+        ":scope > [data-testid=thread-working-glyph], :scope > [data-testid=thread-needs-you-glyph]",
+      ),
+    ).toHaveLength(2);
+    expect(
+      within(botRow("botA")).getByRole("button", {
+        name: "Bot botA",
+        description: "",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("keeps the native names on the Bots header with workers off", () => {
+    mountBotsList([bot("botA", 900)]);
+    for (const name of ["Filter bots", "Add a bot"]) {
+      expect(
+        screen.getByRole("button", { name, description: "" }).localName,
+      ).toBe("button");
+    }
+  });
+
+  it("keeps unread and failure text in a moving thread's native name with workers off", () => {
+    botsListState.unreadReplies = new Set(["th1"]);
+    botsListState.unreadFailures = new Set(["th1"]);
+    mountBotsList([bot("botA", 900), thread("th1", "botA", 800)]);
+    const row = screen.getByRole("button", {
+      name: "Thread th1, unreadFailed",
+      description: "",
+    });
+    moveRow(EPIC_ID, "th1");
+    expect(
+      screen.getByRole("button", {
+        name: "Thread th1, unreadMoving",
+        description: "",
+      }),
+    ).toBe(row);
+  });
+
   it("leads a thread row with the thread mark", () => {
     mountBotsList(SEED);
 
@@ -2024,11 +2089,16 @@ describe("the Bots panel lists bots, threads and workers", () => {
           .getState()
           .setShowWorkers(botsListState.tabId, showWorkers),
       );
+      if (!showWorkers) {
+        const mark = screen.getByRole("img", { name: "Slack" });
+        expect(mark.getAttribute("aria-label")).toBe("Slack");
+        expect(mark.hasAttribute("aria-labelledby")).toBe(false);
+      }
       const name = "Release channel, unread";
       const announcedThread = () =>
         screen.getByRole("button", {
-          name,
-          description: exactDescription("Slack"),
+          name: showWorkers ? name : "SlackRelease channel, unread",
+          description: showWorkers ? exactDescription("Slack") : "",
         });
       focusAndConfirm(announcedThread());
       expect(screen.getByRole("img", { name: "Slack" })).not.toBeNull();
@@ -2115,8 +2185,10 @@ describe("the Bots panel lists bots, threads and workers", () => {
       );
       const announcedThread = () =>
         screen.getByRole("button", {
-          name: "Thread th-listening",
-          description: exactDescription("Slack"),
+          name: showWorkers
+            ? "Thread th-listening"
+            : "SlackThread th-listening",
+          description: showWorkers ? exactDescription("Slack") : "",
         });
       focusAndConfirm(announcedThread());
       expect(screen.getByRole("img", { name: "Slack" })).not.toBeNull();
@@ -2166,7 +2238,11 @@ describe("the Bots panel lists bots, threads and workers", () => {
             "host.notifications.watch": (request) => {
               watchedChatIds.push(request.chatId);
               return Promise.resolve({
-                mode: request.chatId === "muted-thread" ? "mute" : "automatic",
+                mode:
+                  request.chatId === "muted-thread" ||
+                  (!showWorkers && request.chatId === "botA")
+                    ? "mute"
+                    : "automatic",
               });
             },
           },
@@ -2189,12 +2265,31 @@ describe("the Bots panel lists bots, threads and workers", () => {
         </HostRuntimeTestProvider>,
       );
 
-      await screen.findByRole("img", { name: "Notifications muted" });
+      const muted = { name: "Notifications muted" };
+      const archivedRow = screen.getByTestId("task-panel-archived-thread-row");
+      const indicator = showWorkers
+        ? await screen.findByRole("img", muted)
+        : await within(archivedRow).findByRole("img", muted);
+      if (!showWorkers) {
+        expect(indicator.localName).toBe("svg");
+        const botMute = await within(botRow("botA")).findByRole("img", muted);
+        expect(botMute.localName).toBe("svg");
+        expect(
+          within(botRow("botA")).getByRole("button", {
+            name: "Bot botA",
+            description: "",
+          }),
+        ).toBeTruthy();
+      }
       expect(watchedChatIds).toContain("muted-thread");
       const announcedThread = () =>
         screen.getByRole("button", {
-          name: "Thread muted-thread",
-          description: exactDescription("Notifications muted"),
+          name: showWorkers
+            ? "Thread muted-thread"
+            : "Thread muted-threadNotifications muted",
+          description: showWorkers
+            ? exactDescription("Notifications muted")
+            : "",
         });
       focusAndConfirm(announcedThread());
       const arrow = screen.queryByRole("button", {
@@ -2561,12 +2656,17 @@ describe("Show archived", () => {
     const botRowEl = screen.getByTestId("task-panel-archived-bot-row");
 
     await user.click(
-      within(botRowEl).getByRole("button", { name: /^(?!Bot actions).*botZ/ }),
+      within(botRowEl).getByRole("button", {
+        name: "Bot botZ",
+        description: "",
+      }),
     );
     expect(openChatIds()).toContain("botZ");
     expect(botRowEl.classList.contains("bg-foreground/6")).toBe(true);
 
-    await user.click(screen.getByTestId("task-panel-archived-thread-row"));
+    await user.click(
+      screen.getByRole("button", { name: "Thread th-old", description: "" }),
+    );
     expect(openChatIds()).toContain("th-old");
     expect(archiveChat.mutate).not.toHaveBeenCalled();
     expect(archiveChat.mutateAsync).not.toHaveBeenCalled();
@@ -2642,7 +2742,8 @@ describe("the Bots filter menu", () => {
       await user.keyboard("{Escape}");
 
       const parentLink = screen.getByRole("button", {
-        name: /^Worker · Worker focus-parent in /,
+        name: "Worker · Worker focus-parent in Bot focus-botOpen",
+        description: "",
       });
       act(() => parentLink.focus());
       expect(document.activeElement).toBe(parentLink);
@@ -4297,8 +4398,12 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       const threadName = "Thread th1, unread";
       const announcedThread = () =>
         screen.getByRole("button", {
-          name: threadName,
-          description: exactDescription("Couldn't be checked"),
+          name: showWorkers
+            ? threadName
+            : "Thread th1Couldn't be checked, unread",
+          description: showWorkers
+            ? exactDescription("Couldn't be checked")
+            : "",
         });
       focusAndConfirm(announcedThread());
       const arrow = screen.queryByRole("button", {
@@ -4368,8 +4473,8 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       );
       focusAndConfirm(
         screen.getByRole("button", {
-          name: "Thread th1",
-          description: exactDescription("Working"),
+          name: showWorkers ? "Thread th1" : "Thread th1Working",
+          description: showWorkers ? exactDescription("Working") : "",
         }),
       );
       const arrow = screen.queryByRole("button", {

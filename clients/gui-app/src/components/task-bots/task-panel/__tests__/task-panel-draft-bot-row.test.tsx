@@ -226,7 +226,12 @@ describe("a New bot tab's row in the Bots list", () => {
       draft.chatId,
       "teammate",
     ]);
-    expect(draftRow().textContent).toContain("New bot");
+    expect(
+      within(draftRow()).getByRole("button", {
+        name: "New bot",
+        description: "",
+      }).localName,
+    ).toBe("button");
     expect(draftRow().textContent).toContain("Draft");
     expect(botCount()).toBe("4");
 
