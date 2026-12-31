@@ -175,7 +175,18 @@ function FollowOpeningStop({
   const handle = useFollowedChatSessionHandle(epicId, chatId, hostId);
   useEffect(() => {
     if (!servesOpening(handle, stop)) return;
-    stop.follow(handle.store.getState(), ready);
+    const follow = () => stop.follow(handle.store.getState(), ready);
+    follow();
+    // A previous Stop may still own the only slot, including offscreen.
+    return handle.store.subscribe((next, before) => {
+      if (
+        before.heldStop &&
+        before.heldStop.opening !== stop &&
+        !next.heldStop &&
+        !stop.finished
+      )
+        follow();
+    });
   }, [handle, stop, ready]);
   return null;
 }

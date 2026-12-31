@@ -1092,13 +1092,6 @@ function needsStorageTurn(
   );
 }
 
-function returningCancelledDraft(row: InitialChatHandoff): boolean {
-  return (
-    interruptedOpening(useInitialChatHandoffStore.getState(), row)
-      ?.queueCancelled === true
-  );
-}
-
 function consumeBrowserOpening(
   input: ApplyInitialChatHandoffStepInput,
   handoff: InitialChatHandoff,
@@ -1118,8 +1111,7 @@ function consumeBrowserOpening(
       !active ||
       !draftOwnerLifetimeCurrent(lifetime) ||
       !sendsAsQueueOwner(input.sender, handoff.userId) ||
-      (!returningCancelledDraft(handoff) &&
-        refreshInitialHandoff(input.scope, false) !== handoff) ||
+      refreshInitialHandoff(input.scope, false) !== handoff ||
       !draftOwnerLifetimeCurrent(lifetime)
     )
       return;

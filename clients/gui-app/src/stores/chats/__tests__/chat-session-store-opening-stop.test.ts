@@ -1,5 +1,6 @@
 /** Real session and pending action fold, with the transport held at dispatch. */
 import { expect, it, onTestFinished } from "vitest";
+import { resolvedTurnStatus } from "../chat-run-activity";
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { queuedPrompt, CONTENT, SETTINGS } from "./reaction-store-harness";
 import { composerStopAction } from "@/components/chat/queued-message-stages";
@@ -223,7 +224,7 @@ function sentThread() {
   };
   const receive = () => stop.follow(live.state(), true);
   const answer = (status: "accepted" | "rejected") => {
-    const cancel = live.chat.sent[0];
+    const cancel = live.chat.sent.at(0);
     if (cancel?.kind !== "queueCancel")
       throw new Error("Expected a cancellation");
     callbacks.onActionAck({
@@ -280,6 +281,35 @@ it("cancels the matching paused prompt on an idle destination and never the next
   expect(live.stop.queueCancelled).toBe(true);
 });
 
+it("lets the running turn keep its own Stop while an appended prompt is cancelled", () => {
+  const live = sentThread();
+  live.snapshot("other", "turn-a", true);
+  live.receive();
+  live.queue(true);
+  expect(resolvedTurnStatus(live.state(), "running")).toBe("running");
+  live.state().stopTurn();
+  expect(live.chat.sent).toMatchObject([
+    { kind: "queueCancel", queueItemId: "queue-first" },
+    { kind: "stop", turnId: "turn-a" },
+  ]);
+  live.answer("accepted");
+  expect(live.stop.queueCancelled).toBe(true);
+});
+
+it("releases the press on a new idle baseline after losing a cancel answer", () => {
+  const live = sentThread();
+  live.snapshot(null, "none", true);
+  live.receive();
+  live.queue(true);
+  live.queue(false);
+  expect(live.state().heldStop?.opening).toBe(live.stop);
+  live.chat.callbacks().onConnectionStatus("reconnecting", null, null, null);
+  live.snapshot(null, "none", true);
+  expect(live.state().heldStop).toBeNull();
+  expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
+  expect(live.stop.queueCancelled).toBe(false);
+});
+
 it("rechecks the append after reconnect and ignores an earlier cancel answer", () => {
   const live = sentThread();
   live.snapshot("other", "other-turn", true);
@@ -297,3 +327,29 @@ it("rechecks the append after reconnect and ignores an earlier cancel answer", (
     { kind: "stop", turnId: "own-turn" },
   ]);
 });
+
+it.each(["still running", "replacement"] as const)(
+  "settles a lost draft cancellation once the previous turn ends (%s)",
+  async (mode) => {
+    const { emitTurnState } = await import("./chat-session-test-support");
+    const live = sentThread();
+    live.snapshot("other", "previous", true);
+    live.receive();
+    live.queue(true);
+    live.chat.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    const next = mode === "replacement" ? session() : live;
+    if (next !== live) {
+      live.stop.follow(next.state(), true);
+      next.snapshot(null, "none", true);
+    } else {
+      next.snapshot("other", "previous", true);
+      emitTurnState(next.chat.callbacks(), address, {
+        pendingFallback: undefined,
+        pendingReturn: undefined,
+      });
+    }
+    expect(next.state().heldStop).toBeNull();
+    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
+    expect(live.stop.queueCancelled).toBe(false);
+  },
+);

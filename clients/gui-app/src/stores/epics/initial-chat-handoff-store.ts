@@ -447,10 +447,21 @@ function samePendingCreate(
 function withUnsentHandoffs(
   stored: Readonly<Record<string, InitialChatHandoff>>,
   held: Readonly<Record<string, InitialChatHandoff>>,
+  openings: InitialChatHandoffStore["openingStops"],
 ): Readonly<Record<string, InitialChatHandoff>> {
   const kept: Record<string, InitialChatHandoff> = {};
   for (const [key, handoff] of Object.entries(held)) {
-    if (!Object.hasOwn(stored, key)) {
+    // A cancel can beat the storage lock that redirects the original
+    // queue. Keep its confirmed address and content until the draft takes it.
+    if (
+      handoff.sentDraftId &&
+      openings.some(
+        ({ stop }) =>
+          stop.queueCancelled && matchesOpeningSeed(stop.target, handoff),
+      )
+    ) {
+      kept[key] = handoff;
+    } else if (!Object.hasOwn(stored, key)) {
       if (handoff.unsent === true) kept[key] = handoff;
     } else if (
       handoff.unsent === "file-converting" &&
@@ -1002,6 +1013,7 @@ const handoffState: StateCreator<
         handoffs: withUnsentHandoffs(
           migrateInitialChatHandoffState(persisted).handoffs,
           current.handoffs,
+          current.openingStops,
         ),
       }),
       // Serialization boundary: a persisted handoff NEVER carries base64. A
@@ -1337,6 +1349,12 @@ export function refreshInitialHandoff(
     useInitialChatHandoffStore.getState(),
     scope,
   );
+  if (
+    held?.sentDraftId &&
+    interruptedOpening(useInitialChatHandoffStore.getState(), held)
+      ?.queueCancelled
+  )
+    return held;
   const saved = readStoredHandoff(scope);
   if (saved === undefined) return undefined;
   if (held?.opening && !canRefreshOpening(held, saved, acceptRetirement))
@@ -1919,6 +1937,31 @@ export function selectHasActiveInitialChatHandoffForEpic(
   );
 }
 
+/** Only this window's Send can lend a Stop button to a chat that is still opening. */
+export function localOpeningSeed(
+  state: InitialChatHandoffStore,
+  chat: InitialChatHandoffScope & {
+    readonly hostId: string;
+    readonly chatId: string;
+  },
+): InitialChatHandoff | null {
+  const row = selectOpeningHandoff(state, chat);
+  if (!row) return null;
+  if (row.opensNewTask)
+    return selectNewTaskHandoff(state, chat.epicId, chat.userId) === row
+      ? row
+      : null;
+  const preview = state.sentDrafts.get(row.sentDraftId ?? row.key);
+  return preview?.status === "sending" &&
+    preview.chatId === chat.chatId &&
+    preview.hostId === chat.hostId &&
+    preview.userId === chat.userId &&
+    preview.messageId === row.messageId &&
+    preview.clientActionId === row.clientActionId
+    ? preview
+    : null;
+}
+
 /**
  * A chat's first message, still on its way to it: the new task this window
  * sent (`selectNewTaskHandoff`), or the New bot or New thread draft it sent
@@ -2329,6 +2372,20 @@ export function confirmLiveDraftStop(target: OpeningTarget): void {
   captureOpeningStop(target, true, false);
 }
 
+function interruptsSeedUpload(
+  state: InitialChatHandoffStore,
+  seed: InitialChatHandoff | null,
+  target: OpeningTarget,
+): boolean {
+  return (
+    seed?.opensNewTask === true &&
+    seed.status === "waitingChat" &&
+    !seed.opening &&
+    !isOpeningPendingConsume(state, seed) &&
+    [...supplying].some((upload) => upload.actionId === target.clientActionId)
+  );
+}
+
 function captureOpeningStop(
   target: OpeningTarget,
   confirming: boolean,
@@ -2389,17 +2446,11 @@ function captureOpeningStop(
       });
     },
   );
-  stop.interrupted =
-    seed?.opensNewTask === true &&
-    seed.status === "waitingChat" &&
-    !seed.opening &&
-    !isOpeningPendingConsume(state, seed) &&
-    [...supplying].some((upload) => upload.actionId === target.clientActionId);
+  stop.interrupted = interruptsSeedUpload(state, seed, target);
   stop.confirming = confirming;
   if (target.sentDraftId) {
     stop.reserved = reserved;
     stop.confirmed = !reserved;
-    stop.waitingForPrompt = true;
   } else
     stop.reserved = deferRetryStop(target.clientActionId, (ids) => {
       if (stop.finished) return;

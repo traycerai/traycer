@@ -1,3 +1,4 @@
+import { OpeningStopPressContext } from "@/components/chat/opening-stop-context";
 import { useStore } from "zustand";
 import { useCallback, useRef, useLayoutEffect } from "react";
 import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
@@ -259,9 +260,7 @@ export function ComposerBody({
     canSubmit,
     attachmentPending,
     onSubmit,
-    activeTurnStatus: openingStop ? openingStatus(openingStop.stopping) : null,
-    stopDisabled: openingStop?.stopping ?? false,
-    onStopTurn: openingStop?.request ?? null,
+    ...openingControls(openingStop),
     composerDisabledHint: workspaceDisabledHint,
     dictation: dictationControl,
     dictationPreparing,
@@ -321,22 +320,24 @@ export function ComposerBody({
           </FileUploadResumeContext>
         }
         toolbar={
-          <ComposerTileIdProvider
-            tileId={openingStop && draftId ? draftId : "landing"}
-          >
-            <div
-              className={cn(
-                "contents",
-                turnStarting && STARTING_CONTROLS_CLASS,
-              )}
+          <OpeningStopPressContext value={openingStop?.request ?? null}>
+            <ComposerTileIdProvider
+              tileId={openingStop && draftId ? draftId : "landing"}
             >
-              {toolbarLayout === "collapsed" ? (
-                <ComposerMobileToolbar {...sharedToolbarProps} />
-              ) : (
-                <ComposerToolbar {...sharedToolbarProps} />
-              )}
-            </div>
-          </ComposerTileIdProvider>
+              <div
+                className={cn(
+                  "contents",
+                  turnStarting && STARTING_CONTROLS_CLASS,
+                )}
+              >
+                {toolbarLayout === "collapsed" ? (
+                  <ComposerMobileToolbar {...sharedToolbarProps} />
+                ) : (
+                  <ComposerToolbar {...sharedToolbarProps} />
+                )}
+              </div>
+            </ComposerTileIdProvider>
+          </OpeningStopPressContext>
         }
       />
       <ComposerWorkspaceRow workspaceControls={workspaceControls} />
@@ -362,6 +363,12 @@ function ComposerBodyEditor(
 
 const NOOP = (): void => undefined;
 
-function openingStatus(stopping: boolean) {
-  return stopping ? ("stopping" as const) : ("running" as const);
+function openingControls(stop: ComposerBodyProps["openingStop"]) {
+  if (!stop)
+    return { activeTurnStatus: null, stopDisabled: true, onStopTurn: null };
+  return {
+    activeTurnStatus: stop.stopping ? "stopping" : "running",
+    stopDisabled: stop.stopping,
+    onStopTurn: stop.request,
+  } as const;
 }

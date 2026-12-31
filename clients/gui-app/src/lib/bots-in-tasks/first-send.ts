@@ -447,6 +447,29 @@ function withFoldedEdit(
       };
 }
 
+/** A definite refusal ends the press even when Retry keeps the frozen
+ * request. A lost RPC answer can still belong to a running message. */
+function draftWasRefused(error: unknown, outcome: Outcome): boolean {
+  if (
+    error instanceof FirstSendValidationError ||
+    error instanceof HostMethodVersionUnsatisfiedError ||
+    error instanceof OlderComputerError ||
+    outcome.issue?.retryable === false
+  )
+    return true;
+  if (!(error instanceof HostRpcError)) return false;
+  switch (error.code) {
+    case "THREAD_WORKSPACE_PENDING":
+    case "E_WRITE_NOT_STARTED":
+    case "TASK_UPDATING":
+    case "CHAT_BEING_UPDATED":
+    case "UNAUTHORIZED":
+      return true;
+    default:
+      return false;
+  }
+}
+
 async function dispatchDraft(
   pending: ChatDraft,
   firstAttempt: boolean,
@@ -464,21 +487,9 @@ async function dispatchDraft(
     if (!signedIn()) return null;
     const result = await input.dispatch(pending.submission.request);
     outcome = settle(pending, result);
-    if (result.refusal && signedIn()) releaseDraftStop(pending);
+    if (signedIn()) recordDraftReceipt(pending, result, outcome);
     if (outcome.destination !== null && signedIn()) {
-      confirmDraftDestination(pending, outcome.destination);
-      const initial = pending.submission.request.initialMessage;
-      if (initial && imageGeneration === imageBlobCache.generation)
-        rememberSentPictures(
-          {
-            hostId: pending.hostId,
-            epicId: pending.epicId,
-            chatId: outcome.destination,
-          },
-          initial,
-          initial.content,
-          undefined,
-        );
+      rememberDraftPictures(pending, outcome.destination, imageGeneration);
       if (outcome.destination !== pending.chatId)
         await bindDraftFollowUps(pending, outcome.destination);
       keepStartMessage(pending, outcome.destination);
@@ -490,6 +501,8 @@ async function dispatchDraft(
     // message was issued. A retry must keep its frozen request and IDs.
     releaseClaim = firstAttempt && error instanceof FirstSendValidationError;
     outcome = failure(error);
+    if (firstAttempt && draftWasRefused(error, outcome))
+      releaseDraftStop(pending);
   }
   const returned =
     (releaseClaim || outcome.issue?.retryable === false) && signedIn()
@@ -738,4 +751,33 @@ export async function recoverChatDraft(
     restore?.end();
     kept?.end();
   }
+}
+
+function recordDraftReceipt(
+  draft: ChatDraft,
+  answer: CreateChatResponseV18,
+  outcome: Outcome,
+): void {
+  if (answer.refusal) releaseDraftStop(draft);
+  else if (outcome.destination !== null)
+    confirmDraftDestination(draft, outcome.destination);
+}
+
+function rememberDraftPictures(
+  pending: ChatDraft,
+  destination: string,
+  imageGeneration: number,
+): void {
+  const initial = pending.submission?.request.initialMessage;
+  if (initial && imageGeneration === imageBlobCache.generation)
+    rememberSentPictures(
+      {
+        hostId: pending.hostId,
+        epicId: pending.epicId,
+        chatId: destination,
+      },
+      initial,
+      initial.content,
+      undefined,
+    );
 }

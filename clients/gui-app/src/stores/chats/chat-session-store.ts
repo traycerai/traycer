@@ -7193,6 +7193,7 @@ function buildChatSessionStore(
     };
 
     const openingWires = new Set<string>();
+    const openingOwner = Symbol();
     let acceptedOpening: OpeningStop | null = null;
     let parkedOpening: OpeningStop | null = null;
     let returnedOpeningId: string | null = null;
@@ -7280,6 +7281,8 @@ function buildChatSessionStore(
       stop: OpeningStop,
       state: ChatSessionState,
     ): void {
+      if (stop.target.sentDraftId && !stop.seen)
+        return waitForDraftPrompt(stop, state);
       if (waitingForOpeningTurn(stop, state)) return;
       if (!stop.interrupted) return endOpening(stop, true);
       detachOpening(stop);
@@ -7298,12 +7301,8 @@ function buildChatSessionStore(
       if (withdrawnMessageDeliveryId(state.messageDelivery) === id)
         return endOpening(stop, false);
       const active = state.activeTurn;
-      if (active?.userMessageId !== id) {
-        if (stop.waitingForPrompt && !stop.seen) {
-          return waitForDraftPrompt(stop, state);
-        }
+      if (active?.userMessageId !== id)
         return settleInactiveOpening(stop, state);
-      }
       stop.seen = true;
       if (active.status === "stopping") return;
       if (active.status !== "starting" && active.status !== "running")
@@ -7333,15 +7332,40 @@ function buildChatSessionStore(
         if (canSendAction(get)) cancelHeldQueuedPrompt(held, state);
         return;
       }
+      settleDraftBaseline(stop, state);
+    }
+    function settleDraftBaseline(
+      stop: OpeningStop,
+      state: ChatSessionState,
+    ): void {
+      const id = stop.target.messageId;
+      const delivery = state.messageDelivery;
       if (
-        state.messages.some(
-          (message) => message.role === "user" && message.messageId === id,
-        ) &&
-        !state.activeTurn &&
-        state.runStatus === "idle" &&
-        state.messageDelivery?.messageId !== id
+        delivery?.messageId === id &&
+        (delivery.state.phase === "pending" ||
+          delivery.state.phase === "preparing")
       )
-        endOpening(stop, true);
+        return;
+      if (state.activeTurn || state.runStatus !== "idle") return;
+      const saved = state.messages.some(
+        (message) => message.role === "user" && message.messageId === id,
+      );
+      if (
+        saved ||
+        (delivery?.messageId === id && delivery.state.phase === "started")
+      )
+        return endOpening(stop, true);
+      // A fresh, fully idle baseline after cancel ends the wait. Absence
+      // alone cannot prove the cancellation succeeded or return the text.
+      const cancel = stop.lastCancel;
+      if (
+        cancel &&
+        (cancel.owner !== openingOwner ||
+          cancel.epoch < state.connectionEpoch) &&
+        state.sendWouldQueue !== true &&
+        !stop.hasHostWork(state)
+      )
+        endOpening(stop, false);
     }
 
     function sendOpeningStop(stop: OpeningStop, turnId: string): void {
@@ -7508,6 +7532,11 @@ function buildChatSessionStore(
           clientActionId,
           queueItemId: queued.queueItemId,
         });
+        if (sent !== null && held.opening)
+          held.opening.lastCancel = {
+            owner: openingOwner,
+            epoch: state.connectionEpoch,
+          };
         if (
           sent === null &&
           get().heldStop?.queueCancellation?.clientActionId === clientActionId

@@ -1,5 +1,7 @@
 import {
   bodySeam,
+  claudeCatalog,
+  CLAUDE_SETTINGS,
   BOT,
   doc,
   endDraftTileCase,
@@ -13,8 +15,16 @@ import {
   type MountedTileRig,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
 import { File as NodeFile } from "node:buffer";
-import { act, fireEvent, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, within } from "@testing-library/react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   CreateChatRequestV18,
@@ -370,53 +380,169 @@ async function refusedThenEditedElsewhere() {
   return rig;
 }
 
+const phone = vi.hoisted(() => ({ active: false }));
+vi.mock("@/hooks/ui/use-mobile-viewport", async (original) => ({
+  ...(await original<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => phone.active,
+}));
+
 beforeEach(() => {
   startDraftTileCase();
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 });
 afterEach(() => {
+  phone.active = false;
   endDraftTileCase();
   useAgentActivityStore.getState().resetHost(HOST);
   useInitialChatHandoffStore.getState().resetForTests();
 });
 
 describe("ChatDraftTile after Send", () => {
+  async function pressSend(answer: "bot" | "thread" | "refused" | "appended") {
+    const { useComposerRunSettingsStore } =
+      await import("@/stores/composer/composer-run-settings-store");
+    const { OpeningIntentStreams } =
+      await import("@/providers/opening-intent-streams");
+    const registry = await import("@/lib/registries/chat-session-registry");
+    const { createLegacyChatStream } =
+      await import("@/stores/chats/__tests__/chat-session-test-support");
+    const chat = createLegacyChatStream();
+    const sessions = registry.getChatSessionRegistry();
+    bodySeam.realBody = true;
+    const creates = heldCreates();
+    const { draft } = await mountDraftTileRig({
+      windowServices: <OpeningIntentStreams navigate={vi.fn()} />,
+      thread:
+        answer === "bot"
+          ? null
+          : {
+              botChatId: BOT,
+              anchorMessageId: answer === "appended" ? "prior" : null,
+              anchorAt: null,
+            },
+      remoteHosts: [],
+      rows:
+        answer === "bot"
+          ? []
+          : [
+              chatProjection(BOT, {
+                hostId: HOST,
+                userId: USER,
+                ownedByViewer: true,
+                chatKind: "bot",
+                title: "Builder",
+              }),
+            ],
+      handlers: {
+        ...claudeCatalog(["claude-sonnet"], []),
+        ...creates.handlers,
+      },
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: doc("sent words") });
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, CLAUDE_SETTINGS, 1);
+      },
+    });
+    await untilClockless(
+      () =>
+        bodySeam.latestProps?.canSubmit === true &&
+        !!bodySeam.latestProps.toolbarStore.getState().selection.modelSlug,
+    );
+    const target = answer === "appended" ? "existing-thread" : draft.chatId;
+    registry.__setChatStreamClientFactoryForTests(
+      (epic, id, callbacks, host) => {
+        expect([epic, id, host]).toEqual([EPIC, target, HOST]);
+        return chat.streamClientFactory(epic, id, callbacks);
+      },
+    );
+    onTestFinished(() => {
+      registry.__setChatStreamClientFactoryForTests(null);
+      sessions.forceRelease(EPIC, target, HOST);
+    });
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send.hasAttribute("disabled")).toBe(false);
+    if (phone.active)
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    fireEvent.pointerDown(send);
+    fireEvent.click(send, { detail: 1 });
+    return { draft, creates, chat };
+  }
+
+  it.each(["THREAD_WORKSPACE_PENDING", "uncertain"] as const)(
+    "keeps Stop on Retry only if the first create could have reached the thread (%s)",
+    async (code) => {
+      const { HostRpcError } =
+        await import("@traycer-clients/shared/host-transport/host-messenger");
+      const { draft, creates } = await pressSend("thread");
+      fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+      await untilClockless(() => creates.requests.length === 1);
+      await act(async () => {
+        creates.answers[0].reject(
+          code === "uncertain"
+            ? new Error("Reply lost")
+            : new HostRpcError({
+                code,
+                message: "Folders pending",
+                requestId: "wait-for-workspace",
+                method: "epic.createChat",
+                fatalDetails: null,
+              }),
+        );
+        await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await untilClockless(() => creates.requests.length === 2);
+      expect(creates.requests[1].initialMessage).toEqual(
+        creates.requests[0].initialMessage,
+      );
+      await answerCreated(creates.answers[1], draft.chatId);
+      const held = useInitialChatHandoffStore.getState().openingStops;
+      expect(held.map(({ stop }) => stop.target.messageId)).toEqual(
+        code === "uncertain" ? [draft.messageId] : [],
+      );
+    },
+  );
+
+  it("carries the phone double tap hold from a New thread Retry and keeps confirmation across takeover", async () => {
+    phone.active = true;
+    const { draft, creates } = await pressSend("thread");
+    const button = () => screen.getByRole("button", { name: "Stop" });
+    expect(button().hasAttribute("disabled")).toBe(true);
+    await untilClockless(() => creates.requests.length === 1);
+    await answerRefused(creates.answers[0], draft.chatId);
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await untilClockless(() => creates.requests.length === 2);
+    act(() => {
+      vi.advanceTimersByTime(499);
+    });
+    expect(button().hasAttribute("disabled")).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(button().hasAttribute("disabled")).toBe(false);
+
+    fireEvent.click(button());
+    const dialog = screen.getByRole("dialog");
+    await answerCreated(creates.answers[1], draft.chatId);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(useInitialChatHandoffStore.getState().openingStops).toMatchObject([
+      { stop: { confirming: true, reserved: false } },
+    ]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
+  });
+
   it.each(["bot", "thread", "refused", "appended"] as const)(
     "holds the first Stop in a sent draft until the %s answer",
     async (answer) => {
-      bodySeam.realBody = true;
-      const creates = heldCreates();
-      const { draft } = await mountDraftTileRig({
-        thread:
-          answer === "bot"
-            ? null
-            : {
-                botChatId: BOT,
-                anchorMessageId: answer === "appended" ? "prior" : null,
-                anchorAt: null,
-              },
-        remoteHosts: [],
-        rows:
-          answer === "bot"
-            ? []
-            : [
-                chatProjection(BOT, {
-                  hostId: HOST,
-                  userId: USER,
-                  ownedByViewer: true,
-                  chatKind: "bot",
-                  title: "Builder",
-                }),
-              ],
-        handlers: creates.handlers,
-        prepareDraft: (created) =>
-          editChatDraft(created, { content: doc("sent words") }),
+      const { draft, creates, chat } = await pressSend(answer);
+      act(() => {
+        vi.advanceTimersByTime(266);
       });
-      await untilClockless(() => bodySeam.latestProps?.canSubmit === true);
-      const send = screen.getByRole("button", { name: "Send" });
-      fireEvent.pointerDown(send);
-      fireEvent.click(send, { detail: 1 });
-      vi.advanceTimersByTime(266);
       const button = screen.getByRole("button", { name: "Stop" });
       expect(button.closest("[inert]")).toBeNull();
       fireEvent.pointerDown(button);
@@ -451,15 +577,12 @@ describe("ChatDraftTile after Send", () => {
         });
         await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
       });
-      const stop = stops()[0]?.stop;
+      const stop = stops().at(0)?.stop;
       if (!stop) throw new Error("Expected the opening Stop");
       expect(stop.reserved).toBe(false);
       expect(stop.target.chatId).toBe(chatId);
-      const {
-        createLegacyChatSessionHarness,
-        emitLegacySnapshot,
-        emitOpeningTurn,
-      } = await import("@/stores/chats/__tests__/chat-session-test-support");
+      const { emitLegacySnapshot, emitOpeningTurn } =
+        await import("@/stores/chats/__tests__/chat-session-test-support");
       const address = {
         userId: USER,
         epicId: EPIC,
@@ -467,10 +590,9 @@ describe("ChatDraftTile after Send", () => {
         hostId: HOST,
         snapshotHostId: HOST,
       };
-      const chat = createLegacyChatSessionHarness(address);
-      try {
+      act(() => {
         const callbacks = chat.callbacks();
-        stop.follow(chat.handle.store.getState(), true);
+
         emitLegacySnapshot(callbacks, address, {
           pendingFallback: undefined,
           pendingReturn: undefined,
@@ -480,9 +602,7 @@ describe("ChatDraftTile after Send", () => {
         expect(chat.sent).toMatchObject([
           { kind: "stop", chatId, turnId: "draft-turn" },
         ]);
-      } finally {
-        chat.handle.dispose();
-      }
+      });
     },
   );
 

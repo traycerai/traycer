@@ -1139,6 +1139,65 @@ describe("<ChatTile />", () => {
     expect(frame.turnId).toBe("turn-1");
   });
 
+  it("keeps the running turn's live Stop while a draft behind it is cancelling", async () => {
+    const { showSentDraft, markSentDraftDelivered, stopOpening } =
+      await import("@/stores/epics/initial-chat-handoff-store");
+    const { queuedPrompt } =
+      await import("@/stores/chats/__tests__/reaction-store-harness");
+    const target = {
+      userId: "owner-1",
+      hostId: HOST_ID,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      sentDraftId: "other-draft",
+      messageId: "queued-b",
+      clientActionId: "action-b",
+    };
+    chatHarness.installDeferred();
+    renderChatTile();
+    await waitFor(() => expect(chatHarness.streamCreations()).toBe(1));
+    const callbacks = chatHarness.callbacks();
+    act(() => {
+      callbacks.onConnectionStatus("open", null, null, null);
+      emitChatSnapshotWithMessages({
+        callbacks,
+        access: "owner",
+        queueItems: [
+          queuedPrompt({
+            messageId: target.messageId,
+            userId: target.userId,
+            content: INITIAL_HANDOFF_CONTENT,
+            status: "pending",
+          }),
+        ],
+        settings: null,
+        messages: [],
+        activeTurn: runningActiveTurn(),
+      });
+    });
+    const before = await screen.findByRole("button", { name: "Stop" });
+    act(() => {
+      showSentDraft({
+        ...target,
+        draftId: target.sentDraftId,
+        content: INITIAL_HANDOFF_CONTENT,
+        settings: INITIAL_HANDOFF_SETTINGS,
+        worktreeIntent: null,
+      });
+      markSentDraftDelivered(target.sentDraftId);
+      stopOpening(target);
+    });
+    expect(chatHarness.sent).toMatchObject([
+      { kind: "queueCancel", queueItemId: "queue-queued-b" },
+    ]);
+    expect(screen.getByRole("button", { name: "Stop" })).toBe(before);
+    fireEvent.click(before);
+    expect(chatHarness.sent).toMatchObject([
+      { kind: "queueCancel" },
+      { kind: "stop", turnId: runningActiveTurn().turnId },
+    ]);
+  });
+
   it.each([
     "pending",
     "preparing",

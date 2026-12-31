@@ -32,8 +32,9 @@ export class OpeningStop {
   reserved = false;
   confirming = false;
   queueCancelled = false;
-  // The draft's chat can be only a proposal until createChat answers.
-  waitingForPrompt = false;
+  // Keep the dispatch boundary across store replacement, without retaining
+  // the old session or carrying its pending action into a new connection.
+  lastCancel: { readonly owner: symbol; readonly epoch: number } | null = null;
   confirmed = false;
   // An interrupted local upload can be handed back before an older host
   // names the turn created from initialMessage. Watch only this message

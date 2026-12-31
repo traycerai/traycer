@@ -761,7 +761,7 @@ import {
 import {
   openingStopFor,
   stopOpening,
-  selectNewTaskHandoff,
+  localOpeningSeed,
   selectOpeningHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
@@ -6477,31 +6477,9 @@ function useChatTileSessionViewModel(
   const heldOpening = useInitialChatHandoffStore((state) =>
     openingStopFor(state, openingChat),
   );
-  const draftSeed = useInitialChatHandoffStore((state) => {
-    const row = selectOpeningHandoff(state, openingChat);
-    if (!row) return null;
-    const preview = state.sentDrafts.get(row.sentDraftId ?? row.key);
-    return preview?.status === "sending" &&
-      preview.chatId === openingChat.chatId &&
-      preview.hostId === openingChat.hostId &&
-      preview.userId === openingChat.userId &&
-      preview.messageId === row.messageId &&
-      preview.clientActionId === row.clientActionId
-      ? preview
-      : null;
-  });
-  const taskSeed = useInitialChatHandoffStore((state) => {
-    const row = selectNewTaskHandoff(
-      state,
-      openingChat.epicId,
-      openingChat.userId,
-    );
-    return row?.chatId === openingChat.chatId &&
-      row.hostId === openingChat.hostId
-      ? row
-      : null;
-  });
-  const handoffSeed = draftSeed ?? taskSeed;
+  const handoffSeed = useInitialChatHandoffStore((state) =>
+    localOpeningSeed(state, openingChat),
+  );
   // The handoff can be consumed by a preparing delivery before the host
   // publishes the turn ID. Retain only the address of this tile's first Send.
   const [firstSeed] = useState(() =>
@@ -7221,7 +7199,7 @@ function useChatTileSessionViewModel(
   const composerActiveTurnStatus =
     turnStatus ??
     (drawsOpening ||
-    (seed?.opensNewTask &&
+    (seed &&
       state.messageDelivery?.messageId === seed.messageId &&
       (state.messageDelivery.state.phase === "pending" ||
         state.messageDelivery.state.phase === "preparing"))
@@ -7669,18 +7647,9 @@ function useChatTileSessionViewModel(
       handle.servingHostId !== openingChat.hostId
     )
       return null;
-    const current = selectOpeningHandoff(
-      useInitialChatHandoffStore.getState(),
-      openingChat,
-    );
     const live = handle.store.getState();
     if (
-      current
-        ? current.messageId !== seed.messageId ||
-          current.clientActionId !== seed.clientActionId
-        : live.messageDelivery?.messageId !== seed.messageId ||
-          (live.messageDelivery.state.phase !== "pending" &&
-            live.messageDelivery.state.phase !== "preparing")
+      !stillOpeningSeed(openingChat, seed.messageId, seed.clientActionId, live)
     )
       return null;
     if (live.activeTurn && live.activeTurn.userMessageId !== seed.messageId)
@@ -11256,5 +11225,27 @@ function useCachedCollaborators(
         canReadCachedCollaborators(error) ? (data?.collaborators ?? []) : [],
       ),
     [data, error],
+  );
+}
+
+function stillOpeningSeed(
+  chat: OpeningChat,
+  messageId: string,
+  clientActionId: string,
+  live: ChatSessionState,
+): boolean {
+  const current = selectOpeningHandoff(
+    useInitialChatHandoffStore.getState(),
+    chat,
+  );
+  if (current)
+    return (
+      current.messageId === messageId &&
+      current.clientActionId === clientActionId
+    );
+  const delivery = live.messageDelivery;
+  return (
+    delivery?.messageId === messageId &&
+    (delivery.state.phase === "pending" || delivery.state.phase === "preparing")
   );
 }

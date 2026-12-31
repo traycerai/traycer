@@ -2381,12 +2381,7 @@ function DraftEditor(props: {
   const local = useLocalDocument(initial, saveFailed);
   const sentTo = useSentTo(draft, activeHostId);
   const sent = sentTo !== null;
-  const stopping = useInitialChatHandoffStore(
-    (state) =>
-      sentTo !== null &&
-      openingStopFor(state, sentTo)?.target.clientActionId ===
-        draft.clientActionId,
-  );
+  const openingStop = useDraftStop(sentTo, draft, activeHostId, isMobile);
   const captureOpeningPress = useOpeningPress(sentTo, active);
   const steerFollowUps = useDraftSteering(sentTo, draft.chatId);
   const slot = useWriteSlot<"send">();
@@ -2931,18 +2926,7 @@ function DraftEditor(props: {
         }
         placeholder={thread === null ? BOT_PLACEHOLDER : THREAD_PLACEHOLDER}
         turnStarting={sent}
-        openingStop={
-          sent
-            ? {
-                stopping,
-                request: () =>
-                  requestDraftStop(
-                    { ...draft, hostId: activeHostId },
-                    isMobile,
-                  ),
-              }
-            : null
-        }
+        openingStop={openingStop}
         // A retry sends the first press's message again, as it was set then.
         settingsLocked={sent || draft.submission !== null}
         header={null}
@@ -3437,4 +3421,21 @@ function DraftNotice({
       {issueAction}
     </div>
   );
+}
+
+function useDraftStop(
+  sentTo: OpeningChat | null,
+  draft: ChatDraft,
+  hostId: string,
+  phone: boolean,
+) {
+  const stopping = useInitialChatHandoffStore(
+    (state) =>
+      sentTo !== null &&
+      openingStopFor(state, sentTo)?.target.clientActionId ===
+        draft.clientActionId,
+  );
+  return sentTo
+    ? { stopping, request: () => requestDraftStop({ ...draft, hostId }, phone) }
+    : null;
 }
