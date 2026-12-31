@@ -10179,8 +10179,13 @@ describe("useChatTimelineFollowLatch", () => {
             }),
           );
         if (change === "resize") {
+          const stop = vi.fn();
+          node.scrollTo = stop;
           shim.setGeometry(node, { clientHeight: 850 });
           mounted.latch().followEndIfPermitted();
+          expect(stop.mock.calls).toEqual([
+            [{ top: 650, behavior: "instant" }],
+          ]);
         }
         if (change === "stream") shim.setGeometry(node, { scrollHeight: 1600 });
         if (change === "page") {

@@ -3980,6 +3980,23 @@ export function useChatTimelineFollowLatch(
     [],
   );
 
+  // Chrome can resume the animation after a wheel or a drag. A scroll
+  // key replaces it with its own write, including a second Space.
+  const stopSpaceGlide = useCallback(
+    (intent: ChatTimelineReaderGestureIntent | null) => {
+      if (
+        !spaceGlideRef.current ||
+        intent?.stepPx !== undefined ||
+        intent?.freezeInFlightScroll === false
+      )
+        return;
+      const node = listRef.current?.getScrollableNode();
+      retireSmoothStep();
+      if (node) node.scrollTo({ top: node.scrollTop, behavior: "instant" });
+    },
+    [listRef, retireSmoothStep],
+  );
+
   const noteReaderInput = useCallback(
     (
       intent: ChatTimelineReaderGestureIntent,
@@ -3987,6 +4004,7 @@ export function useChatTimelineFollowLatch(
       stepPx: number | undefined,
     ): void => {
       if (intent.keyEndScrollTop !== undefined && concealedRef.current) return;
+      stopSpaceGlide(intent);
       const node = listRef.current?.getScrollableNode();
       const geometry = readerInputGeometry(node, intent.keyEndScrollTop);
       spaceGlideRef.current = spaceGlideFor(intent, node, geometry);
@@ -4096,6 +4114,7 @@ export function useChatTimelineFollowLatch(
       listRef,
       retireEndWrites,
       startReaderAnchorTravel,
+      stopSpaceGlide,
       prepareReaderAnchorForIntent,
       supersedePendingEndCorrection,
     ],
@@ -5439,7 +5458,9 @@ export function useChatTimelineFollowLatch(
         (glide.height !== geometry.clientHeight ||
           glide.width !== listRef.current?.getScrollableNode().clientWidth)
       ) {
-        retireSmoothStep();
+        // Chrome can continue the old animation across a resize and
+        // override the next wheel after its record is gone.
+        stopSpaceGlide(null);
         return false;
       }
       return (
@@ -5461,7 +5482,7 @@ export function useChatTimelineFollowLatch(
           }) === "met")
       );
     },
-    [listRef, retireSmoothStep],
+    [listRef, stopSpaceGlide],
   );
 
   const retireShortReaderCandidate = useCallback(
@@ -6362,6 +6383,7 @@ export function useChatTimelineFollowLatch(
     // scroll report says so.
     let nestedTakesTouch: boolean | null = null;
     const handleTouchStart = (event: TouchEvent): void => {
+      stopSpaceGlide(null);
       nestedTakesTouch = null;
       lastTouchClientYRef.current = event.touches.item(0)?.clientY ?? null;
       fingerDownRef.current = true;
@@ -6836,6 +6858,7 @@ export function useChatTimelineFollowLatch(
     retireEndWrites,
     retireReaderAnchorForMove,
     retireSmoothStep,
+    stopSpaceGlide,
     supersedePendingEndCorrection,
   ]);
 
