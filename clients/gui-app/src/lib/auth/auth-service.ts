@@ -1222,6 +1222,7 @@ export class AuthService
     readonly bearer: string;
     readonly era: AuthEra;
     readonly request: Promise<RegisteredHostList | null>;
+    readonly started: number | undefined;
   } | null = null;
   private currentProfile: AuthProfile | null = null;
   // The last confirmed owner survives a temporary withdrawal of the live
@@ -4752,6 +4753,58 @@ export class AuthService
     throw new Error("Couldn't reach Traycer to load your subscription.");
   }
 
+  /** The native request dispatched or joined for this current era and bearer. */
+  pendingNativeRead(era: AuthEra): number | undefined {
+    if (!this.runnerHost.nativeHostListings || this.disposed) return undefined;
+    const bearer = this.cloudBearer();
+    const live = this.currentAuthEra();
+    const inFlight = this.registeredHostsInFlight;
+    if (
+      bearer === null ||
+      live.identity !== era.identity ||
+      live.credentialGeneration !== era.credentialGeneration ||
+      inFlight === null ||
+      inFlight.bearer !== bearer ||
+      inFlight.era.identity !== era.identity ||
+      inFlight.era.credentialGeneration !== era.credentialGeneration
+    ) {
+      return undefined;
+    }
+    return inFlight.started;
+  }
+
+  currentNativeListing() {
+    const bearer = this.cloudBearer();
+    const { identity } = this.currentAuthEra();
+    if (this.disposed || identity === null || bearer === null) return null;
+    return (
+      this.runnerHost.nativeHostListings?.current(identity, bearer) ?? null
+    );
+  }
+
+  private deliveredListing(
+    response: RegisteredHostList | null,
+    era: AuthEra,
+    started: number | undefined,
+  ): RegisteredHostList | null {
+    if (
+      !this.runnerHost.nativeHostListings ||
+      started === undefined ||
+      response === null
+    )
+      return response;
+    const live = this.currentAuthEra();
+    if (
+      this.disposed ||
+      era.identity !== live.identity ||
+      era.credentialGeneration !== live.credentialGeneration ||
+      this.cloudBearer() === null
+    )
+      throw new SupersededAuthEraError();
+    const current = this.currentNativeListing();
+    return current && current.read >= started ? current.response : response;
+  }
+
   /**
    * Fetches the signed-in user's host registry + live status via the runner
    * host (`GET /api/v3/hosts`, run in Electron main for CORS). Mirrors
@@ -4861,19 +4914,42 @@ export class AuthService
         "join",
         1,
       );
-      return inFlight.request;
+      return this.deliveredListing(
+        await inFlight.request,
+        era,
+        inFlight.started,
+      );
     }
+    const dispatched = this.dispatchRegisteredHosts(bearer, era, trigger);
+    this.registeredHostsInFlight = dispatched;
+    try {
+      return this.deliveredListing(
+        await dispatched.request,
+        era,
+        dispatched.started,
+      );
+    } finally {
+      this.releaseRegisteredHostsSlot(dispatched.request);
+    }
+  }
+
+  private dispatchRegisteredHosts(
+    bearer: string,
+    era: AuthEra,
+    trigger: DirectoryRead | void,
+  ) {
+    const before = this.runnerHost.nativeHostListings?.started();
     const request = this.performFetchRegisteredHosts(
       bearer,
       era,
       trigger ?? "registry-directory:reconcile",
     );
-    this.registeredHostsInFlight = { bearer, era, request };
-    try {
-      return await request;
-    } finally {
-      this.releaseRegisteredHostsSlot(request);
-    }
+    const after = this.runnerHost.nativeHostListings?.started();
+    const started =
+      before !== undefined && after !== undefined && after > before
+        ? before + 1
+        : undefined;
+    return { bearer, era, request, started };
   }
 
   /**
@@ -4921,6 +4997,7 @@ export class AuthService
       );
     };
     if (!current()) throw new SupersededAuthEraError();
+    if (this.runnerHost.nativeHostListings) return result.response;
     const pinned = await applyHostKeyPinsGuarded(
       result.response.hosts,
       current,

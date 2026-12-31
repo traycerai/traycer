@@ -1181,6 +1181,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    */
   refreshHostFleet(): Promise<FleetRefreshOutcome>;
 
+  /** Native in-process directory feed. Desktop pushes and dev loopback have separate lifetimes. */
+  readonly nativeHostListings?: NativeHostListings | undefined;
+
   /**
    * Whether the selection authority's fleet already stands on THIS listing:
    * the very response object this runner host's own `listRegisteredHosts`
@@ -1699,6 +1702,15 @@ export type FleetRefreshOutcome =
   | { readonly kind: "published" }
   | { readonly kind: "unavailable" }
   | { readonly kind: "superseded" };
+
+export interface NativeHostListings {
+  started(): number;
+  current(
+    identity: string,
+    bearer: string,
+  ): { readonly read: number; readonly response: HostListResponse } | null;
+  subscribe(stage: () => (() => void) | null): () => void;
+}
 
 /**
  * One shell-owned registry read, delivered to a consumer that would otherwise

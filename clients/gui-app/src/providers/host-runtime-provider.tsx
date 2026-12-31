@@ -652,7 +652,8 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           }
           // Not awaited: only a key check stands before the rows, and a listing
           // that lands first wins.
-          void seedRememberedHosts(auth, runnerHost, directory);
+          if (!runnerHost.nativeHostListings)
+            void seedRememberedHosts(auth, runnerHost, directory);
           phase = "runtime.start";
           activeRuntime.start();
           // AFTER `runtime.start()`: the runtime installs the connection
