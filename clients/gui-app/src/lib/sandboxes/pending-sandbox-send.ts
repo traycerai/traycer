@@ -180,6 +180,7 @@ import {
   placementPickedSince,
   type ReturnedSandbox,
 } from "@/lib/sandboxes/returned-sandbox";
+import { stagedCreateOrigin } from "@/lib/sandboxes/returned-sandbox-target";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { isOpencodeFamilyHarness } from "@/lib/chat/opencode-line";
@@ -2485,16 +2486,14 @@ export type ReturnedSandboxPick =
       readonly target: Extract<StagedSandboxTarget, { kind: "existing" }>;
     };
 
-/** Only an unanswered create carries its original task back to Drafts. */
+/** Only an unanswered create carries what it was sent with back to Drafts. */
 export function returnedDestination(
   pick: ReturnedSandboxPick,
 ): ReturnedSandbox {
   return {
     target: pick.target,
     clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null,
-    ...(pick.kind === "stage" && pick.createTaskId !== undefined
-      ? { createTaskId: pick.createTaskId }
-      : {}),
+    ...(pick.kind === "stage" ? stagedCreateOrigin(pick) : {}),
   };
 }
 
@@ -2598,9 +2597,7 @@ export function stagedSandboxDestination(
     return {
       target,
       clientRequestId,
-      ...(clientRequestId !== null && stage.createTaskId !== undefined
-        ? { createTaskId: stage.createTaskId }
-        : {}),
+      ...(clientRequestId === null ? {} : stagedCreateOrigin(stage)),
     };
   }
   return {

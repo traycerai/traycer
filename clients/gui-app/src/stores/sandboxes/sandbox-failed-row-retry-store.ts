@@ -1,18 +1,23 @@
 import { v4 as uuidv4, v5 as uuidv5 } from "uuid";
 import { create } from "zustand";
 import { z } from "zod";
+import {
+  accountContextSchema,
+  type AccountContext,
+} from "@traycer/protocol/common/schemas";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
+import { readSandboxCreateAccount } from "@/lib/sandboxes/sandbox-create-account";
 
 const STORAGE_PREFIX = `${persistKey(STORE_KEYS.sandboxFailedRowRetry)}:`;
 const MAX_ATTEMPTS = 200;
 const attemptSchema = z.object({
   attempt: z.number().int().nonnegative(),
   writtenAt: z.number(),
+  /** The account the attempt's create names; absent until it is first sent. */
+  account: accountContextSchema.optional().catch(undefined),
 });
 
-function parseAttempt(
-  raw: string,
-): { attempt: number; writtenAt: number } | null {
+function parseAttempt(raw: string): z.infer<typeof attemptSchema> | null {
   try {
     const parsed = attemptSchema.safeParse(JSON.parse(raw));
     return parsed.success ? parsed.data : null;
@@ -21,11 +26,17 @@ function parseAttempt(
   }
 }
 
-function readAttempt(key: string): number | null {
+interface StoredAttempt {
+  readonly attempt: number;
+  readonly account: AccountContext | undefined;
+}
+
+/** `null` where storage cannot be read. */
+function readAttempt(key: string): StoredAttempt | null {
   try {
     const raw = localStorage.getItem(key);
-    if (raw === null) return 0;
-    return parseAttempt(raw)?.attempt ?? 0;
+    const stored = raw === null ? null : parseAttempt(raw);
+    return { attempt: stored?.attempt ?? 0, account: stored?.account };
   } catch {
     return null;
   }
@@ -51,15 +62,15 @@ function trimAttempts(): void {
   }
 }
 
-function writeAttempt(key: string, attempt: number): void {
+function writeAttempt(key: string, written: StoredAttempt): void {
   try {
     localStorage.setItem(
       key,
-      JSON.stringify({ attempt, writtenAt: Date.now() }),
+      JSON.stringify({ ...written, writtenAt: Date.now() }),
     );
     trimAttempts();
   } catch {
-    // The known attempt remains available in this window.
+    // The known attempt and its account remain available in this window.
   }
 }
 
@@ -69,12 +80,23 @@ interface SandboxFailedRowRetry {
   readonly attempt: number;
 }
 
+/** What one press of Retry sends. */
+interface SandboxFailedRowClaim {
+  readonly key: string;
+  /** Who pays, the same on every press that sends `key`. */
+  readonly account: AccountContext;
+}
+
 interface SandboxFailedRowRetryState {
   readonly byAccountAndRow: Readonly<
     Partial<Record<string, SandboxFailedRowRetry>>
   >;
   readonly fallbackAttempts: Readonly<Partial<Record<string, number>>>;
-  readonly claim: (accountAndRow: string | null) => string | null;
+  /** Each request key's account, for storage that cannot hold it. */
+  readonly fallbackAccounts: Readonly<Partial<Record<string, AccountContext>>>;
+  readonly claim: (
+    accountAndRow: string | null,
+  ) => SandboxFailedRowClaim | null;
   readonly settle: (
     accountAndRow: string | null,
     requestKey: string,
@@ -84,32 +106,42 @@ interface SandboxFailedRowRetryState {
 
 /**
  * The in-flight guard is local to a window; the attempt is read from shared
- * storage at each press so the same failed row names the same create.
+ * storage at each press so the same failed row names the same create, and the
+ * same account to pay for it.
  */
 export const useSandboxFailedRowRetryStore =
   create<SandboxFailedRowRetryState>()((set, get) => ({
     byAccountAndRow: {},
     fallbackAttempts: {},
+    fallbackAccounts: {},
     claim: (accountAndRow) => {
-      if (accountAndRow === null) return uuidv4();
+      if (accountAndRow === null)
+        return { key: uuidv4(), account: readSandboxCreateAccount() };
       const existing = get().byAccountAndRow[accountAndRow];
       if (existing?.inFlight === true) return null;
       const id = rowKey(accountAndRow);
       const stored = readAttempt(id);
       const attempt = Math.max(
-        stored ?? 0,
+        stored?.attempt ?? 0,
         get().fallbackAttempts[accountAndRow] ?? 0,
       );
-      if (stored !== null && attempt > stored) writeAttempt(id, attempt);
       const requestKey = uuidv5(
         `sandbox-failed-row-retry:${id}:${attempt}`,
         uuidv5.URL,
       );
+      const named = stored?.attempt === attempt ? stored.account : undefined;
+      const account =
+        named ??
+        get().fallbackAccounts[requestKey] ??
+        readSandboxCreateAccount();
+      if (stored !== null && named === undefined)
+        writeAttempt(id, { attempt, account });
       set((state) => ({
         byAccountAndRow: {
           ...state.byAccountAndRow,
           [accountAndRow]: { key: requestKey, inFlight: true, attempt },
         },
+        fallbackAccounts: { ...state.fallbackAccounts, [requestKey]: account },
         ...(attempt > 0
           ? {
               fallbackAttempts: {
@@ -119,7 +151,7 @@ export const useSandboxFailedRowRetryStore =
             }
           : {}),
       }));
-      return requestKey;
+      return { key: requestKey, account };
     },
     settle: (accountAndRow, requestKey, clearKey) => {
       if (accountAndRow === null) return;
@@ -131,11 +163,16 @@ export const useSandboxFailedRowRetryStore =
           const id = rowKey(accountAndRow);
           const previous = readAttempt(id);
           const attempt = Math.max(
-            previous ?? 0,
+            previous?.attempt ?? 0,
             current.attempt + 1,
             fallbackAttempts[accountAndRow] ?? 0,
           );
-          if (previous !== null) writeAttempt(id, attempt);
+          if (previous !== null)
+            writeAttempt(id, {
+              attempt,
+              account:
+                previous.attempt === attempt ? previous.account : undefined,
+            });
           fallbackAttempts[accountAndRow] = attempt;
         }
         const next = { ...state.byAccountAndRow };

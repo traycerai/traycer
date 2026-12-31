@@ -1182,7 +1182,12 @@ function declineTerminalPress(
     return;
   useStagedSandboxStore.getState().report(surfaceKey, {
     phase: "staged",
-    clientRequestId: unproven ? clientRequestId : before.clientRequestId,
+    ...(unproven
+      ? { clientRequestId }
+      : {
+          clientRequestId: before.clientRequestId,
+          createAccount: before.createAccount,
+        }),
     failure: {
       kind: "refused",
       message: couldntStartLine(before.target.name),
@@ -1320,6 +1325,7 @@ async function startTarget(
     environmentId,
     taskId,
     clientRequestId,
+    readStagedSandbox(surfaceKey)?.createAccount,
   );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
   const pendingId = pendingSendIdOfSurfaceKey(surfaceKey);

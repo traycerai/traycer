@@ -10,6 +10,7 @@ import {
   takeReturnedSandboxRestored,
   type StoredReturnedSandbox,
 } from "@/lib/sandboxes/returned-sandbox";
+import { stagedCreateOrigin } from "@/lib/sandboxes/returned-sandbox-target";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readTerminalRequest,
@@ -299,9 +300,7 @@ function useReturnedSandboxStage(
       staged.report(surfaceKey, {
         clientRequestId: returned.clientRequestId,
         keptCreateRequestId: returned.clientRequestId,
-        ...(returned.createTaskId === undefined
-          ? {}
-          : { createTaskId: returned.createTaskId }),
+        ...stagedCreateOrigin(returned),
       });
     markReturnedSandboxRestored(surfaceKey, returned);
   }, [read, returned, setup, surfaceKey, teardowns]);

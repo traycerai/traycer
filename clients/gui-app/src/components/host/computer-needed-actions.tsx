@@ -1,5 +1,6 @@
 import { invalidateListAfterMutation } from "@/lib/list-reads";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { ReactNode } from "react";
 import {
   useMutation,
@@ -76,6 +77,7 @@ import {
   shapeNotOfferedLine,
 } from "@/lib/sandboxes/sandbox-strings";
 import { createFailure } from "@/lib/sandboxes/staged-sandbox-run";
+import { readSandboxCreateAccount } from "@/lib/sandboxes/sandbox-create-account";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { finishPoolSandboxStart } from "@/lib/sandboxes/pool-sandbox-start";
 import {
@@ -207,6 +209,8 @@ function watchSandboxPlacement(
 interface PressGuard {
   readonly destination: PlacementWatch | null;
   readonly clientRequestId: string;
+  /** Who pays for a sandbox of the person's own. */
+  readonly account: AccountContext;
   readonly operation: EnvironmentCloud;
   /** The press's sign-in and account preferences are both still the live ones. */
   readonly current: () => boolean;
@@ -378,6 +382,7 @@ function StartSandbox(props: {
         environmentId,
         null,
         guard.clientRequestId,
+        configuration.kind === "personal" ? guard.account : undefined,
       );
       const result = await create
         .mutateAsync({
@@ -480,6 +485,7 @@ function StartSandbox(props: {
     return startAfterRead(row, {
       destination,
       clientRequestId: uuidv4(),
+      account: readSandboxCreateAccount(),
       operation,
       current: () =>
         operation.onOriginSignIn() && accountWriteLifetimeCurrent(lifetime),

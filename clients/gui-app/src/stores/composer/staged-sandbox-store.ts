@@ -1,5 +1,7 @@
 import { jsonValuesEqual, storedJsonEquals } from "@/lib/json-values-equal";
 import type { StoredReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
+import type { StagedCreateOrigin } from "@/lib/sandboxes/returned-sandbox-target";
+import { readSandboxCreateAccount } from "@/lib/sandboxes/sandbox-create-account";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   isTaskTerminalSurface,
@@ -170,7 +172,7 @@ export interface StagedChatLaunch {
   readonly historyOverride: RunHistoryOverride | undefined;
 }
 
-export interface StagedSandbox {
+export interface StagedSandbox extends StagedCreateOrigin {
   /** Preparation before Send only places the draft and its workspace. */
   readonly draftStart?: boolean;
   /** Account that owns a persisted pending-send stage. */
@@ -196,8 +198,6 @@ export interface StagedSandbox {
    * server answers with the same row. `null` before the first send.
    */
   readonly clientRequestId: string | null;
-  /** A draft create predates Send. An explicit null means no task existed. */
-  readonly createTaskId?: string | null;
   /** A returned or moved draft keeps the earlier sandbox create. */
   readonly keptCreateRequestId?: string;
   /**
@@ -358,6 +358,7 @@ interface StagedSandboxStoreState {
         | "phase"
         | "clientRequestId"
         | "createTaskId"
+        | "createAccount"
         | "keptCreateRequestId"
         | "ownerId"
         | "createdSandboxId"
@@ -638,18 +639,34 @@ function withStage(
   return { ...bySurface, [surfaceKey]: next };
 }
 
-/** Keep the original task only as long as the create key it describes. */
+/** Keep what a create was sent with only as long as the key it describes. */
 function stageForCreateKey(
   stage: StagedSandbox,
   surfaceKey: string,
   key: string,
 ): StagedSandbox {
   if (stage.clientRequestId === key) return stage;
-  if (preparingDraft(stage))
-    return { ...stage, createTaskId: newBotTaskOfStage(surfaceKey) };
-  if (stage.createTaskId === undefined) return stage;
-  const { createTaskId: _previous, ...rest } = stage;
+  return {
+    ...withoutCreateOrigin(stage),
+    ...(preparingDraft(stage)
+      ? { createTaskId: newBotTaskOfStage(surfaceKey) }
+      : {}),
+    ...newCreateAccount(stage.target),
+  };
+}
+
+function withoutCreateOrigin(stage: StagedSandbox): StagedSandbox {
+  const { createTaskId: _task, createAccount: _account, ...rest } = stage;
   return rest;
+}
+
+/** Who a key minted now asks to pay. A team's sandbox is its team's to pay. */
+function newCreateAccount(
+  target: StagedSandboxTarget,
+): Pick<StagedCreateOrigin, "createAccount"> {
+  return target.kind === "new" && target.configuration.kind === "personal"
+    ? { createAccount: readSandboxCreateAccount() }
+    : {};
 }
 
 function freshStage(target: StagedSandboxTarget): StagedSandbox {
@@ -1055,7 +1072,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
               return { ...stage, phase: "staged", failure: null };
             }
             return {
-              ...stage,
+              ...withoutCreateOrigin(stage),
               phase: "staged",
               clientRequestId: null,
               createAttempt: null,
@@ -1396,6 +1413,9 @@ export function handOverStagedSandbox(input: {
         ...stage,
         ...(patch.ownerId !== stage.ownerId ? { chatLaunch: null } : {}),
         ...patch,
+        ...(patch.clientRequestId === stage.clientRequestId
+          ? {}
+          : newCreateAccount(stage.target)),
         ...(stage.draftStart === true ? { draftStart: false } : {}),
         userId,
       };
@@ -1681,6 +1701,7 @@ export function admitTerminalPress(
   useStagedSandboxStore.getState().report(press.surfaceKey, {
     clientRequestId: saved.clientRequestId,
     keptCreateRequestId: saved.clientRequestId,
+    createAccount: saved.createAccount,
   });
   return "adopted";
 }
@@ -1737,7 +1758,13 @@ export async function saveTerminalRequest(input: {
   }
   if (saved !== null && saved.clientRequestId !== before.clientRequestId)
     return "conflict";
-  const request = { target: before.target, clientRequestId, userId };
+  const createAccount = readStagedSandbox(surfaceKey)?.createAccount;
+  const request: StoredReturnedSandbox = {
+    target: before.target,
+    clientRequestId,
+    ...(createAccount === undefined ? {} : { createAccount }),
+    userId,
+  };
   // Marked first: a Cancel while the write waits for its lock removes it.
   installedTerminalRequests.set(surfaceKey, { userId, anchor, request });
   const written = await swapTerminalRequestIf({

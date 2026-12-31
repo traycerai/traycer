@@ -1,4 +1,9 @@
-import { parseStagedTarget } from "./returned-sandbox-target";
+import {
+  parseStagedCreateOrigin,
+  parseStagedTarget,
+  stagedCreateOrigin,
+  type StagedCreateOrigin,
+} from "./returned-sandbox-target";
 export { parseStagedTarget } from "./returned-sandbox-target";
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -13,11 +18,9 @@ import type {
  * the draft's Send goes there even after a reload. `clientRequestId` is a
  * create the server may have accepted, named again rather than billed twice.
  */
-export interface ReturnedSandbox {
+export interface ReturnedSandbox extends StagedCreateOrigin {
   readonly target: StagedSandboxTarget;
   readonly clientRequestId: string | null;
-  /** Omitted on legacy keys. Null is the original pre-task create. */
-  readonly createTaskId?: string | null;
 }
 
 /**
@@ -40,9 +43,7 @@ export function storeReturnedSandbox(
   return {
     target: returned.target,
     clientRequestId: returned.clientRequestId,
-    ...(returned.createTaskId === undefined
-      ? {}
-      : { createTaskId: returned.createTaskId }),
+    ...stagedCreateOrigin(returned),
     userId:
       "userId" in returned
         ? returned.userId
@@ -193,6 +194,9 @@ export function returnedSandboxToJson(
     ...(returned.createTaskId === undefined
       ? {}
       : { createTaskId: returned.createTaskId }),
+    ...(returned.createAccount === undefined
+      ? {}
+      : { createAccount: { ...returned.createAccount } }),
     userId: returned.userId,
   };
 }
@@ -237,19 +241,18 @@ export function parseReturnedSandbox(
   if (!isRecord(value)) return null;
   const target = parseStagedTarget(value.target);
   if (target === null) return null;
-  const { createTaskId } = value;
+  const origin = parseStagedCreateOrigin(value);
   if (
-    createTaskId !== undefined &&
-    (target.kind !== "new" ||
-      typeof value.clientRequestId !== "string" ||
-      value.clientRequestId.trim() === "" ||
-      (createTaskId !== null &&
-        (typeof createTaskId !== "string" || createTaskId.trim() === "")))
+    origin === null ||
+    (Object.keys(origin).length > 0 &&
+      (target.kind !== "new" ||
+        typeof value.clientRequestId !== "string" ||
+        value.clientRequestId.trim() === ""))
   )
     return null;
   return {
     target,
-    ...(createTaskId === undefined ? {} : { createTaskId }),
+    ...origin,
     clientRequestId:
       typeof value.clientRequestId === "string" ? value.clientRequestId : null,
     userId: typeof value.userId === "string" ? value.userId : null,

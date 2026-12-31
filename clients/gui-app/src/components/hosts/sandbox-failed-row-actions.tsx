@@ -312,10 +312,9 @@ export function SandboxFailedRow(
     if (configuration === null || actions.primary !== "retry" || busy) return;
     if (failedRowRetryScope(signedInUserId(), summary.id) !== accountAndRow)
       return;
-    const requestKey = useSandboxFailedRowRetryStore
-      .getState()
-      .claim(accountAndRow);
-    if (requestKey === null) return;
+    const claim = useSandboxFailedRowRetryStore.getState().claim(accountAndRow);
+    if (claim === null) return;
+    const { key: requestKey, account } = claim;
     await sendClaimedRetry(
       () =>
         create.mutateAsync({
@@ -335,6 +334,9 @@ export function SandboxFailedRow(
             destroyAfterRestingMinutes: summary.destroyAfterRestingMinutes ?? 0,
             createdByTaskId: null,
             clientRequestId: requestKey,
+            ...(configuration.kind === "personal"
+              ? { accountContext: account }
+              : {}),
           },
           teamName:
             configuration.kind === "team" ? configuration.teamName : null,
