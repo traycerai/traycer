@@ -118,7 +118,18 @@ export function HostSwitcherNewSandbox(props: {
           }}
         >
           <Plus className={HOST_PICKER_ACTION_ICON} aria-hidden />
-          <span className="min-w-0 flex-1 truncate">{row.label}</span>
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate">{row.label}</span>
+            {row.payer === null ? null : (
+              // The sub-line below ends in it.
+              <span
+                aria-hidden
+                className="truncate text-ui-xs text-muted-foreground"
+              >
+                {row.payer}
+              </span>
+            )}
+          </span>
           <span className="sr-only">{row.subLine}</span>
           {picked ? <Check className="size-4 shrink-0" aria-hidden /> : null}
         </button>

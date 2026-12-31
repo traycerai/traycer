@@ -217,6 +217,7 @@ export function newRowPresentation(
         catalogueState === "loading"
           ? "Loading sizes and regions…"
           : SANDBOX_SIZES_NOT_LOADED,
+      payer: null,
       terms: [],
       configuration: copy,
       disabled: catalogueState === "loading",
@@ -227,6 +228,7 @@ export function newRowPresentation(
       configurationKey: stageConfigurationKey(facts.configuration),
       label: head,
       subLine: SANDBOXES_CANT_BE_CREATED,
+      payer: null,
       terms: [],
       configuration: copy,
       disabled: true,
@@ -255,10 +257,17 @@ export function newRowPresentation(
     configurationKey: stageConfigurationKey(facts.configuration),
     label: facts.needsCredits ? `${head} · ${NEEDS_CREDITS}` : head,
     subLine: parts.join(" · "),
+    payer: newRowPayerLine(facts),
     terms,
     configuration: copy,
     disabled: false,
   };
+}
+
+/** `Paid by Acme`, `Uses your credits`: who pays, said beside the control. */
+export function newRowPayerLine(facts: NewRowFacts): string {
+  const { clause } = newRowPayer(facts);
+  return `${clause.charAt(0).toUpperCase()}${clause.slice(1)}`;
 }
 
 function newRowPayer(facts: NewRowFacts): {

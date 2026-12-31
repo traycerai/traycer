@@ -107,6 +107,7 @@ import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import {
   catalogueStateOf,
   newRowFacts,
+  newRowPayerLine,
   newRowPresentation,
   type NewRowFacts,
 } from "@/components/composer/new-sandbox-rows";
@@ -518,48 +519,63 @@ function StartSandbox(props: {
       onStart={(row) => void pressStart(row)}
     />
   );
-  if (placement === null) return primaryButton;
+  const payer =
+    primary === undefined || primary.uncreatable ? null : (
+      <span className="min-w-0 text-ui-xs wrap-anywhere text-muted-foreground">
+        {newRowPayerLine(primary)}
+      </span>
+    );
+  if (placement === null)
+    return (
+      <>
+        {primaryButton}
+        {payer}
+      </>
+    );
 
   return (
-    <div className="inline-flex">
-      {primaryButton}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            size={props.arrowSize}
-            className="rounded-l-none"
-            aria-label="Host: none selected"
-            disabled={pending || primary === undefined}
+    <>
+      <div className="inline-flex">
+        {primaryButton}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              size={props.arrowSize}
+              className="rounded-l-none"
+              aria-label="Host: none selected"
+              disabled={pending || primary === undefined}
+            >
+              <ChevronDown aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="start"
+            className="w-max min-w-0 max-w-[var(--radix-dropdown-menu-content-available-width)]"
           >
-            <ChevronDown aria-hidden />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="start"
-          className="w-max min-w-0 max-w-[var(--radix-dropdown-menu-content-available-width)]"
-        >
-          {rows.map((row) => {
-            const presentation = newRowPresentation(row, catalogueState);
-            return (
-              <DropdownMenuItem
-                key={presentation.configurationKey}
-                disabled={presentation.disabled}
-                onSelect={() => void pressStart(row)}
-              >
-                <Plus aria-hidden />
-                <span className="flex min-w-0 flex-col whitespace-normal">
-                  <span>{presentation.label}</span>
-                  <span className="text-ui-xs text-muted-foreground">
-                    {presentation.subLine}
+            {rows.map((row) => {
+              const presentation = newRowPresentation(row, catalogueState);
+              return (
+                <DropdownMenuItem
+                  key={presentation.configurationKey}
+                  disabled={presentation.disabled}
+                  onSelect={() => void pressStart(row)}
+                >
+                  <Plus aria-hidden />
+                  <span className="flex min-w-0 flex-col whitespace-normal">
+                    <span>{presentation.label}</span>
+                    <span className="text-ui-xs text-muted-foreground">
+                      {presentation.subLine}
+                    </span>
                   </span>
-                </span>
-              </DropdownMenuItem>
-            );
-          })}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
+                </DropdownMenuItem>
+              );
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      {payer}
+    </>
   );
 }
 

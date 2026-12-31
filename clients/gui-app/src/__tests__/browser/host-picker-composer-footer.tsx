@@ -69,6 +69,7 @@ export function Fixture(): ReactElement {
                 label: "New Acme sandbox",
                 subLine:
                   "Linux · 2 vCPU · 4 GB, grows to 16 vCPU · 64 GB · $0.14–$1.44 an hour while awake · uses Acme's credits",
+                payer: "Uses Acme's credits",
                 terms: [
                   ["System", "Linux"],
                   ["Size", "2 vCPU · 4 GB, grows to 16 vCPU · 64 GB RAM"],
@@ -82,6 +83,7 @@ export function Fixture(): ReactElement {
                 configurationKey: "personal",
                 label: "New Personal sandbox",
                 subLine: "2 vCPU · 4 GB · $0.12/h · uses your credits",
+                payer: "Uses your credits",
                 terms: [
                   ["Size", "2 vCPU · 4 GB RAM"],
                   ["Paid from", "Your credits"],
