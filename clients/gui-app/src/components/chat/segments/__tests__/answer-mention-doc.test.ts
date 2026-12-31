@@ -51,9 +51,24 @@ describe("answerMentionDoc", () => {
   );
 
   it("leaves other @ words as text", () => {
-    const text = "ask @priya about @scope/pkg, mail a@b.com or @ me";
+    const text =
+      "ask @priya about @scope/pkg and @/lib/utils, mail a@b.com or @ me";
     expect(answerMentionDoc(text, NO_TASK_TITLES)).toBeNull();
     expect(drawnAnswerText(text)).toBe(text);
+  });
+
+  it.each([
+    ["@epic:task-1's owner", "@epic:task-1"],
+    ["@epic:task-1—done", "@epic:task-1"],
+    ["@chat:task-1/chat-1’s plan", "@chat:task-1/chat-1"],
+    ["@git:branch:feat/chips's tip", "@git:branch:feat/chips"],
+  ])("ends the reference in %s where its text starts", (text, token) => {
+    const [mention, ...rest] =
+      answerMentionDoc(text, NO_TASK_TITLES)?.content?.[0].content ?? [];
+    expect(mention.attrs?.path).toBe(token.slice(1));
+    expect(rest.map((node) => node.text).join("")).toBe(
+      text.slice(token.length),
+    );
   });
 
   it("names an open browser tab by its title", () => {

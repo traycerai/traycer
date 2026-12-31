@@ -13,12 +13,12 @@ import {
   unnamedTaskIds,
 } from "@/components/chat/segments/answer-mention-doc";
 import { useTaskTitles } from "@/components/settings/panels/use-worktree-task-titles";
+import { subscribeToMentionNames } from "@/hooks/composer/use-mention-names-in-text";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { subscribeToBrowserSessionsCoordinators } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { subscribeToCloudTaskListCaches } from "@/lib/cloud-epic-tasks-query/cache";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { queryClient } from "@/lib/query-client";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -97,7 +97,7 @@ function useAnswerMentionDoc(
       if (!mentions) return () => undefined;
       const stops = [
         subscribeToBrowserSessionsCoordinators(listener),
-        getOpenEpicRegistry().subscribe(listener),
+        subscribeToMentionNames(text, listener),
         ...(userId === null
           ? []
           : [
@@ -112,7 +112,7 @@ function useAnswerMentionDoc(
         for (const stop of stops) stop();
       };
     },
-    [mentions, userId],
+    [mentions, text, userId],
   );
   const heldRef = useRef<{
     readonly key: string;

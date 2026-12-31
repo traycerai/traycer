@@ -56,8 +56,18 @@ export function unnamedTaskIds(doc: JsonContent): ReadonlyArray<string> {
   return (doc.content ?? []).flatMap(unnamedTaskIds);
 }
 
-/** A sentence's punctuation after a reference, which is no part of it. */
-const CLOSING_PUNCTUATION = /[.,;:!?)\]}'"]+$/u;
+/** A possessive and a sentence's punctuation after a reference, no part of it. */
+const CLOSING_TEXT = /(?:['’]s)?[.,;:!?)\]}'"’”]*$/u;
+
+/** A record's reference, which ends with its id's characters. */
+const RECORD_REFERENCE =
+  /^(?:(?:epic|bot|browser-tab):|(?:chat|terminal-agent|terminal|spec|ticket|story|review|html|canvas|file-artifact):[\w.-]+\/)[\w.-]+/u;
+
+/** The reference `word` starts with, without the text written right after it. */
+function referenceIn(word: string): string {
+  const record = RECORD_REFERENCE.exec(word)?.[0] ?? word;
+  return record.replace(CLOSING_TEXT, "");
+}
 
 function lineNodes(
   line: string,
@@ -74,7 +84,7 @@ function lineNodes(
           : segment.text;
       return textNodes(text);
     }
-    const path = segment.path.replace(CLOSING_PUNCTUATION, "");
+    const path = referenceIn(segment.path);
     const mention = mentionOf(path, taskTitles);
     if (mention === null) return textNodes(`@${segment.path}`);
     return [
@@ -123,10 +133,15 @@ function nameOf(path: string): string {
   return mentionNamesFromOpenTasks(`@${path}`, "kept").slice(1);
 }
 
-/** A path with folders in it, and not a package's scoped name (`@scope/pkg`). */
+/**
+ * A file's or folder's path, and not a package's name (`@scope/pkg`) or an
+ * import alias (`@/lib/utils`), which look like one with no extension.
+ */
 function isFilePath(path: string): boolean {
   return (
-    /^(?:\/|[A-Za-z]:[\\/])./u.test(path) || /\/(?:[^/]*\.[^/]+)?$/u.test(path)
+    /^(?:\/(?:home|Users|Volumes|root|tmp|private|var|opt|mnt|srv)\/|[A-Za-z]:[\\/])./u.test(
+      path,
+    ) || /\/(?:[^/]*\.[^/]+)?$/u.test(path)
   );
 }
 
@@ -202,11 +217,13 @@ function githubMention(path: string): MentionAttachment | null {
   };
 }
 
-/** A task's title as this window holds it: open here, listed, or looked up. */
+/**
+ * A task's title as this window holds it: open here, listed, or looked up. A
+ * task still opening has no title yet, so the next source answers for it.
+ */
 function windowTaskTitle(taskId: string): string | null {
-  if (getOpenEpicRegistry().peek(taskId) !== null) {
-    return nameOf(`epic:${taskId}`);
-  }
+  const open = getOpenEpicRegistry().peek(taskId)?.store.getState().epic.title;
+  if (open !== undefined && open.length > 0) return open;
   const userId = useAuthStore.getState().contextMetadata?.userId ?? null;
   if (userId === null) return null;
   const scope = { hostId: null, userId };
