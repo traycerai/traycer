@@ -45,7 +45,7 @@ export function fuzzyMatchNames<T>(
       tier: FUZZY_TIER_PREFIX,
     }));
   }
-  const folded = query.toLowerCase();
+  const folded = foldAligned(query);
   const scored: Array<{
     readonly match: FuzzyMatch<T>;
     readonly span: number;
@@ -96,7 +96,8 @@ function foldAligned(name: string): string {
       folded += lower + character.slice(lower.length);
     }
   }
-  return folded;
+  // Final sigma and medial sigma are the same letter for matching.
+  return folded.replaceAll("ς", "σ");
 }
 
 function matchName(name: string, foldedQuery: string): NameMatch | null {

@@ -150,7 +150,7 @@ export function useDiffClickToEdit(props: {
   }, []);
 
   const activate = useCallback(
-    (event: MouseEvent | PointerEvent, caret: DiffEditCaret): void => {
+    (event: MouseEvent | PointerEvent, getCaret: () => DiffEditCaret): void => {
       if (
         !propsRef.current.enabled ||
         attachedEditorRef.current !== null ||
@@ -158,7 +158,7 @@ export function useDiffClickToEdit(props: {
       ) {
         return;
       }
-      activateWithCaret(caret);
+      activateWithCaret(getCaret());
     },
     [activateWithCaret],
   );
@@ -182,15 +182,16 @@ export function useDiffClickToEdit(props: {
       onTokenEnter: preloadIfEnabled,
       onTokenClick: (token, event) => {
         seenTokenEventsRef.current?.add(event);
-        activate(event, {
+        activate(event, () => ({
           lineNumber: token.lineNumber,
           character: resolveTokenCaretCharacter({
             clientX: event.clientX,
+            clientY: event.clientY,
             lineCharEnd: token.lineCharEnd,
             lineCharStart: token.lineCharStart,
             tokenElement: token.tokenElement,
           }),
-        });
+        }));
       },
       onLineClick: (event) => {
         if (
@@ -199,13 +200,13 @@ export function useDiffClickToEdit(props: {
         ) {
           return;
         }
-        activate(event.event, {
+        activate(event.event, () => ({
           lineNumber: event.lineNumber,
           character: resolveLineCaretCharacter({
             clientX: event.event.clientX,
             lineElement: event.lineElement,
           }),
-        });
+        }));
       },
     };
   }, [activate, preloadIfEnabled, props.enabled]);
@@ -223,15 +224,16 @@ export function useDiffClickToEdit(props: {
       onTokenClick: (token, event) => {
         seenTokenEventsRef.current?.add(event);
         if (token.side !== "additions") return;
-        activate(event, {
+        activate(event, () => ({
           lineNumber: token.lineNumber,
           character: resolveTokenCaretCharacter({
             clientX: event.clientX,
+            clientY: event.clientY,
             lineCharEnd: token.lineCharEnd,
             lineCharStart: token.lineCharStart,
             tokenElement: token.tokenElement,
           }),
-        });
+        }));
       },
       onLineClick: (event) => {
         if (
@@ -241,13 +243,13 @@ export function useDiffClickToEdit(props: {
         ) {
           return;
         }
-        activate(event.event, {
+        activate(event.event, () => ({
           lineNumber: event.lineNumber,
           character: resolveLineCaretCharacter({
             clientX: event.event.clientX,
             lineElement: event.lineElement,
           }),
-        });
+        }));
       },
     };
   }, [activate, preloadIfEnabled, props.enabled]);

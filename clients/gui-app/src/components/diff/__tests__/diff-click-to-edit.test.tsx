@@ -103,6 +103,87 @@ describe("click-to-edit adapter", () => {
     });
   });
 
+  it("maps the same X on different rows of a wrapped token to separate carets", () => {
+    const activate = vi.fn<Activate>(() =>
+      Promise.resolve({ kind: "activated" }),
+    );
+    const { result } = renderAdapter(activate, vi.fn());
+    const tokenElement = document.createElement("span");
+    tokenElement.textContent = "abcdef";
+    const rows = [new DOMRect(0, 0, 30, 10), new DOMRect(0, 10, 30, 10)];
+    vi.spyOn(tokenElement, "getClientRects").mockReturnValue(
+      Object.assign(rows, { item: (index: number) => rows[index] ?? null }),
+    );
+    const bounds = new DOMRect(0, 0, 30, 20);
+    vi.spyOn(tokenElement, "getBoundingClientRect").mockReturnValue(bounds);
+    const measure = vi
+      .spyOn(Range.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Range) {
+        if (this.endOffset - this.startOffset > 1) return bounds;
+        return new DOMRect(
+          (this.startOffset % 3) * 10,
+          this.startOffset < 3 ? 0 : 10,
+          10,
+          10,
+        );
+      });
+    const token = {
+      type: "token" as const,
+      lineNumber: 7,
+      lineCharStart: 4,
+      lineCharEnd: 10,
+      tokenText: tokenElement.textContent,
+      tokenElement,
+    };
+    try {
+      act(() => {
+        result.current.fileOptions.onTokenClick?.(
+          token,
+          new PointerEvent("click", { clientX: 10, clientY: 5 }),
+        );
+        result.current.diffOptions.onTokenClick?.(
+          { ...token, side: "additions" },
+          new PointerEvent("click", { clientX: 10, clientY: 15 }),
+        );
+      });
+      expect(
+        activate.mock.calls.map(([request]) => request.caret.character),
+      ).toEqual([5, 8]);
+    } finally {
+      measure.mockRestore();
+    }
+  });
+
+  it("skips token measurements for modified clicks in files and diffs", () => {
+    const activate = vi.fn<Activate>(() =>
+      Promise.resolve({ kind: "activated" }),
+    );
+    const { result } = renderAdapter(activate, vi.fn());
+    const tokenElement = document.createElement("span");
+    tokenElement.textContent = "abc";
+    const measure = vi.spyOn(tokenElement, "getClientRects");
+    const token = {
+      type: "token" as const,
+      lineNumber: 1,
+      lineCharStart: 0,
+      lineCharEnd: 3,
+      tokenText: tokenElement.textContent,
+      tokenElement,
+    };
+    act(() => {
+      result.current.fileOptions.onTokenClick?.(
+        token,
+        new PointerEvent("click", { metaKey: true }),
+      );
+      result.current.diffOptions.onTokenClick?.(
+        { ...token, side: "additions" },
+        new PointerEvent("click", { ctrlKey: true }),
+      );
+    });
+    expect(measure).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+  });
+
   it("keeps old-side, gutter, modified, and non-primary clicks read-only", () => {
     const activate = vi.fn<Activate>(() =>
       Promise.resolve({ kind: "activated" }),
@@ -331,6 +412,7 @@ describe("click-to-edit adapter", () => {
         lineCharEnd: 7,
         tokenElement: token,
         clientX: 100,
+        clientY: 0,
       }),
     ).toBe(7);
     expect(

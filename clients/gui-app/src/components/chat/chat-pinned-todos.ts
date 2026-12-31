@@ -266,8 +266,17 @@ function hostAuthorityPinnedTodo(
   hostTaskItems: ReadonlyArray<SegmentTodoItem>,
   activeTurnId: string | null,
 ): DerivedPinnedTodo {
+  const isLive = (message: ChatMessageModel) =>
+    liveTurnSlice(message, activeTurnId);
+  const first = messages.findIndex(isLive);
+  const last = messages.findLastIndex(isLive);
   return derivePinnedTodo(
-    messages.filter((message) => liveTurnSlice(message, activeTurnId)),
+    messages.filter(
+      (message, index) =>
+        index >= first &&
+        index <= last &&
+        (message.role === "user" || isLive(message)),
+    ),
     {
       todo: hostTodo,
       taskItems: hostTaskItems,
