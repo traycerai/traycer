@@ -26,9 +26,9 @@ import type { CommandFn, CommandResult } from "../runner/runner";
 // apply/install/activation critical section, and nothing can install a new
 // host on the port between the SIGTERM and the check that it was released.
 //
-// Desktop treats a thrown CLI error as a failed repair. Unless release
-// is confirmed, throw E_HOST_PORT_KILL_FAILED, E_HOST_PORT_STILL_HELD
-// or E_HOST_PORT_RELEASE_UNVERIFIED.
+// After a signal attempt, report an unconfirmed release as a repair failure
+// so Desktop can distinguish it from success. Use E_HOST_PORT_KILL_FAILED,
+// E_HOST_PORT_STILL_HELD or E_HOST_PORT_RELEASE_UNVERIFIED.
 export interface HostFreePortArgs {
   readonly pid: number;
   readonly port: number;

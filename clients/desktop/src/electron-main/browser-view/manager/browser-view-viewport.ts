@@ -551,9 +551,9 @@ export class BrowserViewViewport {
   }
 
   /**
-   * Return the sender or "taken" to suppress a button event resent at the
-   * correct scale. Prefer known pressSender attribution because a moving
-   * pointer can miss a local press and coincide with an agent's.
+   * Return the sender or "taken" to suppress a button event held for replay
+   * at the correct scale or dropped with its press. Prefer a known pressSender
+   * since the pointer can miss a local press and coincide with an agent's.
    */
   takeGuestMouse(
     entry: BrowserViewEntry,

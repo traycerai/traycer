@@ -13,7 +13,9 @@
  *
  * Computed once on the host at block-build time (`agent-runtime-accumulator`)
  * and PERSISTED structured (`ToolCallBlock.inputDetail`); the raw harness input
- * is never stored.
+ * is not stored as a separate field here. Keep display values in full
+ * but skip top-level bulk fields such as file bodies and patches in the
+ * field list. Repeating them alongside diff cards bloats the transcript.
  */
 
 import type { ToolInputDetail } from "@traycer/protocol/persistence/epic/content-blocks";

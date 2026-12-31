@@ -806,7 +806,7 @@ describe("validateVersionedRpcRegistry (Zod-level compatibility)", () => {
 
   it("does not let the discriminator STAMP alone justify a major bump", () => {
     // Moving the discriminator stamp between valid tags leaves wire values
-    // unchanged. Metadata alone cannot justify a major.
+    // unchanged. The stamp alone cannot justify a major.
     const stampV10 = defineRpcContract({
       method: "stampOnly",
       schemaVersion: { major: 1, minor: 0 } as const,
@@ -1586,9 +1586,9 @@ describe("response-lane value-growth strictness", () => {
   });
 
   it("honours a declared discriminator whose arm groups SEVERAL tag values", () => {
-    // Inference cannot distinguish grouped tags from ordinary enums. The
-    // declared kind groups subagent and monitor even when a secondary literal
-    // moves.
+    // Inference skips multi-value enums. The declared kind still identifies
+    // the grouped arm, so changing its outcome must count as an edit
+    // even with projection gating.
     const groupedV10 = defineRpcContract({
       method: "declaredTagGrouped",
       schemaVersion: { major: 1, minor: 0 } as const,

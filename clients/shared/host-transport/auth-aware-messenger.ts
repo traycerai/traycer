@@ -27,8 +27,9 @@ import {
 
 /**
  * Reads the current bearer string for the retry gate, tolerating a released
- * or empty lease (whose `getBearerToken()` throws) by returning `null`.
- * A retry needs a readable bearer. Only sign-in rotation must change it.
+ * or empty lease (whose getBearerToken() throws) by returning null.
+ * A retry needs a readable bearer. Revalidators that handle host refusals
+ * can report a host token rotation without changing the sign-in bearer.
  */
 function readBearer(source: OpenFrameBearerSource): string | null {
   try {

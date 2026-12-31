@@ -170,8 +170,8 @@ describe.each([
     expect(v11.requestSchema.parse(sent)).toEqual(sent);
   });
 
-  // A missing `expected` signals a legacy caller. Defaulting it would
-  // imply consent to a position the caller never observed.
+  // Missing `expected` leaves dispatch unbound, as for legacy callers.
+  // A default would invent a position the caller never supplied.
   it("parses a 1.1 request WITHOUT `expected`, leaving the key absent rather than defaulted", () => {
     const parsed = v11.requestSchema.parse({
       attemptId: "attempt-1",

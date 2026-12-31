@@ -36,10 +36,9 @@ const sha256HexSchema = lazySchema(() => z.string().regex(/^[0-9a-f]{64}$/));
  *
  * ## Why this method exists at all
  *
- * New chats live in the store. The upgrade sweep removes published records
- * from the epic Y.Doc, so relying on its `chats` map alone loses tree rows,
- * rename and archive actions, and record-gated subscriptions. Combine the
- * host's registry rows with any remaining document entries.
+ * New chats live in the store. A document alone misses their tree rows,
+ * rename and archive actions, and record-gated subscriptions. Use the host
+ * list for registry rows and replicas.
  *
  * ## What a row is, and what it deliberately is not
  *
@@ -124,8 +123,8 @@ export type ChatRecordOrigin = z.infer<typeof chatRecordOriginSchema>;
  *
  * Freeze the shared row for `epic.listChatRecords@1.0` and
  * `host.chatRecords.subscribe@1.0`–`@1.2`. Extend each surface separately.
- * The `@1.2` list adds `docResident` and `head`, while the `@1.3` stream
- * adds only `head` because a delta cannot establish residency.
+ * The list adds docResident at 1.1 and head at 1.2. The 1.3 stream adds
+ * only head because a delta cannot establish residency.
  */
 export const chatRecordSummarySchema = lazySchema(() =>
   z.object({
@@ -218,10 +217,9 @@ export type ChatRecordSummary = z.infer<typeof chatRecordSummarySchema>;
 //
 // ## The failure it prevents
 //
-// `epic.state.subscribe` carries typed rows. Callers without a document
-// replica miss chats that exist only in the document unless the list
-// includes them. These include unswept entries and entries bound to a peer
-// that may still write them. Only the binding host may sweep those entries.
+// epic.state.subscribe carries typed rows. On hosts with unswept document
+// entries, clients without a document replica depend on the list to see
+// document-only chats, including those bound to another host.
 //
 // ## The gate is the CALLER'S DECLARATION, not its version
 //
@@ -344,8 +342,8 @@ export type ChatRecordSummaryV12 = z.infer<typeof chatRecordSummaryV12Schema>;
 //
 // ## The shape, and where the reasoning lives
 //
-// The client sends its stamp. The host replies with a `snapshot` using
-// `@1.2` rows or `unchanged` with a stamp and recency patches. See
+// The client sends its stamp. The host replies with a `snapshot` of the
+// negotiated rows or `unchanged` with a stamp and recency patches. See
 // `record-list-revision.ts` for the epoch and separate quiet-write counter.
 
 /**
@@ -1038,10 +1036,10 @@ export type ListChatRecordsResponseV116 = z.infer<
  *
  * ## Why the stream row does not carry `docResident`
  *
- * A delta can describe a document entry. Assuming registry residency would send
- * renames to a writer unable to address those entries. Keep `docResident`
- * list-only. For a new copy, `applyDelta` seeds it with `null` until the
- * list can fill it, even at the same revision.
+ * A delta does not say which store holds the chat. Keep docResident
+ * list-only so renames wait for a known registry row. For a new copy,
+ * applyDelta seeds it with null until the list can fill it, even at the
+ * same revision.
  *
  * `head` has the same optional-and-nullable meaning it has on the list row.
  */
@@ -1199,10 +1197,9 @@ export type ChatRecordSummaryStreamV116 = z.infer<
  *
  * ## Why a second read exists next to the row above
  *
- * The registry index holds every chat at once, so `runSettingsSummary`
- * carries just the harness id. Fetch full settings on demand for one chat
- * at a time, as when opening the sidebar hover card. This avoids reading
- * every chat's settings or materializing its transcript.
+ * Keep the registry index small. `runSettingsSummary` is just a harness id
+ * or null. This method fetches one chat's settings on demand without
+ * reading every chat's settings or materializing its transcript.
  *
  * ## `settings` is nullable, and the two nulls mean different things
  *
@@ -1318,9 +1315,9 @@ export type GetChatRunSettingsBatchResponseV22 = z.infer<
  *
  * ## No snapshot frame, no resume cursor - deliberately, at 1.0
  *
- * On connect or reconnect, read `epic.listChatRecords` before applying
- * revision-guarded deltas. Polling repairs missed changes. A resume cursor
- * would require a retained delta log.
+ * `epic.listChatRecords` supplies snapshots. Polling repairs gaps in the
+ * delta stream, including after reconnect. A resume cursor would require
+ * a retained delta log.
  *
  * ## Ordering and staleness
  *

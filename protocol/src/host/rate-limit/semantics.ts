@@ -275,8 +275,8 @@ export function rateLimitModelSlugIsAlias(modelSlug: string): boolean {
  * when any INFORMATIVE family token appears among the model's tokens: "Fable"
  * -> `claude-fable-5`, "opus" -> `opus[1m]`, "Claude Opus" -> `claude-opus-4-7`
  * but NOT `claude-fable-5`. Purely numeric family tokens are version noise and
- * provider-generic tokens match everything, so both are ignored except
- * that a shared Claude/GPT pool keeps the family token `claude`.
+ * provider-generic tokens can match unrelated families. Ignore both,
+ * except that a shared Claude/GPT pool keeps the family token `claude`.
  *
  * Every uncertain path INCLUDES the window - a family with no informative token
  * left, and a model that is only an unresolved alias. The asymmetry is

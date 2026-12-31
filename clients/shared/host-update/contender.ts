@@ -256,7 +256,8 @@ export async function readSupervisorRelaunchInstalledIdentityAt(
 
 /**
  * The compatibility bridge while legacy update execution remains selected.
- * Keep legacy execution separate from maintenance exemptions.
+ * Keep this route distinct from maintenance exemptions. Retire it when
+ * schema-v2 execution becomes eligible for that path.
  */
 export type UpdateContenderAdmission =
   | "legacy-update-shadow"
@@ -1461,8 +1462,9 @@ function dispositionFor(
     // no end state left for a resumed attempt to disagree about. Whatever the
     // holder would have done next, the delivered result is the same.
     //
-    // Desktop login-item removal alone leaves the install and record.
-    // Keep refusing that step or failed teardown could strand a park.
+    // Removing a login item alone leaves the install in place. Desktop uses
+    // lifecycle teardown here so it can check parked updates separately and
+    // advance the sequence after confirming exit.
     //
     // `host uninstall`, which removes the install tree the record describes
     // and discards the record with it.
@@ -1757,9 +1759,10 @@ export function parkedActivationMatchesInstall(
  *
  * ## The one pre-placement admission: the updater is dead
  *
- * The updater stops the host before writing applying. If it dies in
- * that window, the active record can still say preparing. The supervisor
- * exits successfully on stop, so automatic starts need a way to recover.
+ * A pre-swap stop can take the host down before the updater writes `applying`.
+ * If the updater dies then, the record can still say `preparing`. The
+ * supervisor exits successfully on stop, so automatic starts need a way to
+ * recover.
  *
  * The delivered-state argument above assumes a holder that resumes. When the
  * shared §1.5 derivation calls the record `interrupted` - no live holder AND

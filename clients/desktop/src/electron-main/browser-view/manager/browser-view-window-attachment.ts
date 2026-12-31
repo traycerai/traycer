@@ -58,9 +58,10 @@ export class BrowserViewWindowAttachment {
   }
 
   /**
-   * Watch the host renderer for reloads and crashes. Main retains tile
-   * visibility across resets, and even a window without tiles can own streams.
-   * Keep one listener set per window until close or disposal.
+   * Watch for host reloads and crashes. Main keeps desiredVisible on
+   * surviving entries until the renderer updates them. Even a window without
+   * tiles can own streams. Keep one listener set per window until close or
+   * disposal.
    */
   ensureResetListener(windowId: string): void {
     if (this.hostWindowResetListenersByWindowId.has(windowId)) return;

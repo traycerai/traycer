@@ -18,7 +18,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { rowRecordIds } from "@traycer/protocol/persistence/chat-transcript/read-range";
 
-// A shifted ordinal silently renders a neighbouring row’s body.
+// A shifted ordinal can select a neighbouring row's body.
 
 function textBlock(blockId: string, timestamp: number): ContentBlock {
   return {

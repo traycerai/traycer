@@ -111,7 +111,7 @@ export type RuntimeAccountingSettlement =
 export interface RuntimeWorkerBootstrap {
   readonly protocolVersion: number;
   /**
-   * The composition root needs the epic id before it can answer any frame.
+   * The composition root needs the epic id to create the runtime.
    * One worker serves one epic throughout its lifetime.
    */
   readonly epicId: string;
@@ -125,8 +125,8 @@ export interface RuntimeWorkerBootstrap {
    */
   readonly hostId: string;
   /**
-   * Distinguish log lines from different windows on the same epic. Each
-   * window has its own worker and durable store.
+   * The renderer uses the epic id as the stream proxy's log label.
+   * It cannot distinguish windows showing the same epic.
    */
   readonly windowLabel: string;
   /**
@@ -211,10 +211,10 @@ export type MainToWorkerEvent =
     }
   | {
       /**
-       * The worker owns hot-doc eviction. During synchronous reconciliation
-       * main reports zero reclaimed bytes and the last known protection
-       * breakdown to identify a deferral. Dispatch the eviction here so the
-       * next reconciliation sees the resulting settlements.
+       * Main flags a deferral before asking the worker to evict hot docs.
+       * It reports zero reclaimed bytes and the last known protection
+       * breakdown until the worker sends settlements. A refusal can return
+       * the same breakdown without the deferral flag.
        */
       readonly kind: "accounting/demote";
       readonly overBytes: number;
@@ -350,24 +350,23 @@ export type WorkerToMainEvent =
     }
   | {
       /**
-       * Refresh main's synchronous cache on every settlement, when the
-       * worker already knows the values changed.
+       * Refresh main's cache before applying each settlement because the
+       * settlement can trigger a synchronous reconciliation.
        */
       readonly kind: "accounting/settle";
       readonly settlement: RuntimeAccountingSettlement;
       readonly snapshot: RuntimeAccountingSnapshot;
     };
 
-// RuntimeCommandMap groups void commands under one event. The handler table
-// checks exhaustiveness and projections carry feedback.
+// RuntimeCommandMap groups void commands under one event. The dispatch
+// switch checks exhaustiveness and projections carry feedback. Keep
+// commands on the same FIFO postMessage channel as their frames. Record
+// and document changes feed one projector, so separate channels could
+// reorder the user's view without a type error.
 //
-// Keep commands on the same FIFO postMessage channel as the frames they
-// interleave with. Record and document changes feed one projector. Splitting
-// channels could reorder the user's view without a type error.
-//
-// Require a production caller for each command. The worker starts the runtime
-// after core installation and disposes it on shutdown. Detaching transport
-// leaves the replica alive.
+// Require a production caller for each command. The worker starts the
+// runtime after core installation and disposes it on shutdown. Detaching
+// transport leaves the replica alive.
 /** Renderer-confirmed results of this person's own writes, apart from the host stream's deltas. */
 export type ConfirmedChatMutation =
   | { readonly kind: "upsert"; readonly record: CompatibleChatRecordSummary }
@@ -630,8 +629,8 @@ export const RUNTIME_COMMAND_KINDS: readonly RuntimeCommandKind[] = Object.keys(
 );
 
 /**
- * Pair each mutation request with its response so the handler table checks
- * each kind without widening the mutation/apply call.
+ * Pair each mutation request with its response so the dispatch switch
+ * checks each kind without widening the mutation/apply call.
  *
  * The worker's projector folds the optimistic overlay into its output.
  * Keep the overlay with that projector. Rendering needs no synchronous
@@ -831,10 +830,10 @@ export interface RuntimeWorkerCallMap {
   };
 
   /**
-   * The worker queue mints the id and can refuse a command. Minting an id
-   * on main would let waitForWriteCommand wait forever for a refused write.
-   * Keep host writes separate from metadata mutations. The worker carries
-   * the caller's clonable intent opaquely.
+   * The worker queue mints the id and can refuse a command. An id minted
+   * on main could leave waitForWriteCommand watching for a record that
+   * never arrives. Host writes use the queue, metadata mutations the
+   * records doc. The worker carries the caller's clonable intent opaquely.
    */
   "command/enqueue": {
     request: { readonly intent: unknown };
@@ -1254,11 +1253,9 @@ export interface MainCallMap {
     readonly response: WriteCommandOutcome;
   };
   /**
-   * These hostRpcRegistry calls need main's requester. Keep them off the
-   * frame path to avoid stalling it. The worker reads workspace context
-   * (epic.getWorkspaceContext@1.0) at open and on refresh for snapshotMeta.
-   * A migration retry needs a reply to distinguish a refusal from a request
-   * that never arrived.
+   * Use main's requester for these unary calls so they share the remote
+   * session with the stream. The worker refreshes workspace context for
+   * snapshotMeta. A migration retry needs a reply to confirm acceptance.
    *
    * Workspace context and epic.retryMigration@1.0 share the lane support
    * floor and degrade together on unsupported hosts. Check support for
@@ -1280,10 +1277,9 @@ export type LaneUnaryRequest =
   | { readonly kind: "retry-chat-migration" };
 
 /**
- * Lane failures need only a reason string because there is no command queue
- * choosing a retry policy. A failed context read waits for the next refresh
- * trigger. Distinguish successes by kind because one parser handles all lane
- * calls and the pending table knows only the call id.
+ * Lane failures need only a reason string because no command queue
+ * chooses a retry policy. Context reads retry on refresh. Tag successes
+ * by kind because all lane calls share one reply parser.
  */
 export type LaneUnaryOutcome =
   | {
@@ -1787,8 +1783,8 @@ export function isWorkerToMainFrame(
 }
 
 /**
- * The pending table knows only call ids. Check each reply against its
- * expected kind to recover the type without a cast. A stale or miswired
+ * The pending table indexes replies by call id. Parse each reply with
+ * the expected kind's parser to recover the type without a cast. A stale
  * handler can answer with another call's payload. Return null on mismatch
  * so the endpoint rejects it at the boundary and names the kind.
  */

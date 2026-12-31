@@ -31,7 +31,7 @@ export const usageSummaryTokenTotalsSchema = lazySchema(() =>
 );
 
 /**
- * Local calendar day in the request's timezone (en-CA YYYY-MM-DD).
+ * Local calendar day in the request's timezone (YYYY-MM-DD).
  * The client sorts and decrements these dates, so require zero padding.
  */
 const usageDayKeySchema = lazySchema(() =>
@@ -145,8 +145,7 @@ export const usageSummaryChatBucketSchemaV41 = lazySchema(() =>
 
 /**
  * Per-host known sums with weakest-wins provenance. Names can change
- * independently of facts. Only the client has the directory to join by
- * hostId, falling back to a truncated id.
+ * independently of facts, so the client looks them up by hostId.
  */
 export const usageSummaryHostBucketSchema = lazySchema(() =>
   z.object({
@@ -209,9 +208,9 @@ export const usageSummarySchema = lazySchema(() =>
     totals: usageSummaryTotalsSchema,
     buckets: z.array(usageSummaryBucketSchema),
     /**
-     * Sorted by chatId for epic or chat reads, even for one chat. Cloud
-     * epic reads count workers under their bot or thread across versions
-     * (@4.1 reports this in `lineage`).
+     * Sorted by chatId for epic or chat reads, even for one chat. On epic
+     * reads, cloud can group workers under their bot or thread across
+     * versions when lineage is known. @4.1 can report that lineage.
      * Ignore on account-wide reads. Older local hosts may populate this
      * array where current hosts and cloud return it empty. Use the distinct
      * chat and epic counts, which are populated on every read.
@@ -269,8 +268,9 @@ const hostUsageSummaryRequestFields = lazySchema(() =>
      */
     chatId: z.string().min(1).max(191).nullable().optional(),
     /**
-     * Defaults to windowDays for older clients. "epic" requires a non-null
-     * epicId or chatId and covers only that epic or chat's fact span.
+     * Omitting window uses windowDays. With "epic", supply epicId or
+     * chatId. The window starts at the first matching fact or now if
+     * there are none, and runs through now.
      */
     window: z.enum(["epic"]).optional(),
     /**
@@ -329,8 +329,8 @@ export const hostUsageSummaryRequestSchema = lazySchema(() =>
  * environment; a turn on a computer in no environment belongs to the person
  * who ran it alone.
  *
- * Validate the environment id (env_ plus ULID) at the host boundary so
- * malformed ids never reach the cloud.
+ * Validate the environment ID's shape (env_ plus 26 Crockford Base32
+ * characters) at the host boundary before making the cloud request.
  */
 export const usageOwnerScopeSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [

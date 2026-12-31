@@ -2,7 +2,7 @@
  * Payload schemas for provider-native MCP / plugins / skills settings.
  * The registry defines the RPCs that carry these payloads.
  *
- * The host computes content from the contract registry without
+ * The host derives native capabilities from the contract registry without
  * probing at `providers.list` time. Enums encode every verification-gate
  * branch so a later gate outcome does not force another protocol PR.
  */

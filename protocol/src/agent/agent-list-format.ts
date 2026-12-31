@@ -698,9 +698,9 @@ type AgentSessionStateWord = (typeof AGENT_SESSION_STATE_WORDS)[number];
 /**
  * `sessionState` off a row, narrowed to a word the legend covers.
  *
- * The @9.1 schema guarantees the key. Widening its closed enum requires
- * a new minor declaring response growth. Treat unfamiliar states and
- * missing keys on hand-built rows as absent to avoid misleading tokens.
+ * The @9.1 schema requires this nullable key. Adding an enum value in a
+ * minor requires gating its emission and declaring that growth. Ignore
+ * unfamiliar states and missing keys on hand-built rows.
  */
 function readAgentSessionState(
   agent: AgentSummary,

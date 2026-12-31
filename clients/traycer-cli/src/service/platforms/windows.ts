@@ -1853,7 +1853,7 @@ function onceOnly(callback: (() => void) | null): (() => void) | null {
 // the confirming scan can briefly still list a pid the previous round killed.
 // The bound absorbs one such round (that pid is gone by the next scan and the
 // loop converges normally). If a settle is needed, wait briefly before the
-// next scan. More rounds would just retry the same targets.
+// next scan. Extra rounds can target a process still exiting.
 //
 // ONE implementation for every caller, told apart only by `scope`
 // (`WindowsTreeKillScope`): `stopService` and the install swap's escalation

@@ -35,8 +35,8 @@ import {
 //
 // The CLI release feed publishes STABLE builds only, so its `version` is not
 // an upper bound: a machine on 1.5.2-rc.1 is ABOVE a feed serving 1.5.1.
-// Match host update ordering. A downgrade requires both an explicit target
-// and --allow-downgrade. Failing to deliver a requested version is an error.
+// Match host update ordering. A downgrade requires an explicit target
+// and --allow-downgrade. Reject a target the feed does not serve.
 //
 // Same seams as `cli-upgrade-target-version.test.ts`: `fetchCliVersions`
 // and `downloadToFile` are mocked to stay off the network, while the

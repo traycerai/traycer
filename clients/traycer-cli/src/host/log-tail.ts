@@ -219,8 +219,8 @@ export function startLogTail(options: LogTailOptions): LogTail {
         return;
       }
     }
-    // stop() may run during I/O. Recheck before advancing by the chunk size or
-    // emitting bytes.
+    // stop() may run during I/O. Recheck before advancing by the chunk size
+    // or emitting bytes so a stopped follower cannot write to a closed pipe.
     if (stopped) return;
     if (chunk !== null) {
       // Advanced BEFORE the sink runs, so the bytes are accounted for exactly

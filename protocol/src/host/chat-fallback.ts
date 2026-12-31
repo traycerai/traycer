@@ -57,8 +57,8 @@ export const FALLBACK_ACTION_OUTCOMES = [
    * failed attempt, a dispatch-holding traversal is live, or the replacement
    * turn could not be prepared. Only `chat.fallback.runManualRung`.
    *
-   * Use neutral copy ("that action isn't available right now"). The host
-   * has no proof that the chat advanced.
+   * This outcome alone does not prove the chat advanced. Use neutral
+   * wording when no specific refusal detail is available.
    */
   "rung_unavailable",
   /**
@@ -230,8 +230,8 @@ export const chatFallbackRunManualRungRequestSchema = lazySchema(() =>
        * The key is present on every rung and non-null on `switch` alone - see the
        * refinement below, which is what enforces the pairing.
        *
-       * One mutation serves every rung. Its success callback reads both
-       * fields after unmount, and the host forwards the target without
+       * One mutation serves every rung. On success it can read both fields
+       * even after the caller unmounts. The host forwards the target without
        * branching on the rung.
        */
       target: chatRunSettingsSchemaPreUltracode.nullable(),

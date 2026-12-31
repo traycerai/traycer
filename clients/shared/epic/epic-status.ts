@@ -63,8 +63,9 @@ export type EpicCloudSyncDurability = {
 };
 
 /**
- * No durability report. Without evidence of peer support, omitted fields
- * cannot be interpreted under the supported protocol's absence rule.
+ * Fixtures use this to distinguish an absent durability report from an
+ * accidentally omitted field. Without evidence of peer support, omitted
+ * fields cannot be interpreted under the supported protocol's absence rule.
  */
 export const NO_CLOUD_SYNC_DURABILITY: EpicCloudSyncDurability = {
   durability: undefined,

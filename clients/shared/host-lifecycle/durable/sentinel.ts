@@ -8,9 +8,9 @@
 // fall through to a value**: an unrecognised shape is `corrupt`, never
 // `observed(true)`.
 //
-// Only `observed(true)` suppresses a start. Check the expected key so a
-// misplaced stop decision cannot count as removal. Cross-sentinel records
-// are corrupt and allow a start (see `./repair`).
+// Only observed(true) suppresses a start. Reject the other sentinel's
+// legacy key as corrupt so a keyed stop decision cannot count as removal.
+// Bare booleans and value-only payloads work at either key (see ./repair).
 
 import type { Evidence } from "../evidence";
 import type { DurableBytes } from "./decoder";

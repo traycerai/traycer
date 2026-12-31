@@ -746,9 +746,9 @@ describe("HostLifecycle.bootstrap (metadata-first)", () => {
     }
   });
 
-  // A fresh install cannot provision before sign-in. Waiting would delay
-  // startup and report a false failure. Race the 30s budget against 3s
-  // so entering the wait fails the test.
+  // Launch recovery skips a first install before sign-in. Waiting would
+  // delay startup and report a false failure. Race the 30s budget against
+  // 3s so entering the wait fails the test.
   it("skips the readiness wait entirely when no host is installed on this machine", async () => {
     const parent = await mkdtemp(join(tmpdir(), "lifecycle-test-"));
     // A never-installed machine has NO host root at all - the CLI creates it
@@ -1338,7 +1338,7 @@ describe("HostLifecycle.bootstrap (metadata-first)", () => {
       // first failure's 250ms retry from superseding the second manual reload.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
-      // One missed probe must leave the live host available to the renderer.
+      // One missed probe must preserve the previous available verdict here.
       reachable = false;
       await lifecycle.reloadSnapshotFromDisk();
       expect(lifecycle.getSnapshot()?.availability).toBe("available");

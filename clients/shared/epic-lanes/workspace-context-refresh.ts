@@ -3,8 +3,8 @@
  *
  * ## What is easy to lose
  *
- * Fetch at tab open and refresh on reconnect and every migration or
- * permission frame to keep repository and role displays current.
+ * Read at tab open. A reported reconnect, migration event or permission
+ * change requests a refresh to keep repository and role displays current.
  *
  * The control lane is what tells a client its workspace context may have moved;
  * this read is how it finds out what to.
@@ -89,11 +89,11 @@ export function createWorkspaceContextRefreshPolicy(
   let pendingCause: WorkspaceContextRefreshCause | null = null;
   let transportLeftOpen = false;
   /**
-   * A quiet lane may never trigger another read. Retry once after both
-   * a failed read and transport open, in either order. Waiting for failure
-   * avoids doubling cold opens. The latch prevents a rejection loop.
-   * Count success before delivery because refetching cannot fix a consumer
-   * exception. Later reconnects trigger their own reads.
+   * A quiet lane may never trigger another read. If no fetch has succeeded,
+   * allow one retry after both a failure and transport open, in either order.
+   * Waiting for failure avoids doubling cold opens. The latch prevents a
+   * rejection loop. Count success before delivery because refetching cannot fix
+   * a consumer exception. Later reconnects trigger their own reads.
    */
   let everFetched = false;
   let initialReadFailed = false;

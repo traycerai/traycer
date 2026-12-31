@@ -476,7 +476,9 @@ export interface MobileRunnerHostOptions {
   readonly fileSave: IFileSaveHost | null;
   /**
    * Whether this install's WebView actually puts an image on the system
-   * clipboard. See `IRunnerHost.canCopyImages`.
+   * clipboard. The entry point picks this capability and the two OS hooks
+   * below so callers can use them without platform checks. See
+   * `IRunnerHost.canCopyImages`.
    */
   readonly canCopyImages: boolean;
   /**

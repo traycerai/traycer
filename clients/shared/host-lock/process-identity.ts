@@ -188,9 +188,9 @@ export type PublishedProcessIdentityVerdict =
  *
  * ### What this used to do, and why it had to stop
  *
- * A realtime clock step (for example, on WSL resume) shifts a start date
- * inferred by subtracting elapsed uptime from wall time. A false PID
- * mismatch can trigger repeated recovery or break a live holder’s lock.
+ * A realtime clock step on resume can skew a start date inferred from
+ * elapsed uptime. A false PID mismatch can mark a healthy host dead and
+ * trigger repeated recovery.
  *
  * So there is no wall-clock fallback here on purpose. When the clock-immune
  * comparison cannot be made - a `pid.json` written by a host that predates
@@ -297,8 +297,9 @@ export type ProcessIdentityVerdict =
 //
 // ### Why this compares stamps and not timestamps
 //
-// Compare kernel stamps to avoid the clock-step risk described in
-// getPublishedProcessIdentityVerdict. No fixed tolerance bounds the step.
+// Compare kernel stamps. No fixed tolerance covers a clock step between
+// wall-time estimates. A false alive-different verdict can break a live
+// holder's lock and let two processes enter the critical section.
 export function computeProcessIdentityVerdict(
   liveness: ProcessLivenessVerdict,
   recordedIdentity: ProcessStartIdentity | null,
@@ -978,10 +979,10 @@ export function __setProcessStartIdentityReaderForTest(
 // A Windows exact read is DENIED for a process in another security context:
 // session 0 (a service), another user, or this user at a higher integrity
 // level - an elevated `traycer host update` or installer holding a lock, read
-// by an unelevated CLI. Only a denied verification read falls back to WMI.
-// Timeouts, exits and failed or empty WMI reads remain inconclusive.
-// The 1 µs tolerance must distinguish PID reuse while protecting a live
-// elevated holder from a false mismatch.
+// by an unelevated CLI. For a recorded Windows token, the fallback
+// script retries a failed read and asks WMI only on access denial.
+// No result leaves identity unknown. Allow 1 µs for rounding on a live
+// holder. A larger difference indicates PID reuse.
 
 /**
  * What a verifier sees for `pid`: the exact token, or - only when the exact

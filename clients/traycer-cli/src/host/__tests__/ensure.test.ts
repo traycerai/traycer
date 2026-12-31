@@ -173,7 +173,7 @@ vi.mock("../busy-check", () => ({
   assertHostNotBusy: mocks.assertHostNotBusyMock,
 }));
 
-// Mock only the read. Default it to enabled so unrelated cases still
+// Mock only the read. Default to `not-disabled` so unrelated cases still
 // exercise runStart escalation.
 vi.mock("../../service/registration-disabled", async (importOriginal) => {
   const actual =

@@ -14,9 +14,9 @@
  * Older subscribers skip progress for unknown harnesses. Use complete.counts
  * for totals even when the replay has gaps.
  *
- * A host restart drops the run. Clients must resubmit to resume. The durable
- * (harness, nativeSessionId) index lets hosts return skipped_already_imported
- * for completed sessions. IDs are random and drawn once per logical job.
+ * A host restart drops the run. Resubmit to resume. The durable index of
+ * (harness, nativeSessionId) lets the host return skipped_already_imported.
+ * A team import can reuse reserved IDs in place of the random proposals.
  *
  * Server frames:
  *
@@ -172,8 +172,8 @@ export const sessionImportRunServerFrameSchemaPreAntigravity = lazySchema(() =>
   ]),
 );
 
-// Minors 1.1 and 1.2 strictly decode 21 IDs through Antigravity.
-// Withhold Command Code progress until 1.3.
+// Minors 1.1 and 1.2 accept 21 harness IDs through Antigravity. Withhold
+// progress for later harnesses, including Command Code, below 1.3.
 export const sessionImportRunServerFrameSchemaPreCommandCode = lazySchema(() =>
   z.discriminatedUnion("kind", [
     sessionImportRunStartedFrameSchema,

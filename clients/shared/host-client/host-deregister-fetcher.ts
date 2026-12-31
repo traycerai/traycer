@@ -1,13 +1,13 @@
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
 /**
- * Desktop uses Electron main because authn-v3 allows the dashboard origin
- * but blocks the renderer via CORS. Browser and dev shells call directly.
+ * Desktop calls through Electron main. The browser mock and mobile
+ * runner call this helper directly.
  *
- * “Remove from account” stamps `deregisteredAt` and drops liveness, hiding
- * the host without revoking it, deleting data or changing the machine.
- * Running with the existing sign-in leaves it hidden. On re-enrollment
- * after a new sign-in, the service restores the same id, name and settings.
+ * “Remove from account” sets `deregisteredAt` and requests a presence clear.
+ * It hides the computer without revoking it or erasing its local data.
+ * The current sign-in cannot restore it. A fresh sign-in lets the owner
+ * reuse the ID and settings. Enrollment can update the display name.
  * Reserve “deregister” in UI copy for local OS service removal.
  */
 

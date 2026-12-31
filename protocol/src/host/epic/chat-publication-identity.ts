@@ -6,9 +6,9 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * ## Why this is not part of the cloud-chat byte pipe
  *
- * The host must forward cloud bytes without interpreting them. This RPC
- * reads local fork redirects without a cloud request. Registration needs
- * the chat-sync publisher, so RPC-only hosts omit it.
+ * The cloud-chat RPCs forward opaque bytes. This separate read uses local
+ * fork redirects and continuation targets. Register it when the publisher's
+ * identity lookup is available.
  *
  * ## What the mapping is for
  *

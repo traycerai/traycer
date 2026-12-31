@@ -135,10 +135,10 @@ export const FRAME_TIMEOUT_MS = 15_000;
 export const PLACED_AGENT_RESPONSE_TIMEOUT_MS = 10 * 60_000;
 
 /**
- * Use the shared WsRpcClient for unary /rpc negotiation, framing and timeouts.
- * The host-token path keeps the stored sign-in at authn and gives a credential
- * refusal one fresh token and one retry. Released hosts have separate sign-in
- * handling.
+ * Use WsRpcClient for unary /rpc negotiation, framing and timeouts. The
+ * host-token path keeps the stored sign-in at authn. For eligible credential
+ * refusals, the auth wrapper can retry once after rotation. Released hosts
+ * have separate sign-in handling.
  */
 export async function callHostRpc<
   Method extends keyof HostRpcRegistry & string,
@@ -847,10 +847,10 @@ async function requestAtEndpoint<Method extends keyof HostRpcRegistry & string>(
     if (evidence.hostId === endpoint.hostId) ended.refusal ??= evidence;
   });
   try {
-    // A host that can reach authn refuses expired tokens. When a mint is
-    // needed, give it and the gate one response budget before sending. Only a
-    // timely refusal verdict can stop dispatch here. On timeout use held
-    // credentials. failFast proceeds alongside the mint.
+    // A reachable authn lets a host reject expired tokens. Give token
+    // preparation and the gate one response budget. A timely refusal
+    // can stop dispatch here. On timeout proceed with the usual bearer
+    // lookup. failFast skips the wait.
     const minted = localMaintenance()
       ? null
       : session.tokens.mintBeforeWork(endpoint.hostId);
@@ -1405,8 +1405,8 @@ async function requestWithHostToken<
 export async function resolveEndpoint(): Promise<HostTransportEndpoint> {
   const logger = createCliLogger(config.environment);
   const metadata = await readHostPidMetadata(config.environment);
-  // A stale pid can belong to another process. Check identity here so a
-  // resolver's RPC_ERROR remains a host response.
+  // A stale pid can belong to another process. Detect that here and report
+  // HOST_NOT_RUNNING without relying on a later RPC_ERROR.
   if (metadata === null) {
     logger.warn("Host RPC endpoint resolution failed; metadata missing", {
       environment: config.environment,

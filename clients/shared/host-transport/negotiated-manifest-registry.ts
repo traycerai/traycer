@@ -15,7 +15,7 @@
  * is retained for same-major feature gates. BOTH transports must publish -
  * this registry is the one place "does host X have method Y (and at which
  * version)?" is answered, and a transport that skips it makes every
- * optional-method gate fail closed for its hosts.
+ * optional-method gate using it rely on missing or stale information.
  *
  * - Local unary connections refresh on successful handshake.
  * - `RemoteSession` (remote mux): records at each session-open ack - the

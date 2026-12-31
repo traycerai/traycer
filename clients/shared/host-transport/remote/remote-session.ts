@@ -971,8 +971,9 @@ function recordPoolNegotiatedManifest(
 }
 
 /**
- * Every transport must publish negotiated methods and stream versions or
- * per-host gates fail closed. Exclude unary routes the pool never serves.
+ * Publish unary methods and stream versions for each session kind so
+ * per-host gates have current data. Filter out unary routes the pool
+ * never serves.
  */
 function toProtocolSessionOptions<
   RpcRegistry extends

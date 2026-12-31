@@ -203,9 +203,9 @@ export function hostReleaseChannelAllowsRcRecovery(
  * The structured half of an epoch rejection, carried additively on
  * {@link FatalErrorDetails}.
  *
- * The host states its required epoch and release line. Only the client
- * knows which builds its family can obtain, so it resolves the remedy via
- * its own updater. Never send a remedy build, catalog or download URL.
+ * The host states its required epoch and may include its release line.
+ * Only the client knows which builds its family can obtain, so it resolves
+ * the remedy via its updater. Never send a build, catalog or download URL.
  */
 export type ClientCompatibilityRequirement = {
   readonly minimumCompatibilityEpoch: number;
@@ -239,9 +239,9 @@ export type ClientCompatibilityRequirement = {
    * The release line of the host that produced this rejection - `stable`, `rc`,
    * or `dev` today (see {@link KNOWN_HOST_RELEASE_CHANNELS}).
    *
-   * Optional, never null, because older hosts omit the key. A bare string
-   * lets shipped clients parse future lines. Route RC recovery through
-   * {@link hostReleaseChannelAllowsRcRecovery}. Admission uses only the epoch.
+   * Older hosts omit this field. A non-null string permits future channels.
+   * {@link hostReleaseChannelAllowsRcRecovery} recognizes only `rc`. The epoch
+   * gate ignores this field.
    */
   readonly hostReleaseChannel?: string;
 };
@@ -284,8 +284,8 @@ export function isValidCompatibilityEpoch(value: number): boolean {
  * from the 2.0.0 spec) verbatim, not a hand-rolled approximation. That matters
  * because the value it accepts crosses a MODULE-SYSTEM boundary: the host
  * evaluates it in TypeScript at connection time, and the release stamper
- * evaluates it in CommonJS at packaging time. A version accepted only by
- * the stamper would break host startup on every platform after release.
+ * evaluates it in CommonJS at packaging time. Keep the two in sync so the host
+ * recognizes stamped versions as valid in diagnostics.
  *
  * Non-obvious properties that the looser alternatives get wrong, and that the
  * parity corpus in `scripts/__tests__/client-identity-policy-parity.test.mjs`

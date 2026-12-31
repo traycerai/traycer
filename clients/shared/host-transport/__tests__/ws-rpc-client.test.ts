@@ -1616,8 +1616,8 @@ describe("WsRpcClient", () => {
   });
 
   it("puts the configured client identity on every open frame", async () => {
-    // Each RPC dials a fresh socket. Resolve identity at construction so a
-    // host enforcing a version floor admits the same client on every call.
+    // Use the same identity for each fresh socket so the host can apply
+    // its version floor consistently.
     const { factory, sockets } = makeFactory();
     const client = makeClient({
       factory,
@@ -1933,8 +1933,9 @@ describe("WsRpcClient", () => {
     expect(stub.closed).toEqual({ code: 1000, reason: "ok" });
   });
 
-  // Recovery sweeps skip in-flight reads. A restart must fail the request at
-  // socket close so the query layer and next sweep can see it immediately.
+  // Recovery skips in-flight reads with no failure yet. Fail the
+  // request at socket close so the sweep can retry without waiting
+  // for the response timeout.
   it("rejects a request in flight the moment its socket closes, not at its frame timeout", async () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient({
@@ -2113,10 +2114,10 @@ describe("WsRpcClient", () => {
   });
 
   /**
-   * Each local unary call dials afresh. A registry read or probe could see a
-   * different host process, so check the dispatch handshake before sending.
-   * Count frames to distinguish refusal from a rejected dispatch that could
-   * already have created an epic on the wrong resolver.
+   * A probe could see a different host process. Check the handshake of
+   * the connection carrying the call before sending. Count frames to
+   * distinguish refusal from a rejected dispatch that could already have
+   * created an epic on the wrong resolver.
    */
   it("refuses pre-send when the dispatch's own handshake is below the caller's floor", async () => {
     const { factory, sockets } = makeFactory();

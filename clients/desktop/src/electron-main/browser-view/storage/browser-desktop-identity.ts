@@ -39,8 +39,8 @@ import { syncDirectory } from "../../app/durable-file-write";
  * whole basis on which a host decides that the connection in front of it is a
  * master-jar desktop rather than a script holding the CLI credentials file.
  *
- * The main process owns the jar and signs challenges here. The private
- * key stays in this process.
+ * Main signs challenges here. The attestation returns the signature and
+ * public identity details without sending the private key.
  *
  * Minted lazily, on the first challenge. A machine with no keystore still gets
  * an identity, with the private half written in the CLEAR and the attestation

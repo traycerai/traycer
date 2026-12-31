@@ -194,8 +194,8 @@ describe("electron-updater 6.8.12 vendored contracts", () => {
     // Deleting `pending/` directly could race an in-flight write.
     const cacheDir = mkdtempSync(join(tmpdir(), "traycer-updater-cache-"));
     const helper = new DownloadedUpdateHelper(cacheDir);
-    // Bracket access tests private cleanup without `as any`. Production
-    // relies on this behavior but never calls the private method.
+    // Bracket access tests private cleanup without `as any`.
+    // `discardStagedUpdate` relies on it without calling it directly.
     const probe = helper["getValidCachedUpdateFile"].bind(helper);
     const pending = helper.cacheDirForPendingUpdate;
     mkdirSync(pending, { recursive: true });

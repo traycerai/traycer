@@ -35,10 +35,10 @@
  *
  * ## What it costs
  *
- * Local archives and unknown installs can require evaluation even for equal or
- * newer versions. Compatible known formats avoid the chat survey. Otherwise it
- * reads one row per epic through a read-only open (7.9 ms over 22 epics / 144
- * MB).
+ * Local archives and unknown installs can require evaluation even for equal
+ * or newer versions. Compatible known formats avoid the chat survey. The
+ * survey queries the first stamp row of each readable chat store through a
+ * read-only connection (7.9 ms over 22 epics / 144 MB).
  *
  * ## The task store rides the same gate
  *

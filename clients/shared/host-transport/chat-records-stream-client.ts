@@ -27,8 +27,8 @@ import type { IHostStreamClient } from "./host-stream-client";
  * One chat-record delta, in the two-op grammar the cloud feed, the host's
  * inbox and this stream all speak (`upsert` / `remove`).
  *
- * The discriminant matches the consumer's reducer, and named fields keep
- * callers from swapping chatId and epicId.
+ * The discriminant matches the reducer. Naming both string IDs helps
+ * avoid swapping chatId and epicId.
  */
 export type ChatRecordDelta =
   | {

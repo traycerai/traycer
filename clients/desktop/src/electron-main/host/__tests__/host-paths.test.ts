@@ -76,8 +76,8 @@ describe("getHostFsLayout", () => {
     );
   });
 
-  // Host management reads installRecordFile. Keep dev under host/dev so
-  // installing or removing a dev host cannot affect production.
+  // Host management reads installRecordFile. Keep dev installs separate
+  // from production under host/dev or a per-run host/dev-runs directory.
   it("exposes the prod install dir + install record at ~/.traycer/host/install/install.json", () => {
     const layout = getHostFsLayout("production");
     expect(layout.installDir).toBe(

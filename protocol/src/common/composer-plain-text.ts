@@ -15,9 +15,9 @@ import {
  * Ordinary attachments, with no unavailable file beside them, still contribute
  * nothing and gain no separator.
  *
- * Host transcript previews must match the GUI's sent text, draft labels
- * and minimap. Agent markdown uses `jsonContentToMarkdown` for validation
- * markers and `@agent:` references.
+ * Host transcript previews, sent text, draft labels and the minimap share
+ * this plain-text projection. Agent markdown uses `jsonContentToMarkdown`
+ * for validation markers and `@agent:` references.
  */
 
 export function extractPlainTextFromComposerJSONContent(

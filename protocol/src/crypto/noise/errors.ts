@@ -1,7 +1,8 @@
 /**
  * Typed errors for the Noise layer. Each failure mode is its own class so
  * callers (the host responder and client initiator) can branch on cause —
- * a replayed frame requires different handling from a corrupt one.
+ * for example, to distinguish replay from failed authentication. Separate
+ * classes also make the failure paths easier to audit.
  */
 
 export class NoiseError extends Error {

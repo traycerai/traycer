@@ -610,12 +610,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * publishes the result. A failed registry read keeps known membership
    * and can still publish the local identity read from disk.
    *
-   * TOTAL BY CONTRACT: this never rejects, whatever its inputs do. It has
-   * THREE owners - startup's fire-and-forget `void fleet.refresh()`, the
-   * identity-change subscription, and the renderer's `refreshFleet` invoke -
-   * so contain exceptions here. A thrown read must neither escape a
-   * background refresh nor turn a successful operation into a failed
-   * renderer invoke.
+   * Refresh must never reject. Contain thrown reads here so they cannot escape
+   * a background refresh or turn a successful operation into a failed renderer
+   * invoke.
    *
    * Failing to refresh costs one stale cycle, which the next identity change,
    * local-host change or explicit call re-reads anyway. The outcome says which
@@ -1181,8 +1178,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
       // rows, and is then refused on seq. Windows would be showing a fleet the
       // authority had just rejected.
       //
-      // Retired identities still publish under their original generation
-      // so the renderer and engine can reject them.
+      // Check sequence numbers within the current identity. publishAndAdopt
+      // rejects a changed generation before publishing.
       this.options.log.debug(
         "[selection-fleet] dropped a superseded registry read before publish",
         {
@@ -1835,8 +1832,8 @@ export function createDesktopLocalHostEnsurePort(
         // makes the lease usable). `HostController.convergeReady`
         // short-circuits `ok {running:false}` while the removal sentinel
         // stands - it starts nothing, by consent - so collapsing every `ok`
-        // would clear the refusal streak on every retry and let failover
-        // pick an uninstalled host still named by stale fleet or disk data.
+        // could clear the refusal streak and let failover pick an uninstalled
+        // host still named by stale fleet or disk data.
         //
         // `running: false` reaches here from that short-circuit alone - every
         // other `ok` path returns a version it just proved reachable - so the
@@ -1852,16 +1849,15 @@ export function createDesktopLocalHostEnsurePort(
       // `/activity` probe timed out, refused the connection, answered
       // malformed, or 404'd from a pre-feature host - as much as when the host
       // answers "I am working". A WEDGED host is exactly the first case, so
-      // treating it as alive would clear refusal evidence and let failover
+      // treating it as alive could clear refusal evidence and let failover
       // choose an unusable lease.
       //
       // So `busy` rejoins `deferred`: the lease is left alone and the request
       // is paced, which is the honest answer to "nothing here was
       // established". `failed` keeps its own answer - it ran and concluded, so
       // it stays the one arm allowed to arm the engine's dead-lease cooldown.
-      // Accept one CLI spawn per pacing hold until the work finishes.
-      // Only an independent reachability check such as the engine's dial
-      // could justify skipping it.
+      // Paced retries while busy can cost another CLI spawn. Skipping that work
+      // would need independent reachability evidence such as the engine's dial.
       return {
         ok: false,
         reason: outcome.kind,

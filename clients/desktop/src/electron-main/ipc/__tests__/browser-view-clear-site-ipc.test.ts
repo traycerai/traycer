@@ -513,8 +513,8 @@ function makeBridge() {
     safeSendToWindow: vi.fn(),
     fanOut: vi.fn(),
     resolveSenderWindowId: vi.fn(() => "window-1"),
-    // Registration subscribes to host snapshots and needs the auth session for
-    // its bearer. Only a renderer request opens the stream.
+    // Registration subscribes to host and auth changes. The registry
+    // gets its bearer from the auth session.
     options: {
       authnBaseUrl: "https://authn.test",
       host: {

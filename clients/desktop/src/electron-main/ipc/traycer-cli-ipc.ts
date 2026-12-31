@@ -174,9 +174,9 @@ export function registerTraycerCliIpc(bridge: RunnerIpcBridge): void {
   // driving the install pipeline explicitly; it must never implicitly install
   // the host.
   //
-  // `discoverCli()` can select an older manifest or PATH binary before the
-  // bundled CLI. Older CLIs need `--no-bootstrap` to prevent a status read
-  // from installing and starting the host. Current CLIs ignore the flag.
+  // `discoverCli()` can select a manifest or PATH binary before the bundle.
+  // Keep `--no-bootstrap` for CLIs that provision the host on a status read.
+  // The bundled CLI ignores it.
   bridge.handleInvoke(RunnerHostInvoke.traycerHostStatus, async () => {
     return runTraycerCliJson(["host", "status", "--no-bootstrap"]);
   });

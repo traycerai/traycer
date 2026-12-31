@@ -87,8 +87,8 @@ function readLogLines(logFile) {
     .filter((line) => line !== "");
 }
 
-/** SIGKILL every command line matching the needle. Use the test’s unique
- * slot directory to target orphaned holders that could spin forever. */
+/** Try to stop orphaned holders that could spin forever. The test's unique
+ * slot directory identifies matching command lines for cleanup. */
 function killLeftoverProcessesForDir(needle) {
   let output = "";
   try {

@@ -4,9 +4,9 @@ import { dialog, type MessageBoxOptions } from "electron";
  * A destructive or trust-changing action confirmed by the process that owns
  * the data.
  *
- * Any renderer code can request clearing all browser data, a site clear
- * or durable certificate trust. Main requires a native dialog the renderer
- * cannot draw over or dismiss.
+ * Treat renderer requests to forget logins, clear a site or trust a
+ * certificate permanently as unconfirmed. Main shows a native dialog
+ * that the renderer cannot draw over or dismiss.
  *
  * Cancel is both the default and the escape key's answer, so a dialog raced or
  * dismissed refuses.

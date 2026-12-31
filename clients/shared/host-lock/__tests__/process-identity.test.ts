@@ -133,8 +133,8 @@ describe("getPublishedProcessIdentityVerdict", () => {
 /*
  * `verifyProcessIdentity` backs lock breaking (`cross-process-lock`) and temp
  * sweeping (`owned-temp`), so a wrong "this holder is gone" lets two
- * processes into the same critical section. Clock skew can move a live
- * holder's derived start time, so only the creation stamp can settle identity.
+ * processes into the same critical section. Clock skew can shift the
+ * derived start time, so compare creation stamps for a live PID.
  */
 describe("verifyProcessIdentity reads the creation stamp, not the timestamp", () => {
   it("verifies a token whose startedAtMs is nonsense but whose stamp matches", () => {

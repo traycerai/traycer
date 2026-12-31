@@ -71,10 +71,10 @@ export const RELAY_CLIENT_CLOSE_REASONS: ReadonlySet<string> = new Set([
 const RELAY_PREV_MAX_CHARS = 64;
 
 /**
- * Both peers must fit `prev=<code>:<slug>` in 64 characters after `=`.
- * Normalize even spaced reasons to lowercase ASCII letters and digits
- * separated by single hyphens. Invalid formatting loses the entire value,
- * including the close code. The Worker maps unknown reasons to `<code>:other`.
+ * Keep `prev=<code>:<slug>` within 64 characters after `=`. Normalize spaced
+ * reasons to lowercase ASCII letters and digits separated by hyphens. Invalid
+ * formatting loses the whole value. The Worker reports unknown codes as `other`
+ * and unknown reasons on known codes as `<code>:other`.
  */
 export function relayPrevQueryValue(code: number, reason: string): string {
   const head = `${code}:`;
@@ -596,9 +596,9 @@ export class RelaySocket {
   }
 
   /**
-   * Use the fast cadence for unanswered application traffic. Counting
-   * keepalive pings would put idle background sessions on a five-second
-   * cadence while awaiting each pong.
+   * Use the fast cadence while data, local text or reauth goes unanswered.
+   * Counting keepalive pings would put idle background sessions on a
+   * five-second cadence while awaiting each pong.
    */
   private isAwaitingResponse(): boolean {
     return this.awaitingResponse;
@@ -815,8 +815,8 @@ export class RelaySocket {
 
   private teardownTimers(): void {
     this.clearKeepalive();
-    // Cancel only the timer. The session's close handler still needs the
-    // unanswered probe and its redial policy, which clearProbe would erase.
+    // Cancel the probe timer without calling clearProbe. The close
+    // handler still needs the unanswered state and redial policy.
     if (this.probeTimer !== null) {
       clearTimeout(this.probeTimer);
       this.probeTimer = null;

@@ -2166,14 +2166,9 @@ export type CreateChatForkSourceAssistantBoundary = z.infer<
 >;
 
 /**
- * v1.1's other fork source: fork through the source chat's LATEST available
- * assistant checkpoint, naming only the chat. Exists because a client that
- * cannot READ the source (an unreachable-owner chat viewed through the
- * doc-replica fallback) cannot name a specific
- * `assistantMessageId` the way the precise-boundary variant requires - it
- * can only say "this chat, whatever it last landed on". The host resolves the
- * boundary itself via `buildLatestCheckpointForkSeed` against the
- * best-available transcript (store first, doc second - see `chat-fork-seed.ts`).
+ * A client without access to the source transcript cannot name a specific
+ * `assistantMessageId`. For `latest`, `buildLatestCheckpointForkSeed`
+ * chooses the boundary from the resolved store or cloud transcript.
  */
 export const createChatForkSourceLatestCheckpointBoundarySchema = lazySchema(
   () =>
@@ -2184,14 +2179,10 @@ export const createChatForkSourceLatestCheckpointBoundarySchema = lazySchema(
        * The owner the CLIENT was showing for this chat when the user clicked
        * Clone.
        *
-       * The clone's cloud tier refuses to seed unless the host can check the
-       * resolved publication's owner against an expectation it holds locally -
-       * the anti-squatting guard, which stops a caller
-       * naming somebody else's `chatId` and being handed their transcript.
-       * When local registry facts are absent (a post-restart swept chat, a
-       * fresh identity) the guard refuses correctly and the clone degrades to
-       * settings-only, losing the history. But the client knew the owner all
-       * along: it is on the sidebar row / published ref it just rendered.
+       * To prevent a chat id collision from exposing the wrong transcript,
+       * the cloud tier checks the published owner against the expected one.
+       * The client hint can supply that expectation when the host has no
+       * usable local owner. Without an expectation the cloud tier refuses.
        *
        * A HINT, never an authority. The host prefers its own registry facts and
        * REFUSES the cloud tier outright when the two disagree - the registry

@@ -36,7 +36,7 @@ function agent(
     // A GUI chat without a PTY has no observable session state.
     sessionState: null,
     lastExit: null,
-    // Null adds no marker. The legend appears if any row reports the flag.
+    // Null adds no marker. A paginated legend uses this page's flags.
     archived: null,
     // Hosts before @10.1 omit the run tuple. Full listings show null fields
     // as unobservable and include the tuple legend.

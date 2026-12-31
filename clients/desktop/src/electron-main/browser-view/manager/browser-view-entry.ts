@@ -69,9 +69,9 @@ export interface BrowserViewEntry {
   certificateError: BrowserViewCertificateErrorChange | null;
   debugSession: BrowserDebugSession | null;
   /**
-   * A storage seed holds the debugger from provisioning until
-   * `navigateAccepted` removes the script or `destroyEntry` disposes the
-   * session. Unseeded tabs need no debugger at birth.
+   * A localStorage script holds a debugger lease through cleanup in
+   * `navigateAccepted`. Installation failure releases it too. Closing an
+   * unaccepted tab disposes the session and its leases.
    */
   seedLease: BrowserDebugLease | null;
   /**
@@ -102,9 +102,9 @@ export interface BrowserViewEntry {
 }
 
 /**
- * Drives `electronTabState.viewed` and off-screen preview refusal. A live
- * guest without a tile is unviewed. File chooser interception and dangerous
- * download prompts also require a shown window.
+ * Use the tile's requested visibility for electronTabState.viewed and
+ * preview eligibility. The native file picker and dangerous download
+ * prompts also need the tile's window to be shown.
  */
 export function isEntryViewed(entry: BrowserViewEntry): boolean {
   return entry.surface !== null && entry.desiredVisible;

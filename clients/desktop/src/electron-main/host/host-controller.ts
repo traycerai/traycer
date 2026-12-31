@@ -2205,10 +2205,10 @@ export class HostController {
 
   private setMutationProgress(progress: MutationProgress): void {
     if (this.mutationStatus === null) return;
-    // Registry heartbeats keep the stage heading but show the retry message.
-    // Carry omitted counts within a stage to avoid flicker. Reset them on
-    // stage changes so extraction never inherits a full download bar.
-    // Revisit if NDJSON progress can ever omit the stage.
+    // Registry heartbeats retain a prior heading and show the retry message.
+    // Carry omitted counts within a stage to avoid flicker. Reset them on stage
+    // changes so extraction never inherits a full download bar. Revisit if
+    // NDJSON progress can ever omit the stage.
     const prior = this.mutationStatus.progress;
     const isLiveness = isRegistryLivenessStage(progress.stage);
     const withinStage =
@@ -2899,9 +2899,9 @@ export class HostController {
   /**
    * The packaged-macOS activation actuator, as a CAPABILITY-CONSUMING step.
    *
-   * Reuse the segment's capability. Re-entering the outer contender here would
-   * deadlock against our own lock and report ordinary contention before
-   * attempting registration. Adoption requires a second process.
+   * Reuse the segment's capability. Trying to acquire its outer lock again can
+   * return busy before registration even starts. No child process needs to
+   * adopt the lock here.
    */
   private async runMacActivationStepWithCapability(
     capability: UpdateMutationCapability,
@@ -3230,7 +3230,8 @@ export class HostController {
    * Finish an activation whose SMAppService register cycle parked.
    *
    * After commit the old host may still be serving. Readiness alone cannot
-   * restart it. Request a cooperative CLI restart (--if-idle unless forced, so
+   * restart it. A manual Start bound to an install generation needs takeover.
+   * Otherwise ask the CLI to restart cooperatively (--if-idle unless forced, so
    * live work can refuse), then check readiness against prePid.
    *
    * With NO running host the login item's status decides: `enabled` is
@@ -3498,8 +3499,8 @@ export class HostController {
   private async runLockedMacActivationCycleOnce(
     force: boolean,
     postCommitContinuation: BusyContinuation,
-    // Converge may still start over a nonterminal update attempt. Other intents
-    // must not inherit that exception.
+    // Converge may try to start over a nonterminal attempt only when
+    // downOnlyStart is null or start-installed.
     isConvergeReady: boolean,
     publishStartGrant: boolean,
     target: RestartTargetHost | null,
@@ -3663,8 +3664,8 @@ export class HostController {
       }
       // Not a terminal failure yet: the wrapper retries the full cycle
       // once before building the gate card from this message.
-      // Include readiness.reason on the gate card so a locked-out user sees the
-      // cause without access to logs.
+      // Include readiness.reason in the timeout message so callers can explain
+      // the failure without logs.
       return {
         kind: "retryable-readiness-timeout",
         message: `Traycer Host did not start within ${HOST_READY_TIMEOUT_MS}ms (${readiness.reason}) - run \`traycer host doctor\` to recover.`,
@@ -3858,9 +3859,9 @@ export class HostController {
   // user, or a terminal refresh failure), or `null` when there was nothing
   // to do (not reachable, nothing owed, quarantined, or the host is busy).
   //
-  // To avoid two disruptive bootouts, share one cycle between the monitor tick
-  // and reentrant converge. Claim the instance slot synchronously before
-  // prechecks so calls in the same JS turn cannot both see it empty.
+  // Share a cycle between the monitor tick and reentrant converge to avoid two
+  // disruptive bootouts. Publish the cycle in the same turn that starts its
+  // prechecks so the next caller can join it.
   //
   // Coalescing carries ONE more obligation than the slot itself: the joiner's
   // OWNER POLICY. An outside tick that is still in its prechecks when
@@ -5257,8 +5258,9 @@ export class HostController {
         };
       }
       if (err.code === HOST_BUSY_CODE) {
-        // A healthy host with active work can keep running on reconnect or
-        // compatibility ensure. Busy is not fatal.
+        // Keep busy distinct from failure so callers can defer without stopping
+        // active work. The CLI also returns busy when it cannot verify idle
+        // state.
         return this.hostBusyOutcome<T>(workloadBusyContinuation);
       }
       return {
@@ -5734,8 +5736,8 @@ export class HostController {
     }
     // Wait for any in-flight or due eligibility check before taking the lane so
     // a WAN download cannot block other mutations. If the registry is
-    // unreachable, proceed with the signed stage. Yank is curation, and the
-    // minisign signature is the security boundary.
+    // unreachable, a signed stage with a stage ID can remain eligible. Yank is
+    // curation. The minisign signature is the security boundary.
     return this.coalesceIntent<ApplyStagedOk>(
       `apply:${trigger}:${force}`,
       async () => {
@@ -7876,8 +7878,8 @@ export class HostController {
 
     if (segment.kind === "verified") {
       // Verified means the segment reached verification. Only complete proves
-      // activation. Fall through to restart for resumed (host down), failed
-      // (possibly down) or indeterminate (unknown) so the user can recover.
+      // activation. Let restart decide how to recover from resumed, failed or
+      // indeterminate.
       switch (segment.verification.kind) {
         case "complete":
           return { kind: "ok", value: { activated: true } };
@@ -8320,10 +8322,9 @@ export class HostController {
   }
 
   /**
-   * The health monitor returns `suppressed` before submission if a mutation
-   * owns the host or automatic starts are suspended. Check reachability
-   * again at the head of the lane. If another mutation fixed the host,
-   * return success without a second restart.
+   * This recovery hook returns `suppressed` before submission if a mutation
+   * owns the host or automatic starts are suspended. Recheck at the head of the
+   * lane so a host that recovered meanwhile needs no second restart.
    */
   async recoverIfDown(): Promise<
     MutationOutcome<ActivateInstalledOk> | { readonly kind: "suppressed" }

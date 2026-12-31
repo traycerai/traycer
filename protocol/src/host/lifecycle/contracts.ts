@@ -28,7 +28,8 @@ export const lifecycleClaimShutdownV10 = defineRpcContract({
 /**
  * @1.1 declares whether the coordinator will bring the host back up. A host
  * that knows a restart follows publishes its restart tombstone to every
- * attached client. A `"shutdown"` claim skips publication.
+ * attached client on a best-effort basis after commit. A `"shutdown"` claim
+ * skips publication.
  */
 export const lifecycleClaimShutdownV11 = defineRpcContract({
   method: "lifecycle.claimShutdown",

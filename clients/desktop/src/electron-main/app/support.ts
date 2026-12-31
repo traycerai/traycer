@@ -137,8 +137,9 @@ interface FrozenEvidence {
   // Null until `freezeOtherHostLogs` lands: these tails are read by the
   // renderer from the other computers, after the local freeze. Assigned once.
   readonly otherHosts: readonly FrozenOtherHostLog[] | null;
-  // The always-on PII-free counter slice and the
-  // (env-gated) full self-verification trace. Unlike `desktop`/`host`, an
+  // The always-on PII-free counters and the browser trace. Production
+  // enables tracing at debug or trace level and records digests for
+  // sensitive fields. Unlike desktop and host logs, an
   // absent source file is the normal state (production trace, or a fresh
   // install with no browser activity yet) - `captureBrowserLogTail` returns
   // an empty, non-truncated tail rather than throwing, so these are always
@@ -255,11 +256,8 @@ export class DesktopSupportService {
 
   async revealLog(target: SupportLogTarget): Promise<SupportRevealLogResult> {
     const path = this.resolveSupportLogPath(target);
-    // `desktop`/`host` always exist (`ensureLogFile` creates them lazily,
-    // matching every prior release's behavior); a browser target must NEVER
-    // be created by a reveal - the snapshot manifest only ever offers Reveal
-    // for a browser entry that already exists, so this is the same file the
-    // user just saw listed, not a fabricated one.
+    // Create desktop and host logs lazily. The manifest lists browser logs
+    // only if present, so Reveal must not create a missing browser log.
     if (!isBrowserLogTarget(target)) {
       await ensureLogFile(path);
     } else if (!(await pathExists(path))) {
@@ -553,10 +551,10 @@ export class DesktopSupportService {
           ...(privateDiagnostics?.cause == null
             ? {}
             : { errorCause: { ...privateDiagnostics.cause } }),
-          // The registry's `hostId` is the app-wide effective host and
-          // `tabHostId` the tab's binding; either can differ from the
-          // "local host" this file attaches logs and version from below -
-          // named `registry`, never `host`, so the two can't be read as one.
+          // Registry hostId names the addressable host and tabHostId the
+          // active tile's host, when available. Either may differ from the
+          // local host whose version and logs we attach. Keep registry
+          // separate from host to avoid attributing those logs to another host.
           ...(privateDiagnostics === undefined
             ? {}
             : { registry: { ...privateDiagnostics.registry } }),
@@ -751,8 +749,8 @@ export class DesktopSupportService {
   }
 
   /**
-   * Users can share the local diagnostic bundle with anyone. Scrub every
-   * private string, including log tails at freeze time (captureLogTail).
+   * Users can share this bundle with anyone. Scrub free text and failure
+   * messages, and scrub log tails when freezing them.
    *
    * Omit screenshots (form.images) because
    * this bundle is a single JSON file, and base64-inlining a few MB of image
@@ -872,12 +870,10 @@ export class DesktopSupportService {
   }
 
   /**
-   * `support:buildPublicDraft` is the single main-process
-   * producer of all public (GitHub-bound) text, always behind the deep
-   * scrubber. Resolves its own frozen evidence rather than depending on a
-   * prior `submitReport` result, so it is callable regardless of delivery
-   * outcome (delivered/unconfirmed/unavailable/failed) - including when no
-   * submit was ever attempted.
+   * support:buildPublicDraft builds GitHub issue fields in main, scrubbing
+   * user text before fitting it to the URL budget. It resolves its own
+   * frozen evidence, so it works regardless of delivery status or whether
+   * anyone submitted the report.
    */
   async buildPublicDraft(
     form: SupportSubmitReportRequest,

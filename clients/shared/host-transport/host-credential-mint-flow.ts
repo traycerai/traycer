@@ -98,9 +98,8 @@ export type HostCredentialMintOutcome =
  * Mints must be **single-flight per hostId across the whole app**, because
  * a surface routinely holds several `WsStreamClient`s against one host (a
  * durable transport plus one-shot ones) and each is a separate instance with its
- * own state. Each mint supersedes older credentials for the host,
- * so concurrent mints would revoke each other's rows and settle as 409s, leaving
- * the host tokenless after a burst of work.
+ * own state. Concurrent delegated mints for the same user and host can
+ * race. An outdated mint retires its own row and can return a 409.
  */
 export type HostCredentialMintFlow = (
   request: HostCredentialMintRequest,

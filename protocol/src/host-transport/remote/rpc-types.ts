@@ -256,10 +256,10 @@ export class HostRpcError extends Error {
 }
 
 /**
- * Pre-send refusal when the handshake misses the requested floor. Redial
- * reaches the same host, so this is a non-retryable `HostRpcError`.
- * Catch this class for method-specific messages because other failures
- * share its code.
+ * Refuse before sending when the handshake misses the requested floor.
+ * A retry may reach the same incompatible host, so this `HostRpcError`
+ * is non-retryable. Catch the class for method-specific messages because
+ * other failures share its code.
  */
 export class HostMethodVersionUnsatisfiedError extends HostRpcError {
   readonly requirement: RequiredHostMethodVersion;

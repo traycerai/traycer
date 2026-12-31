@@ -22,8 +22,8 @@ const bundledPreloadPath = path.resolve(
   "index.js",
 );
 
-// Run `build:main` first. Main and preload changes require an Electron
-// restart even though the renderer has Vite HMR.
+// Run build:main to bundle main and preload. Main process changes need an
+// Electron restart. The renderer keeps Vite HMR.
 if (!existsSync(bundledMainPath)) {
   throw new Error(`Desktop main bundle not found: ${bundledMainPath}`);
 }

@@ -371,8 +371,8 @@ async function fetchRegisteredHostsWithSignal(
 }
 
 /**
- * The registry publishes the host's static X25519 key (`publicKey`) so the
- * remote transport can authenticate the right host with Noise-NK.
+ * The remote transport uses the host's registry-published X25519 key in
+ * both the Noise NK and hybrid handshakes.
  */
 export type RemoteHostDirectoryEntry = HostDirectoryEntry & {
   /** Registry ownership is independent of physical/sandbox lifecycle. */
@@ -381,7 +381,8 @@ export type RemoteHostDirectoryEntry = HostDirectoryEntry & {
   readonly publicKey: string;
   readonly pqPublicKey: string | null;
   /**
-   * While `offline`, the relay fuse may still hold the socket.
+   * True for an `offline` host seen recently enough that the relay fuse may
+   * still hold its socket.
    * Recency is NOT attachment evidence - a host that cleanly detached or
    * crashed a minute ago carries exactly the same recent `lastSeenAt` as a
    * lease lapse the fuse is riding out - so this flag never upgrades the
@@ -493,9 +494,9 @@ export type HostUnavailability = "offline" | "indeterminate";
 export const RELAY_FUSE_MAX_ATTACH_MS = 4 * 60 * 60 * 1000;
 
 /**
- * Allow five minutes for a client clock behind the cloud's `lastSeenAt`.
- * Otherwise the freshest hosts could lose their recovery dial. Bound skew
- * well below the four-hour cap so corrupt future dates cannot prolong grace.
+ * Allow five minutes for a client clock behind the cloud's lastSeenAt.
+ * Otherwise the freshest hosts could lose their recovery dial. Reject dates
+ * farther ahead so a corrupt timestamp cannot extend grace indefinitely.
  */
 export const RELAY_FUSE_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 
@@ -618,9 +619,9 @@ export function isRelayFuseRecoveryCandidate(
  * has firsthand proof the host is up, which beats any verdict the cloud
  * reaches about it minutes later and through a different leg.
  *
- * Even in fuse grace, `offline` still counts. A recent crash and a lease
- * lapse look alike. If the relay still holds the leg, a recovery dial can
- * establish a live session before the two-read failover streak completes.
+ * Even in fuse grace, `offline` still counts here without a live session.
+ * A recent crash and a lease lapse look alike. The dial gate still allows
+ * a recovery attempt to establish a live session.
  */
 export function isConfirmedHostDeath(
   entry: HostDirectoryEntry,
@@ -678,8 +679,8 @@ export function hostListItemToDirectoryEntry(
 }
 
 /**
- * The default `fetchRemoteHosts` returns an empty list to keep undialable
- * remote hosts out of selection and auto-binding.
+ * Use the empty `fetchRemoteHosts` stub when no remote fetcher is wired.
+ * It contributes no candidates for selection or auto-binding.
  *
  * The {@link AuthEra} names the credential era the refresh was ISSUED FOR. A
  * fetcher backed by a real credential must check it against the era of the
@@ -751,8 +752,9 @@ export interface RemoteHostFetcherDeps {
 }
 
 /**
- * Missing or rejected bearers clear the listing without forcing sign-out on
- * a background poll. Network errors retain the last known entries.
+ * Missing or rejected bearers return `signed-out` without forcing a sign-out.
+ * Network errors return `failed` so the directory can keep the current
+ * account's entries.
  *
  * The browser/dev shell's fetcher: `bearer` hands back whatever is current,
  * with no era attached, so this cannot honour the era check the desktop path
@@ -773,8 +775,8 @@ export function createRemoteHostFetcher(
     try {
       result = await deps.listHosts(bearerToken);
     } catch {
-      // Unlike the HTTP helper, the injected bridge can reject. Retain the
-      // last known listing instead of rejecting the directory refresh.
+      // The bridge can reject. Return a failed result so the directory can
+      // retain the current account's rows and discard another account's.
       return { kind: "failed" };
     }
     if (result.kind === "unauthorized") {

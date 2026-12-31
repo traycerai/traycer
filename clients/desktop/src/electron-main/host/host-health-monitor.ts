@@ -483,7 +483,8 @@ export function startHostHealthMonitor(
       nextLivenessCheckAt = now + ALIVE_RECHECK_INTERVAL_MS;
     }
     if (longStall && !longStallLogged) {
-      // Warn once per long stall while keeping the live host busy.
+      // Warn once per long stall and keep holding the snapshot. Inconclusive
+      // liveness checks also take this path.
       longStallLogged = true;
       log.warn(
         "[host-health] host process alive but unreachable for a long time - holding it busy, not dead",
@@ -616,8 +617,8 @@ export function startHostHealthMonitor(
         longStallLogged = false;
         clearUnresponsive();
         unreachableSince = null;
-        // Publish success so the renderer can clear a stale busy verdict.
-        // The lifecycle ignores this if the host is already available.
+        // Prompt the lifecycle to recheck a stale busy verdict. It skips the
+        // read if already available.
         deps.host.noteEndpointAnswered();
         // A new outage needs fresh recovery and liveness decisions.
         nextRecoveryAttemptAt = 0;
@@ -644,8 +645,8 @@ export function startHostHealthMonitor(
       // whatever pid.json currently holds, so when disk names a DIFFERENT host
       // - a supervisor respawned it on a new port and the watcher edge was
       // coalesced away, the case the reload below exists for - "alive" is about
-      // the replacement. Holding the old snapshot busy would keep the
-      // renderer on a dead endpoint indefinitely.
+      // the replacement. Holding the old snapshot busy could leave the renderer
+      // on a dead endpoint until another update.
       if (
         published !== null &&
         isCurrentPublishedSnapshot(snapshot, published.snapshot) &&

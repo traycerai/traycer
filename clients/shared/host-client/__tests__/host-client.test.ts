@@ -298,8 +298,8 @@ describe("HostClient", () => {
   it("un-strands a host's scope without announcing a change", async () => {
     const { client, invalidator, events } = buildHostClientWithMock();
 
-    // An already-ready session won't replay readiness. Announcing the
-    // sweep would reset the binding delivering it.
+    // Retry queries stranded during dial without emitting a change event.
+    // An already-ready session will not replay readiness.
     client.invalidateHostScopeUnannounced("mock-local");
     await flushAvailabilityCoalescing();
 

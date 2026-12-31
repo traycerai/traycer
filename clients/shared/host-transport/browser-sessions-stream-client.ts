@@ -48,8 +48,8 @@ const BROWSER_SESSIONS_FINGER_PAIR_MINOR = 13;
 
 export interface BrowserSessionsStreamCallbacks {
   /**
-   * One coordinator reduces all frame kinds, so pass the whole validated
-   * `browser.sessions` frame.
+   * Pass each validated browser.sessions frame through one callback so
+   * consumers can handle related frame kinds together.
    *
    * Always in the LIVE frame shape, whichever minor was negotiated, and a
    * frame this client answers by itself arrives through the same callback so

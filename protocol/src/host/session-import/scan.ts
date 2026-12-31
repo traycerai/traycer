@@ -1,15 +1,14 @@
 /**
- * Only a subscription starts a scan. The host reads only vendor metadata
- * without modifying vendor files or scanning in the background.
+ * Subscribing starts an on-demand scan for native CLI sessions.
+ * The host checks its import index and leaves vendor files unchanged.
  *
  * Server frames:
  *
- * - Send `started` once before opening any directory.
- * - Send a `group` per folder as each parallel provider finishes. Clients
- *   replace the previous group for that location with the fuller list.
- *   Sequential scans may send each folder once after the last provider.
- * - Send `providerFailed` immediately so the wizard can disable that provider
- *   while the others continue.
+ * - Send `started` once before starting the provider scans.
+ * - As each provider finishes, send a `group` for each folder it added
+ *   sessions to. Clients replace the previous group for that location.
+ * - Report `providerFailed` during the scan so the wizard can disable that
+ *   provider while others continue. Keep sessions found before failure.
  * - End with `complete` and totals. Answer heartbeats with `pong`.
  *
  * Client frames:
@@ -34,8 +33,8 @@ export const sessionImportScanOpenRequestSchema = lazySchema(() =>
   z.object({
     // null selects all supported providers. An empty list is a client error.
     providers: z.array(guiHarnessIdSchema).min(1).nullable(),
-    // Epoch ms or null for no cutoff. Skip older sessions on the host to
-    // avoid enumerating sessions outside the wizard's time window.
+    // Epoch ms, or null for no cutoff. Filter on the host so readers can skip
+    // older sessions. Keep undated entries to surface unreadable files.
     updatedAfter: z.number().nullable(),
   }),
 );
@@ -103,10 +102,10 @@ export type SessionImportScanClientFrame = z.infer<
 >;
 
 /**
- * Stream peers reconnect on major mismatch and have no downgrade bridge.
- * Gate every server frame by negotiated minor. Versions 1.0 and 1.1 strictly
- * decode only the 20 pre-Antigravity IDs. Open requests use the live enum
- * because a host has no reader for an unknown provider.
+// Streams have no downgrade bridge. Versions 1.0 and 1.1 strictly decode
+// the 20 pre-Antigravity IDs. Open requests use the live enum, so filter
+// providers by negotiated minor before scanning to keep later IDs out of
+// started, group and providerFailed frames.
  */
 const sessionImportCandidateSchemaPreAntigravity = lazySchema(() =>
   sessionImportCandidateSchema.extend({
@@ -151,7 +150,8 @@ export const sessionImportScanServerFrameSchemaPreAntigravity = lazySchema(() =>
   ]),
 );
 
-// Version 1.2 strictly decodes the 21 IDs through Antigravity.
+// Version 1.2 decodes the 21 IDs through Antigravity. Keep later IDs out
+// of server frames sent to subscribers below 1.3.
 const sessionImportCandidateSchemaPreCommandCode = lazySchema(() =>
   sessionImportCandidateSchema.extend({
     harness: guiHarnessIdSchemaPreCommandCode,

@@ -118,8 +118,8 @@ const COMBINATOR_METHOD_NAMES = new Set([
   "nullable",
 ]);
 
-// Unwrap parentheses and type wrappers only. Walking call arguments would
-// count schema construction inside a lazySchema thunk as eager.
+// Unwrap parentheses, `as` and `satisfies`. Walking call arguments
+// would count schema construction inside a lazySchema thunk as eager.
 function unwrapWrapperExpression(expression: ts.Expression): ts.Expression {
   let current = expression;
   for (;;) {

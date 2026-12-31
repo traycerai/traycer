@@ -150,8 +150,9 @@ export type HostBearerSourceProvider = (
 /**
  * Options for constructing the shared `/stream` transport.
  *
- * Each ping tick (typically every 25s) checks whether the time since the
- * last pong has reached `pongTimeoutMs`. Neither timing has a default.
+ * Each ping tick (typically every 25s) compares elapsed time since
+ * lastPongAt with pongTimeoutMs. A wake probe can rebase that clock.
+ * Callers supply both timings.
  */
 export interface WsStreamClientOptions<
   Registry extends VersionedStreamRpcRegistry,
@@ -253,8 +254,8 @@ export interface WsStreamClientOptions<
    * PARKS on the tracker's recovery edge instead of counting toward
    * `goTerminal`.
    *
-   * Pass `null` to disable clock tracking when there is no server-time
-   * reference.
+   * Require an explicit choice so a new caller cannot silently skip clock
+   * skew handling. Pass `null` when no server-time reference is available.
    */
   readonly clock: ServerClockSkewSignal | null;
   /**
@@ -308,7 +309,7 @@ export interface WsStreamClientOptions<
    * including every reconnect, since each redial re-authenticates and is
    * therefore re-gated by the host.
    *
-   * An absent identity reads to the host as legacy epoch 1, which a
+   * An absent identity counts as legacy epoch 1. Above that floor, a
    * floored host terminally refuses - so a defaulted value here would let a
    * composition root ship a build that cannot connect, with nothing at
    * compile time to say so.
@@ -512,18 +513,19 @@ export class WsStreamClient<
    *
    * `methodSchemaVersions` above cannot answer that: it is rebuilt purely from
    * LIVE sessions, so it stays empty for every method this client has not
-   * subscribed to.
+   * subscribed to. If opening a feed depends on its version, waiting for a
+   * live session to supply that version can block the feed indefinitely.
    */
   private readonly manifestSchemaVersions = new Map<string, SchemaVersion>();
   private readonly methodSupportListeners = new Set<() => void>();
   private readonly closedListeners = new Set<() => void>();
   /**
    * Limit minting to one attempt per host while demand stays unchanged.
-   * Repeated `missing` reports during reconnects would otherwise keep
-   * superseding credentials. A transition to `missing` or `needs-reauth`
-   * rearms the attempt. While a claim or backoff blocks minting,
-   * `pending-elsewhere` permits a retry. Without a delegated credential the
-   * host relies on the client lease.
+   * Repeated `missing` reports on reconnect would otherwise keep superseding
+   * credentials. When `canProvision` is true, a transition to `missing` or
+   * `needs-reauth` rearms the attempt. A `pending-elsewhere` result schedules
+   * a retry after a claim or backoff. Without a delegated credential the host
+   * relies on the client lease.
    */
   private readonly provisionAttemptedHostIds = new Set<string>();
   /**
@@ -742,8 +744,8 @@ export class WsStreamClient<
     discoveryObserver: StreamDiscoveryObserver | null,
   ): IStreamSession {
     if (this.closed) {
-      // Use `createInertStreamSession` so a stale subscribe after a host
-      // respawn cannot crash the renderer. Log who closed the client.
+      // Return a terminal session instead of throwing into the renderer on
+      // a stale subscribe after respawn. Log the close reason if known.
       const closedReason = this.closedReason ?? "unknown";
       console.warn(
         `[stream] subscribe on a closed WsStreamClient ignored (method=${String(
@@ -1139,7 +1141,8 @@ export class WsStreamClient<
     if (this.closed) {
       return;
     }
-    // The desktop log bridge records wake receipt and session count.
+    // Log the reason and session count to trace wake recovery through the
+    // desktop log bridge.
     console.debug(
       `[stream] reconnectAll reason=${reason} sessions=${this.ownedSessions.size} probeFirst=${options.probeFirst}`,
     );
@@ -3787,11 +3790,10 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
     // A fatal frame ends this connection: it is no longer admitted when its
     // own refusal is reported.
     this.releaseAdmission();
-    // The authority deduplicates optional restart tombstones across windows
-    // by host and tombstone id. Read the tombstone before routing so every
-    // arm reports it. The host is stating that the outage it is about to cause
-    // is deliberate - the one thing this window cannot infer for a restart it
-    // did not issue.
+    // The authority deduplicates restart tombstones by host and ID. After
+    // handling registration probes, report any tombstone for the dialed host
+    // before routing the refusal. The host is warning of a deliberate outage
+    // that other windows cannot infer.
     //
     // `openFrameHostId`, not `endpoint()`: the identity THIS connection
     // dialed, for the same reason the credential path reads it - the endpoint
@@ -4746,9 +4748,8 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
   }
 
   /**
-   * {@link onTransportDrop} for a drop the host EXPLAINED: `retryCause` is the
-   * retryable close's details, published on the `reconnecting` transition this
-   * drop causes (see `StatusChangeHandler`).
+   * Schedule a reconnect after a drop. If there is a `retryCause`, publish it
+   * with the `reconnecting` transition (see `StatusChangeHandler`).
    */
   private dropAndReconnect(retryCause: FatalErrorDetails | null): void {
     if (this.disposed) {
@@ -5169,10 +5170,9 @@ function predictedSubscribeSchemaVersion(
  * framework's asymmetric contract, the older side never transforms, so the
  * newer side is the one that must downgrade what it declares: sending my own
  * canonical here would declare a minor the older peer's dispatch table has
- * never heard of, even though the compatibility check passed.
- * Cross-major canonical skew never reaches here. The
- * open-ack selection has already chosen the highest shared installed major
- * before this request is prepared.
+ * never heard of, even though the compatibility check passed. The open ack
+ * selects a shared major, using the requested major for pinned state
+ * subscriptions.
  */
 export function prepareStreamSubscribeRequest(
   registry: VersionedStreamRpcRegistry,

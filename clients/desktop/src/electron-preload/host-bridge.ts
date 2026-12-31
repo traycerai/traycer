@@ -169,8 +169,8 @@ export function buildHostBridge(): HostBridgeSurface {
 
     onLocalHostUnresponsive: (handler) => subscribeUnresponsive(handler),
 
-    // Each window reads the registry at startup, so it can wait for the
-    // next 60-second poll without caching or pulling on subscription.
+    // The directory starts its own registry read, so this subscription can wait
+    // for the next shared poll without caching a snapshot.
     onRegisteredHostsChange: (handler) =>
       subscribe<RegisteredHostsPush>(
         RunnerHostEvent.registeredHostsChange,

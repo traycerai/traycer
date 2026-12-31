@@ -175,7 +175,8 @@ export function attestTraycerRegistration(input: {
       // repair. The inverse (evicting on a label *shape* alone, with no
       // invocation evidence) stays forbidden and is enforced by the
       // strong-signal gate below.
-      // Collect ownership signals before testing the arguments.
+      // An ownership signal must be known before rejecting unfamiliar
+      // arguments, regardless of the order in which signals were added.
       if (!hasOwnershipSignal(signals)) {
         return {
           kind: "not-traycer",

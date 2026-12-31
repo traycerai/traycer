@@ -64,8 +64,8 @@ describe("session-level vs per-stream inbound decode routing", () => {
   }
 
   it("MuxFrameOverExpansionError is a MuxFrameDecodeError - the recognised-then-narrowed shape failStreamOnInboundError depends on", () => {
-    // The inbound fault guard must recognize the subclass before the router
-    // can distinguish over-expansion from a stream-local failure.
+    // Both an unknown error and over-expansion reach the rethrow.
+    // Check inheritance too, since the outcome alone cannot distinguish them.
     const error = new MuxFrameOverExpansionError("test over-expansion");
     expect(error).toBeInstanceOf(MuxFrameDecodeError);
     expect(error instanceof ChunkReassemblyError).toBe(false);

@@ -166,7 +166,8 @@ interface InFlightCall {
  * `releaseIfIdle` uses that same predicate. A peer loss or a host fatal
  * retires even while a dial hold is outstanding, because the socket is
  * already gone. The directory manages discovery retry handoffs and failed
- * slots. Dial holds protect callers waiting at publish, so this
+ * slots. Draining also bypasses holds. Otherwise a dial hold protects
+ * callers waiting at publish, so ordinary
  * settlement cannot close the socket before they enter.
  */
 export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
@@ -193,8 +194,8 @@ export class LocalUnarySession<Registry extends VersionedRpcRegistry> {
   /**
    * A release arrived. A call that claims this session after publish clears
    * it. A call admitted on the dial leaves it set. The flag stays on the
-   * dial slot during handoff. A fresh dial starts without it. The socket
-   * closes once the admitted calls settle and every dial
+   * dial slot during handoff. A fresh dial starts without it. Outside a
+   * shutdown drain, normal release waits until calls settle and every dial
    * hold has been released. A peer loss or a host fatal closes even while
    * a hold is still outstanding.
    */

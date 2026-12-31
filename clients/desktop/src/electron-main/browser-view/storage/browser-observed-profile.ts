@@ -220,9 +220,9 @@ export interface BrowserObservedProfileDependencies {
 }
 
 /**
- * After the replay burst, allow one frame per second per connection.
- * A live sign-in needs only a frame or two. The replay allowance comes
- * from {@link BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_BURST}.
+ * Refill each connection's bucket by one frame per second, up to
+ * {@link BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_BURST}. A live sign-in
+ * typically produces only a frame or two.
  */
 const OBSERVED_FRAME_REFILL_INTERVAL_MS = 1_000;
 
@@ -346,8 +346,8 @@ function refill(state: ObservedConnectionState, now: number): number {
  * Validates one host-contributed write and merges what survives into the
  * `primary` jar.
  *
- * Observed frames and `createElectronTab` seeds share validation. A seed
- * claims the tab’s registrable domain.
+ * Observed frames and `createElectronTab` seeds share cookie validation.
+ * For a seed, derive the domain from the tab's requested URL.
  *
  * The checks run outermost-first, and the order is what the traced reason
  * reports when a frame trips more than one. The RATE comes first because it is

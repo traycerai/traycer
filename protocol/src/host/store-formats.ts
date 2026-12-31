@@ -320,8 +320,8 @@ export function storeFloorApplicability(
   if (targetVersion === installedVersion) {
     return { applies: false, reason: "target-not-older" };
   }
-  // For different strings, skip the floor only for a comparable, strictly
-  // newer target. Equal precedence does not establish compatibility.
+  // For distinct release strings here, only a comparable, strictly newer
+  // target skips the floor. Equal precedence does not establish compatibility.
   const relation = compareHostVersions(targetVersion, installedVersion);
   if (relation.comparable && relation.ordering === "greater") {
     return { applies: false, reason: "target-not-older" };
@@ -426,8 +426,8 @@ export type StoreFormatFloorVerdict =
        * Stores the survey could not read at all, carried alongside the proven
        * ones rather than dropped.
        *
-       * Blocked takes priority to name proven losses. Renderers must also
-       * show unreadable stores because their risk remains unknown.
+       * Blocked takes priority to identify stores the target cannot open.
+       * Also show unreadable stores because their risk remains unknown.
        */
       readonly failures: readonly ChatDbStampFailure[];
     }

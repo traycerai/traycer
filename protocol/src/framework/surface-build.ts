@@ -9,9 +9,9 @@ import type { UncheckedVersionedStreamRpcRegistry } from "@traycer/protocol/fram
  * A "surface" is a registry reduced to plain JSON: per method, the canonical
  * `{ major, minor }` a peer advertises at the handshake, the installed
  * version/bridge graph the compatibility checkers walk, and a canonicalized
- * JSON Schema per installed version for wire-shape diffing. CI dumps this
- * from an immutable released tag so a PR cannot silence a failure by editing
- * its own baseline.
+ * JSON Schema per installed version for wire-shape diffing. CI takes the
+ * baseline from a release asset or rebuilds it from the released tag, so
+ * editing a fixture in the PR cannot change the baseline.
  *
  * BACKFILL CONSTRAINT: this module (and the `dump-protocol-surface.ts` CLI
  * that wraps it) is copied verbatim into checkouts of already-released tags

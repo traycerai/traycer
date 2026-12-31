@@ -36,8 +36,8 @@ import { hostLogPath } from "../store/paths";
  * command this feature exists to make usable, and doing it on the interactive
  * path where a person is definitely present.
  *
- * `traycer host logs --follow` streams from a separate process so a
- * blocked terminal cannot stall supervision.
+ * Run `traycer host logs --follow` separately so a blocked log stream
+ * cannot stall the supervisor.
  */
 export type ForegroundStartMode = "banner" | "events" | "silent";
 

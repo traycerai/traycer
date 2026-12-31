@@ -16,9 +16,9 @@ import { ReplayWindow } from "./replay-window";
  * strictly-sequential nonces that assume in-order reliable delivery), this
  * session carries an **explicit monotonic counter** in each frame and enforces
  * anti-replay with a sliding window — because the relay/mux underneath may
- * reorder, duplicate, or drop frames. The stateless cipher receives a single
- * synchronously reserved counter. Guard against rewinding it during rekey
- * or resume to prevent reuse of a (key, nonce) pair.
+ * reorder, duplicate, or drop frames. Each send reserves its counter
+ * synchronously before sealing. The session rejects a repeated or rewound
+ * send counter to prevent reuse of a (key, nonce) pair.
  *
  * Frame wire format:  `[v:1][counter:8 big-endian][AES-GCM ciphertext‖tag]`
  *  - `v` is the suite the session's handshake ran (1: NK, 2: hybrid). A

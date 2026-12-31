@@ -146,10 +146,9 @@ export const LOCK_AWARE_DESKTOP_FLOOR: string = FIRST_LOCK_AWARE_RELEASE;
  *
  * `isProcessStartIdentity` rejects an untagged token, an unknown platform tag
  * and an empty payload, and the pid-metadata decoder maps every rejection to
- * `null` — the same value absence produces. So three states collapse into one
- * at the reader: key absent, key present but rejected, key present and valid.
- * The floor is the first release where the THIRD holds; deriving from the
- * reader's null result can mistake a rejected stamp for an absent key.
+ * `null`, just as it does for an absent key. Valid stamps survive. Use the raw
+ * record to distinguish a missing key from a rejected stamp when deriving the
+ * writer floor.
  *
  * ## Error direction
  *
@@ -508,8 +507,8 @@ const POST_TOMBSTONE_PHASES: ReadonlySet<HostUpdateAttemptPhase> = new Set([
  *
  * It never arms on a write that failed on I/O: that is evidence of our own
  * write not landing and of nothing else, and the legacy marker is best-effort
- * by contract. A read error must never fail an update. Distinguish a lost
- * takeover race from a failed write even when neither yields ownership.
+ * by contract. A marker read error must never fail an update. Distinguish a
+ * lost takeover race from a failed write even when neither yields ownership.
  */
 export function decideLegacyMarkerConcurrency(
   input: LegacyMarkerConcurrencyInput,

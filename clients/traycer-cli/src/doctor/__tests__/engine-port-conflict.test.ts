@@ -9,9 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Each test still evaluates its own copy after `vi.resetModules()`.
 import "../engine";
 
-// If a live host's endpoint fails, offer Free Port and Restart only for a
-// confirmed foreign listener with port and process details. Otherwise offer
-// restart for an unreachable port. Never offer to free port zero.
+// If a live host's endpoint fails the TCP probe, check the parsed port for
+// a foreign listener. Offer Free Port and Restart only with a valid port
+// and an identified process. Otherwise offer restart.
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.

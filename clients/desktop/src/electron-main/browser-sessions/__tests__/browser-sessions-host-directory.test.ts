@@ -21,10 +21,10 @@ import {
 import { hostListResultForOwner } from "./browser-sessions-stream-fixture";
 
 /**
- * The renderer supplies only an ID. Main resolves it with its own local
- * host snapshot and bearer because each row contains a static Noise key.
- * A compromised renderer supplying the row could redirect the cookie jar
- * stream to a host it controls.
+ * The renderer supplies only the host ID. Main uses its local snapshot
+ * and fetches remote rows with its own bearer. A remote row supplies the
+ * static Noise key, so a renderer-supplied row could redirect the cookie
+ * jar stream to a host the renderer controls.
  */
 
 vi.mock("../../app/logger", () => ({

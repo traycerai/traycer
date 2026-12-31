@@ -35,7 +35,8 @@ import {
  * (`CHUNKED`, `CHUNK_FIRST` on the first, `CHUNK_LAST` on the last). Frames
  * carry NO json section of their own — `MuxFrame.json` is always null on this
  * path, and the logical json/binary split lives in `bodyFlags` bit 0
- * (HAS_BINARY) + `jsonLen`.
+ * (HAS_BINARY) + `jsonLen`. Single-frame and chunked messages share
+ * the body codec, so small-message tests exercise it too.
  *
  * Sending is pull-based: a message enters its session's scheduler as ONE
  * {@link OutboundChunkSource} occupying one queue slot, and frames

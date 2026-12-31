@@ -799,8 +799,8 @@ describe("credentials mutation store", () => {
           chmodSync(workDir, 0o500);
           return rotateOk(token);
         });
-        // Park automatic retry so A cannot hold the lock long enough to
-        // make B report `lock-busy` before checking the marker.
+        // Delay A's retry to keep it from taking the lock while B checks
+        // the marker. Contention could make B report lock-busy instead.
         const storeA = createCredentialsMutationStore({
           paths: { credentialsPath, metaPath, lockPath },
           onDiskPressure: null,

@@ -1007,8 +1007,8 @@ describe("Windows service stale host cleanup", () => {
     // and that `LogonTrigger` is the only trigger. So on Windows a supervisor
     // that exits - 0 or 77 - is not coming back on its own until next logon.
     //
-    // Exit codes only affect LastTaskResult. The CLI must issue /Run.
-    // If it dies between stop and relaunch, the host stays down.
+    // The CLI must issue /Run for an immediate restart. If it dies
+    // after stopping the host, the task may wait until the next logon.
     // The subject is WHICH COMMAND the CLI issues, not whether the host then
     // comes up: start verification is a separate contract with its own rows.
     // So the evidence reader is stubbed to find nothing on a short budget and
@@ -1031,8 +1031,8 @@ describe("Windows service stale host cleanup", () => {
         })
         .catch(() => undefined);
 
-      // Check the complete sequence to catch a missing /Run or an extra
-      // /End. Include verification's /Query so no calls go unaccounted for.
+      // Check all schtasks verbs, including verification's /Query, to
+      // catch a missing /Run or an extra /End.
       expect(
         calls
           .filter((call) => call.command === "schtasks")
@@ -1207,7 +1207,7 @@ describe("Windows service stale host cleanup", () => {
 });
 
 // A snapshot misses later spawns, and without /T no tree walk catches them.
-// Check that killHostProcessTree rescans until empty or the round limit.
+// Check the bounded rescans in killVerifiedProcessTree.
 describe("killHostProcessTree convergence loop", () => {
   beforeEach(useUnrelatedCaller);
   beforeEach(() => {
@@ -2918,9 +2918,9 @@ describe("killHostProcessTree convergence loop", () => {
     });
 
     it("killLingeringSlotProcesses (the install swap's between-retry kill) throws the same refusal, naming the row", async () => {
-      // swapLockRetryHook reads success as permission to retry the rename.
-      // Report the refusal even if the hook might still retry. This direct
-      // call has no controller guard scan, task or pid metadata cleanup.
+      // Report this refusal even though swapLockRetryHook logs it and
+      // allows a retry. This direct call skips the controller guard scan
+      // and leaves the task and pid metadata alone.
       const { runner } = unguardedRoundedRunner(unattributedRefusalRounds());
 
       await expect(
@@ -3779,9 +3779,9 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
 // `probeProcessesGone` chunks its targets the same way the kill script does
 // (`WINDOWS_KILL_TARGETS_PER_SCRIPT` per script, under the same command-line
 // cap), but runs its chunks side by side (`Promise.all`), each through
-// probeChunkGone. The failed-kill path reaches this private probe after
-// one round. The convergence check would require relisting all 600
-// targets for every round up to the limit.
+// probeChunkGone. The failed-kill path reaches this probe after one
+// round. The convergence path needs enough rounds to reach the limit
+// and 600 targets in the final scan.
 describe("the probe chunks like the kill (WINDOWS_KILL_TARGETS_PER_SCRIPT per script)", () => {
   beforeEach(useUnrelatedCaller);
   beforeEach(() => {
@@ -4642,9 +4642,9 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
   // victim's creation to seenAliveAt, sampled before the scan that
   // observes it. By kill time the pid may already have changed hands.
   //
-  // Use UTC on both sides to avoid DST reversals and epoch microseconds
-  // to distinguish births within a millisecond. A later birth leaves the
-  // claim undecided. An empty kill set cannot prove convergence while
+  // Use UTC to avoid DST reversals and epoch microseconds to distinguish
+  // births within a millisecond. A birth after seenAliveAt leaves the
+  // claim unattributed. An empty kill set cannot prove convergence while
   // unattributed rows remain.
   describe("computeWindowsHostKillSet - victim carry-over (lifetime window: created..seenAliveAt)", () => {
     function victimRow(
@@ -5618,9 +5618,9 @@ describe("Scheduled Task XML identity", () => {
   });
 
   it("suppresses a second instance, which is what lets the post-swap relaunch converge with a waiting supervisor", () => {
-    // IgnoreNew suppresses /Run while a supervisor waits on the update
-    // lock. Parallel could admit two supervisors for the same data because
-    // the incumbent check runs only before the wait.
+    // IgnoreNew suppresses a second instance while a supervisor waits on
+    // the update lock. Under Parallel, two supervisors could both pass
+    // the initial incumbent check before waiting.
     //
     // A busy exit empties the slot. IgnoreNew gives no guarantee when a
     // pending restart and /Run meet an empty slot. That case needs a live
@@ -11454,7 +11454,7 @@ describe("the cooperative-shutdown guard", () => {
       onHostAddressed,
     });
 
-    // Both readers find a live host, but the callback must fire only once.
+    // Count the mock's report and the live pre-sweep read only once.
     expect(mocks.requestCooperativeShutdownReporting).toHaveBeenCalledTimes(1);
     expect(onHostAddressed).toHaveBeenCalledTimes(1);
   });

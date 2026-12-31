@@ -58,7 +58,8 @@ import { updateAttemptLockPath, updateAttemptRecordPath } from "./paths";
 //
 // This module cannot enforce the rule across processes - it is a property of
 // the callers, and the enforcement boundary is the shared install-mutation /
-// host-restart facades. This module rejects re-entry within a process.
+// host-restart facades. For a lock held in this process, refuse by default or
+// wait for release if requested.
 
 export type { LockMetadata };
 

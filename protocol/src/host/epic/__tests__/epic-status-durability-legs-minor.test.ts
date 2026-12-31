@@ -10,9 +10,9 @@ import {
 } from "../status-subscribe";
 import { hostStreamRpcRegistry } from "../../registry";
 
-// Strict @1.0 decoders can reject extra keys, even optional ones.
-// The compatibility baseline freezes that schema. Projection tests check
-// that newer peers get the legs and older peers keep the rest of the frame.
+// The baseline freezes @1.0 even for optional additions. Its decoder drops
+// unknown keys. Check that newer peers receive durability fields and @1.0
+// keeps the fields its schema supports.
 const LEGS = {
   durability: "cloud",
   pauseReason: undefined,

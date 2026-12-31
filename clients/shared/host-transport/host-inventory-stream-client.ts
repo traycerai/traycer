@@ -67,7 +67,8 @@ export interface HostInventoryStreamClientOptions {
  *
  * Exported for ONE purpose: a test pins it against
  * `hostStreamRpcRegistry["host.hostInventory.subscribe"][1].latestMinor`, so
- * registering a minor without a parser fails before fields silently vanish.
+ * a new minor above the parser ceiling fails that check. Add its parser
+ * before raising the ceiling to avoid silently dropping new fields.
  */
 export const HOST_INVENTORY_STREAM_PARSED_MINOR_CEILING = 3;
 

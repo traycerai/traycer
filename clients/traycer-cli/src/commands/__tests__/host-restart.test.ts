@@ -2340,8 +2340,8 @@ describe("buildHostRestartCommand", () => {
     );
   });
 
-  // The consumed marker is the only durable record of why the service
-  // stayed stopped. Surface its `serviceStartError` in the restart output.
+  // Report the prior helper's service-start failure when consuming its
+  // swap-failed marker so the user knows why the service stayed down.
   function writePriorSwapFailedMarker(opts: {
     readonly serviceStartError: string | null;
     readonly stagedBinaryName?: string;

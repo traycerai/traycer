@@ -1,4 +1,5 @@
-// Direct authn calls must preserve the host forwarder's response shapes.
+// Adapt direct authn responses for configuration, MCP, policy and plans to the
+// client’s settings interfaces.
 import { z } from "zod";
 import {
   environmentA2aScreeningPolicySchema,

@@ -22,8 +22,8 @@ const HOST_STAGED_RECORD_FILENAME = "staged.json";
 /**
  * The held-host-version marker, a sibling of the `install/` and `staged/`
  * directories under the host home (NOT inside `install/`, so an atomic swap of
- * the install dir never disturbs it). Single-sourced here; the desktop shell
- * mirrors this exact name in `HostFsLayout`. Keep both in sync.
+ * the install dir never disturbs it). The desktop shell defers the hold
+ * decision to the CLI when applying a stage on launch.
  */
 const HOST_HELD_VERSION_RECORD_FILENAME = "held-host-version.json";
 const CLI_MANIFEST_FILENAME = "manifest.json";

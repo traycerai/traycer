@@ -118,8 +118,8 @@ describe("ensureHost satisfaction policy propagation", () => {
     );
   });
 
-  // Desktop convergence must preserve a newer viable host. An explicit
-  // release pin still requires an exact match.
+  // For a local build, keep a viable host ranked newer than the CLI build.
+  // An explicit release pin still requires an exact match.
   it("passes own-build-minimum against the CLI build for local-file sources", async () => {
     resolveBundledHostArchiveMock.mockResolvedValue("/bundle/host.tar.gz");
 

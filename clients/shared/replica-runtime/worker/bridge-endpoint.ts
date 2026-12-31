@@ -4,10 +4,10 @@
  * `postMessage` provides an untyped pipe with no request correlation.
  * Both directions support typed events and promise-based calls.
  *
- * The endpoints correlate calls, drop late replies and report handler
- * failures. They check response shapes and ignore foreign frames. Disposal
- * rejects outstanding calls so the UI cannot wait forever on a worker
- * that is already gone.
+ * The endpoints correlate calls, drop late replies, check response shapes
+ * and report handler failures. Ignore messages outside the bridge frame
+ * shapes. Disposal rejects pending calls so the UI cannot wait forever
+ * on a worker that is already gone.
  *
  * Deliberately NOT a general-purpose RPC layer. It carries this protocol only,
  * the caller owns any deadline. Only an explicitly repeatable, transfer-free

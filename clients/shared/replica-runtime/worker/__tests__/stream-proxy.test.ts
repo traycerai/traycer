@@ -92,8 +92,8 @@ describe("the closed method union", () => {
 
 describe("the bridge vocabulary and its version", () => {
   it("names every event kind in both directions, beside the version", () => {
-    // Update the version and vocabulary together and run the shared suite.
-    // A relative version skew test cannot detect a missed bump.
+    // The literal lists prompt a version bump when the vocabulary changes.
+    // A relative skew test alone cannot detect a missed bump.
     expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(41);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",

@@ -882,7 +882,8 @@ export class ChatStreamClient {
    * Whether THIS session's negotiated line publishes why its queue is paused
    * (`queue.pausedReason`, `chat.subscribe@1.18`).
    *
-   * A host on an older line still writes the transcript's
+   * Read the session version because the unary manifest cannot answer for
+   * this stream. A host on an older line still writes the transcript's
    * queue-pause notice and sends no reason, so the notice is the only place
    * that line's user learns why the queue stopped - which is what the answer
    * decides.

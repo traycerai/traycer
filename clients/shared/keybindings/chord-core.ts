@@ -80,7 +80,8 @@ const CODE_TO_KEY: Readonly<Record<string, string>> = {
  * where US has `W` reports `key: "z"` and `code: "KeyW"`, and the physical
  * `1` reports `key: "&"` (or `"!"` shifted) with `code: "Digit1"`.
  *
- * Renderer and main must both use physical codes for guest shortcuts.
+ * Renderer and main must agree on physical codes for guest shortcuts. Main
+ * falls back to the character for missing or unrecognized codes.
  */
 export function normalizeCode(code: string): ChordKey | null {
   if (BARE_MODIFIER_CODES.has(code)) return null;
@@ -189,10 +190,8 @@ function isSupportedKey(key: ChordKey): boolean {
  * `f1`-`f24`, single letters/digits, and the punctuation keys
  * `normalizeCode` produces).
  *
- * Validate persisted and IPC values before registration. A
- * corrupt or hand-edited chord must resolve to the definition's default
- * rather than becoming a confusing OS-refusal or a silently wrong
- * registration.
+ * Validate before registration. Fall back to the default for malformed
+ * persisted chords and reject malformed IPC requests.
  */
 export function isValidChordString(chord: ChordString): boolean {
   const parts = parseChordString(chord);

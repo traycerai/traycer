@@ -36,7 +36,7 @@ export {
   hasBorrowableRemoteSession,
   tryAcquireReadyRemoteSession,
   type BorrowedRemoteSession,
-  // Borrowers use this identity to record which connection answered.
+  // Expose the identity so borrowers can check which session they got.
   type RemoteSessionIdentity,
   // Callers need the policy type for acquireRemoteSession.
   type RemoteSessionAcquirePolicy,

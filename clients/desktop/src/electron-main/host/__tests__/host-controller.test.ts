@@ -1716,8 +1716,8 @@ describe("update-flow findings: Mo-A approval preflight, Mi-1 heartbeat carry-fo
 });
 
 // ---------------------------------------------------------------------------
-// Matching in-flight intents and parameters must share the same job.
-// Check each CLI step runs once. Serial jobs would also both resolve.
+// Submissions with the same coalescing key share an in-flight job.
+// Count CLI calls because serial jobs would also both resolve.
 // ---------------------------------------------------------------------------
 describe("coalescing: duplicate in-flight submissions join rather than re-execute", () => {
   it("P10/V6: identical apply intents coalesce across their preflight and in-lane eligibility verification", async () => {
@@ -12164,9 +12164,9 @@ describe("packaged-macOS null-runtime readiness budget", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Surface postSwapError because IPC can interpret ok with running:false
-// as user removal. Even stamped installs must wait for the service to bind
-// when ensure starts it.
+// Surface postSwapError because host selection treats ok with running:false
+// as user removal. Even stamped installs must wait for readiness when
+// ensure starts the service.
 // ---------------------------------------------------------------------------
 describe("convergeReadyCliOwned postSwapError + readiness (fixup B7)", () => {
   it("does not converge when ensure reports a post-swap start failure", async () => {
@@ -13995,8 +13995,8 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
     expect(await controller.awaitMutationLaneIdle(20)).toBe(true);
   });
 
-  // A monitor tick and a reentrant convergeReadyPackagedMac refresh must
-  // join to avoid booting out and registering the same service twice.
+  // Concurrent refreshes share the disruptive cycle to avoid booting out
+  // and registering the same service twice.
   it("two concurrent callers coalesce onto a single disruptive cycle - registerHostLoginItem runs once, both resolve", async () => {
     vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
     const controller = newController("production");
@@ -16795,8 +16795,8 @@ describe("recoverIfDown", () => {
     expect(streamBundledTraycerCliJson).not.toHaveBeenCalled();
   });
 
-  // A wedged process can leave valid metadata and a live PID. Only the
-  // endpoint probe detects that the host stopped answering.
+  // Valid metadata and a live PID can outlast a responsive host. Check
+  // that an unreachable endpoint still triggers recovery here.
   it("actually restarts when pid.json parses and the pid is alive but the endpoint probe reports unreachable", async () => {
     const controller = newControllerWithReachability(
       "production",
@@ -16915,8 +16915,8 @@ describe("recoverIfDown", () => {
 });
 
 // ---------------------------------------------------------------------------
-// After readiness, freePortAndRestart fills a missing runtime stamp using
-// the generation the CLI attested under the restart lock.
+// After a CLI restart, freePortAndRestart must try to stamp a missing
+// runtime once ready, using the generation attested under the restart lock.
 // ---------------------------------------------------------------------------
 describe("freePortAndRestart (CLI-owned)", () => {
   it("stamps immediately after its own restart when the pre-cycle record is null-runtime", async () => {
@@ -20171,12 +20171,11 @@ describe("streamBundled progress ownership: mutationEpoch (fixup E)", () => {
   });
 });
 
-// On packaged macOS a nonterminal attempt can block normal activation.
-// If the host is down and an install record exists, try host service start
-// under supervisor relaunch rules. Only E_SERVICE_CONTROL_FAILED permits
-// fallback registration under those rules using the on-disk install,
-// without stamping the runtime. Attempt or lock contention must defer
-// without registration.
+// On packaged macOS, converge can try host service start over a nonterminal
+// attempt if the host is down and installed. Only E_SERVICE_CONTROL_FAILED
+// permits fallback registration under supervisor relaunch rules using the
+// on-disk install, without stamping the runtime. Attempt or lock contention
+// must defer without registration.
 //
 // CLI-owned activation passes --defer-if-parked so a refusal skips the
 // readiness wait and cannot be reported as a successful activation.

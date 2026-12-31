@@ -97,13 +97,9 @@ function sourceOf(repoRelativePath: string): string {
  * to speak.
  *
  * The `-- clients` pathspec assumes all callers are in `clients/`.
- * The boundary prevents `protocol/` from importing from
- * `clients/` at all (`internal-import-boundary.test.ts` enforces it) and the
- * one mention of the encoder in `protocol/src/config/host-update-attempt.ts:166`
- * is a docblock, not a call. What invalidates that: a caller under `scripts/`
- * or any new top-level package, or the import boundary being relaxed - each
- * would be silently omitted from the census while every assertion here still
- * passed. Widen the pathspec at the same time as any of those, not after.
+ * The mention in `protocol/src/config/host-update-attempt.ts` is a doc
+ * comment. Widen the search if scripts or other packages call the encoder,
+ * or the comparison can pass while missing those callers.
  */
 function discoveredCallers(): readonly string[] {
   const out = execFileSync(

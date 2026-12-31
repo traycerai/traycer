@@ -825,7 +825,7 @@ export interface SupportSubmitReportRequest {
   readonly draftId: number;
   readonly type: SupportReportType;
   // The prompt varies by report type. Captured errors ask "What were you
-  // trying to do?" The response may be empty.
+  // trying to do?" Empty answers need a captured error, screenshot or location.
   readonly intent: string;
   // D9: null when left unselected (default) or hidden because the ledger
   // already knows the repeat count - never a synthesized default.

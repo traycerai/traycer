@@ -198,8 +198,8 @@ describe("providers.list@7.0 carries the version manager and bridges older lines
 
 describe("providers.list@6.0 -> @7.0 upgrades", () => {
   it("fills every version-manager field for a v6.0 host and lands on the live shape", () => {
-    // The v6 to v7 bridge supplies defaults for all version-manager fields.
-    // When merging upgrade steps, preserve every fill on the surviving hop.
+    // The v6 to v7 bridge fills packId, managedVersions, nextRunBinary and
+    // managedInstallState with null. Preserve those fills when merging hops.
     const oldResponse = providersListResponseSchemaV60.parse({
       providers: [providerState("codex")],
     });

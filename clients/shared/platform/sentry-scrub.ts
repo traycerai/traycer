@@ -41,10 +41,10 @@ import {
 } from "@traycer/protocol/utils/text/sentry-scrub";
 
 /**
- * Every hook redacts credentials, then home-folder names. SDK worker
- * and child-process breadcrumbs can include absolute installation paths.
- * The phone's transport applies both steps to every retained string, so a
- * report the hooks never see (the SDK's own processing failures) gets it too.
+ * For free text, redact credentials before home-folder names. SDK worker and
+ * child-process breadcrumbs can include absolute installation paths. The phone
+ * also scrubs free text in transport, including SDK processing failures that
+ * bypass the hooks.
  */
 export function scrubClientText(value: string): string {
   return redactHomeDirectoryNames(redactSensitiveText(value));

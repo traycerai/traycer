@@ -26,7 +26,8 @@ function snapshotWithTab(tabId: string, name: string): PerWindowSnapshot {
   };
 }
 
-// Bound the best-effort drain so a wedged mutation cannot stall restart.
+// Allow up to ten seconds for a pending host mutation so it cannot
+// block restart indefinitely.
 describe("QUIT_HOST_MUTATION_DRAIN_TIMEOUT_MS", () => {
   it("is bounded at 10 seconds, per the tech plan's quit-time drain exception", () => {
     expect(QUIT_HOST_MUTATION_DRAIN_TIMEOUT_MS).toBeLessThanOrEqual(10_000);

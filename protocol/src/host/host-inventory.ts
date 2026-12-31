@@ -17,10 +17,9 @@ const textFrameFields = {
  *
  * ## Why a host serves rows it does not own
  *
- * One local host per machine uses its device-bound credential to read
- * `GET /api/v3/hosts`. Sharing that read between origin-host liveness
- * checks, the agent directory and attached windows avoids fetching the
- * same lease separately for each consumer.
+ * The host shares its device-bound read of `GET /api/v3/hosts` across
+ * origin-host liveness checks, the agent directory and attached windows to
+ * avoid fetching the same lease per consumer.
  *
  * ## The rows are the cloud's own, not a projection
  *

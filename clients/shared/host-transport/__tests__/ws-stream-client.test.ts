@@ -978,8 +978,8 @@ describe("WsStreamClient", () => {
     session.close();
   });
 
-  // A compatible handshake does not add versions to the host's dispatch
-  // table. Declare the minor the host advertised.
+  // For the same major, declare the older host's minor. A compatible
+  // handshake cannot add newer versions to its dispatch table.
   it("declares the host's own chat.subscribe version when the host is still on 1.0", async () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient({
@@ -7977,8 +7977,8 @@ describe("WsStreamClient stream-method-support-registry seed", () => {
     expect(seeding.getMethodSupport(SEED_METHOD)).toBe("unsupported");
     seedingSession.close();
 
-    // A fresh client must probe because the same host ID can now serve
-    // the lanes. An unsupported verdict would force the legacy arm.
+    // Leave support unknown so a fresh client can probe after a host
+    // upgrade. Caching unsupported would force the legacy path.
     const { factory } = makeFactory();
     const afterUpgrade = makeSeedClient({
       factory,

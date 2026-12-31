@@ -52,9 +52,8 @@ afterAll(() => {
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
-// Use real records and process identities to exercise readLiveSupervisorRun
-// during crash recovery. The test process is alive and an exited child is
-// dead. An uncertain verdict must return null.
+// Exercise readLiveSupervisorRun with real records, the test process and
+// an exited child. An uncertain process identity must return null.
 
 const homeRef = vi.hoisted(() => ({ current: "" }));
 vi.mock("../../store/paths", () => ({

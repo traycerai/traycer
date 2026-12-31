@@ -13,9 +13,9 @@ import type { IRemoteSession } from "./remote-session";
  * `IHostMessenger` over the persistent remote session — the unary sibling of
  * `WsRpcClient`, selected by `HostDirectoryEntry.kind === "remote"`.
  *
- * `sendUnary` waits for attach so the first dial cannot consume the retry
- * budget. A failed attach is pre-send. After send, retries need evidence
- * of no dispatch or a negotiated idempotency key.
+ * sendUnary waits for an in-progress attach instead of spending retries
+ * while it dials. A failed attach is pre-send. After send, retries need
+ * evidence of no dispatch or a negotiated idempotency key.
  */
 export class RemoteHostMessenger<
   RpcRegistry extends VersionedRpcRegistry,

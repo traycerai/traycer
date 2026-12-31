@@ -293,7 +293,7 @@ describe("HostRuntime lifecycle", () => {
     expect(
       runtime.hostClient.getRequestContext()?.credentials.getBearerToken(),
     ).toBe("tok-1");
-    // Applying the initial context invalidates all hosts.
+    // Installing the first signed-in context invalidates every host scope.
     expect(invalidator.calls).toEqual([null]);
   });
 

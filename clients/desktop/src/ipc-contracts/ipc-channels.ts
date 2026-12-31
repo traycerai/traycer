@@ -408,8 +408,8 @@ export const RunnerHostInvoke = {
   // `preventSleepWhileRunning && anyLocalAgentActive` and pushes the boolean
   // here; main holds a single `powerSaveBlocker` while any window wants it.
   powerSetSleepBlocked: "runnerHost:power:setSleepBlocked",
-  // Read both HostController lanes on mount. Settings, Doctor and the
-  // update notice receive live updates on hostControllerStatusChange.
+  // Read both HostController lanes on mount. Live updates arrive on
+  // hostControllerStatusChange.
   traycerHostControllerStatusGet:
     "runnerHost:traycer:host:controllerStatus:get",
   // Idempotent "converge the host to reachable" (post-auth provisioning,
@@ -505,8 +505,8 @@ export const RunnerHostInvoke = {
   browserViewCancelDownload: "runnerHost:browserView:cancelDownload",
   browserViewTrustCertificate: "runnerHost:browserView:trustCertificate",
   browserViewCapturePage: "runnerHost:browserView:capturePage",
-  // The tile menu clears one site's cookies and reports the emptied
-  // slice to the host.
+  // Clear one site's cookies after confirmation. A real tab clears its own
+  // partition. For saved logins, record the removal and clear primary jars.
   browserViewClearSite: "runnerHost:browserView:primaryProfile:clearSite",
   // Saved browser logins: on by default, off only if the user says so in
   // Settings. `...Set` switches the partition and brings the live tiles back.

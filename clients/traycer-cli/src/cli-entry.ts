@@ -249,9 +249,9 @@ export interface CliEntryOptions {
 export async function runCliEntry(options: CliEntryOptions): Promise<void> {
   const { program } = options;
   const entryLogger = createCliLogger(config.environment);
-  // Await slot refresh before parsing. The npm entry bundles to CommonJS,
-  // which excludes top-level await. Callers can discard this promise because
-  // the catch handles expected failures and process handlers backstop it.
+  // When enabled, await slot refresh before parsing. The npm entry bundles
+  // to CommonJS, which excludes top-level await. The catch handles expected
+  // failures and process handlers backstop the discarded promise.
   const supervisedStart = argvSelectsSupervisedHostStart(process.argv);
   try {
     const refusal =
@@ -332,11 +332,10 @@ export async function runCliEntry(options: CliEntryOptions): Promise<void> {
     // Winget portable upgrades have no post-install hook to refresh the slot
     // used by the host and registered services. Without a manifest, the stale
     // slot treats itself as authoritative and cannot repair itself.
-    // Await refresh before parsing: help and version exit before preAction,
-    // and a short command could interrupt a background copy. skipSlotRefresh
-    // lets Windows bytes-only installs and explicit slot writers reach their
-    // own admission checks first. Interpreter runs skip disk access, and an
-    // unchanged install needs only a manifest read and two stats.
+    // Await refresh before parsing because help and version exit before
+    // preAction and a short command could interrupt a background copy.
+    // On Windows, bytes-only installs and commands such as cli upgrade
+    // skip refresh to reach their own admission checks first.
     const replacedRunningBinary = options.skipSlotRefresh
       ? false
       : await refreshCliSlotBeforeCommand(supervisedStart);
@@ -350,8 +349,8 @@ export async function runCliEntry(options: CliEntryOptions): Promise<void> {
         execPath: process.execPath,
         exitCode: EXIT_RESTART_INTO_REFRESHED_SLOT,
       });
-      // Manual host starts have the same argv as supervised launches. Explain
-      // exit 75 on stderr so a person knows to retry without reading the log.
+      // A manual host start can look like a supervised launch. Explain exit 75
+      // on stderr so a person knows to retry without reading the log.
       writeStderr(
         "traycer: the CLI was refreshed to a newer build; restarting host start from the updated binary. If you ran this by hand, run 'traycer host start' again.\n",
       );
@@ -474,14 +473,14 @@ function exitAfterUnhandledFailure(
   const error = errorFromUnknown(cause);
   logger.error(message, { exitCode: 1 }, error);
   Sentry.captureException(cause);
-  // Preserve the machine-readable code and show one sanitized frame on
-  // stderr. Keep the full message and stack in the CLI log.
+  // Preserve the machine-readable code. Show the sanitized error name and
+  // first frame if available on stderr. Log the full error separately.
   writeStderr(
     `error: unexpected CLI failure [code=${CLI_ERROR_CODES.UNEXPECTED}] (${describeErrorOrigin(error)})\n`,
   );
-  // Record exit code 1 immediately. During a command, let the runner arm the
-  // watchdog after swaps and restarts finish to avoid interrupting them.
-  // Otherwise finishAfterProcessFatal starts shutdown here. Use the shared
-  // terminator to avoid abrupt Windows teardown and bound stuck handles.
+  // Record the fatal exit immediately. Give an active command up to ten
+  // minutes to finish swaps or restarts before forcing shutdown. Otherwise
+  // start shutdown now. The shared terminator bounds stuck handles and
+  // avoids abrupt Windows teardown.
   void finishAfterProcessFatal();
 }

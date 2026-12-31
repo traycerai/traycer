@@ -87,11 +87,9 @@ export interface AdapterHost<TEvent> {
   reportStatus(status: AdapterStatus): void;
 
   /**
-   * The adapter detects a replacement condition. The runtime sequences it
-   * across lanes. During migration it holds the state snapshot while the
-   * control lane reports progress until the new authority epoch is known.
-   * Adapters can request authority resets only. The runtime adds
-   * `origin: "authority"` so adapters cannot initiate a client reseed.
+   * Adapters request authority replacements, not client reseeds. The
+   * runtime coordinates the lanes. Migration completion on status and a
+   * new epoch on state can identify the same replacement.
    *
    * `transition` names WHICH occurrence this is, so the runtime can collapse
    * the same one reported by two lanes without having to clear a guard between

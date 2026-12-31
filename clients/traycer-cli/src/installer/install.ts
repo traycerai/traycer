@@ -728,7 +728,8 @@ export async function commitHostInstallSource(
       );
     }
 
-    // Encode the committed record directly to match `apply.ts`.
+    // Encode the committed record directly so the generation matches relaunch
+    // admission and parked claims as identity fields change.
     const installGeneration = encodeInstallGeneration(record);
 
     logger.info("Host install commit completed", {
@@ -1193,9 +1194,8 @@ export async function commitInstallFromSource(
     // must not strand the stopped host on old bytes. Attempt the swap and
     // restart before surfacing the original error.
     //
-    // If `applying` never lands, `canReachVerifying` refuses `resume-apply`
-    // completion. Even if the new host starts, the attempt ends `superseded`
-    // or `failed` with a nonzero exit.
+    // A successful restart does not erase a failed `applying` write. The
+    // update can still exit with an error after the new bytes land.
     try {
       await opts.lifecycle.beforeSwapCommit();
     } catch (err) {
@@ -1792,8 +1792,8 @@ async function atomicSwap(opts: AtomicSwapOptions): Promise<void> {
       await flushRename(dirname(target));
     } catch (cause) {
       if (isLostMutationAuthority(cause)) throw cause;
-      // Name any processes holding the install directory so a blocked
-      // rename is actionable even when the OS reports only a generic error.
+      // Name any holders we can identify so a generic rename error
+      // gives the operator something to check.
       const holders = await collectSwapLockHolders(
         opts.swapLockRecovery,
         logger,

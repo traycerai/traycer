@@ -101,8 +101,9 @@ export interface FetchOptions {
 export interface NetworkHeartbeat {
   readonly phase: "attempt" | "watchdog" | "backoff";
   readonly attempt: number;
-  // Show the document attempt budget. Archives report null because stalls
-  // usually stop retries before the MAX_DOWNLOAD_ATTEMPTS guard does.
+  // Show the document attempt budget. Archives report null because consecutive
+  // stalls and restarts have separate limits, and MAX_DOWNLOAD_ATTEMPTS is a
+  // runaway guard.
   readonly maxAttempts: number | null;
 }
 

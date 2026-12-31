@@ -42,7 +42,8 @@ import type {
  * Browser-safe surface for the host gate, update banner, Settings → Host,
  * and the Doctor failure card. Query commands resolve once with the CLI's
  * final NDJSON `result` data payload; mutation intents resolve a
- * `MutationOutcome` without rejecting. Live status for both lanes is
+ * `MutationOutcome` for controller failures. IPC faults can still reject
+ * these calls. Live status for both lanes is
  * consumed via `getHostControllerStatus` + the desktop-only
  * `hostControllerStatus` push bridge (see `desktop-runner-host.ts`).
  *

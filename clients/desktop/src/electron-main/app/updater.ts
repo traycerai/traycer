@@ -545,7 +545,7 @@ async function configureAutoUpdater(deps: AppUpdaterDeps): Promise<void> {
   emitSnapshot({ allowPrerelease: autoUpdater.allowPrerelease });
   // Skip feed configuration entirely when the private config is invalid: the
   // startup check below is refused by the same guard, so we must not leave a
-  // partially-configured or packaged public feed in place.
+  // partially configured feed or use the packaged public feed as fallback.
   if (
     !usesCdnDesktopUpdates() &&
     !autoUpdater.allowPrerelease &&
@@ -1140,9 +1140,10 @@ async function performChannelChange(
       snapshot: emitSnapshot({}),
     };
   }
-  // Squirrel.Mac cannot withdraw a staged build. resolveCompatRecovery
-  // directs the user to restart before switching. See canDiscardStagedUpdate
-  // and discardStagedUpdate for platform, quit and cache handling.
+  // Squirrel.Mac cannot withdraw a staged build. If the current candidate does
+  // not establish compatibility, resolveCompatRecovery directs the user to
+  // restart before switching. See canDiscardStagedUpdate and
+  // discardStagedUpdate for other platforms.
   if (updateArtifactStaged) {
     if (!canDiscardStagedUpdate()) {
       log.warn(

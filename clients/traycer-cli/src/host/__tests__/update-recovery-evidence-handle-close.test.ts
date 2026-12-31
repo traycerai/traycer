@@ -13,8 +13,8 @@ import {
 } from "vitest";
 
 // Evidence alone cannot prove the descriptor closed. Count calls to close
-// on the real handle after success, an early non-file return or identity
-// drift between stat calls.
+// on the real handle after a completed read, an early non-file return or
+// identity drift between stat calls.
 let sandboxRoot = "";
 
 const osHome = vi.hoisted(() => ({ current: "" }));

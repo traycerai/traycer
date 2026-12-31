@@ -81,8 +81,7 @@ export const DOCTOR_ISSUE_CODES = {
   // prose to tell which advice applies.
   CLI_UPGRADE_MARKER_UNPARSEABLE: "CLI_UPGRADE_MARKER_UNPARSEABLE",
   // The marker can explain a failed or unconfirmed service start even
-  // after pendingUpgrade clears. If the swap succeeded, the service
-  // needs attention without retrying the upgrade.
+  // after pendingUpgrade clears. A successful swap needs no upgrade retry.
   CLI_UPGRADE_SERVICE_START_FAILED: "CLI_UPGRADE_SERVICE_START_FAILED",
   // The stable CLI path (`~/.traycer/cli/bin/traycer`) is a symlink the
   // Desktop app points into its own bundle; removing or replacing the app
@@ -129,9 +128,9 @@ export const DOCTOR_ISSUE_CODES = {
   // The host held its own delegated credential, the cloud refused it in a way
   // refreshing cannot repair, and it burned it - leaving a sticky marker and
   // falling back to whatever bearer a connected client carries.
-  // The marker can be the only durable evidence even while the service
-  // and port look healthy. Reloading the renderer cannot change the
-  // credential the host chooses.
+  // A healthy service and port can leave the marker as the only evidence.
+  // Reloading the renderer alone does not repair the host credential.
+  // A reconnect can trigger provisioning.
   // Error rather than warning: work the user asked for is failing right now.
   // It clears itself the moment a client (the app, or `traycer login` while
   // the host runs) re-provisions the host, so it can only be reported while

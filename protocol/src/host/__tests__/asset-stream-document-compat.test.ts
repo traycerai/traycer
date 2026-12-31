@@ -161,7 +161,7 @@ describe("asset stream 1.2 media-type widening", () => {
   });
 
   it("parses the version-invariant non-header frames under the 1.2 schema", () => {
-    // The non-header arms share schemas across minors.
+    // Shared non-header frames must round-trip unchanged across minors.
     const otherFrames = [
       {
         kind: "assetChunk" as const,

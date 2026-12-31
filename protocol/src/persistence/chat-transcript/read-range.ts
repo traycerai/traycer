@@ -683,10 +683,9 @@ export type TranscriptTailPlan = Omit<
  *
  * ## The fingerprint memo, for the same reason a range takes one
  *
- * A view cached by record identity misses on every live commit that
- * replaces records. When sizing the tail after `buildRowSkeleton`, reuse
- * its session memo to avoid re-encoding records. The planner measures
- * even the first row that would exceed {@link TRANSCRIPT_TAIL_MAX_BYTES}.
+ * When sizing a tail after buildRowSkeleton, reuse its memo to avoid
+ * re-encoding records. The planner also measures the first row that
+ * would exceed the byte budget.
  *
  * The numbers are the same either way: the memo stores `recordByteLength`'s own
  * answer, so a range and a tail charge one record identically whether or not

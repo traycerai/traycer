@@ -628,9 +628,9 @@ async function completeAttemptExecutorSegment(
   ) {
     return { kind: "rejected", reason: "intent-not-legal", canonical };
   }
-  // Derive stamp policy from the canonical target under lock so callers cannot
-  // relax verification. Use the same rule as the verify poll or the terminal
-  // commit could reject a healthy pre-stamp host as a timeout.
+  // Derive stamp policy from the canonical target under lock so callers
+  // cannot relax verification. Match the poll so completion can confirm
+  // a healthy host that predates start stamps.
   const stampPolicy = decideHostStampPolicy(
     canonical.value.targetVersion,
     HOST_START_STAMP_FLOOR,
@@ -914,13 +914,13 @@ async function releaseAfterClosingStaleAttempt(
   ) {
     return { kind: "released", reason, outcome: null };
   }
-  // The ACK grammar allows the suffix on any reason. A no-op install can
-  // reach this point with `nothing-to-do` on an interrupted attempt. Invalid or
-  // inactive records and missed bindings returned above.
-  // `afterTerminalizingRecovery` returns directly rather than routing
-  // through this decline path. `report` gives a `terminalized` outcome.
-  // A decline after `reselect` gives a `released` outcome with reason
-  // `recovered-complete` or `recovered-failed`.
+  // The ACK suffix must fit the 64-character reason limit. A no-op install
+  // can reach this point with `nothing-to-do` on an interrupted attempt.
+  // Invalid or inactive records and missed bindings returned above.
+  // `afterTerminalizingRecovery` returns directly instead of taking this
+  // decline path. `report` gives a `terminalized` outcome. A decline after
+  // `reselect` gives a `released` outcome with reason `recovered-complete`
+  // or `recovered-failed`.
   const record = current.value;
   const outcome = await recoverInterruptedAttempt(
     capability,
@@ -1581,11 +1581,10 @@ export type DispatchAttemptExecutorOutcome =
 export async function dispatchAttemptExecutor(
   options: DispatchAttemptExecutorOptions,
 ): Promise<DispatchAttemptExecutorOutcome> {
-  // Dispatch admits new attempts only. When disabled, do nothing, including
-  // spawn, reconciliation, waits and fault hooks. A caller's fields cannot
-  // establish adoption. Route continuations via `host update-verify` and
-  // `runLocalAttemptExecutorSegment`, where the segment gate checks the
-  // canonical record. Fix misrouting there without relaxing this gate.
+  // Dispatch admits new attempts only. When disabled, skip spawn, waits,
+  // reconciliation and fault hooks. Caller fields cannot prove adoption.
+  // Both host update and host update-verify use the local segment gate,
+  // which checks the canonical record. Keep continuations out of dispatch.
   if (decideUpdateExecutorCohort(options.platform).kind !== "eligible") {
     return { kind: "disabled" };
   }

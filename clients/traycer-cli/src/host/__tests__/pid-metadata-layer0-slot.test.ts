@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 /**
  * The host writes pid.json for independently versioned CLI and desktop
  * readers. Ignore unknown keys while decoding known fields. A missing
- * layer0Slot means the old host recorded no guarantee.
+ * layer0Slot means no slot guarantee was recorded.
  *
  * `homedir` is mocked because `HOST_HOME` is computed at module load from it,
  * so the temp dir has to be in place before `store/paths` is imported.

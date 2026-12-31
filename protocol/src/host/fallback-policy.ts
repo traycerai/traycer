@@ -499,10 +499,9 @@ export function findTierConflicts(
  * pattern". There is deliberately no reason for "in two tiers": a conflict is a
  * fact about the policy ({@link findTierConflicts}), not a verdict on a row.
  *
- * Keep one vocabulary for previews and live traversals. Only a traversal
- * with a tried set can report `already-tried`. The ordinary preview has no
- * failed tuple, so `same-as-failed` and `tuple-unusable` are possible only
- * in a blocked simulation or a live traversal.
+ * Share skip reasons between previews and live traversals. A match is
+ * already-tried when the caller marks its tuple as tried. An ordinary
+ * preview has no failed tuple to compare and builds no target tuple.
  *
  * IMPORTANT - this enum is the VOCABULARY, not the wire encoding. Response
  * fields carrying a reason are `z.string()` beside a rendered `label`, so a
@@ -798,7 +797,8 @@ const FALLBACK_POLICY_REQUIRES_NEWER_CLIENT = {
 };
 
 /**
- * The engine and settings UI share the rungs that can help each failure.
+ * The fallback engine and manual rung UI share the eligible steps for
+ * each failure reason.
  *
  * The reasoning behind each row is "would the rung change the outcome?" rather
  * than "is the rung available?":
@@ -857,8 +857,9 @@ export const REASON_ELIGIBLE_RUNGS: Readonly<
  * A total record makes a missing arming decision a type error when a reason is
  * added.
  *
- * Keep arming separate from {@link REASON_ELIGIBLE_RUNGS}. Even an empty row
- * can arm a traversal that ends at notify.
+ * Keep arming separate from {@link REASON_ELIGIBLE_RUNGS}. Despite its
+ * empty row, a transient `provider_connection_failed` can arm retries
+ * before `notify` when the configured ladder includes it.
  *
  * ## The arguments behind the `"excluded"` rows
  *
@@ -1315,8 +1316,8 @@ export type TierPreviewBlockedTuple = z.infer<
  * being read from the stored policy: the editor draws each row's verdict as it
  * is edited, and a preview of what is saved would lag every change by a save.
  *
- * Each candidate costs a catalog read. Keep groups uncapped like `.set` so
- * every policy that can be saved can also be previewed.
+ * A candidate can cost a catalog read. Keep groups uncapped like .set
+ * so a preview limit cannot exclude a saved policy.
  *
  * Frozen: the `previewTierGroups@1.0` request, whose rows need a non-blank
  * pattern.

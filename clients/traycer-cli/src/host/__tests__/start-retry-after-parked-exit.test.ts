@@ -22,11 +22,11 @@ import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-recor
 // service manager can see an active unit and do nothing. The supervisor
 // exits without acknowledging the proof and the starter times out.
 //
-// Retry once with a fresh proof only if registration is confirmed, no host
-// answers, no live supervisor remains and the PID record is absent or the
-// process is provably gone. An answering host or an admitted supervisor
-// relaunch needs no second start. A failed registration read must preserve
-// the original timeout.
+// After an acknowledgement timeout, confirm registration before checking
+// for an answering host or an admitted service supervisor relaunch. Either
+// avoids a second start. Retry once with fresh proof only if neither is
+// found, no service supervisor remains and the PID record is absent or the
+// process is provably gone. A failed registration read keeps the timeout.
 //
 // HOME is redirected to a private temp dir before anything reads it (in
 // addition to `vitest.setup.ts`'s file-wide isolation) - the real
@@ -221,7 +221,7 @@ interface FakeControllerHandle {
     relaunchRegistration: number;
   };
   readonly service: { active: boolean };
-  /** Only a fresh proof consumed and acknowledged counts as a launch. */
+  /** Count grants consumed by the fake supervisor before it acknowledges. */
   readonly grants: { count: number };
   /**
    * Wait for the manager’s no-op before marking the service inactive.
@@ -514,8 +514,8 @@ describe("a starter's proof published after the gate's late-consume window", () 
     expect(calls.start).toBe(2);
     expect(calls.relaunchRegistration).toBeGreaterThanOrEqual(1);
     expect(grants.count).toBe(1);
-    // An absent PID record is positive evidence when no host answers and
-    // no supervisor is live.
+    // With registration confirmed and no incumbent or service supervisor,
+    // an absent PID record permits a retry.
     expect((await readHostPidMetadataEvidence(ENVIRONMENT)).kind).toBe(
       "absent",
     );
@@ -540,8 +540,8 @@ describe("a starter's proof published after the gate's late-consume window", () 
     expect(calls.start).toBe(1);
   });
 
-  // Another starter may satisfy the request before the timeout. An
-  // answering host takes precedence over a stale timeout.
+  // Once registration is confirmed, an answering host satisfies the start
+  // even if the acknowledgement timed out.
   it("control (b): the service already running, and positively serving, by the timeout means no second start", async () => {
     await runParkingSupervisor();
     const { controller, calls, service, noOpDecided } = fakeManagedController();

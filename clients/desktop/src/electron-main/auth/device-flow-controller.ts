@@ -16,13 +16,13 @@ import {
 import { log } from "../app/logger";
 
 /**
- * Main runs RFC 8628 authorization and token polling because the authn
- * endpoints block the renderer origin via CORS. Machine sleep pauses the
- * loop until resume. IPC cancels the attempt when its owner closes.
+ * Main runs RFC 8628 authorization and polling because CORS blocks the renderer
+ * origin. After sleep, the poll loop checks expiry before sending another
+ * request.
  *
- * After authorization the poll loop sends only its terminal result to
- * the renderer. Superseding an attempt, signing out, disposing or closing
- * the window cancels polling without delivering a result.
+ * After authorization the renderer receives only the terminal poll result.
+ * Explicit cancellation, owner close or IPC disposal stops polling without
+ * delivering a result.
  * The attempt signal aborts the in-flight `/device/token` request, though
  * the server can still mint an unused refresh token if its commit races
  * cancellation. Each token poll times out after the longer of the current
@@ -260,7 +260,8 @@ async function runDevicePollLoop(
     if (isDeviceExpired(schedule, Date.now())) {
       return { kind: "expired" };
     }
-    // Stop waiting immediately on supersession, even before fetch settles.
+    // Check cancellation and expiry before dispatch. Abort the request and
+    // stop waiting even if fetch has yet to settle.
     const poll = await raceAbort(
       pollDeviceToken(authnBaseUrl, authorization.deviceCode, "desktop", {
         signal,
@@ -272,7 +273,8 @@ async function runDevicePollLoop(
       return "aborted";
     }
     if (poll.kind === "network-error") {
-      // Log only fixed words and a status number, as for authorization.
+      // Retries are silent in the UI. Log the failure category and applicable
+      // status or transport code once per run of identical failures.
       const failure = describeDeviceRequestFailure(poll.cause);
       if (failure !== lastLoggedFailure) {
         log.warn(`[device-flow] poll failed cause=${failure}`);

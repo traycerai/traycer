@@ -8,9 +8,8 @@ import {
 } from "../chat-frame-compat";
 import { chatSubscribeV116 } from "../subscribe";
 
-// The auto-judge-unattended-denial event stays in chat.events even
-// after permissionMode leaves Auto, so settings alone cannot tell us
-// whether a peer can read the transcript.
+// An approval.denied event with unattended-denial metadata can outlive
+// Auto mode. Check the transcript as well as the current settings.
 
 function makeChatEvent(fields: {
   eventId: string;

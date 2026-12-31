@@ -366,7 +366,8 @@ describe("#2267: registering the login item as a restart fallback must mint a ho
         },
       );
       captured.admission = admission;
-      // A parked supervisor must fail both readiness and reachability.
+      // Drive both probes from the same admission so a parked supervisor
+      // cannot appear ready or reachable through an independent mock.
       readinessGate.admitted = admission.kind === "run";
       return "enabled";
     });

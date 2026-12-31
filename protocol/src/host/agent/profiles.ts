@@ -2740,8 +2740,8 @@ export const agentConfigureDowngradeV60ToV30 = defineDowngradePath<
  * cannot represent. Check before mutating so `DOWNGRADE_UNSUPPORTED` cannot
  * report failure after the change took effect.
  *
- * Projecting `auto` to `auto_accept_edits` would misstate permissions. A
- * caller echoing the full settings tuple could silently disable auto mode.
+ * Refuse the change if the response cannot represent it. Mapping `auto`
+ * to `auto_accept_edits` would misstate the agent's permissions.
  *
  * ## Derived, not restated
  *

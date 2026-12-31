@@ -103,9 +103,8 @@ export interface MockHostMessengerOptions<
 }
 
 /**
- * In-memory unary messenger for dev, preview and tests. The shared
- * interface, phase log and listeners let the UI and lifecycle checks
- * work with either transport.
+ * The UI can use this in-memory unary messenger through IHostMessenger.
+ * Tests can inspect the mock's phase log or subscribe to its events.
  */
 export class MockHostMessenger<
   Registry extends VersionedRpcRegistry,
@@ -124,8 +123,8 @@ export class MockHostMessenger<
     readonly idempotencyKey: string | null;
     readonly authority: HostRequestAuthority;
     /**
-     * Record the caller's floor. Only a real handshake can enforce it
-     * against a negotiated manifest (see ws-rpc-client.test.ts).
+     * Record the caller's floor. This mock has no negotiated manifest.
+     * WsRpcClient checks the floor at request time (ws-rpc-client.test.ts).
      */
     readonly requiredHostMethodVersion: RequiredHostMethodVersion | null;
   }> = [];

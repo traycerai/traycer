@@ -106,7 +106,7 @@ export function parseStateOpenParams(
 
 /**
  * Use a distinct code for methods outside the proxy. An INCOMPATIBLE close
- * would make isMethodIncompatibleClose mark the host as permanently too old.
+ * could be mistaken for a host capability failure.
  */
 export const STREAM_PROXY_UNKNOWN_METHOD_CODE = "PROXY_METHOD_NOT_CARRIED";
 

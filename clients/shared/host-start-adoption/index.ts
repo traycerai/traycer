@@ -313,8 +313,8 @@ export async function consumeHostStartAdoption(
   // age bound has to be applied BEFORE the label and nonce checks below.
   //
   // `readHostStartAdoptionNonce` returns null after expiry, but the pending
-  // read does no age filtering. A labelled launcher then retries without a
-  // nonce and would be refused before it could claim and recheck expiry.
+  // read does no age filtering. Check expiry here so a nonce-less launcher
+  // can proceed even if the expired grant names another label.
   //
   // Ordered ahead of the label-binding check on purpose: an expired proof bound
   // to a DIFFERENT label would otherwise wedge that launcher the same way, for

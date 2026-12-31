@@ -11,8 +11,7 @@ import { errorCode } from "@traycer/protocol/config/credentials-fs";
 // `?:` per project style), so every caller states whether it wants the position;
 // pass `null` when it has nowhere to report to.
 //
-// Report progress during multi-second archive hashes so a large download
-// does not appear stalled during verification.
+// Progress callbacks can distinguish a long archive hash from a stall.
 export function hashFileSha256(
   path: string,
   onBytes: ((bytesHashed: number) => void) | null,

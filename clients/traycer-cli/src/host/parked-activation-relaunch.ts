@@ -37,8 +37,8 @@ import { CLI_ERROR_CODES, CliError, isErrnoException } from "../runner/errors";
  *
  * ## What the old behaviour did
  *
- * A stop-only restart could succeed yet leave the host down because launchd
- * does not relaunch deliberate exits.
+ * A stop-only restart can leave this host down. Its launchd job does
+ * not relaunch the supervisor after a clean exit.
  *
  * `--defer-if-parked` is decided by the callers BEFORE they ask this: that
  * caller (Desktop's force-restart) runs its own activation once the command
@@ -54,8 +54,8 @@ import { CLI_ERROR_CODES, CliError, isErrnoException } from "../runner/errors";
 /**
  * What an operator does next about a nonterminal record that a restart, a
  * status read or a refusal has just told them about. ONE writer for the three
- * sites. If an activation claim no longer matches the install, host update
- * fails the park with install-changed and exits 1 without restarting.
+ * sites. A changed install can end a parked update with install-changed
+ * before restart. Check the claim before promising a relaunch.
  *
  * Four records, four sentences:
  *

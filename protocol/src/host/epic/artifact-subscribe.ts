@@ -34,8 +34,8 @@
  *
  * ## No windowing, deliberately
  *
- * Bodies are small compared with chat transcripts. Add windows only if
- * telemetry shows outliers.
+ * Artifact bodies are typically smaller than chat transcripts. Revisit
+ * windowing if telemetry shows unusually large bodies.
  *
  * ## Awareness lives here, and root awareness is gone
  *
@@ -211,7 +211,7 @@ const artifactSubscribeDocFrameSchemaV10 = lazySchema(() =>
      * removes every branch where a client could mistake one for the other.
      *
      * Absence is the sole full-seed marker. Both forms use Y.applyUpdate,
-     * but a delta must merge into the existing document because it omits
+     * but merge a delta into the existing document because it may omit
      * bytes the client already holds.
      */
     seededFromOffer: z.literal(true).optional(),

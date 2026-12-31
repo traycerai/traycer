@@ -210,7 +210,8 @@ export class BrowserViewProvisioning {
         if (this.inFlightEnsures.get(guestKey) === record) {
           this.inFlightEnsures.delete(guestKey);
         }
-        // Recheck on every exit, including failed and superseded ensures.
+        // Even a failed or superseded ensure may be the last one holding
+        // up the session's deferred release.
         this.settleOwedIsolatedRelease(record.sessionKey);
       })
       .catch(() => undefined);
@@ -347,9 +348,9 @@ export class BrowserViewProvisioning {
   }
 
   /**
-   * Electron reuses the same in-memory jar for a partition name derived from
-   * the session ID. A pending clear could erase a new guest's cookies and
-   * localStorage.
+   * Wait for the isolated partition's clear before creating a guest. Electron
+   * reuses the jar for the same session ID, so a pending clear could erase
+   * the new guest's cookies and localStorage.
    *
    * Recheck after each wait because another registered sibling may close and
    * start a fresh clear. The barrier never rejects, so even a failed clear

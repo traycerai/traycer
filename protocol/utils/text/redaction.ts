@@ -3,8 +3,8 @@
  * repos.
  *
  * This is a security control, not a formatting helper: the detection set must
- * not differ by call site. All writers must cover Cookie headers, Digest
- * response= and AWS4 Signature= to avoid leaks. `@traycer/protocol`
+ * not differ by call site. Share Cookie header, Digest response= and AWS4
+ * Signature= detection to prevent leaks. `@traycer/protocol`
  * is the one package the internal monorepo and the OSS clients can both
  * reach, so the detection rules live here and nowhere else.
  *
@@ -131,9 +131,9 @@ const SENSITIVE_INLINE_VALUE_PATTERN =
  * or `sessionid=...` carries a live session and reads as ordinary text.
  * Replaying one is a full account takeover.
  *
- * Match exact names and casing. Case folding would redact Traycer's
- * sessionId and break support-bundle correlation. A wildcard would also
- * erase diagnostic fields like sessionAnchor and sessionCount.
+ * Match cookie names case-sensitively. Case folding would redact Traycer's
+ * sessionId and break support-bundle correlation. Matching any name with
+ * `session` would also erase sessionAnchor and sessionCount.
  *
  * Optional quotes keep bare and JSON spellings under one rule.
  *
@@ -182,9 +182,10 @@ export function containsKnownTokenShape(value: string): boolean {
  * at every interior offset the assertion fails in O(1) instead of rescanning
  * to the end of the run, so one pass stays linear (1ms at 160 KiB).
  *
- * Never cap the key length. Matching just the suffix can lose a sensitive
- * prefix like TOKEN_ and leak the value. For a quoted key beyond the cap,
- * the closing backreference cannot match at all.
+ * Keep the whole key for sensitivity checks. A cap here would skip long
+ * keys because the lookbehind blocks suffix matches. Matching a suffix
+ * instead could lose a sensitive prefix like TOKEN_ and leak the value.
+ * A capped quoted key could also miss its closing quote.
  */
 const ASSIGN_CANDIDATE_PATTERN =
   /(?<![A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]+)\1(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;}&"']+)/g;

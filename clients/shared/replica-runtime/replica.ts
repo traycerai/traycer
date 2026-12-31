@@ -99,7 +99,7 @@ export type ReplicaReplacementReason =
  * cleared: two reports of one transition share a token, and a later transition
  * simply has a different one.
  *
- * Prefer the builders below. Their prefixes are fixed,
+ * Use the builders below to name transitions. Their prefixes are fixed,
  * and none starts another, so no payload - an epoch id containing a colon
  * included - can make a token of one kind equal a token of another.
  */

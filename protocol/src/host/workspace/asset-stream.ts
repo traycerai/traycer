@@ -1,10 +1,10 @@
 /**
- * workspace.streamAsset mirrors the frozen readFile paths. Check extensions
- * before opening the stream. The host must independently validate containment,
- * allowed extensions, magic bytes and size and pixel limits. On mismatch send
- * assetError without partial bytes.
- * Streams have no registry fallback. For an unknown method show the binary
- * preview placeholder.
+ * workspace.streamAsset shares the frozen readFile paths. The client
+ * checks extensions before opening. The host still checks containment,
+ * extension, size and content (magic bytes or an SVG root). Apply pixel
+ * limits when image dimensions are known. Send assetError on mismatch
+ * without partial bytes. Streams lack a registry fallback, so the client
+ * shows a binary placeholder for an unknown method.
  */
 import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";

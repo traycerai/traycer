@@ -252,10 +252,9 @@ export interface SessionOpenPayload {
    * accident", because every capability here is a thing the HOST would
    * otherwise do TO a client that cannot handle it.
    *
-   * Unlike a missing `optionalRpc`, missing capabilities are valid for rc.1
-   * clients. Use optional properties for additive OPEN fields. Zod 4 rejects
-   * an absent required key even if its value can be `undefined`, which would
-   * reject older peers with `UNAUTHORIZED: Malformed OPEN frame`.
+   * Older clients omit capabilities. Use `.optional()` here because
+   * accepting `undefined` as a value on a required key still rejects an
+   * absent key as a malformed OPEN. `optionalRpc` remains required.
    */
   readonly capabilities?: readonly string[];
   /**
@@ -647,12 +646,12 @@ export const SESSION_CAPABILITY_RESUME = "session.resume";
 export const SESSION_CAPABILITY_TUNNEL_STREAMS = "tunnel.streams";
 
 /**
- * Both peers use this credit window for end-to-end backpressure. `sendData`
- * is synchronous and nonblocking, and neither side reads `bufferedAmount`.
- * The legacy 512 × 64 KiB window (32 MiB) can buffer an entire bootstrap
- * in the relay socket before the receiver can slow the sender. The 64-frame
- * window (4 MiB) lets the receiver pace transfers while covering about 9×
- * the target link's bandwidth-delay product (6 Mbps × 600 ms ≈ 450 KB).
+ * Both peers use credits for end-to-end backpressure. A synchronous
+ * `sendData` cannot tell how fast the receiver drains the relay. The
+ * legacy 512 × 64 KiB window (32 MiB) can queue a whole bootstrap there.
+ * The 64-frame window (4 MiB) lets the receiver pace transfers while
+ * covering about 9× the target bandwidth-delay product (6 Mbps × 600 ms
+ * ≈ 450 KB).
  *
  * THE FLOOR, AND WHY THE SHRINK IS CAPABILITY-GATED. A sender that runs out of
  * credits waits for a grant, and a receiver only grants once it has consumed a

@@ -283,7 +283,8 @@ export function describeReviewReasons(
 }
 
 /**
- * Without a HEAD-matched merged PR, only local ancestry or a pin proves merge.
+ * Without a HEAD-matched merged PR, the submodule must be merged into
+ * its default branch or checked out at the pinned commit to pass this gate.
  */
 function submoduleMergeProven(fact: WorktreeSubmoduleMergeFactV12): boolean {
   if (fact.prState === "merged" && fact.mergedHeadShaMatches) return true;

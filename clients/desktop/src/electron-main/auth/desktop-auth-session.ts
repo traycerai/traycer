@@ -25,7 +25,7 @@ type DesktopAuthSessionListener = (
   snapshot: VerifiedDesktopAuthSessionSnapshot,
 ) => void;
 
-// Keep revocations past `exp` with a cushion covering verifier clock skew.
+// Allow for clock skew past exp, subject to the retention cap.
 const REVOCATION_CLOCK_TOLERANCE_MS = 60_000;
 
 /**
@@ -53,9 +53,9 @@ export class DesktopAuthSession {
   private established = false;
 
   /**
-   * Track revoked bearer fingerprints until their retention deadlines so
-   * `setVerified` commits a rejected bearer as unverified even if its
-   * pending verification succeeds.
+   * Track revoked bearer fingerprints through expiry plus clock tolerance,
+   * subject to the retention cap. If a pending set still commits while its
+   * bearer is revoked, setVerified must leave it unverified.
    *
    * Expire entries by time. A count limit would let arbitrary renderer IPC
    * revocations evict a live bearer's entry. Ignore strings without a
@@ -74,7 +74,8 @@ export class DesktopAuthSession {
    * A verified set awaits JWKS before it can store, and IPC across renderers
    * is unordered, so a set begun earlier can complete later - after a sibling
    * window's fresh sign-in was verified and stored, or after a sign-out.
-   * A stale commit would publish the wrong account to every window.
+   * A stale commit could restore an obsolete account in other windows
+   * and switch the cookie jar to the wrong principal.
    *
    * The fence is against sets that COMMITTED, not sets that merely began: a
    * newer set that authn refused, or that is still verifying, installed

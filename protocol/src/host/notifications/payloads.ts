@@ -79,9 +79,9 @@ export function deriveHostNotificationStoppedReason(
     case "rate_limit":
     case "usage_limit_exceeded":
       return "rate_limit";
-    // Codex reports `session_budget_exceeded` with "Start a new session or
-    // compact the conversation, then try again" for a stop local to the session.
-    // Retry on the same account. Calling it `rate_limit` made it eligible
+    // Codex reports `session_budget_exceeded` for a session-local stop. A new
+    // session or compaction can let the same account continue. Calling it
+    // `rate_limit` made it eligible
     // (`REASON_ELIGIBLE_RUNGS.rate_limit` admits profile, tier and wait), so a
     // budget stop could automatically relaunch the turn on a DIFFERENT account
     // that was never the problem - and the rate-limit branch of

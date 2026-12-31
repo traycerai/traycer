@@ -361,11 +361,10 @@ export const CHAT_SYNC_AUTO_JUDGE_NOTICE_READER_FLOOR = {
 
 // ## No floor for `providerHistory: "excluded"`, and it is not an omission
 //
-// Only the host uses the marker to omit the message from provider history.
-// Older and newer readers render the same user row. Older readers may lack the
-// delivery state, but they still show the message correctly. A floor would
-// block the entire publication, even for a single opening message. See the
-// minReaderVersion policy in gateChatHeadVersion.
+// The host excludes a marked opening message from provider history. An
+// older reader can still show the user row without its delivery state.
+// A reader floor would block the entire publication over that one row.
+// See the minReaderVersion policy in gateChatHeadVersion.
 
 export const CHAT_SYNC_CANVAS_ANNOTATION_READER_FLOOR: SchemaVersion = {
   major: 1,

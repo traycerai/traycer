@@ -373,9 +373,8 @@ export interface ServiceController {
   // exists, and Desktop's `retireLegacyLabelRegistrations` only runs inside
   // a full SMAppService register cycle).
   //
-  // Backend repair is best effort. If launchctl hangs or fails to spawn,
-  // the job appears unloaded and repair is skipped. The surrounding removal
-  // transaction can still throw.
+  // Backend repair is best effort. If the Desktop agent ownership probe
+  // fails, skip repair. The surrounding removal transaction can still throw.
   retireCompetingRegistration(
     label: ServiceLabel,
   ): Promise<CompetingRegistrationRetirement>;

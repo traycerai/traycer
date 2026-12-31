@@ -6,8 +6,8 @@ import * as Y from "yjs";
  * `Y.Array<{ key, val }>` that compacts overwritten keys instead of growing
  * tombstones the way a frequently-rewritten `Y.Map`/`Y.Array<value>` does.
  *
- * A streaming turn can checkpoint about 100 times. Key messages and blocks by
- * id to rewrite only the changed block and avoid retaining full message copies.
+ * Key messages and blocks separately so a streaming checkpoint can replace
+ * one block without retaining a full message copy at each update.
  *
  * Values MUST be plain JSON - YKeyValue's compaction deletes/re-inserts backing
  * entries, which would corrupt a nested Y-type's identity. This is the invariant

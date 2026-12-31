@@ -820,7 +820,8 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
     // claim and this write, a record gone unreadable, a durability error after
     // the rename, the marker mirror throwing after the record committed - all
     // arrive as `E_HOST_INSTALL_RECORD_INVALID`, and nothing above catches.
-    // Rethrowing here would leave the host stopped on the old bytes.
+    // Rethrowing a beforeSwapCommit failure immediately would leave the
+    // host stopped on the old bytes.
     await writeInstall("1.0.0");
     await writeStaged("2.0.0");
     const harness = makeController(Promise.resolve());

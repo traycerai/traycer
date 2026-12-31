@@ -36,10 +36,9 @@ import { createInertStreamSession } from "../ws-stream-client";
  * key's live-consumer count and hands back a per-consumer `IRemoteSession`
  * view; calling that view's `close()` releases this consumer's reference
  * rather than tearing down the shared connection directly. When the count
- * reaches zero an ordinary session lingers for REMOTE_SESSION_LINGER_MS.
- * Reacquiring an eligible session during linger cancels teardown, avoiding
- * a fresh mint and handshake or interrupting a dial. If the count stays
- * zero through expiry, the next acquire needs a fresh session.
+ * reaches zero, an eligible session lingers for REMOTE_SESSION_LINGER_MS.
+ * Reacquiring it cancels teardown and can save a mint and handshake or
+ * let a pending dial finish. After expiry a new acquire starts fresh.
  */
 
 /**
@@ -1511,9 +1510,9 @@ export function tryAcquireReadyRemoteSession<
           new Error("borrowed remote session was already released"),
         );
       }
-      // Check every send. A borrower can outlive supersession while the
-      // owner's reference still holds the retired credential's socket open.
-      // Refusal lets the poll report unknown instead of stale status.
+      // Check every send. A borrower can outlive supersession while an owner
+      // holds the retired socket open. Reject the read so the poll cannot
+      // record a stale response as a fresh observation.
       if (entry.superseded) {
         return Promise.reject(
           new Error("borrowed remote session identity was superseded"),

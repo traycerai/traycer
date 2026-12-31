@@ -318,9 +318,8 @@ describe("the new arms survive the providers.list@6.0 response parse", () => {
   });
 });
 
-// Downgrades to majors 1–6 strip managedInstallState, including errors.
-// Those clients receive no error message. A decoder that models the field
-// but encounters an unknown arm instead falls back to null.
+// Downgrades to majors 1–6 strip managedInstallState and its error message.
+// The live decoder falls back to null for an unrecognized install state.
 describe("old-client behavior on the error arm", () => {
   const erroredState = providerCliStateSchema.parse({
     ...providerState("claude-code"),

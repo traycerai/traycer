@@ -38,11 +38,11 @@ import { runLegacyCredentialsMigration } from "./credentials-migration";
 import { describeLogError, log } from "../app/logger";
 
 /*
- * Main owns the shared `~/.traycer/cli/<env>/credentials` file. It wraps
- * the cross-process mutation store (lock, WAL and typed outcomes) and
- * injects a one-shot abortable refresh so each token spend and immediate
- * commit run under the file lock. The renderer uses token-store IPC. The
- * host reads the same file independently for its owner gate.
+ * Main accesses the shared credentials file through cliCredentialsPath. The
+ * cross-process mutation store uses a lock, WAL and typed outcomes. A one-shot
+ * abortable refresh and its commit run under the lock. The renderer uses
+ * token-store IPC. The host reads the same file independently for its owner
+ * gate.
  *
  * The path is ENV-scoped (never slot-scoped): all `make dev-desktop` slots and
  * the CLI share one file per environment, which is the whole point — sign in

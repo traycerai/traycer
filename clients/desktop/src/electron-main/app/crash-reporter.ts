@@ -111,9 +111,9 @@ export function initCrashReporter(): void {
     environment,
     release: app.getVersion(),
     tracesSampleRate: sampleRate,
-    // Sample errors separately from traces to reduce the risk of an error
-    // storm exhausting the shared DSN quota for user reports. Keep all
-    // errors outside production, where volume is low and each is reviewed.
+    // Sample errors separately from traces so a storm is less likely to exhaust
+    // the shared DSN quota for user reports. Outside production, sample at 100%
+    // to review low-volume errors.
     //
     // It cannot drop a bug report, which is the thing to check before
     // believing this is safe: core gates sampling on `isErrorEvent`, i.e.

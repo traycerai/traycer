@@ -1,6 +1,7 @@
 /**
- * Open one workspace.subscribeFileList stream per workspace. Cover the root on
- * open, follow explorer expansion and release all watches on close.
+ * The explorer shares a workspace.subscribeFileList stream per client,
+ * host and workspace. Start at the root, follow expansion and release
+ * watches on close.
  *
  * ## Single level, by construction
  *
@@ -20,14 +21,13 @@
  *
  * ## Frame semantics
  *
- * Latest listing wins for each directory, whether triggered by watch or by a
- * filesystem change.
- * Process a watch batch ancestors first. The root stays covered. Refuse a
- * child without a covered parent with pruned reason "error", including when
- * its parent failed in this batch.
- * When a parent listing loses a covered child, prune that child and its
- * covered descendants. Unwatch also drops descendants. Missing, unreadable or
- * over-budget paths are pruned without closing the stream.
+ * The latest listing replaces a directory's contents. Process watch paths
+ * ancestors first. Refuse children without a covered parent with pruned
+ * reason "error", even if the parent failed in this batch.
+ * When a child disappears from the full directory read, prune its covered
+ * subtree. Truncating a listing leaves coverage intact. Unwatch also drops
+ * descendants but ignores the root. Missing, unreadable or over-budget
+ * paths are pruned unless the root is lost, which closes the stream.
  *
  * Server frames:
  *

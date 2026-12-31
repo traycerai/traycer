@@ -87,7 +87,7 @@ export function buildAgentCreateCommand(opts: {
       surface: null,
       harnessId: opts.harness,
       model: opts.model,
-      // Older hosts require the field even with only one mode.
+      // The protocol requires the field. This CLI always sends regular.
       agentMode: "regular",
       reasoningEffort: opts.reasoningEffort,
       fastMode: opts.fast ? true : null,

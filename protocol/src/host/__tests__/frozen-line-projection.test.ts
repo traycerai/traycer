@@ -457,9 +457,8 @@ describe("providers.list downgrade keeps what a frozen line CAN represent", () =
   });
 
   it("survives the v7.0 enabled-profiles PRE-PASS, which parses live first", () => {
-    // The v7.0 pre-pass uses the live schema. It accepts antigravity, so
-    // .catch([]) cannot empty the array before the frozen projection.
-    // v8.0 provides the same downgrade without the pre-pass.
+    // The v7.0 pre-pass uses the live schema, which accepts both IDs here.
+    // This array survives .catch([]). The v8.0 control skips the pre-pass.
     const shared = ["claude-code", "antigravity"];
     const state = {
       ...providerState("claude-code"),

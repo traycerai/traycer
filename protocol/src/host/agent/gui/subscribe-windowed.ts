@@ -283,9 +283,9 @@ export type ChatAccumulatedFileChangeSummary = z.infer<
 >;
 
 /**
- * Request for `chat.readAccumulatedFileChange`. A body over 1 MiB riding the
- * BULK lane is safe here because unary calls are ordered against nothing on
- * the delta stream.
+ * Request for `chat.readAccumulatedFileChange`. Its unary response can
+ * travel on BULK above 1 MiB because this read needs no ordering against
+ * stream deltas.
  */
 export const chatReadAccumulatedFileChangeRequestSchema = lazySchema(() =>
   z.object({
@@ -658,8 +658,9 @@ export const setupCardWindowIdentitySchema = lazySchema(() =>
      * window belongs to that window or opens a new lifecycle, which cannot be
      * told from timestamps and window contents alone.
      *
-     * Optional so a host predating this field omits it and the client degrades
-     * to timestamp inference.
+     * Older hosts may omit this field. The client then looks for an observed
+     * boundary and, if none is found, checks whether the preceding bucket
+     * is empty.
      */
     closedAt: z.number().nullable().optional(),
     /**
@@ -1092,9 +1093,9 @@ export const openChatTranscriptWindowSchemaPreSlack = lazySchema(() =>
  * is not cosmetic: these two lines are frozen against DIFFERENT byte shapes,
  * and the checkpoint digests are per minor.
  *
- * Message bodies arrive on three channels on the windowed line - the snapshot's
- * tail (here), a `range` response ({@link chatRangeResponseSchemaPreFallback})
- * and the live `blockDelta` upsert - so all three must be frozen together.
+ * Freeze provider notices in the snapshot tail, the range response
+ * ({@link chatRangeResponseSchemaPreFallback}) and the live blockDelta
+ * upsert so older peers can also decode historical notices.
  *
  * Hand-frozen field-for-field, NOT `.extend()` off the live shape.
  */
@@ -2001,12 +2002,10 @@ export const WINDOWED_SNAPSHOT_MAX_BYTES = 1024 * 1024;
 /**
  * Envelope reserve on top of the snapshot payload.
  *
- * {@link windowedSnapshotFitsFrame} takes the snapshot's size, while the relay
- * classifies the encoded body (`kind`, `epicId`, `chatId`, plus the 5-byte
- * `encodeMuxMessageBody` header) against `BULK_QOS_BODY_THRESHOLD_BYTES`
- * (1 MiB). Rounded well above the few-hundred-byte envelope so added envelope
- * fields are less likely to push a snapshot onto BULK and reorder it against
- * interactive deltas.
+ * {@link windowedSnapshotFitsFrame} takes the snapshot's size. The mux
+ * classifies the entire encoded body, including the envelope and 5-byte
+ * header. Leave room for envelope growth below the 1 MiB BULK threshold
+ * so snapshots can stay interactive without waiting for bulk credits.
  */
 export const WINDOWED_SNAPSHOT_FRAME_OVERHEAD_BYTES = 4 * 1024;
 
@@ -2066,8 +2065,8 @@ export interface RowSkeletonChunkPlan {
 }
 
 /**
- * Splits a skeleton into frame-sized chunks shared by the live host and
- * publisher so `fromOrdinal` boundaries agree. Unlike `sliceTranscriptTail`, an
+ * The live host and at-rest reader split skeletons by encoded size so
+ * `fromOrdinal` tracks each slice. Unlike `sliceTranscriptTail`, an
  * oversized entry (`ROW_SKELETON_PREVIEW_MAX_CHARS` caps free text) ships alone
  * because a dropped skeleton entry cannot be refetched, and an empty skeleton
  * yields one empty final chunk so "no rows" is distinct from lost chunks.
@@ -2192,10 +2191,10 @@ export type ChatAccumulatedChangeChunk = z.infer<
 /**
  * Whether a bounded snapshot fits the frame ceiling after reserving
  * {@link WINDOWED_SNAPSHOT_FRAME_OVERHEAD_BYTES}, given its exact encoded size
- * from {@link windowedSnapshotEncodedBytes}. History-scaled lists are chunked
- * out ({@link ACCUMULATED_CHANGE_CHUNK_MAX_BYTES}), and if state-scaled inline
- * fields still exceed the ceiling, the producer sheds `tail` rows (the only
- * inline field refetchable via `loadRange`) and re-measures.
+ * from {@link windowedSnapshotEncodedBytes}. Accumulated changes travel in
+ * chunks ({@link ACCUMULATED_CHANGE_CHUNK_MAX_BYTES}). If the snapshot is
+ * too large, trim and remeasure the tail while rows remain. Only tail rows
+ * can be fetched again with loadRange.
  */
 export function windowedSnapshotFitsFrame(
   encodedBytes: number,
@@ -2291,16 +2290,14 @@ function arrayMemberBytes<Item extends OpenMessage | OpenChatEvent>(
 /**
  * The `loadRange` request for `chat.subscribe@1.8` through `@1.59`.
  *
- * Stateless and idempotent on the host (a lost response costs a retry, not a
- * desync); `epoch` lets the host reject requests framed against a superseded
- * index. `fromOrdinal` and `toOrdinal` are inclusive, whereas the response's
- * `truncatedAtOrdinal` names the first ordinal that did not fit.
+ * Retrying is safe. The host can reject a stale epoch. Both endpoints
+ * are inclusive and `truncatedAtOrdinal` names the first row that did not fit.
  *
- * Even over `maxBytes`, serve the first row of a nonempty span. At full
- * budget a turn over 1 MiB may carry up to 32 KiB of contiguous sibling rows
- * reusing those messages (`planTranscriptRange`). That is the one sanctioned
- * 1 MiB BULK-lane exception: `range` is matched by `requestId`, validated by
- * `epoch`, and applied by `rowIds`, so reordering against deltas is harmless.
+ * Serve the first row of a nonempty span even over budget. At full budget,
+ * if that row alone exceeds 1 MiB and has complete records including a
+ * message, `planTranscriptRange` allows up to 32 KiB more for contiguous
+ * rows of the same turn with complete records and no new messages. Match
+ * by `requestId` and check epoch and row ids to tolerate BULK reordering.
  */
 export const chatLoadRangeRequestSchemaPreHeldRecords = lazySchema(() =>
   z.object({

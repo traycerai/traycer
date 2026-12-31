@@ -20,9 +20,9 @@ import {
 } from "../host-controller-status-broadcast";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 
-// A successful launch probe is cached for 24 hours by default. Retry
-// failures at the next launch so a stale registry error cannot last a day.
-// Persist unreachable results so Settings can display the failed check.
+// Reuse reachable results for 24 hours by default. Save failures for
+// Settings, but retry on the next check so a stale error does not
+// suppress a new probe.
 
 vi.mock("electron", () => ({
   app: {

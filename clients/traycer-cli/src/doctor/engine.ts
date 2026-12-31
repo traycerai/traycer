@@ -152,8 +152,8 @@ import {
 } from "./port-conflict";
 
 // Terminal output and NDJSON result.data share one issue list.
-// Keep codes stable. Severity drives Desktop cards and fixAction
-// selects the CLI repair. Desktop must not invent its own.
+// Keep codes stable. Desktop uses severity for the card and fixAction
+// for the offered action, which need not run a CLI command.
 
 export interface RunDoctorOptions {
   readonly environment: Environment;
@@ -266,8 +266,8 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
         details: { label: label.id },
       });
     } else if (serviceStatus.state === "externally-managed") {
-      // Desktop's SMAppService registration is healthy. A normal service
-      // install would refuse to replace it.
+      // Desktop owns this registration. A normal service install would
+      // refuse to replace it.
       issues.push({
         code: DOCTOR_ISSUE_CODES.SERVICE_EXTERNALLY_MANAGED,
         severity: "info",
@@ -280,9 +280,9 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
         details: { label: label.id },
       });
     } else if (serviceStatus.state === "stopped") {
-      // Desktop maps host-start to a nonblocking restart. In a terminal,
-      // host start runs the supervisor, blocking the shell and risking a
-      // second supervisor on the same socket. Use the service controller.
+      // Desktop treats host-start as a restart action. Offer `host restart` in
+      // the terminal because `host start` runs a supervisor, blocking the shell
+      // and risking two supervisors on the same socket.
       stoppedServiceIssue = {
         code: DOCTOR_ISSUE_CODES.SERVICE_STOPPED,
         severity: "warning",
@@ -296,8 +296,8 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
   }
 
   // ---- 3. Pid metadata freshness ----
-  // Keep restart available under Desktop management. It asks the host to
-  // stand down over RPC and kickstarts the agent without changing registration.
+  // Keep restart available under Desktop management. It can relaunch
+  // the agent without changing the registration.
   const isExternallyManaged = serviceStatus?.state === "externally-managed";
   const pidMetadata = await readHostPidMetadata(opts.environment);
   // Liveness AND identity: a crashed host's pid recycled onto an unrelated
@@ -423,8 +423,8 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
   }
 
   // ---- 4. Pending CLI upgrade ----
-  // Preserve evidence across doctor runs. Only host restart should consume
-  // this marker and reconcile pendingUpgrade in the manifest.
+  // Preserve the evidence across doctor runs. Host restart reconciles the
+  // marker with pendingUpgrade in the manifest.
   const finalizeMarker = await readPostFinalizeMarker({
     environment: opts.environment,
   });
@@ -502,10 +502,10 @@ export async function runDoctor(opts: RunDoctorOptions): Promise<DoctorResult> {
   const pendingUpgrade = await readPendingCliUpgrade({
     environment: opts.environment,
   });
-  // A successful swap clears pendingUpgrade before the helper starts the
-  // service and records any error. The marker can be the only explanation
-  // for an outage even after a newer upgrade is staged. Suppress a duplicate
-  // only when the pending card covers that same attempt.
+  // A successful manifest update clears pendingUpgrade before the helper
+  // starts the service and records any error. The marker can be the only
+  // explanation for an outage even after a newer upgrade is staged.
+  // Suppress a duplicate only if the pending card covers the same attempt.
   const matchingPendingMarker =
     pendingUpgrade !== null &&
     finalizeMarker.status === "present" &&
@@ -1864,10 +1864,10 @@ export function routeIncompatibleRecovery(
   return { fixAction, terminalCommand, plan };
 }
 
-// The host deletes its credential before writing the reauth marker and
-// clears the marker on successful adoption or refresh. Check the marker
-// alone. Unreadable or malformed contents lose diagnostic detail only.
-// Keep this probe advisory so a read error cannot abort doctor.
+// Check for the marker even if credential deletion failed. Clearing it
+// after a successful save can also fail. Malformed contents lose detail,
+// while an inaccessible parent leaves the verdict unknown. Keep read
+// errors local so the rest of Doctor can run.
 async function probeHostCredentialNeedsReauth(
   environment: Environment,
 ): Promise<DoctorIssue | null> {
@@ -1946,9 +1946,9 @@ async function probeHostCredentialNeedsReauth(
 const UNKNOWN_MARKER_FIELD = "unknown";
 
 /**
- * After a marker read error, both probes check for a readable,
- * searchable parent. A regular file can pass access yet fail every
- * child lookup with ENOTDIR. Report failures as data.
+ * Both probes check for a readable, searchable parent on read errors
+ * other than a missing marker. A regular file can pass access yet fail
+ * child lookups with ENOTDIR. Report failures as data.
  */
 async function probeAuthDirectory(
   dirPath: string,

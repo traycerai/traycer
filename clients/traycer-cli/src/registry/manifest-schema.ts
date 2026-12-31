@@ -98,9 +98,9 @@ export function parseHostVersionsManifestWithWarnings(
     seen.add(entry.version);
     versions.push(entry);
   }
-  // A missing latest target means a corrupt manifest. If we dropped the
-  // target during parsing, prefer the first non-yanked entry in newest-first
-  // order, then the first parsed entry. Fail if none remain.
+  // Reject a latest target absent from the manifest. If parsing dropped
+  // it, use the first non-yanked entry in manifest order (normally newest
+  // first), then the first parsed entry. Fail if none remain.
   let effectiveLatest = obj.latest;
   if (!seen.has(obj.latest)) {
     const latestNamesADroppedEntry = obj.versions.some(

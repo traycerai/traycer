@@ -25,7 +25,7 @@ export function isAbsolutePath(path: string): boolean {
   );
 }
 
-/** Preserve backslashes in POSIX names, except when parsing a UNC path. */
+/** In absolute POSIX paths outside UNC roots, backslashes belong to names. */
 export function lastSeparatorIndex(path: string): number {
   if (path.startsWith("/") && !WINDOWS_UNC_ROOT.test(path)) {
     return path.lastIndexOf("/");

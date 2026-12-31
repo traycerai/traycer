@@ -40,8 +40,8 @@ describe("decideUpdateExecutorCohort - static, eligible on every shipped platfor
     expect(seamNames).toEqual([]);
   });
 
-  // The type must represent every platform independently of rollout policy
-  // so tests can model eligibility without casts.
+  // The type must represent every shipped host platform independently of
+  // rollout policy so tests can model eligibility without casts.
   it("production RETURNS eligible for darwin - the verdict the old arm could not even express", () => {
     const expressible: UpdateExecutorCohortVerdict = {
       kind: "eligible",

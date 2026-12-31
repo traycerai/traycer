@@ -933,9 +933,9 @@ async function readSlotSourceRecord(
 // - which B keeps matching, so the slot would never be refreshed again. Each
 // caller passes the stat its own reasoning was carried out against.
 //
-// Staging verifies the source identity across the copy. Adoption relies
-// on size and mtime alone. Recording that weaker match still lets later
-// refreshes detect replacements by inode.
+// Staging checks source identity across the copy. Adoption can rely on
+// size and mtime, though Windows entry images get additional checks.
+// Recording even a weaker match lets refresh detect replacements by inode.
 async function writeSlotSourceRecord(
   wellKnownPath: string,
   source: string,
@@ -1129,9 +1129,9 @@ export async function stageWellKnownCliBinary(opts: {
     // Mirror timestamps best-effort so the fallback detects even an older
     // mtime. Equal size and mtime cannot prove byte identity.
     //
-    // Skip mirroring if the source changed during the copy. Keeping the
-    // staged file’s own mtime favors restaging on the next refresh, but a
-    // timestamp collision is possible. A redundant copy is preferable since
+    // Skip mirroring if the source stats are missing or fail isSameFile.
+    // Keeping the staged file’s own mtime favors restaging on refresh, but
+    // a timestamp collision is possible. A redundant copy is preferable since
     // failing the other way leaves a permanently stale slot wearing a fresh
     // timestamp. Best-effort otherwise: an unsupported filesystem costs
     // freshness precision, not the staging.

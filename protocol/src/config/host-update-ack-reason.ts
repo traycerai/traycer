@@ -58,7 +58,8 @@ export function isValidUpdateDispatchAckReason(value: string): boolean {
 // stops matching the moment a run also closes a stranded attempt - no error,
 // no visible fallthrough, just an arm that quietly stops running.
 //
-// Use `baseDispatchAckReason` before comparing a reason in the CLI or GUI.
+// Use `baseDispatchAckReason` for CLI and GUI comparisons that should
+// match with or without the closure suffix.
 
 /**
  * The suffix `staleAttemptClosedReason` appends when a decline ALSO closed an

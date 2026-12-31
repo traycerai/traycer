@@ -138,8 +138,8 @@ const ipcMainState = {
 
 type AppEventListener = (event: unknown, contents: { id: number }) => void;
 
-// Capture app's render-process-gone listeners to simulate crashes and
-// verify teardown. ipcMain never receives this event.
+// Capture the app listener to simulate renderer crashes and verify
+// that teardown removes it.
 const appState = {
   listeners: new Map<string, Set<AppEventListener>>(),
 };
@@ -557,8 +557,8 @@ function buildHostListItem(hostId: string): HostListItem {
   };
 }
 
-// Plain set leaves the bearer unverified, blocking the fleet's cloud read.
-// Pass beginSet's generation to setVerified as main does after JWKS checks.
+// The fleet skips cloud reads for unverified sessions. Use setVerified
+// here to model a bearer that main has already checked.
 function setVerifiedSession(
   session: DesktopAuthSession,
   snapshot: DesktopAuthSessionSnapshot,
@@ -2388,8 +2388,8 @@ describe("selection authority IPC binding", () => {
       });
     }
 
-    // Ingest can resolve before delivery. Of the close and refusal events,
-    // only the final lease message needs to show `dead`.
+    // Ingest can finish before fan-out. Wait for a lease message, then
+    // check the last one because close and refusal can emit several.
     await vi.waitFor(() => {
       expect(
         windowB.sentMessages.some(
@@ -2791,7 +2791,8 @@ describe("selection authority IPC binding", () => {
       );
 
       const refreshFleet = refreshFleetHandler();
-      // A refresh failure must not reject an already completed operation.
+      // Resolve the refresh as unavailable so a caller that already
+      // completed its operation does not receive a rejection.
       await expect(refreshFleet(sender(101))).resolves.toEqual({
         kind: "unavailable",
       });

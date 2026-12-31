@@ -1034,9 +1034,9 @@ async function streamTraycerCliJsonWithInvocation<T>(
       // code or kill could be reporting - what arrives behind it describes
       // the CLI's own teardown, not the work. `traycer host doctor` is the
       // intentional non-zero case (ok envelope + exitCode 1 whenever an
-      // issue is error/fatal). Windows SEA can abort during teardown, and
-      // an idle kill can send a signal. Check sawTerminalOk first so a
-      // successful result survives even when its payload is null.
+      // issue is error/fatal). Windows SEA can abort during teardown, and an
+      // idle kill can send a signal. Check sawTerminalOk before the exit code
+      // and signal so even a null success survives teardown.
       if (sawTerminalOk) {
         if (
           (typeof exitCode === "number" && exitCode !== 0) ||

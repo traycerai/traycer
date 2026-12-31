@@ -702,7 +702,7 @@ export type HostGetInstallationInfoResponseV11 = z.infer<
 /**
  * The OS service registration, over RPC rather than only the local CLI bridge.
  *
- * Local and remote hosts share the same Overview controls.
+ * RPC lets local and remote hosts share Overview controls when supported.
  *
  * Read and write are separate methods on purpose: the status read is cheap and
  * safe to run whenever the section is open, and the two writes are neither.

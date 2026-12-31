@@ -40,16 +40,15 @@ export function artifactLaneId(artifactId: string): LaneId {
 }
 
 /**
- * The shared replica accepts revisioned rows for artifacts and tombstones,
- * threads, role claims and metadata. Its union also includes poll answers
- * from the epic.listCommentThreads unary, which the lane never emits.
+ * The lane carries revisioned artifacts, tombstones, threads and metadata.
+ * The shared union includes poll answers, but this adapter never emits them.
  */
 export type EpicStateLaneEvent = RecordReplicaEvent<EpicStateRow>;
 
 /**
- * Keep send separate from decoding so read-only lanes need no send stub.
- * Their mutations use unaries with command ids. Before sending on a body
- * lane, the caller must queue unsent edits but may drop awareness.
+ * Keep send separate from decoding so read-only lanes need no send stub. Their
+ * mutations use unaries with command IDs. The caller decides how to retain body
+ * edits and may drop awareness.
  */
 export type ArtifactLaneRequest =
   | {

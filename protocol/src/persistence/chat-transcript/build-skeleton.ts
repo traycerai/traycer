@@ -462,7 +462,7 @@ function startRowBodyFingerprint(
   // life of the connection. It is `bodyDigest`'s own failure mode, one field
   // over.
   //
-  // Context affects the digest but does not change the row height.
+  // Include context in the digest but omit it from the byteLength hint.
   pushRowBodyContribution(digest, contextDigestOf(memo, context));
   return digest;
 }

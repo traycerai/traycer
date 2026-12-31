@@ -57,7 +57,7 @@ import {
  * row" signal the client keys its `providers.list` fallback on, so a fill
  * anywhere in this chain is a real regression, not a convenience.
  *
- * Enablement stays a sticky boolean. Derived modes could flip mid-session.
+ * Keep enablement a sticky boolean. Check that derived modes stay absent.
  */
 
 // Derive the type from the schema so a local union cannot omit a status.
@@ -197,8 +197,8 @@ describe("agent.gui.listHarnesses@7.1 (authStatus row field)", () => {
   });
 
   it("guiHarnessOptionSchemaV21/V30/V40/V50/V60/V70 do not model authStatus at all - the freeze bug this line fixes", () => {
-    // Check the frozen shapes directly. Pinning just the ID would let
-    // live fields widen every shipped row.
+    // Check these six frozen shapes directly. Pinning only their IDs
+    // would let new live fields widen them too.
     for (const schema of [
       guiHarnessOptionSchemaV21,
       guiHarnessOptionSchemaV30,

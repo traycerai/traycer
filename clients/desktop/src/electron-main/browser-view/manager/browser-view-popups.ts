@@ -166,8 +166,8 @@ export class BrowserViewPopups {
   }
 
   /**
-   * External schemes can skip confirmation after a recent gesture. Peeking
-   * leaves the gesture available for one native popup.
+   * A recent gesture lets safe schemes such as mailto: skip confirmation.
+   * Peeking leaves the gesture available for a native popup.
    */
   hadRecentGuestGesture(opener: PopupGestureOpener): boolean {
     return this.gestures.get(opener)?.peek() ?? false;
@@ -244,8 +244,8 @@ export class BrowserViewPopups {
       createWindow: (createWindowOptions) => {
         const adopted = createWindowOptions.webContents;
         if (adopted === undefined) {
-          // Fail closed without Chromium's pre-created contents. OAuth needs
-          // window.opener.
+          // Fail closed without Chromium's pre-created contents. Some
+          // OAuth popups rely on window.opener.
           throw new Error("browser popup created without pre-created contents");
         }
         const window = this.createPopupWindow({

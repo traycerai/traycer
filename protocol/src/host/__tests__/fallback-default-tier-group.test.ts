@@ -9,7 +9,7 @@ import {
 
 /**
  * For an ungrouped tuple the engine and the no-I/O error card must
- * agree on the destination selected by `defaultTierGroupId`.
+ * agree on which default group applies, if any.
  */
 
 const FRONTIER: TierGroup = {

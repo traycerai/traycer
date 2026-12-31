@@ -1489,7 +1489,8 @@ describe("RemoteSession UNAUTHORIZED session-fatal recovery", () => {
       const session = buildSession(relay, lease, auth);
       try {
         session.start();
-        // A synchronous throw is transient, so normal backoff must redial.
+        // Treat this revalidation throw as a network error and redial
+        // with normal backoff.
         await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
         expect(revalidateCalls).toBe(1);
         // "network-error" leaves the bearer untouched - the redial presents the
@@ -1900,8 +1901,8 @@ describe("RemoteSession availability-recovered evidence", () => {
 });
 
 describe("RemoteSession unary in flight at a connection drop", () => {
-  // Recovery skips in-flight reads. Fail them on drop so the next sweep
-  // can retry without waiting for UNARY_RESPONSE_TIMEOUT_MS.
+  // Recovery skips in-flight reads with no failure yet. Fail them on
+  // drop so the next sweep can retry before UNARY_RESPONSE_TIMEOUT_MS.
   it(
     "rejects a unary still awaiting its response the moment the connection drops",
     async () => {
@@ -3222,10 +3223,9 @@ describe("RemoteSession host_detached readiness evidence", () => {
         await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
         expect(recoveredEvents).toBe(1);
 
-        // Detach keeps the socket and ready phase but pauses the scheduler.
-        // Reporting readiness could show an offline host as Online for the
-        // 15-minute standing window and strand a unary until its 30s
-        // non-retryable timeout.
+        // Without resume, detaching a ready host pauses the scheduler but
+        // leaves the socket open. Report it unavailable and return a
+        // retryable error so new calls do not wait for a response timeout.
         relay.sendHostAttachment("host_detached");
         expect(session.isReady()).toBe(false);
         expect(session.isClosed()).toBe(false);
@@ -3268,8 +3268,9 @@ describe("RemoteSession host_detached readiness evidence", () => {
       // `hasReadyRemoteSession` reads. This one pins the other announcement
       // this connection makes: the selection authority's session, whose
       // presence suppresses every death verdict for the host and pins its
-      // lease ready. Retract it on detach or failover can be suppressed
-      // until the 15-minute standing bound from the last attach.
+      // lease ready. Retract the announcement on detach so refusals count
+      // toward failover. The 15-minute watchdog runs from the last host
+      // evidence.
       const relay = new FakeRelayHost();
       const lease = new MutableBearerLease("valid-token", "user-1");
       const recorder = new RecordingEvidence();
@@ -4039,7 +4040,8 @@ describe("RemoteSession dial-failure logging", () => {
   it(
     "awaits the ready boundary and then sends while the session is still dialing",
     async () => {
-      // A call racing the first dial must wait for attach before dispatch.
+      // Wait for readiness before dispatching a call that races the
+      // first dial.
       const statusContract = defineRpcContract({
         method: "host.status",
         schemaVersion: { major: 1, minor: 0 } as const,
@@ -4452,8 +4454,8 @@ describe("RemoteSession negotiated-manifest publication", () => {
   );
 
   /**
-   * Same-major feature gates need the negotiated minor of each method to
-   * distinguish V12 from a V11 host that silently degraded the request.
+   * Record each method's negotiated minor so callers can avoid fields
+   * an older host would silently drop.
    */
   it(
     "records the exact negotiated version from the session openAck",
@@ -11988,8 +11990,8 @@ describe("RemoteSession reconnect backoff ladder (T5, B6)", () => {
         interval: 20,
       });
 
-      // A host that repeatedly accepts and drops must not get immediate
-      // retries until readiness has been stable.
+      // The first failure already used the immediate retry. Keep backing
+      // off until readiness stabilizes so a flapping host gets a break.
       expect(setTimeoutSpy).toHaveBeenCalledWith(
         expect.any(Function),
         RECONNECT_INITIAL_BACKOFF_MS,

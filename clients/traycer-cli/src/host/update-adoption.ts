@@ -22,8 +22,8 @@ import {
 // here rather than from shared, and an importer-side assertion may not see
 // through that hop.
 //
-// The CLI has no children that need a proof. Delegating to one would require
-// reviewing the gate before allowing the CLI to mint proofs.
+// The CLI consumes update-attempt proofs. Review the gate before letting
+// a CLI claimant mint one for a child.
 
 export type { ConsumedUpdateAdoption };
 export { UPDATE_ADOPTION_MAX_AGE_MS };

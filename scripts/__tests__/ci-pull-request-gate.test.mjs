@@ -1033,8 +1033,8 @@ describe("trunk-red.yml", () => {
     expect(workflow.on.workflow_run.types).toEqual(["completed"]);
   });
 
-  // A first-attempt failure stays red until fixed. Rerunning would require
-  // `actions: write`, which the job must lack.
+  // Fail on the first attempt. Withhold `actions: write` so this job
+  // cannot rerun a failed workflow.
   it("holds no permission at the top or on its one job, so it re-runs nothing", () => {
     expect(workflow.permissions).toEqual({});
     const jobs = Object.values(workflow.jobs);

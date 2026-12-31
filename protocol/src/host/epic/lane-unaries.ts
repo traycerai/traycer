@@ -86,8 +86,8 @@ export const epicGetWorkspaceContextV10 = defineRpcContract({
  *
  * ## Why it stops being a client frame
  *
- * Retry needs a reply so the caller can distinguish refusal from a command the
- * host never received.
+ * The retry reply confirms acceptance. A typed RPC error can report a
+ * refusal. A missing reply leaves delivery uncertain.
  *
  * The host side is unchanged in substance: it releases the current epic lease
  * for replacement and re-runs `openEpic`, which is retry-safe (server prepare

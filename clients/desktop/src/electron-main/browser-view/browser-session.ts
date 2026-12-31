@@ -482,8 +482,8 @@ export function onBrowserPrimaryProfileDelta(
 
 /**
  * Runs a deliberate whole-jar change without it echoing back to the host as a
- * delta. `clearStorageData()` removes each cookie separately. Echoing those
- * removals after the host erased the slice would recreate an entry for the
+ * delta. A bulk `clearStorageData()` can trigger per-cookie removal events.
+ * Echoing them after the host erased the slice would recreate an entry for the
  * forgotten identity.
  *
  * Local site clears must still send removals so the host knows the slice

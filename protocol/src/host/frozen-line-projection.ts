@@ -156,10 +156,9 @@ function countArrayElements(value: unknown): number {
  * is nearer N + N^2. Measured on a 3-arm union: 3 arm parses, 3 union parses.
  *
  * Cost depends on how many arms qualify for a full union parse, even when
- * the walk returns its input. Measured on a `providers.list` accepted by
- * head and 7.0 (8 full nativeCapabilities rows, 6 MCP servers x 8 tools),
- * over 5000 iterations after 500 warm-up runs. Bare parse took about
- * 0.040-0.047 ms in both runtimes. CI uses Node.
+ * the walk returns its input. Measurements below use a `providers.list`
+ * accepted by head and 7.0 (8 full nativeCapabilities rows, 6 MCP servers
+ * with 8 tools each), over 5000 iterations after 500 warm-up runs.
  *
  *     vitest Node workers   walk ~11-12x parse, combined ~12-13x, ~0.53 ms
  *     Bun directly          walk ~6.6-7.2x,     combined ~7.7-8.1x, ~0.33 ms

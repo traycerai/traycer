@@ -1,4 +1,4 @@
-/** Type the full fixture so auth contract changes fail at compile time. */
+/** Type the fixture to catch incompatible top-level auth changes. */
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 
 /** The id of the user every default fixture, and every context built from it, belongs to. */

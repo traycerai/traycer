@@ -24,10 +24,9 @@ import {
 } from "./host-rpc";
 
 /**
- * A version floor matches one major and would reject compatible older or
- * newer hosts despite negotiation. Read without one, accepting that replies
- * from `providers.list` before 4.0 upgrade to `profiles: []` and look empty.
- * Mutating commands set their own floors.
+ * A version floor matches one major and can reject compatible hosts. Read
+ * without one, accepting that `providers.list` replies before 4.0 upgrade to
+ * `profiles: []` and look empty. Mutations can specify a floor when needed.
  */
 export async function readProviderStates(): Promise<
   readonly ProviderListState[]

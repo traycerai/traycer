@@ -709,7 +709,8 @@ export class BrowserCookieChangeObserver {
       this.retainAfterFailedRead(domain, window, epoch);
       return;
     }
-    // Discard reads that overlapped global suppression or disposal.
+    // The epoch catches disposal and even a global suppression that began
+    // and ended during the read, when the slice may have gone stale.
     if (this.suppressionEpoch !== epoch) return;
     // A clear of this site started while the slice was read. The clear
     // carries what the window watched leave, naming no value, and the slice,
@@ -883,7 +884,8 @@ function traceSuppressedRemovals(
  * have produced.
  */
 function normalizedCookieOf(cookie: Cookie): BrowserStorageCookie | null {
-  // Use the capture path’s validation and normalization.
+  // browserStorageCookies skips unrepresentable cookies, so an empty
+  // result here means there is no normalized cookie to use.
   const [normalized] = browserStorageCookies([cookie]);
   return normalized ?? null;
 }

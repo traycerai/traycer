@@ -719,7 +719,8 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     expect(grants.count).toBe(1);
   });
 
-  // Supervisor relaunch admits `waiting-for-work` unconditionally.
+  // The relaunch disposition accepts a valid `waiting-for-work` record
+  // without checking the installed version.
   it("(e3 guard) waiting-for-work with a live supervisor resolves immediately - no wait", async () => {
     await writeAttemptRecord({
       phase: "waiting-for-work",

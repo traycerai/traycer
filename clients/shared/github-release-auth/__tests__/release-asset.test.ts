@@ -146,8 +146,8 @@ describe("GitHub release asset URL resolution", () => {
   });
 
   it("keeps a 404 listing a 404 when the repository IS visible", async () => {
-    // A missing tag needs no new credentials. An auth error would discard
-    // a resumable partial download.
+    // When the repository is visible, keep a missing tag's 404 so the
+    // caller does not ask for new credentials unnecessarily.
     process.env[STAGING_RELEASE_TOKEN_ENV] = "asset-token";
     const resolver = new GitHubReleaseCredentialResolver();
     const urls: string[] = [];

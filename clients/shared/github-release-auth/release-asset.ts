@@ -100,7 +100,8 @@ export async function fetchGitHubReleaseAssetWithAuth(
   }
   const assetUrl = releaseAssetApiUrl(release, ref.assetName, policy);
   if (assetUrl === null) {
-    // The listing proves access. Skip the probe for a missing asset.
+    // A successful listing may be cached. A missing asset gets a local 404
+    // without probing repository access.
     return new Response(null, { status: 404, statusText: "Not Found" });
   }
   const headers = new Headers(init.headers);

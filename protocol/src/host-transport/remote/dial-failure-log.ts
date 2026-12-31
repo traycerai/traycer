@@ -2,9 +2,9 @@
  * Throttled "this session cannot connect, here is why" logging for the client
  * remote session's forever-retrying connect loop (`RemoteSession`).
  *
- * Retrying indefinitely lets the session recover when a fault clears.
- * A host can still appear online while grant, DNS, relay, handshake or
- * open failures leave requests unready. Log the cause locally.
+ * Retrying transient failures lets the session recover when the fault
+ * clears. Log the cause locally because a host may appear online even
+ * when grant, DNS, relay, handshake or open failures block requests.
  *
  * Two failure modes to avoid, hence this type rather than a bare
  * `console.warn` (same contract as the host's `UplinkFailureLog` - the other

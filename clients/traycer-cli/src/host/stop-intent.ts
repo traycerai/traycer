@@ -60,10 +60,10 @@ export const STOP_INTENT_STALE_MS = 300_000;
  * Never throws, but returns the record it published, and the caller has to
  * care on Windows.
  *
- * If intent writing fails on Windows, /End and the kill can leave an
- * unsignalled supervisor that sees a crash and relaunches despite a successful
- * stop. A healthy replacement becomes the incumbent and resets the retry
- * budget.
+ * Proceeding after a failed intent write on Windows could leave an
+ * unsignalled supervisor to treat the killed child as a crash and
+ * relaunch it. Sustained uptime resets the retry budget, so the
+ * replacement could keep running.
  */
 export async function writeStopIntent(
   environment: Environment | undefined,
@@ -86,7 +86,7 @@ export async function writeStopIntent(
 }
 
 /**
- * Explicitly withdraw a stop so it cannot suppress later crash recovery.
+ * Try to withdraw a stop intent so it does not suppress crash recovery.
  */
 export async function clearStopIntent(
   environment: Environment | undefined,
@@ -201,11 +201,10 @@ export function readStopIntentAtWindowsDemand(
  *
  * ### Why not a timestamp cutoff
  *
- * A backward clock correction after boot can make a new stop look served and
- * cause a Windows orphan to restart the host. It can also make a served stop
- * look future-dated, so a new supervisor declines to spawn and exits
- * successfully. Neither launchd, systemd nor Task Scheduler retries that clean
- * exit. Compare record identities instead.
+ * A clock correction can make a new stop look served or an old one look
+ * new. Compare record identities so a Windows orphan honors a new stop and
+ * a new supervisor can start after a served stop. A clean exit here can
+ * leave the host down until the next login.
  *
  * KNOWN LIMIT: a stop written between this supervisor's invocation and its first
  * read of the file is remembered as pre-existing, and therefore read as served.

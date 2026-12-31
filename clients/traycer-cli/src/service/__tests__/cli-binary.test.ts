@@ -93,8 +93,8 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-// Fail only the selected 1-based rename on Windows so the real move aside and
-// recovery run around a failed publish.
+// The Windows fixture fails the publish rename by call number so the
+// real move aside and restore run around it.
 const renameControl = vi.hoisted(() => ({
   callCount: 0,
   failOnCallNumber: null as number | null,
@@ -555,7 +555,7 @@ describe("resolveServiceCliInvocation", () => {
       );
 
       expect(result).toEqual({ command: fakeNode, args: [binaryPath] });
-      // The npm branch precedes packaged self-invocation.
+      // Even a packaged run must leave the slot untouched for npm.
       const { wellKnownCliBinaryPath } =
         await import("../../store/well-known-cli");
       expect(existsSync(wellKnownCliBinaryPath(ENVIRONMENT))).toBe(false);
@@ -1154,7 +1154,7 @@ describe("resolveServiceCliInvocation", () => {
     );
   });
 
-  // Only a runnable source justifies losing the slot's upgrade-stable path.
+  // Keep the upgrade-stable slot if the source also refuses to launch.
   it("keeps the slot when NEITHER it nor the source can execute", async () => {
     const binaryPath = join(workHome, "system-binary");
     writeFileSync(binaryPath, "a binary that does not run either");

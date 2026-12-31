@@ -35,9 +35,9 @@ export function modelResolvedModel(model: GuiAgentModelOption): string | null {
 }
 
 /**
- * Adapters stamp every retained row when a live read fails. Diagnostics
- * can check any row to distinguish stale catalog misses from live ones.
- * Never use the flag to change behavior.
+ * Claude stamps each fallback row after a failed live read. Diagnostics
+ * can distinguish stale catalog misses, and the host skips saving stale
+ * results as fresh model lists.
  */
 export const CATALOG_SERVED_STALE_METADATA_KEY = "catalogServedStale";
 
@@ -146,8 +146,8 @@ function closestTierMatches(
 }
 
 /**
- * Scope models to one harness with {@link modelsForHarness}. Slugs are
- * unique only within that catalog. An empty slug means no selection.
+ * Scope models to one harness with {@link modelsForHarness} because
+ * different harnesses can share a slug. An empty slug means no selection.
  *
  * Try exact slug, then resolvedModel. Only rows with a nonempty resolvedModel
  * qualify for tier matching. Providers can add or drop tiers. Prefer slug to

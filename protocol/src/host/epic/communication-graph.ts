@@ -312,8 +312,8 @@ export const epicCommunicationGraphSubscribeServerFrameSchema = lazySchema(() =>
      * above the open's `sinceCursor`, ordered by `id` ascending.
      *
      * The host may change its batch limit to bound memory and avoid starving
-     * the connection. Remaining history follows as event frames. If first
-     * paint requires complete history, use row content to determine readiness.
+     * the connection. Older rows can follow as event frames. If first paint
+     * needs complete history, wait for rows through the opening headId.
      *
      * Empty when there is nothing above the cursor - either a caught-up resume
      * or an epic with no captured events (one that predates the feature stays
@@ -336,8 +336,9 @@ export const epicCommunicationGraphSubscribeServerFrameSchema = lazySchema(() =>
      * `id`-ascending sequence. Never a replay and never a correction: rows are
      * immutable, so a client applies these by appending, never by reconciling.
      *
-     * An event can be live, snapshot overflow or reconnect gap-fill. Use
-     * timestamp and cursor state to decide what to animate.
+     * An event can be live, snapshot overflow or reconnect gap-fill. Check
+     * the row id against the host's first headId to distinguish arrivals
+     * from history. Use timestamps to order arrivals across hosts.
      */
     z.object({
       kind: z.literal("event"),

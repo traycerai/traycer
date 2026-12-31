@@ -357,8 +357,8 @@ function fakeCtx(): CommandContext {
   };
 }
 
-// Mirror Desktop's parseAvailableSnapshot locally to keep its runtime
-// independent of CLI internals.
+// Mirror Desktop's platform availability check for these fixtures without
+// making Desktop depend on CLI code. Desktop also excludes yanked rows.
 function isPlainObjectLikeDesktop(
   value: unknown,
 ): value is Record<string, unknown> {

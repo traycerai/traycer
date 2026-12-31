@@ -206,9 +206,8 @@ function buildFanOutFixture(): FanOutFixture {
 /**
  * HOW AN ACTIVATION IS MODELLED HERE, after P4.2.
  *
- * The GUI owns selection and must test that switching hosts sweeps no
- * query scopes. Here we can test requester independence by resolving a
- * requester for B while a surface stays pinned to A.
+ * The GUI owns selection. This fixture keeps selectedHostId null and
+ * checks requester independence by resolving B while A stays pinned.
  */
 describe("activation fan-out", () => {
   it("leaves a pinned surface's in-flight request untouched when another host becomes effective", async () => {
@@ -250,7 +249,8 @@ describe("activation fan-out", () => {
     expect(pending).toHaveLength(1);
 
     // The coordinator keys cancellation on `(hostId, userId, method, params)`.
-    // The host id must come from the pin even when the window selects B.
+    // Use A's pin so the surface can cancel its own read independently
+    // of the window's selection.
     pinnedToA.cancelActiveRead("host.ping", {});
     await expect(inFlight).rejects.toThrow();
   });

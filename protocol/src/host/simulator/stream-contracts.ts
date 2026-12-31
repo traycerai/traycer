@@ -18,11 +18,11 @@ import {
 
 /**
  * Keep simulator streams outside the frozen browser.* namespace and build
- * schemas lazily so imports do no schema construction.
- * simulator.sessions sends an epic snapshot on subscribe, then only changed
- * fields in stateChanged. simulator.stream pairs video frames with binary
- * data for one viewer. The host remaps and translates viewer input and
- * checks session ownership before forwarding it to the hub.
+ * schemas lazily to avoid constructing them on import. simulator.sessions
+ * sends an epic snapshot, then stateChanged with a revision and a patch of
+ * changed fields. simulator.stream pairs video frames with binary data for
+ * one viewer. The host checks ownership and remaps and translates viewer
+ * input before forwarding it to the hub.
  */
 
 const textFrameFields = {

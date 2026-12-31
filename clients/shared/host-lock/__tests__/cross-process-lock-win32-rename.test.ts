@@ -27,8 +27,7 @@ function ownedToken(metadata: LockMetadata): string {
 
 // Windows can refuse to replace an open lock file, so acquisition must
 // close its write handle before resolving or liveness updates can fail.
-// Intercept `open` to track handles and `rename` to simulate EPERM.
-// All other filesystem calls use the real implementation.
+// Track open handles, inject close failures and simulate rename errors.
 //
 // An armed rename failure for `rewriteLockLivenessIfToken`'s retry-loop
 // coverage below. Independent of `simulateWin32RenameEperm` below,
@@ -308,7 +307,8 @@ describe("tryAcquireOnce - close failure on the canonical lock handle", () => {
     const lockPath = join(dir, "host.lock");
     fsPromisesMockState.closeFailureOnceForPath = lockPath;
 
-    // Close failures must clean up and reject just like write failures.
+    // If closing the new lock fails after writing, attempt to unlink it
+    // and reject the acquisition with the close error.
     await expect(
       acquireLock({
         lockPath,

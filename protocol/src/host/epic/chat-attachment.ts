@@ -8,10 +8,10 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * ## Why this exists at all
  *
- * Replicating images in the epic Y.Doc would expose private chat data to
- * all epic participants. Store images with their chat on the owning host
- * and publish them as image-attachment blobs. The tab host can serve
- * local bytes or request a cloud copy with the viewer's bearer.
+ * Replicating images in the epic Y.Doc would expose private chats' images
+ * to other participants. Keep them on the chat plane as image-attachment
+ * blobs. The tab host can serve local bytes or request a cloud copy with
+ * the request context's credentials.
  *
  * ## `chatId` is REQUIRED, and it is the whole privacy argument
  *
@@ -31,9 +31,9 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * ## Transport: unary base64, not the asset stream
  *
- * The 5 MiB paste limit and mux chunking allow a unary read between cache
- * and doc replica lookups. Base64 preserves bytes across JS strings, as in
- * epic.readCloudChatPayload.
+ * Image preparation limits the payload and the mux chunks large replies,
+ * so the read can stay unary. Base64 preserves bytes across JS strings,
+ * as in epic.readCloudChatPayload.
  */
 
 /** Lowercase hex sha256 - the only form a content address is written in. */
@@ -46,8 +46,8 @@ export const readChatAttachmentRequestSchemaPre11 = lazySchema(() =>
   z.object({
     epicId: z.string().min(1),
     /**
-     * Authorize the referencing chat even on a local hit. Anyone who knows
-     * the hash could otherwise read private images.
+     * Authorize the referencing chat even on a local hit. A hash alone
+     * would let other epic participants read private images.
      */
     chatId: z.string().min(1),
     /** Content address of the image bytes. */

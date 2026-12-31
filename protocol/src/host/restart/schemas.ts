@@ -66,7 +66,7 @@ export const hostRestartBusyVerdictV11Schema = lazySchema(() =>
  *
  * `busyBreakdown: null` means the host did not say how the total splits —
  * the components need not be zero. Upgrading v1.1 sets busyBreakdown to
- * null and preserves blockers. Only v1.0 lacks blockers.
+ * null and preserves blockers. Only v1.0 omits the blockers key.
  *
  * FROZEN at the V1 breakdown: this is what `host.restart` @1.2 shipped. The
  * unversioned name stays bound to it so existing importers keep compiling

@@ -127,7 +127,7 @@ export function registerHostIpc(bridge: RunnerIpcBridge): void {
   // in-flight dedupe (so concurrent Retry clicks can't interleave
   // SMAppService unregister/register cycles) and the routing between the
   // SMAppService cycle (macOS host-owned login item) and the CLI restart
-  // path. `HostController.respawn()` never rejects. See
+  // path. The mutation lane maps job errors to failed outcomes. See
   // `restartRequestResultFromOutcome` for how failures reach the renderer.
   bridge.handleInvoke(
     RunnerHostInvoke.requestHostRespawn,

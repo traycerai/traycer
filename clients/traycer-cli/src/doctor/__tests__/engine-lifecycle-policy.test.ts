@@ -294,8 +294,8 @@ describe("runDoctor host lifecycle policy issues", () => {
     expect(result.lifecycle.policy.mode).toBe("background");
   });
 
-  // Even a non-enforcing supervisor cannot warrant a restart without
-  // a live host.
+  // Without a live host to restart, a non-enforcing supervisor must not
+  // trigger HOST_LIFECYCLE_POLICY_NOT_ENFORCED.
   it("HOST_LIFECYCLE_POLICY_NOT_ENFORCED never fires for a linked mode with no running host", async () => {
     stageQuietEnvironment("stopped");
     writePolicy("linked");

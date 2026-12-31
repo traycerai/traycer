@@ -1424,7 +1424,8 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
   // not paper over confusing public behavior - genuinely machine-only
   // callbacks and service-manager entrypoints may stay hidden ONLY when
   // they are explicitly unsupported for direct users and are
-  // tested and documented as machine contracts.
+  // tested and documented as machine contracts. Update the allowlist
+  // when the hidden surface intentionally changes.
   it("hides exactly the allowlisted commands - nothing more, nothing less", () => {
     const program = freshProgram();
     const hiddenCommandPaths = allCommands(program)

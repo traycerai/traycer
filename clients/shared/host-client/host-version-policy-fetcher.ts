@@ -5,9 +5,8 @@ import {
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
 /**
- * Desktop uses Electron main via `IRunnerHost.updateHostVersionPolicy`
- * because authn-v3 CORS blocks the renderer. Browser and dev shells
- * can call directly.
+ * Desktop routes `IRunnerHost.updateHostVersionPolicy` through Electron
+ * main. The browser mock and mobile runner call this helper directly.
  *
  * Registry writes work without a live host session. Quote the token
  * refresh interval (~10 minutes) in UI copy. A room nudge can shorten

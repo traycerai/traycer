@@ -3319,7 +3319,7 @@ export const providersListV60 = defineRpcContract({
 
 // v7.0 carries the per-pack managed-version manager:
 // `packId`, `managedVersions`, `managedVersionsUnavailable`, `nextRunBinary`,
-// and a `version` on non-`absent` arms of `managedInstallState`.
+// and an optional `version` on non-`absent` arms of `managedInstallState`.
 //
 // Freeze a line before it ships or when its successor opens, whichever comes
 // first. Only an unreleased head may widen in place. Pin the serialized shape
@@ -3339,9 +3339,9 @@ export const providersListV60 = defineRpcContract({
 export const providersListV70 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 7, minor: 0 } as const,
-  // The request still uses the live schema. provider-schemas-v70-pins.test.ts
-  // checks it against providersListRequestSchemaV70, so new request fields need
-  // a separate version.
+  // The request uses the live schema. provider-schemas-v70-pins.test.ts
+  // checks it against providersListRequestSchemaV70, so a new live field
+  // would reach this version too.
   requestSchema: providersListRequestSchema,
   responseSchema: providersListResponseSchemaV70,
 });
@@ -7577,9 +7577,9 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   "browser.savedLoginSites": {
-    // The saved-login list is optional but released. Keep @1.0 frozen per
-    // released-baseline-surface.json. Older hosts omit the capability and
-    // Settings hides this read-only, names-only list. Clearing requires the
+    // Keep the optional @1.0 list frozen per released-baseline-surface.json.
+    // Settings only queries hosts advertising this read-only method.
+    // Clearing a single site uses the
     // `clearSite` frame on `browser.sessions`, which needs the elected-desktop
     // gate a unary RPC has no notion of.
     degrade: { kind: "unsupported" },
@@ -9420,7 +9420,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
     },
   },
   // List menu options without advancing the traversal. The first read can
-  // seed a policy row. Hide the destination menu on hosts without this RPC.
+  // seed a policy row. A missing method fails only this call.
   "chat.fallback.listTargets": {
     degrade: { kind: "unsupported" },
     1: {
@@ -9796,9 +9796,8 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
-  // For optional methods such as agent.fork, resources.kill and
-  // terminal.readOutput, unsupported hosts trigger per-call upgrade guidance
-  // without failing the handshake.
+  // A host without agent.fork can still complete the handshake. The CLI
+  // can report the unsupported call when the user tries to fork.
   "agent.fork": {
     degrade: { kind: "unsupported" },
     1: {
@@ -11159,7 +11158,8 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     degrade: { kind: "unsupported" },
   },
   // Optional (non-floor) capability: durable host-backed archive toggle for a
-  // chat or terminal-agent record by id. Hide the action on older hosts.
+  // chat or terminal-agent record by id. The GUI hides the action when
+  // this method is unsupported.
   "epic.setChatArchived": {
     1: {
       latestMinor: 1,
@@ -11314,8 +11314,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicCreateCommentThreadV10,
           upgradeFromPreviousVersion: null,
         },
-        // For thread and comment methods, resolve-by-path and artifact search,
-        // 1.1 adds artifact kinds while 1.0 stays frozen.
+        // 1.1 adds new artifact kinds. 1.0 is frozen.
         1: {
           contract: epicCreateCommentThreadV11,
           upgradeFromPreviousVersion: epicCreateCommentThreadUpgradeV10ToV11,
@@ -11690,8 +11689,8 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         4: {
           contract: epicListCloudChatsV14,
           upgradeFromPreviousVersion: epicListCloudChatsUpgradeV13ToV14,
-          // Earlier peers strip unknown response keys. New values in existing
-          // fields still require a projection gate.
+          // The 1.3 schema strips firstMessageAt and anchorMessageId,
+          // so these additions need no projection gate.
         },
         5: {
           contract: epicListCloudChatsV15,
@@ -11985,8 +11984,8 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
-  // When the owner is unreachable, use the local doc replica. On older hosts
-  // without this method, keep the existing notice.
+  // Optional fallback for an unreachable owner. The host can return a
+  // saved chat or report it absent.
   "epic.chatReplicaRead": {
     1: {
       latestMinor: 0,
@@ -12035,8 +12034,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         8: {
           contract: epicListChatRecordsV18,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV17ToV18,
-          // Older minors strip unknown row keys, so adding keys alone needs no
-          // value projection.
+          // The 1.7 row schema strips publicId, so no projection is needed.
         },
         9: {
           contract: epicListChatRecordsV19,
@@ -12229,10 +12227,8 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   // One chat image attachment's bytes off the CHAT plane, resolved by the
   // viewer's tab host (its own disk store, else a bearer pass-through to the
-  // published cloud blob). No separate fallback UI is needed
-  // at all: a host without it is a host whose images only ever lived in the
-  // epic doc, and the client's doc-replica fallback is exactly what it already
-  // did. `chatId` rides the request so a LOCAL hit can be gated by the same
+  // published cloud blob). The GUI can also try its own image store.
+  // `chatId` rides the request so a LOCAL hit can be gated by the same
   // per-chat visibility rule as live viewing; see `epic/chat-attachment.ts`.
   // `@1.1` adds the `plane: "local-only"` request selector. Request-only
   // growth: a `@1.0` peer's frozen request schema strips it and runs the
@@ -12257,7 +12253,8 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // One chat FILE attachment's bytes, the non-image sibling of the read above:
   // same request, same chat gate, same `missing` arm, but it returns the bytes
   // alone and sniffs nothing; the node carries the name and media type.
-  // Older hosts without this RPC have no file attachments to serve.
+  // Keep this method off the released floor so a host without file reads
+  // can still connect and report unsupported for this call.
   "epic.readChatFile": {
     1: {
       latestMinor: 0,
@@ -13972,8 +13969,8 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
     },
   },
   // The split form of `pr.getLocalDiff` - a cheap metadata frame plus one
-  // patch per visible file. Register these methods together with
-  // `pr.getLocalDiff`, which remains the fallback for older hosts.
+  // patch per visible file. The diff tile requests `pr.getLocalDiff`
+  // if the host does not support the summary call.
   "pr.getLocalDiffSummary": {
     degrade: { kind: "unsupported" },
     1: {
@@ -15613,8 +15610,8 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
           // before it shipped; the 9.0 -> 9.1 bridge fills null for old hosts.
           responseGrowthProjectionGated: true,
         },
-        // `judgeDefaultModel` on the row. Within a major, reparsing strips new
-        // keys for older peers. 9.1 stays frozen at
+        // `judgeDefaultModel` on the row. The 9.0 and 9.1 schemas strip
+        // this key. 9.1 stays frozen at
         // `guiHarnessOptionSchemaV91`.
         2: {
           contract: agentGuiListHarnessesV92,
@@ -16239,8 +16236,8 @@ const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
     2: {
       contract: providersListV102,
       upgradeFromPreviousVersion: providersListUpgradeV101ToV102,
-      // Within a major, reparsing strips new keys. New values in existing
-      // fields require projection for older peers.
+      // The 10.1 row strips `macosRequirement`, so adding this key needs
+      // no value projection.
     },
     3: {
       contract: providersListV103,
@@ -16281,7 +16278,7 @@ const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
       contract: providersListV1010,
       upgradeFromPreviousVersion: providersListUpgradeV109ToV1010,
     },
-    // Four profile keys and `removedProfiles` on the envelope.
+    // Four keys on each profile row and `removedProfiles` on the envelope.
     11: {
       contract: providersListV1011,
       upgradeFromPreviousVersion: providersListUpgradeV1010ToV1011,
@@ -16511,7 +16508,8 @@ const HOST_RPC_PROVIDERS_LIST_REGISTRY_DEFINITION = {
   },
 } as const;
 
-// Clients hide task and factory dashboard features missing on older hosts.
+// Keep these optional dashboard methods separate to stay under the TS7056
+// declaration limit. The GUI checks method support per widget.
 const HOST_RPC_DASHBOARD_REGISTRY_DEFINITION = {
   "host.factory.metrics": {
     degrade: { kind: "unsupported" },
@@ -17528,16 +17526,17 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION: HostStreamNotifica
           3: {
             contract: hostNotificationsFeedSubscribeV13,
           },
-          // @1.4 adds `secret.grant.requested` and `secret.export.minted`.
-          // Gate them by negotiated minor via `visibleHostNotificationKinds`.
+          // @1.4 adds secret and team kinds. `visibleHostNotificationKinds`
+          // checks the minor. Retired kinds stay hidden even on newer peers.
           4: {
             contract: hostNotificationsFeedSubscribeV14,
           },
-          // Send `cloudLanePresence` only when negotiating @1.5 or later.
+          // Send the `cloudLanePresence` client frame only on a negotiated
+          // @1.5 or later stream.
           5: {
             contract: hostNotificationsFeedSubscribeV15,
           },
-          // Gate the five environment additions at @1.6.
+          // @1.6 adds two environment, two team and one secret kind.
           6: {
             contract: hostNotificationsFeedSubscribeV16,
           },
@@ -17599,15 +17598,15 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         2: {
           contract: hostNotificationsCloudFeedSubscribeV12,
         },
-        // @1.3 adds the two secrets arms.
+        // @1.3 adds three secret and seven team kinds.
         3: {
           contract: hostNotificationsCloudFeedSubscribeV13,
         },
-        // @1.4 adds five environment arms.
+        // @1.4 adds two environment, two team and one secret kind.
         4: {
           contract: hostNotificationsCloudFeedSubscribeV14,
         },
-        // @1.5 retains `sandbox.notice`, which the server no longer writes.
+        // @1.5 adds `sandbox.notice` to the schema. Readers drop it.
         5: {
           contract: hostNotificationsCloudFeedSubscribeV15,
         },
@@ -18015,9 +18014,8 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
     },
   },
   // The "Monitors & Shells" surface: one stream per command for its output.
-  // Older hosts reject this open as unknown. The command set travels on
-  // `chat.subscribe` from 1.6. See host/managed-command/subscribe.ts for global
-  // panel requirements.
+  // Hosts without this method reject the open. The chat's command list
+  // travels on `chat.subscribe` from 1.6.
   "managedCommand.subscribeOutput": {
     1: {
       // `1.1` adds `relaunchOnHostRestart` to the snapshot/status headers;
@@ -18423,8 +18421,8 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // Without this per-epic stream, show no edge data for the affected host's
-  // agents. Other hosts in the Communication Graph keep streaming.
+  // An unsupported per-epic stream affects only that host's subscription.
+  // Other hosts can keep streaming.
   "epic.communicationGraph.subscribe": {
     1: {
       // @1.1 adds host_agent_verb / remote_host. @1.0 stays frozen so a
@@ -18440,8 +18438,8 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // When cloud replication or this method is unavailable, fall back to the
-  // local per-host `epic.communicationGraph.subscribe` stream.
+  // The GUI tries the next cloud relay if this host cannot serve the
+  // communication graph stream.
   "host.communicationGraph.subscribe": {
     1: {
       latestMinor: 1,
@@ -18540,9 +18538,8 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // payloads enforces the boundary between them: the NEGOTIATED MINOR is the
   // capability signal, and a host must gate `already_in_traycer` rows on it.
   //
-  // Antigravity rows require @1.2 and later harnesses require at least @1.3.
-  // See session-import/scan.ts and session-import/candidate.ts for frozen
-  // harness sets and capability gates.
+  // Scan frames can include Antigravity from @1.2 and later harnesses from
+  // @1.3. See session-import/scan.ts for the frozen sets.
   "sessionImport.scan": {
     1: {
       latestMinor: 3,
@@ -18564,10 +18561,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   },
   "sessionImport.run": {
     1: {
-      // 1.1 adds Antigravity. 1.2 uses the same schema but signals support for
-      // `auto` in the open request's `permissionMode`. See the contract for
-      // why negotiation matters. 1.1 and 1.2 freeze the harness IDs shipped
-      // in 1.5.0. Only 1.3 and above may name later ones.
+      // 1.1 adds Antigravity progress. 1.2 keeps those frames but accepts
+      // `auto` in the open request's `permissionMode`. Only 1.3 and later
+      // may report progress for harnesses added after 1.5.0.
       latestMinor: 3,
       versions: {
         0: {
@@ -18725,8 +18721,8 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       },
     },
   },
-  // One subscription covers every draft on this host. Without it, keep drafts
-  // device-local as for unary drafts methods.
+  // One subscription follows changes to the caller's drafts on this host.
+  // It closes if the owner changes.
   //
   // @1.0 is frozen at the draft document `1.5.0` shipped; @1.1 is the first
   // minor whose `upsert` may carry a draft naming a later harness.
@@ -18824,18 +18820,18 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // anchor. The resolver withholds `sessionAnchor` from a <1.9
         // subscriber rather than sending a frame it cannot decode.
         //
-        // Keep each minor frozen. @1.9 also supports delivery placement.
-        // Provider fallback frames require @1.10.
+        // Keep @1.9 frozen with delivery placement. Peers on that minor
+        // cannot decode the provider fallback frames added in @1.10.
         9: {
           contract: chatSubscribeV19,
         },
-        // The shell host keys added in @1.11 are defaulted, so @1.10 peers drop
-        // them without filtering.
+        // The @1.10 schemas strip the shell host keys added in @1.11.
+        // The new schemas default missing host IDs to null.
         10: {
           contract: chatSubscribeV110,
         },
         // @1.11 adds shell `hostId` to queued managed commands and resume
-        // triggers. Refuse `auto` chats below @1.13
+        // triggers. Refuse new subscriptions to `auto` chats below @1.13
         // (`MINIMUM_CHAT_SUBSCRIBE_MINOR_FOR_AUTO_MODE`).
         11: {
           contract: chatSubscribeV111,
@@ -19103,9 +19099,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
 } as const;
 
 // Keep chat.subscribe separate and widen only its exported slot to avoid TS7056
-// during declaration emission. Chat callers need the direct contract for
-// open-request type checking. defineVersionedStreamRpcRegistry and the static
-// registry check still validate the full literal.
+// during declaration emission. Use the direct contract to check chat opens.
+// The factory checks the full registry's structure. The static registry check
+// also validates schema compatibility.
 type HostStreamRpcMethodMap = typeof HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_FEED_DEFINITION &

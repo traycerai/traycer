@@ -104,7 +104,10 @@ export function sandboxRefusalCopyFor(
   return null;
 }
 
-/** The host message supplies the affected secret, host or protocol. */
+/**
+ * Show the host message as detail when present. It may name the affected
+ * secret, host or protocol.
+ */
 function egressRefusalCopyOf(
   code: string,
   message: string,

@@ -308,8 +308,8 @@ describe("RelaySocket.pokeKeepalive", () => {
       relaySocket.pokeKeepalive(RELAY_WAKE_PROBE_TIMEOUT_MS, false);
       socket.onmessage?.({ type: "text", data: "relay-pong" });
 
-      // The socket died between wakes. Even within the original window,
-      // the first pong cannot answer the second wake's probe.
+      // Simulate a silent second wake within the first probe's window.
+      // The first pong cannot answer the second probe.
       vi.advanceTimersByTime(RELAY_WAKE_PROBE_TIMEOUT_MS / 2);
       relaySocket.pokeKeepalive(RELAY_WAKE_PROBE_TIMEOUT_MS, false);
       expect(handlers.closeEvents).toEqual([]);
@@ -596,9 +596,9 @@ describe("RelaySocket adaptive half-open detection", () => {
   });
 
   it("a send in the SAME millisecond as the last inbound frame is still awaiting a reply", () => {
-    // A synchronous reply can share the inbound frame's Date.now() value.
-    // The send came last, so a tie still needs the 12s floor. A strict
-    // timestamp comparison would give a half-open socket 60s instead.
+    // A handler can send the next request in the same millisecond as
+    // the inbound frame. The send came last, so use the 12s floor even
+    // on a tie. Comparing timestamps strictly would allow 60s instead.
     const handlers = makeHandlers({});
     const { socket, stream } = openSocket(handlers);
 
@@ -657,8 +657,8 @@ describe("RelaySocket adaptive half-open detection", () => {
   });
 
   it("derived lengthening: slow round trips push the missed-pong deadline past the old fixed constant", () => {
-    // Only the keepalive ping and pong can supply a real sample here.
-    // A slow path needs headroom so latency alone cannot trigger teardown.
+    // Sample the keepalive round trip so a slow path gets more time
+    // before a missed pong closes the connection.
     const handlers = makeHandlers({});
     const { stream } = openSocket(handlers);
 
@@ -790,7 +790,8 @@ describe("RelaySocket adaptive half-open detection", () => {
     const handlers = makeHandlers({});
     const { stream } = openSocket(handlers);
 
-    // Only application traffic switches to the 5s/12s fast mode.
+    // An idle keepalive ping must not start the 5s ping cadence or
+    // the 12s timeout floor for unanswered sends.
     vi.advanceTimersByTime(RELAY_PING_INTERVAL_MS);
     expect(stream.pingsSent).toBeGreaterThanOrEqual(1);
 

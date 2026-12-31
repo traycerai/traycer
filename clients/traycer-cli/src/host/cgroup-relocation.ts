@@ -53,7 +53,7 @@ import { isPackagedRun } from "../store/well-known-cli";
  * Whether THIS invocation of an allowlisted command can reach a host stop,
  * given the options Commander parsed for it.
  *
- * Bytes-only and leave-it-running forms never reach
+ * On Linux the bytes-only install, ensure and apply paths never reach
  * `withStopIntent` or `killVerifiedProcessTree`, and relocating those buys nothing
  * while exposing them to two refusals they cannot deserve: a `$` in a `--from`
  * path, and a machine where a transient scope cannot be started at all.

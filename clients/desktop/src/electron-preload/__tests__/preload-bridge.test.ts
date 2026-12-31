@@ -1513,9 +1513,9 @@ describe("preload new-capability wiring", () => {
 
 /**
  * Late registration, reload or navigation can lose a localHostChange push.
- * The cache starts null, which makes local chats read-only. A steady host
- * might never push again, so pull on first subscription. An intervening
- * push wins, and a failed pull lets the next subscriber retry.
+ * The cache starts null, which can leave local chats read-only. A steady
+ * host might never push again, so pull on first subscription. A push
+ * during the pull wins, and a failed pull lets the next subscriber retry.
  */
 describe("preload local-host snapshot convergence", () => {
   beforeEach(() => {

@@ -663,14 +663,16 @@ export const toolCallCompletedEventSchemaPreNextSteps = lazySchema(() =>
 export const toolCallCompletedEventSchemaPreSkillChange = lazySchema(() =>
   toolCallCompletedEventSchemaPreNextSteps.extend({
     // The next steps a send to the person offers, host-stamped on an accepted
-    // `traycer_reply` (`chat.subscribe@1.59`).
+    // `traycer_reply` (`chat.subscribe@1.59`). Omission on a repeat
+    // completion preserves the steps already shown.
     nextSteps: toolCallNextStepsSchema.optional(),
   }),
 );
 export const toolCallCompletedEventSchemaPreTriggerProposal = lazySchema(() =>
   toolCallCompletedEventSchemaPreSkillChange.extend({
     // The skill change an agent made, host-stamped on a card the host writes
-    // itself (`chat.subscribe@1.61`).
+    // itself (`chat.subscribe@1.61`). Omission on a repeat completion
+    // preserves the existing stamp.
     skillChange: toolCallSkillChangeSchema.optional(),
   }),
 );
@@ -702,7 +704,8 @@ export const toolCallCompletedEventSchemaV174 = lazySchema(() =>
     .extend({
       deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
       // What the call did in a conversation outside Traycer, host-stamped
-      // (`chat.subscribe@1.74`).
+      // (`chat.subscribe@1.74`). Omit unknown stamps so repeat
+      // completions can preserve earlier ones.
       connectorPost: connectorPostStampSchema.optional().catch(undefined),
       connectorLine: connectorLineSchema.optional().catch(undefined),
       answersEvent: answersEventSchema.optional().catch(undefined),
@@ -1920,7 +1923,7 @@ export type UserMessageAnchorResolvedEvent = z.infer<
 >;
 
 // Wire-freeze copy for released `chat.subscribe@1.0–1.6` blockDelta frames.
-// Reasonix and Antigravity anchors start at 1.7. Keeping
+// The host gates Reasonix at 1.7 and Antigravity at 1.9. Keeping
 // their discriminants out of this union prevents a newer host from sending an
 // anchor an installed older client cannot decode.
 const userMessageAnchorResolvedEventSchemaPreReasonix = lazySchema(() =>

@@ -33,7 +33,8 @@ export interface PerfTelemetryEvent {
   readonly fields: Readonly<Record<string, PerfFieldValue>>;
 }
 
-// Catch each failure so later writes still run.
+// Serialize appends so lines cannot interleave. Catch failures so later writes
+// still run.
 let writeChain: Promise<void> = Promise.resolve();
 
 function perfFilePath(): string {

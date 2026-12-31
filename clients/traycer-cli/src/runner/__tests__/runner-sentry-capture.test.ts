@@ -344,8 +344,8 @@ describe("runner Sentry capture", () => {
     );
   });
 
-  // These refusals have remedies in the message. Feed and installer failures
-  // still need capture.
+  // Leave a breadcrumb for refusals about the install or request.
+  // Feed and installer failures still need capture.
   it.each([
     {
       key: "CLI_UPGRADE_TARGET_UNAVAILABLE" as const,

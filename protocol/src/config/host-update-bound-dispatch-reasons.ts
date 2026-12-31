@@ -64,9 +64,8 @@ export const HOST_UPDATE_KNOWN_INDETERMINATE_DISPATCH_REASONS = [
   /** The record is absent, terminal, or a DIFFERENT attempt. Host and CLI. */
   "refused-attempt-gone",
   /**
-   * The record IS that attempt, at a position the caller did not authorize: it
-   * advanced and parked again between the observation the user confirmed and
-   * this dispatch.
+   * The attempt still exists, but its generation or sequence changed
+   * between confirmation and dispatch.
    *
    * Deliberately not folded into `refused-attempt-gone`. That one says "there
    * is nothing here to act on"; this one says "what is here is not what you
@@ -139,8 +138,9 @@ export const GENERATED_CLI_ERROR_REFUSAL_PREFIX = "refused-e-";
  * Whether a reason is one the CLI generated from an error code.
  *
  * `refused-e-` because every `CLI_ERROR_CODES` value is `E_`-prefixed, so the
- * generated family starts with `refused-e-`. This prefix test cannot
- * confirm membership in the set of CLI error codes.
+ * generated family starts with `refused-e-`. This tests the prefix alone.
+ * Handle known reasons first, then this family, and show the raw reason for
+ * anything else.
  *
  * Pass a base reason: this does not strip, and a generated reason can carry
  * the closure suffix like any other.

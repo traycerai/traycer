@@ -572,8 +572,8 @@ describe("provisionHost - the start branch, with a live service supervisor", () 
     const controller = {
       status: async () => {
         statusCalls += 1;
-        // The first two reads are the fast check and the first locked check.
-        // Publish successors on locked reads 3 and 4 before each start attempt.
+        // After the fast check and first locked check, publish successors
+        // on status calls 3 and 4, before their respective start attempts.
         if (statusCalls === 3) await writeLiveSupervisor(supervisorA);
         if (statusCalls === 4) await writeLiveSupervisor(supervisorA);
         return {

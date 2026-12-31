@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { deriveActivationState } from "../host-state";
 
-// A missing runtime must trigger launch recovery even with a valid install.
-// Checking registration alone would leave a crashed host down.
+// A null running version means `unavailable` even with a valid install.
+// Launch recovery needs that signal because a registered host can crash.
 describe("deriveActivationState", () => {
   it("reports `unavailable` whenever no host is running, whatever is installed", () => {
     expect(deriveActivationState("1.1.9", null)).toBe("unavailable");

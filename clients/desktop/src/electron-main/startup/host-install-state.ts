@@ -12,9 +12,8 @@ export interface HostBootstrapSurface {
 }
 
 /**
- * "unavailable" can mean either a fresh machine or a missing service.
- * Startup checks the install record because the lifecycle must not
- * consult the service controller directly.
+ * "unavailable" can mean either a fresh machine or a missing service. Use the
+ * install record to decide whether bootstrap should wait for readiness.
  *
  * A rejected status read must still let bootstrap wait for readiness.
  * A slower launch is preferable to missing HOST_NOT_READY on an

@@ -197,7 +197,7 @@ export const CLI_ERROR_CODES = {
   HOST_RESTART_TARGET_CHANGED: "E_HOST_RESTART_TARGET_CHANGED",
 
   // --- Port-conflict repair (`host free-port`, `host free-port-and-restart`)
-  // An unresolved conflict must fail repair and prevent restart.
+  // If a requested port repair cannot confirm release, fail before restart.
   //
   // The confirmed owner could not be signalled at all: EPERM (another user's
   // process), or ESRCH (it exited between the identity check and the signal).
@@ -235,7 +235,8 @@ export const CLI_ERROR_CODES = {
   /**
    * The update WORKED and the bookkeeping did not: the host verified healthy at
    * the new version, and the record's completion write was then refused.
-   * Clients must not report a failed health check for this outcome.
+   * This code also covers a failed recheck or completion error after a
+   * healthy poll. Report inconclusive completion, not a failed health check.
    */
   HOST_UPDATE_RECORD_NOT_CONCLUDED: "E_HOST_UPDATE_RECORD_NOT_CONCLUDED",
   /**
@@ -367,7 +368,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.HOST_BUSY,
     CLI_ERROR_CODES.HOST_FORCE_INSIDE_HOST_TREE,
     CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
-    // A different home on the same machine is a user choice.
+    // A service bound to another home is an expected refusal.
     CLI_ERROR_CODES.SERVICE_RUNS_ANOTHER_HOME,
     CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
     CLI_ERROR_CODES.HOST_RUN_UNCONFIRMED,
@@ -392,11 +393,11 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.CLI_UPGRADE_NO_MANIFEST,
     // Use the owning package manager's upgrade command.
     CLI_ERROR_CODES.CLI_UPGRADE_PACKAGE_MANAGER_OWNED,
-    // Another updater holds the work.
+    // A legacy update marker signaled contention.
     CLI_ERROR_CODES.HOST_UPDATE_CONCURRENT_LEGACY_UPDATER,
-    // Keep HOST_UPDATE_RECORD_NOT_CONCLUDED reportable. Rejected writes share
-    // the code with durability-unverified failures such as a symlinked path
-    // or a roundtrip mismatch, which must reach Sentry.
+    // Keep HOST_UPDATE_RECORD_NOT_CONCLUDED reportable. It covers rejected
+    // writes (such as a symlinked path) and unverified durability (such as
+    // a mismatch when reading the record back).
     CLI_ERROR_CODES.HOST_CLIENT_FLOOR_UNMET,
     CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
     CLI_ERROR_CODES.AGENT_NOT_FOUND,

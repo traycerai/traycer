@@ -30,8 +30,8 @@ import { resolveCliVersion } from "../cli-version";
 // owned by the package manager so `traycer cli upgrade` routes to the
 // right upgrade environment.
 //
-// Marking a manual install as package-managed would route future upgrades
-// through a package manager that does not own the binary.
+// Marking a manual install as package-managed would disable self-upgrade
+// and direct the user to a package manager that does not own the binary.
 
 // Allowed sources here are the PM hooks + the special `desktop` slot.
 // `manual` is explicitly excluded - re-anchoring a manual install is the

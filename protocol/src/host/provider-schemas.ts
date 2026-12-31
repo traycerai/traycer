@@ -407,18 +407,14 @@ export type ProviderCliCandidate = z.infer<typeof providerCliCandidateSchema>;
  *
  * These three reasons carry `retryAtMs: null` and must hide the retry button:
  *
- * - `unrepairable`: a digest-verified artifact is defective, e.g. invalid
- *   pack.json or incomplete manifest coverage. A repeat download would
- *   fail identically. The host refuses installs of that version.
- * - `trust-unavailable`: registry trust could not be established, e.g.
- *   because keyring verification failed. Unlike a host without managed
- *   packs or trust roots by design (null state), this is an outage.
- *   `ensurePack` checks trust before refusing. Restarting retries the
- *   check. Reconnecting alone does not trigger it.
- * - `local-storage-mismatch`: two independently fetched copies passed size
- *   and signed digest checks for the same digest but read back differently
- *   from local storage. Stop automatic refetch to avoid endless downloads.
- *   Investigate this device's storage before blaming the published artifact.
+ * - `unrepairable`: a verified artifact is defective. Downloading it
+ *   again cannot fix the published version.
+ * - `trust-unavailable`: the host could not establish registry trust.
+ *   This differs from a host with no managed packs by design. For an
+ *   eligible pack, `ensurePack` can check trust again.
+ * - `local-storage-mismatch`: two consecutive checks of a stored blob
+ *   failed for the same digest. Stop refetching to avoid endless downloads
+ *   and check local storage before blaming the published artifact.
  */
 export const providerManagedInstallErrorReasonSchema = lazySchema(() =>
   z.enum([
@@ -740,9 +736,9 @@ export type ProviderManagedVersions = z.infer<
  * Frozen `providers.list@7.x` version-manager state: identical to the live
  * schema except `sharedWithProviders` is pinned to `providerIdSchemaV70`.
  *
- * Freezing the row keys alone leaves this nested enum open. A new id
- * would make `.catch([])` discard all sharing labels on a v7 client.
- * Keep the `frozen-catalog-lines` fixture and widen only on a new major.
+ * Pin the nested id enum as well as the row keys. If an unknown id
+ * reaches a v7 parser, .catch([]) drops the whole sharing list. Keep
+ * the frozen-catalog-lines fixture and widen only on a new major.
  */
 export const providerManagedVersionsSchemaV70 = lazySchema(() =>
   z.object({
@@ -1925,9 +1921,9 @@ const providerCliStateBaseShape = {
   // hardening. UI affordances only appear once a provider has 2+ rows
   // (progressive disclosure).
   profiles: lazySchema(() => z.array(providerProfileSchema).catch([])),
-  // Optional for older host literals. Malformed values parse as null.
-  // For null or omission (including providers outside the registry), fall
-  // back to the bundled candidate's `available` flag.
+  // Optional for older host literals. Malformed values parse as null. Without
+  // install state, candidate availability can still indicate whether a CLI is
+  // usable.
   managedInstallState: lazySchema(() =>
     providerManagedInstallStateSchema.nullable().catch(null).optional(),
   ),
@@ -2149,8 +2145,8 @@ export const providerCliStateSchema = providerCliStateSchemaV1021Preimage;
 export type ProviderCliState = z.infer<typeof providerCliStateSchema>;
 
 /**
- * 10.8 and 10.9 share a row. Only the envelope and profile projection grew
- * in 10.9. `hiddenModelProviders` arrived in 10.10.
+ * 10.8 and 10.9 share this base row. The 10.9 response adds usageReporting
+ * and extends the profile projection. 10.10 adds hiddenModelProviders.
  */
 const providerCliStateSchemaV109 = lazySchema(() =>
   providerCliStateSchemaV1012Preimage.omit({ hiddenModelProviders: true }),
@@ -2167,8 +2163,8 @@ const providerCliStateSchemaV107 = lazySchema(() =>
 );
 
 /**
- * Derive 10.6 from the next frozen row so live additions cannot widen
- * older lines. `chatsFollow` arrived in 10.7.
+ * Derive 10.6 from the 10.7 row and omit chatsFollow. Keep new fields
+ * off this and earlier lines when the shared base grows.
  */
 const providerCliStateSchemaV106 = lazySchema(() =>
   providerCliStateSchemaV107.omit({ chatsFollow: true }),
@@ -3145,9 +3141,10 @@ export type ProvidersListResponseV70Preimage = z.infer<
 //
 // Why publish new fields on a new version rather
 // than widening v7.0 in place: `registry.ts`'s head-line note licenses an
-// unreleased line to grow, but even release candidates excluded from the
-// support floor speak v7.0. Negotiation cannot distinguish two shapes at
-// the same version, and strict peers may reject the response.
+// unreleased line to grow, but the v1.2.0-rc.1 CLI and host speak v7.0
+// despite the support floor excluding release candidates. Negotiation
+// cannot distinguish two shapes at the same version, and strict peers
+// may reject the response.
 //
 // Freeze growing leaves here, including profiles before v8 eligibility and
 // login capabilities before 9.2. See `providerCliStateSchemaV91` for why
@@ -3928,18 +3925,18 @@ export type ProvidersAwaitLoginRequestV20 = z.infer<
  * provider's seeding rules determine what it inherits from ambient.
  * Creation wins if both are supplied.
  *
- * Only Claude creation honors `shareSkillsAndPlugins`. It symlinks skills/
- * and plugins/ to ambient when true and copies by default. @1.1 is frozen,
- * so additional keys need a new minor.
+ * For Claude seeding, `shareSkillsAndPlugins` links skills and plugins to
+ * ambient when true and copies by default. Keep the flag stable on retries
+ * because it also identifies a pending creation. @1.1 is frozen, so new keys
+ * need a new minor.
  */
 export const providersStartLoginRequestSchemaV11 = lazySchema(() =>
   providersStartLoginRequestSchema.extend({
     profileId: z.string().nullable().default(null),
     createProfile: z
       .object({
-        // Empty defers naming to the login probe (default email prefix).
-        // The host uses a placeholder until then. Rename via `profileAction`.
-        // Cap hostile labels to protect registry size and layout.
+        // An empty label starts as `New Profile`. Rename via `profileAction`.
+        // Cap the label to protect registry size and layout.
         label: z.string().max(64),
         shareSkillsAndPlugins: z.boolean().default(false),
       })
@@ -4078,15 +4075,13 @@ export type ProvidersStartLoginResponseV12 = z.infer<
  * While `started` is false, `pending` means call `startLogin` again.
  * It is null on success and final outcomes, including `failure`.
  *
- * `pack_preparing` prioritizes the missing binary's download. Repeating
- * reports `pack.percent` and starts login when ready.
+ * `pack_preparing` means the binary isn't ready. Repeat the request for
+ * progress (`pack.percent` may be null) or to start login once ready.
  *
- * `starting` keeps the child alive while it prepares a URL beyond one
- * call's budget. Antigravity's server can take 36 to 42 s to initialize
- * on Windows. Repeat the request unchanged to reuse the child and profile.
- * Match `profileId` or the creation label and sharing choice, including
- * the Antigravity login method where applicable. Release the child with
- * `cancelLogin` when you stop asking.
+ * `starting` means the login job outlasted this call's wait. Repeat the
+ * request unchanged to rejoin it. Creation matches the label, sharing choice
+ * and, for Antigravity, the login method. Use `cancelLogin` when you stop
+ * asking.
  */
 export const providerLoginPendingSchema = lazySchema(() =>
   z.enum(["pack_preparing", "starting"]),
@@ -4114,10 +4109,10 @@ export const providerLoginPackSchema = lazySchema(() =>
 export type ProviderLoginPack = z.infer<typeof providerLoginPackSchema>;
 
 /**
- * @1.3 keeps the @1.1 request. An @1.2 decoder strips the new pending and
- * pack keys, seeing a pending login as `started: false` without failure.
- * The child survives for reattachment. Missing or invalid fields fall back
- * to null. An unknown pending value carries no promise that retry helps.
+ * @1.3 keeps the @1.1 request. An @1.2 decoder strips `pending` and `pack`,
+ * seeing a pending login as `started: false` without failure. A job still
+ * starting can be rejoined. Unknown pending values parse as null with no
+ * promise that retrying helps. Pack fields have their own fallbacks.
  */
 export const providersStartLoginResponseSchemaV13 = lazySchema(() =>
   providersStartLoginResponseSchemaV12.extend({
@@ -4228,12 +4223,12 @@ export type ProviderLoginRefusal = z.infer<typeof providerLoginRefusalSchema>;
  */
 export const providersAwaitLoginResponseSchemaV21 = lazySchema(() =>
   z.object({
-    // A null state means incomplete login. Return it when no child was
-    // pending or an approved login could not be installed. Re-probing the
-    // previous account could imply success. Otherwise re-probe on exit.
+    // A missing child or failed installation can leave state null. Don't
+    // present a probe of the previous account as success. Check any separate
+    // outcome before interpreting a null state.
     state: providerMutationCliStateSchemaV21.nullable(),
-    // From @2.1, creation discards a duplicate pending profile and returns
-    // the active profile's ID here.
+    // From @2.1, this can identify an existing profile adopted during login
+    // instead of creating a duplicate.
     existingProfileId: z.string().nullable().default(null),
     // After submission, a nonzero exit without confirmed auth signals
     // rejection unless the host requested termination. This lets the GUI
@@ -4766,10 +4761,9 @@ export type ProvidersCancelModelProviderAuthRequest = z.infer<
 >;
 
 /**
- * Best-effort cancellation drops the local attempt and releases its server
- * lease. Upstream has no OAuth cancel endpoint, so nothing is revoked.
- * `cancelled` is false for completed, expired or superseded attempts even
- * when `result` reports a normal auth state.
+ * Cancellation is local and best effort. Release the matching attempt's lease
+ * without claiming upstream revocation. `cancelled` reports whether the
+ * matching attempt was pending, independently of `result`.
  */
 export const providersCancelModelProviderAuthResponseSchema = lazySchema(() =>
   z.object({
@@ -4869,8 +4863,7 @@ export type ProvidersTouchLoginResponse = z.infer<
  * or suppress resizes based on that initial size.
  *
  * Copilot has no managed profiles. @1.0 omits `profileId` to avoid separate
- * shells for the wire "ambient" and domain null. Normalize those spellings
- * at the resolver boundary on lines supporting managed profiles.
+ * shells for the wire "ambient" and domain null.
  *
  * Mint a fresh ID on each attempt. Reusing one during the exit grace period
  * can settle readiness against a dead session before command delivery and
@@ -4932,9 +4925,9 @@ export type ProvidersStartTerminalLoginRequestV20 = z.infer<
 
 /**
  * Attach the tile to `sessionId`. Never call `terminal.create` for it.
- * Each click replaces the login because a completed shell has no sign-in
- * state to resume. Close the dead `replacedSessionId` tile before focusing
- * the new one. The first attempt has no predecessor.
+ * Concurrent clicks in the same scope can share an attempt. A new attempt
+ * replaces the old shell because there is no sign-in state to resume.
+ * Close any replacedSessionId tile before focusing the new one.
  */
 export const providersStartTerminalLoginResponseSchema = lazySchema(() =>
   z.object({
@@ -4949,10 +4942,10 @@ export type ProvidersStartTerminalLoginResponse = z.infer<
 >;
 
 /**
- * This method signals user intent without a client flag. Prioritize the
- * pack, clear backoff and return current state without waiting for download.
- * Poll `providers.list` for progress. Automatic polls and boot honor backoff
- * and cannot quarantine unverifiable directories as a manual retry can.
+ * A user retry can promote queued work and clear backoff, or join an
+ * active install. Poll providers.list for progress after the kick.
+ * Unlike automatic retries, a manual retry can quarantine a directory
+ * when an I/O failure leaves its state uncertain.
  */
 export const providersEnsurePackRequestSchema = lazySchema(() =>
   z.object({
@@ -4997,19 +4990,18 @@ export type ProvidersEnsurePackResponse = z.infer<
 // operations have distinct semantics and optional names, so older hosts
 // report `unsupported` per call with upgrade guidance.
 //
-// Key by `packId` because multiple providers share a machine's pack. Return
-// user-actionable refusals as typed row results. Throw for caller errors
-// (including unknown IDs) or missing install machinery.
+// Key by `packId` because multiple providers share a machine's pack.
+// Return typed results for version refusals the panel can show on a row.
+// Unknown IDs, missing machinery and some OS incompatibilities throw.
 
 /**
  * Start a specific version's download without changing `current`. Return
- * its state immediately. A sibling's transfer is `downloading` with null
- * percent while progress is unknown.
+ * its state without waiting for transfer. A sibling's transfer is
+ * `downloading` with null percent while progress is unknown.
  *
- * `condemned` is a persisted terminal verdict on this machine. Hide retry.
- * `unfetchable` means missing assets (pruned head or yank tombstone) that
- * may return after a refresh. Certification refusals require a policy or
- * eligibility change before retrying.
+ * `condemned` records a terminal verdict on this machine. Hide retry.
+ * `unfetchable` means no download source was found. Certification refusals
+ * such as `yanked` are separate and require changed eligibility or policy.
  */
 export const providersInstallPackVersionRequestSchema = lazySchema(() =>
   z.object({
@@ -5031,7 +5023,7 @@ export const providersInstallPackVersionResultSchema = lazySchema(() =>
       ok: z.literal(false),
       // Preserve each `resolveUserPickedProviderPackTarget` outcome. Map
       // `refused` to `invalid-version` and `ineligible` to its certification
-      // reason. Versions below the baked pin still undergo certification.
+      // reason. With registry knowledge, certify even below the baked pin.
       // Keep policy refusals distinct from missing assets (`unfetchable`)
       // and digest-verified but defective bytes (`condemned`). Render the
       // certification copy from the code. Reserve `detail` for operators.
@@ -5061,11 +5053,11 @@ export type ProvidersInstallPackVersionResponse = z.infer<
 >;
 
 /**
- * Despite `ok: false`, `deferred-locked` queues removal for boot GC when
- * Windows or a turnover-only pack locks the binary. Show pending removal.
- * For `is-current`, switch versions first. `holder-reserved` lasts for the
- * pinning session. `quarantine-reserved` preserves evidence of a failed
- * verification.
+ * Despite `ok: false`, `deferred-locked` records removal for boot GC on a
+ * turnover-only pack or a deferrable deletion error. Show pending removal. For
+ * `is-current`, switch first. `holder-reserved` can reflect a pin, durable
+ * reservation or another participant. `quarantine-reserved` protects evidence
+ * of failed verification.
  */
 export const providersRemovePackVersionRequestSchema = lazySchema(() =>
   z.object({
@@ -5106,17 +5098,17 @@ export type ProvidersRemovePackVersionResponse = z.infer<
 >;
 
 /**
- * A user pin takes precedence even below the baked pin. Notify about newer
- * versions without staging them. Null restores automatic selection.
+ * A usable user pin can take precedence even below the baked pin. Notify
+ * about newer versions without staging them. Null clears the user pin.
  *
  * Enforce signed `below-security-floor` and `host-ineligible` refusals on
  * the host even for stale callers. Unlike yanked or uncertified installed
  * copies, those versions cannot become durable pins or `current`.
  *
  * Write the pin first so a crash converges toward it on the next tick.
- * Reverify the target under the install lock before moving `current`.
- * On failure roll back the pin and report `verification-failed` so the
- * panel can distinguish rollback from initial refusal.
+ * Reverify under the install lock before moving `current`. On failure
+ * undo only our own pin. A superseding sibling write must survive.
+ * `verification-failed` can also mean trust failed before the pin write.
  */
 export const providersUsePackVersionRequestSchema = lazySchema(() =>
   z.object({
@@ -5220,10 +5212,10 @@ export function projectUsePackVersionResultToV10(
 }
 
 /**
- * By default an unpinned pack installs the newest eligible version and
- * makes it current. A pin or disabled auto-download means notification
- * only. The host must still stop serving a copy below the security floor.
- * Unknown packs and unwritable stores throw. Neither needs a typed refusal.
+ * Auto-download defaults to on. A pin can select the download target.
+ * Turning auto-download off leaves newer versions for manual download.
+ * The host still stops serving a copy below the security floor. Unknown
+ * packs and unwritable stores throw.
  */
 export const providersSetPackPolicyRequestSchema = lazySchema(() =>
   z.object({
@@ -5284,8 +5276,8 @@ export type ProvidersSetNativeSubagentsResponse = z.infer<
 //
 // As for native subagents, validate the harness against the host roster,
 // store per provider and echo the saved value. Older hosts report
-// `unsupported`. Refuse unenforceable settings so a false value cannot
-// suggest memory is disabled when it remains active.
+// `unsupported`. Reject `false` if memory cannot be disabled. Allow `true`
+// to clear a stored override even on an unsupported executable.
 export const providersSetNativeMemoryRequestSchema = lazySchema(() =>
   z.object({
     harnessId: guiHarnessIdSchema,
@@ -5326,9 +5318,8 @@ export type ProvidersClaudeAgentLaunchResponse = z.infer<
 
 // ── Claude artifacts ───────────────────────────────────────────────────────
 //
-// These optional methods govern all Claude Code sessions on the host,
-// so other providers need no list field. Hide the switch on unsupported
-// hosts. `set` echoes the stored value.
+// These optional methods control Claude's artifact tools at session start.
+// Hide the switch on unsupported hosts. The setter echoes the stored value.
 export const providersClaudeArtifactsGetRequestSchema = lazySchema(() =>
   z.object({}),
 );
@@ -5372,8 +5363,8 @@ export type ProvidersSetModelProviderHiddenResponse = z.infer<
 
 // ── On-demand pack discovery refresh ───────────────────────────────────────
 //
-// Run the discovery poll ahead of its jittered schedule without writing the
-// store. Older hosts report `unsupported` per call with upgrade guidance.
+// Request discovery ahead of the scheduled poll. It can join an in-flight
+// check. Older hosts degrade per call so negotiation can still succeed.
 
 /**
  * Poll by pack ID to avoid checking a shared head once per provider.
@@ -5390,15 +5381,14 @@ export type ProvidersRefreshPackDiscoveryRequest = z.infer<
 >;
 
 /**
- * `moved` means the host learned a revision, generation, floor, first
- * target or sibling pin/install change. Check `providers.list` for
- * `updateAvailable`. `unchanged` includes 304, identical revisions and
- * unpublished packs the host has never seen.
+ * `moved` reports a change in head knowledge or the local target. Check
+ * `providers.list` for `updateAvailable`. An unchanged head or unpublished
+ * pack can still report `moved` if the target changed.
  *
- * `unreachable` (timeout, 403, 5xx or inaccessible keyring) preserves
- * knowledge and permits retry. `unusable` clears known update data until
- * a successful check because the response is stale, malformed or lacks a
- * supported generation. Avoid suggesting an immediate retry.
+ * `unreachable` means the live check failed. A retry may help. The host
+ * can adopt fallback data or discard expired knowledge. An `unusable`
+ * result clears update knowledge because the response can't be trusted.
+ * Avoid suggesting an immediate retry for that response.
  */
 export const providerPackRefreshOutcomeSchema = lazySchema(() =>
   z.enum(["moved", "unchanged", "unreachable", "unusable"]),
@@ -5419,10 +5409,9 @@ export const providersRefreshPackDiscoveryResultSchema = lazySchema(() =>
     z.object({
       ok: z.literal(false),
       // Render typed refusals on the row. Reserve `detail` for operators.
-      // `discovery-unavailable` means host discovery has yet to start or
-      // failed during boot. `pack-disabled` means the scheduled poll skips
-      // the pack. Staging remains accessible, but enable the provider to poll.
-      // Unknown IDs throw.
+      // `discovery-unavailable` means no discovery loop is available.
+      // `pack-disabled` means the scheduled poll skips this pack. Staging
+      // remains accessible, but enable a provider to poll. Unknown IDs throw.
       code: z.enum(["discovery-unavailable", "pack-disabled"]),
       detail: z.string().nullable(),
     }),
@@ -5464,8 +5453,9 @@ export function downgradeProviderAuthV20ToV10(
 // v1 IDs and keeps only `oauthArgs` and `token` in login capabilities.
 // List bridges drop failed rows. Single-state bridges report unsupported.
 //
-// Include v8 explicitly. Its four-key login capability lacks the live
-// markers and its ID set includes Reasonix, which v7 cannot represent.
+// Older rows omit fields such as nativeCapabilities. Mark them optional
+// so the same destructure can strip them. Include v8 explicitly because
+// it lacks the live login markers and adds Reasonix to v7's IDs.
 export type DowngradableToV10ProviderState = (
   | ProviderCliState
   | ProviderCliStateV80
@@ -5583,10 +5573,10 @@ export function downgradeProviderCliStateToV10(
 }
 
 /**
- * Use one rule for all list downgrades here. Before parsing each row,
- * {@link projectOntoFrozenLine} removes unsupported nested array members
- * so catches preserve the surrounding object. Unknown scalar provider IDs
- * still reject the whole row.
+ * Before parsing each row, {@link projectOntoFrozenLine} drops unsupported
+ * array members when others survive. Otherwise the original array goes
+ * through parsing and can trigger a fallback. Unknown provider IDs at the
+ * top level still reject the row.
  */
 function projectRowsOntoFrozenLine<T extends z.ZodType>(
   frozen: T,
@@ -5600,8 +5590,8 @@ function projectRowsOntoFrozenLine<T extends z.ZodType>(
 
 /**
  * Project the envelope too. Row projection misses `native`, where an
- * uncaught enum can reject the entire response. Only a narrower frozen
- * enum can exclude values already accepted by the head.
+ * uncaught enum can reject the entire response. Projection can remove
+ * unsupported array members when others survive.
  *
  * On v7, dropping array entries can handle server status and status source
  * in lists, tool deny sources on both server arms and skill sources.

@@ -48,10 +48,10 @@ import {
 // other lock holders cannot apply, install, activate or reclaim the port
 // between verification and restart.
 //
-// If a port repair was requested, verify release before restarting. Throw
-// a structured error before releasing the lock so another actor cannot
-// change the state being reported. On non-macOS systems, Desktop reloads
-// state and reports the repair as failed without a service cycle.
+// If a repair was requested, fail under the lock unless the port is free.
+// Restarting on a held port could leave the host unable to bind. Desktop
+// reloads state on a CLI failure even though the failed port check skipped
+// the restart.
 //
 // A DESKTOP-origin request over a host started by `traycer host start` in a
 // terminal (a `foreground` run) is refused `E_HOST_NOT_SERVICE_RUN` first

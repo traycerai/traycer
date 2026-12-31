@@ -409,9 +409,9 @@ function assertArmedOrRefused(result: ArmResultLike): void {
   expect(existsSync(result.armedPath ?? "")).toBe(false);
 }
 
-// With CJK TEMP, accept refusal only for denied creation or confinement
-// by an outer job after breakaway. Other failures or missing markers
-// could conceal a native binding error under this path.
+// Require arming when the CJK TEMP probe is job-free. Otherwise accept
+// only create-denied or in-job as refusals. Other failures or missing
+// markers could conceal a native binding error.
 function assertArmsUnlessJobPolicyRefused(result: ArmResultLike): void {
   const notArmedPath = (result.armedPath ?? "").replace(
     /\.armed$/,

@@ -1127,23 +1127,22 @@ export interface BrowserViewBridge {
    */
   clearSavedLoginSite(domain: string): Promise<boolean>;
   /**
-   * `listLoginImportSources` discovers installed
-   * browsers and profiles; `pickLoginImportFile` opens the native file dialog
-   * from main so the renderer never names a path; `scanLoginImportSource`
-   * reads metadata only and never prompts; `importLogins` is the one call
-   * that opens the OS credential store, decrypts, and writes the durable
-   * `primary` jar with the cookie-delta observer muted. None of the four ever
-   * rejects: every failure is a result value, because a rejected invoke's
-   * message is logged and reported and a cookie must never travel that way.
+   * `listLoginImportSources` discovers browsers and profiles. Main opens the
+   * file picker so the renderer never supplies a path. `scanLoginImportSource`
+   * reads metadata without prompting. `importLogins` handles decryption and
+   * writes the durable `primary` jar with the cookie observer muted. Return
+   * import failures as values to keep cookie data out of logged IPC errors.
+   * IPC itself can reject.
    */
   listLoginImportSources(): Promise<readonly LoginImportSource[]>;
   /** Null when no file was picked: the user cancelled, or the dialog could not open. */
   pickLoginImportFile(): Promise<LoginImportSource | null>;
   scanLoginImportSource(sourceId: string): Promise<LoginImportScan>;
   /**
-   * Main checks {@link LoginImportRequest} against the retained
-   * {@link LoginImportScan}. A token from another source or a missing
-   * scan returns `unreadable`.
+   * Main checks the requested domains against the quoted scan so a later scan
+   * cannot widen the selection. Excluded sites require `includeDeviceBound`.
+   * Once saving is enabled, a missing scan or source mismatch returns
+   * `unreadable`.
    *
    * The push to the hosts is main's, like every other jar action: the write
    * runs with the delta observer muted, so nothing would reach a host on its
@@ -1186,11 +1185,8 @@ export interface BrowserViewBridge {
     dispose: () => void;
   };
   /**
-   * Fires once for a previously parked tile,
-   * when the un-parked native view's first composited frame lands - the
-   * renderer's cue to drop the stand-in it kept mounted since occlusion. A
-   * tile released without ever parking never reaches here; it restores
-   * through `restoredTiles` on the occlude/release return value instead.
+   * Listen for a tile restoration notification so the renderer can retire its
+   * stand-in. The bridge does not guarantee a frame or delivery count.
    */
   onOverlayTileRestored(handler: (tile: BrowserViewTileKey) => void): {
     dispose: () => void;

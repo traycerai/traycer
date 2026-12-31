@@ -10,8 +10,8 @@
 //   { type: "result", status: "ok",    data, timestamp }
 //   { type: "result", status: "error", error: { code, message, details }, timestamp }
 //
-// These SEA checks run offline without a host or network fixtures.
-// In --json mode, they enforce the following rules.
+// These SEA checks exercise --json without a host or network fixtures.
+// The version and host status checks allow exceptions described below.
 //
 //   1. Every stdout line is a JSON object with a recognised `type`.
 //   2. Exactly one terminal `type: "result"` event appears, and it is

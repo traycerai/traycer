@@ -61,8 +61,7 @@ interface WorktreeListPage {
  *
  * Older hosts can omit `gitUnreadable` (v1.6), so stripping it silently
  * risks classifying placeholder Git data as Orphaned instead of Review.
- * The housekeeping skill trusts that tier and needs `presence` (v1.5)
- * preserved in JSON.
+ * Housekeeping trusts that tier. Keep `presence` (v1.5) in the JSON too.
  */
 export function buildWorktreeListCommand(
   opts: WorktreeListCommandOpts,

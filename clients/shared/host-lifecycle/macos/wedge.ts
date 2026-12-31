@@ -66,8 +66,8 @@ function isSpawnFailedJobState(run: LaunchdRunState): boolean {
 /**
  * `EX_CONFIG` (78) wedge evidence — annex "Loaded-but-dead wedge evidence":
  * matched on the **exit-reason field**, not a bare `"config"` substring.
- * Require a whole EX_CONFIG token because free text can name a config
- * path or daemon, and a false match can trigger a destructive transition.
+ * For a textual reason, require a whole EX_CONFIG token. A config path or
+ * daemon name alone must not trigger a destructive transition.
  */
 function isExConfigLastExit(run: LaunchdRunState): boolean {
   if (run.lastExitCode.kind === "observed" && run.lastExitCode.value === 78) {

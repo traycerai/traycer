@@ -15,8 +15,8 @@ import { forgetCliHostTokens } from "../internal/cli-host-tokens";
 // Runner-aware `traycer logout`. JSON mode emits exactly one terminal
 // NDJSON `result` event; human mode prints a single human line.
 //
-// Also delete the published-chat cache so the signed-out account's content
-// does not remain on this machine.
+// Also clear the shared published-chat cache so signing out removes
+// local copies of published chat content.
 //
 // Sign-out runs through the locked mutation store (§7): `signOut` deletes the
 // credentials file under the lock AND advances the tombstone, so a concurrent or

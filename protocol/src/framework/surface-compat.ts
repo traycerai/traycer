@@ -967,9 +967,9 @@ function checkFamily(
     findings.push({ ...finding, excepted: isExcepted(finding) });
   };
 
-  // Unary mismatch blocks the whole connection. Stream support degrades
-  // per method. Adding a stream method is advisory. Losing a released
-  // stream method or bridge breaks that feature.
+  // This check treats unary handshake mismatches as fatal. Stream support
+  // degrades per method. Adding a stream method is advisory. Losing a
+  // released stream method or bridge breaks that feature.
   const handshakeSeverity: CompatSeverity =
     family === "unary" ? "fatal" : "breaking";
 

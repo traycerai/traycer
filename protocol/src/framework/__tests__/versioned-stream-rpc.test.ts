@@ -554,8 +554,8 @@ describe("stream compatibility", () => {
     ]);
   });
 
-  // Keep background controls additive on major 1 so a current app still
-  // bridges to host-v1.0.0, which advertises only 1.0.
+  // Keep chat.subscribe's background controls additive on major 1 so
+  // host-v1.0.0 can still connect with chat.subscribe@1.0.
   it("bridges chat.subscribe@1.3 to a host still on chat.subscribe@1.0 (host-v1.0.0)", () => {
     const currentManifest = buildStreamManifest(
       hostStreamRpcRegistry,

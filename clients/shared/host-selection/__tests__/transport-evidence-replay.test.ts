@@ -29,9 +29,9 @@ import {
 } from "./selection-authority-harness";
 
 /**
- * Pooled sessions announce readiness once. A cache hit skips the factory,
- * so replay the inventory to a replacement kernel. Check the engine’s
- * verdict to catch refusals killing a host with a live session.
+ * A cache hit skips the factory. Replay live sessions to a replacement
+ * kernel so refusals cannot displace a host that is still answering.
+ * Check the engine's verdict to exercise that whole path.
  */
 
 const HOST_ID = "R";
@@ -572,7 +572,8 @@ describe("TransportEvidenceRelay - inventory replay across a kernel replacement"
     await kernel.kernel.start();
     await settle();
 
-    // The kernel must also clear stale intent before its post-attach flush.
+    // Clear pending restart intent on proof of life before the kernel
+    // flushes it, or a ready host could be excluded from selection.
     expect(leaseFor(fixture.engine).status).toBe("ready");
 
     fixture.dispose();
@@ -671,9 +672,9 @@ describe("TransportEvidenceRelay - currentSessionIdFor (P5.2 T6-T8)", () => {
   });
 
   it("T9: the NEWEST session leaving falls back to a surviving older one - the per-RPC unary episode must not blank the stream's name", () => {
-    // A unary RPC closes its socket before the probe maps the response.
-    // Both sessions use local-ws, so the surviving stream’s ID must anchor
-    // the verdict after the newer RPC session closes.
+    // On a per-call socket the probe can lose its RPC session before
+    // mapping the response. Both sessions use local-ws, so fall back to
+    // the surviving stream's ID to anchor the verdict.
     const relay = new TransportEvidenceRelay();
     relay.sessionEstablished(HOST_ID, "stream:s1", "local-ws", undefined);
     relay.sessionEstablished(HOST_ID, "rpc:s7", "local-ws", undefined);

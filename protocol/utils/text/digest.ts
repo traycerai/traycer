@@ -12,7 +12,7 @@
  *
  * A collision on a same-length rewrite can leave the old body displayed
  * indefinitely. Two decorrelated 32-bit lanes reduce that risk for one
- * extra multiply per character.
+ * extra multiply per UTF-16 code unit.
  *
  * The lanes are decorrelated by using different offset bases AND different
  * multipliers - the same prime with a different seed would leave them running

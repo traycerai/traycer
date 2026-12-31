@@ -95,9 +95,9 @@ function stripWin32TrailingPadding(value: string): string {
  * Normalizes Win32 trailing dot/space padding, then case-folds.
  *
  * Exported because "is this our projection directory?" is asked in two places
- * that must agree. Ingest rejects aliases the host exempts from its sweep.
- * Otherwise the sweep could delete a live projection such as `.COMMENTS`
- * that ingest refuses and local files alone cannot reconstruct.
+ * that must agree, here and in the host's sidecar classifier. A path such as
+ * `.COMMENTS` may name the live projection, so treating it as an artifact could
+ * overwrite comments that local files alone cannot restore.
  */
 export function isEpicArtifactCommentsDirName(name: string): boolean {
   // Padding first: it is positional, and folding can change length (`ß` to

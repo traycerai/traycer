@@ -383,8 +383,8 @@ afterEach(async () => {
   if (home !== null) await disposeAndRemoveCredentialsDirectory(home, []);
 });
 
-// withRunner enforces the read-only refusal before the command runs.
-// See __tests__/readonly-surface-gate.test.ts.
+// Commander requires --path. Exercise the command directly to check
+// that a supplied but blank path fails before contacting the host.
 
 describe("buildWorktreeDeleteCommand input validation", () => {
   it("rejects an empty --path before any network call", async () => {

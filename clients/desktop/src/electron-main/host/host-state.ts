@@ -254,9 +254,9 @@ export async function readHostLayer0Record(
 
 /**
  * The runtime identity the live host is currently publishing, or `null`
- * when there is no reachable running host. A crash can leave a valid pid.json,
- * so recovery and status require both a live process and a reachable socket,
- * as in HostLifecycle. The reachability probe is injected (not
+ * when unreachable. A crash can leave valid pid.json metadata, so reject
+ * dead or recycled PIDs even if the socket answers. An indeterminate
+ * identity leaves the decision to the probe. The probe is injected (not
  * imported directly) so tests can substitute a deterministic stub instead
  * of depending on a real TCP listener bound to the fixture's `websocketUrl`
  * - production callers pass `canReachHostWebsocketUrl` from `./host-lifecycle`.

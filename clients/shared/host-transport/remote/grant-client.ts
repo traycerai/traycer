@@ -45,8 +45,8 @@ export type {
  * A fresh grant is minted for every attach AND every resume (grants stay
  * one-time; v1 has no resume tickets, R4-E3).
  *
- * Present the opaque grant to the relay, which reads rendezvousId from it.
- * The response uses expires_in in seconds. The client ignores role.
+ * The relay reads rendezvousId from the opaque grant. Validate the response
+ * shape, then take the grant and expires_in in seconds without using role.
  */
 
 const GRANT_FETCH_TIMEOUT_MS = 10_000;

@@ -1,8 +1,7 @@
 /**
- * The messenger attempts one refresh and retry on UNAUTHORIZED. A rejected
- * refresh rethrows the original host refusal without the refresh verdict.
- * The revalidator’s caller marks it separately so callers can distinguish
- * a dead sign-in from a host authentication failure.
+ * A rejected refresh can leave the original host refusal intact.
+ * Mark it separately so callers can distinguish a rejected sign-in
+ * from a host authentication failure.
  */
 const refusalsAfterRejectedSignIn = new WeakSet<object>();
 

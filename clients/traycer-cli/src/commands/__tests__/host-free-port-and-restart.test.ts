@@ -152,8 +152,8 @@ vi.mock("../../store/cli-lock", async (importOriginal) => {
 import { buildHostFreePortAndRestartCommand } from "../host-free-port-and-restart";
 import type { CommandContext } from "../../runner/runner";
 
-// Redirect homedir before store/paths loads. The real contender lock and
-// attempt record must stay out of the operator's host home.
+// Redirect homedir so the real contender lock and attempt record stay
+// out of the operator's host home.
 const osHome = vi.hoisted(() => commandTest.fixture(() => ({ current: "" })));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
@@ -469,7 +469,7 @@ describe("buildHostFreePortAndRestartCommand", () => {
     expect(mocks.controllerCalls).toEqual([]);
   });
 
-  // The original PID is gone. Recovery must identify the new listener.
+  // The original PID released the port. Name the replacement listener.
   it("names the replacement holder - not the dead original - when a new pid took the port", async () => {
     mocks.controllerCalls = [];
     mocks.killResult = {
@@ -618,7 +618,7 @@ describe("buildHostFreePortAndRestartCommand", () => {
         restartedLabel: null,
         deferredForParkedActivation: false,
       });
-      // A stopped service needs an actionable recovery command.
+      // After a stop-only decision, explain how to resume the parked update.
       expect(result.human).toContain("traycer host update");
     });
 

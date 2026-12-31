@@ -54,9 +54,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // because a healthy host may still have a delegated credential after local
 // logout. Prompting or reporting an unprovisioned host would mislead.
 //
-// Mock the two auth calls but keep the real note formatter. After ensureHost,
-// ordinary credential provisioning gets the post-swap action, or 'none'
-// when nothing started or the start failed. Team tokens skip that probe.
+// Mock preflight and provisioning but keep the real note formatter.
+// After ensureHost, pass the lifecycle action to provisioning, or 'none'
+// if the lifecycle is absent or post-swap failed. A prepared team token
+// skips provisioning.
 
 // HOME points at a private temp dir made inside the `node:os` factory, before any
 // module asks for `homedir()`: `store/paths` binds it at module load.

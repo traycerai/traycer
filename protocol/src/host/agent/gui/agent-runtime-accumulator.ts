@@ -399,8 +399,8 @@ export function finalizeStreamingActionBlocks(
   return hasUpdates ? finalizedBlocks : blocks;
 }
 
-// Restore the streaming state of subagents and background tool calls or
-// commands that `finalizeStreamingActionBlocks` just finalized.
+// Restore streaming subagents, background tool calls and commands,
+// and their streaming descendants after `finalizeStreamingActionBlocks`.
 // Detached work still streaming at a CLEAN turn end outlives the turn that
 // spawned it, so its card must keep reading "running" until its OWN completion
 // finalizes it (the host's detached execution). Turn-scoped action blocks
@@ -1270,7 +1270,7 @@ function reduceEvent(
             event.imageResults.length > 0
               ? event.imageResults
               : existing.imageResults,
-          // Only a send answering a person's message carries the quote.
+          // Keep the person's quote if a repeated completion omits it.
           ...withQuotedPersonMessage(
             event.quotedPersonMessage ?? existing.quotedPersonMessage,
           ),

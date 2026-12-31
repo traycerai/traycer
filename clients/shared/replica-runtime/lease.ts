@@ -1,9 +1,9 @@
 /**
  * Refcounted demand on a resource that costs something to hold materialised.
  *
- * A lease can hold a live body CRDT or a warm session with an open socket
- * and loaded snapshot. Materialisation is asynchronous because cold bytes
- * may have to cross a worker boundary.
+ * A lease registers demand for a body CRDT or a warm session, even before
+ * the resource is available. Materialisation is asynchronous because cold
+ * bytes may have to cross a worker boundary.
  *
  * The one constraint that cannot move: a doc bound by an editor stays on the
  * main thread. Tiptap/y-prosemirror binds `Y.Doc` / `XmlFragment` / `Awareness`

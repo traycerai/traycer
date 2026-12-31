@@ -24,8 +24,8 @@ import {
   type ProcessIdentityVerdict,
 } from "../store/process-identity";
 
-// Derive the path from version and SHA-256 so a new CLI process can
-// resume a partial archive with a Range request.
+// Key the shared path by version, SHA-256 prefix and archive basename so a new
+// CLI process can resume the partial with a Range request.
 //
 // A predictable path means two CLI processes could otherwise append to the
 // same file concurrently (`host download` runs its transfer phase outside
@@ -480,8 +480,8 @@ async function createExclusive(
   }
 }
 
-// Share one ps/tasklist probe per owner token across the slot claim and
-// sweep so one process's abandoned entries don't multiply probe delays.
+// Cache each owner token's identity verdict across the slot claim and sweep to
+// avoid repeating potentially slow checks.
 type IdentityVerdictCache = Map<string, ProcessIdentityVerdict>;
 
 async function identityVerdictFor(

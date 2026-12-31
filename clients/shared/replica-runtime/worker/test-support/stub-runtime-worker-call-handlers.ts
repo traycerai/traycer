@@ -1,7 +1,6 @@
 /**
- * With no core, nothing is available and demotion is refused.
- * Keep the base map total so a new protocol call without a handler
- * breaks the build in every suite using this stub.
+ * The base handlers model a missing core and refuse demotion. Keep the
+ * map complete so type checking catches unhandled protocol calls here.
  */
 import type { RuntimeWorkerCallHandlers } from "../bridge-endpoint";
 import { inertMutationResult } from "../bridge-protocol";

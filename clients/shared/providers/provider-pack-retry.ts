@@ -20,7 +20,7 @@ import type { ProviderManagedInstallErrorReason } from "@traycer/protocol/host/p
  * reach `providers.ensurePack` and be offered-then-failed. Adding a reason
  * now requires deciding whether a click can move it.
  *
- * An unverified registry keyring leaves the host without install machinery.
+ * A host that cannot verify the registry keyring cannot install the pack.
  * Retrying `local-storage-mismatch` cannot fix storage that repeatedly
  * corrupts verified archives.
  */

@@ -4,8 +4,8 @@ import type { Input } from "electron";
 const KEYPAD_LOCATION = 3;
 
 /**
- * Replay key-down before text so Electron's before-input-event sees it and
- * Blink editing commands and app accelerators get the key code.
+ * Replay key-down before any character. Include available key codes so
+ * Electron, Blink editing commands and app accelerators can handle the key.
  */
 export function heldKeyEvents(input: Input): Record<string, unknown>[] {
   const modifiers =

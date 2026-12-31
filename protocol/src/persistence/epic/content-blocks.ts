@@ -115,8 +115,8 @@ const harnessIdSchemaPreReasonix = lazySchema(() =>
 // verification / buffering, and future equivalents from other harnesses),
 // carried as an ADDITIVE enrichment on `textBlockSchema` rather than a new
 // `ContentBlock.type` - see `providerNotice` below for why. As in
-// `planSourceSchema`, use persistence's broad `harnessIdSchema`. The narrower
-// `GuiHarnessId` belongs to the host, which depends on persistence.
+// `planSourceSchema`, use the broad `harnessIdSchema` from the common
+// registry. Avoid importing host schemas into persistence.
 // `harness_message` is the generic arm: a status line the harness itself
 // routed to the user that is not model output and carries no structured
 // facts (Claude Code's `system/informational` banners - hook feedback, blank
@@ -137,11 +137,11 @@ const harnessIdSchemaPreReasonix = lazySchema(() =>
 //
 // The three MOVE arms are three kinds rather than one because they are three
 // different claims about the chat: it left its preferred tuple, it came back to
-// it, or it tried to come back and did not. Each row must say which because
-// the host's FallbackOutcomeRecord holds only the last outcome.
+// it, or it tried to come back and did not. Distinguish these in the row
+// kind because the host's last-outcome slot keeps only the latest record.
 //
-// `fallback_settled` records the cause even with an empty queue. A queue
-// pause names no cause and appears only when items were held.
+// `fallback_settled` records the cause even with an empty queue. The
+// queue-paused notice only reports held items, not the settlement cause.
 export const providerNoticeKindSchema = lazySchema(() =>
   z.enum([
     "model_rerouted",
@@ -532,7 +532,7 @@ export type BotSendReceipt = z.infer<typeof botSendReceiptSchema>;
 //
 // - `queued`: sent, and no failure has been reported for it.
 // - `delivered`: older hosts wrote this from a receiving host's report.
-//   Current hosts never write it, and the card reads it as `queued`.
+//   The card shows no delivery note for it.
 // - `expired`: it waited past the delivery window and was dropped unread.
 // - `failed`: it will not be delivered for any other terminal reason: the
 //   receiving host refused it, or that host was removed and its queue purged.
@@ -592,7 +592,7 @@ export type ToolInputDetail = z.infer<typeof toolInputDetailSchema>;
 // todo item(s) at block-build time, so the GUI's pinned-todo stack reads
 // structured items instead of re-parsing raw input (no longer persisted). The
 // status/action vocabularies mirror `RuntimeTodoStatus` / `TaskTodoAction` in
-// the host layer, which persistence cannot import.
+// the host runtime. Importing it here would create a dependency cycle.
 const taskTodoItemStatusSchema = lazySchema(() =>
   z.enum(["pending", "in_progress", "completed", "cancelled"]),
 );
@@ -2078,8 +2078,8 @@ export type PlanBlock = z.infer<typeof planBlockSchema>;
 /**
  * The stopped-reason taxonomy a typed failure payload names.
  *
- * Persistence cannot import the host's `HOST_NOTIFICATION_STOPPED_REASONS`
- * (`host/notifications/payloads.ts`). The two lists are held together at
+ * Repeat the host's `HOST_NOTIFICATION_STOPPED_REASONS` here to avoid a
+ * dependency on `host/notifications/payloads.ts`. The lists agree at
  * COMPILE time, not by review: `runtimeFailureReason()`
  * (`host/agent/gui/agent-runtime.ts`) proves host ⊆ persisted and
  * `fallbackReasonLabel()` (`host/notifications/presentation.ts`) proves

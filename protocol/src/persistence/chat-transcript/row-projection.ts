@@ -321,8 +321,7 @@ export function assistantSliceRowId(
 /**
  * The turn key an assistant row id names, or `null` for any other row id.
  *
- * Use this inverse of {@link assistantSliceRowId} to keep split suffix
- * handling in one place.
+ * Strip the split suffix here so callers share one row ID format.
  *
  * What it is FOR: {@link TranscriptRowContext} is keyed by row id, and a turn's
  * context is shared by every row the turn produces - so a renderer holding a

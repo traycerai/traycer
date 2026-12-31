@@ -143,7 +143,7 @@ export const IDEMPOTENCY_KEY_REUSE_MESSAGE_FRAGMENT =
  * Client-to-host capability for the first write-path command contract.
  *
  * A host may emit write-path-specific typed errors only after the caller
- * advertises this name.
+ * advertises this name. Give changed semantics a new capability name.
  */
 export const CLIENT_CAPABILITY_EPIC_WRITE_PATH_V1 = "epic.writePath/1";
 

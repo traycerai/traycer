@@ -52,8 +52,8 @@ import { MAX_SQLITE_SNAPSHOT_BYTES } from "../sqlite-snapshot";
  * `import-logins.ts` runs for real; only the keystore reads and the durable
  * jar are injected.
  *
- * Each import names the retained scan its window displayed. Only domains
- * from that scan are eligible, so successful imports scan first.
+ * Successful imports name a retained scan for the same source. Only
+ * listed domains qualify, and excluded domains require explicit opt-in.
  */
 
 vi.mock("../../../../app/logger", () => ({

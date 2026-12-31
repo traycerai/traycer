@@ -779,7 +779,8 @@ export type GitWatcherStatus = z.infer<typeof gitWatcherStatusSchema>;
  * `snapshot`/`updated`. The `error` variant is unchanged: a git-compute failure
  * says nothing about watcher health, and the two degrade independently.
  *
- * COMPAT POSTURE: keep both guards described on `gitSubscribeStatusV13`.
+ * Keep resolver projection and non-strict parsing for older peers. See
+ * `gitSubscribeStatusV11` for both guards.
  *
  * Frames are NOT emitted per watcher transition: the field rides the ordinary
  * snapshot/updated cadence, so a transition surfaces on the next frame. The

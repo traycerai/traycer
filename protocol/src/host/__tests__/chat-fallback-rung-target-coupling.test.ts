@@ -8,8 +8,8 @@ import type { ChatRunSettingsPreUltracode as ChatRunSettings } from "@traycer/pr
 /**
  * The `rung`/`target` coupling on `chat.fallback.runManualRung`.
  *
- * Only `switch` accepts a target and it requires one. `retry` and
- * `wait_once` use the chat's current settings and must reject a target.
+ * A switch needs a non-null destination. Require null for retry and
+ * wait_once because they would silently discard a supplied destination.
  *
  * Every rejection below is checked by its ISSUE PATH rather than by
  * `success: false` alone. A fixture malformed for some unrelated reason would

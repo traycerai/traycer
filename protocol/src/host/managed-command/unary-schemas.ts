@@ -66,8 +66,8 @@ export type ManagedCommandCadence = z.infer<typeof managedCommandCadenceSchema>;
  * ("Shell · deploy watcher"), a status dot, an activity ordering, the backlink
  * to the chat that created it, and the details a person debugging one asks for.
  *
- * The details view needs command, cwd and cadence for debugging. Host disk
- * details such as `interpreter` and `logDirectory` stay private.
+ * The details view needs command, cwd and cadence for debugging. Omit the
+ * interpreter and log directory from this view.
  *
  * Everything added since the first shipped shape is DEFAULTED, so a host too
  * old to send it still parses.

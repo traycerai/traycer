@@ -8,8 +8,9 @@ import {
 } from "@traycer/protocol/host/provider-schemas";
 
 /**
- * Share a structural type across listing and mutation callers so both
- * check the ambient row. When present, `localSignIn` takes precedence.
+ * Listing and mutation callers share the same sign-out check. `localSignIn`
+ * takes precedence. Without it, the ambient row can confirm sign-out while the
+ * summary still lags.
  *
  * Both shapes that carry an ambient verdict satisfy this: `ProviderCliState`
  * (a `providers.list` row) and `ProviderMutationCliStateV21` (what a mutation
@@ -116,7 +117,8 @@ export function isDefinitiveProviderAuthStatus(
  * is cheap, since with no login job in flight the host resolves immediately
  * with a re-probed state.
  *
- * Settings, onboarding and CLI profile login share this retry policy.
+ * Settings, onboarding and CLI profile login share this pending check. The CLI
+ * also checks for a definitive ambient verdict before retrying.
  */
 export function isAmbientAuthVerdictPending(
   state: ProviderMutationCliStateV21,
@@ -132,7 +134,8 @@ export function isAmbientAuthVerdictPending(
  * failure. Definitive verdicts are never re-polled, so this only ever bounds
  * the unsettled case.
  *
- * Use the same budget wherever {@link isAmbientAuthVerdictPending} runs.
+ * Settings, onboarding and CLI profile login share this limit so the
+ * same sign-in gets the same number of retries in each flow.
  */
 export const AMBIENT_AUTH_PENDING_REPOLL_CAP = 3;
 // Exported so tests can drive the re-poll deterministically with fake timers

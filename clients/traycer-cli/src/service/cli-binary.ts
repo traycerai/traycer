@@ -236,7 +236,9 @@ async function resolveInvocation(
   // the interpreter walk below would emit `<execPath> traycer host start`
   // and every launch would die on `error: unknown command 'traycer'`.
   //
-  // Restaging is a no-op (`already-well-known`) when running from the slot.
+  // Prefer the packaged executable before checking the slot. An upgrade
+  // without a post-install hook can leave an older binary there. Running
+  // from the slot skips the copy after any entry image checks.
   if (packaged) {
     const entryImage = windowsCliEntryImage();
     if (process.platform === "win32" && entryImage?.sha256 == null) {
@@ -347,8 +349,8 @@ async function stagedSlotInvocation(
   const fromEntryImage = isWindowsCliEntryPath(binaryPath);
   const staged = await stageWellKnownCliBinary({ environment, binaryPath });
   if (staged.staged !== "failed") {
-    // Pay for an execution probe at service registration, once per install.
-    // Running it on every command would make refresh too expensive.
+    // Probe a staged copy at registration because chmod can succeed on a noexec
+    // mount. Probing on every command would make refresh too expensive.
     //
     // `already-well-known` means the source names the slot or the gate
     // proved those bytes are already there. Either way there is no distinct

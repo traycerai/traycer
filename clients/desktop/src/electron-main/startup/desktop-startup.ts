@@ -382,10 +382,10 @@ const HOST_TOKENS_LOCK_POLL_MS = 50;
 /**
  * Phased desktop boot.
  *
- * Run pre-ready setup, await admission and Electron readiness, then run
- * the ready and window phases before deferred work. Gate local host
- * boot on sign-in. The CLI owns service registration.
- * Log the phase and elapsed time for each timed step to locate stalls.
+ * Run pre-ready setup, await admission and Electron readiness, then run the
+ * ready and window phases before deferred work. Gate local host boot on
+ * sign-in. The CLI registers the service unless Desktop manages the macOS login
+ * item. Log phase and duration for each timed step to locate stalls.
  */
 export async function runDesktopStartup(): Promise<void> {
   const testHooks = desktopStartupTestHooks;
@@ -1914,11 +1914,10 @@ export function runDeferred<
     });
     return;
   }
-  // Reconciliation handles an existing installation once. Boot also handles
-  // first install and retries while signed in unless the user removed
-  // the host or automatic starts are suspended for the session. Dispose
-  // both the sign-in listener and the unref'd retry timer on teardown,
-  // even when shutdown interrupts a retry.
+  // Reconcile existing installs once. Boot also handles first install and
+  // retries while signed in. Removal, session quiescence or a Windows task
+  // ownership refusal can stop retries. Dispose the sign-in listener and
+  // unref'd retry timer on teardown even if shutdown interrupts a retry.
   const disposeLocalHostBoot = armLocalHostBootOnSignIn(
     services.hostController,
     services.signedIn,
@@ -2170,10 +2169,10 @@ function wireAppLifecycle(
         kind: "quit",
         timeoutMs: QUIT_FRESH_UNSYNCED_SNAPSHOT_TIMEOUT_MS,
       }),
-    // Drain only in-flight host mutations so an update cannot swap bytes
-    // under a running subprocess. Flush window state before re-quitting.
-    // A failed or timed-out drain still permits quit. Launch reconciliation
-    // can apply the staged update later.
+    // Wait for in-flight host mutations to reduce the risk of swapping bytes
+    // under a running subprocess. Flush window state before re-quitting. A
+    // failed or timed-out drain still permits quit if installation remains
+    // pending. Launch reconciliation can apply the staged update later.
     // A relocation relaunch runs the same sequence: its pending check reads
     // the same relaunch intent, which a move that did not happen lowers.
     runUpdateInstallSequence: (hooks) => {
@@ -2256,8 +2255,8 @@ function wireAppLifecycle(
     }
 
     // Repeated quit requests join one transaction. Prompting again during
-    // quitAndInstall could swallow the chosen install. Allow the updater's
-    // second quit only after persisting handoff and flushing state.
+    // quitAndInstall could swallow the chosen install. The updater's second
+    // quit can proceed once the handoff write settles.
     event.preventDefault();
     if (quitTransactions.onBeforeQuit() === "allow") {
       log.info(

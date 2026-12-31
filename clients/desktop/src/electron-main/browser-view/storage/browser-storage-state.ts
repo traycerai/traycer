@@ -628,9 +628,9 @@ function isUnpartitionedCookie(cookie: DesktopStorageCookie): boolean {
  * allowed to tombstone. A cookie on `example.org` is untouched by a clear of
  * `example.com`, and so is `notexample.com`.
  *
- * Primary site clears leave Chromium's `changed` events live so removals
- * coalesce into a delta telling the host the scope is empty. Observed
- * remote partitions mute the site and send removals explicitly.
+ * Primary site clears leave the observer active so it can report the site's
+ * remaining cookies and removed keys. Observed remote partitions mute the site
+ * and carry removals explicitly.
  *
  * `rememberedOrigins` is the capture coordinator's memory: cookies are
  * enumerable from the jar, localStorage is not, so those are the only origins
@@ -982,9 +982,8 @@ function readNonEmptyString(value: string, field: string): string {
  * Splits a wire cookie domain into the form it was sent in and the host form
  * this shell builds URLs from.
  *
- * Accept mixed case, leading and trailing dots, and Unicode IDNs.
- * Canonicalize for Chromium with the URL parser’s lowercase and IDNA
- * rules. Reject domains the parser cannot handle.
+ * Keep the original domain. For the canonical host, lowercase it, strip one
+ * leading and one trailing dot and use the URL parser for Unicode IDNs.
  *
  * Exported for the login import, which validates every cookie it reads through
  * this same rule, so nothing it writes is a shape a later capture would

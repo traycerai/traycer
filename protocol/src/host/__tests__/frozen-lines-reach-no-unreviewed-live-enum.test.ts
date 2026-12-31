@@ -368,7 +368,7 @@ describe("released providers.list lines reach no UNREVIEWED live enum", () => {
   });
 
   it("sees an enum reached through a CATCHALL or a TEMPLATE LITERAL", () => {
-    // A skipped child silently passes the guard, so exercise both catchall
+    // Skipping a child can hide a new live enum. Exercise both catchall
     // and template parts with a known live enum.
     const viaCatchall = z
       .object({ a: z.string() })

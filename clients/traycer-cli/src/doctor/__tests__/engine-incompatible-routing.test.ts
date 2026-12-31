@@ -3,8 +3,8 @@ import type { IncompatibilityUpgradeGuidance } from "@traycer/protocol/framework
 import { routeIncompatibleRecovery } from "../engine";
 import { CLIENT_UPGRADE_HINT_FOR_SOURCE } from "../../host/compat-recovery";
 
-// Ordinary launches cannot upgrade a stale host. Route both mutual staleness
-// and DOWNGRADE_UNSUPPORTED without guidance to a host update.
+// Restart alone cannot upgrade a stale host. Doctor must offer a host update
+// for mutual staleness and for DOWNGRADE_UNSUPPORTED without guidance.
 
 function guidance(
   hostShouldUpgrade: boolean,

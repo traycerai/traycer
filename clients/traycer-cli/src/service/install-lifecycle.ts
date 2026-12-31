@@ -190,12 +190,12 @@ export interface CreateServiceInstallLifecycleOptions {
   /** The standalone apply command reports the committed swap even if start is deferred. */
   readonly reportPostSwapDeferralInResult?: true;
   /**
-   * After authorization, ordinary stops notify immediately before dispatch.
-   * Strict updates notify after `stopForRestart` resolves and only if it
-   * addressed a running host. A status probe alone cannot disturb the host.
-   * `host update` restores its marker only if nothing was disturbed. The
-   * `service-stop` progress line proves neither authorization nor dispatch.
-   * When the lifecycle skips the stop, only the swap reports that boundary
+   * After authorization, ordinary stops notify before dispatch. Strict updates
+   * notify only after `stopForRestart` resolves and reports addressing a host.
+   * Probes cannot disturb it. On failure, `host update` restores a displaced
+   * marker only if nothing was disturbed. The `service-stop` progress line
+   * proves neither authorization nor dispatch. If no stop occurs, only the swap
+   * reports this boundary
    * (`CommitInstallFromSourceOptions.onWillSwap`). `null` when no caller is
    * tracking the boundary.
    */
@@ -809,7 +809,8 @@ export function createServiceInstallLifecycle(
       try {
         await runPostSwapActuators();
       } catch (cause) {
-        // Surface the actuator failure first and log any pending hook failure.
+        // If an actuator throws, log any pending hook failure and rethrow the
+        // actuator error.
         if (hookFailure !== null) {
           createCliLogger(options.environment).error(
             "The install phase hook rejected and a post-swap actuator then failed; surfacing the actuator error.",

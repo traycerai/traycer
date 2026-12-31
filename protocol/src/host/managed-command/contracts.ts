@@ -1,6 +1,6 @@
 /**
- * People ask the agent to author or change commands because its tools
- * carry flush-contract guidance a human form would skip.
+ * Agents author commands with guidance on flushing output. People can control
+ * their lifecycle, including relaunch after a host restart.
  *
  * Deliver lets a person recover held output. A committed
  * Stop fence can leave a shell's final output held behind a durable hold that

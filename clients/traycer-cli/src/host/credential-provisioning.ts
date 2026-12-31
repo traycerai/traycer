@@ -545,8 +545,8 @@ export async function provisionInstalledHostCredential(
             : () => undefined;
         },
       },
-      // This short probe collects no server-time samples and cannot wait
-      // for a user to correct clock skew.
+      // The probe has a fixed budget and no server-time samples. Skip
+      // clock tracking instead of relying on a manual clock correction.
       clock: null,
       hostCredentialMint:
         innerMint === null

@@ -619,8 +619,8 @@ async function writeRegistryCache(
   }
 }
 
-// Advertise updates only when the controller has a staged version ready.
-// A newer version in the registry alone gives the user nothing to apply.
+// Use the controller's updateReady for the registry's updateAvailable flag. A
+// newer registry version alone gives the user nothing to apply.
 function buildUpdateState(
   cache: RegistryUpdateCacheFile,
   updateReady: boolean,
@@ -664,11 +664,9 @@ function isVerifyDisabledForBuild(err: unknown): boolean {
  * Whether this machine's host is still the one the caller meant, with the
  * refusal words when it is not.
  *
- * Check a supplied host id locally so a request aimed at A cannot land on
- * its replacement B. The scope that built the request can hold a FROZEN id (an
- * explicitly-scoped requester keeps answering with the row it was created
- * for), so the renderer cannot be the one to notice; main classifies the same
- * durable identity `lastKnownLocalHostId` projects, in the same order.
+ * Reject a supplied ID that differs from the current named host. An explicitly
+ * scoped renderer keeps the ID of its original row, so main checks the same
+ * durable identity as `lastKnownLocalHostId` in the same order.
  *
  * The two anonymous classifications go OPPOSITE ways, and the split is the
  * fence's whole strength:

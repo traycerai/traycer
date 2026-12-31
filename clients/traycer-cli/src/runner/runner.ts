@@ -101,7 +101,8 @@ export async function runCommandWithExit(
       return;
     }
     const cliErr = toCliError(err);
-    // Expected codes need only a breadcrumb for later unexpected failures.
+    // Classify before reporting. Leave a Sentry breadcrumb for expected
+    // errors so later unexpected failures have context.
     const expected = EXPECTED_CLI_ERROR_CODES.has(cliErr.code);
     if (expected) {
       Sentry.addBreadcrumb({
@@ -111,7 +112,8 @@ export async function runCommandWithExit(
       });
     }
     // Deferring an update when this account cannot restart the service is
-    // expected. Log the reason at info. The reconciler latches on this exit.
+    // expected. Log the reason at info. The reconciler can latch this exit
+    // for the latest launch if the CLI slot identity is known.
     if (cliErr.exitCode === HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE) {
       runtime.logger.info("CLI command deferred", {
         code: cliErr.code,

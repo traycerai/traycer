@@ -46,8 +46,7 @@ function cliHome(): string {
   return join(traycerDataRoot(), "cli");
 }
 
-// Resolve per call because tests or Electron startup may set DEV_DESKTOP_SLOT
-// after module load.
+// Resolve per call so tests can set DEV_DESKTOP_SLOT after module load.
 function resolveCliSlotHome(): string {
   const devDesktopSlot = devDesktopSlotForEnvironment(
     config.environment,
@@ -507,9 +506,8 @@ type CliVersionProbe =
  * refresh its ~100 MB slot before parsing `--version`. Killing the copy
  * forces the next probe to start over.
  *
- * If no PATH candidate answers in time, staging the bundled CLI keeps
- * first launch working but writes a Desktop manifest that takes precedence
- * over PATH on subsequent launches.
+ * If PATH probes time out, launch reconciliation can install the bundle. A
+ * usable Desktop manifest then takes precedence over PATH.
  */
 export const CLI_INVOCATION_PROBE_TIMEOUT_MS = 2_000;
 export const CLI_RECONCILE_PROBE_TIMEOUT_MS = 15_000;
@@ -875,8 +873,8 @@ async function publishBundledCli(opts: {
 
 // POSIX: X_OK access check is atomic - file exists and the user can
 // execute it. Windows has no real X bit, so an existence check (F_OK)
-// is the strongest probe available. One access call avoids a race between
-// separate existence and permission checks.
+// suffices for discovery. One access call avoids a race between separate
+// existence and permission checks.
 export async function isExecutable(path: string): Promise<boolean> {
   const mode = platform() === "win32" ? constants.F_OK : constants.X_OK;
   try {

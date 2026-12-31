@@ -21,8 +21,9 @@ import type { AvailabilityRecoveryKind } from "../availability-recovery-kind";
 let nextRemoteStreamClientId = 0;
 
 /**
- * Providers select the transport by host kind. Typed wrappers depend on
- * `IStreamClient`, so they also work unchanged over the mux.
+ * Providers select the transport by host kind. The mux implements
+ * `IHostStreamClient`, so wrappers can use it through that interface or
+ * the narrower `IStreamClient`.
  */
 export class RemoteStreamClient<
   RpcRegistry extends VersionedRpcRegistry,
@@ -155,27 +156,26 @@ export class RemoteStreamClient<
   }
 
   /**
-   * Readiness requires the host's `openAck` and continued attachment at
-   * the relay. A quiet stream can have a ready session. Another session
-   * for the same host says nothing about this one.
+   * The host's `openAck` and attachment establish readiness. A brief detach
+   * can stay masked during resume. Neither stream silence nor another
+   * session for this host determines this session's readiness.
    */
   isReady(): boolean {
     return this.session.isReady();
   }
 
   /**
-   * Silence requires readiness. Detached hosts return false so Retry
-   * resubscribes. Released views also return false.
+   * Only ready sessions can report silence. Detached hosts and released
+   * views return false, so silence alone cannot force a redial for them.
    */
   isSilentFor(ms: number): boolean {
     return this.session.isSilentFor(ms);
   }
 
   /**
-   * Report each ready transition as `reconnect` to invalidate earlier reads.
-   * Queries can race the first open, and later attaches may reach a restarted
-   * host. Tabs on inactive hosts rely on their own transport for recovery.
-   * The session has just one recovery event, so the client supplies the kind.
+   * Report session recovery as `reconnect` so callers can invalidate old
+   * reads. Queries can race the first open, a later attach may reach a
+   * restarted host, and a socket surviving sleep can still need fresh reads.
    */
   subscribeAvailabilityRecovered(
     listener: (kind: AvailabilityRecoveryKind) => void,

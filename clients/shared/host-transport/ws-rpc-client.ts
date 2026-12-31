@@ -3027,11 +3027,11 @@ interface SessionOptions {
  *
  * So sessions here track CONNECTIVITY, not requests: the client refcounts the
  * host's open sockets, announcing one logical session on the 0 -> 1 edge and
- * retracting it on 1 -> 0. Each socket reports its own dial attempt with
- * the call's request ID.
+ * retracting it on 1 -> 0. Each socket reports its dial outcome with the
+ * request ID.
  *
- * The renderer deduplicates and tombstones session IDs. A process-wide
- * counter keeps overlapping runtimes from retracting each other's sessions.
+ * Keep the counter outside the client. The renderer keys sessions by ID, so
+ * reusing one would let an old socket's loss retract a replacement session.
  */
 let localRpcSessionSeq = 0;
 

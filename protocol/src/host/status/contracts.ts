@@ -3,8 +3,8 @@ import {
   defineRpcContract,
   defineUpgradePath,
 } from "@traycer/protocol/framework/index";
-// Keep the attempt import type-only. The renderer loads this registry
-// and must never resolve the durable record module.
+// Keep the attempt import type-only. The renderer imports this registry,
+// so check the wire vocabulary without adding a runtime dependency here.
 import type {
   HostUpdateAttemptContinuation,
   HostUpdateAttemptExecution,
@@ -54,10 +54,10 @@ export type HostStatusUpdateProgress = z.infer<
 >;
 
 /**
- * Frozen for host.status 1.2–1.5 (including nested attempts), host.restart
- * 1.2 and hostRuntimeStatus awareness. Old and new hosts share a room
- * without negotiation, so awareness must stay V1. Add counts only behind
- * a new RPC minor. A null breakdown means unknown.
+ * Freeze V1 for host.status 1.2–1.5, including attempts from 1.3, and
+ * host.restart 1.2. Old and new hosts share an awareness room without
+ * negotiation, so hostRuntimeStatus must stay V1. Add counts behind a new
+ * RPC minor. A null breakdown means unknown.
  */
 export const hostBusyBreakdownV1Schema = lazySchema(() =>
   z.object({
@@ -81,10 +81,10 @@ export type HostBusyBreakdown = HostBusyBreakdownV1;
  * - `scheduledWakes` - armed wake timers across the host's loaded chat
  *   sessions.
  *
- * Only the three V1 counts sum to busySessionCount and block a cooperative
- * stop. Adding shells or wakes could count an active chat twice. The quit
- * prompt needs null for unreported counts (older peer or failed read) and
- * zero for confirmed absence.
+ * Only V1 counts contribute to busySessionCount. Adding shells or wakes
+ * could count an active chat twice. Other work, including shells that
+ * cannot relaunch, can still block restart. The quit prompt needs null
+ * for unreported counts and zero for confirmed absence.
  */
 export const hostBusyBreakdownV2Schema = lazySchema(() =>
   hostBusyBreakdownV1Schema.extend({
@@ -95,8 +95,8 @@ export const hostBusyBreakdownV2Schema = lazySchema(() =>
 export type HostBusyBreakdownV2 = z.infer<typeof hostBusyBreakdownV2Schema>;
 
 /**
- * Older peers supplied neither extra count. Use null on both status levels
- * and on restart to avoid reporting an idle host without evidence.
+ * Use null for unreported shell and wake counts on status and restart.
+ * Zero would imply confirmed absence. Neither count determines busy state.
  */
 export function upgradeHostBusyBreakdownV1ToV2(
   breakdown: HostBusyBreakdownV1,
@@ -223,9 +223,9 @@ const _updateOperationVocabularyAgrees: [
 void _updateOperationVocabularyAgrees;
 
 /**
- * Only the host can check the local lock. Interrupted requires proof that
- * no holder exists. A failed probe is indeterminate and cannot establish
- * either activity or abandonment.
+ * The host can probe the local lock. Interrupted requires proof of no
+ * live holder. An inconclusive probe establishes neither activity nor
+ * abandonment.
  */
 export const hostUpdateOperationLivenessSchema = lazySchema(() =>
   z.enum(["active", "parked", "terminal", "interrupted", "indeterminate"]),
@@ -255,8 +255,8 @@ const hostStatusUpdateOperationUnavailableSchema = lazySchema(() =>
 const hostStatusUpdateOperationAttemptV1Schema = lazySchema(() =>
   z.object({
     kind: z.literal("attempt"),
-    // Order by attemptId, generation and sequence. Omit timestamps so
-    // clock skew cannot change the ordering.
+    // Within an attemptId, compare generation then sequence. Omit timestamps
+    // so clock skew cannot change the ordering.
     attemptId: z.string().min(1),
     generation: z.number().int().positive(),
     sequence: z.number().int().positive(),
@@ -275,8 +275,8 @@ const hostStatusUpdateOperationAttemptV1Schema = lazySchema(() =>
     liveness: hostUpdateOperationLivenessSchema,
     /** Why liveness is `indeterminate`, when it is. `null` otherwise. */
     livenessCause: z.string().nullable(),
-    // Pair the phase with counts from the same read so drain prompts
-    // cannot mix observations. Null still means unreported.
+    // Pair the phase with this response's drain counts to avoid mixing
+    // polls. Busy state is sampled after any lock probe. Null means unknown.
     busySessionCount: z.number().int().nonnegative().nullable(),
     busyBreakdown: hostBusyBreakdownV1Schema.nullable(),
     error: z
@@ -326,9 +326,9 @@ export type HostStatusUpdateOperationV2 = z.infer<
  * that cohort. Refuse null or legacy authority. Legacy execution continues
  * while that cohort is disabled. In shadow mode the capability is evidence.
  *
- * The v1.2 upgrade sets both updateTransaction and updateOperation to null.
- * This signals an older peer that reported neither authority nor attempt.
- * A quiet v1.3 host reports its capability and an explicit none operation.
+ * The v1.2 upgrade sets updateTransaction and updateOperation to null.
+ * This means neither was reported. Automation hosts also send both null.
+ * A host reporting attempt status uses none when it has no attempt to show.
  */
 export const hostUpdateTransactionCapabilitySchema = lazySchema(() =>
   z.object({
@@ -478,9 +478,9 @@ export const hostStatusUpgradeV13ToV14 = defineUpgradePath<
  * local-file install may require a format check or disk walk even for
  * a registry upgrade.
  *
- * Missing, unreadable or malformed sidecars yield null. Both sides use
- * resolveHostStoreFormats, but for an undeclared local install the CLI
- * uses a runtime version this report lacks.
+ * Missing, unreadable or malformed sidecars yield null. Without declared
+ * formats, the CLI can use a local file's released runtime version, which
+ * this report omits. Otherwise it falls back to the recorded version.
  */
 export const hostStatusInstallSchema = lazySchema(() =>
   z.object({
@@ -515,8 +515,8 @@ export const hostStatusUpgradeV14ToV15 = defineUpgradePath<
   from: hostStatusV14.schemaVersion,
   to: hostStatusV15.schemaVersion,
   upgradeRequest: (request) => request,
-  // A pre-1.5 peer supplies no provenance. Keep null on the wire and let
-  // the client apply its registry fallback.
+  // A pre-1.5 peer omits install. Upgrade to null so the format check
+  // can fall back to the running version and current format.
   upgradeResponse: (response) => ({ ...response, install: null }),
 });
 

@@ -47,8 +47,8 @@ export type {
 } from "./decode";
 export { decodeHostUpdateAttempt, fileReadToDurableBytes } from "./decode";
 
-// Expose no raw writes or deletes. Handle-bound mutations check live
-// lock ownership and read the record again before changing it.
+// Keep writes and deletes behind a live lock handle. Commits and pruning
+// re-read the record. Uninstall removes it regardless of contents.
 export type {
   AttemptCommitOutcome,
   PublicAttemptMutationIntent,
@@ -189,9 +189,8 @@ export type {
   ConsumedUpdateAdoption,
 } from "./adoption-transport";
 
-// CLI and Desktop share the same compatibility floors.
-// Keep decisions free of filesystem and clock reads so tests can exercise
-// the full matrix.
+// Keep CLI and Desktop version floors together. Pure decisions let tests
+// exercise the compatibility matrix without filesystem or clock reads.
 export {
   COMPATIBILITY_FLOOR_UNPINNED,
   FIRST_LOCK_AWARE_RELEASE,

@@ -1224,12 +1224,10 @@ function createPersonTokens(
       ? { kind: "sign-in-rejected", signIn: tried }
       : "adopted";
   };
-  // Use the caller’s owner and refusal. Only revocation without a known
-  // refusal consults the held one. A refused open has no request order,
-  // so no later purchase can supersede it. After the last await, check the
-  // stored sign-in, purchases, owner, liveness and finality before rotating.
-  // Only owner replacement yields "process-replaced". A superseding purchase
-  // or a caller that stopped yields "network-error".
+  // Use the caller's refusal or the one held for this owner. A refused open
+  // has no order for a later purchase to overtake. With a known refusal, adopt
+  // a changed sign-in first. Otherwise check for a later purchase, owner
+  // replacement, cancellation and final rejection before rotating.
   const recoverSignIn = async (
     handle: TokensHandle,
     owner: HostInstance,

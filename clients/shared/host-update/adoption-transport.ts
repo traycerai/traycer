@@ -153,7 +153,7 @@ export async function writeAdoptionProof(
     // the partial proof would accumulate forever - inert once the holder
     // releases, but never deleted, because the age bound only applies to a
     // nonce somebody knows to look for. The unlink runs AFTER `close()` so
-    // it also works on Windows, where removing an open file fails.
+    // Windows can release the file handle before removal.
     await rm(path, { force: true }).catch(() => undefined);
     throw failure;
   }

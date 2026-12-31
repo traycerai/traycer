@@ -465,7 +465,7 @@ export const listGuiHarnessesResponseSchemaV40 = lazySchema(() =>
 // 2026-07-25); the v6.0 line of `agent.gui.listHarnesses` adds omp, and the
 // v6→v5 downgrade bridge filters it out for already-shipped v5.0 callers so
 // their strict decode never sees a value it can't parse.
-// The frozen row matches the cli-v1.1.8 release.
+// Share the frozen body so new live fields cannot widen this response.
 export const guiHarnessOptionSchemaV50 = lazySchema(() =>
   z.object({
     id: guiHarnessIdSchemaV50,
@@ -483,7 +483,7 @@ export const listGuiHarnessesResponseSchemaV50 = lazySchema(() =>
 // 2026-07-29); the v7.0 line of `agent.gui.listHarnesses` adds Hugging Face,
 // and the v7→v6 downgrade bridge filters it out for already-shipped v6.0
 // callers so their strict decode never sees a value it can't parse.
-// The frozen row matches the cli-v1.1.9 release.
+// Only the id set differs from v5.0. Keep the same frozen body.
 export const guiHarnessOptionSchemaV60 = lazySchema(() =>
   z.object({
     id: guiHarnessIdSchemaV60,

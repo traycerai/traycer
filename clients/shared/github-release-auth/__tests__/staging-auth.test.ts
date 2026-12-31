@@ -96,7 +96,8 @@ describe("staging GitHub release credentials", () => {
   });
 
   it("does not cache a token discarded while it was still being read", async () => {
-    // Simulate a 401 discarding the lease before `gh auth token` returns.
+    // A read that finishes after a 401 must not put the rejected token
+    // back in the cache for later requests.
     Reflect.deleteProperty(process.env, STAGING_RELEASE_TOKEN_ENV);
     setPlatform("win32");
     ghFixture("stale-token");

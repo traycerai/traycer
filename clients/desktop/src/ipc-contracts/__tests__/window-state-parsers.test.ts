@@ -45,7 +45,8 @@ describe("parseJsonValue", () => {
 
 describe("parseLandingDraft", () => {
   it("rejects a legacy prompt-only entry (no `content`)", () => {
-    // Development drafts have no compatibility guarantee.
+    // Drop prompt-only drafts from this development feature. The parser
+    // requires content.
     expect(
       parseLandingDraft({
         id: "draft-a",

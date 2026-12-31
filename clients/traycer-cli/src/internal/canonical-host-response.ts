@@ -31,11 +31,10 @@ function parseHostResponse<T>(schema: ZodType<T>, value: unknown): T {
 }
 
 /**
- * Validate against the latest installed schema for the method. The transport
- * returns that version directly (unvalidated) or upgrades an older reply.
- * Parsing with an older schema would silently strip new fields because Zod
- * drops unknown keys. Typing the schema by method catches missing required
- * fields even though the input to this validation boundary is unknown.
+ * Use the method's latest installed response schema. The transport can return
+ * a reply without validation or upgrade an older one. A stale schema could
+ * strip new fields. The method type catches missing required fields and the
+ * registry check catches mismatched schemas at runtime.
  */
 export function parseCanonicalHostResponse<
   Method extends keyof HostRpcRegistry & string,

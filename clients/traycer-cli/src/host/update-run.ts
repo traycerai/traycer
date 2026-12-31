@@ -179,8 +179,8 @@ export async function deferDesktopActivation(
 //            acknowledgement boundary and `no-attempt {reason}` otherwise.
 //
 // Mirror record writes to `update-progress.json` for one compatibility
-// release. While present, the coarse marker takes precedence over the
-// record on 1.2.x and 1.3 hosts, so its mapping determines what users see.
+// release. Older hosts can display this coarse marker in preference
+// to the attempt record.
 
 /** Only `activate` and `continue` can bind an attempt on argv. */
 export type HostUpdateBoundIntent = "activate" | "continue";
@@ -350,9 +350,9 @@ const LOCK_WAIT_POLL_INTERVAL_MS = 1_000;
 // update-budget.ts so it can outlast a healthy verify leg.
 const VERIFY_POLL_INTERVAL_MS = 500;
 /**
- * The messenger revalidates the bearer and retries once. One refusal can
- * still be a rotation in progress. A second a poll later (500 ms by default)
- * confirms the refusal without spending the rest of the verify budget.
+ * A refusal can still reflect credential rotation, even after a retry. Before
+ * the target is healthy, stop on a second consecutive refusal a poll later
+ * (500 ms by default).
  */
 const VERIFY_REFUSAL_STREAK_TO_STOP = 2;
 
@@ -474,7 +474,8 @@ export async function runHostUpdate(
     activationStartedStoppedHost: false,
   };
 
-  // Guard the stamper call itself, even though the write is idempotent.
+  // An exit can settle before projection throws. Guard the call itself
+  // so the error path cannot ask the stamper for a second decision.
   const settlement = createDispatchSettlement(ack, logger);
   // The two settlements below record the public command's outcome and any
   // activation the Desktop handoff actually performed or parked.
@@ -751,8 +752,8 @@ export async function runHostUpdate(
  * Say who holds the update lock, then wait out the same bounded budget the
  * lock acquisition has.
  *
- * Wait before planning so short holders like `host ensure` can finish
- * without charging planning time against the admission budget.
+ * Wait out short holders such as `host ensure` before planning and check again
+ * afterward. Planning time does not consume either wait budget.
  *
  * Read-only on purpose: a holder that died reads as `no-holder`, and breaking
  * its lock stays the acquisition's job. The final observation also lets
@@ -949,8 +950,8 @@ export function triggerFromEnvironment(
  * all arrive as `""`, and treating that as "resolve latest" would silently
  * update a machine the caller meant to pin.
  *
- * Check after ACK setup. Downstream readers assume `null` or a nonempty
- * version.
+ * Check after ACK setup so the dispatcher learns of the refusal without
+ * waiting for a timeout. Downstream readers expect null or a nonempty version.
  */
 function refuseEmptyVersionRequest(versionRequest: string | null): void {
   if (versionRequest === null || versionRequest.length > 0) return;
@@ -1719,8 +1720,8 @@ async function startSelection(
     throw hostNotInstalled(args.environment);
   if (plan.plan.kind === "activate") return selectDebtStart(input);
   if (plan.plan.kind === "no-op") {
-    // Backfill under the lock so a missing installation throws instead of
-    // being reported as up to date.
+    // Read the install record under lock for backfill. A missing record
+    // must fail before we report the host as up to date.
     await readInstalledUnderLock(args.environment, selection);
     return {
       kind: "release",
@@ -2082,9 +2083,9 @@ async function selectBoundResume(
   }
   if (record.execution !== "parked") {
     // An active record can be interrupted. Per-arm mutation locks alone
-    // cannot exclude a live holder, but `withCliAttemptExecutor` holds the
-    // lock across the segment and `decideAttemptRecovery` independently
-    // requires `recovery-lock-held`. Let recovery assess the evidence.
+    // cannot exclude a live holder. The outer executor lock spans the
+    // segment and `decideAttemptRecovery` independently requires
+    // `recovery-lock-held`. Let recovery assess the evidence.
     // Reporting the attempt gone would tell the host there is nothing to
     // continue and stop the reconciler from requesting recovery.
     return interruptedResume(input, record, intent);
@@ -2457,8 +2458,8 @@ class AttemptRecordWriter {
    * Require an explicit choice. Pass `null` to carry the baseline within
    * one install state. On `applying` → `restarting` after a swap, refresh
    * the generation even for a same-version reinstall, which mints a new id.
-   * A `null` refresh can also mean `generationWrittenBySwap` couldn't read
-   * the new record, so it never proves the install stayed unchanged.
+   * A missing install record also yields a null refresh, so null does not
+   * prove the install stayed unchanged.
    */
   async phaseWrite(
     phase: HostUpdateAttemptPhase,
@@ -2848,11 +2849,10 @@ async function revalidateInstallIdentity(
  * ## Q12 moved the baseline, and this clause did NOT retire with it
  *
  * `afterSwap` normally refreshes the generation at `restarting`, so the
- * primary equality check succeeds. Two records look identical on disk
- * and still need this fallback. Older writers can leave the pre-swap
- * baseline. Current writers also carry it when `generationWrittenBySwap`
- * cannot read the install record and returns `null`. The latter case
- * remains possible even after all older attempts have finished.
+ * primary equality check succeeds. Older records can still carry the
+ * pre-swap baseline. A missing install record at refresh time produces
+ * the same result because `generationWrittenBySwap` returns `null`.
+ * This fallback remains necessary even when all writers support refresh.
  *
  * ## The trap, stated because nothing red will state it for you
  *
@@ -3513,9 +3513,9 @@ async function settleDeliveredByAnotherActor(
       // someone else's success.
       if (reading.installedVersion === target && !input.mirror.disturbed) {
         await writer.supersede();
-        // Leave a `foreign-runtime` host running, exit 0 and suggest no
-        // restart. Report the developer build from the same locked reading
-        // that decided the terminal write.
+        // Leave a `foreign-runtime` host running and exit 0 without suggesting
+        // a restart. Report the non-release version from this same locked
+        // reading.
         if (reading.kind === "foreign-runtime") {
           input.selection.foreignRuntimeVersion = reading.runningVersion;
           args.logger.info(
@@ -3889,10 +3889,10 @@ async function activationArm(
       // generation could be recorded and `generationWrittenBySwap` would be
       // a lie about where the value came from.
       //
-      // For an activation park, `parkForActivation` refreshes the baseline
-      // from the live install under lock, whether before or after a swap.
-      // `resumedRecord` inherits the claim. The Desktop verify handoff
-      // supplies `claim: null` and relies on the executor's recovery park.
+      // `parkForActivation` refreshes the baseline under lock when it can read
+      // the install record. `resumedRecord` inherits the claim. Desktop
+      // verification passes `claim: null` and relies on the executor's
+      // recovery park.
       await writer.phaseWrite("restarting", null);
       await relaunchHostAfterRestartWithAttempt(
         input.capability,
@@ -4147,10 +4147,9 @@ function refusalNamesCredentialPlane(refusal: string): boolean {
 
 /**
  * What to tell the operator when a host refused this client's authenticated
- * call. The update landed, but a stale `host-id` can survive reinstalls
- * when a rollback reads a different path. Recommend updating forward
- * across host versions because retries can repeat the refusal and older
- * hosts may have no enrollment to redo.
+ * call. A stale `host-id` can survive reinstalls, so retrying can
+ * repeat the refusal. Recommend updating forward because older hosts
+ * may have no enrollment to redo.
  */
 function refusedMessage(target: string, refusal: string): string {
   const plane = refusalNamesCredentialPlane(refusal)
@@ -4311,11 +4310,11 @@ async function verifyUnderClaim(
       await delay(Math.min(pollMs, Math.max(0, deadline - Date.now())));
       continue;
     }
-    // Require two consecutive refusals after the messenger's bearer retry
-    // to allow for rotation. Reset on any other reading so a restarting
-    // host gets its full budget. A missing stamp alone cannot distinguish
-    // an older build below the stamp floor from stale `pid.json` during
-    // a restart. Leave that distinction to version policy.
+    // Stop early on two consecutive refusals. Even after a bearer retry,
+    // one refusal may reflect token rotation. Reset on other readings to
+    // give a restarting host its full budget. A missing stamp can mean
+    // an older build or stale pid.json during restart. Leave that
+    // distinction to version policy.
     const signInRejected = observation.runningDiagnosis === "sign-in-rejected";
     consecutiveRefusals =
       observation.runningDiagnosis === "host-refuses-authenticated-rpc" ||
@@ -4336,10 +4335,9 @@ async function verifyUnderClaim(
         postSwapError === null &&
         diagnosis === "running-version-mismatch";
       // An absent host can mean service start failed or health timed out.
-      // Distinguish service repair from host investigation. A refusal is
-      // a definite answer and calls for sign-in or updating forward.
-      // `host doctor` inspects credentials. `host ensure` changes service
-      // registration and cannot repair enrollment.
+      // Distinguish service repair from host investigation. For a refusal,
+      // suggest sign-in or updating forward. Point to host doctor for
+      // inspection because host ensure can modify the installation.
       const message = refused
         ? signInRejected
           ? signInRejectedMessage(target)
@@ -4447,11 +4445,11 @@ async function completeAfterHealthyCheck(
   // A fallback write could hit the same storage fault.
   //
   // See "Q11: the NEXT run concludes the record it could not".
-  // Once the holder exits, the next run can recover an active `verifying`
-  // record under lock. If the target is still installed and running bound
-  // to this home, `decideAttemptRecovery` returns `terminalize-complete`
-  // before considering `activate`. With no further work, recovery clears
-  // the marker and releases `recovered-complete` at exit 0.
+  // Once the holder exits, the next run can recover an active verifying
+  // record under lock. Evidence of the target installed and running in
+  // this home can yield terminalize-complete before activate is considered.
+  // With no further work the run can release recovered-complete at exit 0
+  // even if conditional marker cleanup fails.
   // This run exits nonzero so scripts cannot assume durable completion.
   //
   // `durability-unverified` carries free text from the file system, so only the
@@ -4913,12 +4911,12 @@ async function classifyActivationAgainst(
 /**
  * The record error codes whose marker stamp is UNCONDITIONAL.
  *
- * A timeout, failed service start or RPC refusal must bypass suppression.
- * Even a host refusing authenticated calls can publish the target in
- * `pid.json`. That observation cannot establish health, and suppression
- * would hide the only failure signal a 1.2.x host shows. Include any new
- * code with this property. Inconclusive completion after verified health
- * is different and produces no failure stamp.
+ * A verification timeout, service start failure or authenticated RPC
+ * refusal must bypass suppression. Even a refusing host can publish
+ * the target in pid.json. This cannot establish health, and suppression
+ * would hide the only failure signal a 1.2.x host shows. Include new
+ * codes with this property. Inconclusive completion after verified health
+ * produces no failure stamp.
  */
 const UNCONDITIONALLY_STAMPED_FAILURE_CODES: ReadonlySet<string> = new Set([
   "verify-timeout",

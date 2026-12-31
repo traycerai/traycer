@@ -114,17 +114,15 @@ import {
 
 // ─── GUI-surface catalog (`agent.gui.*`) ──────────────────────────────────
 
-// listHarnesses emits the full catalog. Freeze response ids per major and
-// filter unrecognized rows before strict decoding. Requests may widen
-// because the caller chooses what to send. Each id addition needs a major
-// so older clients can still decode the response. V1 excludes ACP GUI,
-// v2 adds ACP, v3 Amp, v4 Devin/Pi, v5 Hermes, v6 omp, v7 Hugging Face,
-// v8 Reasonix, v9 Antigravity and v10 Command Code.
+// Freeze response ids per major. Since requests carry no id filter, downgrade
+// bridges must omit rows older clients cannot decode. V1 excludes ACP GUI, v2
+// adds ACP, v3 Amp, v4 Devin/Pi, v5 Hermes, v6 omp, v7 Hugging Face, v8
+// Reasonix, v9 Antigravity and v10 Command Code.
 //
 // Cross-major downgrades connect the latest installed minors (including
 // 2.1, 7.1, 9.2 and 10.2). Older minor parsers strip new keys such as
-// enabled and authStatus. Equal versions skip parsing, so adding keys in
-// place could promise fields absent on the wire. Additive keys use a
+// enabled and authStatus. Equal-version upgrades return the input as is,
+// so widening in place could promise missing fields. Additive keys use a
 // minor because the registry rejects nonbreaking major bumps.
 export const agentGuiListHarnessesV10 = defineRpcContract({
   method: "agent.gui.listHarnesses",
@@ -169,7 +167,8 @@ export const agentGuiListHarnessesUpgradeV20ToV21 = defineUpgradePath<
 >({
   from: { major: 2, minor: 0 },
   to: { major: 2, minor: 1 },
-  // A 2.0 host lists only usable harnesses, so each row is enabled.
+  // 2.0 has no enablement flag. Treat listed harnesses as enabled regardless of
+  // availability.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => ({
     harnesses: response.harnesses.map((harness) => ({
@@ -530,7 +529,8 @@ export const agentGuiListHarnessesV71 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 7, minor: 1 } as const,
   requestSchema: listGuiHarnessesRequestSchema,
-  // The optional authStatus key keeps the 7.0 harness id set intact.
+  // 7.1 adds optional authStatus but keeps the 7.0 ids because older
+  // clients reject unknown response enum members.
   responseSchema: listGuiHarnessesResponseSchemaV71,
 });
 
@@ -556,7 +556,8 @@ export const agentGuiListHarnessesUpgradeV71ToV80 = defineUpgradePath<
  * 9.1 adds nativeAutoJudge, unavailableReason and the auto permission mode.
  * Unlike extra keys, unknown enum members fail a within-major parse.
  * responseGrowthProjectionGated requires the host to filter auto for
- * peers below 9.1. The validator rejects the flag without enum growth.
+ * peers below 9.1. The validator rejects the flag when there is neither
+ * response value growth nor a union arm replacement.
  */
 export const agentGuiListHarnessesV91 = defineRpcContract({
   method: "agent.gui.listHarnesses",
@@ -603,7 +604,7 @@ export const agentGuiListHarnessesUpgradeV91ToV92 = defineUpgradePath<
   from: { major: 9, minor: 1 },
   to: { major: 9, minor: 2 },
   upgradeRequest: (request) => request,
-  // Absent judgeDefaultModel selects the row’s default model.
+  // 9.1 names no judge model. Leave the choice to the reader's fallback.
   upgradeResponse: (response) => response,
 });
 
@@ -639,7 +640,8 @@ export const agentGuiListHarnessesDowngradeV8ToV7 = defineDowngradePath<
   from: { major: 8, minor: 0 },
   to: { major: 7, minor: 1 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // A 7.0 client strips the optional authStatus key from the 7.1 row.
+  // Filter out Reasonix before parsing the 7.1 response. A 7.0 client
+  // can strip authStatus but cannot decode a new harness id.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV71.parse({
@@ -964,7 +966,10 @@ export const agentGuiListHarnessesUpgradeV100ToV101 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
-/** In 10.2, canJudge is false where this host never runs its Auto judge. */
+/**
+ * 10.2 adds optional canJudge. False rules out this host's Auto judge
+ * for the harness. A 10.1 parser strips the key, so a minor suffices.
+ */
 export const agentGuiListHarnessesV102 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 10, minor: 2 } as const,

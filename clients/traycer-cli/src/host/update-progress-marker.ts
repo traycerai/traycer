@@ -240,9 +240,9 @@ async function stageMarkerFile(
 // one, or mid self-upgrade) still writes into the window, which is why
 // the swap's "empty path is not proof" arms below stay.
 //
-// Acquisition uses exclusive creation, a metadata write and unlink with
-// cached process identity. A stuck or unverifiable holder leaves conditional
-// writes failing after the bounded wait. The busy warning names the lock.
+// Acquire by exclusive create and metadata write. Release unlinks the
+// owned lock. A stuck or unverifiable holder can cause conditional writes
+// to fail after the bounded wait. The busy warning names the lock.
 const MARKER_LOCK_WAIT_MS = 2_000;
 const MARKER_LOCK_POLL_MS = 25;
 
@@ -456,9 +456,9 @@ const WRITER_ID_PID = /^(\d+)-[0-9a-f]+$/;
  * this from opposite sides: what cannot be proven abandoned is not replaced
  * outside the lock, and what cannot be proven live is not put back.
  *
- * Pids can be recycled. Require a matching creation stamp when recorded,
- * treating a mismatch as dead and an indeterminate check as unknown. Legacy
- * writers and failed stamp probes leave only the pid to check.
+ * Pids can be recycled. Check a recorded creation stamp. A mismatch means
+ * dead and an indeterminate check means unknown. Use pid alone only when
+ * the writer id provides one and no stamp was recorded.
  *
  * The stamped path is strictly NARROWER than the pid-only one, on purpose:
  * a pid the OS proves alive whose stamp cannot be read back (`powershell`
@@ -559,9 +559,9 @@ export function updateProgressRecordWrittenByThisProcess(
  * The pre-lock publish: claim the live path for `next` WITHOUT overwriting
  * an update that may be in progress.
  *
- * Publish before waiting for the contender lock to make transfers visible
- * remotely. Overwriting a live holder's marker would defeat its conditional
- * cleanup and let our download failure mask its ongoing mutation.
+ * A pre-lock claim can expose transfer progress remotely. Defer to a live
+ * writer so its cleanup still matches and a failed download cannot mask
+ * its ongoing work.
  *
  * - `published`: the path was empty and `next` is now there;
  * - `replaced-stale`: the path held a record no writer is acting on

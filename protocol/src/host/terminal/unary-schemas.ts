@@ -194,10 +194,10 @@ export type CreateTerminalResponseV20 = z.infer<
   typeof createTerminalResponseSchemaV20
 >;
 
-// At startup no viewer may be attached and snapshots omit queries. Answer TUI
-// OSC 10/11 from the spawning client's theme. Other viewers may use a
-// different theme and rely on minimumContrastRatio for readability.
-// Allow only six hex digits after # because the host interpolates these colors
+// At startup no viewer may be attached and snapshots omit queries. Answer
+// TUI OSC 10/11 from the spawning client's theme hint or the dark fallback.
+// Other viewers may rely on minimumContrastRatio for readability. Allow
+// only six hex digits after # because the host interpolates these colors
 // into PTY escape sequences.
 export const terminalThemeHintColorSchema = lazySchema(() =>
   z.string().regex(/^#[0-9a-fA-F]{6}$/),
@@ -211,8 +211,8 @@ export const terminalThemeHintSchema = lazySchema(() =>
 );
 export type TerminalThemeHint = z.infer<typeof terminalThemeHintSchema>;
 
-// Create 2.1 defaults to null for 2.0 callers. Without a theme the host uses a
-// fixed dark answer, matching a TUI query timeout.
+// The 2.0 upgrade sets themeHint to null. In that case the host uses
+// a fixed dark theme for OSC color replies.
 export const createTerminalRequestSchemaV21 = lazySchema(() =>
   createTerminalRequestSchemaV20.extend({
     themeHint: terminalThemeHintSchema.nullable().default(null),

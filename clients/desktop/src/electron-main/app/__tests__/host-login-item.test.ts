@@ -2006,7 +2006,7 @@ describe("readParkedRegistrationTakeover", () => {
       kind: "no-takeover",
       reason: "job-indeterminate",
     });
-    // The agent probe must short-circuit before the CLI probe.
+    // An indeterminate agent result stops takeover before the CLI probe.
     expect(printRunner).toHaveBeenCalledTimes(1);
   });
 

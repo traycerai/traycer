@@ -55,7 +55,8 @@ export const STREAM_CAPABILITY_MUX_V1 = "stream.mux.v1";
 export const STREAM_CAPABILITY_CREDENTIAL_UPDATE = "credentialUpdate";
 
 /**
- * Enables delegated handoff of the host's own credential.
+ * Send the host's own credential only if openAck advertises this tag.
+ * Older hosts can drop the connection on an unknown frame.
  *
  * The two capabilities are deliberately independent. `credentialUpdate` pushes
  * the connection's renewed token onto a live connection; this one hands the host its
@@ -66,6 +67,8 @@ export const STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION =
 
 /**
  * Enables cloud authorization changes without reconnect or bearer rotation.
+ * Send `cloudVerdictUpdate` only if `openAck` advertises this tag.
+ * An older host may close the connection on an unknown frame.
  * A demotion during store unavailability or a regain after `validateToken`
  * can happen without a refresh. Conversely, a refresh must not reassert
  * a verdict and undo a concurrent demotion.
@@ -163,11 +166,10 @@ export type ClientStreamOpenFrame = {
    * `token` - the client's own admission/authorization split asserted to the
    * host, so host-side background work inherits it.
    *
-   * Absence means a legacy peer, treated as authorized. Use an explicit
-   * value per connection from the first frame so a demoted client cannot
-   * spend before the first resolver runs. Older hosts strip this optional
-   * key without negotiation. Only subsequent `cloudVerdictUpdate` frames
-   * need the capability tag.
+   * Omission grants legacy access. Send the verdict on open so a demoted client
+   * gets no default access before the first resolver runs. Older hosts strip
+   * this optional field. Gate later `cloudVerdictUpdate` frames on the
+   * advertised capability so older hosts never see an unknown frame.
    */
   readonly cloudAuthorized?: boolean;
 };
@@ -289,8 +291,8 @@ export const clientStreamOpenFrameSchema = z.object({
   capabilities: z.array(z.string()).optional(),
   // Additive/optional in both directions - same rule as the unary open frame.
   clientIdentity: clientHandshakeIdentitySchema.optional(),
-  // Preserve absence so the host can distinguish legacy peers from explicit
-  // authorization. `createRequestContext` treats undefined as authorized.
+  // Legacy peers omit this field. createRequestContext defaults to authorized.
+  // A later cloudVerdictUpdate can change that verdict even after omission.
   cloudAuthorized: z.boolean().optional(),
 });
 

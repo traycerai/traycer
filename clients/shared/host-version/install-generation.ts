@@ -39,8 +39,8 @@ const LEGACY_SEPARATOR = "|";
  * every caller holding an install record passes the RECORD — never
  * `{installId: r.installId, installedAt: r.installedAt, …}` rebuilt by hand.
  *
- * Compare the claim baseline recorded at park with the supervisor-relaunch
- * admission that re-reads the install under the attempt lock. Byte-identical
+ * For relaunch, the supervisor compares the parked claim's install generation
+ * with the generation read under the attempt lock. Byte-identical
  * construction is the only thing that makes that comparison mean anything, and
  * a per-site mapping is exactly what can drift without a type error — change
  * which record field feeds `installedAt` at one site and nothing catches it.

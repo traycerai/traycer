@@ -20,8 +20,8 @@ const mocks = vi.hoisted(() => ({
   platform: process.platform as NodeJS.Platform,
   accountHome: null as string | null,
   windowsCalls: [] as string[],
-  // Capture the predicate to exercise all retirement outcomes directly. One
-  // controller call produces only one outcome.
+  // Capture the predicate to test each retirement kind directly.
+  // One controller call returns only one kind.
   lastRemovedPredicate: null as
     | ((result: CompetingRegistrationRetirement) => boolean)
     | null,

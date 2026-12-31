@@ -8,9 +8,9 @@ await vi.hoisted(async () => {
 
 // Forced exit can abort Windows SEA teardown when libuv sends to a closing
 // handle, making Desktop report failure after success. Set exitCode and arm
-// the watchdog before blocking teardown, then let the event loop drain.
-// Bound each step and force release on timeout. Unref the watchdog so it
-// cannot delay a normal exit.
+// the watchdog before flushing output. Unref it so the loop can drain.
+// Bound network shutdown, drop outstanding Sentry requests and destroy
+// the dispatcher if its close times out.
 
 const sentryClose = vi.fn<(timeout: number) => Promise<boolean>>();
 const destroySentryTransportRequests = vi.fn<() => number>();

@@ -1,5 +1,5 @@
-// A host worker decodes buffered PCM16 mono utterances offline with Sherpa
-// ONNX. Models download to ~/.traycer/models/stt/ before the mic appears.
+// For host dictation, a worker decodes buffered PCM16 mono audio offline
+// with Sherpa ONNX. The mic requires a ready engine and model.
 // Keep these schemas browser-safe by importing only zod and protocol modules.
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";

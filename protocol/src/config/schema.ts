@@ -157,8 +157,9 @@ export type VisualizationConfig = z.infer<
  * Terminal interface (`./session-name-template`). Read at the launch that
  * creates the session, so a change applies to sessions started after it.
  *
- * Read and write separately to isolate naming from unrelated errors.
- * Top-level passthrough preserves the block across other writes.
+ * The synchronous launch reader isolates naming from unrelated schema
+ * errors. Settings reads and writes use the full config, whose top-level
+ * passthrough preserves this block.
  */
 export const sessionNamesOnlyConfigSchema = lazySchema(() =>
   z.object({
@@ -226,8 +227,9 @@ export type WorktreeRecoveryConfig = z.infer<
  * block existed, and turning it on installs software and grants agents the
  * device, so an absent block must never read as on.
  *
- * Read and write separately to isolate the gate from unrelated errors.
- * Top-level passthrough preserves the block across other writes.
+ * The synchronous simulator gate validates this block in isolation.
+ * Settings reads and writes use the full config, whose top-level
+ * passthrough preserves this block.
  */
 export const SIMULATOR_CONFIG_DEFAULT = {
   enabled: false,
@@ -288,9 +290,9 @@ export function clampCatalogProbeTimeoutSeconds(seconds: number): number {
 /**
  * The `catalog` block in `~/.traycer/cli/config.json`: how long the host waits
  * for a provider to list its models or commands - the value every provider
- * shares unless it has its own in `catalogOverrides`. Any positive integer
- * parses; the range is applied by `clampCatalogProbeTimeoutSeconds` on read
- * and enforced by the host on write.
+ * shares unless it has its own in `catalogOverrides`. The schema requires
+ * a positive integer. `clampCatalogProbeTimeoutSeconds` applies the range
+ * on read, and the host enforces it on write.
  *
  * Keep this shape fixed. An older writer that recognizes this schema
  * knows this block, so it STRIPS any key added inside it on its next write;

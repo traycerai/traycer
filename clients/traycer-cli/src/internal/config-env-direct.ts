@@ -1,8 +1,8 @@
-// Signed-in commands (including Desktop and agents) save environment variables
-// and shell selection at authn. Environment hosts refuse direct changes.
-// Local and never-enrolled computers use the host or shared file. Managed
-// machines write only through the host using its credential. Team hosts refuse
-// saves regardless of caller. Signed-out computers require sign-in.
+// Signed-in commands (including Desktop and agents) save an environment's
+// variables and shell selection at authn. Environment hosts refuse direct
+// changes. Local and never-enrolled computers use the host or shared file.
+// Managed machines write through the host. Refuse saves on team hosts.
+// Signed-out users need to sign in to save.
 import { readdir, readFile } from "node:fs/promises";
 import {
   defaultShellArgs,
@@ -572,11 +572,11 @@ async function handOver(signIn: SignIn, environmentId: string): Promise<void> {
  * Check team ownership before writing, using host credentials when authn
  * cannot decide. This guards the command path only. Agents run as the same
  * system user and can read the sign-in file. Managed hosts take a null sign-in.
- * Hand accepted environment changes (even partial deletes) to the running
- * host. Local saves try the host before the file. If authn is unreachable
- * before a change, only a running host may resolve unknown placement, even
- * for Desktop or agents. It saves locally or refuses in an environment.
- * Keep the error for known environments, required placement or no host answer.
+ * Try to notify the host of accepted environment changes and partial deletes.
+ * Desktop and agents can bypass the host for local saves. When authn is
+ * unreachable before a change, only a running host may resolve unknown
+ * placement, even for those callers. Keep the error for known environments,
+ * required placement or no host answer.
  */
 export async function saveConfig<T>(save: {
   readonly refuseWhenPlacementUnread: boolean;

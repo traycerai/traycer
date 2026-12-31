@@ -3170,8 +3170,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     it(
       "debounce coalesces a burst of external writes into one emit",
       async () => {
-        // Deliver events manually and fake only debounce timers so slow I/O
-        // cannot split the burst across windows. Writes need real mtimes.
+        // Deliver events manually and fake setTimeout and clearTimeout so
+        // slow I/O cannot split the burst. File timestamps stay real.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const watchListeners: Array<
           (event: string, filename: string | Buffer | null) => void

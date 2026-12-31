@@ -290,7 +290,7 @@ function construct(standIn: object, construction: Construction): void {
           Reflect.apply(hook, undefined, []);
         }
       }
-      // Match new by releasing deferred hooks and finally locking _zod.
+      // Clear the deferred hooks as `new` does.
       Reflect.set(ownInternals, "deferred", undefined);
     }
     // `new` hands the finished instance to the global post-processor last

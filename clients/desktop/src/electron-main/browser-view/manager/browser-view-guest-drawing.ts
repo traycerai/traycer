@@ -65,12 +65,12 @@ interface Releasable {
 /**
  * Keep an unseen guest drawing without showing it. Move it out of the
  * renderer's parked position, suspend guest throttling and keep its window
- * compositing even when covered, minimised, on another Space or locked. Remote
- * capture holds all three throughout. Screenshots and frame-aligned input hold
- * them for one command. Release throttling first, then guest and window
- * drawing, then reset the guest via `browser-view-guest-rest.ts` on the final
- * hand-back. A hidden window stops drawing on final release in
- * `windows/background-rendering.ts`.
+ * compositing even when covered, minimised, on another Space or locked.
+ * Remote capture holds all three throughout. For screenshots and frame-aligned
+ * input, release when the command ends or the drawing deadline expires.
+ * Release throttling first, then guest and window drawing. Reset the guest on
+ * final hand-back via `browser-view-guest-rest.ts`. A hidden window stops
+ * drawing on final release in `windows/background-rendering.ts`.
  */
 export class BrowserViewGuestDrawingHolds {
   constructor(private readonly options: BrowserViewGuestDrawingOptions) {}

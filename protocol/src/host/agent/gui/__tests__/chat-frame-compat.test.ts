@@ -2453,8 +2453,8 @@ describe("chat-event metadata projection", () => {
   });
 
   it("removes the host's two COMPANION metadata facts, not just the two protocol declared", () => {
-    // On interview.errored, both acceptance and repair diagnostics carry
-    // settlementId, which must stay private from pre-1.7 peers.
+    // Both companion fields on interview.errored carry settlementId.
+    // Strip both for peers predating the 1.7 settlement format.
     const event = chatEventWith("e-errored", 30, "interview.errored", {
       // The legacy fields a 1.4-1.6 peer has always received. They must NOT
       // move: the companion events write `code` beside the envelope, and

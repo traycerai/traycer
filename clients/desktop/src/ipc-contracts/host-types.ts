@@ -80,9 +80,8 @@ export type DesktopHostListFetchResult = { readonly joined?: true } & (
 );
 
 /**
- * Main polls `GET /api/v3/hosts` once per interval for all windows.
- * The selection authority's fleet port projects only IDs. Leases require
- * transport evidence and cannot be inferred from registry rows.
+ * Main shares a registry poll across windows. The fleet port projects host IDs,
+ * kind, team ownership and route. Leases still require transport evidence.
  *
  * `identityKey` is the signed-in user id captured when the FETCH STARTED, and
  * it is the whole fence. A renderer compares it against its own auth context

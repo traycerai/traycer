@@ -77,11 +77,9 @@ export async function fetchWithGitHubReleaseAuth(
 }
 
 /**
- * GitHub uses 403 for both permission failures and rate limits. A permission
- * failure requires discarding the lease and prompting for authentication, while
- * a rate limit must keep the same token so the caller can retry. GitHub signals
- * a primary limit with `x-ratelimit-remaining: 0` and a secondary one with
- * `retry-after`.
+ * For an authorized 403, treat retry-after or x-ratelimit-remaining: 0 as
+ * rate-limit signals. Return the response so the caller can retry without
+ * discarding a working lease or prompting for authentication.
  */
 export function isRateLimited(response: Response): boolean {
   if (response.headers.has("retry-after")) return true;

@@ -15,10 +15,9 @@ import {
 } from "@traycer/protocol/host-transport/bulk-send-window";
 
 /**
- * Queue logical messages. Pull one frame at a time, assigning its stream
- * sequence then. Always check interactive work before bulk. Only bulk
- * spends session credits, including bodies over 1 MiB that the source
- * promotes to bulk regardless of stream class.
+ * Queue logical messages and assign sequence numbers as frames are pulled.
+ * After resends, check interactive work before bulk. Only queued bulk spends
+ * session credits, including bodies over 1 MiB regardless of stream class.
  *
  * Keep FIFO per stream across both queues. Interleaving messages on a
  * stream corrupts reassembly, so skip work behind an earlier message even
@@ -168,11 +167,10 @@ export class PriorityScheduler {
    * next exchange recomputes the gap from the ledger.
    *
    * Before initial attach acknowledgement, host_attached can simply
-   * {@link resume} a paused queue. A resumable session keeps its Noise
-   * channel and uses {@link resumeAfterResend}. Without negotiated resume,
-   * a host reattach means the Noise responder is gone. When rebuilding,
-   * {@link stop} drops held work for the higher layer to send again after
-   * the handshake.
+   * {@link resume} a paused queue. A successful resume keeps the Noise
+   * channel and uses {@link resumeAfterResend}. Otherwise the responder
+   * may have lost state, so rebuilding calls {@link stop} to drop work
+   * for the higher layer to send again after the handshake.
    */
   pause(): void {
     this.paused = true;

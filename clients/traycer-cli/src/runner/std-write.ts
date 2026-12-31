@@ -23,8 +23,8 @@ const MAX_SYNC_WRITE_RETRIES = 1_000;
 
 /**
  * `traycer host start` exits directly (see runner/exit.ts) without awaiting
- * flushStdio(). Write synchronously so even the incumbent-declined and
- * invalid-probe paths deliver the banner or JSON event before exiting.
+ * flushStdio(). Try the banner or JSON event synchronously so a quick exit
+ * cannot leave it queued.
  */
 export function writeStdoutSync(chunk: Buffer): void {
   let written = 0;
@@ -60,9 +60,9 @@ const guardedStreams = new WeakSet<NodeJS.WriteStream>();
 const stdoutReaderClosedController = new AbortController();
 
 /**
- * On stdout EPIPE, streaming commands such as `host logs --follow` run
- * interrupt cleanup and exit 0. One-shot commands keep their own exit code
- * so a reader disconnect cannot interrupt `host update` mid-swap.
+ * On stdout EPIPE, `host logs --follow` runs interrupt cleanup and exits 0.
+ * One-shot commands keep their own exit code so a reader disconnect cannot
+ * interrupt `host update` mid-swap.
  */
 export function stdoutReaderClosed(): AbortSignal {
   return stdoutReaderClosedController.signal;

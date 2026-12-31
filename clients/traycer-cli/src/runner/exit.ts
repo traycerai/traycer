@@ -17,9 +17,10 @@ import { flushStdio } from "./std-write";
 // Record the code and arm the watchdog before the first await in finishAndExit.
 // Even teardown can hang, so each blocking step also needs its own timeout.
 
-// Stdio (10s), Sentry (2s) and dispatcher close and destroy (1s each) allow
-// 14s total, leaving 1s before the 15s watchdog and well below Desktop’s 45s
-// timeout. After a fatal, the watchdog bounds any lingering dispatcher sockets.
+// Keep the watchdog above the combined timeouts for stdio (10s), Sentry
+// (2s) and dispatcher close and destroy (1s each). Desktop's 45s JSON
+// timeout covers the command too. After a fatal, the watchdog bounds
+// lingering dispatcher sockets.
 export const DRAIN_WATCHDOG_MS = 15_000;
 
 const SENTRY_CLOSE_TIMEOUT_MS = 2_000;

@@ -29,9 +29,9 @@ import {
  * major per method - narrowed to the majors `served` says this peer can
  * actually handle.
  *
- * Require an explicit serving policy so peers cannot accidentally claim every
- * installed major. Use {@link SERVES_EVERY_INSTALLED_MAJOR} when all installed
- * majors are supported.
+ * Require the serving policy explicitly. Omitting a method from it offers all
+ * installed majors for that method. Use {@link SERVES_EVERY_INSTALLED_MAJOR} to
+ * do this for the whole registry.
  */
 export function buildStreamManifest(
   registry: VersionedStreamRpcRegistry,
@@ -173,8 +173,8 @@ function checkStreamCompatibilityForMethods(
 /**
  * Whether our own registry installs `minor` on `method`'s `major` line.
  *
- * Both bridge paths must check the exact minor so a removed contract cannot
- * pass release checks just because its major remains installed.
+ * When bridging to the peer's canonical minor, check that exact contract. A
+ * major alone cannot prove a released minor is still installed.
  */
 function lineInstallsMinor(
   registry: VersionedStreamRpcRegistry,

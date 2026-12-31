@@ -12,8 +12,8 @@ export type SchemaVersion = {
 
 // Single source of truth for the wire error codes. The type is derived from
 // this array so adding a code here automatically widens `RpcErrorCode` and is
-// recognized by `isRpcErrorCode`. Older peers narrow unknown wire codes to
-// `RPC_ERROR` while keeping the status and message.
+// recognized by `isRpcErrorCode`. `HostRpcError.fromWireEnvelope` maps
+// unknown codes to `RPC_ERROR` and keeps the message.
 export const RPC_ERROR_CODES = [
   "RPC_ERROR",
   "DOWNGRADE_UNSUPPORTED",
@@ -167,8 +167,9 @@ export const RPC_ERROR_CODES = [
   "MESSAGE_TOO_LARGE",
   // ─── Share-gate refusal taxonomy (s5-share-error-taxonomy) ──────────────
   //
-  // Encode every `EpicShareRefusal` from `host/epic/share-refusal.ts`,
-  // including the generic refusal, so none falls through to a 500.
+  // Encode every `EpicShareRefusal`, including the generic refusal, as a 4xx
+  // response. Clients map unknown codes to `RPC_ERROR` without parsing message
+  // prefixes.
   //
   // One code per USER-DISTINGUISHABLE refusal, because the code is the only
   // typed channel on the response error envelope (`{ code, message }`) and the
@@ -246,8 +247,9 @@ export const RPC_ERROR_CODES = [
   // REPLAYS the cached outcome instead, which is the whole point of the
   // cache; reaching this code means the two calls genuinely differ.
   //
-  // Use `IDEMPOTENCY_KEY_REUSE_MESSAGE_FRAGMENT` (`ws-protocol.ts`) only
-  // as a fallback for hosts predating this code.
+  // The GUI checks the code first, then falls back to the message for older
+  // hosts. Keep `IDEMPOTENCY_KEY_REUSE_MESSAGE_FRAGMENT` in the response
+  // so older clients can recognize the conflict too.
   "IDEMPOTENCY_KEY_REUSE",
   // The host machine ran out of disk space (or its disk quota) while serving
   // the request. Its own code because the only useful next step, freeing
@@ -358,8 +360,8 @@ export const RPC_ERROR_CODES = [
   // to a question someone else had already settled. Nothing was written. The
   // settlement that beat it reaches the client on the chat's stream, which
   // nothing orders against this reply, so the card waits for it rather than
-  // say the send failed: sending again would be refused again.
-  // Older hosts refuse an already settled answer with RPC_ERROR.
+  // say the send failed: sending again would be refused again. Additive, as
+  // above: a host that predates it refuses with RPC_ERROR.
   "E_BOT_QUESTION_ALREADY_SETTLED",
   // `bot.conversation.send` named the message it replies to (`replyTo`) for a
   // bot whose bound host has not said it takes it (`BOT_HOST_TAKES_REPLIES`):

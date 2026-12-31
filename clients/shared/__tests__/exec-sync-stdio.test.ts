@@ -8,10 +8,9 @@ import {
   type ExecSyncStdioRepoScanResult,
 } from "./exec-sync-stdio-checker";
 
-// Capture or discard stderr from production `execFileSync`, `execSync` and
-// `spawnSync` calls so raw child errors (such as PowerShell diagnostics)
-// stay out of the CLI's stderr. The exact count makes changes in scan
-// coverage visible even when the scan reports no violations.
+// Capture or discard stderr for the synchronous calls in scope so child
+// diagnostics stay out of the CLI's stderr. Count sites so an empty scan
+// cannot pass as clean.
 //
 // Resolved from the test file's OWN location (never `process.cwd()`), so the
 // gate scans the same tree whichever directory `vitest` happens to be

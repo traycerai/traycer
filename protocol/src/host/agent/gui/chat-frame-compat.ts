@@ -204,8 +204,8 @@ const CHAT_SUBSCRIBE_AUTO_MODE_MINOR = 13;
  * The minor whose bundled `row-order.ts` first projects an auto-mode judge
  * notice row ({@link autoJudgeNoticeRowSource}).
  *
- * Peers on 1.13–1.15 understand `auto` and its durable event but lack the row
- * projection introduced in 1.16.
+ * Peers on 1.13–1.15 support `auto` but cannot draw the judge notice
+ * row for a `permission.blocked` event until 1.16.
  */
 const CHAT_SUBSCRIBE_AUTO_JUDGE_NOTICE_MINOR = 16;
 
@@ -301,11 +301,10 @@ export function supportsAutoPermissionMode(
  *
  * ## Why a row needs a floor at all, when the event that backs it does not
  *
- * Older clients can decode an ordinary event such as `approval.denied` with
- * judge metadata yet lack the code to draw its row. Windowed clients enumerate
- * rows locally. The skeleton has opaque row ids and `loadRange` uses ordinals.
- * A missing row silently leaves an id unfilled and the client requests the
- * range again.
+ * A client can decode an `approval.denied` event yet lack the code to
+ * draw its judge row. Windowed clients build rows locally, but the
+ * skeleton gives only opaque row ids and `loadRange` uses ordinals.
+ * A missing row can leave an id unfilled and trigger repeated reads.
  *
  * ## Why a FLOOR rather than projecting the row out
  *
@@ -389,8 +388,9 @@ function carriesAutoPermissionMode(frame: ChatSubscribeClientFrame): boolean {
 /**
  * Whether the negotiated line can decode the `1.7` interview action fields.
  *
- * Treat an unresolved handshake as incapable. Newer hosts default omitted
- * fields, but a 1.6 host silently loses Skip intent and records a plain error.
+ * Treat an unresolved handshake as incapable. Newer hosts can default
+ * omitted fields. Sending Skip to a 1.6 host would lose that intent and
+ * leave a plain error.
  */
 export function supportsInterviewSettlementActions(
   negotiated: SchemaVersion | null,
@@ -1228,8 +1228,9 @@ function projectSnapshot(
 /**
  * Encode a live SERVER frame for the line the subscriber negotiated.
  *
- * Keep the host downgrade beside the frozen schemas. Explicitly project before
- * sending, even if a receiver strips unknown fields.
+ * Keep projection beside the frozen schemas. A receiver may strip unknown
+ * keys, so a successful parse alone cannot show that the host sent only
+ * fields the negotiated version supports.
  *
  * Cover snapshot interview blocks and durable event metadata, appended events,
  * both interview deltas and the answered and errored lifecycle frames. Project
@@ -1612,8 +1613,8 @@ export const CHAT_SUBSCRIBE_CHECKPOINT_ARTIFACT_KINDS_MINOR = 33;
  * answers (`tool_call.quotedPersonMessage`), on rows and on
  * `tool_call.completed`; the host deletes the key below it.
  *
- * Introduced in 1.52. Once a released host speaks 1.52, new fields require
- * a new minor, projection for older peers and a `COMPATIBILITY.md` entry.
+ * Introduced in 1.52. After release, extend this stamp in a new minor,
+ * project it for older peers and document it in `COMPATIBILITY.md`.
  */
 export const CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR = 52;
 

@@ -12,7 +12,7 @@ export interface ProgressEvent {
   readonly bytes: number | null;
   readonly totalBytes: number | null;
   readonly message: string | null;
-  // Monotonic per stage. Count only completed units, never timer ticks.
+  // Monotonic per stage. Count entries seen, never timer ticks.
   // Desktop relies on this to detect stalled extraction without byte counts.
   // Use null when there is no discrete unit to count.
   readonly workUnits: number | null;

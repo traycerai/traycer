@@ -2328,13 +2328,11 @@ describe("chat.subscribe registry membership", () => {
   it("registers the latest windowed chat.subscribe minor", () => {
     const entry = hostStreamRpcRegistry["chat.subscribe"];
     expect(entry).toBeDefined();
-    // Peers negotiate the highest shared minor. Every contract from 1.8 onward
-    // must stay windowed or a newer minor can silently switch capable peers
-    // back to full snapshots. Check both the registry ceiling and the frame
-    // shape there.
+    // Peers negotiate the highest shared minor. Keep contracts from 1.8
+    // onward windowed so a new minor cannot switch capable peers back to
+    // full snapshots. Check both the registry ceiling and the frame shape.
     // Older decoders can ignore optional fields such as 1.16's approval
-    // tier. The host must project unsupported variants, e.g. send a plain
-    // user row for a Slack message to peers below 1.43.
+    // tier. Project Slack messages to plain user rows below 1.43.
     expect(entry[1].latestMinor).toBe(83);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);

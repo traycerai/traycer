@@ -36,9 +36,8 @@ export const providersChangedClientFrameSchema = lazySchema(() =>
 );
 
 /**
- * Peers on 1.0 strictly decode the 20 provider IDs in V80. Streams have no
- * downgrade bridge, so omit invalidations for unknown IDs. Those peers
- * have no state for the omitted providers.
+ * The 1.0 wire only supports the 20 provider IDs in V80. Streams have no
+ * downgrade bridge. Omit invalidations that a 1.0 peer cannot decode.
  */
 export const providersChangedServerFrameSchemaPreAntigravity = lazySchema(() =>
   z.discriminatedUnion("kind", [

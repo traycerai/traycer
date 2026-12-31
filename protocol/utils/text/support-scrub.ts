@@ -1,10 +1,9 @@
 import { redactSensitiveText, SENSITIVE_KEY_PATTERN } from "./redaction";
 
 /**
- * At serialization, the support scrubber processes every private string,
- * log tail, local diagnostic bundle,
- * and derived title before any of it can leave the machine (Sentry, the
- * local diagnostic bundle file, or the public GitHub draft).
+ * Support senders scrub report text, log tails, diagnostic fields
+ * and derived titles before serialization for Sentry, local diagnostic
+ * bundles and public GitHub drafts.
  *
  * It lives in the protocol package because two senders use it: the desktop's
  * "Report an issue" and the host's agent-feedback diagnostics. Both ship the

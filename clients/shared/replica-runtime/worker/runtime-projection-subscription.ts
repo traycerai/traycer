@@ -1,10 +1,9 @@
 /**
- * Accept only increasing revisions on the main thread. Replaying a whole
- * slice silently rolls the UI back to a consistent but stale state. Even a
- * test fixture overriding one field can be overwritten by the next publish.
- * After the revision check, the composition root reassembles large list
- * changes in `accept` and throws if the start is missing. It owns narrowing
- * so the boundary stays in sync with the store's slice type.
+ * Accept only increasing revisions on main. An old slice can silently
+ * roll back the UI, and the next publication can overwrite a fixture's
+ * field override. The spawner rebuilds tables before this check and
+ * reports a fatal error if a patch lacks its base. The caller narrows
+ * the decoded value in accept so the check tracks the store's slice type.
  */
 
 export interface RuntimeProjectionHandlers<TProjection> {

@@ -968,9 +968,9 @@ export type ListHarnessModelsResponse = z.infer<
  *
  * `surface` lets a caller route to the right per-agent UI (e.g. a GUI chat
  * interface vs a TUI terminal interface) without a second round-trip.
- * `isLocal` is the host's authoritative answer to "did I mint this
- * session?" - `hostId` equals the responding host's id. See `agent.sendMessage`
- * for delivery to agents on other hosts.
+ * `isLocal` reflects whether the caller can reach the agent locally.
+ * A matching `hostId` alone is insufficient. See `agent.sendMessage` for
+ * cross-host delivery.
  */
 const releasedAgentSummarySchema = lazySchema(() =>
   z.object({
@@ -1075,8 +1075,8 @@ export type AgentSummaryV91 = z.infer<typeof agentSummarySchemaV91>;
 
 // ── `agent.list@9.1`: is a silent peer asleep, or over? ────────────────────
 //
-// `active` reports current execution. An idle-reaped session resumes on
-// the next message, so inactivity alone does not imply the agent is gone.
+// `active` reports work observed on this host. Remote rows report false.
+// An idle-reaped session can resume on the next message.
 //
 // Two plain added keys, so a `@9.0` caller's schema strips them and the
 // downgrade bridges keep working unchanged - each reparses through a frozen

@@ -123,8 +123,7 @@ const byteLengthSchema = lazySchema(() => z.number().int().nonnegative());
  *
  * ## Why it is admissible under "no field derived from a body that can grow"
  *
- * Like `byteLength`, the digest stays bounded regardless of body size.
- * See `finishContentFingerprint` for its fixed width.
+ * The digest stays bounded as the body grows. See finishContentFingerprint.
  *
  * ## Not a contract, and not an identity
  *

@@ -20,8 +20,8 @@ import {
 import { serviceLabelFor } from "../../label";
 import { vi } from "vitest";
 
-// A disabled task cannot spawn a child. Withdraw the edge before cleanup
-// so losing mutation authority there never starts a wait for that child.
+// If creation leaves the task disabled, withdraw any published spawn edge
+// before cleanup so lost authority cannot leave a wait for a child.
 
 vi.mock("../../../store/paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../store/paths")>();

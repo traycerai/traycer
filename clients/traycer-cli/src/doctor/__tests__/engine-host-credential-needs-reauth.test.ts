@@ -15,9 +15,9 @@ vi.mock("../systemd-health", async (importOriginal) => ({
   probeLinuxSystemdHealth: async () => [],
 }));
 
-// The fixture installs a host with a stopped service and no PID record.
-// The on-disk marker is the durable evidence of a rejected delegated
-// credential even when a connected client can supply a fallback bearer.
+// The fixture mocks an installed host with a stopped service and no PID.
+// The on-disk marker records a rejected delegated credential even when
+// a connected client can supply a fallback bearer.
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
 const osHome = vi.hoisted(() => ({ current: "" }));
@@ -278,8 +278,9 @@ describe("runDoctor host credential needs-reauth", () => {
   });
 
   it("reads the DELEGATED credential, not the device-bound one of the other lineage", async () => {
-    // Only auth/credentials.json counts. An unprovisioned host may have
-    // just jwks.json there even with device credentials under identity/.
+    // Only auth/credentials.json counts toward credentialFilePresent.
+    // An unprovisioned host may have just jwks.json under auth/ even
+    // with device credentials under identity/.
     stageHealthyHostMocks();
     writeRealBoxCredentialLayout();
     writeNeedsReauthMarker({

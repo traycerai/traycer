@@ -44,8 +44,8 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
-// Ownership probes run under cli-lock. A hung lsof or netstat would block
-// every host mutation because the live holder's lock cannot be broken.
+// Bound lsof and netstat in the free-port commands. A hung probe would
+// keep a live holder blocking other mutations that need the same CLI lock.
 // This forces a REAL TERM-ignoring probe binary (not a mocked error shape)
 // to hang past the bound, proving the SIGKILL escalation rather than merely
 // `execFile`'s soft SIGTERM timeout wiring.

@@ -181,8 +181,9 @@ export interface ApplyHostOptions {
    * it, and each is a durable write the attempt executor must land before
    * the next irreversible step.
    *
-   * Both announcements precede the cooperative stop. A denial skips both
-   * swap barriers.
+   * `onWillCommitStaged` precedes lifecycle creation. The disruption
+   * callback's timing depends on the stop path. A rejected stop skips both
+   * swap hooks.
    * `--no-service` builds no lifecycle at all and reaches neither barrier.
    * Callers driving no attempt record pass `NO_INSTALL_PHASE_HOOKS`.
    */

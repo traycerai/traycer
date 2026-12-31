@@ -99,10 +99,9 @@ export function artifactTombstoneRowId(artifactId: string): string {
 }
 
 /**
- * Thread ids are unique per artifact. JSON preserves the pair even when either
- * id contains a colon. Joining with a colon could alias two threads, letting
- * one overwrite the other or permanently suppress it on removal. Callers only
- * construct and compare keys, so the encoding can change.
+ * Thread IDs are unique per artifact. Encode the pair as JSON because either
+ * ID can contain a colon. A collision could overwrite another thread or
+ * suppress it until the replica forgets the removal.
  */
 export function commentThreadRowId(
   artifactId: string,
@@ -120,8 +119,8 @@ export function commentThreadRowId(
 export const EPIC_META_ROW_ID = "epic-meta";
 
 /**
- * The persisted tombstone identifies neither actor nor cause. Use a fixed
- * adapter reason to avoid presenting invented attribution as a wire fact.
+ * Use a fixed reason for removing the live row. The separate tombstone row
+ * can carry optional attribution such as `removedBy`.
  */
 export const ARTIFACT_TOMBSTONE_REMOVE_REASON = "records-lane-tombstone";
 

@@ -13,12 +13,11 @@ import {
 } from "vitest";
 import type { CommandContext } from "../../runner/runner";
 
-// Desktop restart must refuse a live terminal-owned host before calling
-// the busy probe or the service controller. Check both effects and the code.
+// Desktop restart must refuse a live terminal-owned host before probing
+// for busy work or stopping the service. Check both effects and the code.
 //
-// Mock `homedir()` because a partial `store/paths` mock would leave sibling
-// helpers pointing at the real `~/.traycer`. Reset modules after redirecting
-// HOME because paths bind at import, then verify `hostHomeDir()` itself.
+// Mock `homedir()` so sibling path helpers use the same private home.
+// After resetting modules, verify `hostHomeDir()` resolves inside it.
 //
 // "Live foreground run": real `supervisor.json` / `supervisor-run.json`
 // records naming THIS TEST PROCESS's own pid and its own start identity, so

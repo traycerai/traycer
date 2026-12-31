@@ -161,7 +161,7 @@
  *
  * ## The durability legs ride on this lane, not on a sibling
  *
- * The status lane shares durability, pauseReason, promotionState,
+ * From @1.1 the status lane shares durability, pauseReason, promotionState,
  * localProtection and freshness with epic.subscribe@1.6. Without these,
  * clients can mistake an unpromoted local epic for a healthy cloud copy.
  *
@@ -1413,8 +1413,8 @@ function epicStatusFrameBelowChatMigration(
 /**
  * `ping` and nothing else.
  *
- * Use the epic.retryMigration unary because retry needs a reply and stream
- * frames are fire-and-forget.
+ * Use the epic.retryMigration unary for an acceptance reply. The status
+ * stream carries progress.
  */
 export const epicStatusSubscribeClientFrameSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("kind", [

@@ -240,7 +240,7 @@ const mocks = vi.hoisted(() => ({
   // with a refusal is indistinguishable from one that only ever refused -
   // and those are very different answers to the host that is waiting on it.
   ackWrites: [] as string[],
-  // Model an enabled service unless a test disables it.
+  // Default to an enabled Windows task owned by the caller.
   ownServiceDisabled: vi.fn(),
   // R5 §46f: a not-owned task's admission evidence, read from `pid.json`
   // through `readHostPidMetadataEvidence` (a cli-v1.3.0 supervisor writes
@@ -2705,7 +2705,8 @@ describe("runHostUpdate - bound intents", () => {
     const outcome = await runUpdate({
       intent: "continue",
       expectAttempt: attemptId,
-      // The confirmed generation must match the record on disk.
+      // A generation mismatch means the confirmation is stale even when
+      // the attempt id and sequence still match.
       expectGeneration: String(parked.generation + 1),
       expectSequence: String(parked.sequence),
       versionRequest: "2.0.0",
@@ -3817,8 +3818,8 @@ describe("runHostUpdate - bound intents", () => {
     expect(phaseTrace()).toEqual(["preparing", "restarting", "verifying"]);
   });
 
-  // The claim fixes the authorized target for the entire attempt. A replaced
-  // stage must leave the marker pointing at that original target.
+  // Resuming a park must refuse a stage for a different version and keep
+  // the marker on the attempt's authorized target.
   it("a resumed park whose stage another actor REPLACED with a higher version refuses rather than re-pointing at it", async () => {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
@@ -6430,10 +6431,9 @@ describe("ported: update-progress marker (T16)", () => {
   });
 
   it("Q11 control: a GENUINE verification timeout still stamps `failed`", async () => {
-    // A real verification timeout must still call writer.fail. The marker
-    // is the only signal a 1.2.x host shows for a broken update. The health
-    // arm stamps before throwing, so this test cannot catch an overly broad
-    // Q11 exemption in writeFailure. The marker-cause tests cover that.
+    // A real verification timeout must still call writer.fail. Verification
+    // stamps the failure before throwing, so this case cannot detect an
+    // overly broad exemption in writeFailure.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     mocks.observeAttemptRecoveryEvidence.mockImplementation(async () => {
@@ -6614,8 +6614,8 @@ describe("ported: update-progress marker (T16)", () => {
   });
 
   it("build metadata is artifact identity: a host observed at 2.0.0+build.7 does NOT satisfy an announced 2.0.0 - the lost download is stamped, not withdrawn", async () => {
-    // Withdraw failure only when another actor delivered the exact artifact.
-    // Version precedence ignores build metadata and cannot prove delivery.
+    // Before disruption, withdraw this failed download's marker only if
+    // the exact target is running. Version ordering ignores build metadata.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     mocks.downloadAndStageHostInSegment.mockImplementation(async () => {
@@ -7960,12 +7960,9 @@ describe("acceptance: cells with no legacy ancestor", () => {
   });
 
   it("Q24: a no-op plan at an ACTIVE record's own target resumes it, never releases", async () => {
-    // selectClaim must check for the same target before releasing a no-op.
-    // The host reconciler dispatches `--version <running>`, a no-op plan
-    // whose target lets the CLI resume an interrupted attempt at that
-    // version. Reversing the checks would silently release `nothing-to-do`.
-    // The record would never move, leaving Q17's latch armed to dispatch
-    // the same request again.
+    // For an install request, selectClaim must check for the same target
+    // before releasing a no-op. Otherwise the CLI returns `nothing-to-do`
+    // and leaves the interrupted attempt at `restarting`.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     const crashed = await crashAtRestarting("2.0.0");
@@ -8340,9 +8337,9 @@ describe("acceptance: cells with no legacy ancestor", () => {
   });
 
   it("Q26: the shell's summary for a no-op that also closed a stale attempt is still the no-op line (third site, cold review C)", async () => {
-    // Only the shell renders humanSummary. Comparing the raw reason with
-    // `nothing-to-do` would make a successful no-op with the stale-attempt
-    // suffix read like a failure.
+    // Exercise humanSummary through the command. Comparing the raw reason
+    // with `nothing-to-do` would make a successful no-op with the stale
+    // attempt suffix read like a failure.
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
     const crashed = await crashAtRestarting("2.0.0");
@@ -8607,7 +8604,8 @@ describe("acceptance: cells with no legacy ancestor", () => {
     world.runningVersion = null;
     mocks.writes.length = 0;
 
-    // Use a different id to check the refusal for a missing attempt.
+    // Name a different attempt. The requested id is missing even though
+    // the interrupted record is still on disk.
     await expect(
       runUpdate({
         intent: "continue",

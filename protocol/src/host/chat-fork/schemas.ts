@@ -19,8 +19,8 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * ## `get` is a READ, and the only RPC here
  *
- * The host submits its deterministic decision through the server's resolve
- * transaction at detection. Clients only read the episode.
+ * Clients only read the episode. The host can submit its decision to the
+ * server once it knows the current repair epoch and has a filed report.
  *
  * What survives is the read: an open episode is a real, observable host state
  * (it is what drives the per-chat `pendingFork` indicator) for the seconds
@@ -96,8 +96,9 @@ export const chatForkChatNoticeSchema = lazySchema(() =>
      */
     repairEpoch: z.number().int().nonnegative(),
     /**
-     * The server matches the submitted decision to this host-issued
-     * occurrence id. Never display it.
+     * Mirror the host-issued occurrence id from the event. The server
+     * uses it to match a decision to this fork. The renderer does not
+     * display it.
      */
     forkOccurrenceId: z.string().min(1),
   }),

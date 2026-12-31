@@ -589,9 +589,9 @@ export function createSessionRegistry<TSession>(
   }
 
   /**
-   * Start a full warm window. In `expireIfIdle`, early fires use only the
-   * remaining window. Active work rechecks after at most one TTL, capped
-   * at the remaining deferral time.
+   * Start a full warm window. Early fires use the remainder. For active
+   * work with a deferral cap, schedule the next check for the shorter of
+   * one TTL and the time left before that cap.
    */
   function armFreshIdleWindow(entry: RegistryEntry<TSession>): void {
     const ttlMs = policy.idleTtlMs;

@@ -57,8 +57,8 @@ beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-identity-test-"));
   osHome.current = workHome;
   restoreHome = useHome(workHome);
-  // A dev slot moves hostHomeDir to host/dev-runs/<slot>. Clear it unless
-  // a test explicitly sets a slot.
+  // A dev slot moves hostHomeDir("dev") to host/dev-runs/<slot>.
+  // Clear the inherited slot first. Slot tests set their own.
   delete process.env.DEV_DESKTOP_SLOT;
   vi.resetModules();
 });
@@ -443,7 +443,7 @@ describe("runDoctor host identity needs-reauth", () => {
 });
 
 // In dev, a missing default marker is inconclusive if the pool contains
-// directories or symlinks, or if the pool root cannot be inspected.
+// directories or symlinks, or listing it fails for a reason other than ENOENT.
 describe("runDoctor identity-home scope", () => {
   it("stays silent on a dev machine with no identity pool", async () => {
     stageHostNotRunning("dev");
@@ -592,8 +592,8 @@ describe("runDoctor identity-home scope", () => {
   });
 });
 
-// Filesystem failures need permission or path advice. They cannot establish
-// whether coordination paused or which identity home the host selected.
+// If doctor cannot search the identity directory, give filesystem advice.
+// It cannot tell whether the identity is paused or which home was used.
 describe("runDoctor when the host identity directory cannot be inspected", () => {
   it("does NOT claim the identity is paused, and does not report clean either", async () => {
     // A regular FILE where the identity directory belongs: reads under it fail
@@ -621,7 +621,7 @@ describe("runDoctor when the host identity directory cannot be inspected", () =>
   });
 
   it("answers for the directory even where the caption would not apply", async () => {
-    // The scope caption's environment gate must never hide filesystem errors.
+    // Even without a dev pool, report an inaccessible identity directory.
     stageHostNotRunning("dev");
     mkdirSync(join(workHome, ".traycer", "host", "dev"), { recursive: true });
     writeFileSync(identityDir("dev"), "not a directory");

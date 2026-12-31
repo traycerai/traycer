@@ -3726,8 +3726,8 @@ export const hostNotificationsCloudFeedSubscribeV10 = defineStreamRpcContract({
 
 /**
  * Cloud feed `@1.1` uses the V22 entry union for `host.operation.finished`
- * and parked-browser notifications. Keep V10 frozen. Its parser treats
- * unknown kinds as connection corruption.
+ * and parked-browser notifications. Keep V10 frozen because an unknown
+ * entry kind fails parsing of the entire snapshot.
  *
  * The V11 parser reads both V10 and V11 frames. The host filters rows with
  * `visibleHostNotificationKinds` for the negotiated version.

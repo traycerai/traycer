@@ -37,12 +37,10 @@ export class HostRecoveryTaskNotOwnedError extends Error {
 }
 
 // Keep recovery classification testable without booting Electron. User removal
-// returns cleanly, whereas an unowned Scheduled Task must throw
-// `HostRecoveryTaskNotOwnedError` so the monitor retires for the session
-// instead of reading a return as recovery success and spawning a refused CLI
-// every tick. Lock contention (`E_CLI_LOCK_BUSY`) throws
-// `HostRecoveryDeferredError` to keep monitor retry ownership after snapshot
-// demotion without logging a failed restart.
+// returns cleanly. An unowned task retires automatic recovery for the session.
+// For a terminal run, the monitor waits while the identified supervisor lives.
+// Lock contention keeps retries pending after snapshot demotion without
+// logging a failed restart.
 export async function respawnIfDown(
   hostController: IpcHostController,
 ): Promise<void> {

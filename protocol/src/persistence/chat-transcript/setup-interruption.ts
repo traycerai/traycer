@@ -22,8 +22,8 @@ import type { OpenChatEvent } from "@traycer/protocol/persistence/epic/open-harn
  * The event it comes from OCCUPIES NO ORDINAL. `partitionSetupCardWindows`
  * skips a path-less `setup.failed` deliberately - it can neither name a
  * workspace nor drive a retry, so it forms no card - and the host and the
- * renderer share that partition. Draft restoration still needs the event
- * from the full array.
+ * renderer share that partition. Draft restoration still needs the
+ * path-less event even though it has no row.
  *
  * A row-less event is in no row's record set, so `sliceTranscriptTail` never
  * includes it and `loadRange` - addressed by ordinal - can never ask for it. On

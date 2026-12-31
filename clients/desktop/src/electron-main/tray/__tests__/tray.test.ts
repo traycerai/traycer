@@ -1348,7 +1348,8 @@ describe("DesktopTrayController host lifecycle", () => {
   });
 });
 
-// A pending lifecycle policy read can finish after tray disposal.
+// A policy read can finish after disposal. Skip tooltip updates then
+// because Electron throws on calls to a destroyed tray.
 describe("a destroyed tray is left alone by the host lifecycle line", () => {
   beforeEach(() => {
     mockAppState.appPath = REPO_DESKTOP_ROOT;

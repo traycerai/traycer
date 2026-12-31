@@ -21,11 +21,11 @@ import {
 } from "vitest";
 import type { CommandContext } from "../../runner/runner";
 
-// Check for a foreground run before the busy probe or service stop. Only
-// terminal `--force` bypasses this check and kills the host directly.
-// A non-force stop checks again under the lock because a foreground run
-// can appear during the service stop. Withdraw our stop intent before
-// refusing so the foreground supervisor can still relaunch a crashed child.
+// Check for a foreground run before probing for busy work or stopping
+// the service. Terminal --force can bypass the check. Without force,
+// check again under the lock in case an existing run was unconfirmed.
+// Withdraw our stop intent before refusing so a crashed child can
+// relaunch.
 //
 // The "live foreground run" fixture writes REAL `supervisor.json` /
 // `supervisor-run.json` records naming this test PROCESS's own pid and its

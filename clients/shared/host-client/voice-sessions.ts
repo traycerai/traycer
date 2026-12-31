@@ -3,10 +3,10 @@ import { fetchServer } from "#server-fetch";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
 /**
- * Voice sessions use the person's bearer and bill their account for the
- * SDP exchange and card answers. Desktop uses Electron main because server
- * CORS allows the dashboard origin but blocks the renderer. Mobile uses
- * native HTTP and browser/dev shells call directly.
+ * Voice calls use the person's bearer. Desktop routes them through Electron
+ * main so they don't depend on the server allowing the renderer origin.
+ * Mobile and browser runners call this helper directly. The person's account
+ * pays for voice usage and card answers.
  *
  * Return structured-clone-safe failures instead of throwing on transport
  * errors, rejected requests and malformed replies so they cross Electron IPC.

@@ -52,8 +52,9 @@ const exceptionsPath = join(
 );
 
 describe("released baseline surface (newest release) is wire-compatible", () => {
-  // `protocol-compat` rechecks each baseline against its immutable release
-  // tag. A method missing from one release can ship in the next.
+  // `protocol-compat` resolves release tags and uses published surfaces
+  // when available, rebuilding from tags otherwise. A missing method can
+  // ship in the next release.
 
   it("live registries have no blocking findings against the committed baseline", () => {
     const theirs = protocolSurfaceSchema.parse(

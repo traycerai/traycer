@@ -169,8 +169,8 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
         // every branch that started or cycled the service, so the two `"none"`
         // cases below are both deliberate:
         //   - A null lifecycle means we started nothing. Skip credential
-        //     minting on repeated Desktop calls. The next minting client
-        //     can provision an untouched host.
+        //     minting on this no-op so repeated Desktop calls do not mint
+        //     again. The next minting client can provision the host.
         //   - `postSwapError !== null` means the post-swap start itself failed -
         //     there is nothing listening to dial.
         // Read off the result rather than `serviceLifecycle.postSwapError`: both

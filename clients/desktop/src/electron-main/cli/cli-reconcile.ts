@@ -403,8 +403,8 @@ export async function reconcileCli(
   // worth preserving, so route it through the upgrade path below - which
   // re-stages the app's own bundled CLI and already owns the
   // binary-locked/pendingUpgrade fallbacks - instead of the trust branch.
-  // Even a transient cold-start failure only re-stages Desktop-owned bytes.
-  // The next launch probes the replacement before trusting it.
+  // A transient probe failure can trigger a reinstall, but only for a
+  // Desktop-owned slot. The next reconciliation probes that slot again.
   const slotBinaryUnresponsive =
     manifest.source === "desktop" && probedManifestVersion === null;
 

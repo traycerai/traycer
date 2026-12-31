@@ -407,8 +407,8 @@ const TOMBSTONE_FLUSH_DEADLINE_MS = 5_000;
 /**
  * Why the flush did not publish - as three distinct facts, not one boolean.
  *
- * The terminal record guides operators. Report disk and permission errors
- * separately from timeouts so a failed write cannot look like slow I/O.
+ * Report a flush rejection that wins the deadline race with its cause so
+ * operators can distinguish it from a timeout.
  */
 type FlushOutcome =
   | { readonly kind: "flushed" }
@@ -497,7 +497,8 @@ function describeFlushError(err: unknown): string {
  * The host only honours a record inside a 30s freshness window, so the write
  * must be adjacent to the bootout rather than merely earlier than it. And an
  * unflushed record is indistinguishable from an absent one to the reader, so a
- * write we cannot confirm returns not-published and leaves activation parked.
+ * write we cannot confirm returns `not-published`. The executor reports a
+ * terminal failure without booting out the host.
  */
 export async function publishRestartTombstoneWithAttempt(
   capability: UpdateMutationCapability,

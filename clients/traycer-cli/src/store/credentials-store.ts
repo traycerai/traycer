@@ -111,7 +111,8 @@ export type SignInRotationResult = {
  * outcome kind.
  *
  * Refresh uses this process's configured authn origin and the stored token.
- * If another writer won, adopt the superseding pair without spending again.
+ * If another writer won, avoid a second refresh. Adopt a stored rotation
+ * only for the same user and token family.
  */
 export function createStoreBackedRevalidator(args: {
   readonly store: CredentialsMutationStore;

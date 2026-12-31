@@ -299,9 +299,9 @@ export interface AutoJudgeNoticeRowSource {
  * The auto-mode judge notice row's content, or `null` when this event draws no
  * row.
  *
- * Legacy `permission.blocked` notices carried a message and one marker
- * per session per kind. Current approvals carry the reason on the card
- * to avoid a stale warning after a mode change. The
+ * Legacy permission.blocked notices carried a message and one marker
+ * per session per kind. The judge's reason now appears on the card
+ * when it escalates to a person, avoiding stale warnings. The
  * reader stays because rows already on disk keep their ORDINAL - this
  * function is part of `eventMaterializesTranscriptRow`, and dropping the row
  * would renumber every transcript holding one. Clients paint the row as

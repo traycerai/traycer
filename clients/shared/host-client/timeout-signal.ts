@@ -1,9 +1,7 @@
 /**
- * Safari/iOS before 16 lacks AbortSignal.timeout, below the phone's
- * WebView floor (clients/mobile/platform-floor.json). An unsupported
- * call would surface as a network error during sign-in or host listing.
- * Match the native TimeoutError DOMException for abortCauseOf and
- * describeFetchFailure. Unref the timer so Node can exit before it fires.
+ * Host activity probes need a timeout even where AbortSignal.timeout is
+ * missing. Abort with the native TimeoutError shape and unref the timer
+ * where supported so it cannot keep Node running.
  */
 export function timeoutSignal(ms: number): AbortSignal {
   if (typeof AbortSignal.timeout === "function") {

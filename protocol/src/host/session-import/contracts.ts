@@ -1,6 +1,6 @@
-// Settings polls status without starting or attaching to a run, which can
-// outlive the wizard. active is null while idle. lastCompleted is null when
-// the host has no completed run to show.
+// Settings reads status on mount without starting or joining an import.
+// A run can outlive the wizard. active is null while idle and lastCompleted
+// is null if the host has no completed run to show.
 import { z } from "zod";
 import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { sessionImportRunCountsSchema } from "@traycer/protocol/host/session-import/run";
@@ -22,7 +22,7 @@ export const sessionImportStatusResponseSchema = lazySchema(() =>
       .nullable(),
     lastCompleted: z
       .object({
-        // Match runId before treating an older summary as the watched run.
+        // Use runId to distinguish the watched run from an older summary.
         runId: z.string().min(1),
         counts: sessionImportRunCountsSchema,
         at: z.number(),

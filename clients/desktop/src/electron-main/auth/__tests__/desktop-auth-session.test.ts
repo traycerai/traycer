@@ -212,8 +212,8 @@ describe("DesktopAuthSession.revokeVerification", () => {
   });
 
   it("keeps a revocation for the bearer's lifetime, however many other revocations arrive", () => {
-    // Any renderer can send arbitrary revocations over IPC. Flooding must
-    // never evict an unexpired bearer's revocation during verification.
+    // The revoke handler accepts any string from a trusted IPC sender.
+    // A flood must not evict a live revocation while a set is verifying.
     const session = new DesktopAuthSession();
     session.revokeVerification(BEARER_2);
     for (let i = 0; i < 64; i += 1) {

@@ -204,8 +204,9 @@ export const gitSubscribeStatusV12 = defineStreamRpcContract({
  * a client that opted out could never learn its updates went stale. The cost is
  * two enum-ish fields on frames that already carry the full changed-file set.
  *
- * COMPAT POSTURE: project lower minors with explicit field picks, never a
- * spread. Keep both guards described on `gitSubscribeStatusV11`.
+ * Streams have no version bridge. The resolver picks fields for each
+ * lower minor. Released clients also strip extra keys on parse. Keep both
+ * guards described on `gitSubscribeStatusV11`.
  */
 export const gitSubscribeStatusV13 = defineStreamRpcContract({
   method: "git.subscribeStatus",

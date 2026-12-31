@@ -62,9 +62,9 @@ export interface BrowserViewGuestRestOptions {
 type CopyOutcome = "copied" | "failed";
 
 /**
- * Electron counts a pending copy until settlement even after the window hold
- * expires. The newest hand-back needing a copy adopts it with its own step and
- * rescue budget to avoid a second copy.
+ * Track a pending copy until settlement even if its window hold expires.
+ * A later hand-back needing a copy adopts it with its own step and rescue
+ * budget to avoid starting a second copy.
  */
 interface PendingCopy {
   handBack: number;

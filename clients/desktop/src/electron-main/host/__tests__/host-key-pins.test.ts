@@ -392,7 +392,7 @@ describe("desktop host key pins", () => {
   });
 
   it("R3-10: two concurrent first-sight pins for the SAME host pin exactly one key and refuse the other", async () => {
-    // Only one key may win enrollment or a racing impostor can be trusted.
+    // Once one key wins the race, the other must not overwrite its pin.
     const surfaced: HostKeyPinMismatch[] = [];
     setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
     let releaseLoad: () => void = () => undefined;

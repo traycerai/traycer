@@ -279,8 +279,9 @@ describe("runDoctor pending CLI upgrade surface", () => {
     });
   });
 
-  // Even a superseded upgrade can leave a matching swap-failed marker
-  // when handing the host back fails. Preserve the service-start error.
+  // A refused downgrade can leave a matching swap-failed marker when
+  // the service fails to start. Restart would hit the same refusal, so
+  // report supersession and keep the service error.
   it("gives the ordering precedence over a matching swap-failed marker, and keeps its service-start error", async () => {
     stageDoctorMocks();
     const liveBinaryPath = join(workHome, "bin", "traycer");

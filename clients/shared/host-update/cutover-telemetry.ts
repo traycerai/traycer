@@ -5,7 +5,7 @@ import {
 import type { HostUpdateAttemptPhase } from "@traycer/protocol/config/host-update-attempt";
 import { isTerminalPhase } from "./record";
 
-// Check telemetry gates before enabling a cohort.
+// Telemetry gates must pass before enabling a cohort.
 //
 // ## What shadow mode can and cannot tell us
 //

@@ -10,8 +10,7 @@ const NO_SUBSCRIPTION: SelectionSubscription = {
 /**
  * For tests unrelated to selection. With no issued generation, `attach`
  * returns `superseded` so accidental dependencies fail visibly.
- * Production requires one authority per app, in desktop main or in the
- * window for `MockRunnerHost`.
+ * Production shells need one selection authority per app.
  */
 export function createInertSelectionAuthorityClient(): SelectionAuthorityClient {
   return {

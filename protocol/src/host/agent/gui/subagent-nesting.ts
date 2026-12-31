@@ -38,8 +38,9 @@ function subagentProgressForChildEvent(event: RuntimeEvent): string | null {
 }
 
 /**
- * Tool and command activity also emits a timestamped progress line so the
- * card streams recent activity. Skip commands with an empty summary.
+ * Nest unsuppressed child events under the card by default. Tool and
+ * command starts also add a timestamped progress line unless the command
+ * summary is empty.
  */
 export function nestChildRuntimeEvent(
   event: RuntimeEvent,

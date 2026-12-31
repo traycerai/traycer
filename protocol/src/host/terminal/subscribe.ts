@@ -2,11 +2,11 @@
  * Keep terminal.subscribe on major 1. Streams cannot bridge majors. Extend by
  * additive minors and project frames to the negotiated version.
  *
- * All subscribers to a PTY share output. Only the sender gets actionAck. Open
- * with current cols and rows so the host can take each dimension's minimum
- * across presentation viewers before the snapshot so every grid fits. With
- * no presentation viewer the size stays unchanged. Clients follow resized
- * broadcasts.
+ * Subscribers share PTY output. Only the sender gets actionAck. Open with
+ * current cols and rows so the host can size a live PTY before the snapshot.
+ * It takes each dimension's minimum across presentation viewers. Cache
+ * viewers do not constrain the grid. With none presenting, the size stays
+ * unchanged. Clients follow resized broadcasts.
  *
  * 1.1 adds coalesced ack credit for bytes parsed by the terminal. The host
  * considers unacknowledged bytes alongside bufferedAmount so slow parsers also

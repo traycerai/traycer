@@ -8,8 +8,8 @@ import { githubMentionTokenReference } from "./github-mention-identity";
  * Persisted JsonContent mentions have open attributes. Resolve missing
  * paths by chip kind so GUI labels and host transcript previews agree.
  * Reading `attrs.path` alone misses GitHub chips that store only the
- * reference fields. Only the GUI composer encodes new chips with
- * `mentionAttrsFromAttachment`.
+ * reference fields. The GUI keeps the encoder `mentionAttrsFromAttachment`
+ * alongside its composer.
  *
  * ## The `host/` import above is type-only, and must stay that way
  *

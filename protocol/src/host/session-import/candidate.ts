@@ -20,8 +20,8 @@ export type SessionImportSelection = z.infer<
  * a fixed prefix for support reports. Wizard details can include paths
  * or task titles omitted from warnings.
  *
- * - source_unreadable means missing, inaccessible or corrupt vendor data.
- * - source_empty means no usable messages.
+ * - source_unreadable means the reader could not read the session.
+ * - source_empty means no usable messages or missing session metadata.
  * - workspace_bind_failed means the session's workspace binding failed.
  * - creation_failed covers epic or chat creation and seeding.
  * - internal_error covers other failures explained in detail.
@@ -49,9 +49,9 @@ export type SessionImportUnreadableReason = z.infer<
   typeof sessionImportUnreadableReasonSchema
 >;
 
-// Scan 1.1 includes existing imported chats for browsing. Version 1.0
-// filters them out. The native-session index enforces import-once either way.
-// Unreadable rows share the run's reason and detail format for read failures.
+// Scan 1.1 can show indexed imports that 1.0 hides. A run skips a session
+// while its imported chat exists. Deleting the chat allows reimport.
+// Unreadable rows use the run's reason and detail format.
 export const sessionImportCandidateStateSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("importable") }),
@@ -71,8 +71,8 @@ export type SessionImportCandidateState = z.infer<
   typeof sessionImportCandidateStateSchema
 >;
 
-// Scans may read transcript rows for metadata. Leave messageCount null
-// when counting would require the full message processing done at import.
+// Scans can read transcript rows for metadata. A reader can leave
+// messageCount null to avoid reading every row just to count messages.
 export const sessionImportCandidateSchema = lazySchema(() =>
   z.object({
     harness: guiHarnessIdSchema,

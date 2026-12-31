@@ -77,8 +77,8 @@ export const prSubscribeDetailV10 = defineStreamRpcContract({
  * from - which the host already knows about, and which is usually sitting at
  * the very commit the PR is showing.
  *
- * When a host lacks this optional method, the renderer falls back to
- * GitHub's file list.
+ * If neither local diff format is supported, the diff tile shows an
+ * unavailable state with a GitHub link when it has the PR URL.
  */
 export const prGetLocalDiffV10 = defineRpcContract({
   method: "pr.getLocalDiff",
@@ -116,8 +116,8 @@ export const prGetLocalDiffSummaryV10 = defineRpcContract({
  * `pr.getLocalFileDiff@1.0` - one file's patch from a range
  * `pr.getLocalDiffSummary` resolved, addressed by the summary's OID pair.
  * Mirrors `git.getFileDiff`'s per-file contract (256KiB default budget,
- * `isTruncated`/`truncatedAfterBytes`, `byteBudget: null` = load-full).
- * Both transports fetch one visible row at a time.
+ * `isTruncated`/`truncatedAfterBytes`, `byteBudget: null` = load-full). Each
+ * visible file section can request its own patch over either transport.
  *
  * Same optional-method posture as `pr.getLocalDiffSummary` above, and always
  * shipped together with it: a client only reaches for this after a summary

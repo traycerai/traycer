@@ -1,10 +1,9 @@
 /**
  * The single settlement authority for an interview block.
  *
- * The runtime accumulator and host use the same pure policy for live
- * settlements, detached rewrites, replay, reconciliation and forks. Keep
- * it free of I/O and host dependencies. Cleanup must preserve a user's
- * Skip reason, and a restart must not reopen an accepted interview.
+ * Share this pure policy across live settlement, detached rewrites, replay and
+ * reconciliation. Cleanup must preserve the user's Skip reason, and a restart
+ * must not reopen an accepted interview.
  *
  * Replaying a settlementId preserves canonical authority. Diagnostics
  * deduplicate independently by diagnosticId, and a replay can still
@@ -462,10 +461,9 @@ export function applyInterviewSettlement(
 }
 
 /**
- * Only authoritative outbox reconciliation may replace a cached delivery
- * id for the same settlement. One settlement owns one item, but a fork or
- * interrupted write can leave the wrong id cached. Ordinary replay cannot
- * tell which id is correct.
+ * Only the outbox can correct a wrong delivery id for the same settlement. A
+ * settlement may have no item. A fork or interrupted write can leave a wrong id
+ * that ordinary replay cannot resolve.
  *
  * Ignore a missing or mismatched settlement. It may have changed since
  * the outbox read, and repair would attach delivery to the wrong answer.
@@ -535,9 +533,9 @@ export function isInterviewBlockSettled(
 }
 
 /**
- * Hydration and notification reconciliation must agree. Accept either
- * block or event evidence because a crash can leave a durable settlement
- * event without its block projection, and old blocks can lack events.
+ * Hydration and notification reconciliation must use this union. A
+ * crash can leave a settlement event without its block projection, and
+ * older blocks can lack a settlement event.
  */
 export function settledInterviewBlockIds(input: {
   readonly blocks: ReadonlyArray<

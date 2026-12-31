@@ -266,8 +266,8 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
     expect(providerIdSchemaV70.options).toContain("huggingface");
   });
 
-  // A v7.0 reader cannot represent some live provider IDs. Require an
-  // explicit decision for every row the downgrade would drop.
+  // Classify every live provider ID so additions outside the v7.0 enum
+  // cannot silently disappear on downgrade.
   it("every live provider id is either in the v7.0 set or a stated post-v7.0 id", () => {
     // Add the next id to this list at the same time you add it to
     // `providerIdSchema`, and only after deciding it cannot ride major 7.

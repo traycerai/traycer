@@ -30,8 +30,7 @@
  * CLASS, not of these selectors, and tightening the patterns will not close it.
  *
  * Distinguishing `CredentialLease` and `OpenFrameBearerSource` from
- * `CloudBearerSource` by receiver type would require type-aware linting
- * and add type-checking cost to every shared lint run.
+ * `CloudBearerSource` by receiver type would require type-aware linting.
  */
 
 /**

@@ -8,7 +8,7 @@ import type {
 // `HostController.convergeReadyPackagedMac`'s already-reachable branch only
 // gets a chance to apply a deferred LaunchAgent revision
 // (`applyPendingLoginItemRevisionIfIdle`) once per `convergeReady` call - and
-// those are rare by design. Calls come from this process’s
+// those are rare by design. Examples include this process's
 // launch reconciler, firing once at startup, the selection authority's
 // ensure when derivation wants a local host that is down, and whatever the
 // user asks for by hand. So a marker left behind because the host was busy at

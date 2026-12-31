@@ -110,13 +110,10 @@ export const DIAL_FAILURE_RESTATE_MS = 5 * 60 * 1000;
 
 /**
  * Keep-warm linger for the shared remote session after its LAST consumer
- * releases. Reopening a panel otherwise repeats the grant mint, relay dial
- * and Noise handshake (~1-2s). A release during establishment could also
- * abort a dial and force a second mint and attach. Reacquiring during
- * this window can reuse the session even if it is still connecting.
- * Re-authentication and standing checks still apply. The time limit keeps
- * an abandoned session from dialing forever. Superseded or terminally
- * closed sessions cannot be reused.
+ * releases. Background-only sessions close to avoid dialing without a permit.
+ * Reusing a connected or connecting relay session can save a grant mint, dial
+ * and Noise handshake (~1–2 s). Re-authentication and standing checks still
+ * apply. Superseded and closed sessions cannot be reused.
  */
 export const REMOTE_SESSION_LINGER_MS = 60_000;
 
@@ -205,7 +202,8 @@ export const RELAY_PING_TICK_MS = 5_000;
  * precisely "I send, nothing comes back", so that condition is the detector,
  * and it is the only state in which paying for a 5 s cadence is worth it.
  *
- * Worst-case detection takes one tick plus the deadline, about 17 s.
+ * With timely ticks and the 12 s floor, detection takes up to about
+ * 17 s. Jitter can raise the deadline to 36 s before the next tick.
  *
  * This is affordable only because reattach is cheap: on a flaky link an eager,
  * cheap reattach beats a long silent hang, but that trade inverts if a
@@ -216,11 +214,11 @@ export const RELAY_PING_TICK_MS = 5_000;
  * pay for a cadence it cannot benefit from. The relay's auto-response strings
  * are untouched by any of this — pings still never wake a hibernating DO.
  *
- * Writes require `connectionStatus === "open"`. This deadline limits how
- * long a half-open socket can appear writable, not time to reattach.
- * The provisional 12 s is derived. A timeout below a healthy link's round
- * trip would force needless reattaches. Use the flaky-link harness before
- * tightening it.
+ * For writes gated on `connectionStatus === "open"`, this deadline
+ * limits how long the app can look writable before detecting a loss.
+ * Reattachment takes additional time. The 12 s floor is provisional.
+ * Use the flaky-link harness before lowering it, since a timeout below
+ * a healthy round trip can cause needless reattaches.
  */
 export const RELAY_AWAITING_PING_INTERVAL_MS = 5_000;
 export const RELAY_AWAITING_PONG_TIMEOUT_MS = 12_000;

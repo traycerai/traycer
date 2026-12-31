@@ -242,7 +242,7 @@ export async function createRegistryClient(
           requestedLatest,
           hasDeprecationReason: entry.deprecationReason !== null,
         });
-        // Desktop uses this code to route to the failure card.
+        // Refuse a yanked release with the same code as a missing version.
         throw cliError({
           code: CLI_ERROR_CODES.REGISTRY_VERSION_NOT_FOUND,
           message: `host registry: version '${resolvedVersion}' is yanked${entry.deprecationReason !== null ? ` (${entry.deprecationReason})` : ""}; pick a non-yanked version`,
@@ -379,8 +379,8 @@ export async function createRegistryClient(
       //
       // Only a TRUST failure condemns an archive: a bad signature, or a
       // keyId that does not match the manifest. Those reproduce on every
-      // retry, so the file must go. A signature fetch outage alone
-      // leaves the completed archive available for retry.
+      // retry, so the file must go. A signature fetch outage alone leaves
+      // the bytes in place so a resumable slot can avoid another download.
       let succeeded = false;
       let transferred = false;
       let failure: unknown = null;

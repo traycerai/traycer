@@ -406,8 +406,8 @@ export function publishChat(options: {
     parentHeadSha256: options.parentHeadSha256,
     throughRecordSeq: 42,
     capturedAt: 1_700_000_000_000,
-    // No reader floor is needed. Older readers can derive their own shard
-    // boundaries and pass through unknown event variants.
+    // This fixture needs no reader floor. Older readers can derive their
+    // own shard boundaries and pass through its unknown event variant.
     minReaderVersion: null,
     cdc: { ...FIXTURE_CDC },
     core: {

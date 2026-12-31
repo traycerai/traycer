@@ -1,7 +1,7 @@
 import { EncryptStorage } from "encrypt-storage";
 
 /**
- * The renderer avoids keychain prompts and IPC by using AES on
+ * The renderer's `secureStorage` avoids keychain prompts and IPC with AES on
  * top of `window.localStorage`, with the encryption key bundled into the
  * shipped renderer JS at build time via Vite's `import.meta.env`.
  *

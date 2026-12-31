@@ -146,7 +146,7 @@ export interface HostProvisionResult {
   // Present on every branch that starts or cycles the service (install,
   // service-register, start) so the caller can attribute a subsequent
   // readiness observation to THIS command's cycle; `null` only on noop,
-  // where nothing was touched.
+  // where nothing was touched, or on installs without a service lifecycle.
   readonly serviceLifecycle: HostProvisionServiceLifecycle | null;
   readonly postSwapError: string | null;
   // The canonical install-generation fingerprint, read/minted under the
@@ -197,8 +197,9 @@ export interface ProvisionHostOptions {
   readonly runtime: RuntimeContext;
   // Invoked only when an install is actually required.
   readonly resolveInstallSource: () => Promise<InstallSourceArg>;
-  // Bundled builds use own-build-minimum to detect rebuilds. Both this and
-  // the registry default keep newer comparable installs unless yanked.
+  // Local files use own-build-minimum to detect rebuilds. Bundled archives
+  // normally use the registry minimum. Both accept newer comparable versions
+  // unless explicitly yanked.
   readonly satisfaction: HostSatisfactionPolicy;
   readonly bundledSource?: Extract<
     InstallSourceArg,
@@ -259,7 +260,8 @@ export interface ProvisionHostOptions {
    * default test timeout, so a suite that reaches this function for real
    * without stating the dependency makes a genuine network call and, on a
    * runner with no egress, is killed by the test timeout where a laptop's
-   * refused connect merely looks slow. Tests should inject a stub.
+   * refused connect merely looks slow. Tests can inject a stub to avoid
+   * the network request.
    */
   readonly yankLookup: RegistryYankLookup | null;
   /**
@@ -1785,7 +1787,8 @@ async function runStart(
         },
       );
     }
-    // Rewrite registration and retry once. Surface a second failure.
+    // Rewrite registration once. Retry start only if the rewrite's own
+    // launch failed, since another /Run can hide a successful launch.
     opts.runtime.logger.warn(
       "Host provisioning start failed; escalating once with full service re-register",
       {

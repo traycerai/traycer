@@ -309,8 +309,9 @@ export const hostUpdateContinueV11 = defineRpcContract({
 });
 
 /**
- * Both upgrades preserve the absence of `expected`. A 1.0 client never
- * observed a position to authorize. The response schema is unchanged.
+ * Preserve the absence of `expected` on both request upgrades. A 1.0
+ * request cannot say which position the caller observed. The response
+ * schema is unchanged.
  */
 export const hostUpdateActivateUpgradeV10ToV11 = defineUpgradePath<
   typeof hostUpdateActivateV10,

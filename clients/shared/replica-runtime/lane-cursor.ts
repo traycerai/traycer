@@ -93,7 +93,7 @@ export function compareLaneCursors(
  * position is a replay, a reorder, or a duplicate, and dropping it is what
  * makes those harmless with no merge logic anywhere. A DIFFERENT epoch answers
  * `false` here as well, and deliberately so: an epoch change is not an advance,
- * so the caller must route it through `Replica.reset`.
+ * so the caller must handle it as a replacement instead of a delta.
  */
 export function advancesLaneCursor(
   held: LaneCursor | null,

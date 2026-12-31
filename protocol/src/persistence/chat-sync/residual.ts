@@ -263,9 +263,9 @@ export type CapturedLevelRegistration = {
 /**
  * Every capture site created in this process, in construction order.
  *
- * External callers use the ids and paths in `CAPTURED_RESIDUAL_LEVELS`. This
- * independent registry checks manifest completeness without inspecting Zod
- * internals.
+ * Outside this package, use the ids and paths in `CAPTURED_RESIDUAL_LEVELS`
+ * instead of reading this registry. The completeness check compares the two
+ * without inspecting Zod internals.
  *
  * Populated at module-load time: every level registers its id when its module
  * is imported, whether its schema is built then (`withResidualCapture`) or on

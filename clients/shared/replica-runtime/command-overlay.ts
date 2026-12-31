@@ -143,8 +143,8 @@ export interface CommandRecord<TIntent> {
  * host's answer. A rejected or superseded one, an expired unknown outcome
  * included, owes the person a look: it raises the pill's alert until it is
  * dismissed. A committed or abandoned command owes nothing.
- * Use the same predicate for manifest completeness, eviction and `isClean`
- * so they agree on unfinished writes.
+ * The epic manifest, eviction checks and `isClean` also count refused
+ * paged moves as unfinished through `epicWriteCommandOwesWork`.
  */
 export function commandOwesWork(record: CommandRecord<unknown>): boolean {
   switch (record.state) {

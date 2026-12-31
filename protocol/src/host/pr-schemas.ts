@@ -8,7 +8,7 @@
  * PR at a time, keyed by its GitHub base coordinates.
  *
  * `githubHost` is reserved on every shape from v1.0 even though v1 sweeps
- * github.com only, so multi-host support can be added later
+ * github.com only. This makes multi-host support an extension
  * rather than a wire break. `sourceStatus` reflects the outcome of the sweep
  * that produced a frame; `liveness` is a per-PR fact (network eligibility)
  * that persists across sweeps.

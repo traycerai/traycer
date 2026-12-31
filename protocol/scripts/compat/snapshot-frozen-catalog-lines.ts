@@ -91,9 +91,8 @@ function dump(schema: z.ZodType): unknown {
   return toCanonicalJsonSchema(schema, { unrepresentable: "any" });
 }
 
-// Pin the live schema under its actual head version before release so local
-// tests catch drift without resolving tags. Freeze published schemas before
-// extending the head. Preserve their dumps for peers negotiating those lines.
+// Pin catalog responses so local tests catch drift in released lines
+// without resolving tags. Freeze published schemas before extending them.
 const FIXTURES = {
   "agent.gui.listHarnesses@1.0": dump(listGuiHarnessesResponseSchemaV10),
   "agent.gui.listHarnesses@2.0": dump(listGuiHarnessesResponseSchemaV20),
@@ -105,8 +104,8 @@ const FIXTURES = {
   // Freeze the row body as well as its ID. Versions 2.1–7.0 share
   // guiHarnessOptionBaseShapeV70.
   "agent.gui.listHarnesses@7.0": dump(listGuiHarnessesResponseSchemaV70),
-  // versioned-rpc rejects response enum growth in a minor, even before
-  // that minor ships. New harness IDs require a new major.
+  // 7.1 has no projection gate, so versioned-rpc rejects new response
+  // enum values over 7.0. 8.0 adds Reasonix.
   "agent.gui.listHarnesses@7.1": dump(listGuiHarnessesResponseSchemaV71),
   // Peers on 1.3.0 negotiate the twenty IDs published in 8.0.
   "agent.gui.listHarnesses@8.0": dump(listGuiHarnessesResponseSchemaV80),

@@ -142,9 +142,9 @@ type LoginItemRegistrationSnapshot = {
   readonly primary: HostLoginItemStatus | null;
   readonly legacy: HostLoginItemStatus | null;
   /**
-   * Electron cannot restore a raw LaunchAgent exactly. A present manifest
-   * must pass the guard so retirement can remove it. An unreadable one
-   * blocks entry because we cannot prove it is safe to proceed.
+   * A present manifest alone must not block entry. Retirement can remove it
+   * only after the guard passes. An unreadable manifest blocks entry because we
+   * cannot establish that retirement is safe.
    */
   readonly legacyManifest: "present" | "absent" | "unreadable";
 };
@@ -642,7 +642,7 @@ async function registerHostLoginItemUnserialized(
     // undo those edges. Park before the first bootout and leave a newly
     // admitted repair to make the next registration decision from current
     // evidence.
-    // Log all three inputs here. A later read cannot diagnose the refusal.
+    // Log all three inputs to identify the failed guard before state changes.
     log.warn(
       "[host-login-item] registration parked: prior registration cannot be restored exactly",
       {
@@ -732,9 +732,9 @@ async function registerHostLoginItemUnserialized(
     status,
   });
   if (status === "enabled") {
-    // BTM can report `enabled` even when smd silently rejects registration
-    // after bootout. Allow CLI takeover only on launchd's explicit not-found.
-    // An inconclusive probe keeps `enabled`.
+    // BTM can report enabled even when smd silently rejects registration
+    // after bootout. In this branch, allow CLI takeover only if launchd
+    // reports no job throughout the poll. An inconclusive probe keeps enabled.
     if ((await pollAgentJobAfterRegister()) === "absent") {
       log.warn(
         "[host-login-item] SMAppService reports the agent enabled but launchd holds no job under its label - treating the register as failed",

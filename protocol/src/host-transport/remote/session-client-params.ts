@@ -38,10 +38,9 @@ export type NegotiatedManifestRecorder = (
 ) => void;
 
 /**
- * At `openAck`, publish stream versions alongside the unary manifest.
- * The session pairs both manifests against the majors it serves. A missing
- * method in the resulting map means no bridge is possible. An unqueried
- * host has no map yet.
+ * At `openAck`, publish the stream versions this session can use alongside the
+ * unary manifest. Omit methods without a compatible version or required
+ * capability. Before the first handshake there is no map.
  */
 export type NegotiatedStreamVersionRecorder = (
   hostId: string,

@@ -69,9 +69,8 @@ const sha256HexSchema = lazySchema(() => z.string().regex(/^[0-9a-f]{64}$/));
  *
  * ## What is deliberately missing, and why its absence is correct
  *
- * The list reports publication status. Readability depends on the version
- * inside the opaque head, which the client checks on open. This keeps chat
- * format changes independent of host and server deployments.
+ * The list reports publication status. The client checks the version
+ * inside the opaque head on open so this list needs no head parser.
  *
  * Object coordinates stay absent for the reason they always did: a client
  * addresses bytes by content digest through an authorized identity triple, and

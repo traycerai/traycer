@@ -358,8 +358,8 @@ function deleteOnStoredSignIn(
       releasedSignOn: session.releasedSignOn,
       userId: session.bearer.identity.userId,
       clock: null,
-      // Only mint for `missing`. Keep it silent so a one-shot stream cannot
-      // stop for an email challenge.
+      // Mint silently for `missing` or `needs-reauth` so the one-shot
+      // stream never waits for an email challenge.
       hostCredentialMint: createCliHostCredentialMintFlow({
         authnBaseUrl,
         // Read through the lease each time rather than capturing `auth.token`: a

@@ -1,8 +1,7 @@
 /**
- * Load the large registry only on the first host call. The long-lived
- * `traycer host start` supervisor would retain its code for the host’s
- * lifetime. `scripts/cli-sea-parts.cjs` rejects static value imports of the
- * registry in modules the supervisor loads.
+ * Defer loading the registry until needed. The `host start` supervisor retains
+ * loaded code for its lifetime. `scripts/cli-sea-parts.cjs` rejects registry
+ * imports reachable statically at startup.
  */
 export function loadHostContract() {
   return import("@traycer/protocol/host/registry");

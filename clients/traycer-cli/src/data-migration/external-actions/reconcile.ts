@@ -36,8 +36,7 @@ import {
 } from "./windows-user-path-action";
 
 /*
- * The coordinator owns the journal. It persists each action returned by
- * `reconcileExternalAction` as the next revision before moving on. After
+ * The coordinator journals action state changes before moving on. After
  * a crash between an effect and its receipt, `decideExternalAction` uses
  * the observed object to reconcile the action on the next run.
  */

@@ -106,8 +106,9 @@ function formatSignedIn(
 
 // Resolves the right `login` behaviour from the parsed `--token` flag.
 //   - no `--token` → the interactive device-flow sign-in (`loginCommand`).
-//   - `--token -` → validate stdin credentials, persist under lock and
-//     provision an already-running host. No browser, host install or start.
+//   - `--token -` → validate the access token from stdin, save credentials
+//     under lock and try to provision an already-running host. No browser,
+//     host install or start.
 //
 // `--token` only accepts `-`; passing a literal bearer on argv is rejected so
 // secrets never land in the process list.
@@ -158,8 +159,8 @@ function loginWithToken(rawToken: string): CommandFn {
     }
 
     const { authnBaseUrl } = config;
-    // Reject stale access tokens. Save the refresh token for later rotation
-    // on a 401, never spend it during validation.
+    // Desktop sends a fresh pair after sign-in. Reject stale access tokens
+    // here and reserve any refresh token for later rotation on a 401.
     const validation = await validateAuthTokenIdentityAccessOnly(
       authnBaseUrl,
       token,

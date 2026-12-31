@@ -428,8 +428,8 @@ export class BrowserViewEntryFactory {
           this.agentFocus.frameReadyToCommit(entry, { processId, routingId });
           if (isMainFrame) this.observeNavigation(entry, "ready");
         },
-        // Enforce the scheme gate on page requests, including links, scripts,
-        // redirects and subframes. Manager `navigate` covers main's requests.
+        // Check schemes on page-initiated navigations, including scripted
+        // ones, redirects and subframes. Manager `navigate` checks its own URL.
         ...guestNavigationGuards(
           () => this.popups.hadRecentGuestGesture(webContents),
           () => this.popups.reportConnectorRefusal(entry),
@@ -657,8 +657,8 @@ export class BrowserViewEntryFactory {
     this.annotations.end(entry, "navigation");
     // History moves between pushState entries fire `did-start-navigation` and
     // `did-navigate-in-page` without `did-navigate`. Settle loading here.
-    // `setStatus` deduplicates unchanged status, so emit new URL, title and
-    // history directly when already ready.
+    // `setStatus` skips an unchanged status and reason. If already ready with
+    // no status reason, emit the new URL, title and history directly.
     if (entry.status !== "ready" || entry.statusReason !== null) {
       this.setStatus(entry, "ready", null);
       return;
@@ -671,14 +671,14 @@ export class BrowserViewEntryFactory {
     detail: string,
   ): void {
     this.annotations.end(entry, "crash");
-    // Keep the loading address for Reload. Only `navigate` separates these
-    // URLs and each settle rejoins them.
+    // Keep the pending address for Reload. During navigation, requestedUrl can
+    // differ from the last committed URL.
     if (entry.status === "loading" && entry.requestedUrl !== entry.currentUrl) {
       entry.currentUrl = entry.requestedUrl;
       entry.currentTitle = "";
     }
-    // A dead renderer has nothing to capture or hand off. Remember the crash
-    // but defer recreation until Reload or navigation to avoid a crash loop.
+    // A dead renderer has nothing to capture or hand off. Remember accepted
+    // tabs for Reload or navigation instead of recreating them in a crash loop.
     this.setStatus(entry, "dead", detail);
     this.noteCrashedGuest(entry);
     this.closeEntry(entry);
@@ -706,8 +706,8 @@ export class BrowserViewEntryFactory {
     } else {
       this.userActivation.clearTileGesture(entry);
     }
-    // Only this hook knows the focused guest's window before the macOS menu
-    // accelerator fires. Use that renderer's reserved chords.
+    // Use the focused guest's window to select the renderer's reserved chords.
+    // Prevent the default before the macOS menu can run the same key.
     const reserved = this.chords.match(entry.surface?.windowId ?? null, input);
     if (reserved !== null) {
       event.preventDefault();

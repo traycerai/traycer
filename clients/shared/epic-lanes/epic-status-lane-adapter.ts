@@ -1,8 +1,8 @@
 /**
  * The `epic.status.subscribe@1.0` adapter - the control lane's decode half.
  *
- * Keep the control lane open after migration failure so the modal can
- * observe a retry. It carries changes to access and availability.
+ * Migration failure is a status event. The control lane stays open so the
+ * modal can observe a retry. It also carries access and availability changes.
  *
  * ## No resume cursor, so the snapshot has to be complete
  *
@@ -313,8 +313,8 @@ export function createEpicStatusLaneAdapter(
         }
         if (frame.migration === null) migrationInFlight = false;
         else emitMigration(frame.migration);
-        // Replay deletions missed while disconnected. Neither unknown nor
-        // confirmed absence of deletion calls for an event.
+        // Report a deleted epic from the snapshot even if the client missed the
+        // change. Unknown and not-deleted states emit nothing.
         if (frame.deletion.state === "deleted") {
           emit({
             kind: "epic-deleted",
@@ -359,8 +359,8 @@ export function createEpicStatusLaneAdapter(
         foldAuthorityEpoch(frame.authorityEpoch);
         switch (frame.kind) {
           case "permissionChanged": {
-            // Reset before emitting the role. The open stream owes no
-            // further snapshot to restore permissions erased by a reset.
+            // Check for a reset before emitting the role. No further snapshot
+            // is guaranteed to restore permissions lost in a reset.
             foldSecurityEpoch(frame);
             emit({
               kind: "permission-changed",

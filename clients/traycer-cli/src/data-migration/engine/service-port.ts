@@ -65,9 +65,10 @@ import {
  * migration owns: service registrations, the user PATH entry of the CLI, and
  * the running hosts those registrations start.
  *
- * On Windows, reversible actions disable owned enabled tasks to quiesce,
- * retarget tasks, launchers and the CLI PATH entry during preparation,
- * then, after activation, re-enable only tasks the migration disabled.
+ * On Windows, skip task changes for a known home mismatch. Otherwise,
+ * reversible actions disable owned enabled tasks to quiesce and retarget
+ * tasks and launchers during preparation. After activation, re-enable only
+ * tasks the migration disabled. Plan CLI PATH relocation separately.
  *
  * POSIX has no relocation adapter for launchd/systemd registrations, whose
  * launcher lives inside the data root: an existing registration blocks the

@@ -602,10 +602,9 @@ function productionDesktopStamp(): Stamp {
   );
 }
 
-// Set every field pinned by REQUIRED_INSTALL_IDENTITY and the derived agent
-// label in toProductionInstallIdentity. desktopStamp spreads cliStamp, and the
-// validator checks every present key, even the optional serviceLabelId.
-//
+// Keep all install pins together in toProductionInstallIdentity, including
+// the agent label when mac is present. desktopStamp spreads cliStamp, so
+// even its optional serviceLabelId must match the target.
 // The desktop's RUNTIME identity, which `REQUIRED_DESKTOP_IDENTITY` pins to an
 // exact value per target. Separate from the install identity above because it
 // answers a different question - who the app claims to BE, rather than where

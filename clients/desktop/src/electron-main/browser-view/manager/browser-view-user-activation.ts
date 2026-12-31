@@ -11,8 +11,8 @@ import { BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS } from "./browser-view-popup-gestu
  * within the gesture window.
  *
  * Remote debugging disables attribution. Viewport changes and relayed CDP
- * commands that can drive the guest clear activation and suppress it while
- * in flight. Read-only commands leave activation intact.
+ * commands that cdpCommandDrivesGuest flags clear activation and suppress
+ * it while in flight.
  */
 export class BrowserViewUserActivation {
   private readonly now: () => number;

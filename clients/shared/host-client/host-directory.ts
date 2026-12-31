@@ -15,13 +15,13 @@ import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 export type HostKind = "local" | "remote" | "mock" | "pool";
 
 /**
- * The shell publishes local probe results over IPC. An available host
- * answered. A busy host missed the probe but its PID and kernel start
- * identity still match. Keep dialing it and retain the session, since
- * renderer RPCs may still succeed. Degrade only the badge.
+ * The shell can keep reporting available through a missed probe. Busy
+ * means the endpoint missed a probe without evidence of death or PID reuse.
+ * Process identity may be uncertain. Keep dialing and retain the session
+ * because renderer RPCs may still succeed. Degrade only the badge.
  *
- * Only unavailable may lock a chat to its published copy or offer cloning.
- * The directory projects the shell result through {@link isHostReachable}.
+ * The directory uses {@link isHostReachable} to mark a busy host dialable.
+ * A missed probe alone cannot justify locking a chat or offering cloning.
  */
 export type HostAvailability = "available" | "busy" | "unavailable";
 

@@ -1097,8 +1097,8 @@ describe("observeAttemptRecoveryEvidence - the running leg is typed AGAINST the 
 });
 
 describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E13)", () => {
-  // Verification reports the diagnosis on failure. Decisions must use the
-  // evidence kind, which can be shared by distinct diagnoses.
+  // Dead and recycled PIDs both mean absence. Keep their diagnoses
+  // distinct so a verification timeout can explain which occurred.
   it.each([
     ["a dead pid", "dead", "absent", "host-process-dead"],
     ["a RECYCLED pid", "mismatch", "absent", "host-process-recycled"],
@@ -1158,7 +1158,7 @@ describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E1
     // is here as the negative: a host that answered with something that is not
     // about admission has not decided anything the next poll cannot change, so
     // it must NOT shorten the budget.
-    // A refusal wrapped by a retry episode must retain its admission code.
+    // Unwrap a retry episode before checking the final refusal code.
     writePidMetadata({
       version: "1.2.3",
       processStartIdentity: "linux:boot-a 4242",
@@ -1388,7 +1388,8 @@ describe("observeAttemptRecoveryEvidence - Q1: the version-only fallback for a p
   });
 
   it("FALLBACK, NOT BLANKET: a RECYCLED pid still fails under version-only when there IS a stamp", async () => {
-    // A stamped host still requires a pid check, regardless of target age.
+    // Even under version-only policy, a stamped host must pass the process
+    // identity check. A recycled PID means the host is absent.
     writePidMetadata({
       version: "1.2.3",
       processStartIdentity: "linux:boot-a 4242",

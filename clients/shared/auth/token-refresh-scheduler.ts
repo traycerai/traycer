@@ -1,11 +1,7 @@
 /**
- * Proactive access-token refresh scheduler shared by the Desktop renderer and
- * the CLI/monitor.
- *
- * To avoid sending an expired bearer after a long idle period, schedule
- * refresh from the token’s `exp` and re-arm from the resulting token. Share
- * the reactive 401 handlers’ single-flight `revalidate` so concurrent refreshes
- * use the same rotation and persistence logic.
+ * Schedule refresh from the token's `exp` to avoid sending an expired bearer
+ * after a long idle period. Call the supplied `revalidate` and re-arm from
+ * the current token. The caller owns rotation and persistence.
  *
  * The delay is measured from the wall-clock `exp`, but `setTimeout` counts down
  * in MONOTONIC time, frozen while the OS sleeps - so a session that sleeps

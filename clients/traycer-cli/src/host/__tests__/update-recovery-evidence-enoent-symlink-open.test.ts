@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Without O_NOFOLLOW, open follows a dangling symlink and can report ENOENT.
-// The link exists, so the executable is unreadable. Only a missing entry
-// counts as absent.
+// Without O_NOFOLLOW, open can report ENOENT for a dangling link. The
+// entry exists, so report an unreadable executable. A missing entry for
+// a recorded install would yield `missing`.
 //
 // Isolate the one open rejection here because the other suite's fixture
 // writers also use node:fs/promises. Leave pid.json and staged.json absent.

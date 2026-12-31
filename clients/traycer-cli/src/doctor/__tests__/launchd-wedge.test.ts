@@ -138,8 +138,8 @@ describe.runIf(process.platform !== "win32")("probeMacosWedgedJob", () => {
     // "runs print -> bootout -> bootstrap -> kickstart").
     expect(issue?.terminalCommand).toBe("traycer host service install");
     expect(issue?.fixAction).toBe("service-install");
-    // Both `host-start` and `host-restart` queue the restart repair. A
-    // kickstart reuses the cached definition and leaves the job wedged.
+    // When available, the GUI restart route handles both `host-start` and
+    // `host-restart`. A kickstart reuses the wedged job's cached definition.
     expect(issue?.terminalCommand).not.toBe("traycer host restart");
     expect(issue?.fixAction).not.toBe("host-start");
     expect(issue?.fixAction).not.toBe("host-restart");

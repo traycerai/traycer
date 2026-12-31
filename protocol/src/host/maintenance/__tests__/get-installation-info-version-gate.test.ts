@@ -7,9 +7,9 @@ import {
 
 // `host.getInstallationInfo` — the `@1.0` freeze and the `@1.1` growth.
 //
-// The dispatcher parses the canonical result against the caller's schema.
-// For @1.0 this must strip `executableSha256` from both install and staged
-// records to preserve the frozen wire format.
+// The dispatcher checks the projected result against the caller's schema.
+// Preserve the @1.0 wire format by stripping executableSha256 from both
+// install and staged records.
 
 const SHA = "a".repeat(64);
 

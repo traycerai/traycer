@@ -137,8 +137,8 @@ export async function preserveLegacyProviders(
       try {
         entries = await readdir(source, { withFileTypes: true });
       } catch (cause) {
-        // Name the source and cause before invalidation destroys the evidence.
-        // Enumeration failed before we could identify individual packs.
+        // Log the source and cause here because enumeration failed before we
+        // could warn about individual packs. Invalidation may discard them.
         if (!isExpectedAbsence(cause)) {
           logger.warn(
             "Host install carryover could not enumerate a provider source",

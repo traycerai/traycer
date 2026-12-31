@@ -2,9 +2,9 @@
  * Client-side detector for a wrong LOCAL system clock, built from samples the
  * client already collects — no probe requests of its own.
  *
- * When a fast clock makes valid bearers look expired, repeated retries can
- * exhaust the stream's retry budget and prevent recovery after a clock fix.
- * Reachable authn responses supply server time even when host dials fail.
+ * A fast clock can make a valid bearer look expired. Authn responses supply
+ * server time even when host dials fail, so the stream can pause before
+ * counting another failed retry and resume when the clock is corrected.
  *
  * Lives in `shared/` beside the host-transport layer rather than in any one
  * client: the stream transport consumes the verdict to park a session, the GUI

@@ -55,12 +55,12 @@ export interface LocalStreamDial {
 const LIMIT_REACHED = Symbol("limit reached");
 
 /**
- * Dial with a host-only bearer and no other recovery (`auth: null`). Use a
- * usable token immediately. Otherwise await one mint within its timeouts and
- * any whole-wait limit. The gate can end the command via `refused` before
- * dialing. After a pre-dial mint, suppress further mints on the first dial
+ * Use the host token provider with auth set to null. Released hosts can
+ * still use releasedSignOn. Preparation can wait for renewal or minting
+ * within the whole-wait limit, if set. The gate can call refused before
+ * dialing. After preparation returns a mint result, suppress new mints
  * until the host answers or a read finds no token. Later reads can mint
- * and a pending `not-admitted` is reassessed.
+ * and a pending not-admitted is reassessed.
  *
  * Redial once within the same deadline only if the first dial admitted no
  * open and its last refusal named `token_expired`. Nothing ran, so replay
@@ -68,9 +68,10 @@ const LIMIT_REACHED = Symbol("limit reached");
  * or probe. If the deadline has passed, return the caller's limit outcome
  * instead of redialing. All other outcomes stand.
  *
- * On admission schedule renewal {@link HOST_TOKEN_RENEWAL_LEAD_MS} before
- * expiry. Push only an extended expiry while the dial is active. Without
- * a timely extension the host ends the stream at expiry.
+ * On admission, schedule renewal when the held token has a known end.
+ * Aim for {@link HOST_TOKEN_RENEWAL_LEAD_MS} before expiry. Push only
+ * an extension while the dial is active. Without renewal the host can
+ * close the stream at expiry.
  */
 export async function runLocalStream<T>(input: {
   readonly tokens: CliHostTokens;

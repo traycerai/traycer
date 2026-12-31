@@ -71,9 +71,9 @@ import type { RemoteDialInterest } from "./remote-dial-demand";
 import { reportTeamMemberRemovedClose } from "../team-member-removed-close";
 
 /**
- * Callers with the same full cache identity share one remote session for
- * unary calls and streams. Invalid host keys or an unusable bearer source
- * make the transport unconnectable (`null`).
+ * Unary and stream callers can share an eligible session with the same
+ * cache identity. Return null on invalid host keys or an unusable bearer
+ * source so callers can treat the host as unconnectable.
  */
 export interface CreateRemoteTransportOptions<
   RpcRegistry extends VersionedRpcRegistry,

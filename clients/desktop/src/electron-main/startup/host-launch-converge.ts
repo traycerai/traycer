@@ -170,10 +170,10 @@ export const LOCAL_HOST_BOOT_RETRY_LADDER_MS: readonly number[] = [
  *
  * Before the first run, neither enrollment nor PID metadata supplies the
  * host ID the selection authority needs. Main owns initial boot. Once the
- * fleet knows the ID, the authority handles later outages independently
- * of which host a window targets. The one-shot launch reconciler handles
- * installed hosts only. If both request the same background recovery,
- * the controller coalesces their in-flight keep-installed requests.
+ * fleet knows the ID, the authority can handle outages independently of
+ * which host a window targets. The launch reconciler gates recovery on an
+ * installed version. The controller coalesces matching background requests
+ * for keep-installed recovery.
  *
  * ## Why it retries on a timer, not only on a sign-in edge
  *

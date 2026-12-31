@@ -22,7 +22,8 @@
  * `electron` and `electron-updater`, and these rules are exactly the part that
  * deserves to be table-tested without either.
  *
- * Share release-line predicates with the CLI so the two stay in sync.
+ * Use the CLI's canonical RC predicate to avoid classifying a version
+ * as a release candidate in only one client.
  */
 import {
   isCanonicalReleaseCandidate,

@@ -63,10 +63,10 @@ export type RunningEvidenceDiagnosis =
   /** The host did not answer `host.status` at its recorded endpoint. */
   | "host-rpc-unreachable"
   /**
-   * The host answered after the handshake. Before the first healthy response,
-   * verification allows for credential rotation by waiting for two consecutive
-   * refusals. Once healthy, refusals alone no longer end the wait early.
-   * An unreachable host may still be restarting and keeps its wait budget.
+   * The host refused admission, possibly during the handshake. Until the
+   * target first passes verification, allow for credential rotation by waiting
+   * for two consecutive refusals. After that pass, refusals alone no longer
+   * end the wait early. An unreachable host may be restarting.
    */
   | "host-refuses-authenticated-rpc"
   /**
@@ -205,7 +205,8 @@ export async function observeAttemptRecoveryEvidence(
     runningDiagnosis: flapped
       ? "host-restarted-during-probe"
       : runningAfter.diagnosis,
-    // A restart takes precedence over refusal and invalidates identity proof.
+    // A changed fingerprint invalidates the refusal and identity proof.
+    // Keep refusal text only when it matches the diagnosis.
     runningRefusal: flapped ? null : runningAfter.refusal,
     identityCompared: flapped ? false : runningAfter.identityCompared,
     fingerprint: JSON.stringify({
@@ -352,7 +353,7 @@ async function readStagedObservation(
   if (countersignature === "ineligible") {
     return withoutStageFingerprint(absentArtifact());
   }
-  // Even an unattested stage has the identity parsed from its record.
+  // Keep the record's stage id, if present, even when later checks fail.
   const stageFingerprint = record.stageId;
   const identified = (observation: ArtifactObservation): StagedObservation => ({
     ...observation,
@@ -688,9 +689,7 @@ async function pathHasNoEntry(path: string): Promise<boolean> {
  * positive same-object evidence on Windows. Recovery would rather refuse than
  * attest bytes through a descriptor it cannot bind to the canonical pathname.
  *
- * Reject zero ids even where filesystems such as FAT or network mounts
- * routinely return them. Treat the file as unreadable so recovery cannot
- * verify it and a normal reinstall remains necessary.
+ * Treat zero ids as unreadable even on filesystems that routinely report them.
  */
 function sameRegularFileIdentity(
   a: Pick<Stats, "dev" | "ino">,
@@ -715,9 +714,8 @@ function unreadableArtifact(): ArtifactObservation {
 }
 
 /**
- * A HostRpcError proves the host answered after the handshake. Only consecutive
- * admission refusals before the first healthy response can shorten the wait.
- * Other RPC errors keep the startup budget.
+ * Return the final UNAUTHORIZED or FORBIDDEN reason. Other HostRpcError codes
+ * can describe local failures and do not count as admission refusals.
  */
 function authenticatedRefusalReason(caught: unknown): string | null {
   // A refusal that ended a retry episode is still the host's refusal.

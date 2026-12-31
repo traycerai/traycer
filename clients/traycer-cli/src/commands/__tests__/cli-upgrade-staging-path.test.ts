@@ -198,7 +198,9 @@ describe("buildCliUpgradeCommand's staging path never collides with the live bin
     mkdirSync(installDir, { recursive: true });
     const platformKey = await currentPlatformKey();
 
-    // The filename matches the feed target despite the older manifest.
+    // Re-anchor records the supplied version independently of the filename.
+    // The live name can therefore match the feed target despite an older
+    // manifest. Staging must avoid that collision.
     const liveBinaryPath = join(
       installDir,
       `traycer-1.5.0-${platformKey}${binaryExtension()}`,

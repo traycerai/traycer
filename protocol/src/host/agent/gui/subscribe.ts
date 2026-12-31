@@ -1322,10 +1322,9 @@ export type ChatQueuedTaskOverdueItem = z.infer<
 >;
 
 /**
- * A content-free request for the main bot to curate shared memory over its
- * limit. The host read usage from the environment room at dispatch, with
- * one request per trunk at a time. `description` labels the chip. Below
- * `1.35`, omit the item from the queue and queue events.
+ * A content-free request for the main bot to curate shared memory over
+ * its limit. `description` labels the chip. Below `1.35`, omit the item
+ * from both the queue and queue events.
  * No host queues one any more, and bots keep no memory. The arm stays because
  * hosts on `1.35` and later may still send one, and a saved `queue.*` event
  * that holds one fails to read as a whole if this arm is missing.
@@ -5194,9 +5193,9 @@ export const chatSubscribeClientFrameSchemaV16 = lazySchema(() =>
   z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaV16Options),
 );
 
-// Freeze the `1.7`–`1.9` client options in order. The compatibility checker
-// only guards host-to-client additions, so sharing a later list would let
-// stale or crafted frames dispatch actions outside the negotiated minor.
+// Freeze the `1.7`–`1.9` client options in order. The checker only warns
+// about new client variants, so sharing a later list could let stale or
+// crafted frames dispatch actions outside the negotiated minor.
 const chatSubscribeClientFrameSchemaV17ToV19Options = [
   lazySchema(() =>
     chatSubscribeClientFrameSchemaOptionsBeforeInterview[0].extend({
@@ -5249,8 +5248,8 @@ const chatSubscribeClientFrameSchemaOptionsPreAuto = [
  * and can place a tab natively), and nothing else. It is a client claim; the
  * host checks membership against its own host inventory before dialing.
  *
- * The negotiated minor tells peers whether the key can be present.
- * `chat-schema-checkpoints.test.ts` freezes every minor except the newest.
+ * The minor signals support. Keep `sentFromHostId` off the send and
+ * edit schemas through `1.16`. It first appears in `1.17`.
  */
 const sentFromHostIdFrameField = {
   sentFromHostId: z.string().nullable().default(null),
@@ -6250,7 +6249,7 @@ const chatSubscribeServerFrameSchemaV16 = lazySchema(() =>
 
 // Keep the `1.6` action list frozen. A host can accept a wider harness enum,
 // but sharing new actions lets a stale or crafted peer dispatch them. The
-// compatibility checker guards additions only in the host-to-client direction.
+// compatibility checker only warns about new client union variants.
 export const chatSubscribeV16 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: 6 } as const,
@@ -6583,8 +6582,8 @@ const chatWindowedSnapshotSchemaV118 = lazySchema(() =>
   }),
 );
 // `1.20` adds approval display facts, cron and two optional keys while
-// keeping `1.18`'s tail. Strip the keys by name below `1.20`. Absence means
-// there is nothing to show, including on older hosts.
+// keeping `1.18`'s tail. The host leaves `suggestedPrompt` unset and
+// strips `thinkingTokensEstimate` below `1.20`.
 const chatWindowedSnapshotSchemaV120 = lazySchema(() =>
   chatWindowedSnapshotSchemaV118.extend({
     pendingApprovals: z.array(chatApprovalStateSchema),
@@ -6826,16 +6825,16 @@ const chatSubscribeIndexChangedServerFrameSchema = lazySchema(() =>
     ...textFrameFields,
     ...chatReferenceFields,
     /**
-     * Use the post-change epoch for `loadRange`. Only `reindexed` advances
-     * it, since appends and updates preserve ordinals. Discard in-flight
-     * ranges on reindex.
+     * Use the post-change epoch for loadRange. Appends and updates keep
+     * ordinals stable. Discard outstanding ranges on reindex, even when
+     * a gap forces a reset within the same epoch.
      */
     epoch: z.number().int().nonnegative(),
     /** Row count after the change, kept in step with the snapshot's field. */
     rowCount: z.number().int().nonnegative(),
     /**
-     * A fresh index starts at zero. Each index delta frame increments the
-     * revision.
+     * A new epoch starts at revision zero. Each logged change batch adds
+     * one. A reindex frame reports the current revision.
      *
      * ## What it makes detectable
      *
@@ -6991,8 +6990,8 @@ const chatSubscribeRangeServerFrameSchemaPreCommandCode = lazySchema(() =>
   }),
 );
 
-// Before `1.11`, both the range and snapshot tail schemas ignore `hostId`
-// on managed-command resume triggers. The host still sends the key.
+// On `1.8`–`1.10`, range and snapshot tail schemas ignore the `hostId`
+// the host sends on managed-command resume triggers.
 const chatSubscribeRangeServerFrameSchemaPreShellHost = lazySchema(() =>
   z.object({
     kind: z.literal("range"),
@@ -7149,8 +7148,8 @@ const chatSubscribeServerFrameSchemaV118 = lazySchema(() =>
 );
 
 /**
- * `1.19` adds `retainedRows` to the first skeleton chunk on resume.
- * Claude parity starts at `1.20`.
+ * `1.19` allows `retainedRows` on the first skeleton chunk when a
+ * resume keeps a nonempty prefix. Claude parity starts at `1.20`.
  */
 const chatSubscribeServerFrameSchemaV119 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -7928,8 +7927,8 @@ export type ChatSubscribeWindowedClientFrame = z.infer<
 /**
  * Freeze the `1.10`–`1.12` windowed client union independently of server
  * additions. Shell hosts and draft-image refusal causes do not enable `auto`.
- * An `auto` settings write or `activePermissionModeUpdate` would create a
- * chat the same client cannot open (`chatSubscribeSupportsPermissionMode`).
+ * Reject `auto` settings and active mode updates because these clients
+ * cannot represent that mode (`chatSubscribeSupportsPermissionMode`).
  * Bind each minor explicitly. In `windowedClientFrameSchemaForVersion`,
  * handle `1.8` and `1.9` separately, then compare against the `auto` floor
  * so no intermediate minor falls through. Keep these frames a subset of the
@@ -8022,9 +8021,9 @@ export const chatSubscribeV19 = defineStreamRpcContract({
 // deep decoder drops it as an unknown key and the shallow/raw paths carry it
 // uninspected. What older lines owe it is tolerance, not stripping.
 //
-// The host also writes `rowContext.profileWalkUnprovable` regardless of
-// minor. Pre-fallback schemas omit it, so older readers drop the key and
-// perform their own walk. `chat-schema-checkpoints.test.ts` pins the shapes.
+// Windowed hosts can send `rowContext.profileWalkUnprovable` even on
+// `1.8` and `1.9`. Those schemas omit the flag, leaving the client's own
+// walk. `chat-schema-checkpoints.test.ts` pins the shapes.
 export const chatSubscribeV110 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: 10 } as const,
@@ -8106,10 +8105,10 @@ export const chatSubscribeV113 = defineStreamRpcContract({
  * `port-forward` queue item that carries a forward's one notification (it went
  * `interrupted`) into its agent's chat.
  *
- * Forward rows are read-only and the host authors queue items, so an older
- * peer cannot undo a forward. Below `1.14` omit the frame, snapshot field,
- * queue item and related queue events. The wake still opens a turn without
- * a visible queue chip.
+ * Forward rows are read-only on this stream and the host authors queue
+ * items, so older peers cannot undo a forward here. Below 1.14 omit the
+ * frame, snapshot field, queue item and related queue events. The wake
+ * still opens a turn without a visible queue chip.
  *
  * The client frames are `1.13`'s, unchanged: a forward is stopped over
  * `portForward.stop`, not over this stream.
@@ -8148,8 +8147,8 @@ export const chatSubscribeV115 = defineStreamRpcContract({
  * TOLERANCE, not projection. The key is `.nullable().default(null)` inside a
  * non-strict object, so the host writes it at every minor: a `<=1.15` peer's
  * decoder drops it as an unknown member, and a `1.16` client reading a
- * `<=1.15` host's frame fills `null`, which renders no tier line. The minor
- * signals whether a tier can be present. Client frames stay at `1.15` because
+ * `<=1.15` host's frame fills `null`, which renders no tier line. The
+ * minor signals decoder support. Client frames stay at `1.15` because
  * the host decides the tier. Keep the pre-sender-host and pre-parity shapes.
  */
 export const chatSubscribeV116 = defineStreamRpcContract({
@@ -8210,14 +8209,14 @@ export const chatSubscribeV117 = defineStreamRpcContract({
  *     the card's wait would resume, the host's deadline rather than the
  *     provider's boundary, so the card offers the time the press arms.
  *
- * Older decoders ignore all three nullable optional keys. A new notice kind
- * or metadata variant would invalidate an entire row. Absence means the
- * value was never recorded. Defaults would require keys on object literals.
- * Hosts send `receipt` and `pausedReason` at every minor, so older clients
- * show a divider and generic pill. Strip `waitResumesAt` below `1.18` so the
- * button keeps the provider boundary. When reading older hosts, treat missing
- * receipts and pause reasons as null and fall back to `failure.resetsAt`.
- * Keep the pre-resume skeleton and pre-parity cards, events and turn state.
+ * Older decoders ignore these nullable optional keys. A new notice kind
+ * or metadata variant would invalidate an entire row. Defaults would
+ * require keys on object literals. Older clients can drop `receipt` and
+ * `pausedReason` and show a divider and generic pill. Strip `waitResumesAt`
+ * below `1.18` so the button keeps the provider boundary. On older hosts,
+ * read missing receipts and pause reasons as null. For a missing wait
+ * deadline, fall back to `failure.resetsAt`. Keep the pre-resume skeleton
+ * and pre-parity cards, events and turn state.
  */
 export const chatSubscribeV118 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8390,7 +8389,7 @@ export const chatSubscribeV126 = defineStreamRpcContract({
 /**
  * `1.27` adds `task-overdue` when a periodic check-in is a whole period late.
  * The host reads the overdue set from the bot's cloud row at dispatch, so a
- * single trunk item without IDs covers tasks that become overdue while it
+ * single trunk item without task IDs covers tasks that become overdue as it
  * waits. Earlier unions cannot represent it. Omit it from both queue and
  * queue events below `1.27`.
  */

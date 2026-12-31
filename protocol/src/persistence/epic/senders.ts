@@ -434,9 +434,8 @@ export type DroidChatSessionAnchor = z.infer<
   typeof droidChatSessionAnchorSchema
 >;
 
-// For Kimi, Copilot, Devin, Hermes, Antigravity (`agy_acp_server`) and Command
-// Code (`cmd acp`), `sessionId` identifies the ACP session. `session/load`
-// reloads it whole without per-message truncation or a fork point.
+// For Kimi, `sessionId` identifies the ACP session. `session/load` reloads
+// it whole without per-message truncation or a fork point.
 export const kimiChatSessionAnchorSchema = lazySchema(() =>
   z.object({
     harnessId: z.literal("kimi"),

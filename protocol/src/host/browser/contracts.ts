@@ -595,7 +595,7 @@ export type BrowserForgetRemotePartitionCookies = z.infer<
  * that is deliberate. A schema bound turns an over-bound frame into a silent
  * parse failure inside the stream transport: the receiver never sees the
  * frame, so it can neither WARN (keyed by `instance=`) nor emit the
- * `over-bound` reject trace. The receiver counts and rejects instead.
+ * `over-bound` reject trace. Receivers check the limits after parsing.
  *
  * The two frames overflow in OPPOSITE directions, so they get two policies and
  * these must not be unified into one:
@@ -646,10 +646,8 @@ export const BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES = 512;
 export const BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_BURST = 64;
 
 /**
- * Per-domain entries one `primaryProfileForgetLedger` digest may carry.
- * To fit the bound, the desktop first drops entries `forgetAllAt` already
- * covers (a domain forgotten before the last forget-all adds nothing to it)
- * and then the oldest remaining timestamps.
+ * Per-domain entry limit for `primaryProfileForgetLedger`. Forget-all
+ * clears the desktop's entries. On overflow it keeps the newest revisions.
  *
  * That trim order has a cost worth naming: the oldest entries are exactly the
  * domains a long-disconnected host is most likely to still be holding, and a
@@ -758,7 +756,7 @@ export type BrowserForgetLedgerDomain = z.infer<
  * required and explicitly nullable rather than defaulted: the frame carried it
  * as required from its first released version, so every peer on this line
  * sends it, and a default would quietly absorb a producer bug into "nothing
- * was ever forgotten". `domains` is bounded by
+ * was ever forgotten". The host warns but still applies digests over
  * {@link BROWSER_FORGET_LEDGER_MAX_DOMAINS}.
  */
 export const browserForgetLedgerSchema = lazySchema(() =>
@@ -1542,10 +1540,9 @@ export const browserSessionsClientFrameV20Schema = lazySchema(() =>
         // "Clear" on one row of Settings > Browser > Sites with saved logins.
         // Unsolicited and unacknowledged: the host tombstones that registrable
         // domain in the user's slice and evicts it from its own live headless
-        // contexts. No fan-out to the desktop, whose write channel is
-        // add-only. As for `primaryProfileDelta`, require jar authorization
-        // and use the stream user, regardless of lifecycle election.
-        // Omit `userId` on the wire.
+        // contexts. The host accepts jar authorization or a personal host
+        // owner whose credential clears the revocation floor. The stream
+        // identifies the user, so omit `userId`.
         kind: z.literal("clearSite"),
         ...textFrameFields,
         domain: z.string(),
@@ -1557,9 +1554,9 @@ export const browserSessionsClientFrameV20Schema = lazySchema(() =>
         // answers by shredding this user's key and slice. It fans NOTHING back
         // - the desktop that asked clears its own partition itself and records
         // the forget in its ledger, and the hosts that were not connected to
-        // hear this frame learn it from that ledger instead. As for
-        // `primaryProfileDelta`, require jar authorization and use the
-        // stream user, regardless of lifecycle election.
+        // hear this frame learn it from that ledger instead. Personal hosts
+        // use the same check as `clearSite`. Team hosts check the stream
+        // user's current membership and credential.
         // Omit `userId` on the wire.
         kind: z.literal("forgetLogins"),
         ...textFrameFields,
@@ -1574,9 +1571,8 @@ export const browserSessionsClientFrameV20Schema = lazySchema(() =>
         // `primaryProfileForgetLedgerAck` once the prune has finished, which is
         // what orders the desktop's applier against this host's observations;
         // re-sending it is always safe, because the prune is idempotent.
-        // As for `primaryProfileDelta`, require jar authorization and use
-        // the stream user, regardless of lifecycle election.
-        // Omit `userId` on the wire.
+        // Omit `userId`. The host parks the digest until the same
+        // erase check as `clearSite` passes.
         kind: z.literal("primaryProfileForgetLedger"),
         ...textFrameFields,
         ...browserForgetLedgerSchema.shape,
@@ -3644,7 +3640,7 @@ export const BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS = [
   // that renderer holds, and it carries no jar material and no capability -
   // the host authorizes it against the stream's scope like every other one.
   "attachTab",
-  // As for `attachTab`, but the tab belongs to another window on this desktop.
+  // Request a move to the renderer's window. The tab may already be there.
   "moveTab",
   // Tile/picker request placing an opened or dormant tab onto the asking
   // remote desktop window when accepted.

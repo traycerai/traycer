@@ -19,7 +19,8 @@ import { config } from "../../config";
 //      (no free-form text, no `console.log` shapes).
 //   2. The terminal event carries either `status: "ok"` + `data` or
 //      `status: "error"` + `error.{code, message, details}`.
-//   3. The runner sets `process.exitCode` and lets the event loop drain.
+//   3. Command bodies must leave exit to the runner. It sets
+//      `process.exitCode` so the event loop can drain.
 //
 // We invoke `runCommand(...)` directly so the test boundary matches
 // what the entry-point wires up via `withRunner`, capturing stdout

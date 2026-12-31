@@ -1233,8 +1233,8 @@ export function registerBrowserViewIpc(
       // to be: every write queues on the jar serializer, but a whole-jar
       // capture does not, and a capture taken before an unfinished forget
       // was re-run would upload to the host exactly the logins the user
-      // deleted. For clears queued behind a login import's barrier, see
-      // captureLedgeredPrimaryProfile.
+      // deleted. An import pushes from inside its barrier before queued clears
+      // can run, so captureLedgeredPrimaryProfile filters pending forgets.
       //
       // Read for the stream's own account only, and refused at once while a
       // switch is queued rather than waited for: main's own push reads this

@@ -893,8 +893,8 @@ function unionArmReplacementViolation(
 /**
  * The single literal value a property pins, or `null` when it pins none.
  *
- * Inference requires a single literal because ordinary enums can vary between
- * arms.
+ * Inference needs one literal per arm. A multi-value enum leaves a choice
+ * within the arm.
  */
 function discriminantValue(
   property: unknown,

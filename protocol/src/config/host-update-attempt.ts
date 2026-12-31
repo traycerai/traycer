@@ -122,8 +122,8 @@ export type HostUpdateAttemptError = {
  *    refused the authenticated check
  *    (`clients/gui-app/src/lib/host/fleet-update/fleet-update-view.ts`).
  *
- * Preserve the exact spelling stored in older CLI records. Other CLI
- * failure codes without a second consumer stay local to the CLI.
+ * Preserve the exact spelling stored in older CLI records. The GUI checks
+ * this code but does not compare `verify-timeout` or `service-start-failed`.
  */
 export const HOST_UPDATE_REFUSES_RPC_CODE = "host-refuses-rpc";
 
@@ -238,7 +238,8 @@ export type HostUpdateAttemptRecord = {
    */
   readonly claim?: HostUpdateAttemptClaimBaseline;
   /**
-   * How verification identified the host installed by this attempt.
+   * Whether verification checked process identity or relied on version-only
+   * health.
    *
    * Additive and optional like `recovery` and `claim`, and terminal-only like
    * `recovery` - it records a conclusion, and the only moment that conclusion
