@@ -26,22 +26,17 @@ function returnedMirror(record: PendingLandingReturnRecord) {
   const { storeId, expectedRevision, baseRevision, outstandingDigest, route } =
     sent.landing;
   if (!storeId || !expectedRevision || route === "foreign") return undefined;
-  // Without the attempted write's digest, a prediction cannot prove
-  // which editor actually saved the next revision.
-  if (
-    baseRevision !== undefined &&
-    (outstandingDigest
-      ? baseRevision + 1 !== expectedRevision
-      : baseRevision !== expectedRevision)
-  )
+  // Only the acknowledged base can hide rows by number. The schema checks
+  // the attempted write's digest and its adjacency to any known base.
+  if (outstandingDigest === undefined && baseRevision !== expectedRevision)
     return undefined;
   const marker = landingReturnSchema.safeParse({
     kind: "landing-return-v1",
     draftId: source.draftId,
     hostId: sent.hostId,
     storeId,
-    revision: outstandingDigest ? (baseRevision ?? 0) : expectedRevision,
-    ...(outstandingDigest
+    revision: baseRevision ?? 0,
+    ...(outstandingDigest !== undefined
       ? { attempt: { revision: expectedRevision, digest: outstandingDigest } }
       : {}),
   });
