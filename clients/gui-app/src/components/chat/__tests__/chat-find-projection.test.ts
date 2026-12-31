@@ -201,18 +201,6 @@ describe("chat find projection of a person's message", () => {
     expect(contentText(list, false)).toBe("apple\npear");
   });
 
-  it("counts only the blocks of a quote that the bubble draws", () => {
-    const quote: JsonContent = {
-      type: "blockquote",
-      content: ["first", "second", "third"].map((line) =>
-        paragraphOf(words(line)),
-      ),
-    };
-
-    expect(contentText(quote, false)).toBe("first\nsecond\nthird");
-    expect(contentText(quote, true)).toBe("first\nsecond");
-  });
-
   it("reads a hard break and a newline inside a paragraph as a space", () => {
     const block = paragraphOf(
       words("over"),

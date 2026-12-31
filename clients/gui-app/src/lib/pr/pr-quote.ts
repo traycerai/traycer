@@ -162,3 +162,40 @@ export function buildPrDescriptionQuote(core: PrDetailCore): JsonContent {
     fenceLanguage: null,
   });
 }
+
+const PR_LINE = /^PR (\S+\/\S+#\d+)(?: · .+)?$/;
+
+/** A quote this file built, in the parts a reader looks for. */
+export interface PrQuoteParts {
+  /** `owner/repo#number`. */
+  readonly slug: string;
+  /** What was said or, for a file or a check, what it is. */
+  readonly body: ReadonlyArray<JsonContent>;
+  /** Where that stands: the pull request, who wrote it, the file and line. */
+  readonly source: ReadonlyArray<JsonContent>;
+}
+
+/** `null` for a quote that names no pull request. */
+export function prQuoteParts(quote: JsonContent): PrQuoteParts | null {
+  if (quote.type !== "blockquote") return null;
+  const blocks = quote.content ?? [];
+  const slug = PR_LINE.exec(blockText(blocks.at(0)))?.[1];
+  if (slug === undefined) return null;
+  const blank = blocks.findIndex(
+    (block) => block.type === "paragraph" && blockText(block).length === 0,
+  );
+  if (blank !== -1) {
+    return {
+      slug,
+      source: blocks.slice(0, blank),
+      body: blocks.slice(blank + 1),
+    };
+  }
+  return blocks.length === 1
+    ? { slug, source: [], body: blocks }
+    : { slug, source: blocks.slice(0, 1), body: blocks.slice(1) };
+}
+
+function blockText(block: JsonContent | undefined): string {
+  return (block?.content ?? []).map((node) => node.text ?? "").join("");
+}

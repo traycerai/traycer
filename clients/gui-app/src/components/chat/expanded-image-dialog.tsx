@@ -76,6 +76,8 @@ export function ExpandedImageDialogContent(props: {
   readonly title: string;
   readonly navigation: ImageSetNavigation;
   readonly onCloseAutoFocus: (event: Event) => void;
+  /** Drawn beside the image, or under it on a phone; `null` for the image alone. */
+  readonly aside: ReactNode;
   /** The shown image, as an `ExpandedImageBody`. */
   readonly children: ReactNode;
 }): ReactNode {
@@ -129,31 +131,41 @@ export function ExpandedImageDialogContent(props: {
       onKeyDown={handleKeyDown}
     >
       <DialogTitle className="sr-only">{props.title}</DialogTitle>
-      <div className="relative">
-        {props.children}
-        {count > 1 ? (
-          <>
-            <span
-              role="status"
-              aria-label={`Image ${index + 1} of ${count}`}
-              className="absolute left-3 top-3 rounded-md border bg-popover px-2 py-1 text-ui-xs font-medium tabular-nums shadow-sm"
-            >
-              {index + 1} / {count}
-            </span>
-            <ImageSetArrow
-              direction="previous"
-              target={previousIndex}
-              onPress={navigate}
-              buttonRef={previousRef}
-            />
-            <ImageSetArrow
-              direction="next"
-              target={nextIndex}
-              onPress={navigate}
-              buttonRef={nextRef}
-            />
-          </>
-        ) : null}
+      <div
+        className={cn(
+          props.aside !== null && [
+            "flex min-w-0 flex-col gap-3 [--image-stage-height:min(55vh,52rem)]",
+            "md:grid md:grid-cols-[minmax(0,1fr)_minmax(13rem,19rem)] md:[--image-stage-height:min(84vh,52rem)]",
+          ],
+        )}
+      >
+        <div className="relative min-w-0">
+          {props.children}
+          {count > 1 ? (
+            <>
+              <span
+                role="status"
+                aria-label={`Image ${index + 1} of ${count}`}
+                className="absolute left-3 top-3 rounded-md border bg-popover px-2 py-1 text-ui-xs font-medium tabular-nums shadow-sm"
+              >
+                {index + 1} / {count}
+              </span>
+              <ImageSetArrow
+                direction="previous"
+                target={previousIndex}
+                onPress={navigate}
+                buttonRef={previousRef}
+              />
+              <ImageSetArrow
+                direction="next"
+                target={nextIndex}
+                onPress={navigate}
+                buttonRef={nextRef}
+              />
+            </>
+          ) : null}
+        </div>
+        {props.aside}
       </div>
     </DialogContent>
   );

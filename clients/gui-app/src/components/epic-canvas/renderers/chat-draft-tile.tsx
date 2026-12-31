@@ -104,7 +104,6 @@ import {
   hasPendingDictation,
   useSendOnceReady,
 } from "@/hooks/composer/use-send-once-ready";
-import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import { readHostOwner } from "@/lib/host/host-owner";
@@ -2972,6 +2971,7 @@ function DraftEditor(props: {
             captures={sent ? NO_CAPTURES : draft.browserAnnotations}
             content={local.content}
             remove={(id) => editorRef.current?.removeImageAttachmentById(id)}
+            restore={(content) => editorRef.current?.setContent(content, null)}
             saveFailed={saveFailed}
           />
         }
@@ -3276,12 +3276,14 @@ function DraftAttachments({
   captures,
   content,
   remove,
+  restore,
   saveFailed,
 }: {
   draft: ChatDraft;
   captures: ChatDraft["browserAnnotations"];
   content: JsonContent;
   remove: (id: string) => void;
+  restore: (content: JsonContent) => void;
   saveFailed: () => void;
 }) {
   const fetcher = useMemo<ScopedImageBytesFetcher>(
@@ -3299,33 +3301,41 @@ function DraftAttachments({
     }),
     [draft.userId, draft.id, draft.crops],
   );
-  const removeCapture = (id: string) => {
+  const changeCaptures = (
+    change: (
+      current: ChatDraft,
+    ) => Pick<ChatDraft, "browserAnnotations" | "crops">,
+  ) => {
     void changeChatDraft(draft, (current) => ({
       ...current,
+      ...change(current),
       revision: current.revision + 1,
-      browserAnnotations: current.browserAnnotations.filter(
-        (item) => item.annotationId !== id,
-      ),
-      crops: current.crops.filter((item) => item.id !== id),
     })).catch(saveFailed);
   };
-  const cards = captures.map((record) => (
-    <BrowserAnnotationCard
-      key={record.annotationId}
-      record={record}
-      onRemove={removeCapture}
-      imageFetcher={fetcher}
-      sessionObjectUrl={sessionObjectUrl}
-      opensIn={{ epicId: draft.epicId, onOpen: null }}
-    />
-  ));
+  const removeCaptures = (ids: ReadonlySet<string>) => {
+    changeCaptures((current) => ({
+      browserAnnotations: current.browserAnnotations.filter(
+        (item) => !ids.has(item.annotationId),
+      ),
+      crops: current.crops.filter((item) => !ids.has(item.id)),
+    }));
+    const { browserAnnotations, crops } = draft;
+    return () => changeCaptures(() => ({ browserAnnotations, crops }));
+  };
   return (
     <AttachmentStrip
       content={content}
       fetcher={fetcher}
       sessionObjectUrl={sessionObjectUrl}
       onRemoveImage={remove}
-      leadingAttachments={cards.length ? cards : undefined}
+      onRestoreContent={restore}
+      comments={{
+        records: captures,
+        remove: removeCaptures,
+        imageFetcher: fetcher,
+        sessionObjectUrl,
+        opensIn: { epicId: draft.epicId, onOpen: null },
+      }}
     />
   );
 }

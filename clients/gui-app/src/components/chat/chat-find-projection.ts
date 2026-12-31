@@ -52,7 +52,6 @@ import {
   postFindUnitId,
 } from "@/components/chat/segments/connector-post-words";
 import { genericToolImageCaption } from "@/components/chat/segments/image-result-presentation";
-import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annotation-card-text";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
@@ -88,8 +87,8 @@ import {
   assistantTurnPartKey,
 } from "@/stores/chats/assistant-turn-parts";
 import { parseTraycerNextStepsMarkdown } from "@/markdown/traycer-next-steps";
+import { attachedCommentText } from "@/lib/composer/attached-comments";
 import { drawnComposerText } from "@/components/chat/composer/content-renderer/drawn-composer-text";
-import { COURIER_QUOTE_BLOCKS_SHOWN } from "@/components/courier/courier-reply-quote";
 import { segmentStepLabel } from "@/lib/chat/todo-status-tones";
 import {
   PLAN_PREVIEW_STEP_LIMIT,
@@ -1138,7 +1137,6 @@ function personMessageSearchUnits(
               text: personMessageText(
                 message,
                 externalBatchContent(message.structuredContent),
-                rendering,
               ),
             },
           ],
@@ -1153,7 +1151,13 @@ function personMessageSearchUnits(
     chatFindUnit({
       unitId: chatFindAnnotationsUnitId(message.id),
       text: (message.browserAnnotations ?? []).map(annotationText).join("\n"),
-      owningChain: [],
+      // Several comments fold into one card.
+      owningChain: [
+        deriveInterviewCollapsibleKey(
+          rendering.tileInstanceId,
+          chatFindAnnotationsUnitId(message.id),
+        ),
+      ],
     }),
     replyQuote === null
       ? null
@@ -1168,7 +1172,6 @@ function personMessageSearchUnits(
       text: personMessageText(
         message,
         replyQuote?.rest ?? message.structuredContent,
-        rendering,
       ),
       // A long message is folded past its first lines.
       owningChain: [
@@ -1209,17 +1212,18 @@ function messageSenderText(
   return who === null ? words : `${who} ${words}`;
 }
 
-/** A note's card: what the person wrote, and on a canvas what it points at. */
+/** An attached comment's card, whose fixed words find leaves out. */
 function annotationText(record: BrowserAnnotationRecord): string {
-  if ("tabId" in record) return searchableLine(record.comment);
-  const { title, label } = canvasAnnotationCardText(record);
-  return [title, label].map(searchableLine).join("\n");
+  const { text, detail } = attachedCommentText(record);
+  return [text, detail]
+    .filter((line) => line !== null)
+    .map(searchableLine)
+    .join("\n");
 }
 
 function personMessageText(
   message: ChatMessageModel,
   content: JsonContent | null,
-  rendering: ChatFindRendering,
 ): string {
   const webhook = message.externalMessage?.webhook;
   if (webhook !== undefined)
@@ -1234,12 +1238,7 @@ function personMessageText(
         )
         .join(""),
     );
-  return drawnComposerText(
-    content,
-    rendering.isBotConversationRow(message)
-      ? COURIER_QUOTE_BLOCKS_SHOWN
-      : Number.POSITIVE_INFINITY,
-  );
+  return drawnComposerText(content);
 }
 
 /**

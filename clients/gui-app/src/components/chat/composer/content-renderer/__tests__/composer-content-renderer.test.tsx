@@ -40,7 +40,7 @@ describe("blockquote submit round-trip", () => {
     expect(buildSubmittedChatJSONContent(draft, null)).toEqual(draft);
   });
 
-  it("renders the submitted content through ComposerContentRenderer with the quote styling", () => {
+  it("renders the submitted content through ComposerContentRenderer as a quote", () => {
     const submitted = buildSubmittedChatJSONContent(quoteDraft(), null);
     const { container } = render(
       <ComposerContentRenderer
@@ -55,8 +55,6 @@ describe("blockquote submit round-trip", () => {
     expect(blockquote).not.toBeNull();
     if (blockquote === null) throw new Error("expected a rendered blockquote");
     expect(blockquote.textContent).toBe("the original point");
-    expect(blockquote.className).toContain("border-primary/60");
-    expect(blockquote.className).toContain("text-muted-foreground");
     expect(container.textContent).toContain("my reply");
   });
 });

@@ -12,7 +12,6 @@ import {
   sessionInfo,
   tabInfo,
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
-import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
@@ -32,7 +31,6 @@ import {
 } from "@/lib/composer/landing-image-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { BrowserAnnotationSource } from "@traycer/protocol/persistence/epic/schemas";
-import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 /** Flat test overrides: the browser source's fields sit beside the record's own. */
 type BrowserRecordOverrides = Partial<
@@ -73,16 +71,6 @@ vi.mock("idb-keyval", async () => {
 
 const LONG_COMMENT =
   "Please enlarge the hero heading and add more breathing room under the fold so the page feels less cramped on first paint";
-
-const EXTRA_ELEMENT: BrowserAnnotationRecord["elements"][number] = {
-  ...STUB_ANNOTATION_ELEMENT,
-  selector: "main > button",
-  tagName: "button",
-  classNames: [...STUB_ANNOTATION_ELEMENT.classNames],
-  textPreview: "Go",
-  ariaRole: "button",
-  accessibleName: "Go",
-};
 
 let urlCounter = 0;
 const createObjectURL = vi.fn(
@@ -166,6 +154,8 @@ function renderCard(
   sessionsHarness.items = items;
   render(
     <BrowserAnnotationCard
+      layout="card"
+      onOpenPicture={() => undefined}
       record={record}
       onRemove={onRemove}
       imageFetcher={landingFetcher}
@@ -230,9 +220,11 @@ describe("BrowserAnnotationCard", () => {
     expect(img?.getAttribute("src")).toMatch(/^blob:mock\//);
   });
 
-  it("renders the truncated comment text, or No comment when empty", () => {
+  it("renders the comment, or No comment when empty", () => {
     const { rerender } = render(
       <BrowserAnnotationCard
+        layout="card"
+        onOpenPicture={() => undefined}
         record={makeRecord({
           annotationId: "ann-comment",
           tabId: "tab-1",
@@ -244,11 +236,12 @@ describe("BrowserAnnotationCard", () => {
         opensIn={null}
       />,
     );
-    const comment = screen.getByText(LONG_COMMENT);
-    expect(comment.className).toContain("truncate");
+    expect(screen.getByText(LONG_COMMENT)).toBeTruthy();
 
     rerender(
       <BrowserAnnotationCard
+        layout="card"
+        onOpenPicture={() => undefined}
         record={makeRecord({
           annotationId: "ann-comment",
           tabId: "tab-1",
@@ -261,29 +254,6 @@ describe("BrowserAnnotationCard", () => {
       />,
     );
     expect(screen.getByText("No comment")).toBeTruthy();
-  });
-
-  it("renders as a compact chip without element tag badges", () => {
-    renderCard(
-      makeRecord({
-        annotationId: "ann-tags",
-        tabId: "tab-1",
-        elements: [
-          STUB_ANNOTATION_ELEMENT,
-          STUB_ANNOTATION_PARAGRAPH,
-          EXTRA_ELEMENT,
-        ],
-      }),
-      vi.fn(),
-      null,
-    );
-
-    const card = screen.getByTestId("browser-annotation-card");
-    expect(card.className).toContain("h-10");
-    expect(card.className).toContain("max-w-[min(70vw,16rem)]");
-    expect(card.className).toContain("shrink-0");
-    expect(screen.queryByText("h1")).toBeNull();
-    expect(screen.queryByText("+1")).toBeNull();
   });
 
   it("renders the counts line as 2 elements · 1 drawing", () => {
@@ -417,69 +387,5 @@ describe("BrowserAnnotationCard", () => {
     await user.click(screen.getByRole("button", { name: "Remove annotation" }));
     expect(onRemove).toHaveBeenCalledTimes(1);
     expect(onRemove).toHaveBeenCalledWith("ann-x");
-  });
-});
-
-describe("BrowserAnnotationCard attachments", () => {
-  it("shares the composer image scroller as compact leading chips", () => {
-    const record = makeRecord({
-      annotationId: "ann-scroller",
-      tabId: "tab-a",
-      comment: "from the overlay",
-    });
-    useComposerDraftStore
-      .getState()
-      .addBrowserAnnotation(epic1Chat("chat-scroller"), record);
-
-    render(
-      <AttachmentStrip
-        content={{
-          type: "doc",
-          content: [
-            {
-              type: "paragraph",
-              content: [
-                {
-                  type: "imageAttachment",
-                  attrs: {
-                    id: "img-1",
-                    fileName: "image.png",
-                    b64content: "img-1",
-                    mimeType: "image/png",
-                    size: 5,
-                  },
-                },
-              ],
-            },
-          ],
-        }}
-        onRemoveImage={() => undefined}
-        fetcher={{
-          scopeKey: "test-scope",
-          fetch: () => Promise.reject(new Error("unused")),
-        }}
-        sessionObjectUrl={() => null}
-        leadingAttachments={
-          <BrowserAnnotationCard
-            record={record}
-            onRemove={() => undefined}
-            imageFetcher={landingFetcher}
-            sessionObjectUrl={sessionObjectUrl}
-            opensIn={null}
-          />
-        }
-      />,
-    );
-
-    const strip = document.querySelector("[data-composer-attachment-strip]");
-    const row = strip?.firstElementChild;
-    const card = screen.getByTestId("browser-annotation-card");
-    expect(row?.className).toContain("w-max");
-    expect(row?.className).not.toContain("flex-wrap");
-    expect(row?.contains(card)).toBe(true);
-    expect(card.className).toContain("h-10");
-    expect(
-      row?.contains(screen.getByRole("button", { name: /Open Image#1/ })),
-    ).toBe(true);
   });
 });

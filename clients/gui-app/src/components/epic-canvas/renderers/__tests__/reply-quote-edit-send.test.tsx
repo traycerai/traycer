@@ -532,6 +532,7 @@ describe("reply quote edit lifecycle", () => {
       onCancelQueueEdit: null,
       queueEditNote: null,
       onRemoveImage: () => undefined,
+      onRestoreContent: () => undefined,
     };
     render(
       <QueueEditReplyQuoteContext value={held.quote}>

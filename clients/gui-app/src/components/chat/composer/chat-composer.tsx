@@ -1589,6 +1589,9 @@ function ChatComposerImpl(
     });
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
+  const restoreContent = useCallback((content: JsonContent) => {
+    editorRef.current?.setContent(content, null);
+  }, []);
 
   // Excludes the model-resolution gate: ComposerToolbarRight ANDs the
   // store-derived `modelResolved` onto the send button, and the submit hook
@@ -1817,6 +1820,7 @@ function ChatComposerImpl(
                       onCancelQueueEdit={onCancelQueueEdit}
                       queueEditNote={queueEditNote}
                       onRemoveImage={removeImage}
+                      onRestoreContent={restoreContent}
                     />
                   }
                   editor={

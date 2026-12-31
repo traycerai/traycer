@@ -1177,15 +1177,6 @@
   pointer-events: none;
 }
 
-/* Attachment previews stay on one compact, independently scrollable row. */
-[data-composer-attachment-strip] {
-  scrollbar-width: none;
-}
-
-[data-composer-attachment-strip]::-webkit-scrollbar {
-  display: none;
-}
-
 .working-text-shimmer {
   background-image: linear-gradient(
     90deg,
@@ -2566,13 +2557,10 @@ html[data-chips-as-twins]
     color: var(--primary);
     text-decoration: underline;
   }
-  /* Matches the echoed bubble's blockquote treatment (render-profile.tsx
-     renderBlockquote) so a quoted draft looks exactly like what sends -
-     @apply of the SAME utilities guarantees identical computed styles
-     (hand-copied declarations drifted: e.g. `border-primary/60` compiles to
-     a color-mix in oklab, not oklch). */
+  /* The same utilities as a previewed message's quote (render-profile.tsx
+     renderPreviewQuote). */
   :is([data-composer-editor], [data-composer-draft-space]) blockquote {
-    @apply my-0.5 border-l-2 border-primary/60 pl-3 leading-snug text-muted-foreground;
+    @apply my-1 rounded-xl bg-foreground/5 px-3 py-2 leading-snug;
   }
 }
 

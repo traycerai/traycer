@@ -67,6 +67,7 @@ import {
 import { ChatComposerAttachmentsStrip } from "@/components/chat/composer/chat-composer-attachments-strip";
 import { REFUSING_DROP_ZONE_PROPS } from "@/components/chat/composer/composer-drop-scope";
 import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer";
+import { QuoteExpansionContext } from "@/components/chat/composer/content-renderer/quote-expansion-context";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { useComposerPickerItems } from "@/components/chat/composer/picker/use-composer-picker-items";
 import { useChatAgentSkillsScope } from "@/hooks/harnesses/use-agent-skills-query";
@@ -230,7 +231,6 @@ import {
   UserMessageBubble,
 } from "./chat-user-message-content";
 import { UserMessageAttachmentGallery } from "./user-message-attachment-gallery";
-import { BrowserReferenceChips } from "./browser-reference-chips";
 import { ComposerArea } from "@/components/home/composer/composer-shell";
 import { useTimestampsShown } from "./use-timestamp-drawn";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
@@ -316,6 +316,7 @@ export function UserMessageBody({
         <UserMessageAttachmentGallery
           attachments={message.attachments}
           browserAnnotations={message.browserAnnotations}
+          annotationsFindUnitId={null}
           align="end"
         />
         <div className="w-full rounded-lg border border-border/40 bg-muted/20 px-4 py-3 text-ui leading-7 text-muted-foreground">
@@ -361,6 +362,7 @@ export function UserMessageBody({
         <UserMessageAttachmentGallery
           attachments={message.attachments}
           browserAnnotations={message.browserAnnotations}
+          annotationsFindUnitId={null}
           align="end"
         />
         <SlackMessageDisplayView
@@ -392,6 +394,7 @@ export function UserMessageBody({
         <UserMessageAttachmentGallery
           attachments={message.attachments}
           browserAnnotations={message.browserAnnotations}
+          annotationsFindUnitId={null}
           align="end"
         />
         <AgentMessageDisplayView
@@ -1642,6 +1645,7 @@ function UserMessageDisplayView({
   // keeps measuring the (now uncapped) content, so the toggle stays visible.
   const clamped = isOverflowing === true && !expanded;
   const capped = isOverflowing !== false && !expanded;
+  const quoteExpansion = { expanded, setExpanded };
   const copyText = useMemo(() => userMessageCopyText(message), [message]);
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
@@ -1675,9 +1679,7 @@ function UserMessageDisplayView({
       <div
         // In a bot's conversation a bubble with actions takes focus from a
         // click or tap, and on a touch screen is the tab stop a key selects
-        // it from (`courierBubbleTabIndex`). A markdown quote there is an
-        // inset card on the chat's ground, without a side bar; the ground, not
-        // a tint over the fill, keeps its text 4.5:1 in every preset.
+        // it from (`courierBubbleTabIndex`).
         ref={setBubble}
         data-courier-bubble-box=""
         tabIndex={userBubbleTabIndex({
@@ -1695,17 +1697,14 @@ function UserMessageDisplayView({
             status={status}
             waitingQueueItemId={message.waitingForTurn?.queueItemId ?? null}
           >
+            <UserMessageReplyQuote quote={replyQuote} message={message} />
             <UserMessageAttachmentGallery
               messageId={message.id}
               attachments={message.attachments}
               browserAnnotations={message.browserAnnotations}
+              annotationsFindUnitId={chatFindAnnotationsUnitId(message.id)}
               align="start"
             />
-            <BrowserReferenceChips
-              findUnitId={chatFindAnnotationsUnitId(message.id)}
-              annotations={message.browserAnnotations ?? []}
-            />
-            <UserMessageReplyQuote quote={replyQuote} message={message} />
             <div
               ref={contentRef}
               data-chat-find-unit={findUnitId}
@@ -1733,7 +1732,9 @@ function UserMessageDisplayView({
               )}
             >
               <SentImageBytesContext.Provider value={imageBytes}>
-                {body}
+                <QuoteExpansionContext value={quoteExpansion}>
+                  {body}
+                </QuoteExpansionContext>
               </SentImageBytesContext.Provider>
             </div>
             {isOverflowing === true ? (
@@ -1953,16 +1954,8 @@ function userMessageColumnClass(
 }
 
 /**
- * A quote in the person's bubble in a bot's conversation, cut after its second
- * block (`COURIER_QUOTE_BLOCKS_SHOWN`, which find reads).
- */
-const USER_BUBBLE_QUOTE =
-  "[&_blockquote]:-mx-2 [&_blockquote]:-mt-1 [&_blockquote]:mb-2 [&_blockquote]:flex [&_blockquote]:flex-col [&_blockquote]:gap-px [&_blockquote]:rounded-md [&_blockquote]:border-l-0 [&_blockquote]:bg-background [&_blockquote]:px-2.5 [&_blockquote]:py-1.5 [&_blockquote]:text-ui-sm [&_blockquote>*]:truncate [&_blockquote>*:nth-child(n+3)]:hidden";
-
-/**
  * The frame around the person's bubble. In a bot's conversation it caps the
- * bubble's width, a pointer's (`pointerBubbles`) or a touch screen's, and
- * draws a reply's quote.
+ * bubble's width, a pointer's (`pointerBubbles`) or a touch screen's.
  */
 function userBubbleFrameClass(
   courierSkin: boolean,
@@ -1977,7 +1970,6 @@ function userBubbleFrameClass(
           "outline-none",
           pointerBubbles ? COURIER_PERSON_BUBBLE_WIDTH : "max-w-[86%]",
           "@max-xs/thread:max-w-full",
-          USER_BUBBLE_QUOTE,
         ]
       : "max-w-full",
   );
@@ -2622,6 +2614,9 @@ function InlineUserMessageEditor(props: {
   const removeImageAttachment = useCallback((id: string) => {
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
+  const restoreContent = useCallback((content: JsonContent) => {
+    editorRef.current?.setContent(content, null);
+  }, []);
 
   const openImagePicker = useCallback(() => {
     const input = imageInputRef.current;
@@ -2772,6 +2767,7 @@ function InlineUserMessageEditor(props: {
           onCancelQueueEdit={null}
           queueEditNote={null}
           onRemoveImage={removeImageAttachment}
+          onRestoreContent={restoreContent}
         />
         {editor}
       </>
@@ -2782,6 +2778,7 @@ function InlineUserMessageEditor(props: {
       editor,
       quote,
       removeImageAttachment,
+      restoreContent,
     ],
   );
   const toolbar = useMemo(

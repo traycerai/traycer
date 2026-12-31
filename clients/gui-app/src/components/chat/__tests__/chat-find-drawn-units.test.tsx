@@ -1,3 +1,4 @@
+import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import { segmentKey, setSegmentSource } from "@/stores/chats/segment-block-ids";
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -898,33 +899,8 @@ describe("the words around a message, counted and drawn", () => {
 
   it("opens a message about several events for a word only its text has", () => {
     const message = batchMessage();
-    let forceOpen = (_keys: ReadonlyArray<ChatCollapsibleKey>): void => {
-      throw new Error("The find store is not mounted");
-    };
-    function FindHandle(): null {
-      const setForcedOpen = useSetChatFindForcedOpen();
-      useEffect(() => {
-        forceOpen = (keys) => {
-          for (const key of keys) setForcedOpen(key, true);
-        };
-      }, [setForcedOpen]);
-      return null;
-    }
-    draw(
-      <>
-        <FindHandle />
-        <UserMessageBody actions={null} message={message} />
-      </>,
-    );
-    const [row] = buildChatFindRows(
-      [message],
-      TILE_INSTANCE_ID,
-      new Set(),
-      PLAIN_FIND_RENDERING,
-    );
-    const matched = row.units.filter(
-      (unit) => findTextMatches(unit.text, "refused", false).length > 0,
-    );
+    const forceOpen = drawUserWithFind(message);
+    const matched = matchedUnits(message, "refused");
     expect(matched.map((unit) => unit.unitId)).toEqual([
       chatFindMessageContentUnitId(message.id),
     ]);
@@ -943,13 +919,39 @@ describe("the words around a message, counted and drawn", () => {
     const message = userMessage({
       browserAnnotations: [PAGE_NOTE, CANVAS_NOTE],
     });
-    drawUser(message);
+    const forceOpen = drawUserWithFind(message);
 
     const unitId = chatFindAnnotationsUnitId(message.id);
+    expect(screen.queryByText("Tighten the spacing")).toBeNull();
+    act(() => forceOpen(matchedUnits(message, "spacing")[0].owningChain));
+
     expectUnit(
       message,
       unitId,
       "Make the hero pop\nTighten the spacing\nPay now",
+    );
+  });
+
+  it("opens pull request quotes folded together for a word in one of them", () => {
+    const quotes = ["Memoize this", "Rename that"].map((body) =>
+      buildQuoteBlockquote({
+        text: `PR acme/garden#4\ninline comment maria\nsrc/a.ts:1\n\n${body}`,
+        fenceLanguage: null,
+      }),
+    );
+    const message = userMessage({
+      structuredContent: { type: "doc", content: quotes },
+    });
+    const forceOpen = drawUserWithFind(message);
+    expect(screen.queryByText("Rename that")).toBeNull();
+
+    act(() => forceOpen(matchedUnits(message, "Rename")[0].owningChain));
+
+    const quote = "PR acme/garden#4\ninline comment maria\nsrc/a.ts:1\n";
+    expectUnit(
+      message,
+      chatFindMessageContentUnitId(message.id),
+      `${quote}Memoize this\n${quote}Rename that`,
     );
   });
 
@@ -1013,3 +1015,40 @@ describe("the words around a message, counted and drawn", () => {
     ).toHaveLength(0);
   });
 });
+
+/** Draws the message with the transcript's find, and answers how a match opens it. */
+function drawUserWithFind(
+  message: ChatMessageModel,
+): (keys: ReadonlyArray<ChatCollapsibleKey>) => void {
+  let forceOpen = (_keys: ReadonlyArray<ChatCollapsibleKey>): void => {
+    throw new Error("The find store is not mounted");
+  };
+  function FindHandle(): null {
+    const setForcedOpen = useSetChatFindForcedOpen();
+    useEffect(() => {
+      forceOpen = (keys) => {
+        for (const key of keys) setForcedOpen(key, true);
+      };
+    }, [setForcedOpen]);
+    return null;
+  }
+  draw(
+    <>
+      <FindHandle />
+      <UserMessageBody actions={null} message={message} />
+    </>,
+  );
+  return (keys) => forceOpen(keys);
+}
+
+function matchedUnits(message: ChatMessageModel, query: string) {
+  const [row] = buildChatFindRows(
+    [message],
+    TILE_INSTANCE_ID,
+    new Set(),
+    PLAIN_FIND_RENDERING,
+  );
+  return row.units.filter(
+    (unit) => findTextMatches(unit.text, query, false).length > 0,
+  );
+}

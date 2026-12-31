@@ -12,31 +12,22 @@ import { SearchableLines } from "@/lib/find-engine/searchable-text";
  * The words a reader sees of a sent message, as the lines chat find counts
  * matches in (`searchable-text.ts`). It follows `RenderedComposerNode` node by
  * node, so it holds a chip's label and no list marker, quote mark or path.
- *
- * `quoteBlocksShown` is how many blocks of a quote the bubble draws.
  */
-export function drawnComposerText(
-  content: JsonContent,
-  quoteBlocksShown: number,
-): string {
+export function drawnComposerText(content: JsonContent): string {
   const lines = new SearchableLines();
-  addNode(content, quoteBlocksShown, lines);
+  addNode(content, lines);
   return lines.text();
 }
 
-function addNode(
-  node: JsonContent,
-  quoteBlocksShown: number,
-  lines: SearchableLines,
-): void {
+function addNode(node: JsonContent, lines: SearchableLines): void {
   const words = inlineText(node);
   if (words !== null) {
     lines.add(words);
     return;
   }
   const children = node.content ?? [];
-  const addChildren = (shown: ReadonlyArray<JsonContent>): void => {
-    for (const child of shown) addNode(child, quoteBlocksShown, lines);
+  const addChildren = (): void => {
+    for (const child of children) addNode(child, lines);
   };
   switch (node.type) {
     case "codeBlock":
@@ -44,14 +35,10 @@ function addNode(
       return;
     case "paragraph":
     case "listItem":
-      lines.endLine();
-      addChildren(children);
-      lines.endLine();
-      return;
     case "blockquote":
     case "sourcedQuote":
       lines.endLine();
-      addChildren(children.slice(0, quoteBlocksShown));
+      addChildren();
       lines.endLine();
       return;
     // Each chip's name is followed by something find leaves out: the file's
@@ -66,7 +53,7 @@ function addNode(
       lines.endLine();
       return;
     default:
-      addChildren(children);
+      addChildren();
   }
 }
 

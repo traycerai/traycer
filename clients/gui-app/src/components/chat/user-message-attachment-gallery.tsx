@@ -5,15 +5,22 @@ import {
 } from "@/lib/composer/landing-image-store";
 import { sniffImageMimeType } from "@/lib/attachments/image-mime-signature";
 import { OpeningBotContext } from "@/components/courier/use-courier-chat";
-import { ImageOff } from "lucide-react";
-
-import { Dialog } from "@/components/ui/dialog";
 import {
-  ExpandedImageBody,
-  ExpandedImageDialogContent,
-  type ImageSetViewerState,
-} from "@/components/chat/expanded-image-dialog";
-import { imageStateLabel } from "@/components/chat/image-state-label";
+  AttachmentImageTile,
+  AttachmentPicture,
+  MoreImagesTile,
+} from "@/components/chat/attachments/attachment-image-tile";
+import {
+  AttachmentReader,
+  type AttachmentReaderState,
+  type ReaderComments,
+  type ReaderImage,
+} from "@/components/chat/attachments/attachment-reader";
+import { CommentGroupCard } from "@/components/chat/attachments/comment-group-card";
+import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { ExpandedImageBody } from "@/components/chat/expanded-image-dialog";
 import {
   type AttachmentBlobSrcState,
   useChatAttachmentBlobSrc,
@@ -23,31 +30,44 @@ import {
   fallbackImageAttachmentDisplayLabel,
   type ImageAttachmentDisplayLabel,
 } from "@/lib/composer/image-attachment-labels";
+import { useChatImageFetcher } from "@/lib/attachments/use-chat-image-fetcher";
+import { shownImageTiles } from "@/lib/composer/shown-image-tiles";
+import { attachedCommentPlaces } from "@/lib/composer/attached-comments";
+import {
+  useCardFind,
+  useOpenedByFind,
+} from "@/stores/chats/chat-find-force-store-context";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/schemas";
 import type { Attachment, ImageAttachment } from "@/lib/composer/types";
 import { cn } from "@/lib/utils";
 
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 interface UserMessageAttachmentGalleryProps {
   readonly messageId?: string;
   readonly align: "start" | "end";
   readonly attachments: ReadonlyArray<Attachment>;
   /**
-   * Annotation crops are rendered by the reference chips, not here, so the
-   * gallery hides the attachments they own. Taken as the message's own array
-   * (a stable reference) and reduced to hashes inside the memo below - passing
-   * a freshly built `Set` defeated the memo on every parent render.
+   * The message's page and canvas comments. Their pictures are attachments
+   * too, which are left out of the images.
    */
   readonly browserAnnotations:
     | ReadonlyArray<BrowserAnnotationRecord>
     | undefined;
+  /** The comments' find unit; `null` where the message shows no comments. */
+  readonly annotationsFindUnitId: string | null;
 }
 
+const NO_ANNOTATIONS: ReadonlyArray<BrowserAnnotationRecord> = [];
+
+/**
+ * What a sent message carries above its text, as the message box showed it:
+ * images, then comments.
+ */
 export function UserMessageAttachmentGallery({
   messageId,
   align,
   attachments,
   browserAnnotations,
+  annotationsFindUnitId,
 }: UserMessageAttachmentGalleryProps): ReactNode {
   const previews = use(OpeningBotContext)?.previews;
   const urls = previews?.messageId === messageId ? previews?.urls : undefined;
@@ -74,74 +94,217 @@ export function UserMessageAttachmentGallery({
       attachment,
       preview:
         attachment.hash === null ? null : (urls?.get(attachment.hash) ?? null),
-      label: labels.get(String(index)),
+      label:
+        labels.get(String(index)) ??
+        fallbackImageAttachmentDisplayLabel({
+          id: "fallback",
+          fileName: imageAttachmentAlt(attachment),
+        }),
     }));
   }, [attachments, browserAnnotations, urls]);
-  const [viewer, setViewer] = useState<ImageSetViewerState>({
+  const annotations =
+    annotationsFindUnitId === null
+      ? NO_ANNOTATIONS
+      : (browserAnnotations ?? NO_ANNOTATIONS);
+  if (images.length === 0 && annotations.length === 0) return null;
+  const imageItems = images.map((image) => ({
+    ...image,
+    title: imageAttachmentAlt(image.attachment),
+    thumbnail: (
+      <AttachmentImageThumbnail
+        preview={image.preview}
+        attachment={image.attachment}
+      />
+    ),
+    picture: (
+      <ExpandedAttachmentImage
+        preview={image.preview}
+        attachment={image.attachment}
+      />
+    ),
+  }));
+  return annotations.length === 0 || annotationsFindUnitId === null ? (
+    <SentShelf align={align} images={imageItems} annotations={null} />
+  ) : (
+    <SentShelfWithComments
+      align={align}
+      images={imageItems}
+      annotations={annotations}
+      findUnitId={annotationsFindUnitId}
+    />
+  );
+}
+
+interface SentImageItem extends ReaderImage {
+  readonly attachment: ImageAttachment;
+  readonly preview: string | null;
+  readonly label: ImageAttachmentDisplayLabel;
+}
+
+/** Apart from the images' shelf, as only comments read through this fetcher. */
+function SentShelfWithComments(props: {
+  readonly align: "start" | "end";
+  readonly images: ReadonlyArray<SentImageItem>;
+  readonly annotations: ReadonlyArray<BrowserAnnotationRecord>;
+  readonly findUnitId: string;
+}): ReactNode {
+  return (
+    <SentShelf
+      align={props.align}
+      images={props.images}
+      annotations={{
+        records: props.annotations,
+        findUnitId: props.findUnitId,
+        imageFetcher: useChatImageFetcher(true),
+        sessionObjectUrl: noSessionObjectUrl,
+      }}
+    />
+  );
+}
+
+function noSessionObjectUrl(_hash: string): string | null {
+  return null;
+}
+
+interface SentAnnotations extends ReaderComments {
+  readonly findUnitId: string;
+}
+
+function SentShelf({
+  align,
+  images,
+  annotations,
+}: {
+  readonly align: "start" | "end";
+  readonly images: ReadonlyArray<SentImageItem>;
+  readonly annotations: SentAnnotations | null;
+}): ReactNode {
+  const [viewer, setViewer] = useState<AttachmentReaderState>({
     open: false,
-    index: 0,
+    shownKey: null,
   });
-  const galleryRef = useRef<HTMLDivElement>(null);
-  // Only the keyboard puts focus on a thumbnail (a mouse press leaves it
-  // where it was), so a viewer opened from a focused thumbnail returns focus
-  // to the set, and any other open leaves it to the dialog's own return.
-  const openedFromFocusedThumbRef = useRef(false);
-  if (images.length === 0) return null;
-  const shown = images.at(viewer.index);
+  const shelfRef = useRef<HTMLDivElement>(null);
+  // Only the keyboard puts focus on a tile (a mouse press leaves it where it
+  // was), so a viewer opened from a focused tile returns focus to the set,
+  // and any other open leaves it to the dialog's own return.
+  const openedFromRef = useRef<HTMLElement | null>(null);
+  const tiles = shownImageTiles(images.length);
+  const openAt = (shownKey: string): void => {
+    const focused = document.activeElement;
+    openedFromRef.current =
+      focused instanceof HTMLElement && shelfRef.current?.contains(focused)
+        ? focused
+        : null;
+    setViewer({ open: true, shownKey });
+  };
   return (
     <Dialog
       open={viewer.open}
       onOpenChange={(open) => setViewer((current) => ({ ...current, open }))}
     >
       <div
-        ref={galleryRef}
+        ref={shelfRef}
         className={cn(
-          "mb-2 flex w-full flex-wrap gap-1.5",
+          "mb-2 flex w-full min-w-0 flex-wrap gap-2",
           align === "start" ? "justify-start" : "justify-end",
         )}
       >
-        {images.map((image, index) => (
-          <ImageAttachmentThumb
+        {images.slice(0, tiles).map((image) => (
+          <SentImageTile
             key={image.key}
-            preview={image.preview}
-            attachment={image.attachment}
-            displayLabel={image.label}
-            onOpen={() => {
-              openedFromFocusedThumbRef.current =
-                galleryRef.current?.contains(document.activeElement) ?? false;
-              setViewer({ open: true, index });
-            }}
+            image={image}
+            onOpen={() => openAt(image.key)}
           />
         ))}
-      </div>
-      {shown === undefined ? null : (
-        <ExpandedImageDialogContent
-          title={imageAttachmentAlt(shown.attachment)}
-          navigation={{
-            index: viewer.index,
-            count: images.length,
-            onNavigate: (index) => setViewer({ open: true, index }),
-          }}
-          // Focus returns to the thumbnail of the image last shown, which
-          // after stepping through the set is not the one that opened it.
-          onCloseAutoFocus={(event) => {
-            if (!openedFromFocusedThumbRef.current) return;
-            event.preventDefault();
-            const thumbs = galleryRef.current?.querySelectorAll<HTMLElement>(
-              "[data-user-message-image-thumb]",
-            );
-            thumbs?.[viewer.index]?.focus({ preventScroll: true });
-          }}
-        >
-          {/* Keyed so each image opens fitted, never at its neighbour's zoom. */}
-          <ExpandedAttachmentImage
-            key={shown.key}
-            preview={shown.preview}
-            attachment={shown.attachment}
+        {images.length > tiles ? (
+          <MoreImagesTile
+            count={images.length - tiles}
+            onOpen={() => openAt(images[tiles].key)}
           />
-        </ExpandedImageDialogContent>
-      )}
+        ) : null}
+        {annotations === null ? null : (
+          <SentComments annotations={annotations} onOpen={openAt} />
+        )}
+      </div>
+      <AttachmentReader
+        images={images}
+        comments={annotations}
+        shownKey={viewer.shownKey}
+        onShow={(shownKey) => setViewer({ open: true, shownKey })}
+        // Focus returns to the tile of the image last shown, which after
+        // stepping through the set is not the one that opened it.
+        onCloseAutoFocus={(event) => {
+          const openedFrom = openedFromRef.current;
+          if (openedFrom === null) return;
+          event.preventDefault();
+          const shown = shelfRef.current?.querySelectorAll<HTMLElement>(
+            "[data-attachment-image-tile]",
+          )[images.findIndex((image) => image.key === viewer.shownKey)];
+          (shown ?? openedFrom).focus({ preventScroll: true });
+        }}
+      />
     </Dialog>
+  );
+}
+
+/**
+ * One comment in full, or a card for several that opens the reader. A match
+ * of the chat's find opens that card in place, where its words can be lit.
+ */
+function SentComments(props: {
+  readonly annotations: SentAnnotations;
+  readonly onOpen: (annotationId: string) => void;
+}): ReactNode {
+  const { records, findUnitId, imageFetcher, sessionObjectUrl } =
+    props.annotations;
+  const [listed, setListed] = useOpenedByFind(
+    useCardFind(findUnitId),
+    useState(false),
+  );
+  if (records.length > 1 && !listed) {
+    return (
+      <CommentGroupCard
+        records={records}
+        imageFetcher={imageFetcher}
+        sessionObjectUrl={sessionObjectUrl}
+        action={null}
+        onOpen={() =>
+          props.onOpen(
+            attachedCommentPlaces(records)[0].records[0].annotationId,
+          )
+        }
+      />
+    );
+  }
+  return (
+    <div
+      data-chat-find-unit={findUnitId}
+      className="flex w-full min-w-0 flex-col gap-2"
+    >
+      {records.map((record) => (
+        <BrowserAnnotationCard
+          key={record.annotationId}
+          layout="card"
+          record={record}
+          onRemove={null}
+          imageFetcher={imageFetcher}
+          sessionObjectUrl={sessionObjectUrl}
+          opensIn={null}
+          onOpenPicture={() => props.onOpen(record.annotationId)}
+        />
+      ))}
+      {records.length > 1 ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          data-find-skip=""
+          onClick={() => setListed(false)}
+        >
+          Show less
+        </Button>
+      ) : null}
+    </div>
   );
 }
 
@@ -185,85 +348,33 @@ function useImageAttachmentSrc(
     : { status: "ready", src: preview, mediaType: type };
 }
 
-function ImageAttachmentThumb({
-  preview,
-  attachment,
-  displayLabel,
+function SentImageTile({
+  image,
   onOpen,
 }: {
-  readonly attachment: ImageAttachment;
-  readonly displayLabel: ImageAttachmentDisplayLabel | undefined;
-  readonly preview: string | null;
+  readonly image: SentImageItem;
   readonly onOpen: () => void;
 }): ReactNode {
-  const alt = imageAttachmentAlt(attachment);
-  const label =
-    displayLabel ??
-    fallbackImageAttachmentDisplayLabel({ id: "fallback", fileName: alt });
-  const image = useImageAttachmentSrc(attachment, preview);
-  let thumbnail: ReactNode;
-  if (image.status === "ready") {
-    thumbnail = (
-      <img
-        src={image.src}
-        alt={alt}
-        className="size-full object-cover transition-transform group-hover:scale-102"
-        draggable={false}
-      />
-    );
-  } else if (image.status !== "unavailable") {
-    thumbnail = (
-      // muted-fill-ok: fills the timeline trigger below, same non-raised chat surface
-      <div
-        className={cn(
-          "size-full bg-muted/60",
-          image.status === "loading" && "animate-pulse",
-        )}
-        aria-hidden
-      />
-    );
-  } else {
-    thumbnail = (
-      <div
-        // muted-fill-ok: fills the timeline trigger above, same non-raised chat surface
-        className="flex size-full items-center justify-center bg-muted/60 text-muted-foreground"
-        data-user-message-image-unavailable
-        aria-hidden
-      >
-        <ImageOff className="size-4" />
-      </div>
-    );
-  }
-
   return (
-    <TooltipWrapper
-      label={label.title}
-      side="top"
-      sideOffset={undefined}
-      align={undefined}
-    >
-      <button
-        type="button"
-        aria-label={`Open ${label.ariaLabel}${imageStateLabel(image)}`}
-        aria-haspopup="dialog"
-        data-user-message-image-thumb=""
-        // Focus left on a clicked thumbnail drew its ring, its tooltip and
-        // the message's action bar once the viewer closed.
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={onOpen}
-        // muted-fill-ok: thumb trigger sits on the chat canvas backdrop / user bubble, not a raised surface
-        className="group relative size-12 overflow-hidden rounded-md border border-border/70 bg-muted/40 outline-none transition-colors hover:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <span
-          className="pointer-events-none absolute left-0.5 top-0.5 z-10 flex h-4 min-w-4 items-center justify-center rounded-sm border border-border/70 bg-background/90 px-1 text-[0.625rem] font-semibold leading-none text-foreground shadow-sm"
-          data-user-message-image-badge={label.badgeLabel}
-        >
-          {label.badgeLabel}
-        </span>
-        {thumbnail}
-      </button>
-    </TooltipWrapper>
+    <AttachmentImageTile
+      label={image.label}
+      image={useImageAttachmentSrc(image.attachment, image.preview)}
+      alt={imageAttachmentAlt(image.attachment)}
+      onOpen={onOpen}
+      onRemove={null}
+    />
   );
+}
+
+function AttachmentImageThumbnail({
+  attachment,
+  preview,
+}: {
+  readonly attachment: ImageAttachment;
+  readonly preview: string | null;
+}): ReactNode {
+  const image = useImageAttachmentSrc(attachment, preview);
+  return <AttachmentPicture image={image} alt="" />;
 }
 
 /**

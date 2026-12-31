@@ -18,9 +18,11 @@ import { cn } from "@/lib/utils";
 /**
  * The box an expanded chat image occupies whatever its state. Loading and
  * unavailable images take it too, so moving through a set of images never
- * resizes the dialog or shifts the arrows from under the pointer.
+ * resizes the dialog or shifts the arrows from under the pointer. A dialog that
+ * draws something beside the image sets the height it leaves it.
  */
-export const EXPANDED_IMAGE_STAGE_BOX = "h-[min(88vh,52rem)] w-full";
+export const EXPANDED_IMAGE_STAGE_BOX =
+  "h-[var(--image-stage-height,min(88vh,52rem))] w-full";
 
 /**
  * The body every expanded chat image shares - the message lightbox and the

@@ -224,6 +224,8 @@ describe("browser annotation attach to send", () => {
 
     render(
       <BrowserAnnotationCard
+        layout="card"
+        onOpenPicture={() => undefined}
         record={record}
         onRemove={null}
         imageFetcher={{

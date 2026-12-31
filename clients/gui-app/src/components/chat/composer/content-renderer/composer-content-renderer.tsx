@@ -2,10 +2,12 @@ import { memo, useMemo, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { RenderedComposerNode } from "./render-node";
+import { QuoteGroupCard } from "./quote-card";
 import type { ComposerContentRenderVariant } from "./types";
 import { composerContentRenderProfile } from "./render-profile";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { buildImageAttachmentDisplayLabels } from "@/lib/composer/image-attachment-labels";
+import { prQuoteParts, type PrQuoteParts } from "@/lib/pr/pr-quote";
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
 
 interface ComposerContentRendererProps {
@@ -33,7 +35,7 @@ function ComposerContentRendererBase(
     [imageAtoms, profile, variant],
   );
 
-  const children = topNodes.map((node, i) => {
+  const renderTop = (node: JsonContent, i: number): ReactNode => {
     const nodeKey = `n${i}`;
     const child = (
       <RenderedComposerNode
@@ -48,7 +50,19 @@ function ComposerContentRendererBase(
       index: i,
       nodeKey,
     });
-  });
+  };
+  const children: ReactNode[] =
+    variant === "message"
+      ? prQuoteRuns(topNodes).map((run) =>
+          run.quotes.length < 2 ? (
+            run.nodes.map(({ node, index }) => renderTop(node, index))
+          ) : (
+            <QuoteGroupCard key={`g${run.nodes[0].index}`} quotes={run.quotes}>
+              {run.nodes.map(({ node, index }) => renderTop(node, index))}
+            </QuoteGroupCard>
+          ),
+        )
+      : topNodes.map(renderTop);
 
   // The live editor keeps a writable paragraph after a final block.
   const last = topNodes.at(-1)?.type;
@@ -65,6 +79,47 @@ function ComposerContentRendererBase(
     );
   }
   return profile.renderRoot({ children, className, testId });
+}
+
+interface PrQuoteRun {
+  readonly nodes: { readonly node: JsonContent; readonly index: number }[];
+  readonly quotes: PrQuoteParts[];
+}
+
+/**
+ * The nodes in order, with pull request quotes that follow each other in one
+ * run. Quoting leaves an empty line after each quote, which does not part them.
+ */
+function prQuoteRuns(
+  nodes: ReadonlyArray<JsonContent>,
+): ReadonlyArray<PrQuoteRun> {
+  const runs: PrQuoteRun[] = [];
+  let blanks: PrQuoteRun["nodes"] = [];
+  nodes.forEach((node, index) => {
+    const parts = prQuoteParts(node);
+    const last = runs.at(-1);
+    if (parts !== null && last !== undefined && last.quotes.length > 0) {
+      last.nodes.push({ node, index });
+      last.quotes.push(parts);
+      blanks = [];
+      return;
+    }
+    if (
+      last !== undefined &&
+      last.quotes.length > 0 &&
+      node.type === "paragraph" &&
+      (node.content ?? []).length === 0
+    ) {
+      blanks.push({ node, index });
+      return;
+    }
+    runs.push(...blanks.map((blank) => ({ nodes: [blank], quotes: [] })), {
+      nodes: [{ node, index }],
+      quotes: parts === null ? [] : [parts],
+    });
+    blanks = [];
+  });
+  return [...runs, ...blanks.map((blank) => ({ nodes: [blank], quotes: [] }))];
 }
 
 export const ComposerContentRenderer = memo(ComposerContentRendererBase);
