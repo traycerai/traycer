@@ -6,27 +6,19 @@ import {
 } from "@traycer/protocol/host-transport/remote/noise-channel";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { TimerHandle } from "../host-transport/timer-handle";
+import {
+  admitHostRegistrations,
+  clearRegistrations,
+  memoryRegistrations,
+  type RegistrationRead,
+  type RegistrationHistory,
+  type RegistrationStore,
+} from "./host-registration";
 
 /**
- * Trust-on-first-use pinning of a host's Noise static key
- * (browser-security-hardening H11).
- *
- * The key a client runs its Noise-NK handshake against is whatever
- * `GET /api/v3/hosts` said it is. That makes the control plane a MITM position
- * by construction: a compromised (or compelled) registry can answer with its
- * own key, terminate the E2E channel, and read every RPC and stream the client
- * believed only its host could see. Nothing in the transport can notice - the
- * handshake succeeds, because it succeeds against whatever key it was handed.
- *
- * The deterministic upgrade is to remember the FIRST key seen for a `hostId`
- * and refuse a later different one. It does not protect the first sight of a
- * host - nothing local can - but it turns a silent, repeatable interception
- * into a one-shot that has to win the enrolment race and is visible forever
- * after.
- *
- * Registry consumers admit rows before publishing them, and the dial gate
- * checks them again before starting a handshake. A post-quantum key is held
- * against the host and its static key, and an absent key cannot erase it.
+ * Prepared readers compare complete authenticated registrations. Unsequenced
+ * readers and direct dials retain their first-sight checks. A missing K never
+ * cancels a previous observation, including when the static key changes.
  */
 
 /** Every remembered PQ pin, from one reading of the store. */
@@ -42,6 +34,10 @@ export interface HostPqPinReading {
 
 /** The store a shell backs the pins with; see `installHostKeyPinStore`. */
 export interface HostKeyPinStore {
+  /** Ordered readers must have strict pair storage when this shell persists pins. */
+  readonly registrations?: RegistrationStore;
+  /** A loaded K under another S can forbid a downgrade, never supply K. */
+  hasPqPin?(hostId: string): boolean;
   /** The key pinned for `hostId`, or `null` when this host has never been seen. */
   read(hostId: string): Promise<string | null>;
   /**
@@ -184,6 +180,7 @@ function persistPqKey(
   const active = (): boolean =>
     !attempt.cancelled &&
     installed === pinning &&
+    !hasRegistration(hostId) &&
     attempt.isCurrent() &&
     !conflictingPqKeys.has(identity);
   const schedule = (): void => {
@@ -377,7 +374,9 @@ function fenceHostPqKeyConflict(hostId: string, publicKey: string): void {
  * refuses exactly as this one does.
  */
 export function snapshotHostPqKeySignals(): readonly HostPqKeySignal[] {
-  return [...heldPqKeys.values(), ...conflictingPqKeys.values()];
+  return [...heldPqKeys.values(), ...conflictingPqKeys.values()].filter(
+    (signal) => !hasRegistration(signal.hostId),
+  );
 }
 
 /**
@@ -387,6 +386,7 @@ export function snapshotHostPqKeySignals(): readonly HostPqKeySignal[] {
  * rules as for a K learned here: a missing or different K is refused.
  */
 export function applyHostPqKeySignal(signal: HostPqKeySignal): void {
+  if (hasRegistration(signal.hostId)) return;
   if (signal.kind === "conflict") {
     fenceHostPqKeyConflict(signal.hostId, signal.publicKey);
     return;
@@ -514,6 +514,38 @@ function pqDigest(key: string): Uint8Array {
   );
 }
 
+function hasRegistration(hostId: string): boolean {
+  return (installed?.store.registrations ?? memoryRegistrations).has(hostId);
+}
+
+function legacyKey(
+  hostId: string,
+): Extract<HostPqKeySignal, { kind: "held" }> | null {
+  for (const held of heldPqKeys.values()) {
+    if (held.hostId === hostId) return held;
+  }
+  return null;
+}
+
+function legacyHistory(hostId: string): RegistrationHistory | null {
+  const held = legacyKey(hostId);
+  if (!held) return null;
+  return {
+    accepted: {
+      publicKey: canonicalHostStaticKey(held.publicKey),
+      pqPublicKey: held.pqPublicKey,
+      registrationRevision: undefined,
+    },
+    pending: null,
+  };
+}
+
+function requiresPq(hostId: string): boolean {
+  return (
+    installed?.store.hasPqPin?.(hostId) === true || legacyKey(hostId) !== null
+  );
+}
+
 /** The caller validates K before passing it here. */
 export function acceptHostPqKeyForDial(
   hostId: string,
@@ -540,14 +572,15 @@ function acceptPqKey(
 ): boolean {
   const identity = identityKey(hostId, publicKey);
   if (
+    hasRegistration(hostId) ||
     conflictingPqKeys.has(identity) ||
     (rejectedStaticKeys.has(identity) &&
       !(allowPendingRead && pqReadsInFlight.has(identity))) ||
     (!allowPendingRead && pqReadsInFlight.has(identity))
   )
     return false;
+  if (pqPublicKey === null) return !requiresPq(hostId);
   const held = heldPqKeys.get(identity)?.pqPublicKey;
-  if (pqPublicKey === null) return held === undefined;
   try {
     decodeHostPqPublicKey(pqPublicKey);
   } catch {
@@ -574,8 +607,13 @@ export function isHostKeyRowAdmitted(
   pqPublicKey: string | null,
 ): boolean {
   const identity = identityKey(hostId, publicKey);
-  if (conflictingPqKeys.has(identity) || rejectedStaticKeys.has(identity))
+  if (
+    hasRegistration(hostId) ||
+    conflictingPqKeys.has(identity) ||
+    rejectedStaticKeys.has(identity)
+  )
     return false;
+  if (pqPublicKey === null) return !requiresPq(hostId);
   const held = heldPqKeys.get(identity)?.pqPublicKey;
   return held === undefined || held === pqPublicKey;
 }
@@ -614,6 +652,7 @@ export function installHostKeyPinStore(pinning: InstalledPinning): void {
 /** Drops the installed store. Test seam. */
 export function clearHostKeyPinStore(): void {
   installed = null;
+  clearRegistrations();
   heldPqKeys.clear();
   conflictingPqKeys.clear();
   rejectedStaticKeys.clear();
@@ -621,6 +660,35 @@ export function clearHostKeyPinStore(): void {
   attemptedPqReads.clear();
   validatedPqReads.clear();
   cancelPqPinAttempts();
+}
+
+/** Only a direct, credential-bound projected directory can advance history. */
+export async function applyDirectoryRegistrations(
+  registry: string,
+  rows: readonly HostListItem[],
+  read: RegistrationRead,
+): Promise<{ hosts: HostListItem[]; reconcile: boolean }> {
+  const pinning = installed;
+  const store =
+    pinning === null ? memoryRegistrations : pinning.store.registrations;
+  // Never let process memory bypass an installed store's strict write.
+  if (!store) return { hosts: [], reconcile: false };
+  if (pqReadsInFlight.size > 0) {
+    await Promise.all(
+      rows.map((row) => firstHostPqRead(row.hostId, row.publicKey)),
+    );
+  }
+  return admitHostRegistrations(
+    store,
+    registry,
+    rows,
+    {
+      authority: read.authority,
+      current: () => installed === pinning && read.current(),
+      info: read.info,
+    },
+    legacyHistory,
+  );
 }
 
 /**
@@ -663,6 +731,8 @@ export async function applyHostKeyPinsGuarded(
   let sharedPqReading: Promise<HostPqPinReading | null> | null = null;
   for (const host of hosts) {
     if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
+    if (host.registrationRevision !== undefined || hasRegistration(host.hostId))
+      continue;
     const offered = host.pqPublicKey ?? null;
     const identity = identityKey(host.hostId, host.publicKey);
     // A fenced host is refused here as at the dial gate, whatever K the row
@@ -715,7 +785,9 @@ export async function applyHostKeyPinsGuarded(
         offeredKey,
         pinLocation: pinning.store.describeLocation(),
       });
-      notices.push(() => pinning.onMismatch(mismatch));
+      notices.push(() => {
+        if (!hasRegistration(host.hostId)) pinning.onMismatch(mismatch);
+      });
     };
     if (pinning !== null) {
       let classical: string | null = null;
@@ -732,9 +804,16 @@ export async function applyHostKeyPinsGuarded(
         return { hosts: [...hosts], notify: () => undefined };
       }
       // An unreadable pin cannot prove this host is safe to admit.
+      if (hasRegistration(host.hostId)) {
+        finishFirstRead();
+        continue;
+      }
       if (unreadable !== null) {
         const { cause } = unreadable;
-        notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
+        notices.push(() => {
+          if (!hasRegistration(host.hostId))
+            pinning.onPinWriteFailed(host.hostId, cause);
+        });
         rejectedStaticKeys.add(identity);
         finishFirstRead();
         continue;
@@ -748,7 +827,10 @@ export async function applyHostKeyPinsGuarded(
         try {
           classical = await pinning.store.pin(host.hostId, host.publicKey);
         } catch (cause) {
-          notices.push(() => pinning.onPinWriteFailed(host.hostId, cause));
+          notices.push(() => {
+            if (!hasRegistration(host.hostId))
+              pinning.onPinWriteFailed(host.hostId, cause);
+          });
         }
         if (!isCurrent()) {
           finishFirstRead();
@@ -822,7 +904,8 @@ export async function applyHostKeyPinsGuarded(
     // Re-read after the store awaits, then claim synchronously: a concurrent
     // first sight cannot replace a key held by this process.
     if (!isCurrent()) return { hosts: [...hosts], notify: () => undefined };
-    if (conflictingPqKeys.has(identity)) continue;
+    if (hasRegistration(host.hostId) || conflictingPqKeys.has(identity))
+      continue;
     const memoryHeld = heldPqKeys.get(identity)?.pqPublicKey;
     if (
       memoryHeld !== undefined &&
@@ -879,8 +962,10 @@ export async function applyHostKeyPinsGuarded(
       ),
     ),
     notify: () => {
-      if (!isCurrent()) return;
-      for (const notice of notices) notice();
+      for (const notice of notices) {
+        if (!isCurrent()) return;
+        notice();
+      }
     },
   };
 }

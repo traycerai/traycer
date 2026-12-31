@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MALFORMED_PQ_KEYS,
   pqKeyWire,
+  staticKeyHex,
 } from "../../test-fixtures/pq-public-keys";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
@@ -20,7 +21,10 @@ import {
   snapshotHostPqKeySignals,
   type HostPqKeySignal,
 } from "../host-key-pin";
-import { fetchRegisteredHostsViaHttp } from "../remote-fetcher";
+import {
+  fetchRegisteredHostsViaHttp,
+  hostListItemToDirectoryEntry,
+} from "../remote-fetcher";
 
 const PIN_LOCATION = "/tmp/host-key-pins.json";
 
@@ -70,6 +74,7 @@ function memoryStore(
     pqPins,
     pqBoundTo,
     store: {
+      hasPqPin: (hostId) => pqPins[hostId] !== undefined,
       readPq: (hostId, publicKey) =>
         Promise.resolve(
           pqBoundTo[hostId] === publicKey ? (pqPins[hostId] ?? null) : null,
@@ -148,7 +153,7 @@ describe("host Noise static key TOFU pin", () => {
     expect(pin).not.toHaveBeenCalled();
   });
 
-  it("refuses a changed key, names the host, and never silently re-pins", async () => {
+  it("refuses an unproved static key change and names the host", async () => {
     const mismatches: HostKeyPinMismatchError[] = [];
     const { store, pins } = memoryStore({ "host-1": "pk-1" }, {});
     installHostKeyPinStore({
@@ -172,8 +177,6 @@ describe("host Noise static key TOFU pin", () => {
     expect(refusal.hostId).toBe("host-1");
     expect(refusal.pinnedKey).toBe("pk-1");
     expect(refusal.offeredKey).toBe("pk-IMPOSTER");
-    // The one honest recovery: there is no un-pin surface, so the message has
-    // to say where the record lives.
     expect(refusal.message).toContain("host-1");
     expect(refusal.message).toContain(PIN_LOCATION);
   });
@@ -254,7 +257,7 @@ describe("host Noise static key TOFU pin", () => {
     expect(writeFailures).toEqual([]);
   });
 
-  it("drops a key-changed host from the registry read itself", async () => {
+  it("drops a changed S on an unsequenced registry read", async () => {
     const { store } = memoryStore({ "host-1": "pk-1" }, {});
     installHostKeyPinStore({
       store,
@@ -323,7 +326,7 @@ describe("host post-quantum identity key pin", () => {
     expect(mismatches).toEqual([]);
   });
 
-  it("refuses a different K through the existing changed-key path and keeps the pin", async () => {
+  it("keeps the pin and reports an unproved K change", async () => {
     const { store, pqPins } = memoryStore(
       { "host-1": "pk-1" },
       { "host-1": pqKeyWire("pq-1") },
@@ -392,24 +395,57 @@ describe("host post-quantum identity key pin", () => {
     expect(mismatches).toEqual([]);
   });
 
-  it("after a re-enrolment the person's one removal of the host's pin lets the new S and K pin together in a single read, with no second changed-key refusal", async () => {
-    const { store, pins, pqPins } = memoryStore(
-      { "host-1": "pk-OLD" },
-      { "host-1": pqKeyWire("pq-OLD") },
-    );
-    const mismatches = install(store);
+  it("accepts the directory’s newer K and requires K even across a change of S", async () => {
+    const owner = { kind: "user", id: "user-a" } as const;
+    const authority = {
+      userId: owner.id,
+      signal: new AbortController().signal,
+      canAccess: () => true,
+    };
+    const info = vi.fn();
+    const read = { authority, current: () => true, info };
+    const registry = "https://authn.example.test";
+    const first = staticKeyHex("first");
+    const second = staticKeyHex("second");
+    const replacement = pqKeyWire("replacement");
+    const list = async (
+      registrationRevision: string,
+      publicKey: string,
+      pqPublicKey: string | null,
+    ) => {
+      const row = {
+        ...item("host-1", publicKey, pqPublicKey),
+        owner,
+        registrationRevision,
+      };
+      vi.stubGlobal("fetch", async () => Response.json({ hosts: [row] }));
+      const result = await fetchRegisteredHostsViaHttp(
+        registry,
+        "bearer",
+        read,
+      );
+      if (result.kind !== "ok") throw new Error("expected a directory");
+      return result.response.hosts.map((host) =>
+        hostListItemToDirectoryEntry(host, "wss://relay.example.test"),
+      );
+    };
 
-    // The remedy the refusal names: remove the host's record. Both halves.
-    delete pins["host-1"];
-    delete pqPins["host-1"];
-    const admitted = await applyHostKeyPins([
-      item("host-1", "pk-NEW", pqKeyWire("pq-NEW")),
+    expect(await list("7", first, pqKeyWire("original"))).toHaveLength(1);
+    const rotated = await list("10", first, replacement);
+    expect.soft(rotated).toHaveLength(1);
+    expect.soft(await list("15", second, null)).toHaveLength(0);
+    const repaired = await list("15", second, replacement);
+    expect(repaired).toMatchObject([
+      {
+        publicKey: second,
+        pqPublicKey: replacement,
+        registrationRevision: "15",
+      },
     ]);
-
-    expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
-    expect(pins).toEqual({ "host-1": "pk-NEW" });
-    expect(pqPins).toEqual({ "host-1": pqKeyWire("pq-NEW") });
-    expect(mismatches).toEqual([]);
+    expect(info.mock.calls).toEqual([
+      ["[host-key-pin] accepted changed key host=host-1"],
+      ["[host-key-pin] accepted changed key host=host-1"],
+    ]);
   });
 
   it("ignores a K learned under another S: once the new S is remembered the new K pins on first sight with no refusal", async () => {
@@ -430,7 +466,7 @@ describe("host post-quantum identity key pin", () => {
     expect(pqBoundTo["host-1"]).toBe("pk-S2");
   });
 
-  it("a K under another S is not held for a missing-K row: it is admitted without that K", async () => {
+  it("a K held under another S blocks a missing-K row without supplying that K", async () => {
     const { store, pqBoundTo } = memoryStore(
       { "host-1": "pk-S2" },
       { "host-1": pqKeyWire("pq-UNDER-S1") },
@@ -442,7 +478,9 @@ describe("host post-quantum identity key pin", () => {
       item("host-1", "pk-S2", undefined),
     ]);
 
-    expect(admitted).toHaveLength(1);
+    expect(admitted).toEqual([]);
+    expect(heldHostPqKey("host-1", "pk-S2")).toBeNull();
+    expect(acceptHostPqKeyForDial("host-1", "pk-S2", null)).toBe(false);
     expect(mismatches).toEqual([]);
   });
 
@@ -496,7 +534,7 @@ describe("host post-quantum identity key pin", () => {
     expect(mismatches.map((error) => error.hostId)).toEqual(["host-1"]);
   });
 
-  it("a first-write loser is refused as a different K and leaves the winner pinned", async () => {
+  it("refuses a sequential K replacement without registration evidence", async () => {
     const { store, pqPins } = memoryStore({ "host-1": "pk-1" }, {});
     const mismatches = install(store);
     await applyHostKeyPins([item("host-1", "pk-1", pqKeyWire("pq-WINNER"))]);
@@ -780,7 +818,7 @@ describe("host post-quantum identity key pin", () => {
     expect(acceptHostPqKeyForDial("host-1", "offered-static", key)).toBe(false);
   });
 
-  it("drops a K-changed host from the registry read itself", async () => {
+  it("drops a changed K on an unsequenced registry read", async () => {
     const { store } = memoryStore(
       { "host-1": "pk-1" },
       { "host-1": pqKeyWire("pq-1") },
@@ -818,6 +856,7 @@ describe("post-quantum key signals between processes", () => {
     installHostKeyPinStore({
       store: {
         ...store,
+        hasPqPin: (hostId) => readable && store.hasPqPin?.(hostId) === true,
         readPq: (hostId, publicKey) =>
           readable
             ? store.readPq(hostId, publicKey)

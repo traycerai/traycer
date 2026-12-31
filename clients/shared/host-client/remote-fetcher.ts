@@ -25,7 +25,13 @@ import {
 import type { CloudBearerSource } from "../auth/bearer-source";
 import { composeRequestAbort } from "../auth/request-abort";
 import type { AuthEra } from "../auth/request-context-provider";
-import { applyHostKeyPins, applyHostKeyPinsDeferred } from "./host-key-pin";
+import { HOST_REGISTRATION_INCLUDE } from "@traycer/protocol/framework/host-registration";
+import {
+  applyDirectoryRegistrations,
+  applyHostKeyPins,
+  applyHostKeyPinsDeferred,
+} from "./host-key-pin";
+import type { RegistrationRead, RegistryAuthority } from "./host-registration";
 import { isSandboxFrozenInEffect } from "./sandbox-control";
 import type { HostDirectoryEntry } from "./host-directory";
 import type { HostFleetRoute } from "../host-selection/selection-authority-contract";
@@ -89,16 +95,20 @@ export type HostListFetchResult =
  * And into `owner`: the row's owner principal, a team named, so the host list
  * groups a team's hosts under it. An authn that does not know the token ignores
  * it (`parseHostListIncludes` reads only the tokens it knows) and the rows
- * carry no `owner`, which the list reads as the person's own.
+ * carry no `owner`. Ordered admission requires an explicit owner.
  */
 const HOSTS_INCLUDE = "sandboxState,owner,pqKey";
 
-function hostsApiUrl(authnBaseUrl: string): string {
-  const url = new URL(
+export function hostRegistryUrl(authnBaseUrl: string): string {
+  return new URL(
     "api/v3/hosts",
     authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`,
-  );
-  url.searchParams.set("include", HOSTS_INCLUDE);
+  ).href;
+}
+
+function hostsApiUrl(authnBaseUrl: string, include: string): string {
+  const url = new URL(hostRegistryUrl(authnBaseUrl));
+  url.searchParams.set("include", include);
   return url.toString();
 }
 
@@ -110,7 +120,15 @@ function hostsApiUrl(authnBaseUrl: string): string {
 export async function fetchRegisteredHostsViaHttp(
   authnBaseUrl: string,
   bearerToken: string,
+  read: RegistrationRead | void,
 ): Promise<HostListFetchResult> {
+  if (read) {
+    try {
+      return await fetchOrderedHosts(authnBaseUrl, bearerToken, read);
+    } catch {
+      return { kind: "network-error" };
+    }
+  }
   return fetchRegisteredHostsViaHttpWithSignal(authnBaseUrl, bearerToken, null);
 }
 
@@ -129,6 +147,102 @@ export async function fetchRegisteredHostsViaHttpWithSignal(
   pinned.notify();
   listVolume.note("hosts", "accepted");
   return { kind: "ok", response: { ...result.response, hosts: pinned.hosts } };
+}
+
+const ORDERED_INCLUDE = HOSTS_INCLUDE + "," + HOST_REGISTRATION_INCLUDE;
+
+// A scope lives only as long as its authenticated access. Two different callers
+// may share registration history but never a response or a retry.
+interface ListingScope {
+  latest: number;
+  confirming: Promise<HostListFetchResult> | null;
+}
+const listingScopes = new WeakMap<
+  RegistryAuthority,
+  Map<string, ListingScope>
+>();
+
+async function fetchOrderedHosts(
+  service: string,
+  bearerToken: string,
+  read: RegistrationRead,
+): Promise<HostListFetchResult> {
+  const { authority } = read;
+  const registry = hostRegistryUrl(service);
+  const discarded = { kind: "network-error", discarded: true } as const;
+  if (authority.signal.aborted || !read.current()) return discarded;
+  const scopes =
+    listingScopes.get(authority) ?? new Map<string, ListingScope>();
+  listingScopes.set(authority, scopes);
+  const scope: ListingScope = scopes.get(registry) ?? {
+    latest: 0,
+    confirming: null,
+  };
+  scopes.set(registry, scope);
+  const order = ++scope.latest;
+  const current = () =>
+    !authority.signal.aborted && order === scope.latest && read.current();
+
+  const abort = composeRequestAbort(
+    authority.signal,
+    HOST_LIST_FETCH_TIMEOUT_MS,
+  );
+  let reconcile = false;
+  const pull = async (
+    live: () => boolean,
+    label: ListRead,
+  ): Promise<HostListFetchResult> => {
+    const result = await fetchRegisteredHostsWithSignal(
+      service,
+      bearerToken,
+      abort.signal,
+      label,
+      ORDERED_INCLUDE,
+    );
+    if (abort.signal.aborted) return discarded;
+    if (result.kind !== "ok") return result;
+    const admission = await applyDirectoryRegistrations(
+      registry,
+      result.response.hosts,
+      {
+        authority,
+        current: () => !abort.signal.aborted && live(),
+        info: read.info,
+      },
+    );
+    if (abort.signal.aborted) return discarded;
+    reconcile = admission.reconcile;
+    if (!live()) return discarded;
+    listVolume.note("hosts", "accepted");
+    return {
+      kind: "ok",
+      response: { ...result.response, hosts: admission.hosts },
+    };
+  };
+
+  try {
+    const label = "shared-client:user-action";
+    const result = await pull(current, label);
+    if (reconcile && !abort.signal.aborted) {
+      // Recheck once with a clean GET under the same live credential. A stale
+      // request can prompt confirmation, but cannot publish its result.
+      if (scope.confirming === null) {
+        const generation = scope.latest;
+        scope.confirming = pull(
+          () => generation === scope.latest && !authority.signal.aborted,
+          retryListRead(label),
+        ).finally(() => {
+          scope.confirming = null;
+        });
+      }
+      const confirmed = await scope.confirming;
+      if (!current()) return discarded;
+      if (confirmed.kind !== "network-error") return confirmed;
+    }
+    return current() ? result : discarded;
+  } finally {
+    abort.clear();
+  }
 }
 
 export interface HostRegistryCheck {
@@ -202,6 +316,7 @@ export async function fetchRegisteredHostsUnpinned(
           abort.signal,
           attribution,
           attempt,
+          HOSTS_INCLUDE,
         );
         if (response.ok) {
           const answer = await readListCheckResponse(response);
@@ -268,6 +383,7 @@ export async function fetchRegisteredHostsUnpinned(
         bearerToken,
         abort.signal,
         retryListRead(label),
+        HOSTS_INCLUDE,
       );
     }
     return candidate
@@ -297,6 +413,7 @@ export async function fetchRegisteredHostsUnpinnedWithSignal(
       bearerToken,
       abort.signal,
       read ?? "shared-client:user-action",
+      HOSTS_INCLUDE,
     );
   } finally {
     abort.clear();
@@ -309,11 +426,12 @@ function sendRegistryRequest(
   signal: AbortSignal,
   read: ListRead,
   attempt: ListCheckAttempt,
+  include: string,
 ): Promise<Response> {
   const conditional = attempt.kind === "conditional";
   const url = conditional
     ? new URL(attempt.path.slice(1), service).href
-    : hostsApiUrl(service);
+    : hostsApiUrl(service, include);
   const header = listVolume.header(read, true);
   return listVolume.dispatch(header, () =>
     fetch(url, {
@@ -343,6 +461,7 @@ async function fetchRegisteredHostsWithSignal(
   bearerToken: string,
   signal: AbortSignal,
   read: ListRead,
+  include: string,
 ): Promise<HostListFetchResult> {
   let response: Response;
   try {
@@ -352,6 +471,7 @@ async function fetchRegisteredHostsWithSignal(
       signal,
       read,
       { kind: "ordinary", recovery: false },
+      include,
     );
   } catch {
     // A thrown `fetch` — transport failure or the per-attempt timeout — is
@@ -395,6 +515,7 @@ export type RemoteHostDirectoryEntry = HostDirectoryEntry & {
   readonly remoteStatus: HostStatusDTO;
   readonly publicKey: string;
   readonly pqPublicKey: string | null;
+  readonly registrationRevision?: string;
   /**
    * The fuse-vs-lease RECOVERY-DIAL window (F7, narrowed by the cold review's
    * P1): `true` when the cloud says `offline` but the host was seen recently
@@ -788,6 +909,9 @@ export function hostListItemToDirectoryEntry(
     owner: item.owner ?? null,
     publicKey: item.publicKey,
     pqPublicKey: item.pqPublicKey ?? null,
+    ...(item.registrationRevision === undefined
+      ? {}
+      : { registrationRevision: item.registrationRevision }),
     // Reconciled once here (fetch time, not render) so the render-time
     // dialability/death gates stay pure - see isWithinRelayFuseGrace.
     relayFuseGrace: isWithinRelayFuseGrace(item.status, nowMs),
