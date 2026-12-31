@@ -217,6 +217,25 @@ describe("CommGraphThreadPanel long threads", () => {
     expect(eventList().scrollTop).toBe(bottomScrollTop());
   });
 
+  it("keeps the selected successor for a text fill with newer messages below", () => {
+    const older = numberedEvents(1, 49);
+    const [held, successor] = numberedEvents(50, 51).map((row) => ({
+      ...row,
+      messageText: null,
+    }));
+    const newer = numberedEvents(52, 52);
+    const { rerender } = render(longPanel([...older, held], true));
+    rerender(longPanel([...older, held, successor, ...newer], true));
+    const before = eventList().scrollTop;
+
+    rerender(longPanel([...older, successor, ...newer], true));
+    expect(eventList().scrollTop).toBe(before);
+    expect(rowNumbered(51).getBoundingClientRect().bottom).toBe(LIST_HEIGHT);
+
+    rerender(longPanel([...older, ...numberedEvents(51, 52)], true));
+    expect(rowNumbered(51).getBoundingClientRect().bottom).toBe(LIST_HEIGHT);
+  });
+
   describe("when the message list resizes", () => {
     beforeEach(() => {
       vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
@@ -279,6 +298,35 @@ describe("CommGraphThreadPanel long threads", () => {
       };
     }
 
+    it("keeps the replay replacement at the bottom when its text arrives without a scroll", () => {
+      const bare = numberedEvents(1, 250).map((row) => ({
+        ...row,
+        messageText: null,
+      }));
+      const { rerender } = render(<ReplayedPanel events={bare} />);
+      const opening = eventList().scrollTop;
+      scrollList(opening);
+      act(() => DeliverableResizeObserver.deliver());
+      expectDrawn(151, 250);
+
+      jumpTo(cursorOn(249));
+      expectDrawn(150, 249);
+      expect(eventList().scrollTop).toBe(opening);
+
+      const filled = bare.map((row) =>
+        row.id === 249 ? { ...row, messageText: "Ready" } : row,
+      );
+      rerender(<ReplayedPanel events={filled} />);
+      expect(rowNumbered(249).getBoundingClientRect().bottom).toBe(LIST_HEIGHT);
+
+      const list = eventList();
+      const taller = LIST_HEIGHT + ROW_HEIGHT;
+      Object.defineProperty(list, "clientHeight", { value: taller });
+      list.getBoundingClientRect = () => DOMRect.fromRect({ height: taller });
+      act(() => DeliverableResizeObserver.deliver());
+      expect(rowNumbered(249).getBoundingClientRect().bottom).toBe(taller);
+    });
+
     it("keeps the whole newest message in view as the previews grow", () => {
       const thread = openThread();
       thread.resize(400, 280);
@@ -317,6 +365,25 @@ describe("CommGraphThreadPanel long threads", () => {
       thread.deliver();
       expect(rowNumbered(50).getBoundingClientRect().bottom).toBe(280);
     });
+
+    it.each(["scroll", "resize"])(
+      "keeps the same row through a fractional clamp with %s delivered first",
+      (first) => {
+        const thread = openThread();
+        thread.fill(...numberedEvents(51, 51));
+        const list = eventList();
+        expect(list.scrollTop).toBe(760);
+        scrollList(list.scrollTop);
+        thread.resize(400, 340);
+        // The browser rounds the extents to pixels but can clamp between pixels.
+        list.scrollTop = list.scrollHeight - list.clientHeight - 0.4;
+        if (first === "scroll") scrollList(list.scrollTop);
+        thread.deliver();
+        if (first === "resize") scrollList(list.scrollTop);
+        const bottom = rowNumbered(50).getBoundingClientRect().bottom;
+        expect(Math.abs(bottom - 340)).toBeLessThanOrEqual(1);
+      },
+    );
 
     it("recovers a row entirely below the resized list before observer delivery", () => {
       const thread = openThread();
