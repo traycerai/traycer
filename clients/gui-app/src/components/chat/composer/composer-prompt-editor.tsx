@@ -30,7 +30,11 @@ import { skipTrailingNodeMeta } from "@tiptap/extensions/trailing-node";
 import { EditorContent, useEditor, type UseEditorOptions } from "@tiptap/react";
 import { closeHistory } from "@tiptap/pm/history";
 import { EditorState, Selection, type Transaction } from "@tiptap/pm/state";
-import { Fragment, Slice } from "@tiptap/pm/model";
+import {
+  Fragment,
+  Slice,
+  type Node as ProseMirrorNode,
+} from "@tiptap/pm/model";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
@@ -55,6 +59,7 @@ import {
   requestPrimaryFocusIfEligible,
 } from "@/lib/focus/primary-focus-coordinator";
 import {
+  normalizeComposerContent,
   normalizeComposerContentWithSelection,
   type NormalizedComposerContent,
 } from "@/lib/composer/composer-content-normalizer";
@@ -63,6 +68,7 @@ import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-contex
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 
 import { buildComposerExtensions } from "./editor/editor-config";
+import { attachedPrQuoteNodes } from "./editor/extensions/attached-pr-quote-extension";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import {
   composerDocumentJson,
@@ -126,6 +132,58 @@ const useComposerEditor: (
   options: UseEditorOptions,
   deps: DependencyList,
 ) => Editor | null = useEditor;
+
+/**
+ * Each quote and image goes in or out on its own, so that a place in the text
+ * someone holds, such as where a file is still to go, stays where it is.
+ */
+function changeAttachedNodes(tr: Transaction, next: ProseMirrorNode): void {
+  const attached = [...attachedPrQuoteNodes(tr.doc)];
+  const wanted = [...attachedPrQuoteNodes(next)];
+  const adding = wanted.length > attached.length;
+  let position = 0;
+  while (attached.length + wanted.length > 0) {
+    const held = attached.at(0);
+    const quote = wanted.at(0);
+    if (quote !== undefined && held?.eq(quote) === true) {
+      attached.shift();
+      wanted.shift();
+      position += quote.nodeSize;
+    } else if (quote !== undefined && (adding || held === undefined)) {
+      wanted.shift();
+      tr.insert(position, quote);
+      position += quote.nodeSize;
+    } else if (held !== undefined) {
+      attached.shift();
+      tr.delete(position, position + held.nodeSize);
+    }
+  }
+  let inserted = -1;
+  let start = tr.doc.content.findDiffStart(next.content);
+  while (start !== null) {
+    const added = next.nodeAt(start);
+    const removed = tr.doc.nodeAt(start);
+    if (isAttachedImage(added) && start > inserted) {
+      tr.insert(start, added);
+      inserted = start;
+    } else if (!isAttachedImage(added) && isAttachedImage(removed)) {
+      tr.delete(start, start + removed.nodeSize);
+    } else {
+      tr.replaceWith(0, tr.doc.content.size, next.content);
+      return;
+    }
+    start = tr.doc.content.findDiffStart(next.content);
+  }
+}
+
+function isAttachedImage(
+  node: ProseMirrorNode | null,
+): node is ProseMirrorNode {
+  return (
+    node?.type.name === "imageAttachment" ||
+    node?.type.name === "attachmentGroup"
+  );
+}
 
 function isEditorDomEligible(editor: Editor): boolean {
   return (
@@ -317,6 +375,12 @@ export interface ComposerPromptEditorHandle {
    */
   readonly beginPathInsertion: () => PathInsertionCommit | null;
   readonly removeImageAttachmentById: (id: string) => void;
+  /**
+   * Puts in the document as taking attachments off, or an undo of that, leaves
+   * it. Only the blocks that differ change, so the caret and whatever is still
+   * on its way into the draft stay.
+   */
+  readonly changeAttachments: (content: JsonContent) => void;
   /**
    * Insert one pending file node at the caret. `false` when the editor is gone,
    * so the caller uploads nothing. The node's later life (stored, or removed on
@@ -1296,6 +1360,28 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     [editor],
   );
 
+  const changeAttachments = useCallback(
+    (content: JsonContent) => {
+      if (editor === null || editor.isDestroyed) return;
+      applyComposerAttachmentResult(editor, () =>
+        editor.commands.command(({ tr }) => {
+          // As the editor would hold it: a stored draft can have a picture
+          // outside any paragraph.
+          const empty = EditorState.create({ schema: editor.schema });
+          const { doc: next } = empty.tr.replaceWith(
+            0,
+            empty.doc.content.size,
+            editor.schema.nodeFromJSON(normalizeComposerContent(content))
+              .content,
+          );
+          changeAttachedNodes(tr, next);
+          return true;
+        }),
+      );
+    },
+    [editor],
+  );
+
   const insertFileAttachment = useCallback(
     (attrs: ComposerFileAttachmentAttrs): boolean => {
       if (editor === null || editor.isDestroyed) return false;
@@ -1435,6 +1521,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       insertMentionAttachment,
       beginPathInsertion,
       removeImageAttachmentById,
+      changeAttachments,
       insertFileAttachment,
       settleFileAttachment,
       rewriteImageAttachmentHashById,
@@ -1444,6 +1531,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     }),
     [
       beginPathInsertion,
+      changeAttachments,
       clear,
       dismissActiveSuggestion,
       draftGeneration,

@@ -229,6 +229,7 @@ vi.mock(
         instance.insertMentionAttachment(mention, where),
       beginPathInsertion: () => instance.beginPathInsertion(),
       removeImageAttachmentById: (id) => instance.removeImageAttachmentById(id),
+      changeAttachments: (content) => instance.changeAttachments(content),
       rewriteImageAttachmentHashById: (id, rewrite) => {
         const result = instance.rewriteImageAttachmentHashById(id, rewrite);
         mocks.rewriteResults.push(result);

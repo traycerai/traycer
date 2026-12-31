@@ -15,6 +15,7 @@ declare global {
       }) => void;
       readonly setShowWorkers: (show: boolean) => void;
       readonly touch: (chatId: string) => void;
+      readonly setMinutesAgo: (chatId: string, minutes: number) => void;
       readonly rename: (chatId: string, title: string) => void;
     };
   }
@@ -177,4 +178,48 @@ for (const showWorkers of [false, true]) {
       await expect(row(page, focused)).toBeFocused();
     });
   }
+
+  test(`the top bot in view stays when the one above it falls below it, Show workers ${showWorkers ? "on" : "off"}`, async ({
+    page,
+  }) => {
+    await page.goto(fixture("bots-panel-sorted-focus"));
+    await page.waitForFunction(() => window.__sortedFocusProbe !== undefined);
+    await page.evaluate((workers) => {
+      window.__sortedFocusProbe?.setOrdering({
+        field: "updated",
+        direction: "desc",
+      });
+      window.__sortedFocusProbe?.setShowWorkers(workers);
+    }, showWorkers);
+    const list = page.getByTestId("bots-scrollport");
+    const above = row(page, "Bot 04");
+    const top = row(page, "Bot 05");
+    await expect(top).toBeVisible();
+    await nextFrames(page, 4);
+    // The search bar stays over the list's top once the list is scrolled.
+    await list.evaluate((element) => {
+      element.scrollTop = 210;
+    });
+    await nextFrames(page, 4);
+    const bar = await boxOf(page.getByTestId("task-panel-bots-search-bar"));
+    const edge = bar.y + bar.height;
+    await list.evaluate(
+      (element, by) => {
+        element.scrollTop += Math.ceil(by);
+      },
+      (await topOf(top)) - edge,
+    );
+    await nextFrames(page, 4);
+    expect(Math.abs((await topOf(top)) - edge)).toBeLessThanOrEqual(1);
+    const before = await topOf(top);
+
+    await page.evaluate(() =>
+      window.__sortedFocusProbe?.setMinutesAgo("bot-04", 6.5),
+    );
+    await expect
+      .poll(async () => (await topOf(above)) > (await topOf(top)))
+      .toBe(true);
+    await nextFrames(page, 4);
+    expect(await topOf(top)).toBeCloseTo(before, 0);
+  });
 }
