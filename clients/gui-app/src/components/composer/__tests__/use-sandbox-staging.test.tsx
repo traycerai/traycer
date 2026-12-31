@@ -112,6 +112,10 @@ import {
   readStagedSandbox,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
+import {
+  chooseAcme,
+  memberWithoutPersonalCredits,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { TaskSandboxScope } from "@/lib/sandboxes/task-sandbox-scope";
 import {
@@ -1202,6 +1206,19 @@ describe("useSandboxStaging New rows", () => {
     expect(composer.subLinesFor(staleLocalNowTeam)).not.toContain(
       "Local · runs its own settings, not Personal's",
     );
+  });
+
+  it("quotes the chosen payer on a new personal sandbox even at zero personal balance", () => {
+    chooseAcme();
+    mocks.user = memberWithoutPersonalCredits();
+    const { composer } = mount([LAPTOP]);
+    const personal = composer.newRows[0];
+    expect(personal.subLine).toContain("Paid by Acme");
+    expect(personal.terms).toContainEqual([
+      "Paid by",
+      "Acme, for running time and storage",
+    ]);
+    expect(personal.label).toBe("New Personal sandbox");
   });
 
   it("offers Personal then each team, with the shape, price and whose credits", () => {

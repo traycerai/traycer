@@ -77,6 +77,13 @@ describe("a failed operation's credit line reads whose sandbox it is from the di
       "Your seat on this team is waiting on payment.",
     );
 
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain(
+      "Your seat on this team is waiting on payment.",
+    );
+    expect(alert.textContent).not.toMatch(
+      /not enough credits|credits are short/i,
+    );
     expect(screen.getByRole("button", { name: "Add credits ↗" })).toBeTruthy();
   });
 

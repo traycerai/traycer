@@ -27,6 +27,11 @@ import {
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { leaveFailedSandboxOperation } from "@/hooks/sandboxes/__tests__/sandbox-operation-fixture";
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  chooseAcme,
+  ACME_ACCOUNT,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxFailedRowRetryStore } from "@/stores/sandboxes/sandbox-failed-row-retry-store";
 import {
@@ -351,6 +356,7 @@ beforeEach(() => {
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
     fallbackAttempts: {},
+    fallbackAccounts: {},
   });
 });
 
@@ -367,6 +373,7 @@ afterEach(() => {
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
     fallbackAttempts: {},
+    fallbackAccounts: {},
   });
   clearSandboxFailedRowRetryStorage();
 });
@@ -1257,6 +1264,7 @@ describe("SandboxFailedRowActions Retry", () => {
         ),
       );
 
+      chooseAcme();
       const originalGetItem = window.localStorage.getItem.bind(
         window.localStorage,
       );
@@ -1280,9 +1288,14 @@ describe("SandboxFailedRowActions Retry", () => {
             expectedCallCount,
           ),
         );
-        const key =
-          binding.auth.createSandbox.mock.calls[expectedCallCount - 1]?.[0]
-            .clientRequestId;
+        const request =
+          binding.auth.createSandbox.mock.calls[expectedCallCount - 1][0];
+        expect(request.accountContext).toEqual(ACME_ACCOUNT);
+        if (expectedCallCount === 2)
+          useAccountContextStore.setState({
+            accountContext: { type: "PERSONAL" },
+          });
+        const key = request.clientRequestId;
         if (expectedCallCount === 2) expect(key).not.toBe(firstKey);
         else
           expect(key).toBe(
@@ -1432,6 +1445,41 @@ describe("SandboxFailedRowActions Retry", () => {
     },
   );
 
+  it("names the account picked now when the saved payer cannot be read", async () => {
+    const storageKey = sandboxFailedRowRetryStorageKey(
+      `account-a:${FAILED_SANDBOX_ID}`,
+    );
+    window.localStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        attempt: 1,
+        writtenAt: 1,
+        account: { type: "TEAM", teamId: "" },
+      }),
+    );
+    const binding = createFakeSandboxBinding();
+    binding.auth.createSandbox.mockResolvedValue(refusedCreate());
+    renderFailedRow(
+      binding,
+      PERSONAL_CONFIGURATION,
+      "editor",
+      createQueryClient(),
+    );
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => {
+      signInAs("account-a");
+      chooseAcme();
+    });
+    expect(retry).toHaveProperty("disabled", false);
+    await userEvent.click(retry);
+    await waitFor(() =>
+      expect(binding.auth.createSandbox).toHaveBeenCalledTimes(1),
+    );
+    expect(
+      binding.auth.createSandbox.mock.calls[0]?.[0].accountContext,
+    ).toEqual({ type: "TEAM", teamId: "team-1" });
+  });
+
   it("reuses an uncertain Retry key after the failed row remounts", async () => {
     const binding = createFakeSandboxBinding();
     binding.auth.createSandbox.mockResolvedValue({
@@ -1446,6 +1494,7 @@ describe("SandboxFailedRowActions Retry", () => {
     );
     const retry = await screen.findByRole("button", { name: "Retry" });
     signInAs("account-a");
+    chooseAcme();
     await userEvent.click(retry);
     await waitFor(() =>
       expect(binding.auth.createSandbox).toHaveBeenCalledTimes(1),
@@ -1459,6 +1508,8 @@ describe("SandboxFailedRowActions Retry", () => {
       ),
     );
     firstView.unmount();
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    useSandboxFailedRowRetryStore.setState({ fallbackAccounts: {} });
 
     renderFailedRow(
       binding,
@@ -1473,9 +1524,10 @@ describe("SandboxFailedRowActions Retry", () => {
       expect(binding.auth.createSandbox).toHaveBeenCalledTimes(2),
     );
 
-    expect(binding.auth.createSandbox.mock.calls[1]?.[0].clientRequestId).toBe(
-      firstKey,
-    );
+    expect(binding.auth.createSandbox.mock.calls[1][0]).toMatchObject({
+      clientRequestId: firstKey,
+      accountContext: ACME_ACCOUNT,
+    });
   });
 
   it("keeps unresolved Retry keys separate by account for the same row", async () => {

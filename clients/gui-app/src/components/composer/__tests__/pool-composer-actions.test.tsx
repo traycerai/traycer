@@ -57,6 +57,11 @@ import {
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  chooseAcme,
+  ACME_ACCOUNT,
+  memberWithoutPersonalCredits,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
@@ -655,6 +660,17 @@ function pressTeamWithFakeTimers(): void {
 }
 
 describe("PoolComposerActions", () => {
+  it("sends an immediate personal sandbox create to Acme even with no personal credits", async () => {
+    chooseAcme();
+    harness.user = memberWithoutPersonalCredits();
+    renderActions(null);
+    await pressStart();
+    expect(harness.createInput).toMatchObject({
+      environmentId: null,
+      accountContext: ACME_ACCOUNT,
+    });
+  });
+
   it("creates Personal from the real split-button control without attaching a task", async () => {
     renderActions("epic-personal");
 
@@ -663,6 +679,7 @@ describe("PoolComposerActions", () => {
     expect(harness.events).toEqual(["create"]);
     expect(harness.createInput).toMatchObject({
       environmentId: null,
+      accountContext: { type: "PERSONAL" },
       os: "linux",
       cpus: 2,
       memoryMb: 4096,
@@ -1085,6 +1102,7 @@ describe("PoolComposerActions", () => {
   );
 
   it("quotes the saved team shape and sends the same shape on the low-credit row", async () => {
+    chooseAcme();
     harness.defaults.mockImplementation((key) =>
       key === "team-1"
         ? {
@@ -1120,6 +1138,7 @@ describe("PoolComposerActions", () => {
         destroyAfterRestingMinutes: 0,
       }),
     );
+    expect(harness.createInput).not.toHaveProperty("accountContext");
   });
 
   it.each([

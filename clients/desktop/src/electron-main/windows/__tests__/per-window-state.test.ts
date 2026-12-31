@@ -1557,6 +1557,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
               userId: "alice",
               clientRequestId: "first",
               createTaskId: "task",
+              createAccount: { type: "TEAM", teamId: "acme" },
             },
           };
         case "ordinary":

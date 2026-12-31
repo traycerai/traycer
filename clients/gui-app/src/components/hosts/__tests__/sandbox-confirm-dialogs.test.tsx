@@ -30,6 +30,11 @@ import {
   WAKE_STRING_DISK,
   WAKE_STRING_MEMORY,
 } from "@/lib/sandboxes/sandbox-strings";
+import {
+  chooseAcme,
+  ACME_ACCOUNT,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { SandboxChangePayerDialog } from "@/components/hosts/sandbox-change-payer-dialog";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const mocks = vi.hoisted(() => ({
@@ -1003,14 +1008,85 @@ describe("sandbox confirm dialogs", () => {
     );
   });
 
-  it("keeps Personal's payer sentence when its environment is known", () => {
-    mocks.configuration = { kind: "personal" };
+  it.each([
+    ["team-a", "Paid by Acme, for running time and storage."],
+    ["gone", "Team account unavailable."],
+  ])("keeps the private sandbox's listed payer %s", (payerTeamId, sentence) => {
+    mocks.configuration = {
+      kind: "team",
+      teamId: "team-a",
+      teamName: "Acme",
+      environmentId: TEAM_ENVIRONMENT_ID,
+    };
+    render(
+      <SandboxKeepDialog
+        sandbox={{ ...SANDBOX, payerTeamId }}
+        open
+        onOpenChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("sandbox-confirm-keep").textContent).toContain(
+      sentence,
+    );
+  });
+
+  it("keeps Personal's payer sentence even with Acme selected", () => {
+    chooseAcme();
     render(<SandboxKeepDialog sandbox={SANDBOX} open onOpenChange={vi.fn()} />);
 
     expect(screen.getByTestId("sandbox-confirm-keep").textContent).toContain(
       "Paid by you while awake.",
     );
   });
+
+  it.each([
+    {
+      payerTeamId: null,
+      choice: "Acme",
+      account: ACME_ACCOUNT,
+      from: "your own account",
+      to: "Acme",
+    },
+    {
+      payerTeamId: ACME_ACCOUNT.teamId,
+      choice: "Your own account",
+      account: { type: "PERSONAL" },
+      from: "Acme",
+      to: "your own account",
+    },
+  ])(
+    "saves only the changed payer from $from to $to",
+    ({ payerTeamId, choice, account, from, to }) => {
+      chooseAcme();
+      render(
+        <SandboxChangePayerDialog
+          sandbox={{ ...SANDBOX, state: "stopped", payerTeamId }}
+          open
+          onOpenChange={vi.fn()}
+        />,
+      );
+      const save = screen.getByRole("button", { name: "Save" });
+      expect(save).toHaveProperty("disabled", true);
+      fireEvent.click(screen.getByRole("radio", { name: choice }));
+      expect(
+        screen.getByText(
+          `From now on ${to} pays for running time and storage. What was used so far stays on ${from}.`,
+        ),
+      ).toBeTruthy();
+      expect(save).toHaveProperty("disabled", false);
+      fireEvent.click(save);
+      expect(
+        mocks.patchMutate.mock.calls.map(([request]) => request),
+      ).toStrictEqual([
+        {
+          accountContext: account,
+          displayName: null,
+          idleMinutes: null,
+          destroyAfterRestingMinutes: null,
+        },
+      ]);
+    },
+  );
 
   describe("dates, counted from a pinned now", () => {
     beforeEach(() => {
