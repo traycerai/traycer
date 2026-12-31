@@ -3,6 +3,7 @@ import { useStore } from "zustand";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatActiveTurn,
+  ChatQueueDeliveryPolicy,
   ChatQueuedPromptItem,
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -122,8 +123,8 @@ export interface WaitingSendHarness {
   open: (running: boolean) => void;
   /** The opening message, sent with the ids the handoff minted. */
   sendSeeded: (text: string, ids: SentMessage) => void;
-  /** The person sends `text`, as the composer does. */
-  send: (text: string) => SentMessage;
+  /** The person sends `text` with this policy, as the composer does. */
+  send: (text: string, deliveryPolicy: ChatQueueDeliveryPolicy) => SentMessage;
   /** The host's answer to the send's action. */
   ack: (clientActionId: string, status: "accepted" | "rejected") => void;
   /** The host lists the message as waiting in its queue, at `createdAt`. */
@@ -197,8 +198,8 @@ export function createWaitingSendHarness(): WaitingSendHarness {
       { ...state, queueTurnContinuity: false },
       turnStatus,
     );
-    // As the tile does in a bot's focused chat: people's waiting messages are
-    // rows of the queue panel, not of the transcript.
+    // As the tile does in a bot's focused chat: a send into the running turn is
+    // a transcript row, a queued or paused one a row of the queue panel.
     const queueSplit = splitWaitingPersonSends(
       projectQueueWithPendingCancellations(
         queueWithDrainingPrompts(state),
@@ -302,7 +303,7 @@ export function createWaitingSendHarness(): WaitingSendHarness {
         });
       });
     },
-    send: (text) => {
+    send: (text, deliveryPolicy) => {
       const sent: { result: SentMessage | null } = { result: null };
       act(() => {
         const action = handle.store.getState().sendMessage({
@@ -310,7 +311,7 @@ export function createWaitingSendHarness(): WaitingSendHarness {
           sender: { type: "user", userId: OWNER_ID },
           settings: SETTINGS,
           attachments: [],
-          deliveryPolicy: "auto",
+          deliveryPolicy,
           restore: { content: plainContent(text), browserAnnotations: [] },
         });
         if (action !== null) {

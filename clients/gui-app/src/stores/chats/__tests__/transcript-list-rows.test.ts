@@ -3283,14 +3283,14 @@ describe("the carried skeleton through a void", () => {
     function unacknowledgedCopy(): ChatMessageModel {
       const harness = createWaitingSendHarness();
       harness.open(false);
-      const sent = harness.send("on its way");
+      const sent = harness.send("on its way", "auto");
       return unstoredRow(harness, sent.messageId, "Sending");
     }
 
     function acknowledgedCopy(): ChatMessageModel {
       const harness = createWaitingSendHarness();
       harness.open(false);
-      const sent = harness.send("on its way");
+      const sent = harness.send("on its way", "auto");
       harness.ack(sent.clientActionId, "accepted");
       return unstoredRow(harness, sent.messageId, "Sent");
     }
