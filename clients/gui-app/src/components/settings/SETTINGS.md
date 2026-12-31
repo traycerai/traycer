@@ -5443,7 +5443,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     again. A read during a save supplies the tiers to restore on refusal.
     A confirmed save supersedes that read. When the service accepts an edit,
     keep the sent draft until the computer confirms it. A different answer
-    may still be behind. Only a lost reply without a known acceptance can
+    may still be behind. If a later edit is refused, restore the accepted
+    draft and keep the refusal visible even when the computer confirms the
+    earlier edit. Only a lost reply without a known acceptance can
     be disproved by a different policy. Unfinished tiers stay local.
     There is no reset here while reads fail.
 - `Storage` (Environment, section id `storage`, route `/settings/storage`,

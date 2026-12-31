@@ -28,16 +28,21 @@ export type RoutingWrite = (
   revision: number | null,
 ) => Promise<RoutingWriteResult>;
 
+type RoutingSaveOutcome =
+  | { readonly kind: "saved" }
+  | { readonly kind: "failed"; readonly message: string };
+
 export type RoutingSaveStatus =
   | { readonly kind: "idle" }
   | { readonly kind: "saving" }
-  | { readonly kind: "saved" }
+  | RoutingSaveOutcome
   | { readonly kind: "conflict"; readonly changedBy: string | null }
-  | { readonly kind: "failed"; readonly message: string }
   | {
       readonly kind: "unknown";
       readonly message: string;
       readonly sent: FallbackPolicy;
+      /** A match can confirm an earlier write while the latest edit was refused. */
+      readonly onMatch: RoutingSaveOutcome;
     };
 
 /** One write and the policy it sends. */
@@ -158,7 +163,7 @@ export class RoutingSaveQueue {
           void this.send(next, false);
           return;
         }
-        this.awaitConfirmation(entry.policy);
+        this.awaitConfirmation(entry.policy, { kind: "saved" });
         return;
       case "abandoned":
         if (next !== null) {
@@ -166,7 +171,7 @@ export class RoutingSaveQueue {
           return;
         }
         if (this.state.accepted !== null)
-          this.awaitConfirmation(this.state.accepted);
+          this.awaitConfirmation(this.state.accepted, { kind: "saved" });
         else this.update({ status: { kind: "idle" }, busy: false });
         return;
       case "conflict":
@@ -178,14 +183,19 @@ export class RoutingSaveQueue {
       case "failed":
         // A later refusal cannot undo a write the service already accepted.
         if (this.state.accepted !== null) {
-          this.awaitConfirmation(this.state.accepted);
+          this.awaitConfirmation(this.state.accepted, result);
           return;
         }
         // With an earlier answer lost, only a read says what is saved.
         this.update({
           saved: afterLost ? this.state.saved : rollback,
           status: afterLost
-            ? { kind: "unknown", message: UNCONFIRMED, sent: entry.policy }
+            ? {
+                kind: "unknown",
+                message: UNCONFIRMED,
+                sent: entry.policy,
+                onMatch: { kind: "saved" },
+              }
             : { kind: "failed", message: result.message },
           busy: false,
         });
@@ -196,15 +206,26 @@ export class RoutingSaveQueue {
           void this.send(next, true);
           return;
         }
-        this.update({ status: result, busy: false });
+        this.update({
+          status: { ...result, onMatch: { kind: "saved" } },
+          busy: false,
+        });
         return;
     }
   }
 
-  private awaitConfirmation(accepted: FallbackPolicy): void {
+  private awaitConfirmation(
+    accepted: FallbackPolicy,
+    onMatch: RoutingSaveOutcome,
+  ): void {
     this.update({
       accepted,
-      status: { kind: "unknown", message: UNCONFIRMED, sent: accepted },
+      status: {
+        kind: "unknown",
+        sent: accepted,
+        message: onMatch.kind === "failed" ? onMatch.message : UNCONFIRMED,
+        onMatch,
+      },
       busy: false,
     });
   }

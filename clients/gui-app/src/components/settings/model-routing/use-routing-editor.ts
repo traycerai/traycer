@@ -111,7 +111,7 @@ function statusAfterRead(
   )
     return { kind: "idle" };
   if (status.kind !== "unknown") return status;
-  if (samePolicy(incoming.policy, status.sent)) return { kind: "saved" };
+  if (samePolicy(incoming.policy, status.sent)) return status.onMatch;
   // The computer has no service revision. A stale copy cannot disprove
   // an accepted write, however many times we see it.
   if (state.accepted !== null && !samePolicy(incoming.policy, state.accepted))

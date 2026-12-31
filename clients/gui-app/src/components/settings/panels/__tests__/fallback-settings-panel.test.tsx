@@ -591,4 +591,81 @@ describe("a computer's own model routing", () => {
     expect(master().getAttribute("aria-checked")).toBe("false");
     expect(computer.set).toHaveBeenCalledOnce();
   });
+
+  it("keeps a queued refusal visible after the accepted first policy is confirmed", async () => {
+    const original = response({});
+    const heldGet = Promise.withResolvers<ProvidersFallbackPolicyGetResponse>();
+    const firstPolicy = { ...original.policy, enabled: false };
+    computer.data = original;
+    computer.forwardedRead = heldGet.promise;
+    const queryClient = mount();
+    const user = userEvent.setup();
+
+    await user.click(master());
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
+    await user.click(
+      screen.getByRole("switch", { name: "Wait for the limit to reset" }),
+    );
+    computer.refetch.mockResolvedValueOnce(
+      response({ storedPolicyUnreadable: true }),
+    );
+    await act(async () => {
+      await queryClient.refetchQueries();
+    });
+    computer.forwardedRead = null;
+    computer.set.mockRejectedValueOnce(
+      new HostRpcError({
+        code: "RPC_ERROR",
+        message: "The save was refused",
+        requestId: "req-second-refused",
+        method: "providers.fallbackPolicy.set",
+        fatalDetails: null,
+      }),
+    );
+    await act(async () => {
+      heldGet.resolve(original);
+      await heldGet.promise;
+    });
+    await waitFor(() => expect(computer.set).toHaveBeenCalledOnce());
+    expect(computer.set.mock.calls[0][0].policy.enabled).toBe(false);
+    expect(computer.set.mock.calls[0][0].policy.ladder).not.toContain("wait");
+    computer.refetch.mockResolvedValueOnce(original);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(
+      await screen.findByText("Couldn't save: The save was refused"),
+    ).toBeTruthy();
+    expect(await screen.findByText("Check saved settings")).toBeTruthy();
+    expect(master().getAttribute("aria-checked")).toBe("false");
+    expect(
+      screen
+        .getByRole("switch", { name: "Wait for the limit to reset" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(screen.queryByText("Saved")).toBeNull();
+
+    computer.refetch.mockResolvedValueOnce(response({ policy: firstPolicy }));
+    await user.click(
+      screen.getByRole("button", { name: "Check saved settings" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Check saved settings")).toBeNull(),
+    );
+    expect(
+      await screen.findByText("Couldn't save: The save was refused"),
+    ).toBeTruthy();
+    expect(master().getAttribute("aria-checked")).toBe("false");
+    expect(
+      screen
+        .getByRole("switch", { name: "Wait for the limit to reset" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(screen.queryByText("Saved")).toBeNull();
+
+    await user.click(master());
+    expect(computer.set).toHaveBeenCalledTimes(2);
+    expect(computer.set.mock.calls[1][0].policy).toEqual({
+      ...firstPolicy,
+      enabled: true,
+    });
+  });
 });
