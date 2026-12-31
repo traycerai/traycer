@@ -12,7 +12,6 @@ import { openBotTab } from "@/components/task-bots/task-panel/task-panel-open";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { requestComposerMention } from "@/lib/composer/composer-mention-request";
 import { subscribeHostOlderThanDataRefusal } from "@/lib/chats/host-older-than-data-refusals";
-import { displayTitle } from "@/lib/display-title";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
@@ -20,33 +19,10 @@ import type {
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 
-/** What "Message <bot>" of one chat names and does. */
-interface MessageBot {
-  readonly title: string;
-  readonly message: () => void;
-}
-
 /**
- * "Message <bot>" for the chat `chatId` of the open task: the shown title of
- * the bot it belongs to, and what a press on it does. `null` where
- * `MessageBotButton` shows nothing.
+ * The bots "Message <bot>" offers for the chat `chatId` of the open task,
+ * `null` where it offers none, and what a press on one of them does.
  */
-export function useMessageBot(
-  epicId: string,
-  chatId: string,
-): MessageBot | null {
-  const { targets, message } = useMessageBotAction(epicId, chatId);
-  if (targets === null) return null;
-  const { primary } = targets;
-  return {
-    title: displayTitle(primary.title, "bot"),
-    message: () => {
-      message(primary.id);
-    },
-  };
-}
-
-/** The bots `MessageBotButton` offers, and messaging one of them. */
 export function useMessageBotAction(
   epicId: string,
   chatId: string,

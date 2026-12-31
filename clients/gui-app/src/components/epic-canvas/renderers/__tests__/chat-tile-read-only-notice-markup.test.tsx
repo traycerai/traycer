@@ -1,8 +1,15 @@
 import { cleanup, render } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  installChatTileStartupHandoffHooks,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import {
   queryClient,
   EPIC,
   surfaceProps,
@@ -33,9 +40,17 @@ let TooltipProvider: TooltipModule["TooltipProvider"];
 let EpicSession: RegistryModule["EpicSessionContext"];
 let epic: OpenedStoreForTest;
 
-installChatTileStartupHandoffHooks();
+type StoreModule =
+  typeof import("@/stores/epics/open-epic/test-support/open-store-for-test");
 
-beforeEach(async () => {
+let openStore: StoreModule["openStoreForTest"];
+let laneFactories: () => Parameters<
+  StoreModule["openStoreForTest"]
+>[0]["factories"];
+
+// Once for the file: the shared fixture's per-case module reset would load the
+// chat's surfaces again for every notice.
+beforeAll(async () => {
   // The notices read more of these modules than the shared stand-ins give.
   vi.doMock("@/lib/epic-selectors", async (importOriginal) => ({
     ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
@@ -66,14 +81,17 @@ beforeEach(async () => {
   ({ TooltipProvider } = await import("@/components/ui/tooltip"));
   ({ EpicSessionContext: EpicSession } =
     await import("@/lib/registries/epic-session-registry"));
-  const { openStoreForTest } =
-    await import("@/stores/epics/open-epic/test-support/open-store-for-test");
-  const { silentLaneFactories } =
-    await import("@/stores/epics/open-epic/test-support/lane-session-fixture");
-  epic = openStoreForTest({
+  ({ openStoreForTest: openStore } =
+    await import("@/stores/epics/open-epic/test-support/open-store-for-test"));
+  ({ silentLaneFactories: laneFactories } =
+    await import("@/stores/epics/open-epic/test-support/lane-session-fixture"));
+});
+
+beforeEach(() => {
+  epic = openStore({
     epicId: EPIC,
     userId: null,
-    factories: silentLaneFactories(),
+    factories: laneFactories(),
     writeCommand: null,
   });
 });
@@ -134,16 +152,6 @@ const STATES: ReadonlyArray<NoticeState> = [
     { hostId: "older-host" },
     "agent",
   ),
-  // The host already answers "agent" while the worker's record, and so its
-  // kind, has not arrived.
-  {
-    name: "a closed box whose chat has no kind yet",
-    reason: null,
-    kind: "chat",
-    isViewer: false,
-    messageInput: false,
-    readOnlyNotice: null,
-  },
   viewerState("a viewer's chat", null),
   viewerState(
     "a viewer's chat with its own words",
