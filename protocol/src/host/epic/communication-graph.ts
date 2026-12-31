@@ -311,22 +311,9 @@ export const epicCommunicationGraphSubscribeServerFrameSchema = lazySchema(() =>
      * Exactly one per subscription, emitted first: the INITIAL BATCH of rows
      * above the open's `sinceCursor`, ordered by `id` ascending.
      *
-     * BOUNDED, and therefore NOT a completeness claim. The host caps how many
-     * rows one snapshot carries (an implementation-defined limit it may change
-     * without a schema version), so on a large backlog this frame is a prefix
-     * of the gap, not the whole gap - the remainder follows as `event` frames.
-     * The bound exists because an unbounded snapshot would let one enormous
-     * epic starve the connection and balloon host memory. Treat this frame as
-     * a transport batching optimization - "here are the first N rows in one
-     * message instead of N messages" - and nothing more.
-     *
-     * Consequences a consumer must respect:
-     *
-     *   - Do NOT treat the end of the snapshot as "caught up to now". A
-     *     quiescent epic with a long backlog legally delivers pre-existing
-     *     rows as `event` frames long after the snapshot lands.
-     *   - Do NOT gate first paint on it if you need the full history; gate on
-     *     row content instead.
+     * The host may change its batch limit to bound memory and avoid starving
+     * the connection. Older rows can follow as event frames. If first paint
+     * needs complete history, wait for rows through the opening headId.
      *
      * Empty when there is nothing above the cursor - either a caught-up resume
      * or an epic with no captured events (one that predates the feature stays
@@ -338,13 +325,8 @@ export const epicCommunicationGraphSubscribeServerFrameSchema = lazySchema(() =>
       events: z.array(epicCommunicationGraphEventSchema),
       /**
        * Highest row id this host's log held when the subscription OPENED, or
-       * null when the log was empty. This - not the snapshot's own last row -
-       * is the arrival boundary: because the snapshot is bounded, backlog
-       * PAST its bound legally arrives as `event` frames, and a client that
-       * classes "id above the snapshot's last row" as new would animate that
-       * day-old overflow as live traffic. Rows at or below `headId` are
-       * history the client is merely learning, however they were framed;
-       * rows above it were captured after the subscription opened.
+       * null for an empty log. Rows through headId are history, including
+       * snapshot overflow. Higher IDs arrived after open.
        */
       headId: z.number().int().positive().nullable(),
       ...textFrameFields,
@@ -354,17 +336,9 @@ export const epicCommunicationGraphSubscribeServerFrameSchema = lazySchema(() =>
      * `id`-ascending sequence. Never a replay and never a correction: rows are
      * immutable, so a client applies these by appending, never by reconciling.
      *
-     * NOT a liveness signal. A row arrives here for any of three reasons the
-     * client cannot tell apart and must not try to:
-     *
-     *   - it was just captured (genuinely live);
-     *   - it is backlog past the snapshot's bound (pre-existing, possibly
-     *     hours or days old);
-     *   - it is a reconnect gap-fill.
-     *
-     * So "animate on `event`" is wrong - it would flash a day-old backlog as
-     * if the agents were working right now. Drive newness off `timestamp` and
-     * the client's own notion of where its cursor sits.
+     * An event can be live, snapshot overflow or reconnect gap-fill. Check
+     * the row id against the host's first headId to distinguish arrivals
+     * from history. Use timestamps to order arrivals across hosts.
      */
     z.object({
       kind: z.literal("event"),
@@ -440,13 +414,9 @@ export const epicCommunicationGraphSubscribeV11 = defineStreamRpcContract({
  * signed into, not just the one that captured the rows) rather than this
  * host's own local event log.
  *
- * Shape follows `epic.communicationGraph.subscribe`'s cursor/snapshot/event
- * pattern, NOT `host.notifications.cloudFeed.subscribe`'s whole-snapshot
- * pattern: the cloud graph is a per-epic append-only log the same way the
- * local one is, so resuming above a retained cursor - never re-reading the
- * whole feed on every open - is both possible and required (a head change
- * must never become a bootstrap/full read; see the governing plan's design
- * invariants). The two differences from the local contract:
+ * Resume this append-only log above the retained cursor even when the head
+ * changes. Never bootstrap the whole feed on a head change. Two details differ
+ * from the local contract.
  *
  *   - the cursor is the cloud's compound `{ ingestVersion, eventId }` pair,
  *     not a local autoincrement id - it names a position in the CLOUD's
@@ -469,12 +439,9 @@ export const epicCommunicationGraphSubscribeV11 = defineStreamRpcContract({
  * which frame kind carries it (frame kind carries no activity semantics
  * here either, for the same reason as the local contract above).
  *
- * COMPAT POSTURE - additive, post-v1.0.0 OPTIONAL stream method, same
- * posture as `epic.communicationGraph.subscribe`: a host that predates it
- * (or was built without cloud replication) simply does not advertise it, a
- * client's subscription resolves to `onMethodSupport(method, "unsupported")`,
- * and this must never be added to the unary released floor
- * (`released-floor.ts`), which is fail-closed on the name set.
+ * Like the local stream, this method is optional. Hosts without cloud
+ * replication may omit it. Handle unsupported subscriptions per method and
+ * keep it off the fail-closed unary released floor.
  */
 export const hostCommunicationGraphCloudFeedCursorSchema = lazySchema(() =>
   z.object({

@@ -175,9 +175,7 @@ export async function readCliFeedCompatibilityEpoch(
  * `scripts/native-packaging/publish-cli-package-managers.cjs`). `version` is
  * the one that is definitionally tied to the assets, so every caller that
  * stamps a version alongside downloaded bytes must read it from here rather
- * than from `latest` - a lagging or hand-edited feed where the two disagree
- * would otherwise install `version`'s bytes and record `latest`'s number,
- * which is the divergence the audit's CLI-013 describes.
+ * than from `latest` to keep the recorded version tied to the bytes.
  */
 export function cliAssetVersion(manifest: CliVersionsManifest): string {
   return manifest.version;

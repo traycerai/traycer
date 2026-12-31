@@ -77,12 +77,7 @@ describe("recordByteLength", () => {
   });
 
   it("a lone surrogate is escaped by JSON.stringify to a 6-byte ASCII sequence before reaching the counter", () => {
-    // `JSON.stringify("\uD800")` produces the literal 6-character ASCII
-    // escape `\ud800`, not the raw surrogate - so the counter sees six ASCII
-    // characters, and a lone surrogate costs 6 bytes through this path rather
-    // than the 3 its UTF-8 replacement character would. Pinned because it is
-    // the one case where "byte length of the record" and "byte length of the
-    // text in the record" genuinely differ.
+    // Count the JSON escape, not the three bytes of a UTF-8 replacement.
     const delta = byteDelta("\uD800");
 
     expect(delta).toBe(6);

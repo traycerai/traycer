@@ -223,11 +223,7 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
       const note = formatCredentialProvisionNote(credentialProvision);
       const human = humanSummary(reported);
       return {
-        // Additive sibling on the existing payload: every field callers already
-        // read is untouched, and `activation` collapses the three fields that
-        // answer "what happened to the service after the swap?" into one - the
-        // question exit 0 does NOT answer here. See the success-contract note
-        // above, and `activationOf` for why it is not called "converged".
+        // Exit 0 alone does not establish service activation.
         data: {
           ...reported,
           activation,
@@ -539,16 +535,10 @@ function humanSummary(outcome: ApplyHostOutcome): string {
     return "staged host changed after eligibility; retry against the current stage";
   }
   if (outcome.outcome === "stage-version-mismatch") {
-    // Unreachable from this command (it pins no version), kept exhaustive
-    // so a caller that starts pinning one gets a sentence, not a crash.
     return `staged host is ${outcome.actualStagedVersion}, not the requested ${outcome.expectedStagedVersion}; retry against the current stage`;
   }
-  // These lines report the ACTIVATION, never liveness - the same distinction
-  // `activation` draws in the payload, and for the same reason: nothing here
-  // probes health. Saying "the host is NOT running" was the prose making the
-  // claim the field had just stopped making, and it can be flatly wrong - a
-  // bytes-only swap under a host nobody managed to stop leaves that host
-  // serving the old bytes, alive, while the start never ran.
+  // Report the activation request only. Without a health probe, a process
+  // still serving the old bytes could go unnoticed.
   if (outcome.postSwapError !== null) {
     return `applied host ${outcome.record.version}, but the post-swap start/restart request failed: ${outcome.postSwapError} - liveness was not checked; run 'traycer host status' to see what is running, then 'traycer host doctor'`;
   }

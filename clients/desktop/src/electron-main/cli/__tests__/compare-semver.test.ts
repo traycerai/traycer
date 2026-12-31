@@ -47,12 +47,7 @@ describe("compareSemver", () => {
     expect(compareSemver(a, b)).toBe(expected);
   });
 
-  // Review item 6 - `0.0.0-local` is the placeholder
-  // `readBundledCliVersion()` returns when version.json is missing
-  // (local dev builds). Before the fix `compareSemver("0.0.0-local",
-  // "1.5.0")` returned 0 → cli-reconcile.ts derived `trusted-equal` and
-  // silently skipped the upgrade. The sentinel must sort below any real
-  // release version so newest-wins routes through the installed CLI.
+  // Local builds lack version.json, so their fallback must rank below releases.
   it("treats the 0.0.0-local sentinel as less than any real semver", async () => {
     const { compareSemver } = await import("../cli-discovery");
     expect(compareSemver("0.0.0-local", "1.5.0")).toBe(-1);

@@ -7,9 +7,6 @@ import type {
   HostUpdateAttemptPhase,
 } from "@traycer/protocol/config/host-update-attempt";
 
-// Type surface for `HostController` (Host Update Layer Redesign Tech Plan,
-// "Desktop main: HostController" > "State model" / "Canonical status").
-
 export type MutationKind =
   | "ensure"
   | "apply"
@@ -107,12 +104,7 @@ export type LocalAttemptLiveness = "live" | "interrupted" | "unknown";
 
 /**
  * Mirror of `@traycer-clients/shared`'s `LocalAttemptFacts`.
- *
- * This file already re-declares `HostControllerStatus` structurally rather than
- * importing it, and this rides that existing shape. The duplication is
- * pre-existing and out of Ticket 07's scope; noting it so the next reader knows
- * BOTH declarations must move together, and that the compile is what catches a
- * one-sided edit.
+ * Keep both declarations in sync when changing the status shape.
  */
 export interface LocalAttemptFacts {
   readonly attemptId: string;
@@ -132,7 +124,7 @@ export interface LocalAttemptFacts {
   readonly livenessObservedAtMs: number | null;
 }
 
-// Two independent lanes, per the Tech Plan's canonical status shape.
+// Download and mutation are independent lanes.
 export interface HostControllerStatus {
   readonly activationPollGeneration?: number;
   /** Durable attempt facts for the host-down window (Ticket 07 §5.2.7). */

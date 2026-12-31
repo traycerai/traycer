@@ -15,24 +15,13 @@ import { readHostPidMetadata } from "./pid-metadata";
 // that known resolution limit.
 export const PROCESS_START_PUBLICATION_ALLOWANCE_MS = 1_250;
 
-// Deliberate residual, matching the ticket-1 break-lock availability trade:
-// a PID recycled onto a process that starts within this allowance after the
-// observed publication can be accepted and stamped. A zero allowance would
-// routinely false-supersede fast genuine publishers because of `ps`'s
-// truncation, stranding their records in activationUnknown. Closing the rare
-// false-accept requires a process-asserted instance token in pid.json, which
-// is a traycer-host format change and deliberately out of scope here.
+// A recycled pid starting within this allowance may pass. Zero tolerance would
+// reject genuine publishers because `ps` truncates elapsed time.
 
-// `host stamp-runtime` (hidden, internal) - the guarded compare-and-set
-// that closes the `activationUnknown` debt (Host Update Layer Redesign
-// Tech Plan, "Unknown runtime identity - two domains, never mixed" >
-// "Unknown runtime identity - `activationUnknown` debt + one-time
-// backfill"). The controller invokes this ONLY immediately after an
-// activation cycle IT drove observes readiness of the fresh process,
-// passing the install-generation fingerprint it ATTESTED from that
-// cycle's own result (never a racy disk read - see `applyHost`'s
-// `installGeneration`) plus the readiness identity it just observed
-// (pid.json's own pid/startedAt/version).
+// Invoke stamp-runtime immediately after observing a fresh ready process in the
+// controller's own activation cycle. Use that cycle's attested
+// installGeneration and the observed pid, startedAt and version. A later disk
+// read could name a different install.
 //
 // Stamps `runtimeVersion` only on a full match: the record's stamp is
 // still null, its generation matches the expected fingerprint, and a

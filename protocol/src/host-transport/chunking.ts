@@ -22,10 +22,7 @@ import {
 } from "./mux";
 
 /**
- * Whole-body chunking + reassembly for the client⇄host mux — the ONE shared
- * implementation both peers run (it replaced the two hand-mirrored
- * `chunker.ts` copies, whose "binary-section-only" chunking left any JSON
- * over ~1 MiB unsendable).
+ * Both peers chunk the entire body so large JSON works even without binary.
  *
  * Every logical message — all frame types, control frames included — encodes
  * to one opaque body:
@@ -38,9 +35,8 @@ import {
  * (`CHUNKED`, `CHUNK_FIRST` on the first, `CHUNK_LAST` on the last). Frames
  * carry NO json section of their own — `MuxFrame.json` is always null on this
  * path, and the logical json/binary split lives in `bodyFlags` bit 0
- * (HAS_BINARY) + `jsonLen`. The single-frame case exercises exactly the same
- * encode/decode path as a 1,600-frame transfer, so small-message coverage
- * covers the large-transfer logic.
+ * (HAS_BINARY) + `jsonLen`. Single-frame and chunked messages share
+ * the body codec, so small-message tests exercise it too.
  *
  * Sending is pull-based: a message enters its session's scheduler as ONE
  * {@link OutboundChunkSource} occupying one queue slot, and frames
@@ -202,10 +198,8 @@ export interface DecodedMessageBody {
 /**
  * Decodes one reassembled body back into its logical json/binary halves. The
  * binary half is a VIEW into `body`, not a copy — at transfer scale a copy
- * doubles peak receive memory. Bodies are authored by the peer inside the
- * AEAD, so a malformed one is a peer bug, not line noise: it throws
- * `MuxFrameDecodeError` and gets the same connection-level fail-closed
- * handling a malformed frame does.
+ * doubles peak receive memory. The peer authored the body inside the AEAD,
+ * so malformed input indicates a peer error and throws `MuxFrameDecodeError`.
  */
 export function decodeMuxMessageBody(body: Uint8Array): DecodedMessageBody {
   if (body.length < BODY_HEADER_LEN) {
@@ -315,17 +309,10 @@ function compressFramePayload(plain: Uint8Array): Uint8Array | null {
  * expansion reports its count, and anything longer shows up as `plainLength
  * + 1` and is reported as `more than plainLength`.
  *
- * ONE call, and not a streaming `Inflate` fed in bounded slices, is the
- * load-bearing part. An earlier version pushed `(plainLength - written) /
- * 1032` bytes at a time - about 63 bytes for a full frame, shrinking toward
- * one - so that a forged length prefix could be caught after one push's worth
- * of expansion instead of after the whole stream. fflate's streaming decoder
- * pays a fixed cost per push (it re-grows its output window, copies the
- * 32 KiB back-reference window and re-enters the block state), so a 64 KiB
- * frame became ~800 pushes and ~0.65 s of receiver main-thread CPU, which is
- * ~17 s per uploaded image on a remote host and every other RPC on that host
- * starved while it ran. That was measured, on a real host, with a CPU profile
- * that put 99% of the upload inside this function.
+ * Use one inflate call. In small slices fflate rebuilds its output window,
+ * copies 32 KiB of history and re-enters block state on each push. About
+ * 800 pushes for a 64 KiB frame measured ~0.65 s of main-thread CPU and
+ * ~17 s per image, starving other RPCs (99% of upload time here).
  *
  * What the single call gives up is bounded and worth stating: a MALICIOUS
  * frame whose stream inflates far past its declared length is walked to its

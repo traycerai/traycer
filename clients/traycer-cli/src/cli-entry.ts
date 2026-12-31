@@ -38,12 +38,7 @@ export interface ArgvCommandPath {
 // Which command an argv selects: positional tokens ahead of any `--`, with
 // option tokens dropped. `commandOffset` is 2 for a Node-style argv, or
 // whatever `commandOffsetFor` reports for a commander `ParseOptions`.
-//
-// Single-sourced deliberately. Both callers decide WHICH COMMAND an argv
-// names, and they have to agree: if the rule drifted, the restart guard and
-// the `host update --version` rewrite would disagree about what
-// `traycer host start` is, and only one of them would be right. A comment
-// asking two copies to stay identical is not a mechanism - this is.
+// The restart guard and host update --version rewrite must agree on the path.
 export function argvCommandPath(
   argv: readonly string[],
   commandOffset: number,
@@ -60,10 +55,6 @@ export function argvCommandPath(
 }
 
 // Whether this argv selects the long-lived supervised entry, `host start`.
-//
-// Against a Node-style argv (offset 2), which is what the script entry below
-// always passes. Exported for the same reason `isTraycerCliEntrypoint` is: so
-// the matrix can be pinned by unit test rather than by spawning a subprocess.
 export function argvSelectsSupervisedHostStart(
   argv: readonly string[],
 ): boolean {
@@ -152,23 +143,10 @@ async function refreshCliSlotBeforeCommand(
 ): Promise<boolean> {
   const logger = createCliLogger(config.environment);
   try {
-    // Asked BEFORE the refresh, and the ordering is the entire point.
-    //
-    // Afterwards the question cannot be answered at all in the case that
-    // matters most. A slot left as a SYMLINK by an older Desktop resolves to
-    // some other binary A, and `process.execPath` reports A because Node
-    // resolves symlinks when it reports the running executable. The refresh
-    // then replaces that link with a real copy - which is exactly what it
-    // should do - and a comparison made after the fact sees A's path against
-    // a freshly written file and concludes this process was not the one
-    // replaced. It was. The supervisor would go on running A until something
-    // restarted the service, which is the stale-supervisor failure this whole
-    // change exists to end, reached through the fix for it.
-    //
-    // Before the refresh both sides still resolve to A, so they match.
-    //
-    // Only the supervised entry acts on the answer, so only it pays for the
-    // two `realpath` calls; every other command skips them entirely.
+    // Compare paths before refresh replaces an older Desktop symlink.
+    // Node resolves execPath to the target. After replacement it no longer
+    // matches the slot, so a supervisor could keep running the old binary.
+    // Only supervised starts need to pay for the two realpath calls.
     const launchedFromSlot = supervised
       ? await isRunningFromWellKnownSlot(config.environment)
       : false;
@@ -189,13 +167,8 @@ async function refreshCliSlotBeforeCommand(
       return false;
     }
     if (refreshed.staged === "deferred-busy") {
-      // Logged rather than swallowed, and logged loudest for the supervised
-      // entry: this is the one state where a long-lived host process is about
-      // to run bytes nobody verified, so when that turns up in a report the
-      // reason should already be in the log rather than inferred. Proceeding
-      // is still correct - a supervisor that cannot start because another
-      // process holds a lock is a worse outcome than one running last week's
-      // CLI, and the next command or restart repairs it.
+      // Let the host start even if lock contention prevents verification.
+      // Log the risk of stale bytes until another command or restart retries.
       logger.warn(
         "CLI well-known slot refresh deferred - the CLI lock is held",
         {
@@ -210,12 +183,8 @@ async function refreshCliSlotBeforeCommand(
       environment: config.environment,
       staged: refreshed.staged,
     });
-    // Only `staged` publishes a replacement; `already-well-known` and
-    // `not-applicable` leave the running binary exactly where it was. The
-    // supervision gate is already inside `launchedFromSlot` - hard-wired
-    // false for non-supervised runs above - so this return is the ONLY
-    // encoding of "only host start restarts"; do not re-add a supervised
-    // check at the call site.
+    // Only staging replaces the binary. launchedFromSlot already excludes
+    // ordinary commands, so keep the supervised check here in one place.
     if (refreshed.staged !== "staged" || !launchedFromSlot) return false;
     // `staged` alone is not licence to exit for a relaunch. Staging is
     // allowed to lose two best-effort writes (the mtime mirror and the
@@ -280,15 +249,9 @@ export interface CliEntryOptions {
 export async function runCliEntry(options: CliEntryOptions): Promise<void> {
   const { program } = options;
   const entryLogger = createCliLogger(config.environment);
-  // Straight-line awaits inside ONE async function, not a floating promise
-  // chain: the sequencing IS the point (nothing may parse until the slot is
-  // settled), and a `void ...then()` spelling of the same order has already
-  // been misread once as parsing racing the refresh. Not top-level await,
-  // although the source is ESM - the npm distribution bundles this entry to
-  // CJS, where TLA cannot compile. So each entry starts this with exactly one
-  // `void`: the `catch` below is terminal for every expected failure, and
-  // `installProcessFailureHandlers` is the backstop for anything that escapes
-  // it.
+  // When enabled, await slot refresh before parsing. The npm entry bundles
+  // to CommonJS, which excludes top-level await. The catch handles expected
+  // failures and process handlers backstop the discarded promise.
   const supervisedStart = argvSelectsSupervisedHostStart(process.argv);
   try {
     const refusal =
@@ -366,67 +329,28 @@ export async function runCliEntry(options: CliEntryOptions): Promise<void> {
       environment: config.environment,
       argvLength: process.argv.length,
     });
-    // Keep the well-known CLI slot pointing at the anchored binary, BEFORE
-    // commander parses anything.
-    //
-    // The slot is what the host daemon shells and what registered services
-    // launch, but the only code that re-stages it sits on service REGISTRATION
-    // paths. A channel whose upgrade replaces the executable without
-    // re-registering - winget, whose portable manifest cannot run a
-    // post-install hook at all - would otherwise leave both running the
-    // previous version indefinitely, up to a protocol-incompatible one, no
-    // matter how much the user exercises the CLI in between.
-    //
-    // Here rather than in a `preAction` hook, which was the earlier placement
-    // and had a hole exactly where this cohort steps: commander resolves
-    // `--version` and `--help` during option handling and exits before any
-    // hook runs, and `traycer --version` is precisely what someone runs to
-    // confirm a winget upgrade landed. The real executable would report the
-    // new version while the slot stayed on the old one - and a command
-    // launched FROM that stale slot cannot repair it, because with no manifest
-    // the slot is its own authority. Running before `parseAsync` covers
-    // informational exits too. Windows bytes-only install and explicit slot
-    // writers must reach their own admission checks first.
-    //
-    // Affordable there because the refresh self-guards: an interpreter run
-    // (dev, tests) returns before touching the filesystem, and an unchanged
-    // install costs a small manifest read and two stats. Awaited rather than
-    // fired and forgotten - a copy racing process exit would be interrupted on
-    // every short command and never complete.
+    // Winget portable upgrades have no post-install hook to refresh the slot
+    // used by the host and registered services. Without a manifest, the stale
+    // slot treats itself as authoritative and cannot repair itself.
+    // Await refresh before parsing because help and version exit before
+    // preAction and a short command could interrupt a background copy.
+    // On Windows, bytes-only installs and commands such as cli upgrade
+    // skip refresh to reach their own admission checks first.
     const replacedRunningBinary = options.skipSlotRefresh
       ? false
       : await refreshCliSlotBeforeCommand(supervisedStart);
-    // The refresh repaired the slot for everything that launches from it
-    // NEXT, but this process is still executing the bytes it started with:
-    // a rename leaves the running image on its old inode. For a short
-    // command that is harmless - it finishes in a moment. For `host start`
-    // it is not, because that process is the long-lived service, and
-    // nothing would replace it until the next restart, which may be weeks.
-    //
-    // So exit and let the supervisor start us again, now from the repaired
-    // slot. Exiting cannot loop: the very next run finds the slot already
-    // mirroring its source and refreshes nothing, so `replacedRunningBinary`
-    // is false and this branch is not reached again. Deliberately not a
-    // re-exec - proxying a supervised process would put this CLI between
-    // the service manager and the host for the life of the service, and
-    // signal delivery for graceful shutdown is not worth re-implementing to
-    // save one restart.
-    // No `&& supervisedStart` here on purpose: `refreshCliSlotBeforeCommand`
-    // can only return true for a supervised start (its launched-from-slot
-    // answer is hard-wired false otherwise), and a second copy of that gate
-    // would be a second place for the rule to drift.
+    // A long-lived host start would keep running the old image after rename.
+    // Let the supervisor relaunch it from the repaired slot so signals still
+    // reach the host directly. Refresh already checks supervision and verifies
+    // that another launch would skip staging, preventing a restart loop.
     if (replacedRunningBinary) {
       entryLogger.warn("CLI restarting into the refreshed well-known slot", {
         environment: config.environment,
         execPath: process.execPath,
         exitCode: EXIT_RESTART_INTO_REFRESHED_SLOT,
       });
-      // One line to stderr, because a human can be on this path too: a
-      // hand-typed `traycer host start` from the slot is indistinguishable
-      // from a supervised launch by argv, and without this the command
-      // exits 75 with an empty terminal - the only trace a log file the
-      // operator has no reason to open. A supervisor's log captures the
-      // line harmlessly.
+      // A manual host start can look like a supervised launch. Explain exit 75
+      // on stderr so a person knows to retry without reading the log.
       writeStderr(
         "traycer: the CLI was refreshed to a newer build; restarting host start from the updated binary. If you ran this by hand, run 'traycer host start' again.\n",
       );
@@ -549,24 +473,14 @@ function exitAfterUnhandledFailure(
   const error = errorFromUnknown(cause);
   logger.error(message, { exitCode: 1 }, error);
   Sentry.captureException(cause);
-  // The `[code=...]` token is the machine-readable half and stays exactly as
-  // it was. What follows it is for the human: a fixed sentence told a user
-  // nothing about WHAT failed, so a field report arrived as "it printed
-  // unexpected CLI failure" with no way to tell an out-of-disk from an
-  // assertion inside the HTTP client. One sanitized frame is what separates
-  // them. The full message and stack are in the CLI log, not here.
+  // Preserve the machine-readable code. Show the sanitized error name and
+  // first frame if available on stderr. Log the full error separately.
   writeStderr(
     `error: unexpected CLI failure [code=${CLI_ERROR_CODES.UNEXPECTED}] (${describeErrorOrigin(error)})\n`,
   );
-  // Routed through the same terminator as every other exit - but only when no
-  // command is in flight to finish the process itself. While one is, the
-  // code is recorded at once and the watchdog is armed by the runner AFTER
-  // the command's work (an install-directory swap, a service restart) is
-  // done; a watchdog armed here fired one second after that swap on the
-  // real-host matrix. This is the one path where an abrupt teardown could be
-  // argued for - the process is already in an unknown state - but that is
-  // exactly the state the win32 abort fires in, and the watchdog still bounds
-  // how long a wedged handle can hold it once armed. See
-  // `finishAfterProcessFatal` in exit.ts.
+  // Record the fatal exit immediately. Give an active command up to ten
+  // minutes to finish swaps or restarts before forcing shutdown. Otherwise
+  // start shutdown now. The shared terminator bounds stuck handles and
+  // avoids abrupt Windows teardown.
   void finishAfterProcessFatal();
 }

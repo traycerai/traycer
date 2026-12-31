@@ -170,13 +170,8 @@ describe("turnKeysWithUnprovableProfileWalk", () => {
     // none and the block that opens the turn then arrives on a later record of
     // the same `turnId`. The classification reads a turn's opening block off
     // its first record, which is the turn's first block only while that record
-    // has one - so an empty leader used to shut the window against the record
-    // that actually opens the turn.
-    //
-    // Falsification: drop the `message.blocks.length === 0` skip in
-    // `turnKeysWithUnprovableProfileWalk` and this goes red, with
-    // `turn-ordinary` joining the set - the wake counted as a dispatch and took
-    // the ordinary turn's label down with it.
+    // has one. Skip empty records so a wake cannot count as a dispatch
+    // and invalidate the ordinary turn’s profile label.
     const emptyLeadingRecord = messageSchema.parse({
       role: "assistant",
       messageId: "a-0",

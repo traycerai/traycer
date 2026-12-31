@@ -342,9 +342,7 @@ describe("agent fork", () => {
     expect(result.human).toContain("Forked from message: (none)");
   });
 
-  // `null` is the ambient provider login, not the absence of a profile
-  // (`forkAgentResponseSchema`). Reporting it as "(none)" misread a fork that
-  // inherited or selected ambient as having no profile at all (PR #1077 review).
+  // In forkAgentResponseSchema, effectiveProfileId: null is the ambient login.
   it("reports a null effectiveProfileId as ambient, not as no profile", async () => {
     rpcMock.mockResolvedValue({
       ...forkResponse,

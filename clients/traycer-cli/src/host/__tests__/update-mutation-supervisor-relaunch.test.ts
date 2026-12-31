@@ -293,14 +293,9 @@ describe("startHostServiceWithAttempt - the crash-relaunch race with `host ensur
     expect(calls.start).toBe(1);
   });
 
-  // The facade's half of "a parked supervisor never gates a start": with no
-  // record on disk this start is not gated, and it goes through the adoption
-  // proof (`hostStartAdoptionLabel` is `runWithHostStartAdoption`'s first
-  // call) before the manager's start. That a parked supervisor never writes a
-  // record is decided in `host start`, before `publishSupervisorRecords`, and
-  // is pinned there: `host-start.test.ts`, "supervisor.json lifecycle across
-  // outcomes" > "is never written when the lifecycle policy parks the start".
-  // No supervisor parks here - this row used to claim one did.
+  // Without a supervisor record, the facade looks up the adoption label
+  // and starts the service. See `supervisor.json lifecycle across outcomes`
+  // in `host-start.test.ts` for why a parked start leaves no record.
   it("with no supervisor record on disk, the start is not gated: it publishes its adoption proof and starts", async () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;

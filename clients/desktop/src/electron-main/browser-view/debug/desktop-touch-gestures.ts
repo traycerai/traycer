@@ -3358,7 +3358,6 @@ export class DesktopTouchGestures {
     });
   }
 
-  /** What the document of an embed told. */
   private embedTold(document: TouchedDocument, report: TouchReport): void {
     const { landing } = this;
     switch (report.type) {

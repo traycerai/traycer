@@ -1,13 +1,9 @@
 /**
- * `browser.sessions@2.1` and `browser.screencast@2.1` - browser stream
- * contracts between the GUI and host-owned headless browser sessions.
- *
- * These are intentionally stream-only additions. `@1.0` shipped in the
- * v1.3.0 release and is frozen in `contracts-v1.ts`; this file is the live
- * `@2.0` line, opened because the Start Page addresses the device's epic-less
- * `independent` inventory - a breaking change to every open request - and
- * carrying the placement handoff token, window-bound tabs and the `attachTab`
- * / `moveTab` frames with it. From here, additive changes use negotiated
+ * Stream-only `browser.sessions` and `browser.screencast` contracts between
+ * the GUI and the host. `@1.0` (v1.3.0) is frozen in `contracts-v1.ts`.
+ * Major 2 supports the Start Page's epic-less `independent` inventory in open
+ * requests, placement handoff tokens, window-bound tabs, `attachTab` and
+ * `moveTab`. Additive changes use negotiated
  * minors with version-gated emission; breaking semantics require another
  * separately served major.
  */
@@ -326,8 +322,7 @@ export type BrowserSessionsOpenRequest = z.infer<
 /**
  * Deliberately NOT `.strict()`: Chrome emits cookie fields the contract does
  * not model (`_crHasCrossSiteAncestor`, …) and they change between Chromium
- * majors. Unknown keys are stripped, not rejected - a strict parse here failed
- * every capture and materialized native tabs logged out.
+ * majors. Strip unknown keys so they cannot break cookie capture.
  *
  * `partitionKey` IS modelled, because dropping it silently merges a partitioned
  * cookie into the unpartitioned jar on restore. It is the storage-state STRING
@@ -345,9 +340,7 @@ export type BrowserSessionsOpenRequest = z.infer<
  *
  * It defaults rather than being required: a peer built before CHIPS identity
  * existed omits the field entirely, and requiring it would fail the whole frame
- * parse. Frame drops are silent on both sides, so a required field here turned
- * a version skew into an inert "+ Add browser" button. Absent means
- * unpartitioned - the same thing those producers meant by sending `null`.
+ * parse silently on both sides. Absence means unpartitioned, like `null`.
  */
 export const browserStorageCookieSchema = lazySchema(() =>
   z.object({
@@ -602,8 +595,7 @@ export type BrowserForgetRemotePartitionCookies = z.infer<
  * that is deliberate. A schema bound turns an over-bound frame into a silent
  * parse failure inside the stream transport: the receiver never sees the
  * frame, so it can neither WARN (keyed by `instance=`) nor emit the
- * `over-bound` reject trace these paths are diagnosed by, and these bugs were
- * found by trace forensics. The receiver counts and rejects instead.
+ * `over-bound` reject trace. Receivers check the limits after parsing.
  *
  * The two frames overflow in OPPOSITE directions, so they get two policies and
  * these must not be unified into one:
@@ -654,19 +646,14 @@ export const BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_COOKIES = 512;
 export const BROWSER_PRIMARY_PROFILE_OBSERVED_MAX_BURST = 64;
 
 /**
- * Per-domain entries one `primaryProfileForgetLedger` digest may carry. The
- * digest is a whole-ledger replacement rather than a delta, so the desktop
- * trims to this bound by first dropping the entries `forgetAllAt` already
- * covers (a domain forgotten before the last forget-all adds nothing to it)
- * and then the oldest remaining timestamps.
+ * Per-domain entry limit for `primaryProfileForgetLedger`. Forget-all
+ * clears the desktop's entries. On overflow it keeps the newest revisions.
  *
  * That trim order has a cost worth naming: the oldest entries are exactly the
  * domains a long-disconnected host is most likely to still be holding, and a
  * trimmed digest is indistinguishable from a complete one on the wire - the
  * receiving host cannot tell that a forget it never heard about was dropped
- * on the way. The bound is set far above any real ledger so this stays
- * theoretical; if it ever starts biting, the fix is a bigger bound or a
- * lower-water compaction on the desktop, not a smarter host.
+ * on the way. Keep the bound high enough to avoid that loss.
  */
 export const BROWSER_FORGET_LEDGER_MAX_DOMAINS = 1_024;
 
@@ -769,10 +756,7 @@ export type BrowserForgetLedgerDomain = z.infer<
  * required and explicitly nullable rather than defaulted: the frame carried it
  * as required from its first released version, so every peer on this line
  * sends it, and a default would quietly absorb a producer bug into "nothing
- * was ever forgotten" - the one wrong direction for this field. The original
- * note here rested the same conclusion on the contract being UNRELEASED,
- * which stopped being true; the field stays required because the line shipped
- * that way, not because nothing had shipped yet. `domains` is bounded by
+ * was ever forgotten". The host warns but still applies digests over
  * {@link BROWSER_FORGET_LEDGER_MAX_DOMAINS}.
  */
 export const browserForgetLedgerSchema = lazySchema(() =>
@@ -1166,8 +1150,7 @@ export const browserSessionsServerFrameV20Schema = lazySchema(() =>
         // told, and an inflated one would otherwise disable the desktop's
         // no-resurrection gate permanently.
         //
-        // This arm replaced `primaryProfileForgotten`, whose one-shot fan-out the
-        // ledger absorbed. Do not reintroduce a second forget channel.
+        // Do not introduce a second forget channel alongside the ledger.
         kind: z.literal("primaryProfileForgetLedgerAck"),
         ...textFrameFields,
         revision: z.number().int().nonnegative(),
@@ -1341,14 +1324,13 @@ const electronTabStateFrameSchema = lazySchema(() =>
 
 /**
  * Unsolicited: the client's persistent `primary` jar reported cookie changes
- * for one registrable domain and coalesced them into a window (keychain
- * refactor ticket 06). There is no request to answer and no `userId` - the
- * identity is the stream's authenticated user, and the host hears the frame
- * only from a JAR-AUTHORIZED subscriber: one that answered
- * `desktopIdentityChallenge` with a signature this host has enrolled
- * (browser-security-hardening H09). Lifecycle election is a different
- * question and gates nothing here. Frozen 2.0-2.6 shape; 2.7 adds the value
- * digest to each removed key.
+ * for one registrable domain and coalesced them into a window.
+ * There is no request to answer and no `userId` - the
+ * identity is the stream's authenticated user. Applying a delta requires
+ * jar authorization, which requires a valid `desktopIdentityChallenge`
+ * response signed by a key enrolled on this host. Lifecycle election
+ * does not gate deltas. Frozen 2.0-2.6 shape; 2.7 adds the value digest to
+ * each removed key.
  */
 const browserSessionsPrimaryProfileDeltaFrameV26Schema = lazySchema(() =>
   z
@@ -1496,13 +1478,7 @@ export const browserSessionsClientFrameV20Schema = lazySchema(() =>
         // `.default(null)` for an older GUI, and null is not a missing value
         // here: every null-window subscriber shares ONE route bucket, which is
         // exactly the single-route behavior that predates per-window election.
-        //
-        // This field existed before, and was removed in #1667 once its last
-        // reader (the same-window lifecycle hand-over, now done through
-        // `detachBrowserSessionsSubscriber`) was retired. Per-window route
-        // election is a NEW reader, decided after that removal, and the window
-        // a stream belongs to has to travel again for it: main holds that fact
-        // for its own bookkeeping, but the host is the one electing routes.
+        // The host needs the stream's window to elect routes.
         desktopWindowId: z.string().nullable().default(null),
       })
       .strict(),
@@ -1511,15 +1487,14 @@ export const browserSessionsClientFrameV20Schema = lazySchema(() =>
     browserSessionsPrimaryProfileDeltaFrameV26Schema,
     z
       .object({
-        // The desktop's answer to `desktopIdentityChallenge`
-        // (browser-security-hardening H09): an Ed25519 signature over
+        // The desktop answers `desktopIdentityChallenge` with an
+        // Ed25519 signature over
         // {@link canonicalDesktopIdentityAttestBytes}, made in the desktop's
-        // MAIN process with a key `safeStorage` holds. It is the whole basis of
-        // jar authorization - it replaced the `storeKeyOffer` frame, which was a
-        // declaration with nothing behind it. No `userId`: the identity is the
-        // stream's authenticated user, and the signed bytes commit to the hostId
-        // instead, so a signature cannot be relayed into another host's
-        // challenge.
+        // MAIN process with a key protected by `safeStorage`. Jar authorization
+        // requires this proof and separate eligibility checks. There is no
+        // `userId` because the stream supplies the authenticated user. The
+        // signed bytes commit to the hostId so a signature cannot be relayed
+        // into another host's challenge.
         kind: z.literal("desktopIdentityAttest"),
         // Echoes the challenge's `requestId`.
         ...requestFrameFields,
@@ -1565,12 +1540,9 @@ export const browserSessionsClientFrameV20Schema = lazySchema(() =>
         // "Clear" on one row of Settings > Browser > Sites with saved logins.
         // Unsolicited and unacknowledged: the host tombstones that registrable
         // domain in the user's slice and evicts it from its own live headless
-        // contexts. It fans NOTHING back: the host->desktop removal frame was
-        // retired, which left the desktop's write channel add-only. No
-        // `userId` - the identity is the stream's authenticated
-        // user, and the host hears the frame only from a JAR-AUTHORIZED
-        // subscriber - see `primaryProfileDelta`. Lifecycle election gates
-        // nothing here.
+        // contexts. The host accepts jar authorization or a personal host
+        // owner whose credential clears the revocation floor. The stream
+        // identifies the user, so omit `userId`.
         kind: z.literal("clearSite"),
         ...textFrameFields,
         domain: z.string(),
@@ -1582,10 +1554,10 @@ export const browserSessionsClientFrameV20Schema = lazySchema(() =>
         // answers by shredding this user's key and slice. It fans NOTHING back
         // - the desktop that asked clears its own partition itself and records
         // the forget in its ledger, and the hosts that were not connected to
-        // hear this frame learn it from that ledger instead. No `userId`
-        // - the identity is the stream's authenticated user, and the host hears
-        // the frame only from a JAR-AUTHORIZED subscriber - see
-        // `primaryProfileDelta`. Lifecycle election gates nothing here.
+        // hear this frame learn it from that ledger instead. Personal hosts
+        // use the same check as `clearSite`. Team hosts check the stream
+        // user's current membership and credential.
+        // Omit `userId` on the wire.
         kind: z.literal("forgetLogins"),
         ...textFrameFields,
       })
@@ -1599,10 +1571,8 @@ export const browserSessionsClientFrameV20Schema = lazySchema(() =>
         // `primaryProfileForgetLedgerAck` once the prune has finished, which is
         // what orders the desktop's applier against this host's observations;
         // re-sending it is always safe, because the prune is idempotent.
-        // Supersedes the `primaryProfileForgotten` fan-out, which is gone. No
-        // `userId` - the identity is the stream's authenticated user, and the
-        // host hears the frame only from a JAR-AUTHORIZED subscriber - see
-        // `primaryProfileDelta`. Lifecycle election gates nothing here.
+        // Omit `userId`. The host parks the digest until the same
+        // erase check as `clearSite` passes.
         kind: z.literal("primaryProfileForgetLedger"),
         ...textFrameFields,
         ...browserForgetLedgerSchema.shape,
@@ -1706,12 +1676,9 @@ function withoutArms<Arm, Replaced extends Arm>(
 
 // --- browser.sessions@2.3: native capture, history navigation, dialogs ------
 //
-// Everything below reaches a peer only at a negotiated 2.3. The 2.2 lines above
-// are frozen, and a 2.2 peer's strict schemas reject every addition: a new
-// frame kind or a 2.3 CDP command. No frame 2.2 already spoke changes shape -
-// a widened arm would put its new keys on every existing sender's frame - so a
-// sender wraps its send path in `projectBrowserSessions{Server,Client}FrameToV22`
-// for a peer below 2.3, and that only ever withholds a 2.3 addition.
+// Strict 2.2 schemas reject new frame kinds, extra keys and 2.3 CDP
+// commands. Below 2.3, project outgoing frames with
+// `projectBrowserSessions{Server,Client}FrameToV22`.
 
 /**
  * The largest JPEG one `nativeCapture.open` frame may carry. The producer
@@ -2539,7 +2506,7 @@ export type BrowserSessionsClientFrameV27 = z.infer<
   typeof browserSessionsClientFrameV27Schema
 >;
 
-/** The live client line; 2.8 hosts require the hybrid attestation. */
+/** Hosts require hybrid attestation on a negotiated 2.8 stream. */
 export const browserSessionsClientFrameV28Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsClientFrameV27Schema.options,
@@ -3605,9 +3572,8 @@ export type BrowserSessionsUxServerFrame = Exclude<
 >;
 
 /**
- * The one runtime reading of that set, so the three places that used to spell
- * the eleven kinds out - this type, main's dispatch switch and the direct
- * session's drop - each test membership instead of keeping a copy in step.
+ * Share the jar frame set across the type, main dispatch and direct-session
+ * filter so their membership checks cannot drift.
  */
 export function isBrowserSessionsJarServerFrame<
   TFrame extends BrowserSessionsServerFrame | BrowserSessionsServerFrameV24,
@@ -3650,16 +3616,14 @@ const noJarMaterialReachesARenderer: BrowserSessionsUxFrameCarryingJarMaterial e
 void noJarMaterialReachesARenderer;
 
 /**
- * The client frames a renderer may ASK for: the four user-initiated tab
- * requests, and nothing else.
+ * Only these client frames may be requested by a renderer.
  *
  * `forgetLogins` and `clearSite` are deliberately NOT here even though a
  * renderer button starts both. They shred every connected host's slice of the
  * user's logins, so they are produced in main behind its own confirmation,
  * triggered by an action invoke rather than by a frame a renderer could mint
- * on its own (a per-site residual left exactly this hole open, one domain at
- * a time). Everything else on this stream - the tab lifecycle, the jar plane,
- * the forget-ledger digest and the readiness burst - is produced in main from
+ * on its own. Other frames on this stream - the tab lifecycle, the jar plane,
+ * the forget-ledger digest and the readiness burst - are produced in main from
  * state the renderer does not hold.
  */
 export const BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS = [
@@ -3676,9 +3640,7 @@ export const BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS = [
   // that renderer holds, and it carries no jar material and no capability -
   // the host authorizes it against the stream's scope like every other one.
   "attachTab",
-  // Its sibling for a tab bound in ANOTHER window of this desktop. Renderer
-  // frame for the same reason: the target window is the fact only the
-  // renderer holds, and the host authorizes it against the stream's scope.
+  // Request a move to the renderer's window. The tab may already be there.
   "moveTab",
   // Tile/picker request placing an opened or dormant tab onto the asking
   // remote desktop window when accepted.
@@ -4163,9 +4125,7 @@ export const browserNavStateSchema = lazySchema(() =>
 export type BrowserNavState = z.infer<typeof browserNavStateSchema>;
 
 /**
- * WebRTC video-plane signaling, ridden on `browser.screencast@1.0` as new
- * frame kinds: no third stream method, no minor bump - the contract is
- * pre-release.
+ * WebRTC video signaling shares the `browser.screencast` stream.
  *
  * The host's capture helper page is the offerer: it owns the
  * `RTCPeerConnection` and only creates it once `getDisplayMedia` has a live
@@ -4174,8 +4134,7 @@ export type BrowserNavState = z.infer<typeof browserNavStateSchema>;
  * offer/answer/candidate round; a fallback-and-retry starts a new one, so
  * late candidates from an abandoned round are ignored rather than
  * mis-applied to the next attempt.
- */
-/**
+ *
  * The candidate fields shared by the per-candidate `iceCandidate` trickle
  * frame and the batch riding `sdpAnswer.candidates` - everything but
  * `negotiationId`, which only the standalone frame needs (the batch's own
@@ -5085,9 +5044,8 @@ const browserScreencastOtherClientFrameSchemas = <
         negotiationId: z.number().int().nonnegative(),
         sdp: z.string().max(1_048_576),
         // Local candidates gathered before the answer shipped, batched here
-        // instead of one `iceCandidate` frame each. `.default([])` - additive,
-        // and `browser.screencast` is not in the released baseline - so an
-        // older client that sends none still parses.
+        // instead of one `iceCandidate` frame each. Default to an empty
+        // list for older clients that omit it.
         candidates: z
           .array(browserScreencastBatchedIceCandidateSchema)
           .max(256)

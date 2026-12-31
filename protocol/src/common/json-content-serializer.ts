@@ -297,16 +297,11 @@ function escapeTableCellText(text: string): string {
     .replace(/<(?=br\b)/gi, "\\<");
 }
 
-// Inside inline code CommonMark processes no escapes, so a doubled backslash
-// comes back doubled and doubles AGAIN on the next md → doc → md pass. Every
-// agent write to an artifact is such a pass; three regex backslashes in one
-// table row grew to 3 × 2^21 characters in ~40 appends and blocked the host's
-// event loop inside the markdown lexer for good. Code text therefore keeps
-// its backslashes and escapes only the pipe. When the pipe follows an ODD run
-// of backslashes one more is added so the parity still reads "escaped" and
-// the cell cannot split: GFM has no encoding for a literal `\|` inside code,
-// so that one case is lossy by design, but it converges after a single pass
-// instead of growing (pinned by `json-content-serializer-tables.test.ts`).
+// CommonMark ignores escapes in code. Doubling backslashes on every artifact
+// write can grow the text exponentially and block the markdown lexer.
+// Escape only pipes. An odd run needs an extra backslash to keep the pipe
+// escaped. GFM cannot encode literal `\|` in code, so this case is lossy
+// but stable after one pass (json-content-serializer-tables.test.ts).
 function escapeTableCellCode(text: string): string {
   return text.replace(
     /\|/g,
@@ -1031,11 +1026,8 @@ export function formatMentionForDisplayQuery(attrs: MentionAttrs): string {
       const name = attrs.commandName || attrs.label || "";
       return `workflow:${name}`;
     }
-    // Agent is the durable entity a human reads here; Chat and Terminal are
-    // only the interfaces used to reach one. Both arms therefore project as
-    // `agent:` - prefixing by interface (`chat:` / `terminal-agent:`) would
-    // render the two as sibling entity types, which is the model this replaces.
-    // The enum values stay `chat` / `terminal-agent`; only the projection moved.
+    // Chat and TerminalAgent both refer to agents. Keep the enum values
+    // separate but use `agent:` for both in the rendered text.
     case ContextType.Chat:
     case ContextType.TerminalAgent: {
       const title = attrs.label || attrs.id || "";
@@ -1091,8 +1083,6 @@ function readStringAttr(
   return typeof value === "string" ? value : "";
 }
 
-// Reads a numeric-typed attribute with a default fallback when the
-// attribute is absent or not a finite number.
 function readNumberAttr(
   attrs: Record<string, unknown> | undefined,
   key: string,
@@ -1143,18 +1133,10 @@ function formatMentionForLLMQuery(
           ? "github-pr"
           : "github-issue";
       const reference = `@${prefix}:${org}/${repo}#${issue}`;
-      // `url` is still optional on the node, so the suffix is only appended
-      // when there is one. Emitting `[url=]` for a node that predates the
-      // attribute - or for any caller that omits it - turns a reference that
-      // used to serialize cleanly into malformed metadata, and hands the agent
-      // an empty fallback instead of no fallback.
+      // Older nodes can lack a URL. `[url=]` is malformed metadata.
       if (attrs.url) return `${reference} [url=${attrs.url}]`;
-      // Without a URL, the host is the only thing that can disambiguate an
-      // enterprise reference: `org/repo#123` on ghe.example.com is a different
-      // artifact from the same coordinates on github.com, and the node keeps
-      // `githubHost` even when no `url` was ever set. github.com stays bare -
-      // it is the default every unqualified reference already means, and
-      // qualifying it would churn every serialization that was fine.
+      // Without a URL only the host disambiguates identical coordinates on
+      // enterprise servers. Keep the implicit github.com default bare.
       if (attrs.githubHost && !isDefaultGithubMentionHost(attrs.githubHost)) {
         return `${reference} [host=${attrs.githubHost}]`;
       }
@@ -1182,12 +1164,8 @@ function formatMentionForLLMQuery(
       const cmdName = attrs.commandName || "";
       return cmdName ? `workflow:${wfId}/${cmdName}` : `workflow:${wfId}`;
     }
-    // Both Agent interfaces share this arm deliberately. "Refer to Agent B"
-    // must mean the same thing to the coding agent whether B uses the Chat or
-    // the Terminal interface, so both emit the interface-agnostic `@agent:`
-    // marker plus the durable id the agent needs for `traycer_send_message` /
-    // `traycer_get_transcript`. Falling through to `default:` dropped the id
-    // entirely and handed the runtime a bare title.
+    // Chat and TerminalAgent need the durable id for traycer_send_message
+    // and traycer_get_transcript. The default arm drops it when a label exists.
     case ContextType.Chat:
     case ContextType.TerminalAgent: {
       const agentId = attrs.id || "";
@@ -1196,10 +1174,8 @@ function formatMentionForLLMQuery(
         ? `@agent:${title} [agentId is unavailable]`
         : `@agent:${title} [agentId=${agentId}]`;
     }
-    // Mirrors the agent arm above: a human-readable title so the reference
-    // reads as the user wrote it, plus the durable id the read tools address
-    // (`traycer_read_terminal`, `traycer terminal output`). Without the id the
-    // runtime is handed a bare title it cannot resolve.
+    // traycer_read_terminal and `traycer terminal output` need the durable
+    // id because they cannot resolve the display title.
     case ContextType.Terminal: {
       const terminalId = attrs.terminalId || attrs.id || "";
       const title = attrs.label || "untitled";

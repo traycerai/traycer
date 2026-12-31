@@ -24,8 +24,7 @@ import {
 import type { SupervisorRecords } from "../lifecycle-files";
 
 // `store/paths` binds its home root from `os.homedir()` at module load. Keep
-// the environment mutation below, but redirect `homedir()` too - copied from
-// `src/doctor/__tests__/engine-service-stopped.test.ts`.
+// the environment mutation below, but redirect homedir() too.
 const osHome = vi.hoisted(() => ({ current: "" }));
 const renameWindow = vi.hoisted(() => ({
   target: null as string | null,
@@ -1097,9 +1096,7 @@ describe("a record whose claimer died with it aside", () => {
 // `admission` this CLI already tracks privately: `granted` and `unattended`
 // both collapse to `"service"` (a labelled, mode-governed start - an
 // explicit admission proof or a service-manager relaunch), and `foreground`
-// stays `"foreground"` (never parked). Read via raw JSON / `toHaveProperty`
-// so this runs unmodified on current bytes, where the field does not exist
-// yet - vitest does not type-check.
+// stays "foreground" (never parked).
 describe("writeSupervisorRecords stamps supervisor.json's admittedAs from the run state's admission", () => {
   async function readRawSupervisorRecordJson(): Promise<unknown> {
     const { supervisorRecordPath } =

@@ -37,14 +37,11 @@ import { bearerFingerprint } from "./bearer-fingerprint";
 import { runLegacyCredentialsMigration } from "./credentials-migration";
 import { describeLogError, log } from "../app/logger";
 
-/**
- * Main-process owner of the single machine-local credentials file
- * (`~/.traycer/cli/<env>/credentials`), the store half of the credentials-file
- * token-store tech plan (§3 + §4). It wraps the cross-process mutation store
- * (§2) — lock + WAL + typed outcomes — and injects the one-shot abortable
- * refresh, so every token *spend* runs inside the file lock, immediately
- * followed by its commit. The renderer reaches this through the token-store
- * IPC channels; the host reads the same file independently to pin its owner
+/*
+ * Main accesses the shared credentials file through cliCredentialsPath. The
+ * cross-process mutation store uses a lock, WAL and typed outcomes. A one-shot
+ * abortable refresh and its commit run under the lock. The renderer uses
+ * token-store IPC. The host reads the same file independently for its owner
  * gate.
  *
  * The path is ENV-scoped (never slot-scoped): all `make dev-desktop` slots and
@@ -54,10 +51,9 @@ import { describeLogError, log } from "../app/logger";
  * dev-slot env override), so a pair written by one dev slot stays refreshable
  * from every other slot instead of chasing the writer's (possibly dead) port.
  *
- * §4 owns the file watcher: directory watch + basename filter, debounced
- * revisioned `TokenStoreChange` fan-out (external writes AND self-writes),
- * backed by a slow re-read when the OS drops a watch event. Self-write echoes
- * re-read the same session without spending credentials.
+ * A debounced directory watch filters by basename and emits revisioned
+ * `TokenStoreChange` events. Slow rereads cover missed events. Self-write
+ * echoes reread the session without spending credentials.
  */
 /**
  * The directory-watch factory `installWatcher` uses. Injected because the
@@ -171,10 +167,8 @@ export class FileTokenStore {
   private watchReadRetryDelayMs: number = WATCH_READ_RETRY_INITIAL_MS;
   private watchReconcilePending = false;
   private readonly watchReconcileTimer: NodeJS.Timeout;
-  // §6 single-flight: every window reads the same shared localStorage pair, so
-  // the first migration call drives it and all concurrent/later calls adopt the
-  // same result (retained for the process lifetime; a `retryable` outcome
-  // re-migrates on the NEXT launch, which is a fresh process).
+  // Windows share the same legacy pair and concurrent migration. Keep
+  // terminal results, but allow another run after retryable or rejection.
   private migrationInFlight: Promise<CredentialsMigrationOutcome> | null = null;
   private readonly watchImpl: WatchImpl;
 
@@ -200,9 +194,8 @@ export class FileTokenStore {
       lockPollIntervalMs: LOCK_POLL_INTERVAL_MS,
       continuationRetryMs: CONTINUATION_RETRY_MS,
     });
-    // Kick the gate immediately; do not block the constructor / IPC install.
-    // The first `get()` (and every subsequent one — a settled promise is free)
-    // awaits completion so the initial auth check reflects recovered state.
+    // Start recovery without blocking IPC installation. `get()` awaits it
+    // so the initial auth check sees recovered state.
     this.recoveryGate = this.runRecoveryGate({
       credentialsPath,
       metaPath,
@@ -312,10 +305,7 @@ export class FileTokenStore {
         },
       );
       watcher.on("error", (err) => {
-        // Close + null the reference and schedule the reinstall. Without
-        // this, an FSEvents stream-reset would leave the store on the slow
-        // re-read for the rest of the process lifetime (host-lifecycle
-        // pattern, now with recovery).
+        // Reinstall after FSEvents resets to avoid relying on slow rereads.
         if (this.watcher === watcher) {
           this.cancelWatcherStability();
           try {

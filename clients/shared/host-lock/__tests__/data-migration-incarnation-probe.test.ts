@@ -1,4 +1,3 @@
-// Pins clientProcessIncarnationProbe.verdict: a pid that exited between the liveness and identity reads (alive, identity null, re-read dead) is dead, and this process's own pid keeps verifyProcessIdentityAsync.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { probeProcessLivenessAsync } from "@traycer/protocol/config/process-liveness";
 import { clientProcessIncarnationProbe } from "../data-migration-admission";

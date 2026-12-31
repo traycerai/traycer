@@ -1,5 +1,5 @@
 /**
- * End-to-end §6 legacy→file migration tests, driving the real
+ * End-to-end legacy→file migration tests, driving the real
  * `FileTokenStore.migrateLegacyCredentials` against a real temp-dir credentials
  * file (real lock/WAL, real access-only probe + refresh helpers). `fetch` is the
  * only faked boundary: `/api/v3/user/negotiated` (the route the identity probe
@@ -9,8 +9,6 @@
  * (`/api/v3/user`) is left unanswered on purpose: nothing in this file drives
  * the 404/unlabelled-response recovery onto it, so an accidental fallback here
  * would surface as the handler's 500 default rather than a passing assertion.
- *
- * Spec: credentials-file token-store tech plan §6.
  */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -95,10 +93,7 @@ function refreshTokenOf(init: FetchInit | undefined): string {
   return "";
 }
 
-// A valid `/api/v3/user/negotiated` body for `userId` (the shape the auth
-// record schema parses into an `AuthenticatedUser`), labelled major 1 - this
-// file's fixtures predate Apple and stay pre-Apple, so the frozen route's
-// shape and the negotiated route's answer are the same body either way.
+// Major 1 `/api/v3/user/negotiated` response for the identity probe.
 function userResponse(userId: string): Response {
   return new Response(
     JSON.stringify({

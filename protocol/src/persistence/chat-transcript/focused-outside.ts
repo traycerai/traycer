@@ -16,7 +16,6 @@
  *
  * A slice with no line of its own still decorates the outside message.
  * It loads with its events even when the viewer sees none of its exchanges.
- * Every other turn is reduced as ever.
  */
 import type {
   CommandBlock,

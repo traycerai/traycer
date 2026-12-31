@@ -92,8 +92,7 @@ function createDeferred<T>(): Deferred<T> {
 
 /**
  * Records every call the client instance makes and gives the test full
- * control over when `attach` resolves and what it resolves with - the
- * plan explicitly wants a fake transport, not a real engine, for this file.
+ * control over when `attach` resolves and what it resolves with.
  */
 class FakeTransport implements SelectionAuthorityClientTransport {
   private readonly seqs: readonly number[];
@@ -261,7 +260,6 @@ describe("BufferedSelectionAuthorityClient - buffer then replay", () => {
     const result = await attachPromise;
     expect(result.ok).toBe(true);
 
-    // revision <= 2 (leases:2, selection:1) dropped; the rest replayed ascending.
     expect(received).toEqual(["selection:3", "reattach:4"]);
   });
 

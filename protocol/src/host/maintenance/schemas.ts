@@ -108,8 +108,7 @@ const httpAssetUrlSchema = lazySchema(() =>
  * already enforces: for `available: true` every artifact field must be
  * present and usable - non-empty http(s) URLs, a positive `sizeBytes`, a
  * lowercase 64-char digest - because a partial entry must be published as
- * unavailable rather than half-filled. As one flat object the wire schema
- * accepted exactly the partial entries that parser refuses.
+ * unavailable rather than half-filled.
  *
  * That matters here and not only there: this schema validates what a REMOTE
  * host answered, and a remote host is not necessarily running a CLI whose
@@ -272,19 +271,7 @@ export type HostIncludePreReleasesSource = z.infer<
  * minor exists to remove.
  *
  * READING THE DERIVE STATE: test `params.includePreReleases === undefined`,
- * never `"includePreReleases" in params` and never `Object.hasOwn(...)`. The
- * two ways a derive request reaches a resolver do not agree on key PRESENCE,
- * only on VALUE:
- *
- * - parsed from the wire, a v1.1 client's `{}` yields an object with no such
- *   own key at all;
- * - bridged from a v1.0 peer, `hostUpdateCheckUpgradeV10ToV11` yields whatever
- *   that bridge constructs.
- *
- * The bridge deliberately omits the key so the two coincide today, and
- * `host-update-check.test.ts` pins that with `toStrictEqual` rather than
- * `toEqual` (which cannot see the difference). An identity check on the VALUE
- * is correct under either representation, so it is the rule that survives.
+ * since a missing key and an explicit `undefined` both mean derive.
  */
 export const hostUpdateCheckRequestSchemaV11 = lazySchema(() =>
   z.object({
@@ -398,17 +385,10 @@ export type HostUpdateInstallResponse = z.infer<
  * attempt"). The id is read from the host's canonical attempt observation, so
  * it is what the record says rather than what this call did.
  *
- * **`accepted` → always `null` before the cutover, and that is deliberate.**
- * The host answers `accepted` at SPAWN of a detached CLI, and under the
- * pre-cutover cohort gate (`decideUpdateExecutorCohort` is `shadow`) no
- * schema-v2 attempt is created at all. There is therefore no adoption
- * acknowledgement for this resolver to await, and returning an id read off the
- * record here would attribute an unrelated pre-existing attempt to THIS
- * dispatch - the exact fabrication the plan's "new UI never fabricates an
- * identity when absent" rule forbids. Ticket 07 flips the authority and wires
- * the executor's positive adoption acknowledgement through to this arm; until
- * then a caller that needs live progress reads `host.status.updateOperation`,
- * which is the negotiated route for that fact.
+ * **`accepted`** names the attempt acknowledged for this dispatch. Never
+ * infer the id from an unrelated record. A legacy projection or a failure
+ * after dispatch can leave the id null. Read `host.status.updateOperation`
+ * for live progress.
  *
  * Both arms are required-key/nullable-value, following the `busySessionCount` /
  * `busyBreakdown` precedent: `null` means "this peer did not say", never "there
@@ -417,21 +397,9 @@ export type HostUpdateInstallResponse = z.infer<
  * ────────────────────────────────────────────────────────────────────────────
  * `dispatch-indeterminate` — A THIRD ARM, ADDED HERE AND NOT IN A LATER MINOR
  *
- * Nothing produces this arm yet. It lands in `@1.1` anyway, and the reason is
- * the shape of the type it lives in: a `z.discriminatedUnion` rejects an
- * unknown discriminator OUTRIGHT — no partial parse, no ignorable-unknown — so
- * an arm introduced in `@1.2` is a hard decode failure on every `@1.1` peer.
- * That would mint a permanent unservable generation:
- *
- *   `@1.0`  knows no `attemptId`, knows no arm  → fine, plain `accepted` claims
- *                                                 no identity anyway
- *   `@1.1`  knows `attemptId`, knows no arm     → BROKEN: it expects an id and
- *                                                 cannot decode "there is none"
- *   `@1.2+` knows both                          → fine
- *
- * Shipping the arm inside `@1.1` deletes the middle row before it exists. The
- * emitter, the resolver change and the executor ACK wiring are all Ticket 07's;
- * this is only the decoder learning to tolerate it from birth.
+ * A discriminated union rejects unknown outcomes. Peers that understand
+ * attempt ids must also decode `dispatch-indeterminate` when the CLI does
+ * not acknowledge an attempt. The host projects the result for 1.0 peers.
  *
  * **`attemptId` IS ABSENT, NOT NULL — and that is the whole point.** The two
  * identity-bearing arms above use required-key/nullable-value. This arm has no
@@ -443,8 +411,7 @@ export type HostUpdateInstallResponse = z.infer<
  *
  * **`reason` is a free-form nullable string, deliberately NOT a `z.enum`.**
  * Three distinct causes reach this outcome — ACK timeout, child exit, and an
- * invalid or missing ACK — and collapsing them into one opaque result is the
- * diagnostic-substitution class this epic has already hit three times. An enum
+ * invalid or missing ACK. Keep these distinguishable. A closed enum
  * would carry the cause and then recreate the unknown-value decode failure one
  * level down, so the next cause added would break old `@1.1` peers exactly as a
  * new arm would. `null` means "this peer did not say", never "there was no
@@ -473,7 +440,6 @@ export const hostUpdateInstallResponseV11Schema = lazySchema(() =>
       outcome: z.literal("already-updating"),
       attemptId: z.string().min(1).nullable(),
     }),
-    // No `attemptId` key. See the asymmetry note above before adding one.
     z.object({
       outcome: z.literal("dispatch-indeterminate"),
       reason: z.string().min(1).nullable(),
@@ -601,11 +567,7 @@ export type HostUpdateBoundDispatchExpectedIdentity = z.infer<
  * opposite directions, which is the whole reason one is refused here and the
  * other is carried.
  *
- * It is not new vocabulary either. `host.status` already carries
- * `attemptId + generation + sequence` and calls it "the ordering key, in full"
- * (`../status/contracts.ts`); the client receives the triple, orders on it, and
- * then had no way to say which one it was acting on. This request was the only
- * place in the round trip that truncated the identity to a third of itself.
+ * `attemptId + generation + sequence` is the `host.status` ordering key.
  *
  * ### Why OPTIONAL, and what its absence means
  *
@@ -648,13 +610,11 @@ export type HostUpdateBoundDispatchRequest = z.infer<
  * The response shared by both bound dispatches — deliberately NOT
  * `host.update.install`'s, at any minor.
  *
- * Two properties of the install response make reuse actively wrong here:
+ * The install response differs in two ways.
  *
- *  - its `cli-failed` arm carries NO reason (`{ outcome: "cli-failed" }`), and
- *    a bound dispatch's most important failure is a CLI too old to honour the
- *    bound options at all. That is a specific, actionable thing to tell a user
- *    ("update the CLI, then try again"), and an arm with nowhere to put it
- *    would erase it at the wire;
+ *  - `cli-failed` omits the reason through 1.2 and allows null in 1.3.
+ *    Bound dispatch requires a reason so the user can tell when to update
+ *    a CLI too old to honour the bound options.
  *  - the host projects every `host.update.install@1.0` peer's decision as
  *    `accepted {null}`, a legacy accommodation for callers that predate
  *    attempt ids. These methods are new AT 1.0, so there is no such peer, and
@@ -698,11 +658,7 @@ export type HostGetInstallationInfoRequest = z.infer<
 /**
  * `@1.0` — the FROZEN released line, and it must stay byte-shaped as shipped.
  *
- * v1.2.0 released this method before `executableSha256` existed on either
- * record, so a released peer's payload never carries that key. T3 then added it
- * to the on-disk records, which is additive and harmless on disk but is a
- * host→client divergence at a negotiated `1.0` — the exact finding
- * `released-baseline-compat` raises.
+ * v1.2.0 shipped `@1.0` without `executableSha256` on either record.
  *
  * The `@1.0` slot is therefore served from the frozen WIRE projections. It is
  * not a filter applied after building a richer response: the dispatcher parses
@@ -727,12 +683,6 @@ export type HostGetInstallationInfoResponse = z.infer<
 /**
  * `@1.1` — the same call, additionally carrying `executableSha256` on both
  * records.
- *
- * A MINOR, not a major: the growth is additive, host→client, and every consumer
- * already tolerates absence because old hosts never sent it (the record schemas
- * normalize a missing value to `null` by construction). A major would force
- * downgrade bridges for a field whose absent case is already the shipped
- * reality.
  */
 export const hostGetInstallationInfoResponseV11Schema = lazySchema(() =>
   z.discriminatedUnion("status", [
@@ -752,12 +702,7 @@ export type HostGetInstallationInfoResponseV11 = z.infer<
 /**
  * The OS service registration, over RPC rather than only the local CLI bridge.
  *
- * These three exist because the Overview replaced the bridge-backed host page
- * for EVERY host, and the OS service controls did not come with it — they were
- * recorded as a scope drop, which in practice meant a registration a person
- * could see on the machine in front of them and not on any other. Restoring them
- * as bridge-only would have put the one genuinely per-kind fork back on a page
- * whose premise is that local and remote render the same components.
+ * RPC lets local and remote hosts share Overview controls when supported.
  *
  * Read and write are separate methods on purpose: the status read is cheap and
  * safe to run whenever the section is open, and the two writes are neither.
