@@ -1,0 +1,72 @@
+--- a/compare.spec.ts
++++ b/compare.spec.ts
+@@ -39,6 +39,12 @@
+         const model = inputRows.find(r=>r.kind==='hydrated'&&r.model.role==='user') || inputRows.find(r=>r.kind==='hydrated')
+         setExtra({...model,key:"older-test-message",model:{...model.model,id:"older-test-message"}})
+       });
++      window.replaceChatRow = (structural) => window.syncChat(()=>{
++        setExtra(prev=>{
++          const key=structural?"older-test-replacement":prev.key;
++          return {...prev,key,model:{...prev.model,id:key}}
++        })
++      });
+       const allRows=import_react.useMemo(()=>extra?[extra,...inputRows]:inputRows,[extra,inputRows]);
+       if(extra){inputRows=allRows;rowIndex=void 0}
+       $&`,
+@@ -52,6 +58,9 @@
+   );
+ }
+ const SCROLL = '[data-testid="chat-messages-scroll"]';
++// This control preserves the last row's key across the data change.
++// The report is delivered with the temporary prepend pad still present.
++// Text starts in the next frame so it cannot overtake the selected order.
+ const order = ["plain", "frame", "report", "content", "expiry", "data"];
+ async function trial(page, action, grow, i, forced, out) {
+   // Count the list's own size passes, including ones resolved inside a commit.
+@@ -285,14 +294,34 @@
+           animated: false,
+         });
+         snap("issue");
++        events.push([
++          "issued",
++          clock(),
++          !!s.mvcpAnchorLock,
++          s.scrollingTo?.viewPosition,
++          s.scrollingTo?.index === s.props.data.length - 1,
++          !!s.scrollingTo?.sourceAnchorLock,
++          !!s.scheduledWork.has("imperativeScrollReady"),
++        ]);
+         if (!changePair(true)) throw Error("missing forced rows");
+-        if (!["frame", "data"].includes(order)) s.triggerCalculateItemsInView();
++        events.push([
++          "armed",
++          clock(),
++          s.scheduledWork.has("mvcpRecalculate"),
++          s.mvcpAnchorLock?.id,
++          s.indexByKey.get(s.mvcpAnchorLock?.id),
++          sizes.map((x) => s.indexByKey.get(x[1])),
++        ]);
++        if (["plain", "content", "expiry"].includes(order))
++          s.triggerCalculateItemsInView();
+         if (order === "expiry" && s.mvcpAnchorLock)
+           s.mvcpAnchorLock.expiresAt = 0;
+         if (order === "report") n.dispatchEvent(new Event("scroll"));
+-        if (order === "content") window.syncChat(() => p.grow());
+-        if (order === "data") window.syncChat(() => p.appendTurn());
++        if (order === "content") window.replaceChatRow(false);
++        if (order === "data") window.replaceChatRow(true);
+         snap("forced");
++        await frame();
++        snap("after-first");
+         stream();
+       }
+       function launch() {
+@@ -361,7 +390,7 @@
+       JSON.stringify([action, result.fail, result.events, result.sizes]),
+     );
+ }
+-for (const forced of [false, true])
++for (const forced of [true])
+   for (const action of ["open", "send", "end", "pill"])
+     for (const grow of [false, true])
+       for (let i = 0; i < (forced ? 6 : 50); i++) {
