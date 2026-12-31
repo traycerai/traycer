@@ -1,5 +1,10 @@
 import { observeHostRegistrations } from "@traycer-clients/shared/host-client/host-registration";
-import { DirectoryIssue } from "@traycer-clients/shared/host-client/ordered-directory";
+import { hostRegistrationOrderingCases } from "@traycer/protocol/framework/__tests__/host-registration-ordering-cases";
+import {
+  DirectoryIssue,
+  type DirectoryResult,
+  type HostLookup,
+} from "@traycer-clients/shared/host-client/ordered-directory";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1255,5 +1260,224 @@ describe("desktop registration settlement", () => {
       publicKey: fifteen.publicKey,
       pqPublicKey: fifteen.pqPublicKey,
     });
+  });
+  type Step = (typeof hostRegistrationOrderingCases)[number]["steps"][number];
+  type Row = Extract<Step, { op: "read" }>["rows"][number];
+  function fromCase(row: Row): HostListItem {
+    return {
+      ...hostRow(row.k ? pqKeyWire(row.k) : null),
+      owner:
+        row.owner === "team"
+          ? { kind: "team", id: "team-1", name: "one" }
+          : owner,
+      hostId: row.id,
+      publicKey: staticKeyHex(row.s),
+      registrationRevision: row.revision,
+    };
+  }
+
+  const storage = hostRegistrationOrderingCases.filter(({ steps }) =>
+    steps.some(
+      (step) => step.op === "settle" || (step.op === "read" && step.save),
+    ),
+  );
+
+  it.each(storage)("$name", async ({ steps }) => {
+    const sources = {
+      A: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      B: {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+    };
+    const reads = new Map<string, DirectoryIssue>();
+    const pending = new Map<string, Promise<DirectoryResult>>();
+    let held: Extract<HostLookup, { kind: "present" }> | undefined;
+    let barrier: { request: string; release: () => void } | undefined;
+    const begin = (caller: "A" | "B") =>
+      new DirectoryIssue(
+        registry,
+        {
+          authority: sources[caller],
+          current: () => true,
+          info: logger.info,
+        },
+        false,
+      );
+    for (const step of steps) {
+      const check = step.expect;
+      let reply: DirectoryResult | undefined;
+      switch (step.op) {
+        case "read": {
+          const reader = begin(step.caller);
+          writeFault.failOnce = !!step.save;
+          reply = await reader.accept(step.rows.map(fromCase));
+          reader.finish();
+          break;
+        }
+        case "issue":
+          reads.set(step.request, begin(step.caller));
+          break;
+        case "answer": {
+          const read = reads.get(step.request);
+          if (!read || !step.pause) throw new Error("expected a paused offer");
+          // A queued offer reserves its value now. Only the first can be
+          // inside the writer until the comparison or rename is released.
+          const prior = installedStore.current?.registrations?.get(
+            registry,
+            "X",
+          )?.accepted;
+          const revision = step.rows[0].revision;
+          const block = barrier
+            ? null
+            : pause(
+                prior?.registrationRevision === revision
+                  ? "strict-check"
+                  : step.pause,
+              );
+          pending.set(step.request, read.accept(step.rows.map(fromCase)));
+          if (block) {
+            await block.entered;
+            barrier = { request: step.request, release: block.release };
+          }
+          const reserved = installedStore.current?.registrations?.get(
+            registry,
+            "X",
+          );
+          expect(reserved?.accepted).toEqual(prior);
+          expect(
+            (reserved?.pending ?? reserved?.accepted)?.registrationRevision,
+          ).toBe(revision);
+          continue;
+        }
+        case "settle":
+          if (barrier?.request === step.request) {
+            barrier.release();
+            barrier = undefined;
+          }
+          reply = await pending.get(step.request);
+          reads.get(step.request)?.finish();
+          break;
+        case "restart":
+          reopen();
+          break;
+        case "attach":
+          expect(held?.status()).toBe("current");
+          break;
+        default:
+          throw new Error("unexpected storage step");
+      }
+      const x = reply && "lookup" in reply ? reply.lookup("X") : undefined;
+      if (check?.attachedSurvives) {
+        expect(held?.status()).toBe("first-k");
+        expect(saved().pqPins.X).toBeUndefined();
+      }
+      if (x?.kind === "present") held = x;
+      if (!check) continue;
+      if (check.outcome) expect(reply?.kind).toBe(check.outcome);
+      if (check.x) {
+        if (check.x === "save-failed")
+          expect(x).toMatchObject({
+            kind: "withheld",
+            reason: check.x,
+            cause: expect.any(Error),
+          });
+        else expect(x?.kind).toBe(check.x);
+      }
+      const history = installedStore.current?.registrations?.get(registry, "X");
+      if (check.n) expect(history?.accepted.registrationRevision).toBe(check.n);
+      if (check.m)
+        expect(
+          (history?.pending ?? history?.accepted)?.registrationRevision,
+        ).toBe(check.m);
+      if (check.accepted) {
+        const { publicKey, pqPublicKey, registrationRevision } = fromCase(
+          check.accepted,
+        );
+        expect(history?.accepted).toEqual({
+          publicKey,
+          pqPublicKey,
+          registrationRevision,
+        });
+      }
+      if (check.nextDial === "hybrid")
+        expect(held?.row.pqPublicKey).toBe(pqKeyWire("K1"));
+      if (check.diskN)
+        expect(saved().registrations.X[registry].registrationRevision).toBe(
+          check.diskN,
+        );
+      if (
+        step.op === "read" &&
+        !step.save &&
+        check.x === "present" &&
+        step.rows[0].k
+      )
+        expect(saved().pqPins.X?.pqPublicKey).toBe(pqKeyWire(step.rows[0].k));
+      if (check.info !== undefined) expect(changes()).toHaveLength(check.info);
+    }
+  });
+
+  it.each(
+    hostRegistrationOrderingCases.filter(({ name }) =>
+      name.startsWith("designated owner 15"),
+    ),
+  )("control: no write for $name", async ({ steps }) => {
+    const authority = {
+      userId: owner.id,
+      signal: new AbortController().signal,
+      coverage: "coherent" as const,
+      canAccess: () => true,
+    };
+    const callers = { A: {}, B: {} };
+    const active = new Map<string, DirectoryIssue>();
+    for (const step of steps) {
+      if (step.op === "read") {
+        const initial = new DirectoryIssue(
+          registry,
+          {
+            authority,
+            caller: callers[step.caller],
+            current: () => true,
+            info: logger.info,
+          },
+          false,
+        );
+        await initial.accept(step.rows.map(fromCase));
+        initial.finish();
+      } else if (step.op === "issue") {
+        active.set(
+          step.request,
+          new DirectoryIssue(
+            registry,
+            {
+              authority,
+              caller: step.reserve ? {} : callers[step.caller],
+              current: () => true,
+              info: logger.info,
+            },
+            false,
+          ),
+        );
+      } else if (step.op === "answer") {
+        const read = active.get(step.request);
+        if (!read) throw new Error("missing request");
+        const before = saved();
+        const result = await read.accept(step.rows.map(fromCase));
+        read.finish();
+        const x = "lookup" in result ? result.lookup("X") : undefined;
+        if (step.expect?.x === "excluded") {
+          expect(x).toMatchObject({ kind: "withheld", reason: "excluded" });
+          expect(saved()).toEqual(before);
+        } else if (step.expect?.x === "present")
+          expect(x?.kind).toBe("present");
+      }
+    }
+    expect(saved().registrations.X[registry].registrationRevision).toBe("15");
+    expect(changes()).toHaveLength(1);
   });
 });
