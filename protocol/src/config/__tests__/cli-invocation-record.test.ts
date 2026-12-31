@@ -620,9 +620,6 @@ describe("parseCliInvocationLifecycle", () => {
   });
 
   it("never confuses a 64-hex digest with the 'unreadable' literal", () => {
-    // "unreadable" is not valid hex, and a genuine 64-hex digest (even one
-    // built entirely from hex-looking characters like repeated "f") must
-    // never be misread as the literal marker for the unreadable state.
     const digest = "f".repeat(64);
     expect(
       parseCliInvocationLifecycle({
@@ -640,7 +637,6 @@ describe("serializeCliInvocationLifecycle legacyMarkerEvidence wire shape", () =
       legacyMarkerEvidence: { kind: "none" },
     });
     const parsedJson = JSON.parse(serialized) as Record<string, unknown>;
-    expect("supersededLegacyMarkerDigest" in parsedJson).toBe(true);
     expect(parsedJson.supersededLegacyMarkerDigest).toBeNull();
   });
 
@@ -767,11 +763,8 @@ describe("cliInvocationLifecycleSupersedesLegacyExactMarker", () => {
   });
 
   it("falls back to the timestamp rule when evidence is unknown (pre-field lifecycle) and `at` is later", () => {
-    // Renamed from the old "field is null" framing: `null` on the wire is now
-    // `none` evidence, which never falls back to the clock (see the sibling
-    // test below). Only `unknown` - a lifecycle written by a CLI that
-    // predates the field - has no causal evidence at all and falls back to
-    // comparing timestamps.
+    // Only an absent field (unknown) permits clock fallback. Explicit null
+    // means the CLI observed no marker.
     expect(
       cliInvocationLifecycleSupersedesLegacyExactMarker(
         { parsed: TXN_SAMPLE, digest },
@@ -785,11 +778,8 @@ describe("cliInvocationLifecycleSupersedesLegacyExactMarker", () => {
   });
 
   it("an UNPARSEABLE marker (`parsed: null`) is discharged by a matching digest, and by nothing else", () => {
-    // The digest is over the marker's bytes, so a corrupt legacy marker the
-    // CLI elected around is still one its lifecycle can name. The timestamp
-    // fallback has no start to order and refuses. Without the first half a
-    // corrupt marker - which no writer unlinks - kept every host off a
-    // record the CLI had just reported committing.
+    // A corrupt marker persists on disk. Its raw bytes still identify it
+    // by digest, but it has no usable start time for clock comparison.
     const corruptDigest = cliInvocationTransactionMarkerDigest(
       Buffer.from("not json{", "utf8"),
     );
@@ -843,9 +833,7 @@ describe("cliInvocationLifecycleSupersedesLegacyExactMarker", () => {
   });
 
   it("returns false for `unknown` evidence when `at` is earlier than the marker", () => {
-    // The `unknown` fallback still applies the timestamp rule, and that rule
-    // requires `at` strictly after the marker - an earlier `at` is not
-    // supersession.
+    // The fallback requires `at` strictly after the marker's start.
     expect(
       cliInvocationLifecycleSupersedesLegacyExactMarker(
         { parsed: TXN_SAMPLE, digest },
@@ -859,14 +847,8 @@ describe("cliInvocationLifecycleSupersedesLegacyExactMarker", () => {
   });
 
   it("`unreadable` evidence never discharges the legacy marker, even when `at` is later", () => {
-    // `unreadable` is causal evidence like `none`, not an absence of it: a
-    // legacy marker was positively present and abandoned when this
-    // transaction acquired, but its bytes could not be read - there is no
-    // digest to compare, and unlike `unknown` (a pre-field lifecycle that
-    // recorded nothing) it must never fall back to the clock either. Falling
-    // back would let a later transaction's unreadable evidence discharge a
-    // marker it never proved postdates it, exactly the hazard `none` guards
-    // against.
+    // The CLI saw a marker but could not read it. Without a digest match,
+    // discharge by timestamp could clear a different marker.
     expect(
       cliInvocationLifecycleSupersedesLegacyExactMarker(
         { parsed: TXN_SAMPLE, digest },

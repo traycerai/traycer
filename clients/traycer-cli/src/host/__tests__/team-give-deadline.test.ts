@@ -13,10 +13,7 @@ import { join } from "node:path";
 import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
 import type { CredentialsMutationStore } from "@traycer/protocol/config/credentials-mutation";
 import type { HostTokenTable } from "@traycer-clients/shared/auth/host-token-store";
-import {
-  HostRpcError,
-  type HostRequestOptions,
-} from "../../../../shared/host-transport/host-messenger";
+import { HostRpcError } from "../../../../shared/host-transport/host-messenger";
 import type { HostPidMetadata } from "../pid-metadata";
 import type { HealthProbeOptions } from "../../service/health-probe";
 import { environmentStatusResponseSchemaV13 } from "@traycer/protocol/host/environment-schemas";
@@ -104,7 +101,6 @@ const mocks = vi.hoisted(() => {
   });
   return {
     HostSocket,
-    sockets: [] as InstanceType<typeof HostSocket>[],
     /** Every host RPC the CLI started, from before it prepares a token. */
     hostRpcs: [] as {
       readonly method: string;
@@ -143,7 +139,6 @@ vi.mock("../../../../shared/host-transport/whatwg-ws-factory", () => {
   const factory = () => ({
     create: () => {
       const socket = new mocks.HostSocket();
-      mocks.sockets.push(socket);
       setTimeout(() => socket.onopen?.({ type: "open" }), 0);
       return socket;
     },
@@ -445,14 +440,12 @@ function tokenRefusal(): HostRpcError {
 
 /** One host-only token mint that authn never answers. */
 interface HeldMint {
-  readonly signal: AbortSignal;
   readonly startedAtMs: number;
   abortedAtMs: number | null;
   reason: unknown;
 }
 
 let held: HeldMint[];
-let abortTimeoutRequests: number[];
 /** The fake time each readiness try asked the host for its status. */
 let statusAskedAtMs: number[];
 let refuseStatusFromMs: number | null;
@@ -511,7 +504,6 @@ function stubAuthn(tokenLifetimeSeconds: number): void {
         throw new Error("the mint was sent with no abort signal");
       }
       const mint: HeldMint = {
-        signal,
         startedAtMs: Date.now(),
         abortedAtMs: null,
         reason: undefined,
@@ -755,7 +747,6 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   held = [];
-  abortTimeoutRequests = [];
   statusAskedAtMs = [];
   refuseStatusFromMs = null;
   mintAnswersAfterMs = null;
@@ -808,7 +799,6 @@ beforeEach(async () => {
   vi.setSystemTime(new Date("2026-11-15T12:00:00.000Z"));
   startedAtMs = Date.now();
   vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    abortTimeoutRequests.push(ms);
     const controller = new AbortController();
     setTimeout(() => {
       controller.abort(

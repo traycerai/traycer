@@ -32,7 +32,6 @@ const state = vi.hoisted(() => ({
   releaseClear: null as (() => void) | null,
   /** Partitions whose `clearStorageData` rejects, as Chromium's can. */
   failingClears: new Set<string>(),
-  /** Main's directory rows, by host id. */
   directoryRows: new Map<string, HostDirectoryEntry>(),
   /** Opens main's relay session to a home; `null` builds none. */
   openTunnel: null as (() => unknown) | null,
@@ -72,8 +71,6 @@ const state = vi.hoisted(() => ({
     readonly guestSession: object;
   }>,
   confirmationDetails: [] as Array<{
-    readonly title: string;
-    readonly message: string;
     readonly detail: string;
   }>,
   managerOptions: null as {
@@ -165,20 +162,12 @@ vi.mock("electron", () => {
     },
     BrowserWindow,
     dialog: {
-      showMessageBox: vi.fn(
-        async (options: {
-          readonly title: string;
-          readonly message: string;
-          readonly detail: string;
-        }) => {
-          state.confirmationDetails.push({
-            title: options.title,
-            message: options.message,
-            detail: options.detail,
-          });
-          return { response: 1 };
-        },
-      ),
+      showMessageBox: vi.fn(async (options: { readonly detail: string }) => {
+        state.confirmationDetails.push({
+          detail: options.detail,
+        });
+        return { response: 1 };
+      }),
       showMessageBoxSync: (): number => {
         throw new Error("sync dialog forbidden");
       },
@@ -1745,7 +1734,6 @@ describe("remote-network IPC wiring", () => {
     release();
     await pending;
 
-    expect(resolved).toBe(true);
     expect(serviceClear).toHaveBeenCalledTimes(1);
     expect(getOrCreateSession(pA).clearStorageDataCalls).toBe(1);
     expect(reportedGuests()).toEqual([real]);

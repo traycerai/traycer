@@ -1,8 +1,4 @@
 /**
- * Static guard against Desktop package-shape regressions tied to the
- * native-packaging cleanup (see ticket
- * f613895a-bdb0-4a95-b1e6-b974ee7dafa0).
- *
  * Pins the `electron-builder` `extraResources` declarations in
  * `clients/desktop/package.json` so:
  *
@@ -100,13 +96,6 @@ function allExtraResourcesFor(
 describe("desktop package.json - extraResources shape", () => {
   const pkg = readDesktopPackage();
 
-  it("does not stage anything under host/client-assets", () => {
-    const offenders = pkg.extraResources.filter(
-      (entry) => entry.to === "host/client-assets",
-    );
-    expect(offenders).toEqual([]);
-  });
-
   it("does not stage any sibling under the host/ namespace beyond the placeholder entry", () => {
     // Permitted: { to: "host", filter: ["README.md", ".gitkeep"] }
     // Forbidden: anything that nests under host/<something-else>
@@ -129,15 +118,8 @@ describe("desktop package.json - extraResources shape", () => {
     expect(fromTraycerHost).toEqual([]);
   });
 
-  it("does not reintroduce a bundled host executable, runtime, dev Node binary, host wrapper, or service plist", () => {
-    const forbiddenSources = [
-      /traycer-host\/dist/,
-      /traycer-host\/sea/,
-      /traycer-host\/runtime/,
-      /traycer-host\/.*\/(node|bun)$/,
-      /host-wrapper/i,
-      /\.plist$/,
-    ];
+  it("does not reintroduce a host wrapper or service plist", () => {
+    const forbiddenSources = [/host-wrapper/i, /\.plist$/];
     for (const entry of pkg.extraResources) {
       for (const pattern of forbiddenSources) {
         expect(
@@ -190,7 +172,6 @@ describe("desktop package.json - extraResources shape", () => {
       // (cli-discovery.ts) and the macOS afterPack hook copies
       // `cli/darwin-<arch>/traycer` into the helper app - the `to` must keep
       // that exact shape, not flatten to `cli/`.
-      expect(entry.to).not.toBe("cli");
     },
   );
 

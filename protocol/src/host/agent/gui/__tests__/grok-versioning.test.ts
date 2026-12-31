@@ -8,15 +8,6 @@ import {
   agentListDowngradeV4ToV1,
   agentListDowngradeV4ToV2,
   agentListDowngradeV4ToV3,
-  agentListDowngradeV5ToV1,
-  agentListDowngradeV5ToV2,
-  agentListDowngradeV5ToV3,
-  agentListDowngradeV5ToV4,
-  agentListDowngradeV6ToV1,
-  agentListDowngradeV6ToV2,
-  agentListDowngradeV6ToV3,
-  agentListDowngradeV6ToV4,
-  agentListDowngradeV6ToV5,
   agentListDowngradeV9ToV1,
   agentListDowngradeV9ToV2,
   agentListDowngradeV9ToV3,
@@ -34,9 +25,7 @@ import {
   listAgentsResponseSchemaV50,
   listAgentsResponseSchemaV60,
   listAgentsResponseSchemaV70,
-  listAgentsResponseSchema,
   listAgentsResponseSchemaV80,
-  listAgentsResponseSchemaV91,
   listAgentsResponseSchemaV92,
 } from "@traycer/protocol/host/agent/shared";
 import {
@@ -46,22 +35,6 @@ import {
   agentGuiListHarnessesDowngradeV4ToV1,
   agentGuiListHarnessesDowngradeV4ToV2,
   agentGuiListHarnessesDowngradeV4ToV3,
-  agentGuiListHarnessesDowngradeV5ToV1,
-  agentGuiListHarnessesDowngradeV5ToV2,
-  agentGuiListHarnessesDowngradeV5ToV3,
-  agentGuiListHarnessesDowngradeV5ToV4,
-  agentGuiListHarnessesDowngradeV6ToV1,
-  agentGuiListHarnessesDowngradeV6ToV2,
-  agentGuiListHarnessesDowngradeV6ToV3,
-  agentGuiListHarnessesDowngradeV6ToV4,
-  agentGuiListHarnessesDowngradeV6ToV5,
-  agentGuiListHarnessesDowngradeV8ToV1,
-  agentGuiListHarnessesDowngradeV8ToV2,
-  agentGuiListHarnessesDowngradeV8ToV3,
-  agentGuiListHarnessesDowngradeV8ToV4,
-  agentGuiListHarnessesDowngradeV8ToV5,
-  agentGuiListHarnessesDowngradeV8ToV6,
-  agentGuiListHarnessesDowngradeV8ToV7,
   agentGuiListHarnessesDowngradeV9ToV1,
   agentGuiListHarnessesDowngradeV9ToV2,
   agentGuiListHarnessesDowngradeV9ToV3,
@@ -113,15 +86,6 @@ import {
   providersListDowngradeV4ToV1,
   providersListDowngradeV4ToV2,
   providersListDowngradeV4ToV3,
-  providersListDowngradeV5ToV1,
-  providersListDowngradeV5ToV2,
-  providersListDowngradeV5ToV3,
-  providersListDowngradeV5ToV4,
-  providersListDowngradeV6ToV1,
-  providersListDowngradeV6ToV2,
-  providersListDowngradeV6ToV3,
-  providersListDowngradeV6ToV4,
-  providersListDowngradeV6ToV5,
   providersListDowngradeV9ToV1,
   providersListDowngradeV9ToV2,
   providersListDowngradeV9ToV3,
@@ -669,19 +633,9 @@ describe("post-v3.0 Devin/Pi downgrade bridges (agent.gui.listHarnesses/agent.li
 });
 
 describe("post-v6.0 Hugging Face/Reasonix/Antigravity non-breaking downgrade bridges", () => {
-  // These three catalog methods each opened a new major when a release froze
-  // their previous line: `huggingface` could not ride v6.0 and opened v7.0,
-  // and `reasonix` could not ride ANY minor of major 7 - the v1.2.0 tags
-  // shipped 7.0, and `versioned-rpc.ts` refuses a minor that grows a response
-  // enum over its predecessor - so it opened v8.0.
-  //
-  // Antigravity did NOT join that same v8.0 the way Reasonix joined v8.0 over
-  // v7.0: `cli-v1.3.0` / `host-v1.3.0` shipped v8.0 from a branch cut BEFORE
-  // Antigravity landed on `main`, so v8.0 is now frozen at the twenty ids it
-  // actually shipped (Hugging Face and Reasonix included, Antigravity not),
-  // and Antigravity needed its own new major, v9.0 - the live shape now sits
-  // there, one hop further out, and every older caller (v8.0 included) gets
-  // the ids it predates filtered out.
+  // A minor cannot extend a released response enum. Hugging Face starts at
+  // v7, Reasonix at v8 and Antigravity at v9. Filter out the ids each
+  // frozen caller predates.
   it("drops Hugging Face/Reasonix/Antigravity from agent.gui.listHarnesses for every released caller down to v1.0", () => {
     const v9Response = listGuiHarnessesResponseSchemaV92.parse({
       harnesses: [
@@ -978,12 +932,6 @@ describe("post-v6.0 Hugging Face/Reasonix/Antigravity non-breaking downgrade bri
   });
 
   it("drops Hugging Face/Reasonix/Antigravity from providers.list for every released caller down to v1.0", () => {
-    // `cli-v1.1.9` shipped v6.0 and `cli-v1.2.0` shipped v7.0, so none of
-    // `huggingface`, `reasonix`, or `antigravity` could join the line below
-    // it. `cli-v1.3.0` then shipped v8.0 carrying `huggingface` and
-    // `reasonix` - but from a branch cut before Antigravity landed, so v8.0
-    // is now frozen too. Driven from v9.0, the newest (still unreleased)
-    // line, which is the only one that carries all three.
     const v9Response = providersListResponseSchemaV92.parse({
       providers: [
         providerState("cursor", "unknown"),

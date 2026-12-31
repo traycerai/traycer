@@ -63,7 +63,6 @@ describe("lazySchema zod 4.6.7 internals canary", () => {
     const version = readZodPackageVersion();
     const built = z.object({ a: z.string() });
     const descriptor = Object.getOwnPropertyDescriptor(built, "_zod");
-    expect(descriptor, canaryMessage(version)).toBeDefined();
     expect(descriptor?.enumerable, canaryMessage(version)).toBe(false);
     expect(typeof descriptor?.value, canaryMessage(version)).toBe("object");
 
@@ -144,7 +143,6 @@ describe("lazySchema zod 4.6.7 internals canary", () => {
         cls,
         Symbol.hasInstance,
       );
-      expect(descriptor, canaryMessage(version)).toBeDefined();
       expect(typeof descriptor?.value, canaryMessage(version)).toBe("function");
     }
     const object = z.object({ a: z.string() });
@@ -202,7 +200,6 @@ describe("lazySchema zod 4.6.7 internals canary", () => {
     const version = readZodPackageVersion();
     const built = z.object({ a: z.string() });
     const zodDesc = Object.getOwnPropertyDescriptor(built, "_zod");
-    expect(zodDesc, canaryMessage(version)).toBeDefined();
     expect(zodDesc?.configurable, canaryMessage(version)).toBe(false);
     expect(zodDesc?.writable, canaryMessage(version)).toBe(false);
     expect(zodDesc?.enumerable, canaryMessage(version)).toBe(false);

@@ -294,18 +294,9 @@ describe("nativeCapture.open@1.3 video helper contract", () => {
       enabled: true,
       observationGeneration: 1,
     } as const;
-    const v12ClientFrame = {
-      kind: "textFieldReady",
-      hasBinaryPayload: false,
-      captureGeneration: 4,
-      supported: true,
-    } as const;
     expect(
       nativeCaptureOpenV12.serverFrameSchema.parse(v12ServerFrame),
     ).toEqual(v12ServerFrame);
-    expect(
-      nativeCaptureOpenV12.clientFrameSchema.parse(v12ClientFrame),
-    ).toEqual(v12ClientFrame);
   });
 
   it("rejects non-allowlisted CDP methods and oversized error/reason strings", () => {

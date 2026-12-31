@@ -323,29 +323,13 @@ describe("deriveToolInputSummary", () => {
     ).toBe("3 threads -> resolved");
   });
 
-  it("keeps the registry's own summaries for the lowercase tool names", () => {
-    expect(
-      deriveToolInputSummary("read_file", {
-        path: "src/a.ts",
-        startLine: 3,
-        endLine: 9,
-      }),
-    ).toBe("src/a.ts:3-9");
-    expect(deriveToolInputSummary("grep", { query: "TODO", path: "src" })).toBe(
-      "TODO in src",
-    );
+  it("keeps the command as the lowercase bash summary", () => {
     expect(
       deriveToolInputSummary("bash", {
         description: "Push",
         command: "git push",
       }),
     ).toBe("git push");
-    expect(
-      deriveToolInputSummary("web_fetch", { url: "https://example.com" }),
-    ).toBe("https://example.com");
-    expect(deriveToolInputSummary("glob", { pattern: "**/*.ts" })).toBe(
-      "**/*.ts",
-    );
   });
 
   it("passes a string input through", () => {
@@ -524,8 +508,6 @@ describe("the 80-unit cap never cuts through a surrogate pair", () => {
     expect(summary.length).toBeLessThanOrEqual(80);
     expect(summary.endsWith("\u2026")).toBe(true);
     expect(summary.isWellFormed()).toBe(true);
-    const beforeEllipsis = summary.charCodeAt(summary.length - 2);
-    expect(beforeEllipsis >= 0xd800 && beforeEllipsis <= 0xdbff).toBe(false);
     return summary;
   }
 

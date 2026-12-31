@@ -1,10 +1,7 @@
 /**
  * D12 / F12 host-selection write+read layer (selection model §5).
  *
- * Seeded in Phase 0 so no new violations accrue while the migration runs.
- * The allowlist shrinks as later phases land; do not widen it without a
- * ticket. Plan:
- *   epics/c6042be5-cbd3-4923-8cbe-d2bc00ae7ade/artifacts/host-lifecycle-redesign
+ * Do not widen the allowlist without a ticket.
  *
  * Wire from gui-app `eslint.config.mjs`:
  *   - restrict `selectById` everywhere and allow access to the selection
@@ -80,13 +77,6 @@ export const selectByIdRestrictions = [
 
 /**
  * NO FILE MAY CALL `selectById`, and there is no allowlist any more.
- *
- * `selectById` died with the T2 directory mirror (P4.2 Leg 3) - the method is
- * gone from `IHostDirectoryService` and from its implementation, and the
- * authority bridge that was once its single sanctioned caller now publishes to
- * the selection store instead. The write-path allowlist that named that bridge
- * went with it: an allowlist permitting a call nobody can make is dead config
- * wearing the costume of protection.
  *
  * The restrictions below are KEPT as a tripwire. Re-adding a selection write to
  * the directory service is a redesign-level change - it means re-adding the
@@ -171,16 +161,9 @@ export const hostSelectionReadAllowlist = [
   "src/components/home/**/*.{ts,tsx}",
 
   // Epic-session registry
-  "src/providers/epic-session-provider.tsx",
-  "src/providers/epic-tab-existence-reconciler.tsx",
-  "src/providers/chat-records-stream-mount.tsx",
   "src/lib/registries/**/*.{ts,tsx}",
-  // NOT `src/lib/epic-selectors.ts`. It was listed here as "canvas-serving
-  // (D4), not tab-pinned" - the same two-role premise. Its selectors read the
-  // Epic session's handle, so the host that serves them is the handle's own
-  // (`getEpicSessionHandleHostId`), never the app-wide one; the one app-wide
-  // read it carried stamped every projected record with the wrong host during
-  // a re-point (PR #1243, round 6).
+  // Keep src/lib/epic-selectors.ts outside this list. During a re-point,
+  // only getEpicSessionHandleHostId identifies the host serving the handle.
 
   // App chrome (layout, settings, providers, palette, sidebar lists)
   "src/components/layout/**/*.{ts,tsx}",
@@ -189,15 +172,8 @@ export const hostSelectionReadAllowlist = [
   "src/lib/commands/**/*.{ts,tsx}",
   "src/components/migration/**/*.{ts,tsx}",
   "src/stores/settings/**/*.{ts,tsx}",
-  // NOT the Epic canvas subtree. `src/components/epic-canvas/{sidebar,hooks,
-  // canvas,panels}` used to be listed here as "canvas shell / app chrome" -
-  // the two-role model (tile or app-wide) that this redesign replaced with
-  // three (D15): those surfaces are INSIDE an Epic session and read the
-  // session's host. Listing them here let ~40 app-wide reads accumulate
-  // there and surface as one review finding per push (PR #1243, three
-  // rounds of the same class). They now carry `readPath`; the two files in
-  // that subtree with a reasoned app-wide read are exempted per FILE in the
-  // gui-app config (`epicCanvasAppWideReadExemptions`).
+  // Epic canvas reads the session host, so keep the subtree under readPath.
+  // See epicCanvasAppWideReadExemptions in the GUI config for exceptions.
 
   // Cross-host fork (#1227): the dialog's cloud-owner read deliberately
   // shares the sidebar's cloud-chat query cache, which is keyed by the
@@ -214,7 +190,7 @@ export const hostSelectionReadAllowlist = [
 
 /**
  * The ONE file allowed to name {@link SelectionEvidenceKernel} at runtime
- * (redesign P1.3, review finding F2 half B).
+ * is the kernel's owner.
  *
  * A single file, never a directory. The owner lives under `src/lib/host/`, and
  * exempting that directory would silently widen the ban's meaning from "only
@@ -262,8 +238,7 @@ export const hostSelectionReadImportRestrictions = {
     },
     // The selection authority's DERIVED host is an app-wide read too - the
     // one `useAddressableHostId` resolves to when no scoped binding is above
-    // it. Left out of this ban until PR #1243, which is how the Epic canvas
-    // grew `useEffectiveHostId()` reads the sidebar/canvas ban never saw.
+    // it.
     {
       group: ["**/use-effective-host-id", "**/use-effective-host-id.*"],
       importNames: ["useEffectiveHostId"],
