@@ -127,9 +127,12 @@ function changedBots(input: BlockInput, before: BlockInput | undefined) {
       if (worker) dirty.add(worker.bot.id);
     }
   }
+  // A new index recreates the path even when only another bot changed.
   if (before.held !== input.held) {
-    for (const held of input.held.values()) dirty.add(held.bot.id);
-    for (const held of before.held.values()) dirty.add(held.bot.id);
+    for (const [id, held] of input.held)
+      if (before.held.get(id)?.chat.id !== held.chat.id) dirty.add(held.bot.id);
+    for (const [id, held] of before.held)
+      if (input.held.get(id)?.chat.id !== held.chat.id) dirty.add(held.bot.id);
   }
   return dirty;
 }

@@ -62,16 +62,14 @@ function recordedChats(
       case "bot":
         if (
           chat.ownedByViewer &&
-          isSettledBot(record, census) &&
-          (chat.archivedAt === null || !awaitsParentKind(record))
+          (chat.archivedAt === null
+            ? isSettledBot(record, census)
+            : !chat.pendingMove && !awaitsParentKind(record))
         )
           bots.set(chat.id, chat);
         break;
       case "thread":
-        if (
-          !chat.pendingMove &&
-          (chat.archivedAt !== null || threadWritten(chat))
-        )
+        if (chat.archivedAt === null ? threadWritten(chat) : !chat.pendingMove)
           threads.push(chat);
         break;
     }
