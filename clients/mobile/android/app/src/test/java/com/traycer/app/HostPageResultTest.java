@@ -59,6 +59,7 @@ public class HostPageResultTest {
         HostPageNavigation navigation = new HostPageNavigation("http://localhost:5173/");
         navigation.started();
         navigation.finished();
+        assertEquals("failed", navigation.failure("http://localhost:5173/", false));
         navigation.started();
         assertEquals("failed", navigation.failure("http://localhost:5173/", false));
     }

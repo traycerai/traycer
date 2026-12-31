@@ -171,6 +171,8 @@ class FakeHostPagePlugin implements HostPageViewPluginSlice {
   nextWrite: Deferred<void> | null = null;
   /** The promise returned by the next targeted close, so a test can reject it. */
   nextClose: Deferred<void> | null = null;
+  /** The next socket refusal, so tests can await the reset outcome. */
+  nextRefusal: Deferred<void> | null = null;
   rejectWrites = false;
   /** When set, `addListener` stays pending until the test resolves it. */
   listenerGate: Deferred<PluginListenerHandle> | null = null;
@@ -238,6 +240,8 @@ class FakeHostPagePlugin implements HostPageViewPluginSlice {
 
   refuse(options: { readonly connectionId: number }): Promise<void> {
     this.refuses.push(options.connectionId);
+    this.nextRefusal?.resolve(undefined);
+    this.nextRefusal = null;
     return Promise.resolve();
   }
 
@@ -455,15 +459,30 @@ function connectionWithStream(): {
   readonly connection: HostPageConnection;
   readonly opened: Deferred<FakeStreamSession>;
 } {
+  const { connection, opened } = connectionWithStreams(1);
+  return { connection, opened: opened[0] };
+}
+
+function connectionWithStreams(count: number): {
+  readonly connection: HostPageConnection;
+  readonly opened: readonly Deferred<FakeStreamSession>[];
+} {
   const client = new FakeTunnelStreamClient(true);
-  const opened = new Deferred<FakeStreamSession>();
+  const opened = Array.from(
+    { length: count },
+    () => new Deferred<FakeStreamSession>(),
+  );
+  let next = 0;
   const connection = new HostPageConnection({
     openStream: (request) => {
       const session = client.subscribe(
         LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
         request,
       );
-      opened.resolve(session);
+      const gate = opened[next];
+      next += 1;
+      if (gate === undefined) throw new Error("unexpected tunnel stream");
+      gate.resolve(session);
       return session;
     },
   });
@@ -1609,26 +1628,7 @@ describe("createHostPageViewBridge", () => {
     const closeGate = new Deferred<void>();
     plugin.nextClose = closeGate;
     const bridge = createHostPageViewBridge(plugin);
-    const client = new FakeTunnelStreamClient(true);
-    const sessionWaiters = [
-      new Deferred<FakeStreamSession>(),
-      new Deferred<FakeStreamSession>(),
-      new Deferred<FakeStreamSession>(),
-    ];
-    let nextSession = 0;
-    const connection = new HostPageConnection({
-      openStream: (request) => {
-        const session = client.subscribe(
-          LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
-          request,
-        );
-        const waiter = sessionWaiters[nextSession];
-        nextSession += 1;
-        if (waiter === undefined) throw new Error("unexpected tunnel stream");
-        waiter.resolve(session);
-        return session;
-      },
-    });
+    const { connection, opened: sessions } = connectionWithStreams(3);
     const first = bridge.open(
       "http://localhost:5173/first",
       connectRecording(connection, []),
@@ -1641,14 +1641,14 @@ describe("createHostPageViewBridge", () => {
       host: "localhost",
       port: 5173,
     });
-    const refused = await sessionWaiters[0].promise;
+    const refused = await sessions[0].promise;
     plugin.emitConnection({
       connectionId: 2,
       viewId: "view-1",
       host: "localhost",
       port: 5173,
     });
-    const secondRefused = await sessionWaiters[1].promise;
+    const secondRefused = await sessions[1].promise;
     refused.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "not admitted");
     secondRefused.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "not admitted");
     expect(plugin.requestedCloses).toEqual(["view-1"]);
@@ -1667,7 +1667,7 @@ describe("createHostPageViewBridge", () => {
       host: "localhost",
       port: 5173,
     });
-    await sessionWaiters[2].promise;
+    await sessions[2].promise;
 
     closeGate.reject(new Error("native targeted close was not dispatched"));
     await closeGate.promise.catch(() => undefined);
@@ -1707,6 +1707,50 @@ describe("createHostPageViewBridge", () => {
     plugin.finishHostClose("view-1");
     await expect(opened).resolves.toBe("ended");
     expect(plugin.refuses).toEqual([1]);
+  });
+
+  it("retries a rejected targeted close only after a fresh refusal on the open view", async () => {
+    const plugin = new FakeHostPagePlugin();
+    const failedClose = new Deferred<void>();
+    const firstReset = new Deferred<void>();
+    plugin.nextClose = failedClose;
+    plugin.nextRefusal = firstReset;
+    const bridge = createHostPageViewBridge(plugin);
+    const { connection, opened: sessions } = connectionWithStreams(2);
+    const opened = bridge.open(
+      "http://localhost:5173/",
+      connectRecording(connection, []),
+    );
+    await untilOpened(plugin, 1);
+    plugin.emitViewOpened("view-1", "http://localhost:5173/");
+    plugin.emitConnection({
+      connectionId: 1,
+      viewId: "view-1",
+      host: "localhost",
+      port: 5173,
+    });
+    const firstSession = await sessions[0].promise;
+    firstSession.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "not admitted");
+    expect(plugin.requestedCloses).toEqual(["view-1"]);
+
+    failedClose.reject(new Error("native targeted close was not dispatched"));
+    await failedClose.promise.catch(() => undefined);
+    await firstReset.promise;
+    expect(plugin.refuses).toEqual([1]);
+    expect(plugin.requestedCloses).toEqual(["view-1"]);
+
+    plugin.emitConnection({
+      connectionId: 2,
+      viewId: "view-1",
+      host: "localhost",
+      port: 5173,
+    });
+    const secondSession = await sessions[1].promise;
+    secondSession.emitFatalWithCode(LOOPBACK_NOT_ADMITTED_CODE, "not admitted");
+    expect(plugin.requestedCloses).toEqual(["view-1", "view-1"]);
+
+    plugin.finishHostClose("view-1");
+    await expect(opened).resolves.toBe("host-closed");
   });
 
   it("confirms a refusal only when native closes the requested view", async () => {

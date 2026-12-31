@@ -93,6 +93,28 @@ final class HostPageViewNavigationTests: XCTestCase {
         XCTAssertEqual(recorder.reasons, [])
     }
 
+    func testFailureOfOriginalNavigationAfterReplacementCommitsIsSilent() throws {
+        let recorder = CloseRecorder()
+        let controller = try makeController(recorder: recorder)
+        let webView = WKWebView()
+        let original = try XCTUnwrap(
+            webView.loadHTMLString("<p>original document</p>", baseURL: nil)
+        )
+        let replacement = try XCTUnwrap(
+            webView.loadHTMLString("<p>replacement document</p>", baseURL: nil)
+        )
+
+        controller.webView(webView, didCommit: original)
+        controller.webView(webView, didCommit: replacement)
+        controller.webView(
+            webView,
+            didFail: original,
+            withError: URLError(.networkConnectionLost)
+        )
+
+        XCTAssertEqual(recorder.reasons, [])
+    }
+
     func testCancellationDoesNotCloseThePage() throws {
         let recorder = CloseRecorder()
         let controller = try makeController(recorder: recorder)

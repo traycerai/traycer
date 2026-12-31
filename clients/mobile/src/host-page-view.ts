@@ -248,7 +248,8 @@ interface ViewEntry {
   readonly handle: HostPageViewHandle;
   readonly connectionIds: Set<number>;
   readonly isCurrent: () => boolean;
-  hostClose: Promise<boolean> | null;
+  /** null before any request, false after a failed dispatch. */
+  hostClose: Promise<boolean> | false | null;
   /** Set when native starts this view. */
   viewId: string | null;
 }
@@ -433,7 +434,14 @@ export function createHostPageViewBridge(
           // Legacy shells also close any open waiting.
           close: () => {
             if (entry.viewId === null || !entry.isCurrent()) return false;
-            entry.hostClose ??= requestHostClose(entry.viewId);
+            if (entry.hostClose === null || entry.hostClose === false) {
+              entry.hostClose = requestHostClose(entry.viewId);
+              // Existing sockets keep waiting on this dispatch. Only a new
+              // refusal can request another close after a failed dispatch.
+              void entry.hostClose.then((sent) => {
+                if (!sent) entry.hostClose = false;
+              });
+            }
             return true;
           },
         },
