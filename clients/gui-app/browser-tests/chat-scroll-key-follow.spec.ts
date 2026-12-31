@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { expectAtRest, settle } from "./support/chat-scroll-oracle";
+import { expectAtRest, readView, settle } from "./support/chat-scroll-oracle";
 import {
   openAtRest,
   pointAtTranscript,
@@ -70,15 +70,24 @@ async function growReply(page: Page, previousHeight: number): Promise<void> {
   }, previousHeight);
 }
 
-for (const [key, distance] of [
-  ["End", 510],
-  ["PageDown", 510],
-  ["ArrowDown", 30],
+for (const [key, distance, padded] of [
+  ["End", 510, true],
+  ["PageDown", 510, true],
+  ["ArrowDown", 30, true],
+  ["Space", 510, true],
+  ["Space", 510, false],
+  // One pixel beyond a full step in the 700 px viewport.
+  ["PageDown", 701, false],
+  ["ArrowDown", 41, false],
+  ["Space", 613, false],
 ] as const) {
-  test(`${key} reaching the end during a list adjustment follows the reply`, async ({
+  const when = padded
+    ? "during a list adjustment"
+    : "without a list adjustment";
+  test(`${key} from ${distance} px above the end ${when} follows the reply`, async ({
     page,
   }) => {
-    await startAboveEnd(page, distance, true);
+    await startAboveEnd(page, distance, padded);
     await page.keyboard.press(key);
     const landed = await settle(page, 12);
     expect(landed.fromEnd).toBeLessThanOrEqual(1);
@@ -98,16 +107,30 @@ for (const padded of [true, false]) {
   for (const [key, distance] of [
     ["PageDown", 800],
     ["ArrowDown", 70],
+    ["Space", 800],
   ] as const) {
     test(`${key} stopping short ${when} leaves the reader detached`, async ({
       page,
     }) => {
       await startAboveEnd(page, distance, padded);
       await page.keyboard.press(key);
+      const first = await readView(page);
       const landed = await settle(page, 12);
+      expect(landed.scrollTop).toBe(first.scrollTop);
       expect(landed.fromEnd).toBeGreaterThan(1);
       expect(landed.fromEnd).toBeLessThan(distance);
       expect(landed.mode).toBe("free-scrolling");
     });
   }
 }
+
+test("a wheel up immediately after Space keeps the reader where they scrolled", async ({
+  page,
+}) => {
+  await startAboveEnd(page, 510, false);
+  await page.keyboard.press("Space");
+  await wheel(page, [-250], 0);
+  const landed = await settle(page, 12);
+  expect(landed.fromEnd).toBe(250);
+  expect(landed.mode).toBe("free-scrolling");
+});
