@@ -1,5 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, isHitAtCentre, nextFrames } from "./support/fixtures.ts";
+import {
+  fixture,
+  isHitAtCentre,
+  nextFrames,
+  settledLayer,
+} from "./support/fixtures.ts";
 
 interface SeedChat {
   readonly id: string;
@@ -907,17 +912,34 @@ test("After names line up with Before and long names do not scroll sideways", as
   const before = page
     .getByRole("group", { name: "Before" })
     .getByRole("button");
-  const after = page.getByRole("group", { name: "After" }).getByRole("button");
+  const after = page
+    .getByRole("group", { name: "After" })
+    .getByRole("button")
+    .and(page.locator("[data-now-row]"));
   await expect(before).toHaveCount(10);
   await expect(after).toHaveCount(10);
-  for (let index = 0; index < 10; index += 1) {
-    const beforeBox = await before.nth(index).boundingBox();
-    const afterBox = await after.nth(index).boundingBox();
-    expect(beforeBox).not.toBeNull();
-    expect(afterBox).not.toBeNull();
-    expect(
-      Math.abs((afterBox?.y ?? 0) - (beforeBox?.y ?? 0)),
-    ).toBeLessThanOrEqual(1);
+  await settledLayer(page, page.getByRole("dialog"));
+  // The opening zoom moves both sides together. Compare them in the same frame.
+  const rows = await page.evaluate(() => {
+    const oldRows = document.querySelectorAll<HTMLElement>("[data-old-row]");
+    const newRows = document.querySelectorAll<HTMLElement>("[data-now-row]");
+    return Array.from(oldRows, (row, index) => {
+      const other = newRows[index];
+      const left = row.getBoundingClientRect();
+      const right = other.getBoundingClientRect();
+      return {
+        before: row.dataset.oldRow,
+        after: other.dataset.nowRow,
+        height: Math.min(left.height, right.height),
+        offset: Math.abs(right.top - left.top),
+      };
+    });
+  });
+  expect(rows).toHaveLength(10);
+  for (const row of rows) {
+    expect(row.after).toBe(row.before);
+    expect(row.height).toBeGreaterThan(0);
+    expect(row.offset, row.before).toBeLessThanOrEqual(1);
   }
   const overflow = await page.getByRole("dialog").evaluate((dialog) => ({
     scrollWidth: dialog.scrollWidth,
