@@ -834,6 +834,29 @@ describe("start-page drafts in two browser tabs", () => {
     expect(textOf(a, "one")).toContain("newer, only here");
   });
 
+  it("saves text later that a full storage refused to take back from an older row", async () => {
+    const [a, b] = await twoTabs();
+    const key = landingDraftRowKey(NAME, "one", false);
+    const older = storedText("one");
+    create(a, "two", "another draft");
+    type(a, "one", "newer, from a");
+    await deliver([a, b]);
+    window.localStorage.setItem(key, older);
+    events.length = 0;
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new DOMException("quota", "QuotaExceededError");
+      });
+    act(a, () => a.emit(new StorageEvent("storage", { key, newValue: older })));
+    full.mockRestore();
+    expect(storedText("one")).toBe(older);
+
+    type(a, "two", "a change");
+
+    expect(storedText("one")).toContain("newer, from a");
+  });
+
   it("restores which drafts are open without saving, so a full storage cannot fail it", async () => {
     const [a] = await twoTabs();
     const write = vi

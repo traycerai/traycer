@@ -56,7 +56,7 @@ import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
   draftHasWorkInFlight,
   flushLandingDraftProjection,
-  savingLandingRows,
+  landingDraftIsSaved,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -382,9 +382,7 @@ function addToStartPageDraft(
   const { id } = returned;
   const content = appendBlocks(returned.content, blocks);
   try {
-    savingLandingRows(() =>
-      useLandingDraftStore.getState().setDraftContent(id, content, null),
-    );
+    useLandingDraftStore.getState().setDraftContent(id, content, null);
   } catch (error: unknown) {
     // Storage refused the row, which stays in memory: the next change of a
     // draft writes it again.
@@ -396,6 +394,7 @@ function addToStartPageDraft(
     // An editor that has the draft open does not follow the store.
     draftRuntimeRegistry.applyHostDocument(id, content, null, true);
   }
+  if (!landingDraftIsSaved(id)) return true;
   void flushLandingDraftProjection().then(
     () => dropTypedCopy(opening),
     () => undefined,

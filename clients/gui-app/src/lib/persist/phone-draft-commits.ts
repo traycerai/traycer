@@ -1,6 +1,10 @@
 import { toast, type ExternalToast } from "sonner";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { appLogger, describeLogError } from "@/lib/logger";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { requireAccountStorageLock } from "./account-storage-lock";
+import type { UnsavedBox } from "./phone-draft-journal";
+import { phoneDraftLifetimeKey } from "./phone-draft-lifetime";
 
 // A grant can begin and end inside an asynchronous mirror read. Keep the
 // affected IDs only for collections still preparing or sending a snapshot.
@@ -12,9 +16,7 @@ export function observePhoneDraftCommits() {
 }
 
 const pending = new Set<PhoneDraftCommits>();
-/** The `retry` of each store that saves by itself and holds refused text. */
-const refusedSaves = new Set<() => void>();
-const failures = new Map<PhoneDraftCommits | (() => void), DraftSaveFailure>();
+const failures = new Map<PhoneDraftCommits, DraftSaveFailure>();
 let displayed: DraftSaveFailure | null = null;
 const failureToast = "phone-draft-save-failed";
 const listeners = new Set<() => void>();
@@ -38,24 +40,139 @@ export function holdUnsavedNotice(): () => void {
   };
 }
 
+/** Also called when the account or the local data's lifetime changed. */
 export function tellUnsavedDraftsChange(): void {
+  for (const [id, { lifetime }] of refusedTexts)
+    if (lifetime !== storedLifetime()) refusedTexts.delete(id);
+  guardUnload();
+  updateNotice();
   for (const listener of [...listeners]) listener();
 }
 
 function preventLoss(event: BeforeUnloadEvent): void {
   // Room can have come since: these save at once, so the page may go.
-  for (const save of [...refusedSaves]) save();
-  if (pending.size + refusedSaves.size > 0) event.preventDefault();
+  saveRefusedTexts();
+  if (unsavedForThisPerson()) event.preventDefault();
+}
+function unsavedForThisPerson(): boolean {
+  return pending.size > 0 || textsOfThisPerson().length > 0;
 }
 function guardUnload(): void {
-  if (pending.size + refusedSaves.size > 0)
+  if (unsavedForThisPerson())
     window.addEventListener("beforeunload", preventLoss);
   else window.removeEventListener("beforeunload", preventLoss);
 }
 /** Tries every edit that is not saved again. */
 export function retryUnsavedDrafts(): void {
   for (const writes of [...pending]) writes.retry(null);
-  for (const save of [...refusedSaves]) save();
+  saveRefusedTexts();
+}
+
+/** Typed text that Local Storage refused, as it would be saved under `key`. */
+export interface RefusedText {
+  readonly key: string;
+  readonly text: string;
+  readonly box: UnsavedBox;
+}
+
+/** What one store of the website could not save for one person. */
+interface RefusedTexts {
+  readonly source: "start-page" | "answer";
+  readonly owner: string;
+  readonly texts: readonly RefusedText[];
+  /** Saves them through the store, or `false` when that person has left it. */
+  readonly save: () => boolean;
+}
+
+const refusedTexts = new Map<
+  string,
+  RefusedTexts & {
+    readonly lifetime: string | null;
+    /** What the storage held under each key when it refused the text. */
+    readonly before: ReadonlyMap<string, string | null>;
+  }
+>();
+
+const storedLifetime = (): string | null =>
+  window.localStorage.getItem(phoneDraftLifetimeKey);
+
+/**
+ * All that `source` now holds of `owner` and storage refused. It stays theirs:
+ * when they leave, only the page they leave through shows it, and the next
+ * person sees and is asked nothing.
+ */
+export function setRefusedTexts(refused: RefusedTexts): void {
+  const id = `${refused.source}/${refused.owner}`;
+  if (refused.texts.length === 0) {
+    if (!refusedTexts.delete(id)) return;
+  } else {
+    refusedTexts.set(id, {
+      ...refused,
+      lifetime: storedLifetime(),
+      before: new Map(
+        refused.texts.map(({ key }) => [key, window.localStorage.getItem(key)]),
+      ),
+    });
+    if (noticeWasClosed()) displayed = null;
+  }
+  tellUnsavedDraftsChange();
+}
+
+export function refusedTextsOf(
+  theirs: (owner: string) => boolean,
+): readonly RefusedText[] {
+  return [...refusedTexts.values()].flatMap(({ owner, texts }) =>
+    theirs(owner) ? texts : [],
+  );
+}
+
+export function dropRefusedTexts(owner: string): void {
+  for (const [id, refused] of refusedTexts)
+    if (refused.owner === owner) refusedTexts.delete(id);
+}
+
+function textsOfThisPerson(): readonly RefusedText[] {
+  const person = useAuthStore.getState().contextMetadata?.userId ?? null;
+  return refusedTextsOf((owner) => person === null || owner === person);
+}
+
+function saveRefusedTexts(): void {
+  for (const refused of [...refusedTexts.values()]) {
+    if (refused.save()) continue;
+    // Its store is another person's by now. Another tab's later save stands.
+    setRefusedTexts({
+      ...refused,
+      texts: refused.texts.filter(
+        ({ key, text }) =>
+          window.localStorage.getItem(key) !== refused.before.get(key) ||
+          !saveText(key, text),
+      ),
+    });
+  }
+}
+
+/** Writes typed text to Local Storage. Whether it stayed; it never throws. */
+export function saveText(key: string, text: string): boolean {
+  try {
+    window.localStorage.setItem(key, text);
+    return window.localStorage.getItem(key) === text;
+  } catch (error) {
+    appLogger.warn("[drafts] storage refused typed text", {
+      error: describeLogError(error),
+    });
+    return false;
+  }
+}
+
+/** The most characters a browser keeps in Local Storage for one site. */
+const LOCAL_STORAGE_CHARACTERS = 5 * 1024 * 1024;
+
+function reportOfTexts(): readonly DraftSaveFailure[] {
+  const texts = textsOfThisPerson();
+  if (texts.length === 0) return [];
+  return texts.every(({ text }) => text.length > LOCAL_STORAGE_CHARACTERS)
+    ? [reportTooLarge]
+    : [reportFailure];
 }
 
 export type DraftSaveFailure = (options: ExternalToast) => void;
@@ -124,7 +241,7 @@ function noticeWasClosed(): boolean {
 // until that work clears, even if another writer fails in the meantime. A
 // draft that Retry cannot save gives way to work that it can.
 function noticeDue(): DraftSaveFailure | null {
-  const due = [...failures.values()];
+  const due = [...failures.values(), ...reportOfTexts()];
   return (
     due.find((show) => show !== reportFailure && show !== reportTooLarge) ??
     due.find((show) => show === reportFailure) ??
@@ -138,31 +255,6 @@ function updateNotice(): void {
   displayed = report;
   if (report === null) toast.dismiss(failureToast);
   else report(retryOptions());
-}
-
-/**
- * For a store that saves by itself: whether it holds typed text that storage
- * refused, and whether that text is too large for any storage. The person is
- * told, and Retry runs `retry`, always the same function.
- */
-export function noteRefusedSave(
-  retry: () => void,
-  refused: "no" | "no-room" | "too-large",
-): void {
-  if (refused === "no" && !refusedSaves.has(retry)) return;
-  if (refused !== "no") {
-    refusedSaves.add(retry);
-    failures.set(
-      retry,
-      refused === "too-large" ? reportTooLarge : reportFailure,
-    );
-    if (noticeWasClosed()) displayed = null;
-  } else {
-    refusedSaves.delete(retry);
-    failures.delete(retry);
-  }
-  guardUnload();
-  updateNotice();
 }
 
 /** An unsaved edit stays in this document until the account grant. Never

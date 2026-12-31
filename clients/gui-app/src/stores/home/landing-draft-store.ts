@@ -133,7 +133,10 @@ import {
   STORE_KEYS,
 } from "@/lib/persist";
 import { phoneDraftLifetimeKey } from "@/lib/persist/phone-draft-lifetime";
-import { noteRefusedSave } from "@/lib/persist/phone-draft-commits";
+import {
+  setRefusedTexts,
+  type RefusedText,
+} from "@/lib/persist/phone-draft-commits";
 import { availablePhoneDraftLifetime } from "@/lib/persist/phone-draft-journal";
 import {
   completeLandingDraftDelete,
@@ -168,6 +171,7 @@ import {
 import { registerLandingDraftRootSource } from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodesWithSelection } from "@/lib/composer/strip-base64-image-nodes";
 import {
+  landingDraftRowKey,
   deviceOnlyDraftsKey,
   landingDraftRowId,
   LandingDraftRows,
@@ -581,8 +585,8 @@ interface LandingDraftStoreState {
    * touching `activeDraftId` - the stash migration installs many rows at
    * once and Undo restores one the user is not looking at, so neither may
    * hijack the composer. False when `id` is retired or already present.
-   * Throws when storage refuses the row; `durability` says whether the row
-   * stays in memory.
+   * When storage refuses the row, `durability` says whether it stays in memory;
+   * a saved install is then false on the website, and throws elsewhere.
    *
    * Deliberately not `createDraftWithId` + `closeDraft`: that pair sets and
    * then clears the active draft, and fires an image reconcile between the
@@ -1229,77 +1233,94 @@ function readLandingRows(name: string): string {
   });
 }
 
-function writeLandingEntries(name: string, value: string): void {
-  if (!isWebApp()) return writeDraftEntry(name, value);
+/**
+ * The one place that writes the website's start-page drafts. It never throws:
+ * a draft that does not fit stays in this tab, its person is told, and it is
+ * tried again with the next change. {@link landingDraftIsSaved} tells a step
+ * that ends another copy of the text whether it may.
+ */
+function writeLandingRows(name: string, owner: string): void {
   const { drafts } = useLandingDraftStore.getState();
+  let refused: ReadonlyArray<LandingDraftTab> = [];
   try {
     landingDraftRows.save(name, drafts);
+    failedWriteOwner = null;
   } catch (error) {
-    for (const draft of drafts) giveWayToComputer(name, draft);
-    const refused = drafts.filter(holdsRefusedText);
-    noteRefusedSave(retryLandingSave, refusalOf(refused));
-    if (refused.length > 0) throw error;
-    // Only drafts that a computer has did not fit: it lists them again.
-    return;
+    failedWriteOwner = owner;
+    refused = drafts.filter(holdsRefusedText);
+    for (const { id } of drafts.filter(computerHasRefused))
+      landingDraftRows.dropOutdated(name, id);
+    appLogger.warn("[landing-draft] storage refused a draft", {
+      error: describeLogError(error),
+    });
   }
-  noteRefusedSave(retryLandingSave, "no");
+  setRefusedTexts({
+    source: "start-page",
+    owner,
+    texts: refused.flatMap((draft) => refusedText(name, draft)),
+    save: () => {
+      if (browserOwner !== owner) return false;
+      useLandingDraftStore.setState((state) => state);
+      return true;
+    },
+  });
 }
 
-/** The most characters a browser keeps in Local Storage for one site. */
-const LOCAL_STORAGE_CHARACTERS = 5 * 1024 * 1024;
-
-function refusalOf(
-  refused: ReadonlyArray<LandingDraftTab>,
-): "no" | "no-room" | "too-large" {
-  if (refused.length === 0) return "no";
-  return refused.every(
-    (draft) =>
-      (landingDraftRows.unsaved(draft)?.text.length ?? 0) >
-      LOCAL_STORAGE_CHARACTERS,
-  )
-    ? "too-large"
-    : "no-room";
+function refusedText(
+  name: string,
+  draft: LandingDraftTab,
+): readonly RefusedText[] {
+  const unsaved = landingDraftRows.unsaved(draft);
+  if (unsaved === null) return [];
+  const key = landingDraftRowKey(name, draft.id, draft.intro !== undefined);
+  return [
+    {
+      key,
+      text: unsaved.text,
+      box: { id: key, content: draft.content, annotations: 0 },
+    },
+  ];
 }
 
-function giveWayToComputer(name: string, draft: LandingDraftTab): void {
-  try {
-    if (!holdsRefusedText(draft) && landingDraftRows.unsaved(draft) !== null)
-      landingDraftRows.giveWay(name, draft);
-  } catch {
-    // Still refused. The next change tries again.
-  }
+/** Nothing here is newer than what the draft's computer has confirmed. */
+function computerHas(draft: LandingDraftTab): boolean {
+  return (
+    draft.adoption.state === "adopted" &&
+    draft.generation <= draft.syncedGeneration
+  );
+}
+
+function computerHasRefused(draft: LandingDraftTab): boolean {
+  return computerHas(draft) && landingDraftRows.unsaved(draft) !== null;
 }
 
 /** Text that is only in this page: no saved row and no computer has it. */
 function holdsRefusedText(draft: LandingDraftTab): boolean {
   return (
     !isEmptyLandingDraftContent(draft.content) &&
-    (draft.adoption.state !== "adopted" ||
-      draft.generation > draft.syncedGeneration) &&
+    !computerHas(draft) &&
     landingDraftRows.unsaved(draft) !== null
   );
 }
 
-function retryLandingSave(): void {
-  useLandingDraftStore.setState((state) => state);
+/** A saved install is only kept once storage has it. */
+function installIsKept({
+  id,
+  durability,
+}: Pick<InstallLandingDraftInput, "id" | "durability">): boolean {
+  return durability !== "saved" || landingDraftIsSaved(id);
 }
 
-let rowsMustBeSaved = false;
-
 /**
- * Runs a write that throws on the website as well when a row is not saved, for
- * a caller that ends another copy of the text once it is. Any other write there
- * keeps the text in this tab, tells the person, and goes on: the computer still
- * has to hear of it, and a page being drawn must not fail.
+ * Whether storage has the text that the store holds of draft `id`. Asked before
+ * another copy of it goes. Off the website a refused write throws instead.
  */
-export function savingLandingRows<T>(write: () => T): T {
-  const before = rowsMustBeSaved;
-  rowsMustBeSaved = true;
-  try {
-    return write();
-  } finally {
-    rowsMustBeSaved = before;
-  }
+export function landingDraftIsSaved(id: string): boolean {
+  if (!isWebApp()) return true;
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((entry) => entry.id === id);
+  return draft !== undefined && landingDraftRows.unsaved(draft) === null;
 }
 
 const landingDraftStorage: StateStorage = {
@@ -1328,15 +1349,16 @@ const landingDraftStorage: StateStorage = {
   // landing deletes the row next.
   setItem: (name, value) => {
     if (!ownsBrowserBucket(name) || takingInRow) return;
+    if (isWebApp() && browserOwner !== null) {
+      writeLandingRows(name, browserOwner);
+      return;
+    }
     try {
-      writeLandingEntries(name, value);
+      writeDraftEntry(name, value);
       if (failedWriteOwner === browserOwner) failedWriteOwner = null;
     } catch (error) {
       failedWriteOwner = browserOwner;
-      if (!isWebApp() || rowsMustBeSaved) throw error;
-      appLogger.warn("[landing-draft] storage refused a draft", {
-        error: describeLogError(error),
-      });
+      throw error;
     }
   },
   removeItem: (name) => {
@@ -3179,11 +3201,9 @@ function keepTextTypedOnCopy(draft: LandingDraftTab): void {
     supersedesRevision: undefined,
     closedOnThisDevice: true,
   };
-  savingLandingRows(() => {
-    useLandingDraftStore.setState((state) => ({
-      drafts: [...state.drafts, kept],
-    }));
-  });
+  useLandingDraftStore.setState((state) => ({
+    drafts: [...state.drafts, kept],
+  }));
   notifyDraftLocalEdit(kept.id);
 }
 
@@ -3434,14 +3454,10 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
         const next = forkedLandingDraft(source, nextId, independent);
         const { drafts, activeDraftId, resumeDraftId } = get();
         try {
-          savingLandingRows(() => {
-            set({
-              drafts: [...uniqueLandingDrafts(drafts), next],
-              activeDraftId:
-                activeDraftId === sourceId ? nextId : activeDraftId,
-              resumeDraftId:
-                resumeDraftId === sourceId ? nextId : resumeDraftId,
-            });
+          set({
+            drafts: [...uniqueLandingDrafts(drafts), next],
+            activeDraftId: activeDraftId === sourceId ? nextId : activeDraftId,
+            resumeDraftId: resumeDraftId === sourceId ? nextId : resumeDraftId,
           });
         } catch (error) {
           // Persist publishes to memory before writing. A refused insert
@@ -3452,6 +3468,11 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
             // Memory was restored even if storage is still full.
           }
           throw error;
+        }
+        if (!landingDraftIsSaved(nextId)) {
+          // The source ends with the fork, so its text stays where it is saved.
+          set({ drafts, activeDraftId, resumeDraftId });
+          return false;
         }
         if (next.runSettingsKey !== undefined)
           publishLandingLineage({
@@ -3500,11 +3521,9 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
         const before = get().drafts;
         try {
           // Partial set: `activeDraftId` is deliberately left where it is.
-          savingLandingRows(() => {
-            set((state) => ({
-              drafts: [...uniqueLandingDrafts(state.drafts), next],
-            }));
-          });
+          set((state) => ({
+            drafts: [...uniqueLandingDrafts(state.drafts), next],
+          }));
         } catch (error: unknown) {
           // persist sets memory first, then writes storage, and a refused
           // write throws out of `set` with the row already in memory. For a
@@ -3520,6 +3539,10 @@ export const useLandingDraftStore = createKeepingOneOpenDraft(
             }
           }
           throw error;
+        }
+        if (!installIsKept(input)) {
+          set({ drafts: before });
+          return false;
         }
         if (desktop)
           writeDesktopDraftRunSelection(
@@ -4638,16 +4661,17 @@ function landingDraftView(): Partial<LandingDraftStoreState> {
 function savedForAccount(owner: string): boolean {
   const { partialize, version } = useLandingDraftStore.persist.getOptions();
   try {
-    savingLandingRows(() =>
-      landingDraftStorage.setItem(
-        landingDraftKey(owner),
-        JSON.stringify({
-          state: partialize?.(useLandingDraftStore.getState()),
-          version,
-        }),
-      ),
+    landingDraftStorage.setItem(
+      landingDraftKey(owner),
+      JSON.stringify({
+        state: partialize?.(useLandingDraftStore.getState()),
+        version,
+      }),
     );
-    return true;
+    return (
+      !isWebApp() ||
+      !useLandingDraftStore.getState().drafts.some(holdsRefusedText)
+    );
   } catch {
     return false;
   }
@@ -7715,6 +7739,8 @@ function takeInLandingRow(id: string): void {
     appLogger.warn("[landing-draft] another tab's draft was not taken in", {
       error: describeLogError(error),
     });
+    // Tells the person when this tab's text is what did not fit.
+    useLandingDraftStore.setState((state) => state);
   }
 }
 
@@ -7880,9 +7906,14 @@ export function takeLaterLandingText(
     return false;
   const settings = echoedRunSettings(later.settings, existing);
   if (settings !== null) store.setDraftSettings(id, settings);
-  savingLandingRows(() => {
-    store.setDraftContent(id, later.content, later.selection);
-  });
+  store.setDraftContent(id, later.content, later.selection);
+  if (!landingDraftIsSaved(id)) {
+    // The cloud keeps it, and it is taken once there is room.
+    useLandingDraftStore.setState(({ drafts }) => ({
+      drafts: drafts.map((draft) => (draft.id === id ? existing : draft)),
+    }));
+    return false;
+  }
   draftRuntimeRegistry.applyHostDocument(
     id,
     later.content,
@@ -7953,17 +7984,22 @@ draftRuntimeRegistry.onWorkSettled(() => {
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
-    if (!isWebApp() || browserOwner === null) return;
+    if (!isWebApp()) return;
     // "Clear local data" in another tab names itself before it deletes the
     // rows. A draft kept here would write its row again.
     if (event.key === phoneDraftLifetimeKey && event.newValue !== null) {
+      unsavedByAccount.clear();
+      if (browserOwner === null) return;
       leftView = null;
       resetLandingDraftsForAccountChange();
       forgetLandingRows();
       browserLifetime = availablePhoneDraftLifetime();
       return;
     }
-    const id = landingDraftRowId(landingDraftKey(browserOwner), event.key);
+    const id =
+      browserOwner === null
+        ? null
+        : landingDraftRowId(landingDraftKey(browserOwner), event.key);
     if (id === null) return;
     keepSavedAfterEnd(id, event.newValue);
     takeInLandingRow(id);
@@ -7972,6 +8008,7 @@ if (typeof window !== "undefined") {
   window.addEventListener("pageshow", (event) => {
     if (event.persisted && isWebApp() && browserOwner !== null) {
       if (browserLifetime !== availablePhoneDraftLifetime()) {
+        unsavedByAccount.clear();
         leftView = null;
         resetLandingDraftsForAccountChange();
         forgetLandingRows();

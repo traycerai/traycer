@@ -13,7 +13,7 @@ import {
   emptyLandingDraftWorkspaceSnapshot,
   flushLandingDraftProjection,
   isOpenLandingDraft,
-  savingLandingRows,
+  landingDraftIsSaved,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import {
@@ -108,7 +108,8 @@ export function saveTypedCopy(opening: TypedOpening): boolean {
   let saved = true;
   activeCopyId = id;
   try {
-    savingLandingRows(() => writeCopy(id, typed, opening));
+    writeCopy(id, typed, opening);
+    saved = landingDraftIsSaved(id);
   } catch (error: unknown) {
     // Storage refused the row, which stays in memory: the next change of a
     // draft writes it again.

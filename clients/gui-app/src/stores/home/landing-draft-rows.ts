@@ -229,32 +229,14 @@ export class LandingDraftRows {
   }
 
   /**
-   * A computer has the text of `draft` that storage refused. The older text in
-   * the saved row is no unsent edit any more: after a reload it must give way
-   * to the computer's, and not stand against it as a change made here.
+   * A computer has a later text of draft `id`, which storage refused. The saved
+   * row goes, which takes no room: after a reload its older text would stand
+   * against the computer's as an edit made here.
    */
-  giveWay(name: string, draft: LandingDraftTab): void {
-    const { id, adoption, ownerHostId, origin, syncedGeneration } = draft;
-    const seen = this.seen.get(id);
-    if (
-      adoption.state !== "adopted" ||
-      seen === undefined ||
-      seen.row.generation <= seen.row.syncedGeneration ||
-      readEntry(name, id) !== seen.stored
-    )
-      return;
-    const row: LandingDraftRow = {
-      ...seen.row,
-      adoption,
-      ownerHostId,
-      origin,
-      generation: syncedGeneration,
-      syncedGeneration,
-      lastTouchedAt: seen.row.lastTouchedAt + 1,
-    };
-    const text = JSON.stringify(row);
-    writeEntry(name, id, row.intro !== undefined, text);
-    this.seen.set(id, { ...seen, row, stored: text });
+  dropOutdated(name: string, id: string): void {
+    if (this.seen.get(id)?.stored !== readEntry(name, id)) return;
+    for (const deviceOnly of [true, false])
+      window.localStorage.removeItem(landingDraftRowKey(name, id, deviceOnly));
   }
 
   /** `draft` as a row, when it holds text that no saved row has. */
@@ -324,7 +306,17 @@ export class LandingDraftRows {
   putBack(name: string, id: string): void {
     const seen = this.seen.get(id);
     if (seen !== undefined && readEntry(name, id) === null)
+      this.writeAgain(name, id, seen);
+  }
+
+  /** When it does not fit, the draft counts as not saved from here on. */
+  private writeAgain(name: string, id: string, seen: SeenRow): void {
+    try {
       writeEntry(name, id, seen.row.intro !== undefined, seen.stored);
+    } catch (error) {
+      this.seen.delete(id);
+      throw error;
+    }
   }
 
   /**
@@ -347,7 +339,7 @@ export class LandingDraftRows {
       return { kind: "row", ...stored };
     if (JSON.stringify(stored.row.content) !== JSON.stringify(seen.row.content))
       this.onOverwrite(stored.row);
-    writeEntry(name, id, seen.row.intro !== undefined, seen.stored);
+    this.writeAgain(name, id, seen);
     return { kind: "none" };
   }
 

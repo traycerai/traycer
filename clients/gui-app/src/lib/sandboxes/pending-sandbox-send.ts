@@ -165,6 +165,7 @@ import {
 import {
   emptyLandingDraftWorkspaceSnapshot,
   flushLandingDraftProjection,
+  landingDraftIsSaved,
   type LandingDraftWorkspaceSnapshot,
   landingDraftsUseDesktopProjection,
   useLandingDraftStore,
@@ -4019,8 +4020,7 @@ function restoreSavedPendingMessage(
   const admission = landingDraftAdmission(draftId);
   if (admission === "unavailable") return null;
   if (admission === "retired") return { kind: "none" };
-  installReturnedLandingDraft(draftId, send, destination, send.content);
-  return { kind: "landing-draft", draftId };
+  return installReturnedLandingDraft(draftId, send, destination, send.content);
 }
 
 /**
@@ -4032,7 +4032,7 @@ function installReturnedLandingDraft(
   send: PendingSandboxSend,
   destination: ReturnedSandbox | null,
   content: JsonContent,
-): void {
+): ReturnedPendingSandboxSend | null {
   const intro = parseLandingDraftIntro(send.intro);
   useLandingDraftStore.getState().installLandingDraft({
     id: draftId,
@@ -4060,6 +4060,10 @@ function installReturnedLandingDraft(
       : { sandboxSetupStage: send.sandboxSetupStage }),
     durability: "saved",
   });
+  // The message stays with its send until the draft is saved.
+  return landingDraftIsSaved(draftId)
+    ? { kind: "landing-draft", draftId }
+    : null;
 }
 
 /** Preserves an occupied task draft by putting this message in its own closed draft. */
@@ -4133,8 +4137,7 @@ function putMessageAway(
   if (recovery || readOpeningSend(pendingSandboxSendChatId(send.id)) !== null)
     return restoreSavedPendingMessage(send, destination);
   const draftId = allocateLandingDraftId();
-  installReturnedLandingDraft(draftId, send, destination, send.content);
-  return { kind: "landing-draft", draftId };
+  return installReturnedLandingDraft(draftId, send, destination, send.content);
 }
 
 /** With no opening to return to, some messages go to Drafts from any task. */

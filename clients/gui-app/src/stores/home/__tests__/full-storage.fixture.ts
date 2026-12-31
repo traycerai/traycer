@@ -14,6 +14,8 @@ import {
 } from "@/lib/drafts/__tests__/listing-draft-host";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import { landingDraftKey } from "@/lib/persist/keys";
+import { tellUnsavedDraftsChange } from "@/lib/persist/phone-draft-commits";
+import { phoneDraftLifetimeKey } from "@/lib/persist/phone-draft-lifetime";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { landingDraftRowKey } from "@/stores/home/landing-draft-rows";
@@ -99,6 +101,9 @@ export function reset(): void {
   coordinator.bindLandingAdoptionHost(null);
   coordinator.resetDraftMirrorCoordinatorForTests();
   window.localStorage.clear();
+  // As a clear of the local data does, this ends what earlier cases left.
+  window.localStorage.setItem(phoneDraftLifetimeKey, crypto.randomUUID());
+  tellUnsavedDraftsChange();
   draftRuntimeRegistry.resetForTesting();
   signIn(null);
   resetLandingDraftsForTests();

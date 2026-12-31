@@ -18,7 +18,9 @@ import {
   recordMapStoragePrefix,
 } from "@/lib/persist/keys";
 import {
+  dropRefusedTexts,
   onUnsavedDraftsChange,
+  refusedTextsOf,
   retryUnsavedDrafts,
   tellUnsavedDraftsChange,
 } from "@/lib/persist/phone-draft-commits";
@@ -186,15 +188,23 @@ export function readLeavingDrafts(): LeavingDrafts {
   const typed = leavingJournals().filter(
     (journal) => journal.unsavedBoxes().length > 0,
   );
-  const waits = typed.some(({ refused }) => refused) ? "refused" : "saving";
+  const texts = refusedTextsOf((owner) => owner === leavingOwner);
+  const waits =
+    texts.length > 0 || typed.some(({ refused }) => refused)
+      ? "refused"
+      : "saving";
   const next: LeavingDrafts = {
-    state: typed.length === 0 ? "none" : waits,
-    boxes: typed.flatMap((journal) => journal.unsavedBoxes()),
+    state: typed.length + texts.length === 0 ? "none" : waits,
+    boxes: [
+      ...typed.flatMap((journal) => journal.unsavedBoxes()),
+      ...texts.map(({ box }) => box),
+    ],
     othersUnsaved:
       leavingOwner !== null &&
-      [...journals].some(
-        ({ owner, unsaved }) => unsaved && owner !== leavingOwner,
-      ),
+      (refusedTextsOf((owner) => owner !== leavingOwner).length > 0 ||
+        [...journals].some(
+          ({ owner, unsaved }) => unsaved && owner !== leavingOwner,
+        )),
   };
   if (JSON.stringify(next) !== JSON.stringify(leavingDrafts))
     leavingDrafts = next;
@@ -204,6 +214,7 @@ export function readLeavingDrafts(): LeavingDrafts {
 /** The person who leaves chose to go on without what they typed. */
 export function discardLeavingDrafts(): void {
   for (const journal of leavingJournals()) journal.dropTypedEdits();
+  if (leavingOwner !== null) dropRefusedTexts(leavingOwner);
   tellUnsavedDraftsChange();
 }
 
@@ -240,7 +251,11 @@ export async function leavingDraftsSettled(): Promise<void> {
     journal.cancel();
     journals.delete(journal);
   }
-  await untilDrafts(() => ![...journals].some(({ unsaved }) => unsaved));
+  await untilDrafts(
+    () =>
+      refusedTextsOf(() => true).length === 0 &&
+      ![...journals].some(({ unsaved }) => unsaved),
+  );
 }
 
 /** The currently bound draft owner (`contextMetadata.userId`), or `null`. */
