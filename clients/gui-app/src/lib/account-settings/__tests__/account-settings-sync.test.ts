@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withPool } from "@/hooks/account-settings/__tests__/account-settings-surface";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   startAccountSettingsSync,
@@ -10,7 +11,11 @@ import { preferenceStorage } from "@/lib/persist/preference-storage";
 import { THEME_PRESETS } from "@/lib/theme-presets";
 import type { ThemeDefinition } from "@/lib/themes/theme-definition";
 import { THEME_LIBRARY_UNREADABLE } from "@/lib/themes/theme-library-operations";
-import { useAccountLastPickStore } from "@/stores/composer/account-last-pick-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  recordAccountLastPick,
+  useAccountLastPickStore,
+} from "@/stores/composer/account-last-pick-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { setWebApp } from "@/lib/mobile-app";
 import { useAccountSettingsSyncStore } from "@/stores/settings/account-settings-sync-store";
@@ -772,6 +777,81 @@ async function signedInUnanswered(
   sync.stop();
   cloud.offline = false;
 }
+
+/** The person picks `pick` in a message box, signed in as `accountId`. */
+function choose(accountId: string, pick: typeof PICK | typeof OTHER_PICK) {
+  withPool(true);
+  useAuthStore.setState({
+    contextMetadata: { userId: accountId, username: accountId },
+  });
+  recordAccountLastPick({
+    ...pick,
+    ultracode: false,
+    permissionMode: "supervised",
+    agentMode: "regular",
+    profileId: null,
+  });
+}
+
+/** {@link reload}, which also empties what only memory holds. */
+async function reloadPage(): Promise<void> {
+  running.splice(0)[0]?.stop();
+  useAccountLastPickStore.setState({ pick: null });
+  await reload();
+}
+
+describe("account settings: a pick the cloud does not have yet", () => {
+  afterEach(() => {
+    useAuthStore.setState({ contextMetadata: null });
+  });
+
+  it.each([
+    ["before it is sent", false],
+    ["after sending it failed", true],
+  ])("is sent after a reload %s", async (_name, sendFails) => {
+    cloud.seed({ "model.lastPick": PICK });
+    await start("a", cloud);
+    if (sendFails) cloud.offline = true;
+    choose("a", OTHER_PICK);
+    if (sendFails) await afterSendWait();
+    await reloadPage();
+    cloud.offline = false;
+
+    await start("a", cloud);
+    await afterSendWait();
+
+    expect(shownPick()).toEqual(OTHER_PICK);
+    expect(cloud.settings["model.lastPick"]).toEqual(OTHER_PICK);
+    expect(useAccountSettingsSyncStore.getState().unsent).toEqual({});
+  });
+
+  it("gives way after a restart to a later one from another device", async () => {
+    await start("a", cloud);
+    choose("a", PICK);
+    await afterSendWait();
+    cloud.seed({ "model.lastPick": OTHER_PICK });
+    await reloadPage();
+
+    await start("a", cloud);
+    await afterSendWait();
+
+    expect(shownPick()).toEqual(OTHER_PICK);
+    expect(cloud.settings["model.lastPick"]).toEqual(OTHER_PICK);
+  });
+
+  it("is never given to the next account", async () => {
+    await start("a", cloud);
+    choose("a", PICK);
+    await reloadPage();
+
+    const theirs = new StandInCloud();
+    await start("b", theirs);
+    await afterSendWait();
+
+    expect(shownPick()).toBeNull();
+    expect(theirs.merges).toEqual([]);
+  });
+});
 
 describe("account settings: the first read fails", () => {
   it.each([

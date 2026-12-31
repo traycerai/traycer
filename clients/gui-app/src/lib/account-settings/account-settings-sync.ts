@@ -73,6 +73,7 @@ function claimRecord(accountId: string): void {
     revision: 0,
     known: owner === null ? {} : here,
     agreed: {},
+    unsent: {},
     baseline: owner === null ? here : {},
   });
 }
@@ -213,6 +214,22 @@ export function startAccountSettingsSync(options: {
     }
   };
 
+  /** Takes what only the record holds and was never sent, and notes the rest. */
+  const takeUnsent = (): void => {
+    const { known, unsent } = record.getState();
+    const next: Record<string, unknown> = { ...unsent };
+    for (const { name, inMemory, read, parse } of settings) {
+      if (!inMemory) continue;
+      const local = read();
+      if (local !== null && !jsonValuesEqual(local, known[name]))
+        next[name] = local;
+      else if (Object.hasOwn(unsent, name))
+        void parse(unsent[name])?.put(isCurrent, null);
+    }
+    if (!jsonValuesEqual(next, unsent))
+      writeRecord((state) => ({ ...state, unsent: next }));
+  };
+
   /** Claims the record, and takes what the settings were before from it. */
   const ownRecord = (): void => {
     if (unfollow !== null && record.getState().accountId === accountId) return;
@@ -303,6 +320,11 @@ export function startAccountSettingsSync(options: {
       known,
       agreed,
       baseline,
+      unsent: Object.fromEntries(
+        Object.entries(record.getState().unsent).filter(
+          ([name, value]) => !jsonValuesEqual(value, known[name]),
+        ),
+      ),
     });
     return true;
   };
@@ -400,6 +422,7 @@ export function startAccountSettingsSync(options: {
     if (stopped) return;
     followRecord({});
     ownRecord();
+    takeUnsent();
     unfollow = record.subscribe((_next, previous) => {
       if (!writingRecord) followRecord(previous.known);
     });

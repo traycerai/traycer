@@ -14,6 +14,7 @@ import {
 } from "@/lib/themes/theme-definition";
 import { THEME_LIBRARY_UNREADABLE } from "@/lib/themes/theme-library-operations";
 import {
+  LAST_PICK_SETTING,
   runPickSchema,
   useAccountLastPickStore,
 } from "@/stores/composer/account-last-pick-store";
@@ -281,7 +282,7 @@ const FIXED_SETTINGS: readonly AccountSetting[] = [
     },
   }),
   accountSetting({
-    name: "model.lastPick",
+    name: LAST_PICK_SETTING,
     schema: runPickSchema,
     initial: null,
     inMemory: true,

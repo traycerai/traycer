@@ -31,6 +31,11 @@ interface AccountSettingsRecord {
    * in: a difference from it is this person's change, also after a restart.
    */
   readonly baseline: Readonly<Record<string, unknown>>;
+  /**
+   * What the person chose for a setting that no store of its own saves, until
+   * the cloud has it. A restart takes it from here.
+   */
+  readonly unsent: Readonly<Record<string, unknown>>;
 }
 
 export const ACCOUNT_SETTINGS_PERSIST_KEY = persistKey(
@@ -43,6 +48,7 @@ const NOBODY: AccountSettingsRecord = {
   known: {},
   agreed: {},
   baseline: {},
+  unsent: {},
 };
 
 export const useAccountSettingsSyncStore = create<AccountSettingsRecord>()(
