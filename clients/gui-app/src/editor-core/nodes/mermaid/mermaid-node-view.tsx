@@ -92,6 +92,7 @@ function scheduleDiagram(draw: () => void, saved: boolean): () => void {
 }
 
 interface RenderState {
+  readonly code: string;
   readonly status: "idle" | "pending" | "ready" | "error";
   readonly svg: string;
   readonly error: string;
@@ -361,20 +362,18 @@ export function MermaidPreview({
   readonly children: ReactNode;
 }) {
   const [render, setRender] = useState<RenderState>({
+    code: "",
     status: "idle",
     svg: "",
     error: "",
   });
   // A peer edit and a completed draw can land in the same React render,
   // before effect cleanup invalidates the draw. Only commit a matching result.
-  const [completed, setCompleted] = useState<{
-    code: string;
-    result: RenderState;
-  } | null>(null);
+  const [completed, setCompleted] = useState<RenderState | null>(null);
   if (completed !== null) {
     setCompleted(null);
     if (completed.code === activeCode) {
-      setRender(completed.result);
+      setRender(completed);
     }
   }
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
@@ -394,7 +393,7 @@ export function MermaidPreview({
     // A theme change can supersede a staged draw with the same source.
     setCompleted(null);
     if (code.trim().length === 0) {
-      setRender({ status: "idle", svg: "", error: "" });
+      setRender({ code, status: "idle", svg: "", error: "" });
       return;
     }
     setRender((prev) => ({ ...prev, status: "pending" }));
@@ -404,7 +403,7 @@ export function MermaidPreview({
         if (token === renderTokenRef.current) {
           const { svg } = await renderMermaidSvg(code);
           if (token === renderTokenRef.current) {
-            setCompleted({ code, result: { status: "ready", svg, error: "" } });
+            setCompleted({ code, status: "ready", svg, error: "" });
           }
         }
       } catch (err) {
@@ -412,7 +411,9 @@ export function MermaidPreview({
         const message = deriveMermaidErrorMessage(err);
         setCompleted({
           code,
-          result: { status: "error", svg: "", error: message },
+          status: "error",
+          svg: "",
+          error: message,
         });
       }
     })();
@@ -460,10 +461,11 @@ export function MermaidPreview({
     });
   }, [activeCode]);
 
+  const canExport = render.status === "ready" && render.code === activeCode;
   const { downloadMermaidPng, shareMermaidPng, isDownloading } =
     useMermaidPngDownload({
       svg: render.svg,
-      enabled: render.status === "ready",
+      enabled: canExport,
     });
 
   const ariaLabel = useMemo(
@@ -488,7 +490,7 @@ export function MermaidPreview({
           onCopyCode={handleCopy}
           onDownloadPng={downloadMermaidPng}
           onSharePng={shareMermaidPng}
-          downloadDisabled={render.status !== "ready" || isDownloading}
+          downloadDisabled={!canExport || isDownloading}
         />
       </EditorOverlayPortal>
 
@@ -544,7 +546,7 @@ export function MermaidPreview({
           onCopyCode={handleCopy}
           onDownloadPng={downloadMermaidPng}
           onSharePng={shareMermaidPng}
-          downloadDisabled={render.status !== "ready" || isDownloading}
+          downloadDisabled={!canExport || isDownloading}
         />
       </EditorOverlayPortal>
 

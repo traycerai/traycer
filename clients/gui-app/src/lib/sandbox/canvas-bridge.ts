@@ -42,12 +42,12 @@ export interface CanvasPageError {
   readonly message: string;
   readonly stack: string | null;
 }
-/** What names an element in its page's file. */
-export type CanvasFileLocator =
+/** What names one element, wherever the page's own scripts put it. */
+export type CanvasElementName =
   | { readonly marker: number }
   | { readonly tid: string };
 export type CanvasElementLocator =
-  | CanvasFileLocator
+  | CanvasElementName
   | { readonly selector: string };
 /** What the app asks an element's page for it by, once it was picked. */
 export interface CanvasPick {
@@ -57,7 +57,7 @@ export interface CanvasPick {
    * What names it in its page's file, for the page loaded anew. `null` where
    * that can be another element by now, as a selector always can.
    */
-  readonly inFile: CanvasFileLocator | null;
+  readonly inFile: CanvasElementName | null;
   readonly tagName: string;
 }
 export type CanvasMode = "edit" | "play";
@@ -72,7 +72,9 @@ export type CanvasMode = "edit" | "play";
 export type CanvasPageActivity =
   | { readonly kind: "hover"; readonly element: CanvasElement | null }
   | { readonly kind: "pick"; readonly x: number; readonly y: number }
-  | { readonly kind: "layout" };
+  | { readonly kind: "layout" }
+  /** Whether any of the element whose sight it watches is to be seen. */
+  | { readonly kind: "sight" };
 
 /** The browser annotation's curated set plus border, padding and margin shorthand (cap 48). */
 export const CANVAS_STYLE_PROPERTIES = [
@@ -207,8 +209,16 @@ export function parseCanvasScroll(value: unknown): CanvasScroll | null {
       }),
   };
 }
+export interface CanvasElementBox extends CanvasBox {
+  /**
+   * Drawn there, with none of it to see, as in a list scrolled past it. Said only
+   * of an element whose sight the page watches, once its browser has seen it.
+   */
+  readonly isCutOff: boolean;
+}
+
 /** Where a page has an element, or that it does not draw it, or has none. */
-export type CanvasElementPlace = CanvasBox | "not-drawn" | "not-there";
+export type CanvasElementPlace = CanvasElementBox | "not-drawn" | "not-there";
 
 export function parseCanvasBox(value: unknown): CanvasBox | null {
   if (!canvasRecord(value)) return null;
@@ -375,6 +385,7 @@ export function parseCanvasPageActivity(
   params: Record<string, unknown>,
 ): CanvasPageActivity | null {
   if (method === "traycer/canvas/layout") return { kind: "layout" };
+  if (method === "traycer/canvas/sight") return { kind: "sight" };
   if (method === "traycer/canvas/pick")
     return coordinate(params.x) && coordinate(params.y)
       ? { kind: "pick", x: params.x, y: params.y }

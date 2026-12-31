@@ -335,6 +335,7 @@ export function MembersView(props: {
   const peopleCount = acceptedPeopleCount(members);
   const pendingCount = pendingInviteCount(members);
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteKey, setInviteKey] = useState(0);
   const [removeTarget, setRemoveTarget] = useState<PendingRemove | null>(null);
   const [removeRefusal, setRemoveRefusal] = useState<string | null>(null);
   const [demotion, setDemotion] = useState<PendingDemotion | null>(null);
@@ -400,6 +401,7 @@ export function MembersView(props: {
   };
 
   const openInvite = (): void => {
+    setInviteKey((key) => key + 1);
     setInviteOpen(true);
   };
 
@@ -537,6 +539,7 @@ export function MembersView(props: {
         />
       ) : null}
       <InviteDialog
+        key={inviteKey}
         open={inviteOpen}
         teamName={teamName}
         busy={invitePending}

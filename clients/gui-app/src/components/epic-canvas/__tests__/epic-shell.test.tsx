@@ -1,3 +1,5 @@
+import { moveComputer } from "./computer-move-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -326,9 +328,9 @@ function shell(queryClient: QueryClient) {
  */
 function renderShellWithPresentation(
   queryClient: QueryClient,
-  presentation: EpicSessionPresentation,
+  initial: EpicSessionPresentation,
 ) {
-  return render(
+  const shell = (presentation: EpicSessionPresentation) => (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
@@ -339,8 +341,11 @@ function renderShellWithPresentation(
           </EpicSessionPresentationContext.Provider>
         </TestEpicSessionTab>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(shell(initial));
+  return (presentation: EpicSessionPresentation) =>
+    view.rerender(shell(presentation));
 }
 
 function buildPresentation(state: {
@@ -826,6 +831,260 @@ describe("<EpicShell />", () => {
     // call site), so the gate stays resolved through both and the body below
     // still has a session to render.
 
+    it("shows one refusal when a move is followed by the task handoff deadline", async () => {
+      const previous = useAuthStore.getState().contextMetadata;
+      useAuthStore.setState({
+        contextMetadata: { userId: "owner-1", username: "Owner" },
+      });
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      try {
+        const driver = installControlledFactory();
+        const repoint = renderShellWithPresentation(
+          client,
+          buildPresentation({
+            kind: "ready",
+            targetHostId: "host-test",
+            originalHostId: null,
+          }),
+        );
+        await serveEpic(driver, "Task on Atlas");
+        await waitForSessionReady();
+        const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+        if (!handle) throw new Error("Task did not open");
+        const finish = moveComputer("host-test", "owner-1", "team");
+        act(() =>
+          handle.store.setState({ hostTransportStatus: "reconnecting" }),
+        );
+        finish();
+        expect(screen.getByText("Moving to Orchard…")).toBeTruthy();
+        act(() =>
+          handle.store.setState({
+            snapshotFetchError: {
+              code: "FORBIDDEN",
+              message: "old task id",
+              upgradeGuidance: null,
+            },
+            hostTransportStatus: "closed",
+            snapshotLoaded: false,
+          }),
+        );
+        const refusal = screen.getByText(
+          "You no longer have access to this task.",
+        );
+        repoint(
+          buildPresentation({
+            kind: "failed",
+            targetHostId: null,
+            originalHostId: "host-test",
+          }),
+        );
+        expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+        expect(
+          screen.getByText("You no longer have access to this task."),
+        ).toBe(refusal);
+        const back = moveComputer("host-test", "owner-1", "personal");
+        back();
+        expect(
+          screen.queryByText("You no longer have access to this task."),
+        ).toBeNull();
+        act(() => {
+          driver.serve(laneTask({ title: "Returned task" }));
+        });
+        expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+        expect(screen.queryByText("Moving to Personal…")).toBeNull();
+        expect(
+          screen.getByTestId("tile-canvas-stub").closest("[inert]"),
+        ).toBeNull();
+      } finally {
+        cleanup();
+        useAuthStore.setState({ contextMetadata: previous });
+        client.clear();
+      }
+    });
+
+    it.each(["failed", "ready"] as const)(
+      "offers read-only Retry after a minute without a new task answer (%s)",
+      async (kind) => {
+        const previous = useAuthStore.getState().contextMetadata;
+        useAuthStore.setState({
+          contextMetadata: { userId: "owner-1", username: "Owner" },
+        });
+        const client = new QueryClient({
+          defaultOptions: { queries: { retry: false } },
+        });
+        try {
+          const driver = installControlledFactory();
+          const presentation = buildPresentation({
+            kind,
+            targetHostId: "host-test",
+            originalHostId: null,
+          });
+          renderShellWithPresentation(client, presentation);
+          await serveEpic(driver, "Task on Atlas");
+          await waitForSessionReady();
+          const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+          if (!handle) throw new Error("Task did not open");
+          vi.useFakeTimers();
+          act(() =>
+            handle.store.setState({
+              hostTransportStatus: "closed",
+              snapshotLoaded: false,
+              snapshotFetchError:
+                kind === "failed"
+                  ? {
+                      code: "FORBIDDEN",
+                      message: "Old refusal",
+                      upgradeGuidance: null,
+                    }
+                  : null,
+            }),
+          );
+          const back = moveComputer("host-test", "owner-1", "personal");
+          act(() => {
+            vi.advanceTimersByTime(2000);
+          });
+          back();
+          act(() => {
+            vi.advanceTimersByTime(57999);
+          });
+          expect(screen.getByText("Moving to Personal…")).toBeTruthy();
+          expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+          act(() => {
+            vi.advanceTimersByTime(1);
+          });
+          expect(screen.queryByText("Moving to Personal…")).toBeNull();
+          expect(
+            screen.queryByText("You no longer have access to this task."),
+          ).toBeNull();
+          expect(screen.getByTestId("epic-repoint-failure")).toBeTruthy();
+          expect(
+            screen.getByTestId("tile-canvas-stub").closest("[inert]"),
+          ).not.toBeNull();
+          fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+          expect(presentation.retry).toHaveBeenCalledOnce();
+          act(() => {
+            driver.serve(laneTask({ title: "Returned task" }));
+          });
+          expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+          expect(
+            screen.getByTestId("tile-canvas-stub").closest("[inert]"),
+          ).toBeNull();
+        } finally {
+          cleanup();
+          vi.useRealTimers();
+          useAuthStore.setState({ contextMetadata: previous });
+          client.clear();
+        }
+      },
+    );
+
+    it("does not replay the previous task refusal while the returning computer reconnects", async () => {
+      const previous = useAuthStore.getState().contextMetadata;
+      useAuthStore.setState({
+        contextMetadata: { userId: "owner-1", username: "Owner" },
+      });
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      try {
+        const driver = installControlledFactory();
+        renderShellWithPresentation(
+          client,
+          buildPresentation({
+            kind: "ready",
+            targetHostId: "host-test",
+            originalHostId: null,
+          }),
+        );
+        await serveEpic(driver, "Task on Atlas");
+        await waitForSessionReady();
+        const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+        if (!handle) throw new Error("Task did not open");
+        act(() =>
+          handle.store.setState({
+            snapshotFetchError: {
+              code: "FORBIDDEN",
+              message: "Old refusal",
+              upgradeGuidance: null,
+            },
+            hostTransportStatus: "closed",
+            snapshotLoaded: false,
+          }),
+        );
+        const finish = moveComputer("host-test", "owner-1", "personal");
+        finish();
+        expect(screen.getByText("Moving to Personal…")).toBeTruthy();
+        expect(screen.queryByText("Old refusal")).toBeNull();
+        act(() =>
+          handle.store.setState({
+            snapshotFetchError: null,
+            hostTransportStatus: "reconnecting",
+          }),
+        );
+        expect(screen.getByText("Moving to Personal…")).toBeTruthy();
+        act(() => {
+          driver.serve(laneTask({ title: "Returned task" }));
+        });
+        expect(screen.queryByText("Moving to Personal…")).toBeNull();
+        expect(
+          screen.getByTestId("tile-canvas-stub").closest("[inert]"),
+        ).toBeNull();
+      } finally {
+        cleanup();
+        useAuthStore.setState({ contextMetadata: previous });
+        client.clear();
+      }
+    });
+
+    it("holds a loaded task across the missing-host failure while its computer moves", async () => {
+      const previous = useAuthStore.getState().contextMetadata;
+      useAuthStore.setState({
+        contextMetadata: { userId: "owner-1", username: "Owner" },
+      });
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      try {
+        const driver = installControlledFactory();
+        const repoint = renderShellWithPresentation(
+          client,
+          buildPresentation({
+            kind: "ready",
+            targetHostId: "host-test",
+            originalHostId: null,
+          }),
+        );
+        await serveEpic(driver, "Task on Atlas");
+        await waitForSessionReady();
+        const canvas = screen.getByTestId("tile-canvas-stub");
+        const finish = moveComputer("host-test", "owner-1", "team");
+        repoint(
+          buildPresentation({
+            kind: "failed",
+            targetHostId: null,
+            originalHostId: "host-test",
+          }),
+        );
+        expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+        expect(screen.getByText("Moving to Orchard…")).toBeTruthy();
+        expect(screen.getByTestId("tile-canvas-stub")).toBe(canvas);
+        expect(canvas.closest("[inert]")).not.toBeNull();
+        finish();
+        // The pre-move open snapshot is still on screen. Only a new answer
+        // from this task can end the hold after placement.
+        expect(screen.getByText("Moving to Orchard…")).toBeTruthy();
+        expect(screen.queryByTestId("epic-repoint-failure")).toBeNull();
+        expect(screen.getByTestId("tile-canvas-stub")).toBe(canvas);
+      } finally {
+        cleanup();
+        useAuthStore.setState({ contextMetadata: previous });
+        client.clear();
+      }
+    });
+
     it("positive control: a `ready` presentation renders the canvas with no failure card - proves the harness reaches the gate's resolved arm and can render a canvas at all", async () => {
       installControlledFactory();
       const queryClient = new QueryClient({
@@ -1038,6 +1297,51 @@ describe("<EpicShell />", () => {
         </QueryClientProvider>
       );
     }
+
+    it.each(["silence", "new failure"] as const)(
+      "restores Retry without a session after a move (%s)",
+      (outcome) => {
+        const previous = useAuthStore.getState().contextMetadata;
+        useAuthStore.setState({
+          contextMetadata: { userId: "owner-1", username: "Owner" },
+        });
+        const client = new QueryClient();
+        const failed = () =>
+          buildPresentation({
+            kind: "failed",
+            targetHostId: "host-b",
+            originalHostId: null,
+          });
+        const initial = failed();
+        vi.useFakeTimers();
+        try {
+          const view = render(renderRestored(initial, client, false));
+          expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+          const finish = moveComputer("host-b", "owner-1", "personal");
+          finish();
+          act(() => {
+            vi.advanceTimersByTime(59_999);
+          });
+          expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+          const current = outcome === "silence" ? initial : failed();
+          if (outcome === "silence") {
+            act(() => {
+              vi.advanceTimersByTime(1);
+            });
+          } else {
+            view.rerender(renderRestored(current, client, false));
+          }
+          fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+          expect(current.retry).toHaveBeenCalledOnce();
+          expect(screen.queryByTestId("live-body")).toBeNull();
+        } finally {
+          cleanup();
+          vi.useRealTimers();
+          useAuthStore.setState({ contextMetadata: previous });
+          client.clear();
+        }
+      },
+    );
 
     it.each([
       { kind: "establishing" as const, targetHostId: null, card: false },

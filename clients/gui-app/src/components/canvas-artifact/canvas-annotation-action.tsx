@@ -88,6 +88,7 @@ export function CanvasAnnotationAction(props: {
           record: annotation,
           captureRect: props.captureRect,
           drawing: props.drawing,
+          guard: null,
           awaitPickerClosed: menuClosed.awaitClosed,
         });
         return null;
@@ -97,6 +98,7 @@ export function CanvasAnnotationAction(props: {
         record: annotation,
         captureRect: props.captureRect,
         drawing: props.drawing,
+        guard: null,
         awaitPickerClosed: menuClosed.awaitClosed,
       });
       if (record === null) return null;

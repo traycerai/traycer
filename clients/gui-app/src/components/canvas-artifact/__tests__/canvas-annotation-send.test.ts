@@ -1,12 +1,4 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type Mock,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import {
@@ -35,7 +27,7 @@ import {
   drawingOf,
   mountedTestBoard,
   realBridge,
-  realBridgePosting,
+  recordingBridge,
   type MountedTestBoard,
 } from "./canvas-edit-test-support";
 
@@ -113,6 +105,7 @@ function press(mounted: MountedTestBoard): CanvasAnnotationCapture {
       showsWell: () => canvasSelectionShowsWell(mounted.frame, box),
       draw: () => drawPickedElement(() => mounted, SCRIPT_MADE),
     },
+    guard: null,
     awaitPickerClosed: () => Promise.resolve(),
   };
 }
@@ -189,22 +182,21 @@ afterEach(() => {
 
 describe("a send with a window to photograph", () => {
   it("asks its page nothing where the element shows well", async () => {
-    const posted: Mock<(message: unknown) => void> = vi.fn();
-    const bridge = realBridgePosting(posted);
+    const { bridge, posted } = recordingBridge();
     bridge.receive({
       jsonrpc: "2.0",
       method: "traycer/notifications/document-ready",
       params: { nonce: "n", height: 360 },
     });
     // What the app says to every page as it proves itself is not of a send.
-    posted.mockReset();
+    const saidToEveryPage = posted.length;
     const mounted = mountedTestBoard(bridge);
     // A drawing asked for would be posted too.
     mounted.draw.mockRestore();
 
     await send(press(mounted));
 
-    expect(posted).not.toHaveBeenCalled();
+    expect(posted).toHaveLength(saidToEveryPage);
     expect(captureRegion).toHaveBeenCalledExactlyOnceWith(PICKED_RECT);
   });
 

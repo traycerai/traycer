@@ -18,6 +18,7 @@ import type {
 import { TracyGlyph } from "@/components/bots/tracy-glyph";
 import { TaskIcon } from "@/components/epics/task-icon";
 import { MaterialFileIcon } from "@/components/material-file-icon";
+import { CloudChatMark } from "@/components/task-bots/cloud-chat-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useAssistantTaskOwnership } from "@/hooks/epic/use-is-assistant-task";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
@@ -167,7 +168,15 @@ function ChatMentionIcon(props: {
     <TaskChatMark
       chat={{ chatId: props.chatId, ownerUserId: null, hostId: null }}
       className={props.className}
-      fallback={glyph}
+      fallback={
+        <CloudChatMark
+          epicId={props.epicId}
+          chatId={props.chatId}
+          className={props.className}
+          mascotSize="xs"
+          fallback={glyph}
+        />
+      }
     />
   );
 }

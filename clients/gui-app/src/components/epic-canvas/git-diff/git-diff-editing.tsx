@@ -432,8 +432,6 @@ export function useGitDiffEditing(
     onSaveShortcut: fileSession.flush,
   });
 
-  const hydratedOldFile = hydration?.oldFile;
-  const hydratedNewFile = hydration?.newFile;
   const editRuntime = fileSession.runtime;
   // Captures the seed `newFile.contents` exactly once per `hydration` object
   // identity, as a render-phase state adjustment (React's documented
@@ -460,20 +458,18 @@ export function useGitDiffEditing(
     editSeed,
   );
   if (capturedEditSeed !== null) setEditSeed(capturedEditSeed);
+  // A write conflict recaptures the seed. Replacing identical files would
+  // reattach the editor and steal focus from the conflict menu in another tile.
+  const seedContent =
+    editSeed?.hydration === hydration ? editSeed.content : undefined;
   const editableFiles = useMemo<EditableDiffFiles | null>(() => {
-    if (hydration === null || hydratedNewFile === undefined) return null;
-    // Activation hasn't attached a runtime yet (the capture above hasn't run
-    // for this cycle) - use the disk baseline for now; the re-render once it
-    // attaches picks up the captured seed instead.
-    const seedContent =
-      editSeed !== null && editSeed.hydration === hydration
-        ? editSeed.content
-        : hydratedNewFile.contents;
+    if (hydration === null) return null;
+    const { oldFile, newFile } = hydration;
     return {
-      oldFile: hydratedOldFile ?? null,
-      newFile: { ...hydratedNewFile, contents: seedContent },
+      oldFile,
+      newFile: { ...newFile, contents: seedContent ?? newFile.contents },
     };
-  }, [editSeed, hydration, hydratedNewFile, hydratedOldFile]);
+  }, [hydration, seedContent]);
 
   const conflictDiskContent = fileSession.state?.conflict?.diskContent ?? null;
   const readLatestDisk = useCallback(async (): Promise<string> => {

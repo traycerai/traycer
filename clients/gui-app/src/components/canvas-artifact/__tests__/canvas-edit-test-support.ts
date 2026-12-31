@@ -10,7 +10,11 @@ import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { SendToMenuClosed } from "@/components/task-bots/use-send-to-menu-closed";
 import type { SandboxServedPages } from "@/lib/sandbox/bridge-host";
-import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
+import type {
+  CanvasBox,
+  CanvasElement,
+  CanvasElementBox,
+} from "@/lib/sandbox/canvas-bridge";
 import {
   CanvasFrameRegistry,
   type CanvasCommentView,
@@ -201,6 +205,11 @@ export function canvasCommentView(
   };
 }
 
+/** What a page answers of an element it has at `box`, with it all there to see. */
+export function placeInView(box: CanvasBox): CanvasElementBox {
+  return { ...box, isCutOff: false };
+}
+
 export function textSelection(
   range: { readonly start: number; readonly end: number } | null,
   elementOverrides: Partial<CanvasElement>,
@@ -300,11 +309,14 @@ export function realBridge(): SandboxBridgeHost {
   return createRealBridge(null, () => undefined);
 }
 
-/** A real bridge whose test hears all that it posts to its page. */
-export function realBridgePosting(
-  post: (message: unknown) => void,
-): SandboxBridgeHost {
-  return createRealBridge(null, post);
+/** A real single-document bridge that keeps what it posts to its page. */
+export function recordingBridge(): {
+  readonly bridge: SandboxBridgeHost;
+  readonly posted: readonly unknown[];
+} {
+  const posted: unknown[] = [];
+  const bridge = createRealBridge(null, (message) => posted.push(message));
+  return { bridge, posted };
 }
 
 /** A real multi-page bridge for tests that exercise served-document changes. */

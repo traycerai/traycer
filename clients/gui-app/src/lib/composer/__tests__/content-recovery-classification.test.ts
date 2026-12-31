@@ -1414,6 +1414,13 @@ describe("content recovery classification", () => {
       readonly doc: JsonContent;
     }> = [
       {
+        label: "a leading chip followed by punctuation",
+        doc: {
+          type: "doc",
+          content: [inParagraph(CHIP, { type: "text", text: ", please" })],
+        },
+      },
+      {
         label: "a bare leading chip",
         doc: { type: "doc", content: [inParagraph(CHIP)] },
       },

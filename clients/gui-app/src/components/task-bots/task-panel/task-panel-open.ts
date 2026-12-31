@@ -355,7 +355,7 @@ export function openTaskChat(
   if (role === null) return null;
   if (role === "bot") {
     const bot = taskChatRowOf(chat, state.chatRecordStarters);
-    return openBotTab(taskId, bot, handle.hostId, null);
+    return openBotTab(taskId, bot, handle.hostId, mobileTarget);
   }
   return openTaskChatInPane(
     {

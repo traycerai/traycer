@@ -286,7 +286,7 @@ export function createAnnotationTargetPicker(input: {
       let next = current;
       if (event.key === "ArrowDown") next = (current + 1) % options.length;
       else if (event.key === "ArrowUp") {
-        next = (current - 1 + options.length) % options.length;
+        next = current <= 0 ? options.length - 1 : current - 1;
       } else if (event.key === "Home") next = 0;
       else if (event.key === "End") next = options.length - 1;
       else return;

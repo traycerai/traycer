@@ -236,6 +236,7 @@ export function OpeningTranscript(props: {
                   inert
                 >
                   <ChatTurnMinimap
+                    picture={null}
                     rows={rows}
                     listStartRef={listStartRef}
                     transcriptWindow={null}

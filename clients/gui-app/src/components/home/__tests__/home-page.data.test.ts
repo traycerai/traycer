@@ -377,6 +377,21 @@ describe("home-page history helpers", () => {
     expect(historyWorktreeSearchEpicIds("task-hist", [])).toEqual([]);
   });
 
+  it("matches a pasted Windows path but ignores plain ancestor names", () => {
+    const worktreePath = "C:\\repo\\feature";
+    const worktrees = [
+      {
+        ...worktreeWithPullRequests({ prNumber: null, submodulePrNumbers: [] }),
+        worktreePath,
+        owners: [worktreeOwner("epic-a")],
+      },
+    ];
+    expect(historyWorktreeSearchEpicIds(worktreePath, worktrees)).toEqual([
+      "epic-a",
+    ]);
+    expect(historyWorktreeSearchEpicIds("repo", worktrees)).toEqual([]);
+  });
+
   it("parses PR-shaped queries and collects owner epic ids by PR number", () => {
     expect(historyPullRequestQueryNumber("84")).toBe(84);
     expect(historyPullRequestQueryNumber("#84")).toBe(84);

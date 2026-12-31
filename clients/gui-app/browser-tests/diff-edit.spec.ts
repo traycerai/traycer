@@ -84,6 +84,12 @@ async function expandTrailingContext(page: Page): Promise<void> {
   ).toBeAttached();
 }
 
+async function reexpandAfterUseDisk(page: Page): Promise<void> {
+  // Detaching the editor leaves the expanded rows until the patch redraws.
+  await expect(lineThirty(page)).toHaveCount(0);
+  await expandTrailingContext(page);
+}
+
 /** The editable line's click point: 120px in, or the middle of a narrower line. */
 async function lineClickPoint(page: Page): Promise<Point> {
   await page.evaluate((selector) => {
@@ -776,10 +782,8 @@ for (const kind of ["expanded", "untracked"]) {
     await expect(
       diffRoot(page).locator('[contenteditable="true"]'),
     ).toHaveCount(0);
-    if ((await lineThirty(page).count()) === 0)
-      await expandTrailingContext(page);
-    const point = await lineClickPoint(page);
-    await page.mouse.click(point.x, point.y);
+    if (kind === "expanded") await reexpandAfterUseDisk(page);
+    await lineThirty(page).click({ position: { x: 120, y: 8 } });
     await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
     const { character } = await lineCaret(page);
     const text = disk.split("\n")[29];
@@ -878,15 +882,21 @@ test("Use disk from a second tile retires the editor holding the discarded draft
     .locator("#second")
     .getByRole("button", { name: "Conflict" })
     .click();
-  await page
+  const useDisk = page
     .getByRole("dialog")
-    .getByRole("button", { name: "Use disk", exact: true })
-    .click();
+    .getByRole("button", { name: "Use disk", exact: true });
+  await expect(useDisk).toBeVisible();
+  // Start a shared file read without an outside pointer press dismissing the menu.
+  const peer = page.locator("#peer diffs-container");
+  await peer.locator(TRAILING_EXPANDER).first().dispatchEvent("click");
+  await expect(peer.locator(LINE_30)).toHaveText("const outside30 = 30;");
+  await useDisk.click();
+  expect(await state.getAttribute("data-attach-count")).toBe("1");
   await expect(state).toHaveAttribute("data-status", "clean");
   await expect(diffRoot(page).locator('[contenteditable="true"]')).toHaveCount(
     0,
   );
-  if ((await lineThirty(page).count()) === 0) await expandTrailingContext(page);
+  await reexpandAfterUseDisk(page);
   await lineThirty(page).click({ position: { x: 1, y: 8 } });
   await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
   await page.keyboard.type("h");

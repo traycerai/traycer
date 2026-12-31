@@ -552,6 +552,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
     // What is no element of a page: the window is photographed.
     const onScreen = {
       drawing: drawingMod.NO_DRAWING,
+      guard: null,
       captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
     };
     const captureBytes = pngBytes(77);

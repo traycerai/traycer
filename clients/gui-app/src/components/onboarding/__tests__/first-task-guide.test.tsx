@@ -1,3 +1,4 @@
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
 import { useState, type ReactNode } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import {
@@ -728,6 +729,31 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
           false,
         );
       },
+    );
+  });
+
+  it("waits for the moving computer before offering Getting started", async () => {
+    computerWithStatus(environmentStatusFixture({}));
+    const finish = moveComputer("old", "user-1", "team");
+    vi.useFakeTimers();
+    try {
+      const { queryClient } = mountGuide();
+      await act(() => queryClient.refetchQueries());
+      await advanceSonnerClock(8_001);
+      expect(queryClient.isFetching()).toBe(0);
+      expect(toastState).not.toHaveBeenCalledWith(
+        "Getting started",
+        expect.anything(),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+    finish();
+    await waitFor(() =>
+      expect(toastState).toHaveBeenCalledWith(
+        "Getting started",
+        expect.anything(),
+      ),
     );
   });
 

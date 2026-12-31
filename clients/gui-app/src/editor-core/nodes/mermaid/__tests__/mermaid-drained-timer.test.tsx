@@ -287,9 +287,12 @@ it("keeps a finished picture through the debounce and shows the spinner while re
   try {
     await act(() => vi.advanceTimersByTimeAsync(16));
     const picture = view.getByText("first");
+    const download = () => view.getByRole("button", { name: "Download PNG" });
+    expect(download().hasAttribute("disabled")).toBe(false);
     act(() => node.setAttribute("code", "graph TD; A-->C"));
     await act(() => vi.advanceTimersByTimeAsync(499));
     expect(view.queryByText("first")).toBe(picture);
+    expect(download().hasAttribute("disabled")).toBe(true);
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(draw).toHaveBeenLastCalledWith("graph TD; A-->C");
     expect(view.queryByText("first")).toBeNull();
@@ -301,6 +304,7 @@ it("keeps a finished picture through the debounce and shows the spinner while re
       await pending.promise;
     });
     expect(view.queryByText("second")).not.toBeNull();
+    expect(download().hasAttribute("disabled")).toBe(false);
   } finally {
     view.unmount();
     hook.unmount();

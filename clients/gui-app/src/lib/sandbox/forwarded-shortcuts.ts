@@ -28,7 +28,7 @@ const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
  */
 const CANDIDATE_CODES: readonly string[] = [
   ...[...LETTERS].map((letter) => `Key${letter}`),
-  ...[..."0123456789"].map((digit) => `Digit${digit}`),
+  ...[..."0123456789"].flatMap((digit) => [`Digit${digit}`, `Numpad${digit}`]),
   "Comma",
   "Period",
   "Slash",
@@ -56,10 +56,6 @@ const CANDIDATE_CODES: readonly string[] = [
   "PageDown",
   ...Array.from({ length: 12 }, (_, index) => `F${index + 1}`),
 ];
-
-function codeForKey(key: string): string | null {
-  return CANDIDATE_CODES.find((code) => normalizeCode(code) === key) ?? null;
-}
 
 /**
  * Close tab and the find keys are forwarded on top of the shared rows. A
@@ -97,17 +93,15 @@ export function sandboxForwardedShortcuts(
   return tokens.flatMap((token): ForwardedShortcut[] => {
     const parts = parseChordString(token);
     if (parts === null) return [];
-    const code = codeForKey(parts.key);
-    if (code === null) return [];
-    return [
-      {
-        code,
-        ctrl: parts.ctrl || (parts.mod && !mac),
-        meta: parts.mod && mac,
-        alt: parts.alt,
-        shift: parts.shift,
-      },
-    ];
+    return CANDIDATE_CODES.filter(
+      (code) => normalizeCode(code) === parts.key,
+    ).map((code) => ({
+      code,
+      ctrl: parts.ctrl || (parts.mod && !mac),
+      meta: parts.mod && mac,
+      alt: parts.alt,
+      shift: parts.shift,
+    }));
   });
 }
 
