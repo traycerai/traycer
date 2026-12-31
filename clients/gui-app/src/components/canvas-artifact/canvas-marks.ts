@@ -11,11 +11,8 @@ import {
 import { isInkNote, noteDimensions, type PlacedNote } from "./canvas-model";
 import { clipCanvasBox } from "./canvas-selection-geometry";
 
-/** How far a mark can show past its box or its words: a note's `shadow-sm`. */
-const REACH = 4;
-
-/** Further than anything on a canvas. */
-const FAR = 10_000_000;
+/** How far past its box a note's `shadow-sm` can show. */
+const SHADOW_REACH = 4;
 
 /** The longest edge of the unseen picture that the marks are painted into. */
 const LONGEST_EDGE = 1000;
@@ -28,14 +25,51 @@ const grown = (box: CanvasBox, by: number): CanvasBox => ({
 });
 
 /**
+ * How far letters can paint past the line that they are set on, which says only
+ * how the font lays them out: accents and tails go above and below it. They count
+ * from its nearest edge, as the line they stand on is somewhere between the two.
+ * To the sides each letter counts, as a line can begin and end with any.
+ */
+function inkPastLine(
+  context: OffscreenCanvasRenderingContext2D,
+  words: Element,
+): { readonly aside: number; readonly above: number; readonly below: number } {
+  const { fontStyle, fontWeight, fontSize, fontFamily } =
+    window.getComputedStyle(words);
+  context.font = `${fontStyle} ${fontWeight} ${fontSize} ${fontFamily}`;
+  const text = words.textContent;
+  const whole = context.measureText(text);
+  const letters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  let aside = 0;
+  for (const letter of new Set(
+    Array.from(letters.segment(text), ({ segment }) => segment),
+  )) {
+    const ink = context.measureText(letter);
+    aside = Math.max(
+      aside,
+      ink.actualBoundingBoxLeft,
+      ink.actualBoundingBoxRight - ink.width,
+    );
+  }
+  return {
+    aside,
+    above: Math.max(0, whole.actualBoundingBoxAscent),
+    below: Math.max(0, whole.actualBoundingBoxDescent),
+  };
+}
+
+/**
  * What a mark that is no line covers, by where the canvas has it laid out: words
  * can hang out of their box, and how they are set is for the whole app to say.
+ * `null` where it has no lines of it, as on a page that is not on show, or in a
+ * field that is being typed in.
  */
 function boxesOf(
+  context: OffscreenCanvasRenderingContext2D,
   canvas: Element | null,
   id: string,
   { note, frame }: PlacedNote,
-): readonly CanvasBox[] {
+): readonly CanvasBox[] | null {
   if (isInkNote(note)) return [];
   if (note.type === "image")
     return [{ x: frame.x, y: frame.y, width: frame.w, height: frame.h }];
@@ -43,24 +77,32 @@ function boxesOf(
   const box = node?.querySelector("[data-canvas-note-box]");
   const words = node?.querySelector("[data-canvas-note-text]");
   const place = node?.getBoundingClientRect();
-  // As on a page that is not on show. Its words go right and down from its
-  // corner, and nobody can tell how far.
-  if (!box || !words || !place?.width)
-    return [{ x: frame.x, y: frame.y, width: FAR, height: FAR }];
-  const lines = document.createRange();
-  lines.selectNodeContents(words);
+  if (!box || !words || !place?.width) return null;
+  const inWords = document.createRange();
+  inWords.selectNodeContents(words);
+  const lines = Array.from(inWords.getClientRects());
+  if (lines.length === 0) return null;
   const scale = place.width / frame.w;
-  return [
-    words.getBoundingClientRect(),
-    ...lines.getClientRects(),
-    // A title shows nothing but its words.
-    ...(note.type === "title" ? [] : [box.getBoundingClientRect()]),
-  ].map(({ x, y, width, height }) => ({
+  const onCanvas = ({ x, y, width, height }: DOMRect): CanvasBox => ({
     x: frame.x + (x - place.x) / scale,
     y: frame.y + (y - place.y) / scale,
     width: width / scale,
     height: height / scale,
-  }));
+  });
+  const { aside, above, below } = inkPastLine(context, words);
+  const covered = lines.map((line) => {
+    const { x, y, width, height } = onCanvas(line);
+    return {
+      x: x - aside,
+      y: y - above,
+      width: width + 2 * aside,
+      height: height + above + below,
+    };
+  });
+  // A title shows nothing but its words.
+  return note.type === "title"
+    ? covered
+    : [...covered, grown(onCanvas(box.getBoundingClientRect()), SHADOW_REACH)];
 }
 
 /** Paints a line where `CanvasNoteContent` has it. */
@@ -120,11 +162,12 @@ function isCovered(
   if (context === null) return true;
   context.scale(scale, scale);
   context.translate(-area.x, -area.y);
-  for (const [id, mark] of marks)
-    for (const box of boxesOf(canvas, id, mark)) {
-      const covered = grown(box, REACH);
-      context.fillRect(covered.x, covered.y, covered.width, covered.height);
-    }
+  for (const [id, mark] of marks) {
+    const boxes = boxesOf(context, canvas, id, mark);
+    if (boxes === null) return true;
+    for (const { x, y, width: across, height: down } of boxes)
+      context.fillRect(x, y, across, down);
+  }
   for (const mark of marks.values()) {
     if (!isInkNote(mark.note) || !showsInk(mark.note)) continue;
     context.save();
@@ -163,7 +206,11 @@ export function isPictureMarked(
   });
   if (inPage === null) return true;
   const area = { ...inPage, x: frame.x + inPage.x, y: frame.y + inPage.y };
-  const canvas = registry.get(boardPath).frame?.closest(".react-flow") ?? null;
-  // A pixel more on each side: no two painters round a mark's edge the same.
-  return isCovered(notes, canvas, grown(area, 1));
+  const { frame: shown } = registry.get(boardPath);
+  if (shown === null) return true;
+  // A pixel of the screen more on each side, which is many of the canvas's where
+  // that is zoomed out: no two painters round a mark's edge the same.
+  const zoom = shown.getBoundingClientRect().width / shown.clientWidth;
+  const pixel = Math.max(1, 1 / (zoom * window.devicePixelRatio));
+  return isCovered(notes, shown.closest(".react-flow"), grown(area, pixel));
 }
