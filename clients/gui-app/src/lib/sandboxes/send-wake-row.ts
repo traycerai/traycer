@@ -1,97 +1,189 @@
 import type { QueryClient } from "@tanstack/react-query";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type {
+  SandboxSummary,
+  SandboxListResponse,
+} from "@traycer/protocol/host/sandbox-control";
 import {
-  followSandboxDispatch,
-  isLatestSandboxRow,
-  probeSandboxRow,
-  sandboxListReadBoundary,
-  sandboxRowQueryOptions,
+  publishReadySandboxRow,
+  type SandboxRowReadAuth,
+  type SandboxSingleRowAnswer,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
-import type { AuthService } from "@/lib/auth/auth-service";
+import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
+import { sandboxQueryKeys } from "@/lib/query-keys";
+import { signedInUserId } from "./sandbox-account-fence";
 import { isDocumentVisible } from "@/lib/dom/document-visibility";
 import { holdConnectedDoorbell } from "@/lib/host/connected-doorbell";
+import { ringHoldsFor } from "@/hooks/host/use-cloud-recovery-ring";
 
-/** A Send can be waiting inside the shared wake before its staged runner
- * begins. Offer only the row to that wake's existing operation checks. */
-export function watchSendWakeRow(input: {
+interface ReadyTarget {
+  readonly boundary: number;
+  readonly sandboxId: string;
+  readonly hostId: string;
+  /** Only a new Create has no wake operation. */
+  readonly operationId: string | null;
+  readonly transition: number;
+}
+
+interface ReadyWait extends ReadyTarget {
+  readonly current: boolean;
+  readonly visible: boolean;
+  readonly signedIn: boolean;
+  readonly idle: boolean;
+  readonly unchanged: boolean;
+  readonly sequence: number;
+  readonly latest: number;
+  readonly deadline: number;
+}
+
+export function tryAcceptReadyRow(
+  row: SandboxSummary,
+  wait: ReadyWait,
+  now: number,
+): boolean {
+  return [
+    wait.current,
+    wait.visible,
+    wait.signedIn,
+    wait.idle,
+    wait.unchanged,
+    now < wait.deadline,
+    wait.sequence >= wait.boundary,
+    wait.sequence === wait.latest,
+    row.id === wait.sandboxId,
+    row.hostId === wait.hostId,
+    (row.wakeOperationId ?? null) === wait.operationId,
+    row.lastTransitionAt >= wait.transition,
+    row.state === "awake",
+    row.phase === "ready",
+    row.guestConfigured === true,
+    !row.frozen,
+    row.failureCode === null,
+    row.guestConfigFailureReason === null,
+    !row.capacityWait,
+    !row.rateLimit,
+  ].every(Boolean);
+}
+
+export interface ReadyAnswer {
+  readonly answer: SandboxSingleRowAnswer;
+  readonly trigger: "probe" | "recovered";
+}
+
+interface ReadyListener extends ReadyTarget {
   readonly client: QueryClient;
-  readonly auth: AuthService;
-  readonly userId: string;
-  readonly row: Pick<SandboxSummary, "id" | "hostId">;
+  readonly auth: SandboxRowReadAuth;
+  readonly userId: string | null;
   readonly current: () => boolean;
-  readonly offer: (answer: SandboxSummary) => void;
-}) {
-  const { client, auth, userId, row, current, offer } = input;
-  if (typeof auth.getSandbox !== "function") return () => {};
-  const options = sandboxRowQueryOptions(auth, userId, row.id, true);
+  readonly deadline: number;
+  readonly accept: (result: ReadyAnswer) => void;
+}
+
+const pending = new WeakMap<QueryClient, Set<string>>();
+
+/** Coalesce competing signals without joining or superseding an ordinary
+ * query. A caller can't use a reply dispatched before its own signal. */
+function single(input: ReadyListener, hash: string) {
+  const { client, auth, sandboxId } = input;
+  if (!auth.getSandbox) return null;
+  const reads = pending.get(client) ?? new Set<string>();
+  if (reads.has(hash)) return null;
+  pending.set(client, reads);
+  reads.add(hash);
+  const boundary = setup.sandboxListReadBoundary();
+  return {
+    boundary,
+    sentAt: Date.now(),
+    result: auth
+      .getSandbox(sandboxId)
+      .then((reply) => (reply.kind === "ok" ? reply.sandbox : null))
+      .catch(() => null)
+      .finally(() => {
+        reads.delete(hash);
+      }),
+  };
+}
+
+export function watchSendWakeRow(
+  input: ReadyListener,
+  mode: "wake" | "create" | "timed",
+) {
+  const { client, auth, userId, sandboxId, hostId } = input;
+  const key = sandboxQueryKeys.row(auth, userId, sandboxId);
+  const listKey = sandboxQueryKeys.list(auth, userId);
+  const { queryHash } = client.defaultQueryOptions({ queryKey: key });
+  const lifetime = setup.captureSandboxSetupLifetime();
+  const signedIn = () => lifetime() && signedInUserId() === userId;
+  const inactive = (queryKey: readonly unknown[]) =>
+    (client.getQueryState(queryKey)?.fetchStatus ?? "idle") === "idle";
+  const idle = () => inactive(key) && inactive(listKey);
   let closed = false;
-  let boundary: number | null = null;
-  let reading = false;
-  const active = () => !closed && current() && isDocumentVisible();
-  const dispatched = (sequence: number) => {
-    if (boundary !== null && sequence > boundary) boundary = null;
-  };
+  let queued = false;
 
-  const target = {
-    client,
-    auth,
-    userId,
-    sandboxId: row.id,
-    hostId: row.hostId,
-    current: active,
-  };
-  async function readAfterRing(observe: (sequence: number) => void) {
-    if (client.getQueryState(options.queryKey)?.fetchStatus !== "fetching") {
-      return probeSandboxRow(target, observe);
-    }
-    const pending = client.fetchQuery({ ...options, staleTime: 0 });
-    const stop = followSandboxDispatch(client, options.queryKey, observe);
-    try {
-      return await pending;
-    } finally {
-      stop();
-    }
+  const current = () => !closed && input.current();
+  const canStart = () =>
+    current() &&
+    isDocumentVisible() &&
+    signedIn() &&
+    idle() &&
+    performance.now() < input.deadline;
+  async function read(trigger: ReadyAnswer["trigger"]) {
+    if (!canStart()) return;
+    const previous = client.getQueryData<SandboxSingleRowAnswer | null>(key);
+    const list = client.getQueryData<SandboxListResponse | null>(listKey);
+    const request = single(input, queryHash);
+    if (!request) return;
+    const row = await request.result;
+
+    if (!row) return;
+    const listed = list?.sandboxes.find((item) => item.id === sandboxId);
+    const wait: ReadyWait = {
+      ...input,
+      current: current(),
+      signedIn: signedIn(),
+      visible: isDocumentVisible(),
+      idle: idle(),
+      unchanged:
+        client.getQueryData(key) === previous &&
+        client.getQueryData(listKey) === list,
+      transition: Math.max(
+        input.transition,
+        previous?.row?.lastTransitionAt ?? 0,
+        listed?.lastTransitionAt ?? 0,
+      ),
+      sequence: request.boundary,
+      boundary: input.boundary,
+      latest: setup.sandboxListReadBoundary(),
+    };
+    if (!tryAcceptReadyRow(row, wait, performance.now())) return;
+    closed = true;
+    const answer = {
+      kind: "row",
+      row,
+      sequence: setup.nextListRead(),
+      sentAt: request.sentAt,
+    } as const;
+    // Claim the pause before publishing a setup stamp can wake its
+    // ordinary listener. Promise continuations see both caches updated.
+    input.accept({ trigger, answer });
+    publishReadySandboxRow(client, key, listKey, answer);
   }
-
-  async function read(): Promise<void> {
-    // Coalesce frames in this turn. A later frame during the request can
-    // still require a trailing read if this one doesn't settle the wake.
-    await Promise.resolve();
-    while (boundary !== null && active()) {
-      const before = boundary;
-      const joined = { older: false };
-      const observe = (sequence: number) => {
-        joined.older = sequence <= before;
-        dispatched(sequence);
-      };
-      const answer = await readAfterRing(observe).catch(() => null);
-      if (!active()) break;
-      if (answer && answer.sequence !== null) dispatched(answer.sequence);
-      if (
-        answer?.kind === "row" &&
-        answer.sequence !== null &&
-        answer.sequence > before &&
-        answer.row?.hostId === row.hostId &&
-        isLatestSandboxRow(target, answer)
-      ) {
-        offer(answer.row);
-      }
-      // An unavailable or cancelled request with no dispatch is not a
-      // reason to spin. Only a joined miss or a newer ring can owe work.
-      if (boundary === before && !joined.older) break;
-    }
-    reading = false;
+  function ring() {
+    if (queued || closed || !isDocumentVisible()) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      void read("recovered");
+    });
   }
-
-  const drop = holdConnectedDoorbell(client, row.hostId, () => {
-    if (!active()) return;
-    boundary = sandboxListReadBoundary();
-    if (reading) return;
-    reading = true;
-    void read();
-  });
+  const off =
+    mode === "wake"
+      ? holdConnectedDoorbell(client, hostId, ring)
+      : ringHoldsFor(client).watch(hostId, ring);
+  const timer =
+    mode === "timed" ? window.setTimeout(() => void read("probe"), 400) : null;
   return () => {
     closed = true;
-    drop();
+    if (timer !== null) clearTimeout(timer);
+    off();
   };
 }

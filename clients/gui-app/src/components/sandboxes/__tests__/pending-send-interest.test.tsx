@@ -152,6 +152,7 @@ it("listens during a waking handoff after the staged runner has left", async () 
     id: SANDBOX_ID,
     hostId: SANDBOX_HOST,
     state: "resuming",
+    wakeOperationId: "operation",
     phase: null,
   });
   seed({ ...SEEDED, phase: "handoff" });

@@ -1226,7 +1226,10 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
       binding.auth.getSandbox.mockImplementation((id) => {
         expect(id).toBe(resting.id);
         times.push(Date.now() - start);
-        return Promise.resolve({ kind: "ok", sandbox: awakeB });
+        return Promise.resolve({
+          kind: "ok",
+          sandbox: { ...awakeB, guestConfigured: true, phase: "ready" },
+        });
       });
       const first = startSandboxWake(
         queryClient,
@@ -1323,8 +1326,12 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
         await pending.promise;
         return {
           kind: "ok",
-          sandbox:
-            source !== "newer list" ? { ...awakeB, hostId: "another" } : awakeB,
+          sandbox: {
+            ...awakeB,
+            hostId: source !== "newer list" ? "another" : HOST_ID,
+            phase: "ready",
+            guestConfigured: true,
+          },
         };
       });
       const wake = startSandboxWake(
@@ -1562,7 +1569,7 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
     `);
   });
 
-  it("joins the older single, then observes one fresh row without spending a list or accepting a replaced operation", async () => {
+  it("leaves an in-flight single alone and observes a replacement only at the ordinary poll", async () => {
     signInForWakeTerms();
     const binding = createFakeSandboxBinding();
     mocks.binding = binding;
@@ -1595,9 +1602,9 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
     expect(binding.auth.getSandbox).toHaveBeenCalledOnce();
     held.resolve();
     await earlier;
-    await vi.advanceTimersByTimeAsync(100);
-    expect(binding.auth.getSandbox).toHaveBeenCalledTimes(2);
-    expect(binding.auth.listSandboxes).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1800);
+    expect(binding.auth.getSandbox).toHaveBeenCalledOnce();
+    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
     expect(await wake).toEqual({
       kind: "failed",
       detail: "another operation replaced the sandbox wake",

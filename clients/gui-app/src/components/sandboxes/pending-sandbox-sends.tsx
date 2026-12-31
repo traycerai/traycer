@@ -181,6 +181,7 @@ import {
 import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import {
+  sandboxListReadBoundary,
   sandboxListReadSentAt,
   selectNewestSandboxRowAnswer,
   useSandboxList,
@@ -2657,20 +2658,38 @@ function useWakingSendRow(
     canWatchDestination(target);
   const hostId = listening ? target.hostId : null;
   const id = listening ? target.id : null;
+  const operationId = target?.wakeOperationId;
+  const transition = target?.lastTransitionAt;
   useEffect(() => {
-    if (!hostId || !id || !userId || !binding) return;
+    if (
+      !hostId ||
+      !id ||
+      !userId ||
+      !binding ||
+      !operationId ||
+      transition === undefined
+    )
+      return;
     const { auth } = binding;
     const chosen = auth.chosenSignIn();
     if (chosen.userId !== userId) return;
-    return watchSendWakeRow({
-      client,
-      auth,
-      userId,
-      row: { hostId, id },
-      current: () => auth.signInCurrent(chosen),
-      offer: () => {},
-    });
-  }, [binding, client, hostId, id, userId]);
+    return watchSendWakeRow(
+      {
+        client,
+        auth,
+        userId,
+        sandboxId: id,
+        hostId,
+        operationId,
+        transition,
+        current: () => auth.signInCurrent(chosen),
+        deadline: Infinity,
+        boundary: sandboxListReadBoundary(),
+        accept: () => {},
+      },
+      "wake",
+    );
+  }, [binding, client, hostId, id, userId, operationId, transition]);
 }
 
 function useWaitingDestination(

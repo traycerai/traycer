@@ -1,11 +1,13 @@
-import { AuthService } from "@/lib/auth/auth-service";
 import {
   doc,
   endDraftTileCase,
   HOST,
   mountDraftTile,
+  mountDraftTileWithClient,
   startDraftTileCase,
 } from "./chat-draft-tile-test-support";
+import { createAppQueryClient } from "@/lib/query-client";
+import { AuthService } from "@/lib/auth/auth-service";
 import { fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
 import { untilClockless } from "@/__tests__/until-clockless";
@@ -16,6 +18,59 @@ import * as status from "@/hooks/host/use-pending-task-status";
 
 beforeEach(startDraftTileCase);
 afterEach(endDraftTileCase);
+
+// Captured with the same mounted computer on this branch's main parent c106767118.
+it("keeps main's requests on Send to an existing computer", async () => {
+  const single = vi.spyOn(AuthService.prototype, "getSandbox");
+  // The rig's default fetch returns a profile even for a list request.
+  // Give the computer an empty sandbox list so mounts do not retry it.
+  const list = vi
+    .spyOn(AuthService.prototype, "listSandboxes")
+    .mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [] },
+    });
+  onTestFinished(() => {
+    single.mockRestore();
+    list.mockRestore();
+  });
+  const issued = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  onTestFinished(() => release.resolve());
+  // Use the app's identity-based query hashing and freshness interval.
+  // The bare rig client can refetch on every draft render.
+  const { messenger } = await mountDraftTileWithClient(
+    createAppQueryClient(),
+    (created) => editChatDraft(created, { content: doc("hello") }),
+    [],
+    {
+      "epic.createChat": async ({ chatId }) => {
+        issued.resolve();
+        await release.promise;
+        return { chatId, resolution: "created" };
+      },
+    },
+  );
+  const from = messenger.calls.length;
+  single.mockClear();
+  list.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await issued.promise;
+  expect({
+    requests: messenger.calls.slice(from).map((call) => call.method),
+    singles: single.mock.calls.length,
+    lists: list.mock.calls.map(([trigger]) => trigger),
+  }).toMatchInlineSnapshot(`
+    {
+      "lists": [],
+      "requests": [
+        "agent.gui.listModels",
+        "epic.createChat",
+      ],
+      "singles": 0,
+    }
+  `);
+});
 
 it.each([null, "awake", "resuming"] as const)(
   "limits draft speculation to a cloud wait (%s)",
@@ -55,42 +110,3 @@ it.each([null, "awake", "resuming"] as const)(
     );
   },
 );
-it("keeps main's requests on Send to an existing computer", async () => {
-  const issued = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  onTestFinished(() => release.resolve());
-  const { messenger } = await mountDraftTile(
-    (created) => editChatDraft(created, { content: doc("hello") }),
-    [],
-    {
-      "epic.createChat": async ({ chatId }) => {
-        issued.resolve();
-        await release.promise;
-        return { chatId, resolution: "created" };
-      },
-    },
-  );
-  const from = messenger.calls.length;
-  const single = vi.spyOn(AuthService.prototype, "getSandbox");
-  const list = vi.spyOn(AuthService.prototype, "listSandboxes");
-  onTestFinished(() => {
-    single.mockRestore();
-    list.mockRestore();
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await issued.promise;
-  expect({
-    requests: messenger.calls.slice(from).map((call) => call.method),
-    singles: single.mock.calls.length,
-    lists: list.mock.calls.length,
-  }).toMatchInlineSnapshot(`
-    {
-      "lists": 6,
-      "requests": [
-        "agent.gui.listModels",
-        "epic.createChat",
-      ],
-      "singles": 0,
-    }
-  `);
-});

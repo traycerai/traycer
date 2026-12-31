@@ -262,42 +262,36 @@ async function wakeSandboxHost(
   const unsubscribe = useAuthStore.subscribe(() => {
     if (!origin.current()) controller.abort();
   });
-  // A Send can join a wake begun by a picker. Keep the original POST
-  // and budget. Its observer alone decides what the new row means.
-  let release: (() => void) | null = null;
-  let interrupt: (() => void) | null = null;
-  let offered: SandboxSummary | null = null;
   if (origin.gesture === "send") observed.send.resolve();
-  void observed.send.promise.then(() => {
-    if (
-      controller.signal.aborted ||
-      !origin.current() ||
-      !origin.userId ||
-      initial.state === "awake" ||
-      initial.frozen
-    )
-      return;
-    release = watchSendWakeRow({
-      client: origin.client,
-      auth,
-      userId: origin.userId,
-      row: initial,
-      current: origin.current,
-      offer: (row) => {
-        offered = row;
-        interrupt?.();
-      },
-    });
-  });
-  const waitForPoll = (ms: number) => {
-    if (offered !== null) return Promise.resolve();
-    const next = Promise.withResolvers<void>();
-    interrupt = next.resolve;
-    return Promise.race([sleep(ms), next.promise]).finally(() => {
-      interrupt = null;
-    });
-  };
   return ensureSandboxAwake({
+    listenForAwake: (operationId, transition, current, awake) => {
+      const deadline = performance.now() + WAKE_POLL_INTERVAL_MS;
+      let closed = false;
+      let release: (() => void) | undefined;
+      void observed.send.promise.then(() => {
+        if (closed || !origin.userId || !origin.current() || !current()) return;
+        release = watchSendWakeRow(
+          {
+            client: origin.client,
+            auth,
+            userId: origin.userId,
+            sandboxId: initial.id,
+            hostId,
+            operationId,
+            transition,
+            deadline,
+            boundary: sandboxListReadBoundary(),
+            current: () => origin.current() && current(),
+            accept: awake,
+          },
+          "wake",
+        );
+      });
+      return () => {
+        closed = true;
+        release?.();
+      };
+    },
     supportsCapacityWait,
     onCapacityWait: (sandboxId, operationId) => {
       if (!origin.current()) return;
@@ -337,20 +331,14 @@ async function wakeSandboxHost(
       });
     },
     readFacts: () => {
-      assertStillSignedIn(origin.current);
-      const read = offered === null ? readListRow() : Promise.resolve(offered);
-      offered = null;
+      const read = readListRow();
       observed.lastRead = read.then(rowListsCapacityWait, () => false);
       return read;
     },
-    sleep: waitForPoll,
+    sleep,
     pollIntervalMs: WAKE_POLL_INTERVAL_MS,
     limit: wakeLimit(controller.signal, first.wakeBudgetMs),
-  }).finally(() => {
-    unsubscribe();
-    controller.abort();
-    release?.();
-  });
+  }).finally(unsubscribe);
 }
 
 /** How long a wake of this sandbox may take before it counts as failed. */

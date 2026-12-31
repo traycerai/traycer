@@ -16,6 +16,7 @@ import {
   useQuery,
   useQueryClient,
   type FetchQueryOptions,
+  type Query,
   type QueryClient,
   type QueryKey,
   type UseQueryOptions,
@@ -62,17 +63,10 @@ import { recordSandboxWakes } from "@/stores/sandboxes/woken-sandbox-store";
 const retryGuard = new WeakMap<
   Error,
   {
-    readonly sequence: number;
     current: () => boolean;
     retire?: () => Promise<SandboxListResponse | null> | null;
   }
 >();
-
-export function sandboxListFailureSequence(error: unknown): number | null {
-  return error instanceof Error
-    ? (retryGuard.get(error)?.sequence ?? null)
-    : null;
-}
 
 const listReadStarts = new WeakMap<
   SandboxListResponse,
@@ -96,43 +90,13 @@ export function sandboxListReadSequence(
   return listReadStarts.get(data)?.sequence ?? null;
 }
 
-// A cancelled query can resolve with the previous data. Track dispatch on
-// the retryer's promise, shared by all joiners, independently of that data.
-type DispatchListener = (sequence: number) => void;
-const dispatched = new WeakMap<Promise<unknown>, number>();
-const following = new WeakMap<Promise<unknown>, Set<DispatchListener>>();
+// A cancelled request may still answer. Track the send on the exact query
+// while pending, and on the accepted response once the query settles.
+const listReadInFlight = new WeakMap<Promise<unknown>, number>();
 
-function cachedSandboxQuery<T>(client: QueryClient, queryKey: QueryKey) {
+function cachedSandboxListQuery(client: QueryClient, queryKey: QueryKey) {
   const { queryHash } = client.defaultQueryOptions({ queryKey });
-  return client.getQueryCache().get<T>(queryHash);
-}
-
-function recordDispatch(
-  request: Promise<unknown> | undefined,
-  sequence: number,
-): void {
-  if (!request || (dispatched.get(request) ?? 0) >= sequence) return;
-  dispatched.set(request, sequence);
-  following.get(request)?.forEach((listener) => listener(sequence));
-}
-
-/** Follow immediately after fetchQuery. Report an existing dispatch on join
- * and any later dispatch (a paused read resuming or the row's list fallback). */
-export function followSandboxDispatch(
-  client: QueryClient,
-  queryKey: QueryKey,
-  listener: DispatchListener,
-): () => void {
-  const request = cachedSandboxQuery(client, queryKey)?.promise;
-  if (!request) return () => {};
-  const listeners = following.get(request) ?? new Set<DispatchListener>();
-  following.set(request, listeners);
-  listeners.add(listener);
-  const started = dispatched.get(request);
-  if (started !== undefined) listener(started);
-  return () => {
-    listeners.delete(listener);
-  };
+  return client.getQueryCache().get<SandboxListResponse | null>(queryHash);
 }
 
 interface RetiredRead {
@@ -159,7 +123,7 @@ export async function readSandboxListForPress(
     signedInUserId() === userId && auth.signInCurrent(chosen);
   const result = read();
   const key = sandboxQueryKeys.list(auth, userId);
-  const pending = cachedSandboxQuery(client, key)?.promise;
+  const pending = cachedSandboxListQuery(client, key)?.promise;
   if (!pending) {
     await result;
     return;
@@ -176,7 +140,7 @@ export async function readSandboxListForPress(
     if (retired.replacement) await retired.replacement;
     else if (
       retired.current() &&
-      cachedSandboxQuery(client, key)?.promise === pending &&
+      cachedSandboxListQuery(client, key)?.promise === pending &&
       auth.beginSandboxListQuery(userId)?.current()
     )
       await read();
@@ -191,15 +155,13 @@ export function sandboxListReadAfter(
   queryKey: QueryKey,
   boundary: number,
 ): Promise<unknown> | null {
-  const query = cachedSandboxQuery<SandboxListResponse | null>(
-    client,
-    queryKey,
-  );
+  const query = cachedSandboxListQuery(client, queryKey);
   if (!query) return null;
   const { fetchStatus, status, data, isInvalidated } = query.state;
   if (fetchStatus !== "idle") {
     const pending = query.promise;
-    if (!pending || (dispatched.get(pending) ?? 0) <= boundary) return null;
+    if (!pending || (listReadInFlight.get(pending) ?? 0) <= boundary)
+      return null;
     listActivity.count("chat-lifecycle:reconcile", "join", 1);
     return pending;
   }
@@ -270,10 +232,25 @@ export async function recordSandboxRowAnswer(
   if (!isCurrentAccount()) return;
   const current = sandboxRowAnswerUpdate(client, queryKey, row);
   if (current === null) return;
+  mergeListedRow(client, queryKey, current, row);
+  recordSandboxWakes([row]);
+  recordListedSandboxState(row);
+}
+
+function mergeListedRow(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  current: {
+    previous: SandboxListResponse;
+    query: Query<SandboxListResponse | null>;
+  },
+  row: SandboxSummary,
+) {
+  const rows = current.previous.sandboxes;
   const next: SandboxListResponse = {
-    sandboxes: current.previous.sandboxes.map((item) =>
-      item.id === row.id ? row : item,
-    ),
+    sandboxes: rows.some((item) => item.id === row.id)
+      ? rows.map((item) => (item.id === row.id ? row : item))
+      : [...rows, row],
   };
   const provenance = listReadStarts.get(current.previous);
   if (provenance !== undefined) listReadStarts.set(next, provenance);
@@ -286,8 +263,34 @@ export async function recordSandboxRowAnswer(
       updatedAt: current.query.state.dataUpdatedAt,
     });
   }
+}
+
+/** The listener has checked freshness and both queries are idle. Do not
+ * cancel a list, mark it newly read or manufacture a partial list. */
+export function publishReadySandboxRow(
+  client: QueryClient,
+  key: readonly unknown[],
+  listKey: readonly unknown[],
+  answer: {
+    readonly row: SandboxSummary;
+    readonly sequence: number;
+    readonly sentAt: number;
+    readonly kind: "row";
+  },
+) {
+  const { row, sequence } = answer;
+  const query = client
+    .getQueryCache()
+    .find<SandboxListResponse | null>({ queryKey: listKey, exact: true });
+  const previous = query?.state.data;
+  if (query && previous)
+    mergeListedRow(client, listKey, { previous, query }, row);
+  setup.recordSetupRowRead(row, sequence);
+  releaseAnsweredDestroyCoveredByRow(row, sequence);
+  recordListedDestroys([row]);
   recordSandboxWakes([row]);
   recordListedSandboxState(row);
+  client.setQueryData(key, answer);
 }
 
 function observeSandboxList(
@@ -349,10 +352,7 @@ export function sandboxListQueryOptions(
       context,
     ): Promise<SandboxListResponse | null> {
       clearOnAccountChange(setup.resetSandboxSetupOwner);
-      const query = cachedSandboxQuery<SandboxListResponse | null>(
-        context.client,
-        context.queryKey,
-      );
+      const query = cachedSandboxListQuery(context.client, context.queryKey);
       const previous = query?.state.fetchFailureReason;
       if (previous instanceof Error) {
         const guard = retryGuard.get(previous);
@@ -362,7 +362,7 @@ export function sandboxListQueryOptions(
       const sentAt = Date.now();
       const read = setup.beginSandboxListRead(userId);
       const pending = query?.promise;
-      recordDispatch(pending, read.sequence);
+      if (pending) listReadInFlight.set(pending, read.sequence);
       const attribution = listQueryRead(
         context.client,
         context.queryKey,
@@ -426,16 +426,12 @@ export function sandboxListQueryOptions(
         : auth.listSandboxes(attribution);
       const result = await request.catch((error: unknown) => {
         if (session && !current()) return null;
-        // A reused rejection must not overwrite an earlier dispatch or guard.
+        // Even a non-Error rejection needs an identity for the retry fence.
         const failure =
-          error instanceof Error && !retryGuard.has(error)
+          error instanceof Error
             ? error
             : new Error("Could not load sandboxes.", { cause: error });
-        retryGuard.set(failure, {
-          sequence: read.sequence,
-          current: authority,
-          retire,
-        });
+        retryGuard.set(failure, { current: authority, retire });
         if (authority()) forgetListedSandboxStates();
         throw failure;
       });
@@ -468,10 +464,7 @@ export function sandboxListQueryOptions(
         // sandbox is gone", and the pickers and host list treat a missing
         // answer as unknown (they fail closed), which is the truth here.
         const failure = new Error(sandboxFailureMessage(result));
-        retryGuard.set(failure, {
-          sequence: read.sequence,
-          current: read.current,
-        });
+        retryGuard.set(failure, { current: read.current });
         forgetListedSandboxStates();
         throw failure;
       }
@@ -872,7 +865,6 @@ export function selectNewestSandboxRowAnswer(
 }
 
 interface SingleSandboxRowFetchInput {
-  readonly request: Promise<unknown> | undefined;
   readonly client: QueryClient;
   readonly auth: SandboxRowReadAuth;
   readonly userId: string | null;
@@ -880,20 +872,18 @@ interface SingleSandboxRowFetchInput {
   readonly signal: AbortSignal;
 }
 
-type RowTarget = Pick<
-  SingleSandboxRowFetchInput,
-  "client" | "auth" | "userId" | "sandboxId"
->;
-
 function applySingleSandboxRowAnswer(
-  input: RowTarget,
-  source: "ordinary" | "probe",
+  input: SingleSandboxRowFetchInput,
   row: SandboxSummary,
-  read: RowProbe["read"],
-): boolean {
+  read: {
+    readonly sequence: number;
+    readonly sameLifetime: () => boolean;
+    readonly current: () => boolean;
+  },
+): void {
   const { client, auth, userId, sandboxId } = input;
-  if (!setup.recordSetupRowRead(row, read.sequence)) return false;
-  if (!read.current() || userId !== signedInUserId()) return false;
+  if (!setup.recordSetupRowRead(row, read.sequence)) return;
+  if (!read.current() || userId !== signedInUserId()) return;
   releaseAnsweredDestroyCoveredByRow(row, read.sequence);
   recordListedDestroys([row]);
   if (row.state === "destroyed") {
@@ -909,7 +899,6 @@ function applySingleSandboxRowAnswer(
   }
   recordSandboxWakes([row]);
   recordListedSandboxState(row);
-  if (source === "probe") return true;
   scheduleSandboxListCatchUp({
     client,
     auth,
@@ -918,110 +907,6 @@ function applySingleSandboxRowAnswer(
     sequence: read.sequence,
     sameLifetime: read.sameLifetime,
   });
-  return true;
-}
-
-interface RowProbe {
-  readonly read: {
-    readonly sequence: number;
-    readonly sameLifetime: () => boolean;
-    readonly current: () => boolean;
-  };
-  readonly sentAt: number;
-  readonly result: Promise<SandboxSummary | null>;
-}
-
-const probes = new WeakMap<QueryClient, Map<string, RowProbe>>();
-
-function startOrJoinProbe(
-  { client, sandboxId, userId }: RowTarget,
-  queryHash: string,
-  getSandbox: AuthService["getSandbox"],
-) {
-  const active = probes.get(client) ?? new Map<string, RowProbe>();
-  probes.set(client, active);
-  const pending = active.get(queryHash);
-  if (pending?.read.current()) return pending;
-  const probe: RowProbe = {
-    read: setup.beginSandboxRowRead(userId, sandboxId),
-    sentAt: Date.now(),
-    result: getSandbox(sandboxId)
-      .then((reply) => (reply.kind === "ok" ? reply.sandbox : null))
-      .catch(() => null)
-      .finally(() => {
-        if (active.get(queryHash) === probe) active.delete(queryHash);
-      }),
-  };
-  active.set(queryHash, probe);
-  return probe;
-}
-
-/** A probe shares only other probes. An ordinary read can always start,
- * superseding the probe through beginSandboxRowRead, including on failure.
- * Never give a failed probe a cache entry or an ordinary query's retryer. */
-export async function probeSandboxRow(
-  target: RowTarget & {
-    readonly hostId: string;
-    readonly current: () => boolean;
-  },
-  onDispatch: (sequence: number) => void,
-): Promise<SandboxSingleRowAnswer | null> {
-  const { client, auth, userId, sandboxId, hostId } = target;
-  if (!auth.getSandbox || userId !== signedInUserId() || !target.current())
-    return null;
-  const key = sandboxQueryKeys.row(auth, userId, sandboxId);
-  const { queryHash } = client.defaultQueryOptions({ queryKey: key });
-  const { read, sentAt, result } = startOrJoinProbe(
-    target,
-    queryHash,
-    auth.getSandbox.bind(auth),
-  );
-  onDispatch(read.sequence);
-  const reply = await result;
-  if (
-    !read.current() ||
-    !target.current() ||
-    userId !== signedInUserId() ||
-    reply === null ||
-    reply.id !== sandboxId ||
-    reply.hostId !== hostId
-  )
-    return null;
-  const answer: SandboxSingleRowAnswer = {
-    kind: "row",
-    row: reply,
-    sentAt,
-    sequence: read.sequence,
-  };
-  if (!isLatestSandboxRow(target, answer)) return null;
-  const cached = client.getQueryData<SandboxSingleRowAnswer | null>(key);
-  if (cached?.sequence === read.sequence) return cached;
-  if (!applySingleSandboxRowAnswer(target, "probe", reply, read)) return null;
-  if (!read.current() || !target.current()) return null;
-  client.setQueryData(key, answer);
-  return answer;
-}
-
-export function isLatestSandboxRow(
-  target: RowTarget,
-  answer: SandboxSingleRowAnswer,
-) {
-  const { client, auth, userId, sandboxId } = target;
-  const cached = client.getQueryData<SandboxSingleRowAnswer | null>(
-    sandboxQueryKeys.row(auth, userId, sandboxId),
-  );
-  if ((cached?.sequence ?? -1) > (answer.sequence ?? -1)) return false;
-  const list = client.getQueryData<SandboxListResponse | null>(
-    sandboxQueryKeys.list(auth, userId),
-  );
-  return (
-    selectNewestSandboxRowAnswer(
-      sandboxId,
-      answer,
-      list,
-      sandboxListReadSentAt,
-    ) === answer
-  );
 }
 
 async function tryReadSingleSandboxRow(
@@ -1032,7 +917,6 @@ async function tryReadSingleSandboxRow(
   if (typeof auth.getSandbox !== "function") return "fallback";
   const sentAt = Date.now();
   const read = setup.beginSandboxRowRead(userId, sandboxId);
-  recordDispatch(input.request, read.sequence);
   const result = await auth.getSandbox(sandboxId).catch((): null => null);
   if (
     !sameLifetime() ||
@@ -1048,7 +932,7 @@ async function tryReadSingleSandboxRow(
     return "fallback";
   if (signal.aborted || !read.current()) return null;
   if (userId === signedInUserId()) {
-    applySingleSandboxRowAnswer(input, "ordinary", result.sandbox, read);
+    applySingleSandboxRowAnswer(input, result.sandbox, read);
   }
   return {
     kind: "row",
@@ -1101,16 +985,12 @@ async function fallbackSandboxRowFromList(
     void client.cancelQueries({ queryKey: listOptions.queryKey, exact: true });
   };
   signal.addEventListener("abort", onAbort, { once: true });
-  noteListJoin(client, listOptions.queryKey, "sandbox-row:retry");
-  const list = fetchSandboxListObservation(client, {
-    ...listOptions,
-    retry: false,
-  });
-  const stop = followSandboxDispatch(client, listOptions.queryKey, (sequence) =>
-    recordDispatch(input.request, sequence),
-  );
   try {
-    const response = await list;
+    noteListJoin(client, listOptions.queryKey, "sandbox-row:retry");
+    const response = await fetchSandboxListObservation(client, {
+      ...listOptions,
+      retry: false,
+    });
     if (isAborted() || outOfAccount() || response === null) return null;
     return listAnswerForSandbox(
       sandboxId,
@@ -1119,7 +999,6 @@ async function fallbackSandboxRowFromList(
       sandboxListReadSentAt,
     );
   } finally {
-    stop();
     signal.removeEventListener("abort", onAbort);
   }
 }
@@ -1147,7 +1026,6 @@ export function sandboxRowQueryOptions(
       const sameLifetime = setup.captureSandboxSetupLifetime();
       const listBoundaryBefore = sandboxListReadBoundary();
       const fetchInput: SingleSandboxRowFetchInput = {
-        request: cachedSandboxQuery(context.client, context.queryKey)?.promise,
         client: context.client,
         auth,
         userId,
