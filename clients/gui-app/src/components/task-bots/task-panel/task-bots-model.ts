@@ -554,7 +554,7 @@ export function chatWorkerRows(input: {
           ...input.chats
             .filter(
               (chat) =>
-                chat.threadOf === own.id && roleOf(chat, census) === "thread",
+                hasThreadParent(chat, own) && roleOf(chat, census) === "thread",
             )
             .map((chat) => chat.id),
         ];
@@ -566,7 +566,7 @@ export function chatWorkerRows(input: {
     rootIds.flatMap((id) => agentSubtree(id, children)),
   );
   return workers.filter(
-    (chat) => chat.archivedAt === null && workerIds.has(chat.id),
+    (chat) => chat.archivedAt === null && workerIds.delete(chat.id),
   );
 }
 

@@ -70,13 +70,11 @@ function listedRows(workerHarness: string): CompatibleChatRecordSummary[] {
   return [
     {
       ...chatListRow(BOT, "Bot", 1),
-      ownerUserId: "user-a",
       originHostId: HOST,
       chatKind: "bot",
     },
     {
       ...chatListRow(WORKER, "Builder", 1),
-      ownerUserId: "user-a",
       originHostId: HOST,
       chatKind: "agent",
       parentChatId: BOT,
@@ -93,7 +91,6 @@ function listedChat(
 ): CompatibleChatRecordSummary {
   return {
     ...chatListRow(chatId, title, 2),
-    ownerUserId: "user-a",
     originHostId: HOST,
     chatKind: "agent",
     parentChatId,
@@ -177,10 +174,6 @@ function rowMark(): string | null {
 
 beforeEach(() => {
   warmEpic(EPIC_ID, []);
-  setActivity([WORKER], []);
-  act(() => {
-    setWorkerListOpen(EPIC_ID, BOT, "working");
-  });
 });
 
 afterEach(() => {
@@ -197,6 +190,8 @@ describe("a worker's row in the courier's working list", () => {
     });
     const expected = harnessMark("codex");
 
+    setActivity([WORKER], []);
+    setWorkerListOpen(EPIC_ID, BOT, "working");
     showRows(BOT);
 
     await waitFor(() => {
@@ -208,6 +203,8 @@ describe("a worker's row in the courier's working list", () => {
     act(() => {
       handle().store.getState().applyChatRecords(listedRows("codex"), null);
     });
+    setActivity([WORKER], []);
+    setWorkerListOpen(EPIC_ID, BOT, "working");
     showRows(BOT);
     const row = await screen.findByTestId("courier-worker-row");
     expect(row.textContent).toContain("Builder");
@@ -295,6 +292,7 @@ describe("a worker's row in the courier's working list", () => {
       listedChat("gone", "Gone", "a", archived),
     ];
     act(() => handle().store.getState().applyChatRecords(rows, null));
+    setWorkerListOpen(EPIC_ID, BOT, "working");
     setActivity([], ["c", "gone"]);
     showRows(BOT);
     expect(
@@ -320,6 +318,7 @@ describe("a worker's row in the courier's working list", () => {
           null,
         ),
     );
+    setWorkerListOpen(EPIC_ID, BOT, "working");
     setActivity(["c"], []);
     showRows(BOT);
     expect(
