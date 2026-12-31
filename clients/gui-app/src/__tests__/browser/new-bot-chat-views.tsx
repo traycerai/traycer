@@ -97,7 +97,7 @@ export function BotsList(props: { readonly viewTabId: string }): ReactNode {
 
 /** The task as its tab shows it: the Bots list beside the pane's tile. */
 export function TaskView(): ReactNode {
-  const { tabId } = useParams({ from: "/epics/$epicId/$tabId" });
+  const { tabId } = useParams({ from: "/task/$epicId/$tabId" });
   return <TaskPage tabId={tabId} beside={null} />;
 }
 

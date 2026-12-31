@@ -885,7 +885,7 @@ const indexRoute = createRoute({
 });
 const taskRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/epics/$epicId/$tabId",
+  path: "/task/$epicId/$tabId",
   component: () => null,
 });
 const router = createRouter({

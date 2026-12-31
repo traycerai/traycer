@@ -80,7 +80,7 @@ async function expectBackAtTask(page: Page): Promise<void> {
     page.getByRole("heading", { name: "Connectors", exact: true }),
   ).toHaveCount(0);
   await expect(page.locator("[data-task-view]")).toBeVisible();
-  expect(await pathname(page)).toMatch(/^\/epics\/epic-new-bot\//);
+  expect(await pathname(page)).toMatch(/^\/task\/epic-new-bot\//);
 }
 
 async function expectName(page: Page): Promise<void> {

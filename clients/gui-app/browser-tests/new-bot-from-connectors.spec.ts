@@ -188,7 +188,7 @@ test("Send in an existing task closes Settings, shows the task, then opens the b
   const state = await fixtureState(page);
   expect(state.settingsOpen).toBe(false);
   expect(state.windowOpen).toBe(false);
-  expect(state.pathname).toMatch(/^\/epics\//);
+  expect(state.pathname).toMatch(/^\/task\//);
 });
 
 test("a Send for a task that cannot be read keeps the text and the window, and a second Send goes through", async ({
@@ -280,7 +280,7 @@ test.describe("on a phone", () => {
       MESSAGE,
     );
     const state = await fixtureState(page);
-    expect(state.pathname).toMatch(/^\/epics\//);
+    expect(state.pathname).toMatch(/^\/task\//);
     expect(state.windowOpen).toBe(false);
     await expect(page.getByRole("dialog")).toHaveCount(0);
   });

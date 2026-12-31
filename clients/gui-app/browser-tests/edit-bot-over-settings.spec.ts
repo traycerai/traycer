@@ -197,7 +197,7 @@ async function expectTaskChat(page: Page, says: string): Promise<void> {
   await expect(page.getByText(says)).toBeVisible();
   expect(
     await page.evaluate("window.__editBotOverSettings.pathname()"),
-  ).toMatch(/^\/epics\/epic-new-bot\//);
+  ).toMatch(/^\/task\/epic-new-bot\//);
 }
 
 async function askInChat(page: Page, row: Locator): Promise<void> {

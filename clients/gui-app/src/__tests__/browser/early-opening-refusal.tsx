@@ -94,6 +94,7 @@ import {
   sendableCodexModel,
 } from "./landing-sendable-host";
 import { createPageQueryClient } from "./page-query-client";
+import { epicPathname } from "@/lib/routes";
 
 /**
  * A TASK THAT OPENED EARLY AND IS REFUSED: the app's own tab host, route layer,
@@ -592,12 +593,12 @@ function buildRouter() {
       }),
       createRoute({
         getParentRoute: () => rootRoute,
-        path: "/epics/$epicId/$tabId",
+        path: "/task/$epicId/$tabId",
         component: EpicRoute,
       }),
     ]),
     history: createMemoryHistory({
-      initialEntries: [`/epics/${FIRST.epicId}/${FIRST.tabId}`],
+      initialEntries: [epicPathname(FIRST)],
     }),
   });
 }

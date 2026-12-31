@@ -93,6 +93,7 @@ import {
   teamHostBoundary,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
+import { epicPathname } from "@/lib/routes";
 
 vi.mock(
   "@/components/settings/environment/connector-settings-visit",
@@ -561,12 +562,12 @@ export async function openBot(
     routeTree: root.addChildren([
       createRoute({
         getParentRoute: () => root,
-        path: "/epics/$epicId/$tabId",
+        path: "/task/$epicId/$tabId",
         component: App,
       }),
     ]),
     history: createMemoryHistory({
-      initialEntries: [`/epics/${EPIC}/${viewTab}`],
+      initialEntries: [epicPathname({ epicId: EPIC, tabId: viewTab })],
     }),
   });
   await router.load();
