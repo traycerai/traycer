@@ -108,6 +108,7 @@ declare global {
     __structuralPrepend?: () => void;
     /** One content-only commit: the last row's label changes, keys unchanged. */
     __contentCommit?: () => void;
+    __cancelRangeProjection?: () => void;
     /** The element held at the view edge, for observing hydration. */
     __edgeNode?: () => Element | null;
     __abandonedWidthWasUnlocked?: boolean;
@@ -776,6 +777,13 @@ export function Harness() {
       );
       if (row === null) throw new Error(`row ${String(index)} is not mounted`);
       row.style.height = `${String(height)}px`;
+    };
+    window.__cancelRangeProjection = () => {
+      const node = scrollerNode();
+      const work = node && listState(node)?.scheduledWork;
+      if (!isRecord(work) || typeof work.cancel !== "function")
+        throw new Error("missing list scheduler");
+      Reflect.apply(work.cancel, work, ["renderRangeProjection"]);
     };
     window.__expireListLock = () => {
       const node = scrollerNode();

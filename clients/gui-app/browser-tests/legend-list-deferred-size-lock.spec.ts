@@ -76,6 +76,7 @@ declare global {
     ) => Promise<void>;
     __commandInFlight?: () => boolean;
     __contentCommit?: () => void;
+    __cancelRangeProjection?: () => void;
     __edgeNode?: () => Element | null;
     __armLockedWiden?: (layoutFirst: boolean, discardLock: boolean) => void;
     __abandonedWidthWasUnlocked?: boolean;
@@ -1251,6 +1252,8 @@ test.describe("a resize under a command at the end of the list", () => {
   );
   for (const [resize, order, offset, top] of [
     ...movements,
+    [30, "plain layout then content commit", 5730, 300],
+    [30, "plain layout then lock expiry", 5730, 300],
     [-30, "plain layout with pad", 5670, 300],
     [-30, "data pass then another shrink", 5650, 300],
     [-30, "browser clamp then shrink again", 5650, 300],
@@ -1272,6 +1275,7 @@ test.describe("a resize under a command at the end of the list", () => {
   ] as const) {
     const browser =
       order === "plain first" ||
+      order.startsWith("plain layout then") ||
       order.startsWith("browser clamp") ||
       order === "reader returns to the end";
     const dataPass =
@@ -1320,6 +1324,9 @@ test.describe("a resize under a command at the end of the list", () => {
           // reaches the list before Chrome or the size frame can clamp it.
           if (scenario.unpad)
             while (limit() > 5700) await new Promise(requestAnimationFrame);
+          // The setup scroll can still project its render range. That plain
+          // layout would race the first event this case is meant to exercise.
+          need(window.__cancelRangeProjection)();
           const done = scroll(60);
           const issued = {
             active: active(),
@@ -1385,6 +1392,10 @@ test.describe("a resize under a command at the end of the list", () => {
           };
           resizeRows();
           const pending = view()?.framePending;
+          if (scenario.order === "plain layout then content commit")
+            need(window.__contentCommit)();
+          if (scenario.order === "plain layout then lock expiry")
+            need(window.__expireListLock)();
           if (scenario.dataPass) {
             need(window.__loadRows)([
               { index: 58, height: scenario.height },
