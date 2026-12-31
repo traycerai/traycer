@@ -5,9 +5,10 @@
  * lets it go (`holds`). An add can be refused for an id the server has ended
  * (`ended`), or land with its answer lost (`lost`).
  */
-import type {
-  ConnectorWebhook,
-  ConnectorWebhookRequest,
+import {
+  connectorWebhookRequestCursorSchema,
+  type ConnectorWebhook,
+  type ConnectorWebhookRequest,
 } from "@traycer/protocol/environment/connector-webhooks";
 import type {
   BotConnectorSettingsFailure,
@@ -66,8 +67,9 @@ type WebhookCall = Extract<BotConnectorSettingsRequest, { op: WebhookOp }>;
 
 export interface WebhookServer {
   webhooks: ReadonlyArray<ConnectorWebhook>;
-  /** Recent requests by webhook. */
+  /** Every kept request by webhook, newest first; a read answers a page. */
   requests: Partial<Record<string, ReadonlyArray<ConnectorWebhookRequest>>>;
+  /** Pages told one by one, for cursors that name no line of `requests`. */
   requestPages: Partial<
     Record<
       string,
@@ -308,6 +310,34 @@ function sendRequest(
   return { kind: "ok", answer: { op: request.op, request: sent } };
 }
 
+/** Lines one read answers at most. */
+const PAGE_LINES = 50;
+
+/** The page below `before`, cut from the kept lines as the server cuts it. */
+function requestPage(
+  kept: ReadonlyArray<ConnectorWebhookRequest>,
+  before: string | undefined,
+): {
+  readonly requests: ReadonlyArray<ConnectorWebhookRequest>;
+  readonly nextCursor?: string;
+} {
+  let below = kept;
+  if (before !== undefined) {
+    const [time, id] = connectorWebhookRequestCursorSchema
+      .parse(before)
+      .split(".");
+    below = kept.filter((line) => {
+      const at = Date.parse(line.at);
+      return at === Number(time) ? line.id < id : at < Number(time);
+    });
+  }
+  const requests = below.slice(0, PAGE_LINES);
+  const last = requests.at(-1);
+  return last === undefined || below.length === requests.length
+    ? { requests }
+    : { requests, nextCursor: `${String(Date.parse(last.at))}.${last.id}` };
+}
+
 function answerOne(
   state: WebhookServer,
   webhook: ConnectorWebhook,
@@ -354,7 +384,10 @@ function answerOne(
       }
       return {
         kind: "ok",
-        answer: { op: request.op, requests: state.requests[bindingId] ?? [] },
+        answer: {
+          op: request.op,
+          ...requestPage(state.requests[bindingId] ?? [], request.before),
+        },
       };
     case "webhooks.requests.send":
       return sendRequest(state, request);

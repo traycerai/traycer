@@ -68,7 +68,13 @@ function RequestList(props: {
   readonly onOpenLanding: (landing: WebhookLanding) => void;
   readonly send: (requestId: string) => Promise<WebhookOutcome>;
 }) {
-  const { query: requests, rows, showOlder, loadingOlder } = props.requests;
+  const {
+    query: requests,
+    rows,
+    unsettled,
+    showOlder,
+    loadingOlder,
+  } = props.requests;
   const now = useSampledNow();
   const slot = useWriteSlot<string>();
   const [failed, setFailed] = useState<{
@@ -140,10 +146,7 @@ function RequestList(props: {
             key={request.id}
             request={request}
             now={now}
-            failed={
-              // One that went after all, or can no longer go, tells so itself.
-              request.canSend && failed?.id === request.id ? failed.text : null
-            }
+            failed={requestFailure(request, unsettled, failed)}
             sending={slot.holder}
             onSend={send}
             onOpenLanding={props.onOpenLanding}
@@ -172,6 +175,21 @@ function RequestList(props: {
       )}
     </>
   );
+}
+
+/**
+ * A Send that got no answer says so until a read tells what became of the
+ * request. One that went after all, or can no longer go, tells so itself.
+ */
+function requestFailure(
+  request: ConnectorWebhookRequest,
+  unsettled: ReadonlyArray<string>,
+  failed: { readonly id: string; readonly text: string } | null,
+): string | null {
+  if (unsettled.includes(request.id)) {
+    return webhookFailure("Couldn’t send", true);
+  }
+  return request.canSend && failed?.id === request.id ? failed.text : null;
 }
 
 const ROW =
