@@ -4,6 +4,7 @@ import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-contex
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
 import { commitAuthoritativeProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 import {
   act,
   cleanup,
@@ -758,7 +759,11 @@ function readyTabClient() {
 
 function renderLocalBanner(state: ProviderCliState) {
   mocks.tabClient = readyTabClient();
-  return render(
+  return render(localBanner(state));
+}
+
+function localBanner(state: ProviderCliState): ReactElement {
+  return (
     <ProviderReauthBanner
       epicId={null}
       viewTabId={null}
@@ -768,7 +773,7 @@ function renderLocalBanner(state: ProviderCliState) {
       profileId={null}
       profileLabel={null}
       onContinueOnAmbient={null}
-    />,
+    />
   );
 }
 
@@ -1888,6 +1893,63 @@ describe("<ProviderReauthBanner />", () => {
     unsubscribe();
   });
 
+  it.each([
+    { startAt: 20_000, held: false },
+    { startAt: 29_900, held: true },
+  ])(
+    "rechecks once after a changed refusal ($startAt, held=$held)",
+    async ({ startAt, held }) => {
+      vi.useFakeTimers();
+      const initial = { ...claudeState(CLAUDE_CAP), checkedAt: 1_000 };
+      const changed = { ...initial, checkedAt: 2_000 };
+      const followup = { ...initial, checkedAt: 3_000 };
+      const pending = Promise.withResolvers<ProvidersListResponse>();
+      const read = vi.fn((): Promise<ProvidersListResponse> => {
+        if (read.mock.calls.length === 2) return pending.promise;
+        const state = read.mock.calls.length === 1 ? initial : followup;
+        return Promise.resolve({ providers: [state], native: null });
+      });
+      renderLocalBanner(initial);
+      const { queryClient, unsubscribe } = observeProviderList(initial, read);
+      await focusWindow();
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(startAt);
+      });
+      const earlier = queryClient.refetchQueries(
+        {
+          queryKey: providersListQueryKey("host-1"),
+          exact: true,
+          type: "active",
+        },
+        { cancelRefetch: false },
+      );
+      expect(read).toHaveBeenCalledTimes(2);
+      if (held)
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(200);
+        });
+      pending.resolve({ providers: [changed], native: null });
+      await act(async () => {
+        await earlier;
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(29_999);
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(read).toHaveBeenCalledTimes(3);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(read).toHaveBeenCalledTimes(3);
+      unsubscribe();
+    },
+  );
+
   it("does not arm a follow-up after a lost return read", async () => {
     vi.useFakeTimers();
     const state = claudeState(CLAUDE_CAP);
@@ -1905,7 +1967,73 @@ describe("<ProviderReauthBanner />", () => {
     unsubscribe();
   });
 
-  it("cancels an armed follow-up when the computer wakes locked", async () => {
+  it.each(["suspend", "resume"] as const)(
+    "does not read while locked after %s and reads once unlocked",
+    async (lockSignal) => {
+      vi.useFakeTimers();
+      const state = claudeState(CLAUDE_CAP);
+      const read = vi.fn((): Promise<ProvidersListResponse> =>
+        Promise.resolve({ providers: [state], native: null }),
+      );
+      renderLocalBanner(state);
+      const { unsubscribe } = observeProviderList(state, read);
+      await focusWindow();
+      expect(read).toHaveBeenCalledTimes(1);
+      if (lockSignal === "suspend")
+        act(() => {
+          mocks.suspended?.("locked");
+        });
+      else
+        act(() => {
+          mocks.resumed?.({ screenLocked: true });
+        });
+      await focusWindow();
+      expect(read).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(31_000);
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+      act(() => {
+        mocks.resumed?.({ screenLocked: false });
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+      unsubscribe();
+    },
+  );
+
+  it.each(["visible-blur", "hidden"] as const)(
+    "handles a visible blur and hidden-document cancellation (%s)",
+    async (leaveKind) => {
+      vi.useFakeTimers();
+      const state = claudeState(CLAUDE_CAP);
+      const read = vi.fn((): Promise<ProvidersListResponse> =>
+        Promise.resolve({ providers: [state], native: null }),
+      );
+      renderLocalBanner(state);
+      const { unsubscribe } = observeProviderList(state, read);
+      await focusWindow();
+      expect(read).toHaveBeenCalledTimes(1);
+      if (leaveKind === "visible-blur")
+        act(() => {
+          window.dispatchEvent(new Event("blur"));
+        });
+      else {
+        act(() => {
+          __setBrowserDocumentHiddenForTests(true);
+        });
+        act(() => {
+          __setBrowserDocumentHiddenForTests(false);
+        });
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(31_000);
+      });
+      expect(read).toHaveBeenCalledTimes(leaveKind === "visible-blur" ? 2 : 1);
+      unsubscribe();
+    },
+  );
+
+  it("does not read on phone resume while hidden, then reads once visible", async () => {
     vi.useFakeTimers();
     const state = claudeState(CLAUDE_CAP);
     const read = vi.fn((): Promise<ProvidersListResponse> =>
@@ -1916,13 +2044,46 @@ describe("<ProviderReauthBanner />", () => {
     await focusWindow();
     expect(read).toHaveBeenCalledTimes(1);
     act(() => {
-      mocks.suspended?.("locked");
+      mocks.suspended?.("background");
     });
-    act(() => mocks.resumed?.({ screenLocked: true }));
+    act(() => {
+      __setBrowserDocumentHiddenForTests(true);
+    });
+    await act(async () => {
+      mocks.resumed?.({ screenLocked: false });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    act(() => {
+      __setBrowserDocumentHiddenForTests(false);
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    await focusWindow();
+    expect(read).toHaveBeenCalledTimes(2);
+    unsubscribe();
+  });
+
+  it("keeps one follow-up when one of two banner viewers leaves", async () => {
+    vi.useFakeTimers();
+    const state = claudeState(CLAUDE_CAP);
+    const read = vi.fn((): Promise<ProvidersListResponse> =>
+      Promise.resolve({ providers: [state], native: null }),
+    );
+    mocks.tabClient = readyTabClient();
+    const view = render(
+      <>
+        {localBanner(state)}
+        {localBanner(state)}
+      </>,
+    );
+    const { unsubscribe } = observeProviderList(state, read);
+    await focusWindow();
+    expect(read).toHaveBeenCalledTimes(1);
+    view.rerender(localBanner(state));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(31_000);
     });
-    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(2);
     unsubscribe();
   });
 
@@ -2006,6 +2167,9 @@ describe("<ProviderReauthBanner />", () => {
 
     await focusWindow();
     expect(read).toHaveBeenCalledTimes(1);
+    act(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
     await focusWindow();
     expect(read).toHaveBeenCalledTimes(1);
 

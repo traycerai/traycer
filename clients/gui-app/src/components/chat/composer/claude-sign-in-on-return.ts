@@ -26,7 +26,13 @@ const REFUSAL_LIFETIME_MS = 30_000;
 type StillShowing = () => boolean;
 interface ReturnCheck {
   readonly viewers: Set<StillShowing>;
-  readonly timer: number;
+  readonly cancel: () => void;
+  blurred: boolean;
+}
+
+interface WarningViewer {
+  readonly check: ReturnCheck;
+  readonly leave: () => void;
 }
 
 // Split panes can show the same computer. Its existing query belongs to
@@ -37,63 +43,110 @@ function checkOnReturn(
   queries: QueryClient,
   hostId: string,
   stillShowing: StillShowing,
-): (() => void) | undefined {
+): WarningViewer | undefined {
   const queryKey = providersListQueryKey(hostId);
   const cache = queries.getQueryCache();
   const query = cache.find<ProvidersListResponse>({ queryKey, exact: true });
   if (!query?.isActive()) return;
 
+  let check = checks.get(query);
+  if (!check || check.blurred) {
+    check?.cancel();
+    check = startCheck(queries, query);
+    checks.set(query, check);
+  }
+  const current = check;
+  current.viewers.add(stillShowing);
+  return {
+    check: current,
+    leave: () => {
+      current.viewers.delete(stillShowing);
+      if (current.viewers.size === 0) {
+        current.cancel();
+        if (checks.get(query) === current) checks.delete(query);
+      }
+    },
+  };
+}
+
+function startCheck(
+  queries: QueryClient,
+  query: Query<ProvidersListResponse>,
+): ReturnCheck {
+  const cache = queries.getQueryCache();
+  const queryKey = query.queryKey;
   const read = () =>
     queries.refetchQueries(
       { queryKey, exact: true, type: "active" },
       { cancelRefetch: false },
     );
-  let check = checks.get(query);
-  if (!check) {
-    const viewers = new Set<StillShowing>();
-    const stillSignedOut = () => {
-      const claude = query.state.data?.providers.find(
-        (row) => row.providerId === "claude-code",
-      );
-      return (
-        query.state.status === "success" &&
-        claude &&
-        isProviderAmbientSignedOut(claude)
-      );
-    };
-    const initial = read().then(stillSignedOut);
-    const followUp = async () => {
-      if (!(await initial) || viewers.size === 0) return;
-      // A read started before expiry can still carry the refusal. Let it
-      // settle, then start a fresh read only if the same warning remains.
-      if (query.state.fetchStatus !== "idle") {
-        try {
-          await query.promise;
-        } catch {
-          // A lost reply or a manual check cancelling this read ends it.
-          return;
-        }
+  const viewers = new Set<StillShowing>();
+  const refusal = () => {
+    const claude = query.state.data?.providers.find(
+      (row) => row.providerId === "claude-code",
+    );
+    return query.state.status === "success" &&
+      claude &&
+      isProviderAmbientSignedOut(claude)
+      ? claude
+      : undefined;
+  };
+  let checkedAt = refusal()?.checkedAt;
+  let timer: number | undefined;
+  const initial = read().then(() => Boolean(refusal()));
+  const followUp = async (deadline: number) => {
+    const confirmed = await initial;
+    if (deadline !== timer) return;
+    if (!confirmed) {
+      cancel();
+      return;
+    }
+    // A read started before expiry may still report a later failed turn.
+    // Its cache update can move the deadline while we wait.
+    if (query.state.fetchStatus !== "idle") {
+      try {
+        await query.promise;
+      } catch {
+        if (deadline === timer) cancel();
+        return;
       }
-      if (cache.get<ProvidersListResponse>(query.queryHash) !== query) return;
-      if (stillSignedOut() && [...viewers].some((shown) => shown())) {
-        await read();
-      }
-    };
-    // The computer and viewer need not agree on the time. Give a refusal
-    // the full interval on the viewer, measured from this return.
-    const timer = window.setTimeout(() => void followUp(), REFUSAL_LIFETIME_MS);
-    check = { viewers, timer };
-    checks.set(query, check);
-  }
-  const { viewers, timer } = check;
-  viewers.add(stillShowing);
-  return () => {
-    viewers.delete(stillShowing);
-    if (viewers.size === 0) {
-      window.clearTimeout(timer);
-      checks.delete(query);
+    }
+    if (deadline !== timer) return;
+    cancel();
+    if (cache.get<ProvidersListResponse>(query.queryHash) !== query) return;
+    if (refusal() && [...viewers].some((shown) => shown())) {
+      await read();
     }
   };
+  function schedule() {
+    window.clearTimeout(timer);
+    const deadline = window.setTimeout(
+      () => void followUp(deadline),
+      REFUSAL_LIFETIME_MS,
+    );
+    timer = deadline;
+  }
+  // Compare only stamps from this list, never the two machines' clocks.
+  // Stop listening before our own follow-up so it cannot arm another.
+  const unsubscribe = cache.subscribe((event) => {
+    if (event.query !== query) return;
+    if (event.type === "removed") cancel();
+    if (event.type !== "updated" || event.action.type !== "success") return;
+    const latest = refusal();
+    if (!latest) {
+      cancel();
+    } else if (latest.checkedAt !== null && latest.checkedAt !== checkedAt) {
+      checkedAt = latest.checkedAt;
+      schedule();
+    }
+  });
+  function cancel() {
+    unsubscribe();
+    window.clearTimeout(timer);
+    timer = undefined;
+  }
+  schedule();
+  return { viewers, cancel, blurred: false };
 }
 
 /** Mounted only beside a local Claude warning. The gate already owns the list. */
@@ -113,24 +166,34 @@ export function ClaudeSignInOnReturn({
     selected && visible && !asleep && lease?.status !== "dead",
   );
   const runner = useRunnerHostOrNull();
-  const leave = useRef<(() => void) | undefined>(undefined);
+  const viewer = useRef<WarningViewer | undefined>(undefined);
   const locked = useRef(false);
   const waitingForVisibility = useRef(false);
   useEffect(() => {
     const away = () => {
       waitingForVisibility.current = false;
-      leave.current?.();
-      leave.current = undefined;
+      viewer.current?.leave();
+      viewer.current = undefined;
+    };
+    // Blur permits another return but the warning can still be visible.
+    const blur = () => {
+      if (viewer.current) viewer.current.check.blurred = true;
     };
     // A focus and an unlocked resume can arrive in either order. Until
     // the person leaves again they describe one return, however far apart.
     const returned = () => {
-      if (locked.current || leave.current || !presence.isOnScreen()) return;
+      if (
+        locked.current ||
+        (viewer.current && !viewer.current.check.blurred) ||
+        !presence.isOnScreen()
+      )
+        return;
       waitingForVisibility.current = !isDocumentVisible();
       if (waitingForVisibility.current) return;
       const ready = readHostReadiness(client);
       if (!ready.canExecute || ready.hostId !== hostId) return;
-      leave.current = checkOnReturn(queries, hostId, () => {
+      away();
+      viewer.current = checkOnReturn(queries, hostId, () => {
         const now = readHostReadiness(client);
         return (
           presence.isOnScreen() &&
@@ -141,7 +204,7 @@ export function ClaudeSignInOnReturn({
         );
       });
     };
-    window.addEventListener("blur", away);
+    window.addEventListener("blur", blur);
     window.addEventListener("focus", returned);
     const visibility = subscribeDocumentVisibility(() => {
       if (!isDocumentVisible()) away();
@@ -160,7 +223,7 @@ export function ClaudeSignInOnReturn({
       else returned();
     });
     return () => {
-      window.removeEventListener("blur", away);
+      window.removeEventListener("blur", blur);
       window.removeEventListener("focus", returned);
       visibility();
       suspended?.dispose();
@@ -171,8 +234,8 @@ export function ClaudeSignInOnReturn({
     () =>
       presence.during(() => () => {
         waitingForVisibility.current = false;
-        leave.current?.();
-        leave.current = undefined;
+        viewer.current?.leave();
+        viewer.current = undefined;
       }),
     [presence, client, queries],
   );

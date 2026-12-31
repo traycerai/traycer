@@ -1,5 +1,14 @@
-import { renderHook } from "@testing-library/react";
+import {
+  renderHook as renderHookWithOptions,
+  type RenderHookOptions,
+  type RenderHookResult,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ProviderAuth,
@@ -17,29 +26,54 @@ import {
 // pure probe-status combinations.
 const mocks = vi.hoisted(() => ({
   refresh: vi.fn(() => Promise.resolve()),
-  // `undefined` simulates a `providers.list` query that hasn't settled yet
-  // (the genuine "still loading" signal); an array simulates a settled
-  // response, empty or not.
-  providers: [] as ProviderCliState[] | undefined,
   entryHash: "host-1:computer-1",
   isFetching: false,
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
 }));
 let nextEntryHash = 0;
+let queryClient: QueryClient;
+
+function renderHook<Result, Props>(
+  callback: (props: Props) => Result,
+  options: RenderHookOptions<Props>,
+): RenderHookResult<Result, Props> {
+  function Wrapper({ children }: { readonly children: ReactNode }) {
+    const ExistingWrapper = options.wrapper;
+    return (
+      <QueryClientProvider client={queryClient}>
+        {ExistingWrapper ? (
+          <ExistingWrapper>{children}</ExistingWrapper>
+        ) : (
+          children
+        )}
+      </QueryClientProvider>
+    );
+  }
+  return renderHookWithOptions(callback, { ...options, wrapper: Wrapper });
+}
+
+function setProviders(providers: ProviderCliState[] | undefined): void {
+  if (providers === undefined) {
+    queryClient.removeQueries({ queryKey: [mocks.entryHash], exact: true });
+    return;
+  }
+  queryClient.setQueryData([mocks.entryHash], { providers, native: null });
+}
 
 vi.mock("@/hooks/providers/use-tab-providers-list-query", () => ({
-  useTabProvidersList: () => ({
-    data:
-      mocks.providers === undefined
-        ? undefined
-        : { providers: mocks.providers },
-    entryHash: mocks.entryHash,
-    isFetching: mocks.isFetching,
-    isError: false,
-    computerNeeded: false,
-    isEnabled: true,
-  }),
+  useTabProvidersList: () => {
+    const client = useQueryClient();
+    const queryKey = [mocks.entryHash];
+    return {
+      data: client.getQueryData<{ providers: ProviderCliState[] }>(queryKey),
+      entryHash: client.defaultQueryOptions({ queryKey }).queryHash,
+      isFetching: mocks.isFetching,
+      isError: false,
+      computerNeeded: false,
+      isEnabled: true,
+    };
+  },
 }));
 vi.mock("@/hooks/providers/use-tab-refresh-providers", () => ({
   useTabRefreshProviders: () => mocks.refresh,
@@ -148,13 +182,14 @@ function claudeStateWithProfiles(
 
 describe("useProviderReauthGate", () => {
   beforeEach(() => {
+    queryClient = new QueryClient();
     mocks.refresh.mockClear();
     mocks.toastSuccess.mockClear();
     mocks.toastError.mockClear();
-    mocks.providers = [];
     nextEntryHash += 1;
     mocks.entryHash = `host-1:computer-${nextEntryHash}`;
     mocks.isFetching = false;
+    setProviders([]);
   });
 
   afterEach(() => {
@@ -162,9 +197,10 @@ describe("useProviderReauthGate", () => {
   });
 
   it("flags signedOut on a definitive unauthenticated probe", () => {
-    mocks.providers = [claudeState(UNAUTH)];
-    const { result } = renderHook(() =>
-      useProviderReauthGate("claude", null, true, "authoritative"),
+    setProviders([claudeState(UNAUTH)]);
+    const { result } = renderHook(
+      () => useProviderReauthGate("claude", null, true, "authoritative"),
+      {},
     );
     expect(result.current.signedOut).toBe(true);
     expect(result.current.providerId).toBe("claude-code");
@@ -175,15 +211,16 @@ describe("useProviderReauthGate", () => {
       ...profile("work-uuid", "managed", "Work", "unauthenticated"),
       terminalOnThisComputer: true,
     };
-    mocks.providers = [
+    setProviders([
       claudeStateWithProfiles([
         profile("ambient", "ambient", "Terminal account", "authenticated"),
         terminalBadgedSavedRow,
       ]),
-    ];
+    ]);
 
-    const { result } = renderHook(() =>
-      useProviderReauthGate("claude", null, true, "authoritative"),
+    const { result } = renderHook(
+      () => useProviderReauthGate("claude", null, true, "authoritative"),
+      {},
     );
 
     expect(result.current.signedOut).toBe(false);
@@ -194,9 +231,10 @@ describe("useProviderReauthGate", () => {
   });
 
   it("maps OpenRouter to its API-key provider state", () => {
-    mocks.providers = [providerState("openrouter", UNAUTH)];
-    const { result } = renderHook(() =>
-      useProviderReauthGate("openrouter", null, true, "authoritative"),
+    setProviders([providerState("openrouter", UNAUTH)]);
+    const { result } = renderHook(
+      () => useProviderReauthGate("openrouter", null, true, "authoritative"),
+      {},
     );
     expect(result.current.signedOut).toBe(true);
     expect(result.current.providerId).toBe("openrouter");
@@ -204,17 +242,19 @@ describe("useProviderReauthGate", () => {
   });
 
   it("does NOT flag signedOut on a transient unknown probe", () => {
-    mocks.providers = [claudeState(UNKNOWN)];
-    const { result } = renderHook(() =>
-      useProviderReauthGate("claude", null, true, "authoritative"),
+    setProviders([claudeState(UNKNOWN)]);
+    const { result } = renderHook(
+      () => useProviderReauthGate("claude", null, true, "authoritative"),
+      {},
     );
     expect(result.current.signedOut).toBe(false);
   });
 
   it("does NOT auto force-refresh on activate (would flicker the banner)", () => {
-    mocks.providers = [claudeState(AUTHED)];
-    renderHook(() =>
-      useProviderReauthGate("claude", null, true, "authoritative"),
+    setProviders([claudeState(AUTHED)]);
+    renderHook(
+      () => useProviderReauthGate("claude", null, true, "authoritative"),
+      {},
     );
     // A bare force-refresh bypasses the host poison and re-runs the flaky
     // standalone probe, flipping a genuinely signed-out provider back to
@@ -224,9 +264,10 @@ describe("useProviderReauthGate", () => {
   });
 
   it("fires one sign-out toast on the entering edge, not per render", () => {
-    mocks.providers = [claudeState(UNAUTH)];
-    const { rerender } = renderHook(() =>
-      useProviderReauthGate("claude", null, true, "authoritative"),
+    setProviders([claudeState(UNAUTH)]);
+    const { rerender } = renderHook(
+      () => useProviderReauthGate("claude", null, true, "authoritative"),
+      {},
     );
     expect(mocks.toastError).toHaveBeenCalledTimes(1);
     expect(mocks.toastError).toHaveBeenCalledWith("Claude Code is signed out");
@@ -236,23 +277,24 @@ describe("useProviderReauthGate", () => {
   });
 
   it("clears signedOut and toasts once the probe confirms authenticated", () => {
-    mocks.providers = [claudeState(UNAUTH)];
-    const { result, rerender } = renderHook(() =>
-      useProviderReauthGate("claude", null, true, "authoritative"),
+    setProviders([claudeState(UNAUTH)]);
+    const { result, rerender } = renderHook(
+      () => useProviderReauthGate("claude", null, true, "authoritative"),
+      {},
     );
     expect(result.current.signedOut).toBe(true);
     expect(mocks.toastError).toHaveBeenCalledTimes(1);
 
     // Reconnect: the probe flips to authenticated -> the gate clears and the
     // success toast fires exactly once.
-    mocks.providers = [claudeState(AUTHED)];
+    setProviders([claudeState(AUTHED)]);
     rerender();
     expect(result.current.signedOut).toBe(false);
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
   });
 
   it("does not announce local recovery after switching to a signed-out Work profile", () => {
-    mocks.providers = [claudeState(UNAUTH)];
+    setProviders([claudeState(UNAUTH)]);
     const initialProps: { profileId: string | null } = { profileId: null };
     const { rerender } = renderHook(
       ({ profileId }: { profileId: string | null }) =>
@@ -260,22 +302,22 @@ describe("useProviderReauthGate", () => {
       { initialProps },
     );
 
-    mocks.providers = [
+    setProviders([
       claudeStateWithProfiles([
-        profile("ambient", "ambient", "Terminal account", "authenticated"),
+        profile("ambient", "ambient", "Terminal account", "unauthenticated"),
         profile("work-uuid", "managed", "Work", "unauthenticated"),
       ]),
-    ];
+    ]);
     rerender({ profileId: "work-uuid" });
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
 
-    mocks.providers = [claudeState(AUTHED)];
+    setProviders([claudeState(AUTHED)]);
     rerender({ profileId: null });
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
   });
 
   it("does not announce recovery from an old read after switching away and back while it is fetching", () => {
-    mocks.providers = [claudeState(UNAUTH)];
+    setProviders([claudeState(UNAUTH)]);
     const initialProps: { profileId: string | null } = { profileId: null };
     const { rerender } = renderHook(
       ({ profileId }: { profileId: string | null }) =>
@@ -287,14 +329,14 @@ describe("useProviderReauthGate", () => {
     rerender({ profileId: "work-uuid" });
     rerender({ profileId: null });
     mocks.isFetching = false;
-    mocks.providers = [claudeState(AUTHED)];
+    setProviders([claudeState(AUTHED)]);
     rerender({ profileId: null });
 
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
   });
 
   it("does not repeat the signed-out notice when a local Claude pane loses and regains focus", () => {
-    mocks.providers = [claudeState(UNAUTH)];
+    setProviders([claudeState(UNAUTH)]);
     const initialProps: { active: boolean } = { active: true };
     const { rerender } = renderHook(
       ({ active }: { active: boolean }) =>
@@ -310,7 +352,7 @@ describe("useProviderReauthGate", () => {
   });
 
   it("consumes a kept chat's recovery across another chat and permits a later recovery", () => {
-    mocks.providers = [claudeState(UNAUTH)];
+    setProviders([claudeState(UNAUTH)]);
     let visibleA = true;
     function KeptChat({ children }: { children: ReactNode }) {
       const presence = useProvidedSurfacePresence(visibleA);
@@ -328,10 +370,11 @@ describe("useProviderReauthGate", () => {
 
     visibleA = false;
     a.rerender();
-    const b = renderHook(() =>
-      useProviderReauthGate("claude", null, true, "authoritative"),
+    const b = renderHook(
+      () => useProviderReauthGate("claude", null, true, "authoritative"),
+      {},
     );
-    mocks.providers = [claudeState(AUTHED)];
+    setProviders([claudeState(AUTHED)]);
     b.rerender();
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
 
@@ -340,49 +383,128 @@ describe("useProviderReauthGate", () => {
     a.rerender();
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
 
-    mocks.providers = [claudeState(UNAUTH)];
+    setProviders([claudeState(UNAUTH)]);
     a.rerender();
     expect(mocks.toastError).toHaveBeenCalledTimes(2);
-    mocks.providers = [claudeState(AUTHED)];
+    setProviders([claudeState(AUTHED)]);
     a.rerender();
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
     a.unmount();
     b.unmount();
   });
 
+  it("starts a new local notice after recovery while selected on Work", () => {
+    setProviders([claudeState(UNAUTH)]);
+    const props: { profileId: string | null } = { profileId: null };
+    const { rerender } = renderHook(
+      ({ profileId }: { profileId: string | null }) =>
+        useProviderReauthGate("claude", profileId, true, "authoritative"),
+      { initialProps: props },
+    );
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+
+    setProviders([
+      claudeStateWithProfiles([
+        profile("ambient", "ambient", "Terminal account", "unauthenticated"),
+        profile("work-uuid", "managed", "Work", "unauthenticated"),
+      ]),
+    ]);
+    rerender({ profileId: "work-uuid" });
+    setProviders([
+      claudeStateWithProfiles([
+        profile("ambient", "ambient", "Terminal account", "authenticated"),
+        profile("work-uuid", "managed", "Work", "unauthenticated"),
+      ]),
+    ]);
+    rerender({ profileId: "work-uuid" });
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+
+    setProviders([
+      claudeStateWithProfiles([
+        profile("ambient", "ambient", "Terminal account", "unauthenticated"),
+        profile("work-uuid", "managed", "Work", "unauthenticated"),
+      ]),
+    ]);
+    rerender({ profileId: "work-uuid" });
+    rerender({ profileId: null });
+    expect(mocks.toastError).toHaveBeenCalledTimes(2);
+    setProviders([claudeState(AUTHED)]);
+    rerender({ profileId: null });
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("remembers recovery from the cache while no chat is mounted and reports a later sign-out", () => {
+    setProviders([claudeState(UNAUTH)]);
+    const first = renderHook(
+      () => useProviderReauthGate("claude", null, true, "authoritative"),
+      {},
+    );
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    setProviders([claudeState(AUTHED)]);
+    setProviders([claudeState(UNAUTH)]);
+    const returned = renderHook(
+      () => useProviderReauthGate("claude", null, true, "authoritative"),
+      {},
+    );
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+    expect(mocks.toastError).toHaveBeenCalledTimes(2);
+    setProviders([claudeState(AUTHED)]);
+    returned.rerender();
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats a recreated cache query under the same key as a new sign-out", () => {
+    setProviders([claudeState(UNAUTH)]);
+    const view = renderHook(
+      () => useProviderReauthGate("claude", null, true, "authoritative"),
+      {},
+    );
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    setProviders(undefined);
+    view.rerender();
+    setProviders([claudeState(UNAUTH)]);
+    view.rerender();
+    expect(mocks.toastError).toHaveBeenCalledTimes(2);
+  });
+
   it("does not announce local recovery from another computer's list", () => {
-    mocks.providers = [claudeState(UNAUTH)];
-    const { rerender } = renderHook(() =>
-      useProviderReauthGate("claude", null, true, "authoritative"),
+    setProviders([claudeState(UNAUTH)]);
+    const { rerender } = renderHook(
+      () => useProviderReauthGate("claude", null, true, "authoritative"),
+      {},
     );
 
     mocks.entryHash = "host-1:computer-2";
-    mocks.providers = [claudeState(AUTHED)];
+    setProviders([claudeState(AUTHED)]);
     rerender();
 
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
   });
 
   it("does not phantom-fire the success toast through a transient unknown", () => {
-    mocks.providers = [claudeState(UNAUTH)];
-    const { rerender } = renderHook(() =>
-      useProviderReauthGate("claude", null, true, "authoritative"),
+    setProviders([claudeState(UNAUTH)]);
+    const { rerender } = renderHook(
+      () => useProviderReauthGate("claude", null, true, "authoritative"),
+      {},
     );
     expect(mocks.toastError).toHaveBeenCalledTimes(1);
     // A token paste makes the host re-probe, emitting a transient `unknown`
     // before the verdict; the success toast must wait for `authenticated`.
-    mocks.providers = [claudeState(UNKNOWN)];
+    setProviders([claudeState(UNKNOWN)]);
     rerender();
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
-    mocks.providers = [claudeState(AUTHED)];
+    setProviders([claudeState(AUTHED)]);
     rerender();
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
   });
 
   it("stays inert when the composer is inactive", () => {
-    mocks.providers = [claudeState(UNAUTH)];
-    const { result } = renderHook(() =>
-      useProviderReauthGate("claude", null, false, "authoritative"),
+    setProviders([claudeState(UNAUTH)]);
+    const { result } = renderHook(
+      () => useProviderReauthGate("claude", null, false, "authoritative"),
+      {},
     );
     expect(result.current.signedOut).toBe(false);
   });
@@ -392,7 +514,7 @@ describe("useProviderReauthGate", () => {
       // Regression for the send-gate finding: the picker already reads both
       // sources and degrades, but the gate used to read only `state.auth`
       // (still `unavailable`, not yet converged) and left Send enabled.
-      mocks.providers = [
+      setProviders([
         {
           ...claudeState(UNAVAILABLE),
           profiles: [
@@ -405,9 +527,10 @@ describe("useProviderReauthGate", () => {
             profile("work-uuid", "managed", "Work", "authenticated"),
           ],
         },
-      ];
-      const { result } = renderHook(() =>
-        useProviderReauthGate("claude", null, true, "authoritative"),
+      ]);
+      const { result } = renderHook(
+        () => useProviderReauthGate("claude", null, true, "authoritative"),
+        {},
       );
       expect(result.current.signedOut).toBe(true);
       expect(result.current.reason).toBe("provider_unauthenticated");
@@ -417,7 +540,7 @@ describe("useProviderReauthGate", () => {
       // Same provider state as above, but the composer's committed profile is
       // the healthy managed row - the broadened ambient predicate must not
       // leak into the profileId !== null branch.
-      mocks.providers = [
+      setProviders([
         {
           ...claudeState(UNAVAILABLE),
           profiles: [
@@ -430,9 +553,11 @@ describe("useProviderReauthGate", () => {
             profile("work-uuid", "managed", "Work", "authenticated"),
           ],
         },
-      ];
-      const { result } = renderHook(() =>
-        useProviderReauthGate("claude", "work-uuid", true, "authoritative"),
+      ]);
+      const { result } = renderHook(
+        () =>
+          useProviderReauthGate("claude", "work-uuid", true, "authoritative"),
+        {},
       );
       expect(result.current.signedOut).toBe(false);
       expect(result.current.reason).toBeNull();
@@ -441,7 +566,7 @@ describe("useProviderReauthGate", () => {
     it("tracks the ambient profile row for the reconnect edge, not just the provider-level summary", () => {
       // Starts signed out via the ambient row while the provider-level
       // summary lags at `unavailable`.
-      mocks.providers = [
+      setProviders([
         {
           ...claudeState(UNAVAILABLE),
           profiles: [
@@ -453,22 +578,23 @@ describe("useProviderReauthGate", () => {
             ),
           ],
         },
-      ];
-      const { result, rerender } = renderHook(() =>
-        useProviderReauthGate("claude", null, true, "authoritative"),
+      ]);
+      const { result, rerender } = renderHook(
+        () => useProviderReauthGate("claude", null, true, "authoritative"),
+        {},
       );
       expect(result.current.signedOut).toBe(true);
 
       // Reconnect lands on the ambient row first; the provider-level summary
       // is STILL `unavailable`.
-      mocks.providers = [
+      setProviders([
         {
           ...claudeState(UNAVAILABLE),
           profiles: [
             profile("ambient", "ambient", "Terminal account", "authenticated"),
           ],
         },
-      ];
+      ]);
       rerender();
       expect(result.current.signedOut).toBe(false);
       expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
@@ -477,19 +603,21 @@ describe("useProviderReauthGate", () => {
 
   describe("per-profile reasons", () => {
     it("flags profile_missing when the committed profileId isn't among active profiles (removed/tombstoned/seeded-stale)", () => {
-      mocks.providers = [
+      setProviders([
         claudeStateWithProfiles([
           profile("ambient", "ambient", "Terminal account", "authenticated"),
           profile("work-uuid", "managed", "Work", "authenticated"),
         ]),
-      ];
-      const { result } = renderHook(() =>
-        useProviderReauthGate(
-          "claude",
-          "removed-profile-uuid",
-          true,
-          "authoritative",
-        ),
+      ]);
+      const { result } = renderHook(
+        () =>
+          useProviderReauthGate(
+            "claude",
+            "removed-profile-uuid",
+            true,
+            "authoritative",
+          ),
+        {},
       );
       expect(result.current.signedOut).toBe(true);
       expect(result.current.reason).toBe("profile_missing");
@@ -497,14 +625,16 @@ describe("useProviderReauthGate", () => {
     });
 
     it("flags profile_unauthenticated when the matched profile's own auth is signed out", () => {
-      mocks.providers = [
+      setProviders([
         claudeStateWithProfiles([
           profile("ambient", "ambient", "Terminal account", "authenticated"),
           profile("work-uuid", "managed", "Work", "unauthenticated"),
         ]),
-      ];
-      const { result } = renderHook(() =>
-        useProviderReauthGate("claude", "work-uuid", true, "authoritative"),
+      ]);
+      const { result } = renderHook(
+        () =>
+          useProviderReauthGate("claude", "work-uuid", true, "authoritative"),
+        {},
       );
       expect(result.current.signedOut).toBe(true);
       expect(result.current.reason).toBe("profile_unauthenticated");
@@ -515,7 +645,7 @@ describe("useProviderReauthGate", () => {
       // The provider-level `auth` (ambient's own probe) is unauthenticated, but
       // the composer's committed profile is a DIFFERENT, healthy managed one -
       // the gate must read that profile's own status, not the provider-level one.
-      mocks.providers = [
+      setProviders([
         {
           ...claudeState(UNAUTH),
           profiles: [
@@ -528,23 +658,27 @@ describe("useProviderReauthGate", () => {
             profile("work-uuid", "managed", "Work", "authenticated"),
           ],
         },
-      ];
-      const { result } = renderHook(() =>
-        useProviderReauthGate("claude", "work-uuid", true, "authoritative"),
+      ]);
+      const { result } = renderHook(
+        () =>
+          useProviderReauthGate("claude", "work-uuid", true, "authoritative"),
+        {},
       );
       expect(result.current.signedOut).toBe(false);
       expect(result.current.reason).toBeNull();
     });
 
     it("stays inert for a non-null profileId while providers.list hasn't settled yet (unsettled - never false-positives an undetermined profile)", () => {
-      mocks.providers = undefined;
-      const { result } = renderHook(() =>
-        useProviderReauthGate(
-          "claude",
-          "some-profile-uuid",
-          true,
-          "authoritative",
-        ),
+      setProviders(undefined);
+      const { result } = renderHook(
+        () =>
+          useProviderReauthGate(
+            "claude",
+            "some-profile-uuid",
+            true,
+            "authoritative",
+          ),
+        {},
       );
       expect(result.current.signedOut).toBe(false);
       expect(result.current.reason).toBeNull();
@@ -557,14 +691,16 @@ describe("useProviderReauthGate", () => {
       // silently run the account on ambient while the chat artifact still
       // claimed the managed profile - this must block send and offer the
       // confirm-first ambient fallback instead (never a silent switch).
-      mocks.providers = [claudeState(AUTHED)];
-      const { result } = renderHook(() =>
-        useProviderReauthGate(
-          "claude",
-          "some-profile-uuid",
-          true,
-          "authoritative",
-        ),
+      setProviders([claudeState(AUTHED)]);
+      const { result } = renderHook(
+        () =>
+          useProviderReauthGate(
+            "claude",
+            "some-profile-uuid",
+            true,
+            "authoritative",
+          ),
+        {},
       );
       expect(result.current.signedOut).toBe(true);
       expect(result.current.reason).toBe("profile_missing");
@@ -572,14 +708,16 @@ describe("useProviderReauthGate", () => {
     });
 
     it("never toasts for a profile-specific reason (only the ambient provider_unauthenticated toast fires)", () => {
-      mocks.providers = [
+      setProviders([
         claudeStateWithProfiles([
           profile("ambient", "ambient", "Terminal account", "authenticated"),
           profile("work-uuid", "managed", "Work", "unauthenticated"),
         ]),
-      ];
-      renderHook(() =>
-        useProviderReauthGate("claude", "work-uuid", true, "authoritative"),
+      ]);
+      renderHook(
+        () =>
+          useProviderReauthGate("claude", "work-uuid", true, "authoritative"),
+        {},
       );
       expect(mocks.toastError).not.toHaveBeenCalled();
     });
@@ -593,14 +731,15 @@ describe("useProviderReauthGate", () => {
       // here is a CONFIRMED-EXISTING profile, not a guess. Suppressing this
       // would silently let a turn dispatch on a signed-out profile and only
       // surface the banner after it failed host-side mid-send.
-      mocks.providers = [
+      setProviders([
         claudeStateWithProfiles([
           profile("ambient", "ambient", "Terminal account", "authenticated"),
           profile("work-uuid", "managed", "Work", "unauthenticated"),
         ]),
-      ];
-      const { result } = renderHook(() =>
-        useProviderReauthGate("claude", "work-uuid", true, "fallback"),
+      ]);
+      const { result } = renderHook(
+        () => useProviderReauthGate("claude", "work-uuid", true, "fallback"),
+        {},
       );
       expect(result.current.signedOut).toBe(true);
       expect(result.current.reason).toBe("profile_unauthenticated");
@@ -608,19 +747,21 @@ describe("useProviderReauthGate", () => {
     });
 
     it("sibling control: a non-authoritative selection whose pin is settled-ABSENT stays silent (profile_missing is the one reason authoritative gates)", () => {
-      mocks.providers = [
+      setProviders([
         claudeStateWithProfiles([
           profile("ambient", "ambient", "Terminal account", "authenticated"),
           profile("work-uuid", "managed", "Work", "authenticated"),
         ]),
-      ];
-      const { result } = renderHook(() =>
-        useProviderReauthGate(
-          "claude",
-          "removed-profile-uuid",
-          true,
-          "fallback",
-        ),
+      ]);
+      const { result } = renderHook(
+        () =>
+          useProviderReauthGate(
+            "claude",
+            "removed-profile-uuid",
+            true,
+            "fallback",
+          ),
+        {},
       );
       expect(result.current.signedOut).toBe(false);
       expect(result.current.reason).toBeNull();

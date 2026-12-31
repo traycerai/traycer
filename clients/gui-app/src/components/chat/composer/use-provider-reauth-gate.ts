@@ -1,5 +1,10 @@
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import { useEffect, useRef } from "react";
+import { useContext, useEffect, useRef } from "react";
+import {
+  QueryClientContext,
+  type Query,
+  type QueryCache,
+} from "@tanstack/react-query";
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
 import { toast } from "sonner";
@@ -261,10 +266,35 @@ export function useRunReauthGate(
   });
 }
 
-// One outstanding sign-out per computer in this window. Each chat that
-// saw it keeps its token. A later sign-out gets a new token, so a kept
-// chat cannot consume a recovery belonging to a different episode.
-const claudeSignOuts = new Map<string, symbol>();
+// The live list owns the sign-out, even when the only reader is the
+// landing composer or a chat on Work. Only chats that saw it may toast.
+type AccountList = Query<ProvidersListResponse>;
+interface ClaudeNotice {
+  recovered: boolean;
+  announced: boolean;
+}
+const claudeSignOuts = new WeakMap<AccountList, ClaudeNotice>();
+
+function observeSignOut(cache: QueryCache, entry: AccountList): ClaudeNotice {
+  const notice = { recovered: false, announced: false };
+  claudeSignOuts.set(entry, notice);
+  const unsubscribe = cache.subscribe((event) => {
+    if (event.query !== entry) return;
+    if (event.type === "removed") {
+      unsubscribe();
+      claudeSignOuts.delete(entry);
+    } else if (event.type === "updated" && event.action.type === "success") {
+      const claude = entry.state.data?.providers.find(
+        (row) => row.providerId === "claude-code",
+      );
+      if (claude && isProviderAmbientAuthenticated(claude)) {
+        notice.recovered = true;
+        unsubscribe();
+      }
+    }
+  });
+  return notice;
+}
 
 function announceSignOut(providerId: ProviderId) {
   reportableErrorToast(
@@ -308,19 +338,26 @@ export function useProviderReauthGate(
   });
   const { state, reason } = gate;
 
-  const { entryHash } = query;
+  const cache = useContext(QueryClientContext)?.getQueryCache();
+  const { entryHash, data } = query;
   const localClaude = providerId === "claude-code" && profileId === null;
   const signedOut = reason === "provider_unauthenticated";
   const signedIn = state !== null && isProviderAmbientAuthenticated(state);
-  const seen = useRef<{ entryHash: string; token: symbol } | null>(null);
+  const seen = useRef<ClaudeNotice | null>(null);
   const pending = useRef<ProviderId | null>(null);
   const available =
     !query.computerNeeded && (!activity.enabled || query.isEnabled);
   const fetching = localClaude && query.isFetching;
   const failed = localClaude && query.isError;
   useEffect(() => {
+    const entry = data && cache?.get<ProvidersListResponse>(entryHash);
     // Losing focus in a split is not a change of computer or account.
-    if (!localClaude || seen.current?.entryHash !== entryHash || !available) {
+    if (
+      !localClaude ||
+      !entry ||
+      seen.current !== claudeSignOuts.get(entry) ||
+      !available
+    ) {
       seen.current = null;
     }
     if (!active || providerId === null) return;
@@ -336,23 +373,32 @@ export function useProviderReauthGate(
         return undefined;
       });
     }
-    if (!localClaude || !available || failed) return;
+    if (!localClaude || !available || failed || !cache || !entry) return;
     return presence.during(() => {
-      const token = claudeSignOuts.get(entryHash);
+      // A kept chat can re-enter before its observer has caught up.
+      if (
+        cache.get<ProvidersListResponse>(entryHash) !== entry ||
+        entry.state.data !== data
+      )
+        return;
+      const notice = claudeSignOuts.get(entry);
       // Switching back during an old read must not arm from stale data.
       if (signedOut && !fetching) {
         pending.current = null;
-        const current = token ?? Symbol();
-        seen.current = { entryHash, token: current };
-        if (!token) {
-          claudeSignOuts.set(entryHash, current);
+        if (!notice || notice.recovered) {
+          seen.current = observeSignOut(cache, entry);
           announceSignOut(providerId);
+        } else {
+          seen.current = notice;
         }
-      } else if (signedIn && token) {
-        claudeSignOuts.delete(entryHash);
-        if (seen.current?.token === token) {
-          toast.success(`${PROVIDER_DISPLAY_NAMES[providerId]} reconnected`);
-        }
+      } else if (
+        signedIn &&
+        notice?.recovered &&
+        !notice.announced &&
+        seen.current === notice
+      ) {
+        notice.announced = true;
+        toast.success(`${PROVIDER_DISPLAY_NAMES[providerId]} reconnected`);
         seen.current = null;
       }
       return undefined;
@@ -360,7 +406,9 @@ export function useProviderReauthGate(
   }, [
     active,
     presence,
+    cache,
     entryHash,
+    data,
     localClaude,
     available,
     failed,
