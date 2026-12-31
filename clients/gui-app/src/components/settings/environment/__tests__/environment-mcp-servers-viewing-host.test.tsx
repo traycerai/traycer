@@ -1,23 +1,40 @@
 import "../../../../../__tests__/test-browser-apis";
 import { useContext } from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { authnMcpServerItemValueSchema } from "@traycer-clients/shared/environment/authn-environment-schemas";
-import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  mockLocalHostEntry,
+  mockRemoteHostEntry,
+} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { press } from "./environment-connectors-plain-row-support";
+import { connectorNamed, standingOf } from "./connector-list-test-support";
+import { press, settled } from "./environment-connectors-plain-row-support";
+import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { lastLocalHostIdKey } from "@/lib/persist";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import {
   declaredServer,
   hostMcpServer,
   negotiateMethods,
   providerState,
+  reachableHost,
   teamEnvironments,
 } from "./mcp-skills-test-support";
 import {
+  hostIdsOf,
   mountSignedInTeamPage,
   poolSource,
   requireTeamEnvironmentAuthnBinding,
@@ -73,6 +90,7 @@ afterEach(() => {
   cleanup();
   resetTeamPageHarness();
   resetNegotiatedManifests();
+  window.localStorage.removeItem(lastLocalHostIdKey());
 });
 
 const CAPABLE: readonly ProviderId[] = ["codex"];
@@ -201,5 +219,178 @@ describe("The MCP servers page, viewing another host", () => {
         },
       },
     });
+  });
+});
+
+describe("Which computer a connector failed on", () => {
+  const unreachable: ProviderMcpServer = {
+    ...hostMcpServer("docs", []),
+    status: "error",
+    statusDetail: "connect ECONNREFUSED 127.0.0.1:4321",
+  };
+
+  interface Answer {
+    readonly hostServers: readonly ProviderMcpServer[];
+    readonly discoverServer?: () => ProviderMcpServer;
+    readonly legacyNoNativeMcp?: boolean;
+    readonly providers?: readonly ProviderId[];
+  }
+
+  /** The page of a connector `answering` is asked about, in a window `serving` serves. */
+  function openConnector(input: {
+    readonly answering: HostDirectoryEntry;
+    readonly thisComputer: string | null;
+    readonly serving: HostDirectoryEntry;
+    readonly answer: Answer;
+  }) {
+    const { answering, thisComputer, serving, answer } = input;
+    negotiateMethods(ALL_METHODS);
+    if (thisComputer === null)
+      window.localStorage.removeItem(lastLocalHostIdKey());
+    else window.localStorage.setItem(lastLocalHostIdKey(), thisComputer);
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: serving.hostId,
+          kind: serving.kind === "local" ? "local" : "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      localHostId: thisComputer,
+      readyComputers: [serving.hostId],
+      pool: "disabled",
+    });
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...handlers({
+        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+        providers: CAPABLE,
+        ...answer,
+      }),
+      // The cloud's flag has lapsed for the computer that serves the window.
+      "environment.host.list": () => ({
+        hosts: [
+          {
+            ...reachableHost,
+            hostId: answering.hostId,
+            reachable: answering.hostId !== serving.hostId,
+          },
+        ],
+      }),
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    return harness;
+  }
+
+  function openOnAnotherComputer(answer: Answer) {
+    return openConnector({
+      answering: mockRemoteHostEntry,
+      thisComputer: mockLocalHostEntry.hostId,
+      serving: mockLocalHostEntry,
+      answer,
+    });
+  }
+
+  function closePage(): void {
+    cleanup();
+    resetTeamPageHarness();
+  }
+
+  async function rowReads(line: string): Promise<void> {
+    await waitFor(() => expect(standingOf(connectorNamed("docs"))).toBe(line));
+  }
+
+  function toolsPanel(): HTMLElement {
+    return screen.getByRole("group", { name: "Tools" });
+  }
+
+  async function panelReads(message: string): Promise<void> {
+    await waitFor(() =>
+      expect(within(toolsPanel()).getByText(message)).toBeTruthy(),
+    );
+  }
+
+  it("names another computer but not this one", async () => {
+    openOnAnotherComputer({ hostServers: [unreachable] });
+    await rowReads(
+      "On Mock Remote Host · Couldn’t reach this address · docs.invalid",
+    );
+    await press("docs", "Tools");
+    await panelReads("On Mock Remote Host · Couldn’t reach this address");
+    closePage();
+
+    const harness = openConnector({
+      answering: mockLocalHostEntry,
+      thisComputer: mockLocalHostEntry.hostId,
+      serving: mockLocalHostEntry,
+      answer: { hostServers: [unreachable] },
+    });
+    await rowReads("Couldn’t reach this address · docs.invalid");
+    await press("docs", "Tools");
+    await panelReads("Couldn’t reach this address");
+    expect(new Set(hostIdsOf(harness, "providers.list"))).toEqual(
+      new Set([mockLocalHostEntry.hostId]),
+    );
+  });
+
+  it("names another computer until it lists the tools", async () => {
+    openOnAnotherComputer({
+      hostServers: [unreachable],
+      discoverServer: () => hostMcpServer("docs", ["search"]),
+    });
+    await press("docs", "Tools");
+    await panelReads("On Mock Remote Host · Couldn’t reach this address");
+    await userEvent.click(
+      within(toolsPanel()).getByRole("button", { name: "Retry" }),
+    );
+
+    await panelReads("Search");
+    await rowReads("Connected · docs.invalid");
+    expect(document.body.textContent).not.toContain("Mock Remote Host");
+  });
+
+  it.each([
+    { person: "without a computer", thisComputer: null },
+    {
+      person: "at another computer",
+      thisComputer: mockLocalHostEntry.hostId,
+    },
+  ])(
+    "names the remote computer that serves the app to a person $person",
+    async ({ thisComputer }) => {
+      openConnector({
+        answering: mockRemoteHostEntry,
+        thisComputer,
+        serving: mockRemoteHostEntry,
+        answer: { hostServers: [unreachable] },
+      });
+
+      await rowReads(
+        "On Mock Remote Host · Couldn’t reach this address · docs.invalid",
+      );
+      await press("docs", "Tools");
+      await panelReads("On Mock Remote Host · Couldn’t reach this address");
+    },
+  );
+
+  it("names another computer that does not list the server, and none when nothing answered", async () => {
+    openOnAnotherComputer({ hostServers: [], legacyNoNativeMcp: true });
+    await press("docs", "Tools");
+    await panelReads("On Mock Remote Host · Not checked yet");
+    closePage();
+
+    openOnAnotherComputer({ hostServers: [] });
+    await press("docs", "Tools");
+    await panelReads("On Mock Remote Host · Not connected");
+    closePage();
+
+    // This host predates Antigravity's list, so its only agent is never asked.
+    const harness = openOnAnotherComputer({
+      hostServers: [],
+      providers: ["antigravity"],
+    });
+    await press("docs", "Tools");
+    await settled(harness);
+    await panelReads("Not connected");
   });
 });
