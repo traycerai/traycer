@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { teamRecoveryPendingSchema } from "./door-reason";
+import { lazySchema } from "./lazy-schema";
 import {
   connectionManifestSchema,
   schemaVersionSchema,
@@ -403,7 +404,7 @@ export const hostStreamOpenAckFrameSchema = z
     // `null` ("did not report"), which the client treats as "do not provision" —
     // see the field's doc comment on `HostStreamOpenAckFrame`.
     hostCredentialState: hostCredentialStateSchema.nullable().default(null),
-    recovery: teamRecoveryPendingSchema.optional(),
+    recovery: lazySchema(() => teamRecoveryPendingSchema.optional()),
   })
   .refine(
     (ack) =>
