@@ -75,6 +75,13 @@ export function applyWheelStep(
 export const CANVAS_UNSTRETCH_CLASS = "canvas-unstretch";
 
 /**
+ * On a zoom layer from its first stretched frame until the canvas is on the
+ * screen without a stretch. The stretch is of the pixels already drawn, so a
+ * line's soft edge covers more meanwhile than the line is painted on.
+ */
+export const CANVAS_STRETCHED_ATTRIBUTE = "data-canvas-stretched";
+
+/**
  * The CSS transform, about the stage's top-left corner, that makes a picture
  * drawn at `drawn` look as it would at `target`. Scaling drawn pixels this
  * way costs nothing per frame; drawing them at the new scale is the cost a

@@ -10,6 +10,7 @@ import {
 } from "./canvas-geometry";
 import { isInkNote, noteDimensions, type PlacedNote } from "./canvas-model";
 import { clipCanvasBox } from "./canvas-selection-geometry";
+import { CANVAS_STRETCHED_ATTRIBUTE } from "./canvas-wheel";
 
 /** The longest edge of the unseen picture that the marks are painted into. */
 const LONGEST_EDGE = 1000;
@@ -119,6 +120,10 @@ export function isPictureMarked(
   const area = { ...inPage, x: frame.x + inPage.x, y: frame.y + inPage.y };
   const { frame: shown } = registry.get(boardPath);
   if (shown === null) return true;
+  // A zoom stretches the lines' soft edges with the rest, over what they are not
+  // painted on.
+  const isStretched = shown.closest(`[${CANVAS_STRETCHED_ATTRIBUTE}]`) !== null;
+  if (isStretched && marks.length > 0) return true;
   // A pixel of the screen more on each side, which is many of the canvas's where
   // that is zoomed out: no two painters round a mark's edge the same.
   const zoom = shown.getBoundingClientRect().width / shown.clientWidth;

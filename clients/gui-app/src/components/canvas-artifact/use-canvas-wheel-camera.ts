@@ -7,8 +7,10 @@ import {
 } from "react";
 import type { ReactFlowInstance, Viewport } from "@xyflow/react";
 import type { CanvasFlowNode } from "./canvas-node-context";
+import { nextPresentedFrame } from "./canvas-annotation-attach";
 import {
   applyWheelStep,
+  CANVAS_STRETCHED_ATTRIBUTE,
   CANVAS_UNSTRETCH_CLASS,
   viewportLayerTransform,
   type CanvasWheelStep,
@@ -123,9 +125,12 @@ export function useCanvasWheelCamera({
   const zooming = useRef(false);
   // The viewport the layer is showing ahead of React Flow.
   const held = useRef<Viewport | null>(null);
+  // The wait for the newest picture without a stretch to be on the screen.
+  const unstretching = useRef<Promise<void> | null>(null);
 
   const paintLayer = useCallback((): void => {
     if (shown.current === null || held.current === null) return;
+    unstretching.current = null;
     const transform = viewportLayerTransform(shown.current, held.current);
     const unstretch = String(shown.current.zoom / held.current.zoom);
     for (const layer of zoomLayers()) {
@@ -134,6 +139,7 @@ export function useCanvasWheelCamera({
       // them again at every step.
       layer.style.willChange = "transform";
       layer.style.transform = transform;
+      layer.setAttribute(CANVAS_STRETCHED_ATTRIBUTE, "");
       for (const unstretched of unstretchedIn(layer))
         unstretched.style.setProperty("--canvas-unstretch", unstretch);
     }
@@ -149,6 +155,14 @@ export function useCanvasWheelCamera({
         unstretched.style.removeProperty("--canvas-unstretch");
     }
     if (shown.current !== null) onSeen(shown.current);
+    // The stretched pixels stay on the screen until the next picture is there.
+    const presented = nextPresentedFrame();
+    unstretching.current = presented;
+    void presented.then(() => {
+      if (unstretching.current !== presented) return;
+      for (const layer of zoomLayers())
+        layer.removeAttribute(CANVAS_STRETCHED_ATTRIBUTE);
+    });
   }, [zoomLayers, onSeen]);
 
   const applyQueued = useCallback((): void => {
