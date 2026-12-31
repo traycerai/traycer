@@ -531,6 +531,27 @@ test("a quarter-pixel over the well does not count as scroll overflow", async ({
     .toBe(false);
 });
 
+async function openMoreAfterUncut(page: Page): Promise<void> {
+  const { frame } = previewA(page);
+  await expect
+    .poll(() =>
+      frame.evaluate((element) => element.closest("[inert]") !== null),
+    )
+    .toBe(false);
+  const content = pageFrame(page, CARD_A);
+  const summary = content.locator("summary");
+  // The parent can drop inert before Chrome routes input into the frame.
+  // Wait for the page itself to see the pointer before the one press.
+  await expect
+    .poll(async () => {
+      await summary.hover();
+      return summary.evaluate((element) => element.matches(":hover"));
+    })
+    .toBe(true);
+  await summary.click();
+  await expect(content.locator("#more")).toHaveAttribute("open", "");
+}
+
 test("zooming a slightly too-tall page out makes its inline controls usable", async ({
   page,
 }) => {
@@ -545,16 +566,7 @@ test("zooming a slightly too-tall page out makes its inline controls usable", as
   await dialog.getByRole("button", { name: "Zoom out" }).click();
   await closeButton(page, CARD_A).click();
 
-  await expect
-    .poll(() =>
-      frame.evaluate((element) => element.closest("[inert]") !== null),
-    )
-    .toBe(false);
-  await pageFrame(page, CARD_A).locator("summary").click();
-  await expect(pageFrame(page, CARD_A).locator("#more")).toHaveAttribute(
-    "open",
-    "",
-  );
+  await openMoreAfterUncut(page);
 });
 
 test("a focused form stays live when its page grows past the cut", async ({
@@ -696,11 +708,7 @@ for (const parent of ["body", "#app"]) {
         growing ? "900px" : "1px",
       );
       if (growing) await expectCutFrame(page);
-      else {
-        await expect.poll(inert).toBe(false);
-        await content.locator("summary").click();
-        await expect(content.locator("#more")).toHaveAttribute("open", "");
-      }
+      else await openMoreAfterUncut(page);
     });
   }
 }
