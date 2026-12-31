@@ -42,13 +42,14 @@ function candidates(
 
 // The list gives no installation id. Discard a tick on any observable change
 // to the copy, even if the replacement would itself be eligible.
-function stillListed(
-  rows: ReadonlyMap<string, ProviderPackVersion>,
+export function sameVersionCopy(
   before: ProviderPackVersion,
+  row: ProviderPackVersion | undefined,
 ): boolean {
-  const row = rows.get(before.version);
   return (
     row !== undefined &&
+    before.current === row.current &&
+    before.certification === row.certification &&
     before.sizeBytes === row.sizeBytes &&
     before.recommended === row.recommended &&
     before.installState.status === row.installState.status &&
@@ -96,10 +97,13 @@ export function useVersionSelection(
     ? candidates(props.managedVersions, props.refusedVersions)
     : new Map();
   const [selection, setSelection] = useState<Selection | null>(null);
-  const slot = useWriteSlot<"delete">();
+  // Keep the original confirmation mounted while the refreshed list changes.
+  const slot = useWriteSlot<string>();
   const offered = eligible.size >= 2;
   const checked =
-    selection?.checked.filter((row) => stillListed(eligible, row)) ?? [];
+    selection?.checked.filter((row) =>
+      sameVersionCopy(row, eligible.get(row.version)),
+    ) ?? [];
   if (selection !== null) {
     if (
       !available ||
@@ -134,10 +138,11 @@ export function useVersionSelection(
 
   async function confirm(
     readPack: () => Promise<ProviderCliState | undefined>,
+    onReadFailure: (version: string) => void,
   ): Promise<void> {
     const lifetime = active.current;
     if (lifetime === null || checked.length < 2) return;
-    const release = slot.take("delete");
+    const release = slot.take(String(checked.length));
     if (release === null) return;
     const current = () => {
       const live = readHostReadiness(client);
@@ -152,15 +157,20 @@ export function useVersionSelection(
       const remaining = new Set(checked);
       for (const row of remaining) {
         if (!current()) break;
-        const fresh = await readPack();
-        if (!current() || !fresh?.managedVersions) break;
+        const fresh = await readPack().catch(() => undefined);
+        if (!current()) break;
+        if (!fresh?.managedVersions) {
+          onReadFailure(row.version);
+          break;
+        }
         const offeredNow = candidates(
           fresh.managedVersions,
           fresh.macosRequirement?.refusedVersions ?? [],
         );
-        for (const item of remaining) {
-          if (!stillListed(offeredNow, item)) remaining.delete(item);
-        }
+        remaining.forEach((item) => {
+          if (!sameVersionCopy(item, offeredNow.get(item.version)))
+            remaining.delete(item);
+        });
         const canSend = () =>
           current() && remaining.has(row) && latest.current.has(row.version);
         if (!canSend()) continue;
@@ -185,7 +195,11 @@ export function useVersionSelection(
   return {
     offered,
     selecting: selection !== null,
-    count: checked.length,
+    confirmationCount:
+      selection === null
+        ? null
+        : (slot.holder ??
+          (checked.length >= 2 ? String(checked.length) : null)),
     isPending: slot.holder !== null,
     toggle: () =>
       setSelection(selection === null ? { panel, viewer, checked: [] } : null),
