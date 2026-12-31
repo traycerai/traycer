@@ -1005,10 +1005,20 @@ test("a drag on a list sorted by name keeps what is on screen and turns the orde
   await page.getByRole("menuitemradio", { name: "Name" }).click();
   await expect(ordering).toHaveText("OrderingName ↑");
   await closeMenu(page);
-  await closeMenu(page);
   await expect
     .poll(() => orderRowIds(page))
     .toEqual([BOT_A, BOT_B, BOT_C, TEAM_BOT]);
+
+  // What the app keeps is read by a second page of the same browser: the
+  // shared one must not reload. It reads the sort here, so that Custom after
+  // the drop is what the drop left.
+  const reopened = await page.context().newPage();
+  await reopened.goto(page.url());
+  await reopened.waitForFunction(
+    "window.__taskPanelBotReorderProbe?.ready === true",
+  );
+  await expect(await openFilterMenu(reopened)).toHaveText("OrderingName ↑");
+  await page.bringToFront();
 
   await startDrag(page, botRow(page, BOT_B), BOT_B_NAME);
   const target = await pointAtTop(botRow(page, BOT_A));
@@ -1023,10 +1033,7 @@ test("a drag on a list sorted by name keeps what is on screen and turns the orde
   await expect(await openFilterMenu(page)).toHaveText("OrderingCustom");
   await closeMenu(page);
 
-  // What the app keeps is read by a second page of the same browser: the
-  // shared one must not reload.
-  const reopened = await page.context().newPage();
-  await reopened.goto(page.url());
+  await reopened.reload();
   await reopened.waitForFunction(
     "window.__taskPanelBotReorderProbe?.ready === true",
   );
