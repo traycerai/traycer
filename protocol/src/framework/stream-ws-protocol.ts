@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { teamRecoveryPendingSchema } from "./door-reason";
 import {
   connectionManifestSchema,
   schemaVersionSchema,
@@ -328,6 +329,8 @@ export type HostStreamOpenAckFrame = {
    * accident.
    */
   readonly hostCredentialState: HostCredentialState | null;
+  /** A pending team recovery keeps the legacy team-unavailable state and suppresses provisioning. */
+  readonly recovery?: z.infer<typeof teamRecoveryPendingSchema>;
 };
 
 /** Fatal error from the host (auth or compat rejection). */
@@ -387,19 +390,26 @@ export const clientStreamFatalErrorFrameSchema = z.object({
   details: fatalErrorDetailsSchema,
 });
 
-export const hostStreamOpenAckFrameSchema = z.object({
-  kind: z.literal("openAck"),
-  manifest: connectionManifestSchema,
-  hostInstanceId: hostInstanceIdWireFieldSchema,
-  // Backward-compat: an older host omits `capabilities`; default to none so a
-  // newer client parsing an older host's ack still succeeds and treats every
-  // capability as unsupported.
-  capabilities: z.array(z.string()).default([]),
-  // Backward-compat: an older host omits `hostCredentialState`. It defaults to
-  // `null` ("did not report"), which the client treats as "do not provision" —
-  // see the field's doc comment on `HostStreamOpenAckFrame`.
-  hostCredentialState: hostCredentialStateSchema.nullable().default(null),
-});
+export const hostStreamOpenAckFrameSchema = z
+  .object({
+    kind: z.literal("openAck"),
+    manifest: connectionManifestSchema,
+    hostInstanceId: hostInstanceIdWireFieldSchema,
+    // Backward-compat: an older host omits `capabilities`; default to none so a
+    // newer client parsing an older host's ack still succeeds and treats every
+    // capability as unsupported.
+    capabilities: z.array(z.string()).default([]),
+    // Backward-compat: an older host omits `hostCredentialState`. It defaults to
+    // `null` ("did not report"), which the client treats as "do not provision" —
+    // see the field's doc comment on `HostStreamOpenAckFrame`.
+    hostCredentialState: hostCredentialStateSchema.nullable().default(null),
+    recovery: teamRecoveryPendingSchema.optional(),
+  })
+  .refine(
+    (ack) =>
+      ack.recovery === undefined ||
+      ack.hostCredentialState === "team-unavailable",
+  );
 
 export const hostStreamFatalErrorFrameSchema = z.object({
   kind: z.literal("fatalError"),

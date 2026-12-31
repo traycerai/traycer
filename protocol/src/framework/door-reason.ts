@@ -5,6 +5,54 @@
  * it on every such refusal: absent means an older host, unknown a newer one.
  */
 import { z } from "zod";
+import { lazySchema } from "./lazy-schema";
+
+/**
+ * Local observations belong to the current installation. A remote refusal
+ * cannot grant access to the local recovery controls.
+ */
+export const teamRecoveryPendingSchema = lazySchema(() =>
+  z
+    .object({
+      reason: z.literal("team_recovery_pending"),
+      workContinuity: z.boolean().optional(),
+    })
+    .strict(),
+);
+
+export const hostRecoveryObservationSchema = lazySchema(() =>
+  z.discriminatedUnion("reason", [
+    z
+      .object({
+        reason: z.enum([
+          "personal_recovery_pending",
+          "personal_recovery_live",
+          "registration_superseded",
+          "team_recovery_live",
+        ]),
+      })
+      .strict(),
+    teamRecoveryPendingSchema,
+    z
+      .object({
+        reason: z.literal("team_recovery_sign_in"),
+        // Only a still-serving process can attest to the same open work store.
+        workContinuity: z.boolean().optional(),
+      })
+      .strict(),
+    z
+      .object({
+        reason: z.literal("recovery_unconfirmed"),
+        processId: z.string().min(1).max(64),
+        failureSequence: z.number().int().positive(),
+      })
+      .strict(),
+  ]),
+);
+
+export type HostRecoveryObservation = z.infer<
+  typeof hostRecoveryObservationSchema
+>;
 
 export const HOST_DOOR_REASONS = [
   "keys_unavailable",

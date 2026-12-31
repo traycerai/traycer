@@ -15,7 +15,11 @@ import {
   staleWriteWireFieldSchema,
   type EnvironmentStaleWrite,
 } from "./environment-stale-write";
-import { doorReasonWireFieldSchema } from "./door-reason";
+import {
+  doorReasonWireFieldSchema,
+  hostRecoveryObservationSchema,
+  type HostRecoveryObservation,
+} from "./door-reason";
 import { lazySchema } from "./lazy-schema";
 
 /**
@@ -340,6 +344,7 @@ export type FatalErrorDetails = {
   readonly clientCompatibilityRequirement?: ClientCompatibilityRequirement;
   /** One of `HOST_DOOR_REASONS`, read through `readDoorReason`. Additive and optional. */
   readonly doorReason?: string;
+  readonly recovery?: HostRecoveryObservation;
   /**
    * Why Traycer cloud could not open a task, on its `EPIC_NOT_FOUND`. Additive
    * and optional: an older pool omits it and an older client strips it, and
@@ -525,6 +530,7 @@ export type HostResponseFrame = {
     readonly restartIntent?: HostRestartIntent;
     /** As {@link FatalErrorDetails.doorReason}; a malformed value fails the frame and ends the session. */
     readonly doorReason?: string;
+    readonly recovery?: HostRecoveryObservation;
   } | null;
 };
 
@@ -654,6 +660,7 @@ export const fatalErrorDetailsSchema = z.object({
   clientCompatibilityRequirement:
     clientCompatibilityRequirementSchema.optional(),
   doorReason: doorReasonWireFieldSchema,
+  recovery: hostRecoveryObservationSchema.optional(),
   // Additive/optional, same rule as `retryable`: why Traycer cloud could not
   // open a task on an `EPIC_NOT_FOUND`. An older pool omits it and an older
   // client strips it, and both read as today's refusal.
@@ -762,6 +769,7 @@ export const hostResponseErrorSchema = z.object({
   // a permanent `UNAUTHORIZED` and any host that predates the field.
   retryable: z.boolean().optional(),
   doorReason: doorReasonWireFieldSchema,
+  recovery: hostRecoveryObservationSchema.optional(),
   restartIntent: z
     .unknown()
     .transform((value) => {
