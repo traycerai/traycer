@@ -5,7 +5,11 @@ import {
   type SandboxCreateAccepted,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
-import { isSandboxTerminalState } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  isSandboxTerminalState,
+  SANDBOX_REFUSAL_CODE_PAYER_NOT_AVAILABLE,
+  type SandboxControlFailure,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxDestroyDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
@@ -35,17 +39,42 @@ import {
   type SandboxPageConfiguration,
   type SandboxRowActions,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import { sandboxVerbPendingLine } from "@/lib/sandboxes/sandbox-strings";
+import {
+  retryPayerLine,
+  sandboxVerbPendingLine,
+} from "@/lib/sandboxes/sandbox-strings";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
-import { useSandboxFailedRowRetryStore } from "@/stores/sandboxes/sandbox-failed-row-retry-store";
+import {
+  useFailedRowRetryAccount,
+  useSandboxFailedRowRetryStore,
+} from "@/stores/sandboxes/sandbox-failed-row-retry-store";
 
 function failedRowRetryScope(
   userId: string | null,
   sandboxId: string,
 ): string | null {
   return userId === null ? null : `${userId}:${sandboxId}`;
+}
+
+/** Nothing more can come of the create this refused, so a Retry is a new one. */
+function refusalEndsAttempt(failure: SandboxControlFailure | null): boolean {
+  if (failure?.kind !== "refused") return false;
+  switch (failure.code) {
+    case SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT:
+      return failure.status === 402;
+    case SANDBOX_REFUSAL_CODE_PAYER_NOT_AVAILABLE:
+      return failure.status === 400;
+    case SANDBOX_REFUSAL_CODE_PROVIDER_FAILED:
+      return (
+        failure.status === 502 &&
+        "createdSandbox" in failure &&
+        failure.createdSandbox !== undefined
+      );
+    default:
+      return false;
+  }
 }
 
 /**
@@ -61,15 +90,8 @@ async function sendClaimedRetry(
     const accepted = await send();
     clearKey = isSandboxTerminalState(accepted.sandbox.state);
   } catch (error: unknown) {
-    const failure = error instanceof SandboxCreateError ? error.failure : null;
     clearKey =
-      failure?.kind === "refused" &&
-      ((failure.status === 402 &&
-        failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT) ||
-        (failure.status === 502 &&
-          failure.code === SANDBOX_REFUSAL_CODE_PROVIDER_FAILED &&
-          "createdSandbox" in failure &&
-          failure.createdSandbox !== undefined));
+      error instanceof SandboxCreateError && refusalEndsAttempt(error.failure);
   } finally {
     useSandboxFailedRowRetryStore
       .getState()
@@ -224,6 +246,11 @@ export function SandboxFailedRowActions(
               onRetry={row.retry}
             />
           ) : null}
+          {row.retryPayer === null ? null : (
+            <span className="min-w-0 text-ui-xs wrap-anywhere text-muted-foreground">
+              {row.retryPayer}
+            </span>
+          )}
           <FailedRowDetailsButton sandboxId={summary.id} />
           {pendingVerb === null && actions.menu.includes("destroy") ? (
             <Button
@@ -262,6 +289,8 @@ export interface SandboxFailedRowState {
   readonly busy: boolean;
   /** The last Destroy, where it failed or left the sandbox as it is. */
   readonly operation: SandboxRowOperation | null;
+  /** Whose credits a Retry uses; `null` where the row offers none. */
+  readonly retryPayer: string | null;
   readonly retry: () => void;
   /** Asks first. */
   readonly destroy: () => void;
@@ -284,11 +313,15 @@ export function SandboxFailedRow(
 ): ReactNode {
   const { summary, configuration } = props;
   const accountCredits = useAccountCredits();
+  const accountAndRow = useAuthStore((state) =>
+    failedRowRetryScope(state.contextMetadata?.userId ?? null, summary.id),
+  );
+  const retryAccount = useFailedRowRetryAccount(accountAndRow);
   // Whose credits a Retry draws on, which the failed row's need not be. Not
   // known: worded as for someone who cannot buy.
-  const buysTeamCredits = useOffersAddCredits(
-    configuration === null ? null : accountCredits(configuration, null),
-  );
+  const retryCredits =
+    configuration === null ? null : accountCredits(configuration, retryAccount);
+  const buysTeamCredits = useOffersAddCredits(retryCredits);
   const create = useSandboxCreate("toast", buysTeamCredits);
   const operation = useSandboxOperation(summary.id);
   const operationInFlight = useSandboxOperationInFlight(summary.id);
@@ -308,9 +341,6 @@ export function SandboxFailedRow(
     operation,
     (verb) => verb === "destroy" && actions.menu.includes("destroy"),
   );
-  const accountAndRow = useAuthStore((state) =>
-    failedRowRetryScope(state.contextMetadata?.userId ?? null, summary.id),
-  );
   const retryInFlight = useSandboxFailedRowRetryStore(
     (state) =>
       accountAndRow !== null &&
@@ -325,7 +355,7 @@ export function SandboxFailedRow(
     const claim = useSandboxFailedRowRetryStore.getState().claim(accountAndRow);
     if (claim === null) return;
     const { key: requestKey, account } = claim;
-    const retryCredits = accountCredits(configuration, account);
+    const claimedCredits = accountCredits(configuration, account);
     await sendClaimedRetry(
       () =>
         create.mutateAsync({
@@ -350,7 +380,7 @@ export function SandboxFailedRow(
               : {}),
           },
           teamName:
-            retryCredits?.kind === "team" ? retryCredits.teamName : null,
+            claimedCredits?.kind === "team" ? claimedCredits.teamName : null,
         }),
       accountAndRow,
       requestKey,
@@ -366,6 +396,10 @@ export function SandboxFailedRow(
         pendingVerb,
         busy,
         operation: shown,
+        retryPayer:
+          configuration === null || actions.primary !== "retry"
+            ? null
+            : retryPayerLine(retryCredits),
         retry: () => void retry(),
         destroy: askDestroy,
         retryDestroy:

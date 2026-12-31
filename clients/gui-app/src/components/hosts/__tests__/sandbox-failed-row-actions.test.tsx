@@ -355,8 +355,7 @@ beforeEach(() => {
   clearSandboxFailedRowRetryStorage();
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
-    fallbackAttempts: {},
-    fallbackAccounts: {},
+    knownAttempts: {},
   });
 });
 
@@ -372,8 +371,7 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
-    fallbackAttempts: {},
-    fallbackAccounts: {},
+    knownAttempts: {},
   });
   clearSandboxFailedRowRetryStorage();
 });
@@ -1445,7 +1443,7 @@ describe("SandboxFailedRowActions Retry", () => {
     },
   );
 
-  it("names the account picked now when the saved payer cannot be read", async () => {
+  it("gives up an attempt whose saved payer cannot be read for one the account picked now pays", async () => {
     const storageKey = sandboxFailedRowRetryStorageKey(
       `account-a:${FAILED_SANDBOX_ID}`,
     );
@@ -1509,7 +1507,7 @@ describe("SandboxFailedRowActions Retry", () => {
     );
     firstView.unmount();
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
-    useSandboxFailedRowRetryStore.setState({ fallbackAccounts: {} });
+    useSandboxFailedRowRetryStore.setState({ knownAttempts: {} });
 
     renderFailedRow(
       binding,

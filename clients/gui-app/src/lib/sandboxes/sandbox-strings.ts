@@ -277,6 +277,15 @@ export function usesCreditsClause(
     : `uses ${teamPossessive(configuration.teamName)} credits`;
 }
 
+/** Beside a failed sandbox's Retry; `null` is a team the app cannot name. */
+export function retryPayerLine(
+  credits: SandboxConfigurationCopy | null,
+): string {
+  return credits === null
+    ? "Retry uses a team's credits."
+    : `Retry ${usesCreditsClause(credits)}.`;
+}
+
 /**
  * The cost line: `$0.12 an hour while awake · uses Acme's credits`, or with
  * a size that grows, `$0.14–$1.44 an hour while awake · …`. `credits` is

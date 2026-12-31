@@ -326,7 +326,7 @@ function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
                   groups={groups}
                 />
               ),
-              fix: rowFix(menu, groups, row.busy),
+              fix: rowFix(menu, groups, row.busy, row.retryPayer),
               rowRef: menu.rowRef,
               focusRow: menu.focusRow,
             })}
@@ -341,11 +341,13 @@ function rowFix(
   menu: SandboxRowMenuState,
   groups: readonly SandboxRowMenuGroup[],
   busy: boolean,
+  payer: string | null,
 ): SandboxRowFix | null {
   const entry = sandboxRowFix(groups);
   if (entry === null) return null;
   return {
     label: entry.label,
+    payer,
     busy,
     run: () => {
       menu.startFromRow();
@@ -831,7 +833,7 @@ function SandboxLifecycleRowActions(
             groups={groups}
           />
         ),
-        fix: rowFix(menu, groups, menuBusy),
+        fix: rowFix(menu, groups, menuBusy, null),
         rowRef: menu.rowRef,
         focusRow: menu.focusRow,
       })}

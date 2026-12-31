@@ -377,7 +377,7 @@ beforeEach(() => {
   setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
-    fallbackAttempts: {},
+    knownAttempts: {},
   });
 });
 
@@ -392,7 +392,7 @@ afterEach(() => {
   setSystemTabModalApi(null);
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
-    fallbackAttempts: {},
+    knownAttempts: {},
   });
   clearSandboxFailedRowRetryStorage();
 });
