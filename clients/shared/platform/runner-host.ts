@@ -1187,6 +1187,10 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * "Couldn't load your hosts" because a second read of the same registry
    * failed.
    *
+   * An in-process read overtaken by a later fleet read answers "routes-only".
+   * Its status may refresh matching targets, but it cannot supply membership,
+   * teach keys or replace the launch list.
+   *
    * The proof is per listing and never outlives its identity: any other
    * response object, including a later listing or a structured clone of this
    * one, answers `false`, as does every listing once the identity generation
@@ -1195,7 +1199,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * returns and answers `false`, which keeps the directory on
    * `refreshHostFleet` exactly as before.
    */
-  fleetHoldsListing(listing: HostListResponse): boolean;
+  fleetHoldsListing(listing: HostListResponse): boolean | "routes-only";
 
   /**
    * Subscribes to the shell's own registry reads, when the shell OWNS the

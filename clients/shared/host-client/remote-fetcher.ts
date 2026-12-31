@@ -72,13 +72,11 @@ export type RegisteredHostList = HostListResponse & {
  *                      whether to revalidate. Never destructive here.
  *  - `network-error` — transient transport/timeout/5xx or a malformed body; the
  *                      query layer surfaces it as retriable, not "no hosts".
- *                      A discarded read was overtaken and says nothing about
- *                      registry availability.
  */
 export type HostListFetchResult =
   | { readonly kind: "ok"; readonly response: RegisteredHostList }
   | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
-  | { readonly kind: "network-error"; readonly discarded?: boolean };
+  | { readonly kind: "network-error" };
 
 /**
  * Every OSS reader of the registry opts into `include=sandboxState`: without
@@ -832,7 +830,9 @@ export type RemoteHostFetcher = (
  * (possibly empty) hosts result apart from a legitimate sign-out clear and a
  * transient failure instead of collapsing all three into an empty list:
  *  - `hosts`      — a genuine registry result; replaces `remoteEntries`.
- *  - `hosts-in-fleet` — the same, for a listing the runner host acknowledged
+ *  - `routes-only` — an overtaken listing can refresh status for existing
+ *                   matching targets, without adding or removing any rows.
+ *  - `hosts-in-fleet` — the same as `hosts`, for a listing the runner host acknowledged
  *                   its selection fleet already stands on
  *                   (`IRunnerHost.fleetHoldsListing`): the directory concludes
  *                   on it without asking the fleet to read the registry
@@ -851,6 +851,10 @@ export type RemoteHostFetcher = (
  *                   wait (the verdict, the newer era) refreshes on its own.
  */
 export type RemoteHostFetchOutcome =
+  | {
+      readonly kind: "routes-only";
+      readonly entries: readonly RemoteHostDirectoryEntry[];
+    }
   | { readonly kind: "hosts"; readonly entries: readonly HostDirectoryEntry[] }
   | {
       readonly kind: "hosts-in-fleet";

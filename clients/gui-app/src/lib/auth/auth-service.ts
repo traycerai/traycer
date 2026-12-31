@@ -4904,9 +4904,6 @@ export class AuthService
       return null;
     }
     if (result.kind === "network-error") {
-      // A newer fleet read can overtake this listing under the same bearer.
-      // Keep discovery pending as for a read superseded by token rotation.
-      if (result.discarded) throw new SupersededAuthEraError();
       throw new Error("Couldn't reach Traycer to load your hosts.");
     }
     const current = (): boolean => {
@@ -4919,9 +4916,13 @@ export class AuthService
     if (!current()) throw new SupersededAuthEraError();
     const pinned = await applyHostKeyPinsGuarded(
       result.response.hosts,
-      current,
+      () =>
+        current() &&
+        this.runnerHost.fleetHoldsListing(result.response) !== "routes-only",
     );
     if (!current()) throw new SupersededAuthEraError();
+    if (this.runnerHost.fleetHoldsListing(result.response) === "routes-only")
+      return result.response;
     pinned.notify();
     if (!current()) throw new SupersededAuthEraError();
     const unchanged =

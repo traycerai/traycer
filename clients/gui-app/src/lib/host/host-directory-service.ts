@@ -1392,6 +1392,40 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.wakeReadEventWaiters();
   }
 
+  // A late answer has no membership or key authority. Only refresh liveness
+  // on this account's existing target, preserving even its key encoding.
+  private refreshKnownRoutes(
+    era: AuthEra,
+    entries: readonly RemoteHostDirectoryEntry[],
+  ): void {
+    if (!this.isCurrentEra(era)) return;
+    if (this.dropForeignResidue(era)) {
+      this.emit();
+      return;
+    }
+    const routes = new Map(entries.map((entry) => [entry.hostId, entry]));
+    this.remoteEntries = this.remoteEntries.map((entry) => {
+      const route = routes.get(entry.hostId);
+      if (
+        !route ||
+        !isRemoteHostDirectoryEntry(entry) ||
+        entry.owner?.kind !== route.owner?.kind ||
+        entry.owner?.id !== route.owner?.id ||
+        entry.pqPublicKey !== route.pqPublicKey ||
+        !sameHostStaticKey(entry.hostId, entry.publicKey, route.publicKey)
+      )
+        return entry;
+      return {
+        ...entry,
+        remoteStatus: route.remoteStatus,
+        transportDialability: route.transportDialability,
+        relayFuseGrace: route.relayFuseGrace,
+        version: route.version,
+      };
+    });
+    this.emitIfSnapshotChanged();
+  }
+
   /**
    * On `failed`, retains the last-known `remoteEntries` and does not
    * re-resolve the bound row - a transient blip must never unbind an active
@@ -1412,6 +1446,10 @@ export class HostDirectoryService implements IHostDirectoryService {
     const outcome = await this.fetchRemoteOutcome(era, read);
     if (this.discardsOutcome(era, outcome)) {
       listActivity.count(read, "discard", 1);
+      return this.snapshot();
+    }
+    if (outcome.kind === "routes-only") {
+      this.refreshKnownRoutes(era, outcome.entries);
       return this.snapshot();
     }
     // After the ordering fence, so a FAILED read from an older credential

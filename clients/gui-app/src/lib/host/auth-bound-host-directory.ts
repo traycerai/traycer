@@ -63,7 +63,7 @@ import { isMobileApp } from "@/lib/mobile-app";
  *
  * A listing the runner host acknowledges its selection fleet already holds
  * (`IRunnerHost.fleetHoldsListing`, asked of this very response) is
- * `hosts-in-fleet`; every other listing is `hosts`.
+ * `hosts-in-fleet`. An overtaken listing can only refresh known routes.
  *
  * A thrown network error becomes `failed` so
  * `HostDirectoryService.refresh()` retains the last-known remote entries
@@ -108,13 +108,20 @@ export function buildDefaultRemoteFetcher(
           live.credentialGeneration === era.credentialGeneration
         );
       };
-      const pinned = await applyHostKeyPinsGuarded(response.hosts, current);
+      const pinned = await applyHostKeyPinsGuarded(
+        response.hosts,
+        () =>
+          current() && runnerHost.fleetHoldsListing(response) !== "routes-only",
+      );
       if (!current()) throw new SupersededAuthEraError();
-      pinned.notify();
+      if (runnerHost.fleetHoldsListing(response) !== "routes-only")
+        pinned.notify();
       if (!current()) throw new SupersededAuthEraError();
       const entries = pinned.hosts.map((item) =>
         hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
       );
+      const fleet = runnerHost.fleetHoldsListing(response);
+      if (fleet === "routes-only") return { kind: "routes-only", entries };
       if (isMobileApp() && era.identity !== null) {
         rememberHosts(era.identity, pinned.hosts);
       }
@@ -122,7 +129,7 @@ export function buildDefaultRemoteFetcher(
       // an in-process shell adopted it into the selection fleet before
       // resolving, so the directory needs no second read of the registry to
       // know the fleet has it.
-      return runnerHost.fleetHoldsListing(response)
+      return fleet
         ? { kind: "hosts-in-fleet", entries }
         : { kind: "hosts", entries };
     } catch (error) {

@@ -1,3 +1,6 @@
+import { setMobileApp } from "@/lib/mobile-app";
+import { readRememberedHosts } from "@/lib/host/remembered-hosts";
+import { rememberedHostsKey } from "@/lib/persist";
 import { assertListReadEquivalence } from "@traycer/protocol/common/__tests__/list-check-equivalence";
 import {
   CHECK_BODY_BYTES,
@@ -5856,6 +5859,165 @@ describe("MobileRunnerHost", () => {
     ): Promise<string[]> {
       return (await directory.list()).map((entry) => entry.hostId);
     }
+
+    describe("directory replies overtaken by a phone fleet read", () => {
+      beforeEach(() => {
+        clearHostKeyPinStore();
+        setMobileApp(true);
+      });
+
+      afterEach(() => {
+        setMobileApp(false);
+        clearHostKeyPinStore();
+        window.localStorage.removeItem(rememberedHostsKey("user-1"));
+      });
+
+      const x = {
+        ...registryRow("x", "connectable", null),
+        publicKey: staticKeyHex("x-current"),
+        pqPublicKey: pqKeyWire("x-current"),
+      };
+      const y = {
+        ...registryRow("y", "connectable", null),
+        publicKey: staticKeyHex("y"),
+        pqPublicKey: null,
+      };
+      function offline(row: HostListItem): HostListItem {
+        return { ...row, status: { ...row.status, connectivity: "offline" } };
+      }
+      async function overlap(rows: HostListItem[]) {
+        const { host, directory } = await signedInPhone();
+        const sent = Promise.withResolvers<void>();
+        const late = Promise.withResolvers<Response>();
+        const second = Promise.withResolvers<void>();
+        const pending = Promise.withResolvers<Response>();
+        vi.stubGlobal(
+          "fetch",
+          vi
+            .fn<typeof fetch>()
+            .mockResolvedValueOnce(Response.json({ hosts: rows }))
+            .mockImplementationOnce(() => {
+              sent.resolve();
+              return late.promise;
+            })
+            .mockImplementationOnce(() => {
+              second.resolve();
+              return pending.promise;
+            })
+            .mockResolvedValue(new Response(null, { status: 503 })),
+        );
+        await directory.start();
+        const saved = readRememberedHosts("user-1");
+        expect(saved).toEqual(rows);
+        const refresh = directory.refresh();
+        await sent.promise;
+        const fleet = host.refreshHostFleet();
+        await second.promise;
+        return {
+          host,
+          directory,
+          saved,
+          fleet,
+          pending,
+          async deliver(hosts: HostListItem[]) {
+            late.resolve(Response.json({ hosts }));
+            await refresh;
+          },
+        };
+      }
+
+      const unkeyed = { ...x, pqPublicKey: null };
+      const priorStatic = { ...unkeyed, publicKey: staticKeyHex("x-old") };
+      it.each([
+        {
+          name: "different pair",
+          current: x,
+          prior: priorStatic,
+          connectivity: "connectable",
+        },
+        {
+          name: "different static key only",
+          current: unkeyed,
+          prior: offline(priorStatic),
+          connectivity: "connectable",
+        },
+        {
+          name: "equivalent encoding",
+          current: x,
+          prior: {
+            ...offline(x),
+            publicKey: Buffer.from(x.publicKey, "hex").toString("base64"),
+          },
+          connectivity: "offline",
+        },
+      ])(
+        "keeps the published target and saved row for a late reply ($name)",
+        async ({ current, prior, connectivity }) => {
+          const { directory, saved, fleet, pending, deliver } = await overlap([
+            current,
+          ]);
+          pending.resolve(Response.json({ hosts: [current] }));
+          expect(await fleet).toEqual({ kind: "published" });
+          await deliver([prior]);
+          expect.soft(readRememberedHosts("user-1")).toEqual(saved);
+          expect(directory.findById("x")).toMatchObject({
+            publicKey: current.publicKey,
+            pqPublicKey: current.pqPublicKey,
+            remoteStatus: { connectivity },
+          });
+        },
+      );
+
+      it("ignores even a matching route after the credential changes", async () => {
+        const { host, directory, saved, fleet, pending, deliver } =
+          await overlap([y]);
+        await host.tokenStore.signIn(
+          { token: "access-token-2", refreshToken: "refresh-token-2" },
+          { id: "user-1", email: "user@example.com", name: "User" },
+        );
+        pending.resolve(new Response(null, { status: 503 }));
+        await fleet;
+        await deliver([offline(y)]);
+        expect(directory.findById("y")).toMatchObject({
+          remoteStatus: { connectivity: "connectable" },
+        });
+        expect(readRememberedHosts("user-1")).toEqual(saved);
+      });
+
+      it.each(["pending", "failed"])(
+        "keeps X and applies Y while the newer fleet is %s",
+        async (state) => {
+          const { directory, saved, fleet, pending, deliver } = await overlap([
+            unkeyed,
+            y,
+          ]);
+          const fail = () =>
+            pending.resolve(new Response(null, { status: 503 }));
+          if (state === "failed") {
+            fail();
+            expect(await fleet).toEqual({ kind: "unavailable" });
+          }
+          try {
+            await deliver([x, offline(y)]);
+            expect(readRememberedHosts("user-1")).toEqual(saved);
+            expect(heldHostPqKey("x", x.publicKey)).toBeNull();
+            expect(directory.findById("x")).toMatchObject({
+              publicKey: x.publicKey,
+              pqPublicKey: null,
+            });
+            expect(directory.findById("y")).toMatchObject({
+              publicKey: y.publicKey,
+              remoteStatus: { connectivity: "offline" },
+            });
+          } finally {
+            if (state === "pending") {
+              fail();
+              await fleet;
+            }
+          }
+        },
+      );
+    });
 
     it("concludes on a listing the fleet adopted, though a second read of the registry would fail", async () => {
       const { directory, registry } = await signedInPhone();

@@ -647,13 +647,12 @@ export class MobileRunnerHost implements IRunnerHost {
     count: PHONE_BASE_COUNT,
   });
   private fleetReadFailedGeneration: number | null = null;
-  /**
-   * Each listing `adoptListing` put in front of the authority, keyed by the
-   * response object `listRegisteredHosts` resolved with, to the identity
-   * generation it was adopted under. Weak, so a listing nobody holds any more
-   * takes its acknowledgement with it; see `fleetHoldsListing`.
-   */
-  private readonly adoptedListings = new WeakMap<HostListResponse, number>();
+  // Keep the read order with the exact response until its last consumer.
+  // Another fleet read can start even after listRegisteredHosts resolves.
+  private readonly listings = new WeakMap<
+    HostListResponse,
+    { read: number; generation: number; adopted: boolean }
+  >();
   private readonly listingRegistryHostIds = new WeakMap<
     HostListResponse,
     readonly string[]
@@ -1049,10 +1048,11 @@ export class MobileRunnerHost implements IRunnerHost {
       "directory",
       trigger ?? "phone-directory:user-action",
     );
+    let adopted = false;
     if (result.kind === "ok") {
       try {
         if (this.fleetHostIds === null) {
-          await this.adoptListing(
+          adopted = await this.adoptListing(
             read,
             identity,
             bearerToken,
@@ -1073,33 +1073,22 @@ export class MobileRunnerHost implements IRunnerHost {
     )
       return { kind: "network-error" };
     if (result.kind !== "ok") return result;
-    // The directory applies pins again. An overtaken answer can supply routes,
-    // but passing on a new key would let the caller learn it there. Discard
-    // the whole answer so a withheld row cannot look like a removal.
-    if (
-      read !== this.fleetReadsStarted &&
-      result.response.hosts.some(
-        (host) =>
-          (host.pqPublicKey ?? null) !==
-          heldHostPqKey(host.hostId, host.publicKey),
-      )
-    )
-      return { kind: "network-error", discarded: true };
-    const hosts = result.response.hosts.filter((host) =>
-      isHostKeyRowAdmitted(
-        host.hostId,
-        host.publicKey,
-        host.pqPublicKey ?? null,
-      ),
-    );
-    if (hosts.length !== result.response.hosts.length) {
-      const response = { ...result.response, hosts };
-      const registryIds = this.listingRegistryHostIds.get(result.response);
-      if (registryIds !== undefined)
-        this.listingRegistryHostIds.set(response, registryIds);
-      return { kind: "ok", response };
-    }
-    return { kind: "ok", response: result.response };
+    const hosts = result.response.hosts.filter((host) => {
+      const key = host.pqPublicKey ?? null;
+      return (
+        (read === this.fleetReadsStarted ||
+          key === heldHostPqKey(host.hostId, host.publicKey)) &&
+        isHostKeyRowAdmitted(host.hostId, host.publicKey, key)
+      );
+    });
+    const whole = hosts.length === result.response.hosts.length;
+    const response = whole ? result.response : { ...result.response, hosts };
+    this.listings.set(response, {
+      read,
+      generation: identity.generation,
+      adopted: adopted && whole,
+    });
+    return { kind: "ok", response };
   }
 
   // An older observation can still supply routes and its caller's result.
@@ -1203,14 +1192,14 @@ export class MobileRunnerHost implements IRunnerHost {
     response: HostListResponse,
     credentialVersion: number,
     candidate: ListCheckCandidate<HostListResponse> | undefined,
-  ): Promise<void> {
+  ): Promise<boolean> {
     let storedUserId: string | null;
     try {
       const stored = await this.tokenStore.get();
       storedUserId =
         stored !== null && stored.token === bearerToken ? stored.user.id : null;
     } catch {
-      return;
+      return false;
     }
     if (
       storedUserId === null ||
@@ -1218,43 +1207,26 @@ export class MobileRunnerHost implements IRunnerHost {
       this.selectionIdentity.current().generation !== identity.generation ||
       this.mobileTokenStore.credentialVersion() !== credentialVersion
     ) {
-      return;
+      return false;
     }
     this.settleListing(read, candidate);
+    if (read !== this.fleetReadsStarted) return false;
     this.publishFleetRead(
       read,
       identity.generation,
       fleetRowsOfListing(response),
       this.listingRegistryHostIds.get(response) ?? null,
     );
-    // Recorded whether the rows published, matched the fleet, or lost to a
-    // later read that already published: in each case the authority holds
-    // this identity's fleet at least as new as this listing.
-    if (
-      read === this.fleetReadsStarted &&
-      response.hosts.every((host) =>
-        isHostKeyRowAdmitted(
-          host.hostId,
-          host.publicKey,
-          host.pqPublicKey ?? null,
-        ),
-      )
-    ) {
-      this.adoptedListings.set(response, identity.generation);
-    }
+    return true;
   }
 
-  /**
-   * `IRunnerHost.fleetHoldsListing`: true only for a response object this
-   * host's own `listRegisteredHosts` adopted, and only while the identity
-   * generation it was adopted under is still current. A later listing is a
-   * different object, so its own adoption (or the lack of one) decides it.
-   */
-  fleetHoldsListing(listing: HostListResponse): boolean {
-    return (
-      this.adoptedListings.get(listing) ===
-      this.selectionIdentity.current().generation
-    );
+  fleetHoldsListing(listing: HostListResponse): boolean | "routes-only" {
+    const state = this.listings.get(listing);
+    if (state?.generation !== this.selectionIdentity.current().generation)
+      return false;
+    return state.read === this.fleetReadsStarted
+      ? state.adopted
+      : "routes-only";
   }
 
   listUserSessions(
