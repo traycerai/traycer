@@ -1,4 +1,9 @@
 import "fake-indexeddb/auto";
+import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { pendingLandingReturnRecord } from "@/lib/sandboxes/pending-landing-return-record";
+import { pendingLandingReturnProposal } from "../../../../../desktop/src/electron-main/ipc/pending-landing-return-proposal";
+import { parseSavedLandingDrafts } from "../../../../../desktop/src/ipc-contracts/window-state-parsers";
+import type { PerWindowLandingDraft } from "../../../../../desktop/src/ipc-contracts/window-types";
 import * as mirror from "@/lib/drafts/draft-mirror-coordinator";
 import {
   mirrorComputer,
@@ -43,6 +48,28 @@ function listed(revision: number, text: string) {
 }
 const attempt = listed(8, "submitted");
 async function returned(signal: AbortSignal, hostId: string, draftId: string) {
+  return installReturn(signal, {
+    id: "returned",
+    content: { type: "doc" },
+    selection: null,
+    settings: null,
+    workspace: null,
+    closed: true,
+    lastTouchedAt: 1,
+    returnedMirror: {
+      kind: "landing-return-v1",
+      draftId,
+      hostId,
+      storeId,
+      revision: 7,
+      attempt: { revision: 8, digest: landingSaveDigest(attempt) },
+    },
+  });
+}
+async function installReturn(
+  signal: AbortSignal,
+  draft: PerWindowLandingDraft,
+) {
   const bound = await openBoundLandingWindow(signal, {
     accountId: ACCOUNT,
     windowId: DESTINATION,
@@ -53,23 +80,7 @@ async function returned(signal: AbortSignal, hostId: string, draftId: string) {
     DESTINATION,
     ACCOUNT,
     0,
-    {
-      id: "returned",
-      content: { type: "doc" },
-      selection: null,
-      settings: null,
-      workspace: null,
-      closed: true,
-      lastTouchedAt: 1,
-      returnedMirror: {
-        kind: "landing-return-v1",
-        draftId,
-        hostId,
-        storeId,
-        revision: 7,
-        attempt: { revision: 8, digest: landingSaveDigest(attempt) },
-      },
-    },
+    draft,
     () => true,
   );
   await bound.desktop.disk.flush();
@@ -106,6 +117,69 @@ it("checks a fresh computer listing before its first desktop projection", async 
 
 const source = () =>
   useLandingDraftStore.getState().drafts.find((row) => row.id === "source");
+
+it("shows the peer edit that won the predicted revision when the pending save lost its digest", async ({
+  signal,
+}) => {
+  const hostId = "host-owner";
+  const raw = JSON.stringify({
+    ...pendingSend({ userId: ACCOUNT, epicConfirmed: false, dispatch: null }),
+    sourceMirrorHostId: hostId,
+    returnRequested: { saveInDrafts: true, destination: null },
+    landingSource: {
+      draftId: "source",
+      windowId: "writer",
+      ownershipEpoch: null,
+      clearRevision: 0,
+      sentLanding: {
+        accountId: ACCOUNT,
+        hostId,
+        landing: {
+          storeId,
+          baseRevision: 7,
+          expectedRevision: 8,
+          operationId: "f2661777-1221-49d8-88f9-c99049663fb6",
+          contentFingerprint: "submitted",
+        },
+      },
+    },
+  });
+  const record = pendingLandingReturnRecord(raw, "send-1", ACCOUNT);
+  if (!record) throw new Error("Invalid pending return");
+  const proposal = pendingLandingReturnProposal(record, "returned", 1);
+  if (!proposal) throw new Error("Missing returned draft");
+  await installReturn(signal, proposal.draft);
+  applyLandingHostDocuments([listed(8, "peer edit")]);
+  expect(source()?.content).toEqual(typed("peer edit"));
+});
+
+it("lists the base alongside a saved return with a malformed attempt", async ({
+  signal,
+}) => {
+  const [draft] = parseSavedLandingDrafts([
+    {
+      id: "returned",
+      content: { type: "doc" },
+      selection: null,
+      settings: null,
+      workspace: null,
+      closed: true,
+      lastTouchedAt: 1,
+      returnedMirror: {
+        kind: "landing-return-v1",
+        draftId: "source",
+        hostId: "host-owner",
+        storeId,
+        revision: 7,
+        attempt: { revision: 8, digest: "z".repeat(64) },
+      },
+    },
+  ]);
+  expect(draft).toMatchObject({ id: "returned", closed: true });
+  await installReturn(signal, draft);
+  applyLandingHostDocuments([listed(7, "base text")]);
+  expect(source()?.content).toEqual(typed("base text"));
+});
 
 it("rejects the returned source before a batch or stream can create a passive row", async ({
   signal,
