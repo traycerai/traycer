@@ -2179,10 +2179,10 @@ function chatKeyboardScrollAction(
 function chatKeyboardScrollDelta(
   scroller: HTMLElement,
   action: ChatKeyboardScrollAction,
+  maxScrollTop: number,
 ): number {
   if (action === "top") return -scroller.scrollTop;
-  if (action === "bottom")
-    return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  if (action === "bottom") return maxScrollTop - scroller.scrollTop;
   if (action === "page-up") return -scroller.clientHeight;
   if (action === "page-down") return scroller.clientHeight;
   if (action === "space-up" || action === "space-down") {
@@ -2215,16 +2215,17 @@ function applyChatKeyboardScroll(
     scroller.scrollTop = maxScrollTop;
     return;
   }
+  const delta = chatKeyboardScrollDelta(scroller, action, maxScrollTop);
   if (isSmoothKeyboardScroll(action)) {
     scroller.scrollBy({
-      top: chatKeyboardScrollDelta(scroller, action),
+      top: Math.min(delta, maxScrollTop - scroller.scrollTop),
       behavior: "smooth",
     });
     return;
   }
   scroller.scrollTop = Math.min(
     maxScrollTop,
-    Math.max(0, scroller.scrollTop + chatKeyboardScrollDelta(scroller, action)),
+    Math.max(0, scroller.scrollTop + delta),
   );
 }
 
@@ -6286,14 +6287,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // then apply this key's deterministic step as the replacement
         // movement. A step that moves the view decides follow at its native
         // `scroll` event, via the latch's geometry observer.
+        const endScrollTop = chatTimelineEndScrollTop(timeline, scroller);
         cancelTimelineLiveFollowForUserNavigation({
           direction: towardEnd ? "toward-end" : "away-from-end",
-          stepPx: chatKeyboardScrollDelta(scroller, scrollAction),
+          stepPx: chatKeyboardScrollDelta(scroller, scrollAction, endScrollTop),
+          keyEndScrollTop: towardEnd ? endScrollTop : undefined,
+          smooth: isSmoothKeyboardScroll(scrollAction),
           freezeInFlightScroll: true,
           publishesReaderPosition: true,
         });
         const scrollTopBefore = scroller.scrollTop;
-        const endScrollTop = chatTimelineEndScrollTop(timeline, scroller);
         applyChatKeyboardScroll(scroller, scrollAction, endScrollTop);
         const atIntendedEdge = towardEnd
           ? scrollTopBefore >=

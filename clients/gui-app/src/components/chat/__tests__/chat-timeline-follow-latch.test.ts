@@ -10111,6 +10111,59 @@ describe("useChatTimelineFollowLatch", () => {
       },
     );
 
+    it.each(["land", "settle", "app", "resize", "stream", "page"] as const)(
+      "decides a smooth key step after an intermediate report and %s",
+      (change) => {
+        const mounted = mountSuppressibleLatch();
+        detachThenSuppress(mounted);
+        mounted.setSuppressed(false);
+        const { node, listRef } = mounted;
+        shim.setGeometry(node, { scrollTop: 600 });
+        fireNativeScroll(node);
+        mounted.latch().noteReaderGesture({
+          direction: "toward-end",
+          freezeInFlightScroll: true,
+          publishesReaderPosition: true,
+          smooth: true,
+          keyEndScrollTop: 1000,
+          stepPx: 437,
+        });
+        shim.setGeometry(node, { scrollTop: 650 });
+        fireNativeScroll(node);
+        expect(mounted.onFollowIntentChange).not.toHaveBeenCalled();
+
+        // A programmatic scroll can interrupt Space without a settled event.
+        // A later offset alone must not complete that key.
+        if (change === "app")
+          moveChatTimelineScroller(node, 700, () =>
+            shim.setGeometry(node, { scrollTop: 700 }),
+          );
+        if (change === "settle")
+          node.dispatchEvent(
+            new CustomEvent("legend-list-scroller-settled", {
+              detail: "scroll",
+            }),
+          );
+        if (change === "resize") {
+          shim.setGeometry(node, { clientHeight: 850 });
+          mounted.latch().followEndIfPermitted();
+        }
+        if (change === "stream") shim.setGeometry(node, { scrollHeight: 1600 });
+        if (change === "page") {
+          listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + 100);
+          fireAnnouncedListAdjust(node, { scrollTop: 750, scrollHeight: 1600 });
+        }
+        if (change !== "resize")
+          shim.setGeometry(node, {
+            scrollTop: change === "page" ? 1100 : 1000,
+          });
+        fireNativeScroll(node);
+        expect(mounted.onFollowIntentChange.mock.calls).toEqual(
+          change === "land" || change === "page" ? [[true]] : [],
+        );
+      },
+    );
+
     it("remembers End when maintenance sees the shorter landing first", () => {
       const mounted = mountSuppressibleLatch();
       detachThenSuppress(mounted);
