@@ -102,6 +102,12 @@ interface WorkerSource {
   readonly bots: readonly TaskBotSummary[];
 }
 
+const viewerStore = {
+  subscribe: useAuthStore.subscribe,
+  getState: useAuthStore.getState,
+  getInitialState: useAuthStore.getInitialState,
+};
+
 export function WorkerStatusProvider(
   props: WorkerSource & {
     enabled: boolean;
@@ -110,7 +116,7 @@ export function WorkerStatusProvider(
   },
 ) {
   const { enabled, searching, epicId, sessionHostId, bots } = props;
-  const viewer = useStoreWhen(enabled, useAuthStore, signedInUserId);
+  const viewer = useStoreWhen(enabled, viewerStore, signedInUserId);
   const scope = enabled
     ? JSON.stringify([epicId, sessionHostId, viewer, searching])
     : null;

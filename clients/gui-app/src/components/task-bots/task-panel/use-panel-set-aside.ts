@@ -4,6 +4,7 @@ import {
   readChatPowersForAddress,
 } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { chatPowers } from "@/lib/bots-in-tasks/chat-powers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -128,14 +129,16 @@ export function usePanelCanOpen(source: "title" | "record") {
       const rows = (readList ? readList(state) : state).chats.byId;
       if (!Object.hasOwn(rows, chat.id)) return readList !== null;
       const current = rows[chat.id];
+      const sessionHost = getEpicSessionHandleHostId(handle) ?? handle.hostId;
+      const currentHost = current.hostId ?? sessionHost;
       return (
         !current.pendingMove &&
         current.userId === chat.userId &&
-        (current.hostId ?? handle.hostId) === (chat.hostId ?? handle.hostId) &&
+        currentHost === (chat.hostId ?? sessionHost) &&
         readChatPowersForAddress(handle, {
-          chatId: chat.id,
-          hostId: chat.hostId,
-          ownerUserId: chat.userId,
+          chatId: current.id,
+          hostId: currentHost,
+          ownerUserId: current.userId,
         }) !== "set-aside"
       );
     },
