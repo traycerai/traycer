@@ -5,11 +5,13 @@ export interface DiffEditCaret {
   readonly character: number;
 }
 
-const attachedEditors = new Map<string, Editor<undefined>>();
+export type AttachedEditor = Editor<"file"> | Editor<"file-diff">;
+
+const attachedEditors = new Map<string, AttachedEditor>();
 
 export function registerDiffEditor(
   surfaceId: string,
-  editor: Editor<undefined>,
+  editor: AttachedEditor,
 ): () => void {
   attachedEditors.set(surfaceId, editor);
   return () => {
@@ -21,7 +23,7 @@ export function registerDiffEditor(
 
 export function getRegisteredDiffEditor(
   surfaceId: string,
-): Editor<undefined> | undefined {
+): AttachedEditor | undefined {
   return attachedEditors.get(surfaceId);
 }
 
