@@ -79,6 +79,34 @@ function buildHandlers(): FakeHandlers {
   };
 }
 
+it("rejects a retired queued dial when only dialCurrent is supplied", () => {
+  class QueuedSocket extends FakeSocket {
+    admitted = () => true;
+    setDialAdmission(check: () => boolean): void {
+      this.admitted = check;
+    }
+  }
+
+  let current = true;
+  const socket = new QueuedSocket();
+  const relay = new RelaySocket({
+    attachBaseUrl: "wss://relay.test/attach",
+    grantJws: "original",
+    previousLeg: null,
+    resumeClaim: null,
+    webSocketFactory: { create: () => socket },
+    handlers: buildHandlers(),
+    dialCurrent: () => current,
+  });
+  try {
+    expect(socket.admitted()).toBe(true);
+    current = false;
+    expect(socket.admitted()).toBe(false);
+  } finally {
+    relay.close(1000, "test-teardown");
+  }
+});
+
 describe("RelaySocket.sendReauth", () => {
   it.each(["closed", "withheld", "sent"])(
     "reports %s as a boolean",
