@@ -5677,9 +5677,6 @@ function incomingClosedState(
   existing: LandingDraftTab | undefined,
 ): boolean {
   if (existing === undefined) return portableClosed;
-  // A refused create returns the submitted draft to this tab. Preserve
-  // the local view through a peer close, including a deliberate local close.
-  if (existing.keepSubmittedContent) return existing.closed;
   // Foreign to the placement: a replica, or an own row adopted on a host
   // the landing placement has auto-followed away from. Its close and
   // reopen are local view state (`closeDraft` / `openDraft`), so the old
@@ -5704,6 +5701,9 @@ function incomingLandingView(
       ? { closed: true }
       : { closed: true, pendingView: { kind: "close-requested" } };
   }
+  // A refused Send keeps this tab's view, even on the first listing
+  // after reload. Only a local gesture should close or reopen it.
+  if (existing?.keepSubmittedContent) return { closed: existing.closed };
   if (
     existing?.pendingView !== undefined &&
     existing.adoption.state === "adopted"
@@ -5745,16 +5745,24 @@ function restoredLandingView(
   return { closed: hostClosed };
 }
 
+function placementOwnsLandingView(
+  draft: LandingDraftTab,
+  placement: string,
+): boolean {
+  return (
+    draft.origin !== "replica" &&
+    draft.adoption.state === "adopted" &&
+    draft.adoption.hostId === placement
+  );
+}
+
 function resolvePendingLandingView(draftId: string, placement: string): void {
   const state = useLandingDraftStore.getState();
   const draft = state.drafts.find((row) => row.id === draftId);
   if (draft?.pendingView === undefined || draft.pendingView.kind === "cached")
     return;
   const pending = draft.pendingView;
-  const ownsView =
-    draft.origin !== "replica" &&
-    draft.adoption.state === "adopted" &&
-    draft.adoption.hostId === placement;
+  const ownsView = placementOwnsLandingView(draft, placement);
   if (
     pending.kind === "close-requested" &&
     isEmptyLandingDraftContent(draft.content)
@@ -5762,8 +5770,11 @@ function resolvePendingLandingView(draftId: string, placement: string): void {
     state.closeDraft(draftId);
     return;
   }
+  // The peer's close can already be pending when Send is refused.
   const closed =
-    pending.kind === "host-closed" && ownsView ? pending.closed : draft.closed;
+    pending.kind === "host-closed" && ownsView && !draft.keepSubmittedContent
+      ? pending.closed
+      : draft.closed;
   const publishClose = pending.kind === "close-requested" && ownsView;
   const pendingView = ownsView
     ? undefined
