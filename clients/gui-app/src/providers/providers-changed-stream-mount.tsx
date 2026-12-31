@@ -1,3 +1,4 @@
+import { accountChangeReceived } from "@/lib/sandboxes/sandbox-delivery-timing";
 import { useEffect, type ReactNode } from "react";
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { ProvidersChangedStreamClient } from "@traycer-clients/shared/host-transport/providers-changed-stream-client";
@@ -87,6 +88,7 @@ function ProvidersChangedSubscription(): ReactNode {
     // server); the catch-up on open names none and refreshes every harness's,
     // since any provider may have changed during the disconnect.
     const refreshProviderQueries = (changed: ProviderId | null): void => {
+      accountChangeReceived(hostId, changed === null);
       const queryKeys: Array<QueryKey> = PROVIDER_INVALIDATIONS.map((method) =>
         hostQueryKeys.methodScope(hostId, method),
       );

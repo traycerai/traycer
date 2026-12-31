@@ -1,3 +1,8 @@
+import {
+  beginArrival,
+  endArrival,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
+import { appLogger } from "@/lib/logger";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import {
@@ -461,4 +466,37 @@ describe("<ProvidersChangedStreamMount />", () => {
       vi.useRealTimers();
     }
   });
+});
+
+it("records the subscribed host's change once and ignores changes outside the arrival", () => {
+  const debug = vi.spyOn(appLogger, "debug");
+  const client = createAppQueryClient();
+  try {
+    renderProvidersChangedStreamMount(client);
+    const change = () =>
+      act(() => {
+        providersMountStreamState.opened[0]?.emitChanged("codex");
+      });
+    change();
+    beginArrival("pending", "create", "sandbox", "host-A");
+    change();
+    endArrival("pending", "delivered");
+    change();
+    const lines = debug.mock.calls.filter(
+      ([tag]) => tag === "[sandbox-delivery-trace]",
+    );
+    expect(lines).toHaveLength(1);
+    expect(lines[0][1].pages).toMatchObject([
+      [
+        {
+          name: "accountChangeReceived",
+          catchUp: false,
+        },
+      ],
+    ]);
+  } finally {
+    endArrival("pending", "interrupted");
+    debug.mockRestore();
+    client.clear();
+  }
 });

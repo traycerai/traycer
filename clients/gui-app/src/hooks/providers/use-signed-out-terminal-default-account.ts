@@ -1,4 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { computerAccountView } from "@/lib/sandboxes/account-delivery-timing";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type {
@@ -117,7 +126,7 @@ interface AccountCatalogEvidence {
   readonly providerUpdatedAt: number;
 }
 
-function newerCatalogReportsLocalSignOut(
+export function newerCatalogReportsLocalSignOut(
   evidence: AccountCatalogEvidence,
   harnessId: GuiHarnessId,
 ): boolean {
@@ -233,10 +242,11 @@ export function useSignedOutTerminalDefaultAccount(
   const shouldResolve =
     followsDefault && client !== null && providerId !== null;
   const enabled = active && shouldResolve;
-  const { data, dataUpdatedAt: providerUpdatedAt } = useProvidersListForClient(
-    client,
-    useListActivity(enabled),
-  );
+  const {
+    data,
+    dataUpdatedAt: providerUpdatedAt,
+    entryHash,
+  } = useProvidersListForClient(client, useListActivity(enabled));
   // The toolbar already reads this exact client's catalog. Observe that
   // cache entry so a newer sign-in report can supersede older catalog data.
   const catalog = useGuiHarnessesQueryForClient(client, {
@@ -290,7 +300,35 @@ export function useSignedOutTerminalDefaultAccount(
     needsList || probing || applying,
     useState<string | null>(null),
   );
-  return !waiting && !(needsList && waitFrom === "first-list");
+  const ready = !waiting && !(needsList && waitFrom === "first-list");
+  const queries = useContext(QueryClientContext);
+  useLayoutEffect(() => {
+    if (waitFrom !== "first-list") return;
+    const selection = { hostId, harnessId, profileId: seededProfileId };
+    const settled = probing || applying ? "expiry" : "ready";
+    let bypass: "explicit" | "no-default" | "no-client" | null = null;
+    if (!shouldResolve) {
+      if (toolbarStore.getState().accountChosen) bypass = "explicit";
+      else bypass = client ? "no-default" : "no-client";
+    }
+    computerAccountView(toolbarStore, {
+      hostId,
+      cache: queries?.getQueryCache(),
+      hash: entryHash,
+      list: data,
+      describe: (list) => accountEvidence(selection, list, false, undefined),
+      evidence: () =>
+        accountEvidence(
+          selection,
+          data,
+          newerCatalogReportsLocalSignOut(evidence, harnessId),
+          holdSeed ? seededProfileId : profileId,
+        ),
+      result: ready ? settled : "waiting",
+      bypass,
+    });
+  });
+  return ready;
 }
 
 /** A prestart reads this render's selection, even if layout changes it before paint. */
@@ -599,4 +637,81 @@ function useAccountWait(
     return () => window.clearTimeout(timer);
   }, [settled, waitingFor, budgetMs, setExpired]);
   return pending && waitingFor !== null;
+}
+
+// Project only the account state. A carried login can still be waiting for
+// its folder even while another login in the same response is usable.
+export function accountEvidence(
+  input: Pick<
+    DeferredDefaultProfileInput,
+    "hostId" | "harnessId" | "profileId"
+  >,
+  list: ProvidersListResponse | undefined,
+  catalogVeto: boolean,
+  selected: string | null | undefined,
+) {
+  const { hostId, harnessId, profileId } = input;
+  const row = list?.providers.find(
+    (item) => item.providerId === providerCliIdForHarness(harnessId),
+  );
+  const memory = useComposerHarnessMemoryStore.getState();
+  const explicit = memory.lastExplicitProfileByHarness[harnessId];
+  const local = memory.resolveLastProfile(hostId, harnessId);
+  const held = seedIsHeld(seededPin(list, row, profileId));
+  let choice = selected;
+  if (choice === undefined) {
+    choice =
+      !row || held
+        ? profileId
+        : defaultProfileId(
+            { provider: row, catalogSignedOut: catalogVeto },
+            profileId,
+            local,
+            explicit,
+          );
+  }
+  const pendingPick =
+    row && !choice && explicit !== null
+      ? [explicit, local].find((id) => rememberedStillArriving(row, id))
+      : null;
+  const target = choice ?? pendingPick;
+  return describeTarget(row, target, catalogVeto);
+}
+
+function describeTarget(
+  row: ProviderRow | undefined,
+  target: string | null | undefined,
+  catalogVeto: boolean,
+) {
+  const named = !!target;
+  const profile = named
+    ? row?.profiles.find(
+        (p) => p.profileId === target || p.aliases?.includes(target),
+      )
+    : undefined;
+  const presence =
+    profile?.presence?.kind ?? (profile ? "unspecified" : "absent");
+  return {
+    choice: named ? "named" : "ambient",
+    presence: row && !named ? "ambient" : presence,
+    auth: named ? (profile?.auth.status ?? "unknown") : ambientStatus(row),
+    pending: row?.authPending === true,
+    disabled: isTargetDisabled(row, named, profile?.enabled),
+    catalogVeto,
+  } as const;
+}
+function ambientStatus(row: ProviderRow | undefined) {
+  return row?.localSignIn?.status ?? row?.auth.status ?? "unknown";
+}
+
+function isTargetDisabled(
+  row: ProviderRow | undefined,
+  named: boolean,
+  enabled: boolean | undefined,
+) {
+  return (
+    row?.enabled === false ||
+    enabled === false ||
+    (!named && row?.localSignIn?.status === "disabled")
+  );
 }

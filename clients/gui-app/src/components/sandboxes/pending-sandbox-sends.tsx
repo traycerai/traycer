@@ -2140,6 +2140,7 @@ function useRequestedAgentOnHost(input: {
     pendingSandbox: {
       opening: input.opening,
       fullEntryHash: providers.entryHash,
+      fullActive: activeChat,
       hintBuilt: (attempt) =>
         markSandboxDelivery(send.id, attempt === 1 ? "hint1" : "hint2"),
     },

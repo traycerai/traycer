@@ -58,7 +58,7 @@ type Point = { at: number; name: string; fields: Fields };
 type Arrival = {
   pendingId: string;
   attempt: number;
-  kind: "create" | "wake" | "resume" | "retry";
+  kind: "computer" | "create" | "wake" | "resume" | "retry";
   sandboxId: string | null;
   hostId: string | null;
   start: number;
@@ -76,6 +76,12 @@ let windowKey: string | undefined;
 const limit = 160;
 
 function push(trace: Arrival, point: Point): void {
+  if (
+    trace.kind === "computer" &&
+    !point.name.startsWith("account") &&
+    point.fields.method !== "providers.list"
+  )
+    return;
   // Preserve the launch and the latest evidence through a long series of polls.
   if (trace.points.length === limit) {
     trace.points.splice(32, 1);
@@ -119,7 +125,7 @@ export function beginArrival(
     const oldest = arrivals.keys().next().value;
     if (oldest !== undefined) endArrival(oldest, "evicted");
   }
-  windowKey ??= crypto.randomUUID();
+  if (kind !== "computer") windowKey ??= crypto.randomUUID();
   arrivals.set(id, {
     pendingId: id,
     attempt: ++nextAttempt,
@@ -163,12 +169,17 @@ export function endArrival(id: string | null, outcome: string): void {
     });
   }
   appLogger.debug("[sandbox-delivery-trace]", {
-    windowKey: windowKey ?? null,
-    pendingId: id,
+    ...(trace.kind === "computer"
+      ? {}
+      : {
+          windowKey: windowKey ?? null,
+          pendingId: id,
+          sandboxId: trace.sandboxId,
+          hostId: trace.hostId,
+        }),
     attempt: trace.attempt,
     kind: trace.kind,
-    sandboxId: trace.sandboxId,
-    hostId: trace.hostId,
+
     utcMs: trace.utcMs,
     outcome,
     durationMs: Math.round(performance.now() - trace.start),
@@ -188,6 +199,17 @@ function uniqueArrival(
     found = trace;
   }
   return found;
+}
+
+export function accountArrival(id: string): object | undefined {
+  return arrivals.get(id);
+}
+
+export function accountChangeReceived(hostId: string, catchUp: boolean): void {
+  for (const trace of arrivals.values()) {
+    if (trace.hostId === hostId)
+      deliveryPoint(trace.pendingId, "accountChangeReceived", { catchUp });
+  }
 }
 
 export function hostChange(hostId: string, name: string, fields: Fields): void {
@@ -223,6 +245,11 @@ export function directoryResult(
 observeDeliveryTransport((host, session, generation, mark) => {
   const trace = uniqueArrival("hostId", host);
   if (!trace) return;
+  if (
+    trace.kind === "computer" &&
+    (!("method" in mark) || mark.method !== "providers.list")
+  )
+    return;
   const instance = sessions.get(session) ?? ++nextSession;
   sessions.set(session, instance);
   // Never attach a late write/answer to a different attempt on the same host.

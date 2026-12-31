@@ -1,4 +1,8 @@
-import { markConnection, markUnary } from "./delivery-marks";
+import {
+  accountRequestWritten,
+  markConnection,
+  markUnary,
+} from "./delivery-marks";
 import { WithdrawableStreamWrites } from "./withdrawable-stream-writes";
 import {
   hostDispatchIsCurrent,
@@ -9287,6 +9291,8 @@ export class RemoteSession<
       pending === undefined
         ? reportWritten
         : () => {
+            if (pending.method === "providers.list")
+              accountRequestWritten(pending.abortSignal, pending.requestId);
             markUnary(
               this.options.hostId,
               this,

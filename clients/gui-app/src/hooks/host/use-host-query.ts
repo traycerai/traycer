@@ -1,3 +1,4 @@
+import { accountFetch } from "@/lib/sandboxes/account-fetch";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   failedOnPress,
@@ -708,8 +709,12 @@ export function useHostQueryWithResponseMap<
   // The boundary normalizes every non-control-flow failure into the declared
   // `HostRpcError`, including throws from caller-supplied `mapResponse`.
   // Coordinator control flow deliberately remains TanStack cancellation.
-  const request = ({ signal }: QueryFunctionContext): Promise<TData> =>
+  const request = ({
+    signal,
+    queryKey: key,
+  }: QueryFunctionContext): Promise<TData> =>
     withHostQueryErrorBoundary(method, async () => {
+      if (method === "providers.list") accountFetch(key, signal);
       const guardRecord: DispatchGuardRecord = {
         asked: false,
         refused: false,

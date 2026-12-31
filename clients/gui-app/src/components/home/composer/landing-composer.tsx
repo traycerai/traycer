@@ -1,3 +1,7 @@
+import {
+  beginComputerAccount,
+  endComputerAccount,
+} from "@/lib/sandboxes/account-delivery-timing";
 import { CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { LandingComposerCallContext } from "@/components/layout/voice/composer-call-context";
 import {
@@ -1551,6 +1555,13 @@ function useFirstAccountPress({
     pressRef.current = null;
     setWaiting(false);
   }, [setWaiting]);
+  useLayoutEffect(() => {
+    if (!waiting) endComputerAccount(toolbarStore, "settled");
+  }, [waiting, toolbarStore]);
+  useLayoutEffect(
+    () => () => endComputerAccount(toolbarStore, "unmounted"),
+    [toolbarStore],
+  );
   const cancelWait = useCallback(() => {
     const press = pressRef.current;
     clearWait();
@@ -3628,12 +3639,15 @@ function ComputerLandingComposer(
       const stage = readStagedSandbox(composerSurfaceKey);
       if (heldPick !== null) {
         const held = holdAccountPress(heldPick.hostId, authority, call, stage);
+        if (held) beginComputerAccount(toolbarStore, true);
         return call === undefined ? false : held;
       }
-      if (stage === null)
+      if (stage === null) {
+        beginComputerAccount(toolbarStore, false);
         return resolvedHostId === null
           ? sendWithDeadline(null, true, authority, call)
           : sendBoundDraft(authority, call);
+      }
       if (stage.phase === "handoff")
         return sendWithDeadline(null, true, authority, call);
       if (call !== undefined) return false;
@@ -3679,6 +3693,7 @@ function ComputerLandingComposer(
       enabled,
       callAvailable,
       heldPick,
+      toolbarStore,
       holdAccountPress,
       pressRef,
       sendBoundDraft,

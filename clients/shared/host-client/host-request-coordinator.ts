@@ -1,3 +1,4 @@
+import { carryAccountRequest } from "@traycer/protocol/host-transport/remote/delivery-marks";
 import {
   getLatestContract,
   type VersionedRpcRegistry,
@@ -177,11 +178,15 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
       keys.requestKey,
     );
     if (job !== null) {
+      if (submission.method === "providers.list")
+        carryAccountRequest(submission.signal, job, true);
       this.attachWaiter(key, queue, job, waiter);
       return waiter.promise;
     }
 
     const next = this.createJob(mode, submission, keys.requestKey);
+    if (submission.method === "providers.list")
+      carryAccountRequest(submission.signal, next, false);
     this.attachWaiter(key, queue, next, waiter);
     this.enqueue(queue, next);
     if (mode === "newest") this.replaceActive(key, queue, next);
@@ -546,6 +551,7 @@ export class HostRequestCoordinator<Registry extends VersionedRpcRegistry> {
     };
     let execution: Promise<unknown>;
     try {
+      carryAccountRequest(job, combined.signal, false);
       execution = job.execute(authority);
     } catch (error) {
       // A dispatch guard can throw before there is a promise to observe.

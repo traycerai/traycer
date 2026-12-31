@@ -1,4 +1,9 @@
 import {
+  markAccountDecision,
+  watchAccountQuery,
+} from "@/lib/sandboxes/account-delivery-timing";
+import { accountArrival } from "@/lib/sandboxes/sandbox-delivery-timing";
+import {
   useQueryClient,
   type QueryCache,
   type RefetchOptions,
@@ -22,6 +27,8 @@ import {
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import {
+  accountEvidence,
+  newerCatalogReportsLocalSignOut,
   useDeferredDefaultProfileId,
   type DeferredDefaultProfileInput,
   type DeferredDefaultProfileResult,
@@ -49,6 +56,7 @@ interface FirstMessageAccountInput extends DeferredDefaultProfileInput {
   /** Only a held sandbox chat can repeat its priority hint. */
   readonly pendingSandbox?: {
     readonly fullEntryHash: string;
+    readonly fullActive?: boolean;
     readonly opening: PendingOpeningScope | null;
     readonly hintBuilt: (attempt: 1 | 2) => void;
   };
@@ -300,6 +308,7 @@ function useScopedRead(input: FirstMessageAccountInput, expired: boolean) {
 function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
   const { scoped, onlyProvider, arriving, opening, scopedEnvironment } =
     useScopedRead(input, expired);
+  const scopeEnabled = onlyProvider !== null;
   // A missing row in a partial answer says nothing about the carried account.
   // Keep the last answer visible to the disabled-login guard even after
   // the timer has stopped this query from refetching.
@@ -313,7 +322,7 @@ function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
       (scopedEnvironment !== undefined &&
         scopedEnvironment !== opening.environmentId))
   )
-    return { provider: undefined, scoped };
+    return { provider: undefined, scoped, scopeEnabled };
   if (input.providers !== undefined && provider !== undefined) {
     // A filtered answer can settle this one login only. Keep the full
     // answer on ties, alias changes, removals and incomplete probes.
@@ -327,9 +336,9 @@ function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
       !provider.enabled ||
       !confirmsArrival(ready, arriving)
     )
-      return { provider: undefined, scoped };
+      return { provider: undefined, scoped, scopeEnabled };
   }
-  return { provider, scoped };
+  return { provider, scoped, scopeEnabled };
 }
 
 /**
@@ -347,16 +356,18 @@ export function useFirstMessageDefaultProfileId(
   // A failed handoff can stay mounted after the account deadline. Stop
   // refetching on provider invalidations once this message has timed out.
   const expiration = useState<string | null>(null);
-  const { provider, scoped } = useScopedProvider(
+  const { provider, scoped, scopeEnabled } = useScopedProvider(
     input,
     input.requestId !== null && input.requestId === expiration[0],
   );
+  const chosen = provider === undefined ? input.providers : scoped.data;
+  const chosenAt =
+    provider === undefined ? input.providerUpdatedAt : scoped.dataUpdatedAt;
   const account = useDeferredDefaultProfileId(
     {
       ...input,
-      providers: provider === undefined ? input.providers : scoped.data,
-      providerUpdatedAt:
-        provider === undefined ? input.providerUpdatedAt : scoped.dataUpdatedAt,
+      providers: chosen,
+      providerUpdatedAt: chosenAt,
     },
     expiration,
   );
@@ -370,6 +381,67 @@ export function useFirstMessageDefaultProfileId(
       removedProfilesForProvider(scoped.data, provider.providerId),
       account.profileId,
     )?.enabled === false;
+  const cache = useQueryClient().getQueryCache();
+  const { pendingSandbox, hostId, harnessId, profileId } = input;
+  const traceId = accountTraceId(input);
+  const fullHash = pendingSandbox?.fullEntryHash;
+  const fullActive = pendingSandbox?.fullActive ?? input.active;
+  const scopedHash = scopeEnabled ? scoped.entryHash : null;
+  useLayoutEffect(() => {
+    if (!traceId || !fullHash || !fullActive) return;
+    return watchAccountQuery(
+      cache,
+      traceId,
+      { scope: "full", hash: fullHash },
+      (list) =>
+        accountEvidence(
+          { hostId, harnessId, profileId },
+          list,
+          false,
+          undefined,
+        ),
+    );
+  }, [cache, traceId, fullHash, fullActive, hostId, harnessId, profileId]);
+  useLayoutEffect(() => {
+    if (!traceId || !scopedHash) return;
+    return watchAccountQuery(
+      cache,
+      traceId,
+      { scope: "scoped", hash: scopedHash },
+      (list) =>
+        accountEvidence(
+          { hostId, harnessId, profileId },
+          list,
+          false,
+          undefined,
+        ),
+    );
+  }, [cache, traceId, scopedHash, hostId, harnessId, profileId]);
+  useLayoutEffect(() => {
+    if (!traceId || !input.active || !accountArrival(traceId)) return;
+    const hash = provider === undefined ? fullHash : scopedHash;
+    if (!hash) return;
+    const catalogVeto = newerCatalogReportsLocalSignOut(
+      { ...input, providerUpdatedAt: chosenAt },
+      harnessId,
+    );
+    const evidence = accountEvidence(
+      { hostId, harnessId, profileId },
+      chosen,
+      catalogVeto,
+      account.profileId,
+    );
+    markAccountDecision(
+      cache,
+      traceId,
+      { scope: provider === undefined ? "full" : "scoped", hash },
+      {
+        list: chosen,
+        result: disabled ? "waiting" : account.decision,
+        evidence,
+      },
+    );
+  });
   const waiting = account.waiting || disabled;
   return {
     profileId: account.profileId,
@@ -377,4 +449,10 @@ export function useFirstMessageDefaultProfileId(
     waiting,
     refetchScopedProvider: waiting && scoped.isEnabled ? scoped.refetch : null,
   };
+}
+
+function accountTraceId(input: FirstMessageAccountInput) {
+  return input.pendingSandbox && input.accountFollowsDefault && input.client
+    ? input.requestId
+    : null;
 }
