@@ -88,6 +88,8 @@ export function threadDeleteMembers(state: OpenEpicState, root: string) {
 export function recheckThreadDelete(
   root: string,
   confirmed: ReadonlyMap<string, string>,
+  /** What the root was when the person confirmed. */
+  rootKind: "thread" | "worker",
 ) {
   return (
     state: OpenEpicState,
@@ -100,7 +102,7 @@ export function recheckThreadDelete(
       [...current.keys()].some((id) => !confirmed.has(id)) ||
       remaining.some((id) => current.get(id) !== confirmed.get(id))
     )
-      return chatTitleKindIn(state, root) === "agent"
+      return rootKind === "worker"
         ? "The worker or the workers it started changed. Review the worker and try again."
         : "The thread or its nested agents changed. Review the thread and try again.";
     return null;

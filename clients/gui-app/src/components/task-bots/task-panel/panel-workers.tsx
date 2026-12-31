@@ -51,7 +51,7 @@ import {
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { useRowPressOpensMenu } from "./row-press-menu-context";
 import { ManagedWorkerRow } from "./thread-row-manage";
-import { rowMenuRoom, YIELDS_TO_ROW_MENU_CLASS } from "./row-menu-room";
+import { rowMenuRoom, YIELDS_TO_ROW_MENU_READ_CLASS } from "./row-menu-room";
 import {
   useOpenTaskChatRows,
   useArchivedTaskBots,
@@ -643,7 +643,7 @@ export const PanelWorkerRow = memo(
           menuRoom: managed ? rowMenuRoom(pressOpensMenu, inDrawer) : null,
           timeYields:
             managed && !pressOpensMenu && !inDrawer
-              ? YIELDS_TO_ROW_MENU_CLASS
+              ? YIELDS_TO_ROW_MENU_READ_CLASS
               : undefined,
         }}
       />

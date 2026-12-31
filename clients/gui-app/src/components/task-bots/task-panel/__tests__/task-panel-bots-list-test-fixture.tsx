@@ -210,6 +210,8 @@ export interface BotsListState {
   permissionRole: "editor" | null;
   tooltipsSuppressed: boolean;
   mobileTileTarget: MobileTileOpenTarget | null;
+  /** Gives the list a host runtime, which a dialog opened from a row reads. */
+  hostRuntime: boolean;
 }
 
 export const botsListState: BotsListState = {
@@ -228,6 +230,7 @@ export const botsListState: BotsListState = {
   permissionRole: "editor",
   tooltipsSuppressed: true,
   mobileTileTarget: null,
+  hostRuntime: false,
 };
 
 function indicators() {
@@ -439,7 +442,13 @@ function mountPanel(handle: OpenEpicStoreHandle): MountedPanel {
                         >
                           <Scroller>
                             <ChatsAheadScope>
-                              <Panel />
+                              {botsListState.hostRuntime ? (
+                                <HostRuntimeTestProvider>
+                                  <Panel />
+                                </HostRuntimeTestProvider>
+                              ) : (
+                                <Panel />
+                              )}
                             </ChatsAheadScope>
                           </Scroller>
                         </BotConnectorSettingsClientContext>
@@ -564,6 +573,7 @@ export function resetBotsListBeforeEach(): void {
   botsListState.permissionRole = "editor";
   botsListState.tooltipsSuppressed = true;
   botsListState.mobileTileTarget = null;
+  botsListState.hostRuntime = false;
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     value: vi.fn(),
     configurable: true,

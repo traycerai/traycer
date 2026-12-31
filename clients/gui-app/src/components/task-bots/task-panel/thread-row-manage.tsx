@@ -64,7 +64,10 @@ import { cn } from "@/lib/utils";
 import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { isProvisionalRecordRow } from "@/stores/epics/open-epic/record-stand-ins";
 import { useRowPressOpensMenu } from "./row-press-menu-context";
-import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
+import {
+  useTaskPanelDrawerClose,
+  useTaskPanelDrawerCloseThen,
+} from "./task-panel-drawer-context";
 
 interface ManagedRowProps {
   readonly epicId: string;
@@ -546,6 +549,7 @@ function WorkerRowMenuItems(
   const under = useAgentStopControls({ epicId, rootAgentId: chatId });
   const bots = useMessageBotAction(epicId, chatId);
   const roles = useWorkerRoleChanges(chatId);
+  const closeDrawerThen = useTaskPanelDrawerCloseThen();
   // Gone with a pick outstanding and no close to run it (its pane lost focus).
   useEffect(
     () => () => {
@@ -561,7 +565,7 @@ function WorkerRowMenuItems(
       id: "stop",
       label: "Stop",
       icon: <Square className="size-3.5 fill-current" />,
-      disabled: stop.isPending,
+      disabled: false,
       disabledTooltip: null,
       variant: "default",
       testIds: {
@@ -604,9 +608,17 @@ function WorkerRowMenuItems(
         context: `worker-context-message-bot-${chatId}`,
       },
       onSelect: () => {
-        props.onPick(() => {
+        const message = (): void => {
           bots.message(bot.id);
-        });
+        };
+        // The phone's drawer lies over the bot's chat and holds the focus.
+        props.onPick(
+          closeDrawerThen === null
+            ? message
+            : () => {
+                closeDrawerThen(message);
+              },
+        );
       },
     });
   }
@@ -668,6 +680,11 @@ function WorkerStopChildren(props: {
   readonly close: () => void;
 }): ReactNode {
   const stop = useStopAgentOnHost();
+  // The workers working now; the ones at the pick once none is left.
+  const working = useAgentStopControls({
+    epicId: props.epicId,
+    rootAgentId: props.chatId,
+  }).descendants;
   const send = (cascade: boolean): void => {
     props.close();
     stop.mutate({
@@ -684,7 +701,7 @@ function WorkerStopChildren(props: {
         onOpenChange={(open) => {
           if (!open) props.close();
         }}
-        agents={props.agents}
+        agents={working.length > 0 ? working : props.agents}
         onStopAll={() => {
           send(true);
         }}

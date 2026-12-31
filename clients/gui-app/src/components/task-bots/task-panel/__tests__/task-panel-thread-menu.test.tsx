@@ -77,6 +77,7 @@ import {
   requestPrimaryFocus,
   resetPrimaryFocusCoordinatorForTests,
 } from "@/lib/focus/primary-focus-coordinator";
+import { setAsideChats } from "./set-aside-chats";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { TaskPanelScrollerContext } from "../task-rail-context";
@@ -364,36 +365,7 @@ function setConnection(status: "open" | "closed"): void {
 
 /** The chat migration's verdict: these chats are set aside, read-only. */
 function setAside(chatIds: ReadonlyArray<string>): void {
-  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-  act(() => {
-    handle.store.setState({
-      chatMigration: {
-        generation: "generation-1",
-        seq: 1,
-        result: {
-          runId: 1,
-          quiet: false,
-          outcome: "done",
-          reason: null,
-          kindlessAreUpdating: false,
-          chatCreateReadiness: "ready",
-          uncheckedChatIds: [],
-          setAsideChatIds: chatIds.map((chatId) => ({
-            ownerUserId: ME,
-            chatId,
-          })),
-          counts: {
-            labelled: 0,
-            unchecked: 0,
-            setAside: chatIds.length,
-            waiting: 0,
-          },
-        },
-        lastFinished: null,
-      },
-    });
-  });
+  setAsideChats(EPIC_ID, ME, chatIds);
 }
 
 /** What the host's archive of a chat does to the task's rows. */
