@@ -49,7 +49,7 @@ import {
 } from "@/lib/workspace/file-edit-runtime";
 import { fileContentRevision } from "@/lib/workspace/file-content-revision";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { fileDiffLoadFullIdentity } from "./git-diff-tile-shared";
 
 interface GitDiffHydration {
@@ -218,9 +218,18 @@ export function useGitDiffEditing(
   );
   const identityKey = useMemo(() => fileEditIdentityKey(identity), [identity]);
   const refetchContents = contentsQuery.refetch;
+  // Full contents describe the latest revision, never a patch that waits for
+  // it. A ref keeps the loader stable, so a refresh doesn't rebuild the rows.
+  const latestDiff = useRef(args.currentDiff);
+  useLayoutEffect(() => {
+    latestDiff.current = args.currentDiff;
+  }, [args.currentDiff]);
   const loadDiffFiles = useCallback<FileDiffContentsLoader>(
     async (fileDiff) => {
+      const diff = latestDiff.current;
+      if (diff === null) throw new Error("Diff changed");
       const result = await refetchContents();
+      if (diff !== latestDiff.current) throw new Error("Diff changed");
       if (result.error !== null) throw result.error;
       const contents = result.data;
       if (contents === undefined) {
@@ -752,6 +761,9 @@ function useGitDiffDriftRetry(args: {
 }
 
 export interface EditableGitDiffSurfaceModel {
+  /** The last answer stays on screen until the next one is in. */
+  readonly refreshing: boolean;
+  readonly displayedFile: GitChangedFile;
   readonly editing: GitDiffEditingModel;
   readonly displayedDiff: GitGetFileDiffResponse | undefined;
   readonly displayedDiffPending: boolean;
@@ -759,8 +771,7 @@ export interface EditableGitDiffSurfaceModel {
   readonly loadFull: () => void;
 }
 
-/** Canonical query, pinning, and edit lifecycle shared by file and bundle views. */
-export function useEditableGitDiffSurface(args: {
+interface EditableGitDiffSurfaceArgs {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string;
   readonly runningDir: string;
@@ -770,18 +781,45 @@ export function useEditableGitDiffSurface(args: {
   readonly surfaceId: string;
   readonly isActive: boolean;
   readonly queryEnabled: boolean;
+  readonly keepsPrevious: boolean;
   readonly resumeDetachedDraft: boolean;
-}): EditableGitDiffSurfaceModel {
-  const diffIdentity = fileDiffLoadFullIdentity({
-    runningDir: args.runningDir,
-    filePath: args.file.path,
-    previousPath: args.file.previousPath,
-    stage: args.file.stage,
-    headSha: args.headSha,
-    stagedOid: args.file.stagedOid,
-    worktreeOid: args.file.worktreeOid,
-    ignoreWhitespace: args.ignoreWhitespace,
-  });
+}
+
+function useSurfaceDiff(args: EditableGitDiffSurfaceArgs) {
+  const identityAt = (
+    revision: Pick<GitChangedFile, "stagedOid" | "worktreeOid">,
+  ) =>
+    fileDiffLoadFullIdentity({
+      runningDir: args.runningDir,
+      filePath: args.file.path,
+      previousPath: args.file.previousPath,
+      stage: args.file.stage,
+      headSha: args.headSha,
+      stagedOid: revision.stagedOid,
+      worktreeOid: revision.worktreeOid,
+      ignoreWhitespace: args.ignoreWhitespace,
+    });
+  const userId = useAuthStore(accountUserId);
+  // Only the revision may change under a diff that stays on screen. A slow
+  // repository reports none at all for a while.
+  const key = JSON.stringify([
+    identityAt({ stagedOid: null, worktreeOid: null }),
+    args.file.status,
+    args.hostId,
+    userId,
+  ]);
+  const [ask, setAsk] = useState<{
+    readonly key: string;
+    readonly file: GitChangedFile;
+    readonly previous: {
+      readonly file: GitChangedFile;
+      readonly diff: GitGetFileDiffResponse;
+    } | null;
+  }>({ key, file: args.file, previous: null });
+  const keeps = args.keepsPrevious && args.queryEnabled && ask.key === key;
+  const file = keeps ? ask.file : args.file;
+  const identity = identityAt(args.file);
+  const diffIdentity = identityAt(file);
   const [fullDiffIdentity, setFullDiffIdentity] = useState<string | null>(null);
   const diffQuery = useGitGetFileDiffQuery({
     // The surface's own client, which is the one addressing `args.hostId` -
@@ -794,8 +832,8 @@ export function useEditableGitDiffSurface(args: {
     previousPath: args.file.previousPath,
     stage: args.file.stage,
     headSha: args.headSha,
-    stagedOid: args.file.stagedOid,
-    worktreeOid: args.file.worktreeOid,
+    stagedOid: file.stagedOid,
+    worktreeOid: file.worktreeOid,
     ignoreWhitespace: args.ignoreWhitespace,
     byteBudget:
       fullDiffIdentity === diffIdentity
@@ -803,6 +841,36 @@ export function useEditableGitDiffSurface(args: {
         : DEFAULT_GIT_FILE_DIFF_BYTE_BUDGET,
     enabled: args.queryEnabled,
   });
+  const { data, isPending } = diffQuery;
+  // Ask for the next revision only once the last answer is in. A file that
+  // changes faster than its diff loads would otherwise never show an answer.
+  if (
+    ask.key !== key ||
+    (identityAt(ask.file) !== identity && !(keeps && isPending))
+  ) {
+    const last = data === undefined ? ask.previous : { file, diff: data };
+    setAsk({ key, file: args.file, previous: keeps ? last : null });
+  }
+  const loadFull = useCallback((): void => {
+    setFullDiffIdentity(diffIdentity);
+  }, [diffIdentity]);
+  return {
+    diffQuery,
+    identity,
+    loadFull,
+    previous:
+      keeps && isPending && fullDiffIdentity !== diffIdentity
+        ? ask.previous
+        : null,
+  };
+}
+
+/** Canonical query, pinning, and edit lifecycle shared by file and bundle views. */
+export function useEditableGitDiffSurface(
+  args: EditableGitDiffSurfaceArgs,
+): EditableGitDiffSurfaceModel {
+  const { diffQuery, identity, loadFull, previous } = useSurfaceDiff(args);
+  const visible = previous?.diff ?? diffQuery.data;
   const editing = useGitDiffEditing({
     ignoreWhitespace: args.ignoreWhitespace,
     client: args.client,
@@ -814,25 +882,24 @@ export function useEditableGitDiffSurface(args: {
     interactionEnabled: isGitDiffInteractionEnabled({
       isActive: args.isActive,
       fileIsBinary: args.file.isBinary,
-      hasDiff: diffQuery.data !== undefined,
+      hasDiff: visible !== undefined,
       hasError: diffQuery.error !== null,
       diffIsBinary: diffQuery.data?.isBinary === true,
-      diffIsTruncated: diffQuery.data?.isTruncated === true,
+      diffIsTruncated: visible?.isTruncated === true,
     }),
     currentDiff: diffQuery.data ?? null,
-    currentComparisonIdentity: diffIdentity,
+    currentComparisonIdentity: identity,
     resumeDetachedDraft: args.resumeDetachedDraft,
   });
   const displayedDiff = displayedGitDiff(
     editing.active,
     editing.pinnedDiff,
-    diffQuery.data,
+    visible,
   );
-  const loadFull = useCallback((): void => {
-    setFullDiffIdentity(diffIdentity);
-  }, [diffIdentity]);
 
   return {
+    refreshing: previous !== null && !editing.active,
+    displayedFile: (editing.active ? null : previous?.file) ?? args.file,
     editing,
     displayedDiff,
     displayedDiffPending: displayedDiff === undefined && diffQuery.isPending,

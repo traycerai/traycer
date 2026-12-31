@@ -308,6 +308,7 @@ vi.mock("@/components/epic-canvas/git-diff/git-diff-editing", () => ({
       displayedDiff: state.diff ?? undefined,
       displayedDiffError: null,
       displayedDiffPending: false,
+      displayedFile: args.file,
       editing: {
         canOfferEdit: false,
         editAdapter: undefined,

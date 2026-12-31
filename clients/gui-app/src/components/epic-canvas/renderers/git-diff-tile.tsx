@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { FileStatusPill } from "@/components/diff/file-autosave-status";
 import { useQueryClient } from "@tanstack/react-query";
 import { Virtuoso } from "react-virtuoso";
 import { SvgViewToggleButton } from "@/components/epic-canvas/renderers/svg-view-toggle-button";
@@ -66,7 +67,10 @@ import { useNoEditorInstalledNotice } from "@/hooks/editor/use-no-editor-install
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { BoundedTileLoad } from "@/components/epic-canvas/renderers/tile-host-load-state";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import { useEditableGitDiffSurface } from "@/components/epic-canvas/git-diff/git-diff-editing";
+import {
+  useEditableGitDiffSurface,
+  type EditableGitDiffSurfaceModel,
+} from "@/components/epic-canvas/git-diff/git-diff-editing";
 import { GitDiffEditStatusContent } from "@/components/epic-canvas/git-diff/git-diff-edit-status";
 import {
   createLoadedDiffTileFindSource,
@@ -522,6 +526,25 @@ function showsDocumentDiffBlock(args: {
   return !args.routeToImageDiff && gitRoutesToDocumentDiffBlock(args.file);
 }
 
+function FileDiffStatus(
+  props: Pick<EditableGitDiffSurfaceModel, "refreshing" | "editing">,
+) {
+  return (
+    <>
+      {props.refreshing ? (
+        <FileStatusPill
+          label="Refreshing diff"
+          description="Showing the previous version while the new diff loads."
+          tone="active"
+          busy
+          appearance="pill"
+        />
+      ) : null}
+      <GitDiffEditStatusContent editing={props.editing} appearance="pill" />
+    </>
+  );
+}
+
 function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
   const tabHostClient = useTabHostClient();
   const tabHostId = useTabHostId();
@@ -551,6 +574,8 @@ function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
     displayedDiff,
     displayedDiffError,
     displayedDiffPending,
+    displayedFile,
+    refreshing,
     editing,
     loadFull,
   } = useEditableGitDiffSurface({
@@ -563,6 +588,7 @@ function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
     surfaceId: `git-diff:${props.node.instanceId}`,
     isActive: props.isActive,
     queryEnabled: !props.file.isBinary && !showImageDiff && !showDocumentBlock,
+    keepsPrevious: true,
     resumeDetachedDraft: false,
   });
 
@@ -577,7 +603,7 @@ function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
     () =>
       gitFileDiffFindSource({
         node: props.node,
-        file: props.file,
+        file: displayedFile,
         diff: displayedDiff ?? null,
         loading: displayedDiffPending,
         errored: displayedDiffError !== null,
@@ -590,7 +616,7 @@ function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
       displayedDiffError,
       displayedDiffPending,
       props.diffViewerPreferences.ignoreWhitespace,
-      props.file,
+      displayedFile,
       props.headSha,
       props.node,
       showImageDiff,
@@ -761,10 +787,12 @@ function GitFileDiffPanel(props: GitFileDiffPanelProps): ReactNode {
           findFilePath: props.file.path,
           bundleFindFileId: gitBundleDiffFindFileId(props.file),
         }}
-        isEmptyFile={editing.canOfferEdit ? props.file.sizeBytes === 0 : false}
+        isEmptyFile={
+          editing.canOfferEdit ? displayedFile.sizeBytes === 0 : false
+        }
         editStatus={
           <DiffTabHeaderPortal>
-            <GitDiffEditStatusContent editing={editing} appearance="pill" />
+            <FileDiffStatus refreshing={refreshing} editing={editing} />
           </DiffTabHeaderPortal>
         }
         editAdapter={editing.editAdapter}
