@@ -1,3 +1,4 @@
+import { accountContextSchema } from "@traycer/protocol/common/schemas";
 import {
   parseStagedCreateOrigin,
   parseStagedTarget,
@@ -273,6 +274,17 @@ export function parseReturnedSandbox(
       typeof value.clientRequestId === "string" ? value.clientRequestId : null,
     userId: typeof value.userId === "string" ? value.userId : null,
   };
+}
+
+/** Whether a persisted destination is unreadable only for who was to pay. */
+export function returnedSandboxAccountLost(value: unknown): boolean {
+  if (!isRecord(value) || !isRecord(value.target)) return false;
+  const { createAccount, ...rest } = value;
+  const { account, ...target } = value.target;
+  const lost = [createAccount, account].some(
+    (named) => !accountContextSchema.optional().safeParse(named).success,
+  );
+  return lost && parseReturnedSandbox({ ...rest, target }) !== null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
