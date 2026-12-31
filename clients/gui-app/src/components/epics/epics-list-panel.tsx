@@ -386,7 +386,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     cloudPageUnavailable: view.completeness?.cloudPage === "unavailable",
     history,
   });
-  // The split destination picker reads once, on open, for all it shows.
+  // A stable opening lets the picker check for stale counts on page changes.
   const [opening] = useState(() => (variant === "picker" ? {} : null));
   const [filtersOpen, setFiltersOpen] = useState(false);
   usePickerListRefresh({
