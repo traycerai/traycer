@@ -1,5 +1,6 @@
 package com.traycer.app;
 
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
@@ -160,7 +161,7 @@ public class HostPageViewPlugin extends Plugin {
                 Intent data = result.getData();
                 String reason = data == null ? null : data.getStringExtra(EXTRA_CLOSE_REASON);
                 String returnedId = data == null ? null : data.getStringExtra(HostPageActivity.EXTRA_VIEW_ID);
-                view.result.onActivityResult(returnedId, reason);
+                view.result.onActivityResult(result.getResultCode() == Activity.RESULT_OK, returnedId, reason);
             });
         current = view;
         String url = loadedUrl(call.getString("url"));
@@ -179,7 +180,7 @@ public class HostPageViewPlugin extends Plugin {
             view.launcher.launch(intent);
         } catch (RuntimeException e) {
             Log.w(TAG, "host page activity could not start", e);
-            view.result.onActivityResult(viewId, "failed");
+            finishView(view, "failed");
         }
     }
 
@@ -211,7 +212,7 @@ public class HostPageViewPlugin extends Plugin {
         return uri.buildUpon().encodedAuthority(authority).build().toString();
     }
 
-    /** Settles a view once, for either its activity result or the close timeout. Main thread. */
+    /** Settles a view once on launch failure, activity result or close timeout. Main thread. */
     private void finishView(OpenView view, String reason) {
         if (current != view) return;
         current = null;

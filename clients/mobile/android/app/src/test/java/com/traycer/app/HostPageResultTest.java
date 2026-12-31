@@ -7,13 +7,45 @@ import java.util.List;
 import org.junit.Test;
 
 public class HostPageResultTest {
+    private static final boolean RESULT_OK = true;
+    private static final boolean RESULT_CANCELED = false;
+
     @Test
-    public void mismatchedCloseAndTimeoutAreSilentEndsAndNullIsFailure() {
+    public void onlyMatchingSuccessfulResultsWithReasonsCanFinishNormally() {
         List<String> results = new ArrayList<>();
-        new HostPageResult("view-1", results::add).onActivityResult("view-2", "host-closed");
-        new HostPageResult("view-3", results::add).onTimeout();
-        new HostPageResult("view-4", results::add).onActivityResult("view-4", null);
-        assertEquals(List.of("ended", "ended", "failed"), results);
+        new HostPageResult("view-1", results::add)
+                .onActivityResult(RESULT_CANCELED, null, null);
+        new HostPageResult("view-2", results::add)
+                .onActivityResult(RESULT_CANCELED, "view-2", "failed");
+        new HostPageResult("view-3", results::add)
+                .onActivityResult(RESULT_CANCELED, "view-3", "host-closed");
+        new HostPageResult("view-4a", results::add)
+                .onActivityResult(RESULT_OK, null, null);
+        new HostPageResult("view-4", results::add)
+                .onActivityResult(RESULT_OK, null, "host-closed");
+        new HostPageResult("view-5", results::add)
+                .onActivityResult(RESULT_OK, "view-5", null);
+        new HostPageResult("view-6", results::add)
+                .onActivityResult(RESULT_OK, "other-view", "host-closed");
+        assertEquals(List.of("ended", "ended", "ended", "ended", "ended", "ended", "ended"), results);
+    }
+
+    @Test
+    public void failureBeforeRelaunchKeepsFailureOnce() {
+        List<String> results = new ArrayList<>();
+        HostPageResult failureFirst = new HostPageResult("view-failure", results::add);
+        failureFirst.onActivityResult(RESULT_OK, "view-failure", "failed");
+        failureFirst.onActivityResult(RESULT_CANCELED, null, null);
+        assertEquals(List.of("failed"), results);
+    }
+
+    @Test
+    public void cancellationBeforeLateFailureKeepsEndedOnce() {
+        List<String> results = new ArrayList<>();
+        HostPageResult result = new HostPageResult("view-1", results::add);
+        result.onActivityResult(RESULT_CANCELED, null, null);
+        result.onActivityResult(RESULT_OK, "view-1", "failed");
+        assertEquals(List.of("ended"), results);
     }
 
     @Test
@@ -22,14 +54,14 @@ public class HostPageResultTest {
         for (String reason : reasons) {
             List<String> resultBeforeTimeout = new ArrayList<>();
             HostPageResult activityFirst = new HostPageResult("view-a", resultBeforeTimeout::add);
-            activityFirst.onActivityResult("view-a", reason);
+            activityFirst.onActivityResult(RESULT_OK, "view-a", reason);
             activityFirst.onTimeout();
             assertEquals(List.of(reason), resultBeforeTimeout);
 
             List<String> timeoutBeforeResult = new ArrayList<>();
             HostPageResult timeoutFirst = new HostPageResult("view-b", timeoutBeforeResult::add);
             timeoutFirst.onTimeout();
-            timeoutFirst.onActivityResult("view-b", reason);
+            timeoutFirst.onActivityResult(RESULT_OK, "view-b", reason);
             assertEquals(List.of("ended"), timeoutBeforeResult);
         }
     }

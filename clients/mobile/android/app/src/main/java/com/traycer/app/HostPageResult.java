@@ -13,11 +13,13 @@ final class HostPageResult {
         this.finish = finish;
     }
 
-    void onActivityResult(String returnedViewId, String reason) {
-        // A crashed activity may have no result intent.
-        if (reason == null) settle("failed");
-        else if (!viewId.equals(returnedViewId)) settle("ended");
-        else settle(reason);
+    void onActivityResult(boolean resultOk, String returnedViewId, String reason) {
+        // Relaunching MainActivity can clear a working page before onStop returns a reason.
+        if (!resultOk || !viewId.equals(returnedViewId) || reason == null) {
+            settle("ended");
+            return;
+        }
+        settle(reason);
     }
 
     void onTimeout() {
