@@ -69,7 +69,7 @@ describe("chatWorkerRows: a bot's chat", () => {
     expect(idsOf("bot", chats)).toEqual(["mine"]);
   });
 
-  it("drops an archived worker with everything under it, and keeps its sibling", () => {
+  it("keeps unarchived descendants of an archived worker, but drops that worker", () => {
     const chats = [
       bot("bot", {}),
       worker("gone", "bot", { archivedAt: 5 }),
@@ -77,23 +77,23 @@ describe("chatWorkerRows: a bot's chat", () => {
       worker("kept", "bot", {}),
     ];
 
-    expect(idsOf("bot", chats)).toEqual(["kept"]);
+    expect(idsOf("bot", chats)).toEqual(["kept", "under-gone"]);
   });
 
-  it("leaves out the workers of an archived thread", () => {
+  it("lists workers of an archived thread", () => {
     const chats = [
       bot("bot", {}),
       thread("th", "bot", { archivedAt: 5 }),
       worker("w1", "th", {}),
     ];
 
-    expect(idsOf("bot", chats)).toEqual([]);
+    expect(idsOf("bot", chats)).toEqual(["w1"]);
   });
 
-  it("is empty for an archived bot", () => {
+  it("lists workers for an archived bot", () => {
     const chats = [bot("bot", { archivedAt: 5 }), worker("w1", "bot", {})];
 
-    expect(idsOf("bot", chats)).toEqual([]);
+    expect(idsOf("bot", chats)).toEqual(["w1"]);
   });
 
   it("is empty for a chat the task does not hold", () => {
@@ -143,14 +143,14 @@ describe("chatWorkerRows: a thread's chat", () => {
     expect(idsOf("th", chats)).toEqual(["w1"]);
   });
 
-  it("is empty for an archived thread", () => {
+  it("lists workers for an archived thread", () => {
     const chats = [
       bot("bot", {}),
       thread("th", "bot", { archivedAt: 5 }),
       worker("w1", "th", {}),
     ];
 
-    expect(idsOf("th", chats)).toEqual([]);
+    expect(idsOf("th", chats)).toEqual(["w1"]);
   });
 });
 
