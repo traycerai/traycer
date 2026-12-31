@@ -740,6 +740,13 @@ export const PERSIST_STORES = [
   // ── Non-zustand keys ─────────────────────────────────────────────────────
   // `last-route:<windowId>` — per-window router history (persistent-history.ts).
   { camelName: "lastRoute", leaf: "last-route", kind: "static" },
+  // The length of the call in progress, for the next start to report when the
+  // app goes away during it (lib/voice/saved-call-length.ts).
+  {
+    camelName: "savedCallLength",
+    leaf: "saved-call-length",
+    kind: "static",
+  },
   // This machine's own local host id (host-directory-service.ts).
   { camelName: "lastLocalHostId", leaf: "last-local-host-id", kind: "static" },
   // The installed mobile app's per-install window id (browser-tab-identity.ts).

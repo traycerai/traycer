@@ -4,6 +4,12 @@ import {
   type AnalyticsCallFailure,
   type AnalyticsCallSurface,
 } from "@/lib/analytics";
+import {
+  keepCallLength,
+  reportSavedCall,
+  type CallLengthKeeper,
+  type SavedCallLength,
+} from "@/lib/voice/saved-call-length";
 import type { VoiceEndReason } from "@/stores/voice/voice-session-store";
 
 /**
@@ -18,11 +24,36 @@ export interface CallAnalytics {
   readonly failed: (reason: AnalyticsCallFailure) => void;
   /** A call that ends before it was live was cancelled. */
   readonly ended: (reason: VoiceEndReason) => void;
+  /**
+   * The page is going away. An app that quits is gone before a report can
+   * leave it, so a live call's length is saved for the next start instead.
+   */
+  readonly leaving: () => void;
+}
+
+interface LiveCall {
+  /** A `performance.now()`: the clock can be set during a call. */
+  readonly connectedAt: number;
+  readonly length: CallLengthKeeper;
+}
+
+function trackClosedCall({ seconds, at }: SavedCallLength): void {
+  Analytics.getInstance().trackAt(
+    AnalyticsEvent.CallEnded,
+    { reason: "app-closed", duration_seconds: seconds },
+    new Date(at),
+  );
+}
+
+/** Reports the call that was live when the app last went away, if any. */
+export function reportClosedCall(): void {
+  reportSavedCall(trackClosedCall);
 }
 
 export function createCallAnalytics(): CallAnalytics {
-  // `connectedAt` is a `performance.now()`: the clock can be set during a call.
-  let call: { connectedAt: number | null } | null = null;
+  let call: { live: LiveCall | null } | null = null;
+  const secondsSince = (connectedAt: number): number =>
+    Math.round((performance.now() - connectedAt) / 1_000);
   const failed = (reason: AnalyticsCallFailure): void => {
     if (call === null) return;
     call = null;
@@ -30,26 +61,37 @@ export function createCallAnalytics(): CallAnalytics {
   };
   return {
     started: (surface) => {
-      call = { connectedAt: null };
+      call = { live: null };
       Analytics.getInstance().track(AnalyticsEvent.CallStarted, { surface });
     },
     live: () => {
-      if (call === null || call.connectedAt !== null) return;
-      call.connectedAt = performance.now();
+      if (call === null || call.live !== null) return;
+      const connectedAt = performance.now();
+      call.live = {
+        connectedAt,
+        length: keepCallLength(
+          () => secondsSince(connectedAt),
+          trackClosedCall,
+        ),
+      };
       Analytics.getInstance().track(AnalyticsEvent.CallConnected, null);
     },
     failed,
     ended: (reason) => {
-      const connectedAt = call?.connectedAt ?? null;
-      if (connectedAt === null) {
+      const live = call?.live ?? null;
+      if (live === null) {
         failed("cancelled");
         return;
       }
       call = null;
+      live.length.discard();
       Analytics.getInstance().trackNow(AnalyticsEvent.CallEnded, {
         reason,
-        duration_seconds: Math.round((performance.now() - connectedAt) / 1_000),
+        duration_seconds: secondsSince(live.connectedAt),
       });
+    },
+    leaving: () => {
+      if (call?.live?.length.leave() === true) call = null;
     },
   };
 }

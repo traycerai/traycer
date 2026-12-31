@@ -331,7 +331,7 @@ describe("analytics", () => {
     ).toBeNull();
   });
 
-  it("sends an event past the SDK's batch queue when asked to send it now", async () => {
+  it("sends an event past the SDK's batch queue, or dated back, when asked to", async () => {
     vi.resetModules();
     vi.stubEnv("MODE", "development");
     vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
@@ -353,6 +353,18 @@ describe("analytics", () => {
         "call_ended",
         { reason: "ended", duration_seconds: 12 },
         { send_instantly: true },
+      );
+
+      const at = new Date(1_000);
+      Analytics.getInstance().trackAt(
+        AnalyticsEvent.CallEnded,
+        { reason: "app-closed", duration_seconds: 12 },
+        at,
+      );
+      expect(capture).toHaveBeenLastCalledWith(
+        "call_ended",
+        { reason: "app-closed", duration_seconds: 12 },
+        { timestamp: at },
       );
     } finally {
       vi.unstubAllEnvs();
@@ -395,6 +407,40 @@ describe("analytics", () => {
         message: "Request timed out",
       }),
     ).toBe("timeout");
+  });
+
+  it("keeps the date of an event the real SDK dates back", async () => {
+    const { POSTHOG_CONFIG, sanitizePostHogCaptureResult } =
+      await import("@/lib/analytics");
+    const captured: (CaptureResult | null)[] = [];
+    const sdk = new PostHog();
+    sdk.init("phc_test_project_key", {
+      ...POSTHOG_CONFIG,
+      before_send: (result) => {
+        captured.push(sanitizePostHogCaptureResult(result));
+        return null;
+      },
+      persistence: "memory",
+      request_batching: false,
+    });
+    sdk.register({
+      app: "gui-app",
+      app_surface: "desktop",
+      app_version: "1.2.3",
+      platform: "macos",
+      release_channel: "production",
+    });
+    const at = new Date(Date.now() - 3_600_000);
+
+    sdk.capture(
+      "call_ended",
+      { reason: "app-closed", duration_seconds: 12 },
+      { timestamp: at },
+    );
+
+    expect(captured).toEqual([
+      expect.objectContaining({ event: "call_ended", timestamp: at }),
+    ]);
   });
 
   it("filters real SDK custom and identify CaptureResults after enrichment", async () => {

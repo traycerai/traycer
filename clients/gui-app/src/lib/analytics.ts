@@ -333,6 +333,11 @@ export type AnalyticsCallSurface = "chat" | "start_page";
 
 /** Why a call never connected; `cancelled` is one ended while it dialled. */
 export type AnalyticsCallFailure = VoiceRefusal | "cancelled";
+/**
+ * `app-closed`: the app quit, reloaded or crashed during the call. Reported
+ * at the next start, dated when the length was last saved.
+ */
+export type AnalyticsCallEnd = VoiceEndReason | "app-closed";
 
 /** Session age of the renderer process at sample time. Resource retention
  * bugs show up as heap correlating with this bucket, so it is the axis every
@@ -1178,7 +1183,7 @@ export interface AnalyticsEventProperties {
     readonly reason: AnalyticsCallFailure;
   };
   readonly [AnalyticsEvent.CallEnded]: {
-    readonly reason: VoiceEndReason;
+    readonly reason: AnalyticsCallEnd;
     // From connected to ended, in whole seconds.
     readonly duration_seconds: number;
   };
@@ -1780,6 +1785,7 @@ const ANALYTICS_CALL_FAILURES = new Set<string>(
 const ANALYTICS_CALL_END_REASONS = new Set<string>(
   Object.keys({
     account: true,
+    "app-closed": true,
     background: true,
     connection: true,
     credits: true,
@@ -1791,7 +1797,7 @@ const ANALYTICS_CALL_END_REASONS = new Set<string>(
     unreachable: true,
     "voice-unavailable": true,
     "voice-unconfirmed": true,
-  } satisfies Record<VoiceEndReason, true>),
+  } satisfies Record<AnalyticsCallEnd, true>),
 );
 
 const ANALYTICS_EVENTS = new Set<string>(Object.values(AnalyticsEvent));
@@ -3568,6 +3574,20 @@ export class Analytics {
     if (safeProperties === null) return false;
     this.guarded(() =>
       posthog.capture(event, safeProperties, { send_instantly: true }),
+    );
+    return true;
+  }
+
+  /** {@link track}, for something that happened at `at`, before now. */
+  trackAt<Event extends AnalyticsEvent>(
+    event: Event,
+    properties: AnalyticsEventProperties[Event],
+    at: Date,
+  ): boolean {
+    const safeProperties = sanitizeAnalyticsProperties(event, properties);
+    if (safeProperties === null) return false;
+    this.guarded(() =>
+      posthog.capture(event, safeProperties, { timestamp: at }),
     );
     return true;
   }
