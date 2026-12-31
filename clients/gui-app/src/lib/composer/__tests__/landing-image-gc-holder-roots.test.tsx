@@ -3,7 +3,6 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatQueuedPromptItem,
   ChatRunSettings,
-  ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -18,15 +17,9 @@ import type { PendingSandboxSend } from "@/stores/sandboxes/pending-sandbox-send
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
- * W-2: EVERY RENDERER HOLDER OF HASH-ONLY CONTENT THAT CAN OUTLIVE A DRAFT
- * CLEAR IS A GC ROOT.
- *
- * The local image store is content-addressed and swept: `clearAcceptedDraft`
- * schedules a reconcile, the first pass releases session bytes nothing roots
- * and the next deletes them from IndexedDB. Only the composer/modal/stash
- * drafts and the initial-chat handoff were rooted, so everything that holds a
- * document BETWEEN a draft clear and its own resolution was sweeping its own
- * bytes out from under itself.
+ * Holders that outlive a draft clear must root their images. In the
+ * browser, one sweep releases unreferenced session entries. The next can
+ * delete their bytes from IndexedDB if nothing has claimed them.
  *
  * Each case below is the same shape as
  * `landing-image-gc-handoff-root.test.ts`: put bytes in, make the holder the
@@ -161,12 +154,10 @@ async function loadModules(): Promise<Modules> {
 
 interface Harness {
   readonly handle: ChatSessionStoreHandle;
-  readonly sent: ChatSubscribeClientFrame[];
   callbacks(): ChatStreamCallbacks;
 }
 
 function createHarness(session: Modules["session"]): Harness {
-  const sent: ChatSubscribeClientFrame[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = session.createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
@@ -181,9 +172,7 @@ function createHarness(session: Modules["session"]): Harness {
     streamClientFactory: (_epicId, _chatId, nextCallbacks) => {
       callbacks = nextCallbacks;
       return {
-        sendAction: (frame) => {
-          sent.push(frame);
-        },
+        sendAction: () => undefined,
         sameTurnSteeringProtocolSupported: () => true,
         // These roots are about GC, not about the wire shape: a session that
         // cannot bridge is the conservative answer and keeps every image node
@@ -198,7 +187,6 @@ function createHarness(session: Modules["session"]): Harness {
   });
   return {
     handle,
-    sent,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;
@@ -391,9 +379,7 @@ describe("landing image GC: a PENDING SEND's restore roots its images", () => {
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: [],
-      // The ordinary send path. Which policy this is does not matter to the
-      // pin - what roots the hash is the pending action's `restore` - but it
-      // has to be a real member of `ChatQueueDeliveryPolicy`.
+      // The pending action's restore keeps the hash rooted for this send.
       deliveryPolicy: "auto",
       restore: { content, browserAnnotations: [] },
     });
@@ -506,12 +492,7 @@ describe("landing image GC: a CANCEL awaiting its ack roots its images", () => {
     expect(await m.store.imageHashKeys()).toContain(hash);
   });
 
-  // The control the other two holders already had, and this one did not. A
-  // positive alone cannot tell "the cancel restoration roots it" from "something
-  // else in this harness roots everything": the queue emit, the failed setup and
-  // the snapshot all touch state, and any of them keeping the hash alive would
-  // read as a pass. Same hash, same harness, same sweep - only the cancel is
-  // missing, and the sweep must then collect it.
+  // Omit only the cancel to rule out other harness state rooting the hash.
   it("control: the same hash is collected when no cancel is outstanding", async () => {
     const m = await loadModules();
     const harness = createHarness(m.session);

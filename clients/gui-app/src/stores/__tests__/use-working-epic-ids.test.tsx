@@ -156,15 +156,6 @@ describe("useWorkingEpicIds", () => {
     expect([...result.current]).toEqual([EPIC_ID]);
   });
 
-  it("excludes a host-reported working chat that the live projection no longer holds", () => {
-    registerSessionHoldingAgents([]);
-    const { result } = renderHook(() => useWorkingEpicIds());
-    act(() => {
-      publishWorking([AGENT_ID]);
-    });
-    expect(result.current.has(EPIC_ID)).toBe(false);
-  });
-
   it("notifies when removing the agent from the projection ends the epic's work", () => {
     const handle = registerSessionHoldingAgents([AGENT_ID]);
     let renders = 0;

@@ -38,7 +38,6 @@ type Deferred<T> = {
 const guideMocks = vi.hoisted(
   (): {
     activeHostId: string;
-    scopedHostId: string;
     /** A null sidebar pick follows the Settings default. */
     pickedHostId: string | null;
     queryData: GuideData | undefined;
@@ -51,8 +50,6 @@ const guideMocks = vi.hoisted(
       (input: Record<string, never>) => Promise<GuideData>
     >;
     setGlobalHostIds: string[];
-    resetGlobalHostIds: string[];
-    lastTransientTarget: { readonly hostId: string } | null;
     directoryEntries: ReadonlyArray<{
       readonly hostId: string;
       readonly label: string;
@@ -61,7 +58,6 @@ const guideMocks = vi.hoisted(
     }>;
   } => ({
     activeHostId: "local",
-    scopedHostId: "local",
     pickedHostId: null,
     queryData: {
       content: "claude guide",
@@ -72,8 +68,6 @@ const guideMocks = vi.hoisted(
     setGlobalMutateAsync: vi.fn(),
     resetGlobalMutateAsync: vi.fn(),
     setGlobalHostIds: [],
-    resetGlobalHostIds: [],
-    lastTransientTarget: null,
     directoryEntries: [
       {
         hostId: "local",
@@ -101,9 +95,6 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
 
 vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: (target: { readonly hostId: string } | null) => {
-    guideMocks.lastTransientTarget = target;
-    guideMocks.scopedHostId =
-      target === null ? guideMocks.activeHostId : target.hostId;
     if (target === null) return null;
     return {
       getActiveHostId: () => target.hostId,
@@ -235,10 +226,9 @@ vi.mock(
     const runtime = await import("@/lib/host/runtime");
     return {
       useAgentSelectionGuideResetGlobalMutation: () => {
-        const hostId = requireHostId(runtime.useHostClient().getActiveHostId());
+        requireHostId(runtime.useHostClient().getActiveHostId());
         return {
           mutateAsync: (input: Record<string, never>) => {
-            guideMocks.resetGlobalHostIds.push(hostId);
             return guideMocks.resetGlobalMutateAsync(input);
           },
         };
@@ -313,11 +303,8 @@ describe("AgentSelectionGuideSection", () => {
     guideMocks.queryDataByHost = {};
     guideMocks.queryIsError = false;
     guideMocks.activeHostId = "local";
-    guideMocks.scopedHostId = "local";
     guideMocks.pickedHostId = null;
-    guideMocks.lastTransientTarget = null;
     guideMocks.setGlobalHostIds = [];
-    guideMocks.resetGlobalHostIds = [];
     guideMocks.directoryEntries = [
       {
         hostId: "local",

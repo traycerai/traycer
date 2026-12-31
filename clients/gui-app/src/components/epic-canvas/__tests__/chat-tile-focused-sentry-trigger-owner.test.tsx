@@ -210,9 +210,7 @@ async function mountRequest(access: Access, trigger: Trigger) {
   emitSentryTrigger(access, trigger);
   await settleLegendList();
   const card = await screen.findByRole("region", { name: "Proposed trigger" });
-  expect(
-    screen.getByRole("button", { name: "Detailed view", pressed: false }),
-  ).toBeTruthy();
+  screen.getByRole("button", { name: "Detailed view", pressed: false });
   const task = __getOpenEpicRegistryForTests().get(EPIC_ID);
   expect(task).not.toBeNull();
   expect(task?.store.getState().chats.byId[CHAT_ARTIFACT.id]).toBeUndefined();
@@ -222,15 +220,13 @@ async function mountRequest(access: Access, trigger: Trigger) {
 describe("a Sentry trigger in a new Focused chat", () => {
   it("shows Needs you and Allow for the confirmed owner while the task record is held", async () => {
     const card = await mountRequest("owner", "ready");
-    expect(card.getByText("Needs you")).toBeTruthy();
+    card.getByText("Needs you");
     const allow = await card.findByRole("button", { name: "Allow" });
     expect(allow.hasAttribute("disabled")).toBe(false);
-    expect(card.getByRole("button", { name: "Not now" })).toBeTruthy();
-    expect(
-      await card.findByRole("button", {
-        name: /Allow this bot to set up alerts/,
-      }),
-    ).toBeTruthy();
+    card.getByRole("button", { name: "Not now" });
+    await card.findByRole("button", {
+      name: /Allow this bot to set up alerts/,
+    });
   });
 
   it("also gives the confirmed bot owner the deferred trigger’s dismissal", async () => {

@@ -114,9 +114,6 @@ describe("an interview draft saved by today's build, keyed by chat and block", (
     rehydrateInterviewDraftsFromStorage();
     await withAccountStorageLock(() => undefined);
 
-    expect(
-      window.localStorage.getItem(interviewDraftKey(TASK_A, CHAT, BLOCK)),
-    ).toBeNull();
     expect(useInterviewDraftStore.getState().draftsByAddress).toEqual({});
     expect(window.localStorage.length).toBe(0);
   });

@@ -5,13 +5,11 @@ import type { ProviderId } from "@traycer/protocol/host/provider-ids";
 interface ProvidersChangedMockState {
   hostId: string;
   onChanged: ((providerId: ProviderId) => void) | null;
-  closes: number;
 }
 
 const providersChangedMock = vi.hoisted((): ProvidersChangedMockState => ({
   hostId: "host-list-notification",
   onChanged: null,
-  closes: 0,
 }));
 
 const clientMock = vi.hoisted(
@@ -44,9 +42,7 @@ vi.mock(
         providersChangedMock.onChanged = options.onChanged;
       }
 
-      close(): void {
-        providersChangedMock.closes += 1;
-      }
+      close(): void {}
     },
   }),
 );
@@ -97,7 +93,6 @@ vi.mock("@/lib/links/open-link", async (importOriginal) => {
   };
 });
 
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
@@ -147,10 +142,8 @@ interface DialogCopy {
 }
 
 interface PickerHarness {
-  readonly client: HostClient<HostRpcRegistry>;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly queryClient: QueryClient;
-  readonly beforeResponse: ListResponse;
   readonly afterResponse: ListResponse;
   readonly setResponseAfterPush: () => void;
   readonly commitCount: () => number;
@@ -162,7 +155,6 @@ afterEach(() => {
   useDesktopDialogStore.setState({ reportIssueAvailable: false });
   clientMock.current = null;
   providersChangedMock.onChanged = null;
-  providersChangedMock.closes = 0;
   resetNegotiatedManifests();
   resetHostConnectionRegistryForTest();
 });
@@ -184,7 +176,6 @@ function listBody(
 }
 
 function renderPickerAdd(input: {
-  readonly offers: Offers;
   readonly initialResponse: ListResponse;
   readonly responseAfterPush: ListResponse;
 }): PickerHarness {
@@ -222,10 +213,8 @@ function renderPickerAdd(input: {
     </Profiler>,
   );
   return {
-    client,
     messenger,
     queryClient,
-    beforeResponse: input.initialResponse,
     afterResponse: input.responseAfterPush,
     setResponseAfterPush: () => {
       currentResponse = input.responseAfterPush;
@@ -299,7 +288,6 @@ describe("provider list push stability while Add is open", () => {
     async (offers) => {
       const beforeResponse = listBody(offers, [profileRow("Work")]);
       const harness = renderPickerAdd({
-        offers,
         initialResponse: beforeResponse,
         responseAfterPush: beforeResponse,
       });
@@ -344,7 +332,6 @@ describe("provider list push stability while Add is open", () => {
       const beforeResponse = listBody(offers, [profileRow("Before")]);
       const afterResponse = listBody(offers, [profileRow("After")]);
       const harness = renderPickerAdd({
-        offers,
         initialResponse: beforeResponse,
         responseAfterPush: afterResponse,
       });

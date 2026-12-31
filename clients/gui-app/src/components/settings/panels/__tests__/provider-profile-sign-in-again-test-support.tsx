@@ -107,13 +107,11 @@ let releaseHeldAwait: ((value: AwaitResponse) => void) | null = null;
 
 export const REAUTH_DEFAULTS = {
   echoedSignedIn: false,
-  ownership: false,
   awaitAnswers: [],
   listFailuresAfterAwait: 0,
   listAfterAwait: undefined,
 } satisfies {
   readonly echoedSignedIn: boolean;
-  readonly ownership: boolean;
   readonly awaitAnswers: readonly (AwaitResponse | Promise<AwaitResponse>)[];
   /** How many `providers.list` reads after the first await throw. */
   readonly listFailuresAfterAwait: number;
@@ -235,7 +233,6 @@ export function renderReauth(input: {
   readonly outcome: ProviderLoginProfileOutcome | null;
   readonly holdAwait: boolean;
   readonly echoedSignedIn: boolean;
-  readonly ownership: boolean;
   readonly awaitAnswers: readonly (AwaitResponse | Promise<AwaitResponse>)[];
   readonly listFailuresAfterAwait: number;
   readonly listAfterAwait: ListResponse | undefined;
@@ -285,19 +282,12 @@ export function renderReauth(input: {
     },
   });
   clientMock.current = client;
-  if (input.ownership) {
-    recordNegotiatedHostManifest(HOST_ID, {
-      "providers.startLogin": { major: 1, minor: 4 },
-      "providers.cancelLogin": { major: 1, minor: 2 },
-    });
-  } else {
-    recordNegotiatedHostManifest(HOST_ID, {
-      "providers.list": { major: 10, minor: 14 },
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 6 },
-      "providers.cancelLogin": { major: 1, minor: 2 },
-    });
-  }
+  recordNegotiatedHostManifest(HOST_ID, {
+    "providers.list": { major: 10, minor: 14 },
+    "providers.startLogin": { major: 1, minor: 5 },
+    "providers.awaitLogin": { major: 2, minor: 6 },
+    "providers.cancelLogin": { major: 1, minor: 2 },
+  });
   const signInFetch = activeSignInFetch;
   if (signInFetch === null)
     throw new Error("sign-in request fetch harness is missing");
@@ -347,7 +337,6 @@ export function renderReauth(input: {
     selected,
     calls,
     messenger,
-    listsAfterAwait: () => listsAfterAwait,
     cancelCount: () => methodCount(calls, "providers.cancelLogin"),
     signInFetch,
     closeDialog: () => {

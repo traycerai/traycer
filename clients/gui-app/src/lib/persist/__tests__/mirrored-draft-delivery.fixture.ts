@@ -968,14 +968,9 @@ function registerResumedOpenings(
       const late = Promise.withResolvers<ListChatRecordsResponseV116>();
       const readySibling = timing === "with a dialable sibling";
       const refusedReturn = timing === "after an unavailable return";
-      const twoWindows = [
-        "with a dialable sibling",
-        "after an unavailable return",
-      ].includes(timing);
-      const listed = [
-        "when a listed chat has no first message",
-        "with a dialable sibling",
-      ].includes(timing);
+      const twoWindows = readySibling || refusedReturn;
+      const listed =
+        readySibling || timing === "when a listed chat has no first message";
       const list = vi.fn(
         ():
           | ListChatRecordsResponseV116

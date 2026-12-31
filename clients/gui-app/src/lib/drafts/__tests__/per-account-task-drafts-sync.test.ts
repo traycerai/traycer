@@ -8,7 +8,6 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import type {
   IStreamSession,
   ServerFrameHandler,
-  StatusChangeHandler,
   StreamFrameEnvelope,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type {
@@ -320,7 +319,6 @@ interface TestStreamHarness {
 
 function createTestStream(): TestStreamHarness {
   let onFrame: ServerFrameHandler | null = null;
-  let onStatus: StatusChangeHandler | null = null;
   let subscribes = 0;
   let closes = 0;
   const subscribed = Promise.withResolvers<void>();
@@ -330,9 +328,7 @@ function createTestStream(): TestStreamHarness {
     onServerFrame: (handler) => {
       onFrame = handler;
     },
-    onStatusChange: (handler) => {
-      onStatus = handler;
-    },
+    onStatusChange: () => undefined,
     hasSentOpenRequest: () => false,
     requestReconnect: () => undefined,
     close: () => {
@@ -345,7 +341,6 @@ function createTestStream(): TestStreamHarness {
     subscribeAtVersion: () => {
       subscribes += 1;
       subscribed.resolve();
-      void onStatus;
       return session;
     },
   } as never;
@@ -513,7 +508,7 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
     });
     await streamA.subscribedPromise;
 
-    // 1. Begin async apply under Account A that yields on blob read / microtask for all three kinds.
+    // 1. Start applies under A that yield on a blob read or microtask.
     const composerAsync = makeChatComposerDoc({
       draftId: "c-async-a",
       revision: 1,
@@ -536,14 +531,13 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
     const pNewChat = applyIncomingDraftDocument(newChatAsync);
     const pInterview = applyIncomingDraftDocument(interviewAsync);
 
-    // Account B binds while Account A's blob read & microtask applies are still in flight.
+    // Bind B before A’s pending image reads and microtasks can finish.
     signInAccount(ACCT_B, EMAIL_B);
 
     blobGate.resolve({ ok: true, bytesBase64: PNG_BASE64 });
     await Promise.all([pComposer, pNewChat, pInterview]);
 
-    // 2. A session whose host client belongs to Account A delivers live upsert frames
-    // for all three kinds after Account B binds — must never stamp under Account B.
+    // 2. Late frames from A's client must never stamp drafts under B.
     const lateClientA = createHostClient({ owner: ACCT_A });
     const lateStreamA = createTestStream();
     vi.useFakeTimers();
@@ -693,7 +687,7 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
   });
 
   it("drops Account A drafts.list bootstrap response across all three kinds when it resolves after Account B binds", async () => {
-    // 1. Listing started under Account A resolves after Account B binds.
+    // 1. Start listing under A.
     const pendingListA = Promise.withResolvers<DraftsListResponse>();
     const clientA = createHostClient({
       owner: ACCT_A,
@@ -864,7 +858,6 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
     expect(streamMismatchNull.subscribeCount()).toBe(0);
     expect(hasDraftMirrorSession("host-mismatch")).toBe(false);
 
-    // Open a legitimate session for B, then attempt mismatched acquire/hold on the same host.
     const clientB = createHostClient({
       owner: ACCT_B,
       listHandler: () =>
@@ -1035,7 +1028,7 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
     expect(interviewKeysForOwner(ACCT_A)).toHaveLength(1);
     expect(interviewKeysForOwner(ACCT_B)).toEqual([]);
 
-    // Switching to B clears A's synced rows from memory cleanly without deleting @acct-a/...
+    // Clear A's in-memory rows without deleting @acct-a/...
     signInAccount(ACCT_B, EMAIL_B);
     expect(readStoredComposerDraftContent(ADDRESS)).toBeNull();
     expect(
@@ -1086,7 +1079,6 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
       typed("A composer to delete"),
     );
 
-    // Tombstone both shared IDs under Account A at revisions 5 and 4.
     streamA.emitFrame({
       kind: "delete",
       hasBinaryPayload: false,
@@ -1182,7 +1174,6 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
       expect(draftMirrorWriteIsCurrent(writeSignalAtA)).toBe(true);
       sessionListener.mockClear();
 
-      // Switch to B on phone: closes A's session, bumps account lifetime, and aborts mirror writes.
       signInAccount(ACCT_B, EMAIL_B);
       expect(hasDraftMirrorSession(HOST_ID)).toBe(false);
       expect(streamA.closedCount()).toBe(1);
@@ -1191,7 +1182,6 @@ describe("per-account task drafts (host mirror sync & session hardening)", () =>
       expect(writeSignalAtA.aborted).toBe(true);
       expect(draftMirrorWriteIsCurrent(writeSignalAtA)).toBe(false);
 
-      // B can acquire its own session cleanly without reusing A's closed session.
       const clientB = createHostClient({ owner: ACCT_B });
       const streamB = createTestStream();
       acquireDraftMirrorSession({

@@ -147,11 +147,6 @@ function createFixture(): Fixture {
     deleteChatFails: false,
     requestedFor: null,
   };
-  const messengerRef: {
-    current: FloorEnforcingMessenger<HostRpcRegistry> | null;
-  } = {
-    current: null,
-  };
   const handshake = new Map<string, SchemaVersion>([
     ["epic.setChatArchived", { major: 1, minor: 1 }],
     ["epic.deleteChat", { major: 1, minor: 2 }],
@@ -176,7 +171,7 @@ function createFixture(): Fixture {
       },
       handlers: {
         "epic.listChatRecords": () => {
-          const hostId = lastCallHost(messengerRef.current ?? messenger);
+          const hostId = lastCallHost(messenger);
           calls.push({ method: "epic.listChatRecords", hostId });
           return {
             kind: "snapshot" as const,
@@ -186,12 +181,12 @@ function createFixture(): Fixture {
           };
         },
         "epic.setChatArchived": () => {
-          const hostId = lastCallHost(messengerRef.current ?? messenger);
+          const hostId = lastCallHost(messenger);
           calls.push({ method: "epic.setChatArchived", hostId });
           return { updated: true, ...outcomeOn(hostId) };
         },
         "epic.deleteChat": () => {
-          const hostId = lastCallHost(messengerRef.current ?? messenger);
+          const hostId = lastCallHost(messenger);
           calls.push({ method: "epic.deleteChat", hostId });
           if (state.deleteChatFails) {
             throw new Error("the response was lost after the delete");
@@ -206,7 +201,6 @@ function createFixture(): Fixture {
     },
     handshake,
   );
-  messengerRef.current = messenger;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
@@ -279,7 +273,6 @@ function writeCalls(): Call[] {
 
 let fixture: Fixture;
 
-/** A handshake at the given minors of the owner-gone writes. */
 function negotiate(
   hostId: string,
   minors: {
@@ -363,7 +356,6 @@ async function deleteChat(): Promise<void> {
   });
 }
 
-/** Each write the messenger saw and the dispatch floor it carried. */
 function writeFloors(): {
   readonly method: string;
   readonly floor: RequiredHostMethodVersion | null;
@@ -631,7 +623,6 @@ describe("unchanged paths", () => {
   });
 });
 
-// Codex threads 4303057010 and 4303057013 on dc648adf0.
 describe("a stand-in's `applied` delete and a stand-in's failed delete", () => {
   /** The confirmed cloud-deletion keys, as the suppression store keys them. */
   function confirmedDeletionOwners(): string[] {

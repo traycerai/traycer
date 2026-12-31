@@ -40,32 +40,18 @@ const state = vi.hoisted(() => {
     getRequestContextUserId: () => identity.userId,
     onChange: () => () => undefined,
   };
-  const support: { current: boolean | null } = { current: true };
   const mutateAsync = vi.fn();
   const authService: { current: FakeAuthService | null } = { current: null };
   // The account-wide subscription's own view (empty task ids) and, once a
   // task is open, the task-chunk subscription's view - the two the design
   // requires the provider to tell apart.
-  let accountView: OrganizationView;
-  let chunkView: OrganizationView;
   return {
     client,
     identity,
-    support,
     mutateAsync,
     authService,
-    get accountView() {
-      return accountView;
-    },
-    set accountView(value: OrganizationView) {
-      accountView = value;
-    },
-    get chunkView() {
-      return chunkView;
-    },
-    set chunkView(value: OrganizationView) {
-      chunkView = value;
-    },
+    accountView: emptyView("token-1"),
+    chunkView: emptyView("chunk-token-1"),
   };
 });
 
@@ -87,8 +73,8 @@ vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
 }));
 
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostMethodSupport: () => state.support.current,
-  useHostSupportsMethod: () => state.support.current === true,
+  useHostMethodSupport: () => true,
+  useHostSupportsMethod: () => true,
 }));
 
 vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
@@ -188,7 +174,6 @@ function mutationCacheSize(queryClient: QueryClient): number {
 beforeEach(() => {
   state.identity.hostId = "host-1";
   state.identity.userId = "user-1";
-  state.support.current = true;
   state.mutateAsync.mockReset();
   state.accountView = emptyView("token-1");
   state.chunkView = emptyView("chunk-token-1");
@@ -237,15 +222,10 @@ describe("OrganizationProvider revalidates auth on membership-changing tokens", 
   });
 
   it("calls again for a second account-wide token change with no dedupe at this layer, even while the first call has not settled", async () => {
-    let settleFirst: () => void = () => undefined;
+    const first = Promise.withResolvers<null>();
     const revalidateCurrentContextAfterInvalidation = vi
       .fn<() => Promise<null>>()
-      .mockImplementationOnce(
-        () =>
-          new Promise<null>((resolve) => {
-            settleFirst = () => resolve(null);
-          }),
-      )
+      .mockReturnValueOnce(first.promise)
       .mockImplementation(() => Promise.resolve(null));
     state.authService.current = { revalidateCurrentContextAfterInvalidation };
     const queryClient = new QueryClient();
@@ -273,7 +253,7 @@ describe("OrganizationProvider revalidates auth on membership-changing tokens", 
 
     // Nothing downstream of the mutation reacts to its own resolution; settle
     // it only so the test leaves no pending promise behind.
-    act(() => settleFirst());
+    act(() => first.resolve(null));
   });
 
   it("treats a new account's first account-wide view as a first load, not a diff against the old account's token", async () => {

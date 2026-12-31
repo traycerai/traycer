@@ -69,7 +69,7 @@ describe("a file tile's share dialog", () => {
     mountTile(tileRef("file"));
     await screen.findByText("alpha notes");
 
-    expect(versionButton()).toBeTruthy();
+    versionButton();
     expect(screen.queryByRole("button", { name: "Share link" })).toBeNull();
     expect(host.reads).toEqual([]);
   });
@@ -193,11 +193,7 @@ describe("an open HTML tile's share button", () => {
   it("is absent in a production install", async () => {
     const tile = mountHtml(false, "production");
 
-    expect(
-      await screen.findByRole("button", {
-        name: /^HTML version history/,
-      }),
-    ).toBeTruthy();
+    await screen.findByRole("button", { name: /^HTML version history/ });
     await waitFor(() => expect(tile.queryClient.isFetching()).toBe(0));
     expect(screen.queryByRole("button", { name: /^Share/ })).toBeNull();
     expect(tile.host.reads).toEqual([]);
@@ -210,8 +206,6 @@ describe("an open HTML tile's share button", () => {
     await tile.user.click(await screen.findByRole("button", { name: "Share" }));
 
     expect(screen.queryByRole("button", { name: "Share link" })).toBeNull();
-    expect(
-      await screen.findByRole("dialog", { name: "Share artifact" }),
-    ).toBeTruthy();
+    await screen.findByRole("dialog", { name: "Share artifact" });
   });
 });

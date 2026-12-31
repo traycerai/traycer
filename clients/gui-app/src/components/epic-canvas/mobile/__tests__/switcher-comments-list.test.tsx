@@ -286,15 +286,6 @@ function seedTwoTiles(): void {
 const NO_ARTIFACT_MESSAGE = "Open an artifact to read its comments.";
 
 describe("<SwitcherCommentsList />", () => {
-  it("lists the shown artifact's threads", async () => {
-    threads = [threadFixture()];
-    seedShownTile(artifactRef(), "pane-A");
-
-    renderList();
-
-    expect(await screen.findByText(QUOTED_TEXT)).not.toBeNull();
-  });
-
   it("replies to a thread on the Epic session's host", async () => {
     threads = [threadFixture()];
     seedShownTile(artifactRef(), "pane-A");

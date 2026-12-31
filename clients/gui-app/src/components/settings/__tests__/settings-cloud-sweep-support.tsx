@@ -58,7 +58,6 @@ import { PhoneTheme } from "./phone-theme";
 import { installPhoneViewport, restorePhoneViewport } from "./phone-viewport";
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import {
-  SETTINGS_SECTIONS,
   visibleSettingsSections,
   type SettingsSection,
   type SettingsSectionGroupId,
@@ -191,15 +190,13 @@ function recordStudioManifest(): void {
 }
 
 export const TEAM_ENVIRONMENT_ID = "env-team";
-let teamListed = false;
-let teamHosts: "none" | "away" = "none";
+let teamHosts: "none" | "away" | null = null;
 
 /**
  * Lists a team on the account whose configuration runs on no computer
  * ("none"), or only on Laptop, which the app cannot connect to ("away").
  */
 export function listTeamEnvironment(hosts: "none" | "away"): void {
-  teamListed = true;
   teamHosts = hosts;
 }
 
@@ -260,7 +257,7 @@ export function listNoPersonalEnvironment(): void {
 /** What the host inventory answers: the two computers, or what a listed team runs on. */
 function listedHosts(): Array<typeof STUDIO_HOST | typeof LAPTOP_HOST> {
   if (hostListAnswer !== null) return hostListAnswer();
-  if (!teamListed) return [STUDIO_HOST, LAPTOP_HOST];
+  if (teamHosts === null) return [STUDIO_HOST, LAPTOP_HOST];
   return teamHosts === "none" ? [] : [LAPTOP_HOST];
 }
 
@@ -599,14 +596,14 @@ export function registerSweepHarness(shell: WindowShell): void {
     applyWindowShell(shell);
     resetRecords();
     expectedNullBoundReads = [];
-    teamListed = false;
+    teamHosts = null;
     hostListAnswer = null;
     updateInstallAnswer = null;
     personalEnvironmentListed = true;
     harness = mountTeamPageOnPoolBuild(poolSource("owner"), {
       "environment.list": () => ({
         environments: [
-          ...(teamListed
+          ...(teamHosts !== null
             ? [
                 {
                   environmentId: TEAM_ENVIRONMENT_ID,
@@ -800,17 +797,14 @@ export function describeSweep(
       groups.includes(section.group) &&
       (only === null || only.includes(section.id)),
   );
-  const groupOf = new Map(SETTINGS_SECTIONS.map((s) => [s.id, s.group]));
-  const scoped = groups.includes("personal");
 
   registerSweepHarness(shell);
 
   describe(`settings cloud sweep, ${title}: served by Traycer cloud, phone shell`, () => {
     for (const scenario of SCENARIOS) {
-      if (scenario.kind !== "window" && !scoped) continue;
       for (const section of sections) {
-        const group = groupOf.get(section.id);
-        if (scenario.kind !== "window" && group !== "personal") continue;
+        if (scenario.kind !== "window" && section.group !== "personal")
+          continue;
         it(`${section.id} with ${scenario.name} sends no computer-only method to Traycer cloud`, async () => {
           applyScenario(scenario);
           expectNullBoundReads(section.id);

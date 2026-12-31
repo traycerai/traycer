@@ -15,9 +15,8 @@ import {
  * projection bridge, and the final transport extraction. The public store
  * MUST therefore NOT carry a raw `token` field.
  *
- * If this test starts failing as a TypeScript error or a runtime regression,
- * a regression has reintroduced the raw bearer into the store - fix the
- * regression instead of relaxing this test.
+ * Fix any raw bearer exposure at its source. Keep this guard
+ * intact.
  */
 
 const forbiddenRawBearerStoreKeys = [
@@ -54,9 +53,6 @@ describe("auth-store boundary shape", () => {
     for (const key of forbiddenRawBearerStoreKeys) {
       expect(Object.prototype.hasOwnProperty.call(snapshot, key)).toBe(false);
     }
-    expect(Object.keys(snapshot)).not.toEqual(
-      expect.arrayContaining(Array.from(forbiddenRawBearerStoreKeys)),
-    );
   });
 
   it("setSignedIn writes profile-only state and never persists a token field", () => {

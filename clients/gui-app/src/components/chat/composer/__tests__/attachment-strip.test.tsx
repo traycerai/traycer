@@ -41,9 +41,7 @@ describe("AttachmentStrip", () => {
     expect(
       screen.getByRole("button", { name: "Open Image#2: image.png" }),
     ).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Remove Image#3: image.png" }),
-    ).toBeTruthy();
+    screen.getByRole("button", { name: "Remove Image#3: image.png" });
 
     const strip = document.querySelector("[data-composer-attachment-strip]");
     expect(strip?.className).toContain("overflow-x-auto");
@@ -72,18 +70,14 @@ describe("AttachmentStrip", () => {
     );
 
     const dialog = await screen.findByRole("dialog");
-    expect(
-      within(dialog).getByRole("status", { name: "Image 1 of 3" }),
-    ).toBeTruthy();
+    within(dialog).getByRole("status", { name: "Image 1 of 3" });
     expect(within(dialog).getByRole("img").getAttribute("src")).toBe(
       "data:image/png;base64,img-1",
     );
 
     fireEvent.keyDown(dialog, { key: "ArrowRight" });
 
-    expect(
-      within(dialog).getByRole("status", { name: "Image 2 of 3" }),
-    ).toBeTruthy();
+    within(dialog).getByRole("status", { name: "Image 2 of 3" });
     expect(within(dialog).getByRole("img").getAttribute("src")).toBe(
       "data:image/png;base64,img-2",
     );

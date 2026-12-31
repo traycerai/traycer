@@ -33,7 +33,6 @@ import {
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandboxFailure,
-  type StagedSandboxPhase,
 } from "@/stores/composer/staged-sandbox-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -112,17 +111,13 @@ function ended(line: string | null): StartPagePhase {
   return { kind: "ended", line };
 }
 
-function stageTakes(stagePhase: StagedSandboxPhase): void {
-  stageTakesStartPage(DRAFT_ID, SURFACE, stagePhase);
-}
-
 function send(): void {
   sendStartPage(DRAFT_ID, MESSAGE);
 }
 
 /** Send was pressed, its stage took the message, and more was typed. */
 function waiting(): void {
-  stageTakes("creating");
+  stageTakesStartPage(DRAFT_ID, SURFACE, "creating");
   send();
   holdStartPageText(DRAFT_ID, {
     typed: TYPED,
@@ -156,12 +151,11 @@ function taskTurnsOutNotToExist(): void {
   useInitialChatHandoffStore.getState().markFailed(SCOPE, "not created");
 }
 
-function unanswered(): SentCreate {
+function unanswered(): void {
   waiting();
   const sent = createGoesOut();
   loseStartPageAnswer(DRAFT_ID, TASK, MESSAGE);
   draftRuntimeRegistry.complete(sent.attempt);
-  return sent;
 }
 
 function copyTheDraft(): void {
@@ -590,19 +584,13 @@ describe("a draft copied once its create is out", () => {
   });
 });
 
-interface Stand {
-  /** Whatever could still write for this start. */
-  readonly later: () => void;
-}
-
-const STANDS: ReadonlyArray<readonly [string, () => Stand]> = [
+// Each setup returns the action that could still write for this start.
+const STANDS: ReadonlyArray<readonly [string, () => () => void]> = [
   [
     "starting",
     () => {
       waiting();
-      return {
-        later: () => useStagedSandboxStore.getState().cancel(SURFACE),
-      };
+      return () => useStagedSandboxStore.getState().cancel(SURFACE);
     },
   ],
   [
@@ -610,11 +598,9 @@ const STANDS: ReadonlyArray<readonly [string, () => Stand]> = [
     () => {
       waiting();
       const { attempt } = createGoesOut();
-      return {
-        later: () => {
-          draftRuntimeRegistry.complete(attempt);
-          deliverStartPageOpening(DRAFT_ID, TASK);
-        },
+      return () => {
+        draftRuntimeRegistry.complete(attempt);
+        deliverStartPageOpening(DRAFT_ID, TASK);
       };
     },
   ],
@@ -622,7 +608,7 @@ const STANDS: ReadonlyArray<readonly [string, () => Stand]> = [
     "unanswered",
     () => {
       unanswered();
-      return { later: () => deliverStartPageOpening(DRAFT_ID, TASK) };
+      return () => deliverStartPageOpening(DRAFT_ID, TASK);
     },
   ],
   [
@@ -630,9 +616,7 @@ const STANDS: ReadonlyArray<readonly [string, () => Stand]> = [
     () => {
       waiting();
       useStagedSandboxStore.getState().cancel(SURFACE);
-      return {
-        later: () => useStagedSandboxStore.getState().clear(SURFACE),
-      };
+      return () => useStagedSandboxStore.getState().clear(SURFACE);
     },
   ],
 ];
@@ -642,7 +626,7 @@ describe.each(STANDS)("a start that is %s", (_name, arrange) => {
     const main = await DesktopStateTestMain.create();
     try {
       await openDesktopPreferences(main.bridge);
-      const { later } = arrange();
+      const later = arrange();
 
       await main.service.clear({ requestId: "clear" });
 
@@ -656,7 +640,7 @@ describe.each(STANDS)("a start that is %s", (_name, arrange) => {
   });
 
   it("is forgotten by a change of account, and writes nothing afterwards", () => {
-    const { later } = arrange();
+    const later = arrange();
 
     signIn("user-2");
     currentDraftOwner();
