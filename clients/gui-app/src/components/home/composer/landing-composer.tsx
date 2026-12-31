@@ -284,6 +284,9 @@ import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import { startLandingSendDeadline } from "@/lib/epics/held-landing-sends";
 import { captureSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { landingDraftHeldBySend } from "@/lib/sandboxes/pending-landing-source-ref";
+import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { prepareDesktopLandingSource } from "@/components/home/hooks/prepare-desktop-landing-source";
 import type { PreparedDesktopLandingSource } from "@/components/home/hooks/desktop-landing-handoff";
 import type { GuardedDraftSnapshotLease } from "@/lib/drafts/guarded-draft-snapshot-lease";
@@ -1193,6 +1196,20 @@ function landingEditMarkOf(
   };
 }
 
+/** Only a check that went stale before placement may run a second time. */
+interface CreatingAdmission {
+  readonly authority: ManualSendAuthority;
+  /** Whether this composer still answers for the press, so nothing else need say so. */
+  readonly reports: () => boolean;
+  outcome:
+    | "intro"
+    | "checking"
+    | "changed"
+    | "refused"
+    | "explained"
+    | "placing";
+}
+
 interface ManualSendAuthority extends StagedSendScope {
   readonly stopDeadline?: number | null;
   readonly press: WritePress;
@@ -1303,6 +1320,60 @@ const MESSAGE_NOT_SENT_NOTICE = {
   message: "Message not sent. Try again.",
   action: null,
 };
+
+/** Shown while a send that may have taken the message is still on record. */
+const CHECKING_SEND_NOTICE = {
+  kind: "refused" as const,
+  message: "Checking whether your message was sent. Please wait.",
+  action: null,
+};
+
+function creatingStageAdmitsSend(stage: StagedSandbox): boolean {
+  return stage.phase === "creating" && stage.failure === null;
+}
+
+/**
+ * Shows `CHECKING_SEND_NOTICE` while a send that may have taken the draft's
+ * message remains on record, and retires itself once that record ends.
+ */
+function useCreatingRecoveryNotice(hostNotice: {
+  readonly notice: ComposerHostNoticeState | null;
+  readonly raise: (notice: ComposerHostNoticeState | null) => void;
+  readonly dismiss: () => void;
+}): {
+  readonly notice: ComposerHostNoticeState | null;
+  readonly dismiss: () => void;
+  readonly showFor: (draftId: string | null) => void;
+} {
+  const [recoveryFor, setRecoveryFor] = useState<string | null>(null);
+  const recoveryHeld = usePendingSandboxSendStore(
+    (state) =>
+      recoveryFor !== null &&
+      Object.values(state.sends).some(
+        (send) => send.landingSource?.draftId === recoveryFor,
+      ),
+  );
+  if (recoveryFor !== null && !recoveryHeld) {
+    setRecoveryFor(null);
+  }
+  const { dismiss: dismissHostNotice, raise: raiseHostNotice } = hostNotice;
+  const dismiss = useCallback(() => {
+    setRecoveryFor(null);
+    dismissHostNotice();
+  }, [dismissHostNotice]);
+  const showFor = useCallback(
+    (draftId: string | null) => {
+      setRecoveryFor(draftId);
+      raiseHostNotice(null);
+    },
+    [raiseHostNotice],
+  );
+  return {
+    notice: recoveryHeld ? CHECKING_SEND_NOTICE : hostNotice.notice,
+    dismiss,
+    showFor,
+  };
+}
 
 /** The inline notice for a send's refusal; `null` clears it. */
 function refusalNotice(refusal: LandingPlacementRefusal | null) {
@@ -2428,6 +2499,11 @@ function ComputerLandingComposer(
     dismiss: dismissHostNotice,
   } = hostNotice;
   const {
+    notice: effectiveHostNotice,
+    dismiss: dismissNotice,
+    showFor: showRecoveryNotice,
+  } = useCreatingRecoveryNotice(hostNotice);
+  const {
     beforeSubmit: takeDraftStart,
     noteEdit: noteSandboxEdit,
     line: sandboxChoice,
@@ -2448,7 +2524,8 @@ function ComputerLandingComposer(
   });
 
   const notice = useSendFailureNotice(actions, runtime, isSubmitting, {
-    ...hostNotice,
+    notice: effectiveHostNotice,
+    dismiss: dismissNotice,
     chat: startPage.opening,
     line: stagedSend.line,
   });
@@ -2656,6 +2733,8 @@ function ComputerLandingComposer(
     [draftId, runtime, unboundRuntime],
   );
 
+  const recoveringSource = useRef<string | null>(null);
+  const creatingAdmission = useRef<CreatingAdmission | null>(null);
   const stagedSubmitAttempt = useRef<symbol | null>(null);
   const stagedIssueOwners = useRef(new WeakMap<DraftRuntime, symbol>());
   const takeStagedWritePress = useWritePress();
@@ -2677,6 +2756,17 @@ function ComputerLandingComposer(
       if (stagedSubmitAttempt.current !== null) return Promise.resolve(false);
       const attempt = Symbol();
       stagedSubmitAttempt.current = attempt;
+      const admission =
+        creatingAdmission.current?.authority === scope
+          ? creatingAdmission.current
+          : null;
+      const record = (outcome: CreatingAdmission["outcome"]) => {
+        if (admission) admission.outcome = outcome;
+      };
+      const changed = (): false => {
+        record("changed");
+        return false;
+      };
       const leases: GuardedDraftSnapshotLease[] = [];
       const press = takeStagedWritePress();
       const stagedDesktop =
@@ -2841,7 +2931,8 @@ function ComputerLandingComposer(
           captureDesktopStagedLandingRemovalCapability()?.() !== true ||
           desktopPendingLandingReturn() === null
         ) {
-          if (stillCurrent()) raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
+          if (admission === null && stillCurrent())
+            raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
           return { refused: true, source: null };
         }
         const source = prepareDesktopLandingSource({
@@ -2876,9 +2967,16 @@ function ComputerLandingComposer(
         const refusal = placement instanceof Promise ? null : placement;
         // A handoff refused once it began leaves the message here; the
         // press holds only while its stage has come back.
-        if (!handed && handRefused && refusal === null && stillCurrent())
+        if (
+          admission === null &&
+          !handed &&
+          handRefused &&
+          refusal === null &&
+          stillCurrent()
+        )
           raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
         if (!handed && (refusal === null || !stillCurrent())) return false;
+        if (admission && refusal !== null) admission.outcome = "explained";
         raiseHostNotice(refusalNotice(refusal));
         if (refusal === null) setComposerExpanded(false);
         return refusal === null;
@@ -2894,7 +2992,7 @@ function ComputerLandingComposer(
       const pressedAt = sandboxTimingNow();
       const run = async (): Promise<boolean> => {
         try {
-          if (!stillCurrent()) return false;
+          if (!stillCurrent()) return changed();
           // The stage names the payer independently of the computer's owner.
           let resolvedOwner = actions.resolveOwnerForCreate(owner);
           const signInCheck = stagedSignInCheck.beforeSend(staged);
@@ -2902,11 +3000,12 @@ function ComputerLandingComposer(
             // A superseded owner can end the press before we await the check.
             void signInCheck.catch(() => undefined);
             resolvedOwner = await resolvedOwner;
-            if (!stillCurrent()) return false;
+            if (!stillCurrent()) return changed();
           }
           const signedOut = await signInCheck;
-          if (!stillCurrent()) return false;
+          if (!stillCurrent()) return changed();
           if (signedOut !== null) {
+            record("explained");
             raiseSendRefusal();
             return false;
           }
@@ -2918,12 +3017,17 @@ function ComputerLandingComposer(
             !actions.placementAdmitsTask()
           )
             return interceptOnStagedSandbox();
-          if (stagedDesktop && desktopPreparationRefused(text)) return false;
+          if (stagedDesktop && desktopPreparationRefused(text)) {
+            record("explained");
+            return false;
+          }
+          record("refused");
           const handoff = { handed: false, refused: false };
           const issueCurrent = captureIssueCurrent();
           const desktop = prepareDesktopSource(issueCurrent);
           if (desktop.refused) return false;
           const desktopSource = desktop.source;
+          record("placing");
           const placement = actions.startTaskOnStagedSandbox({
             stagedDesktop,
             stagedCurrent: () => stillCurrent() && issueCurrent(),
@@ -2971,6 +3075,9 @@ function ComputerLandingComposer(
                   ? { accountFollowsDefault: true as const }
                   : {}),
                 now: Date.now(),
+                ...(admission === null
+                  ? {}
+                  : { reportsRecovery: admission.reports }),
                 refused: () => {
                   handoff.refused = true;
                 },
@@ -3583,6 +3690,159 @@ function ComputerLandingComposer(
     ],
   );
 
+  // Admission can span several renders. A second pass uses the latest committed
+  // editor, placement and callbacks, and takes its own source and write tokens.
+  const liveAdmission = useRef({
+    captureManualAuthority,
+    admitThenSend,
+    submitDraft,
+    placementPin,
+  });
+  useLayoutEffect(() => {
+    liveAdmission.current = {
+      captureManualAuthority,
+      admitThenSend,
+      submitDraft,
+      placementPin,
+    };
+  }, [captureManualAuthority, admitThenSend, submitDraft, placementPin]);
+
+  const sendWhileCreating = useCallback(
+    (
+      stage: StagedSandbox,
+      original: ManualSendAuthority,
+      early: () => boolean,
+    ) => {
+      const previous = creatingAdmission.current;
+      if (previous?.outcome === "placing") return false;
+      const lineage = stagedSandboxLineage(stage);
+      const cancels = lineage.cancels;
+      // A newer press can supersede an outstanding read, never an issue.
+      if (previous?.outcome === "checking") stagedSubmitAttempt.current = null;
+      const pressedSource = original.stagedSource ?? null;
+      if (
+        pressedSource !== null &&
+        pressedSource.token !== null &&
+        stagedSubmitAttempt.current === null
+      )
+        stagedIssueOwners.current.set(
+          pressedSource.runtime,
+          pressedSource.token,
+        );
+      const sourceId =
+        currentDraftId.current ?? createdUnboundDraftIdRef.current;
+      const content = editorRef.current?.getJSON();
+      const sameContent = () =>
+        content !== undefined &&
+        jsonValuesEqual(content, editorRef.current?.getJSON());
+      const hostId = noticePlacement.current.hostId;
+      const sameDestination = () =>
+        noticePlacement.current.hostId === hostId &&
+        (findLandingDraft(sourceId)?.namedHostId ??
+          liveAdmission.current.placementPin.readResolvedHostId()) === hostId;
+      const held = () => sourceId !== null && landingDraftHeldBySend(sourceId);
+      const sameDraft = () =>
+        original.draftCurrent?.() === true &&
+        signedInUserId() === original.accountId &&
+        !writePressEnded(original.press);
+      const unchanged = () =>
+        sameContent() && sameDestination() && sameDraft() && early() && !held();
+      const attempt = (authority: ManualSendAuthority): CreatingAdmission => {
+        const pass: CreatingAdmission = {
+          authority,
+          outcome: "intro",
+          reports: () => creatingAdmission.current === pass && sameDraft(),
+        };
+        return pass;
+      };
+      let check = attempt(original);
+      const run = (pass: CreatingAdmission, again: boolean) => {
+        creatingAdmission.current = pass;
+        const { authority } = pass;
+        const current = () => {
+          const valid =
+            creatingAdmission.current === pass &&
+            early() &&
+            authority.current();
+          if (!valid && pass.outcome === "intro") pass.outcome = "changed";
+          return valid;
+        };
+        return liveAdmission.current.admitThenSend(
+          () => {
+            pass.outcome = "checking";
+            // The second pass may wait on admission again. It sends only
+            // what the press held.
+            if (again && (!sameContent() || held())) return false;
+            return liveAdmission.current.submitDraft({
+              capturedToolbar: null,
+              settled: null,
+              current,
+              scope: authority,
+            });
+          },
+          null,
+          current,
+        );
+      };
+      const explain = (check: CreatingAdmission): false => {
+        if (check.outcome === "explained" || check.outcome === "intro")
+          return false;
+        const live = readStagedSandbox(composerSurfaceKey);
+        if (capturedChatSendPending(live, stagedOwnerId)) return false;
+        if (held()) {
+          // That send may still deliver the message. Offer no retry.
+          recoveringSource.current = sourceId;
+          showRecoveryNotice(sourceId);
+        } else if (lineage.cancels === cancels) {
+          // Cancel is the person's own answer and needs no notice.
+          raiseHostNotice(MESSAGE_NOT_SENT_NOTICE);
+        }
+        return false;
+      };
+      // A promise chain, not try/finally: React Compiler skips a component
+      // holding a `try` without a `catch`.
+      const send = async (): Promise<boolean> => {
+        let accepted = await run(check, false);
+        if (
+          !accepted &&
+          check.outcome === "changed" &&
+          creatingAdmission.current === check &&
+          original.issueCurrent() &&
+          unchanged()
+        ) {
+          check = attempt(liveAdmission.current.captureManualAuthority(true));
+          accepted = await run(check, true);
+        }
+        if (accepted || !check.reports()) return accepted;
+        return explain(check);
+      };
+      return withDraftSendCheck(stage, () =>
+        send().finally(() => {
+          if (creatingAdmission.current === check)
+            creatingAdmission.current = null;
+        }),
+      );
+    },
+    [composerSurfaceKey, raiseHostNotice, showRecoveryNotice, stagedOwnerId],
+  );
+
+  // After an uncertain transfer the stage may already be gone. The same
+  // visible draft must not start a second send while the first owns it.
+  const draftSendPending = useCallback(() => {
+    if (landingSiblingPending(currentDraftId.current)) return true;
+    const id = recoveringSource.current;
+    if (id === null) return false;
+    if (
+      id === (currentDraftId.current ?? createdUnboundDraftIdRef.current) &&
+      landingDraftHeldBySend(id)
+    ) {
+      showRecoveryNotice(id);
+      return true;
+    }
+    recoveringSource.current = null;
+    return false;
+  }, [showRecoveryNotice]);
+
   const handleSubmit = useCallback<LandingSubmit>(
     (call, pressedAuthority) => {
       if (
@@ -3591,7 +3851,7 @@ function ComputerLandingComposer(
         stagedHandoffRetryBusy(composerSurfaceKey)
       )
         return false;
-      if (landingSiblingPending(currentDraftId.current)) return false;
+      if (draftSendPending()) return false;
       takeDraftStart();
       const authority = pressedAuthority ?? captureManualAuthority(true);
       const stage = readStagedSandbox(composerSurfaceKey);
@@ -3627,6 +3887,8 @@ function ComputerLandingComposer(
           pressed,
         );
       if (early === null) return submit();
+      if (creatingStageAdmitsSend(stage))
+        return sendWhileCreating(stage, authority, early);
       return withDraftSendCheck(stage, submit).then((accepted) => {
         if (
           !accepted &&
@@ -3651,6 +3913,8 @@ function ComputerLandingComposer(
       holdAccountPress,
       pressRef,
       sendBoundDraft,
+      sendWhileCreating,
+      draftSendPending,
       admitThenSend,
       captureManualAuthority,
       takeDraftStart,

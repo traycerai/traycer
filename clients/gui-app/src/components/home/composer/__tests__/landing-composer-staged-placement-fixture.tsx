@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   act,
   fireEvent,
+  isInaccessible,
   render,
   screen,
   waitFor,
@@ -189,11 +190,48 @@ function repeatedEpicCreate(requester: QueuedEpicRequester): boolean {
 // staged main-clear case on a loaded machine. The budget covers it, not a wait.
 vi.setConfig({ testTimeout: 60_000 });
 
-export const stagedSend = async (
-  scenario:
-    | keyof typeof CREATE_ANSWERS
-    | { readonly reloadAfterRetirement: "exists" | "absent" },
+type AdmissionChange =
+  | "secondChange"
+  | "differentText"
+  | "differentHost"
+  | "cancel"
+  | "newer"
+  | "recover"
+  | "permission"
+  | "settings"
+  | "account"
+  | "edit"
+  | "editor"
+  | "pin"
+  | "progress"
+  | "provider"
+  | "mirror"
+  | "caret"
+  | "strip"
+  | "busy";
+
+type Placement =
+  | keyof typeof CREATE_ANSWERS
+  | { readonly reloadAfterRetirement: "exists" | "absent" };
+
+export function stagedSend(
+  scenario: Placement,
   signal: AbortSignal,
+): Promise<void> {
+  return runStagedSend(scenario, signal, null);
+}
+
+export function sendWhileCreating(
+  during: AdmissionChange,
+  signal: AbortSignal,
+): Promise<void> {
+  return runStagedSend("accepted", signal, during);
+}
+
+const runStagedSend = async (
+  scenario: Placement,
+  signal: AbortSignal,
+  during: AdmissionChange | null,
 ): Promise<void> => {
   const outcome = typeof scenario === "string" ? scenario : "accepted";
   // Each case loads its own bridges, stores and harness.
@@ -549,10 +587,13 @@ export const stagedSend = async (
     preMainCloseDisposers.push(() => sendsPort.resetUndeliveredSendsForTests());
     signal.throwIfAborted();
     let absenceWhileHeld: unknown;
+    const confirmations: string[] = [];
     let staleConfirmation: unknown;
     sendsPort.installDesktopUndeliveredSends({
       ...pendingBridge,
       finishLandingReturn(request) {
+        if (request.kind === "confirm-source")
+          confirmations.push(request.pendingId);
         if (typeof scenario === "string" || request.kind !== "confirm-source")
           return finishPendingReturn(request);
         // Retirement has committed, but the original frame still holds the proof.
@@ -875,7 +916,8 @@ export const stagedSend = async (
     let actionObservation: { desktop: boolean; handCalled: boolean } | null =
       null;
     let submitCalls = 0;
-    const { presses, launches } = PRESSES[outcome];
+    const { presses, launches } =
+      PRESSES[during === "newer" ? "afterSupersededPress" : outcome];
     let submittedPromise: Promise<unknown> | null = null;
     type SubmitTerminal =
       | { readonly kind: "resolved"; readonly value: unknown }
@@ -913,16 +955,31 @@ export const stagedSend = async (
     const releaseOwner = Promise.withResolvers<void>();
     const admissionHeld = Promise.withResolvers<void>();
     const releaseAdmission = Promise.withResolvers<void>();
+    const acrossBalance = new Set<AdmissionChange | null>([
+      "settings",
+      "account",
+      "provider",
+      "caret",
+    ]).has(during);
     let ownerReadsForCreate = 0;
     let admissions = 0;
-    const holdSupersededPresses = (
+    const holdAdmission = (
       actions: LandingComposerActions,
     ): Partial<LandingComposerActions> => {
-      if (outcome !== "afterSupersededPress") return {};
+      if ((!during || acrossBalance) && outcome !== "afterSupersededPress")
+        return {};
       return {
         resolveOwnerForCreate: (owner) => {
           ownerReadsForCreate += 1;
           const resolved = actions.resolveOwnerForCreate(owner);
+          if (
+            ownerReadsForCreate === 2 &&
+            (during === "secondChange" || during === "cancel")
+          ) {
+            releaseBeforeDrain.push(releaseAdmission.resolve);
+            admissionHeld.resolve();
+            return releaseAdmission.promise.then(() => resolved);
+          }
           if (ownerReadsForCreate > 1) return resolved;
           releaseBeforeDrain.push(() =>
             releaseOwner.reject(
@@ -935,7 +992,11 @@ export const stagedSend = async (
         admitIntroDraft: (sendingDraftId, sandbox) => {
           admissions += 1;
           const admitted = actions.admitIntroDraft(sendingDraftId, sandbox);
-          if (admissions !== 2) return admitted;
+          if (
+            admissions !== 2 ||
+            (outcome !== "afterSupersededPress" && during !== "newer")
+          )
+            return admitted;
           releaseBeforeDrain.push(() =>
             releaseAdmission.reject(
               new Error("Admission cancelled during teardown"),
@@ -952,7 +1013,7 @@ export const stagedSend = async (
         const actions = actualActions(target);
         return {
           ...actions,
-          ...holdSupersededPresses(actions),
+          ...holdAdmission(actions),
           startTaskOnStagedSandbox: (args) => {
             let handCalled = false;
             const result = actions.startTaskOnStagedSandbox({
@@ -1016,6 +1077,31 @@ export const stagedSend = async (
     useStagedSandboxStore
       .getState()
       .report(SURFACE, { phase: "creating", sendTaken: false });
+    const balanceStarted = Promise.withResolvers<void>();
+    const releaseBalance = Promise.withResolvers<void>();
+
+    const stageStartingDraft = () => {
+      if (!during) return "Submit landing";
+      if (acrossBalance) {
+        releaseBeforeDrain.push(releaseBalance.resolve);
+        host.authUserRefetch.mockImplementationOnce(async () => {
+          balanceStarted.resolve();
+          await releaseBalance.promise;
+          return { data: null, isError: true };
+        });
+      }
+      host.useRealSend = true;
+      useStagedSandboxStore.getState().report(SURFACE, {
+        ownerId: draftId,
+        draftStart: true,
+        clientRequestId: crypto.randomUUID(),
+        createdSandboxId: "sandbox-1",
+        createdHostId: "guest-1",
+        step: "booting",
+      });
+      return "Send";
+    };
+    const buttonName = stageStartingDraft();
     const pendingName = persistKey(STORE_KEYS.pendingSandboxSend);
     const stageName = persistKey(STORE_KEYS.stagedSandboxSend);
     expect(sendsPort.desktopUndeliveredSends()).toBe(true);
@@ -1036,17 +1122,30 @@ export const stagedSend = async (
       .get("window-1")
       .landingDrafts.find((draft) => draft.id === draftId);
     expect(saved?.content).toEqual(TYPED);
-    const ready = waitFor(
-      () => {
-        const button = screen.getByRole("button", { name: "Submit landing" });
-        if (!(button instanceof HTMLButtonElement) || button.disabled)
-          throw new Error("composer not ready");
-        expect(host.composerHostId).toBe(hostId);
-      },
-      { timeout: 15_000 },
-    );
     mark("composer-ready");
-    await wait(ready);
+    const buttonReady = Promise.withResolvers<void>();
+    const checkButton = () => {
+      const button = screen.queryByRole("button", { name: buttonName });
+      if (
+        button instanceof HTMLButtonElement &&
+        !button.disabled &&
+        button.ariaDisabled !== "true"
+      )
+        buttonReady.resolve();
+    };
+    const observer = new MutationObserver(checkButton);
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+    });
+    try {
+      checkButton();
+      await wait(buttonReady.promise);
+    } finally {
+      observer.disconnect();
+    }
+    expect(host.composerHostId).toBe(hostId);
     const requireReadyStage = (): void => {
       const ready = readStagedSandbox(SURFACE);
       if (ready === null || ready.sendTaken)
@@ -1333,26 +1432,328 @@ export const stagedSend = async (
       refused: () => Promise.resolve(),
       unknownAbsent: () => Promise.resolve(),
     }[outcome]();
+    const edited = {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
+    };
+    let expectedSettings: {
+      permissionMode: string;
+      profileId: string | null;
+    } | null = null;
+    const changeDuringAdmission = (event: AdmissionChange) => {
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (!runtime) throw new Error("missing source runtime");
+      const revision = runtime.store.getState().contentRevision;
+      const toolbar = harness.toolbar();
+      const before = toolbar.getState();
+      const permission =
+        before.values.permission === "auto" ? "full_access" : "auto";
+      const changePermission = () => before.setPermission(permission);
+      const apply: Record<AdmissionChange, () => void> = {
+        newer: () => {
+          expect(ownerReadsForCreate).toBe(1);
+        },
+        recover: () => {
+          const stop = pendingStore.usePendingSandboxSendStore.subscribe(
+            ({ sends }) => {
+              if (
+                Object.keys(sends).length > Object.keys(pendingBefore).length
+              ) {
+                stop();
+                testSpies.push(runtime.beginWork());
+              }
+            },
+          );
+          testSpies.push(stop);
+        },
+        differentHost: () => {
+          useSurfaceHostSelectionStore
+            .getState()
+            .setSelection(SURFACE, "another-computer");
+        },
+        differentText: () => {
+          harness.editComposerContent(edited);
+        },
+        secondChange: changePermission,
+        cancel: changePermission,
+        permission: changePermission,
+        settings: () => {
+          useLandingDraftStore.getState().setDraftSettings(draftId, {
+            ...EMPTY_TERMINAL,
+            permissionMode: permission,
+          });
+        },
+        account: () => {
+          useLandingDraftStore.getState().setDraftSettings(draftId, {
+            ...EMPTY_TERMINAL,
+            profileId:
+              before.values.selection.profileId === null
+                ? harness.WORK_PROFILE
+                : null,
+          });
+        },
+        edit: () => {
+          harness.editComposerContent(edited);
+          harness.editComposerContent(TYPED);
+        },
+        editor: () => {
+          if (!host.installEditor) throw new Error("missing editor");
+          host.installEditor();
+        },
+        pin: () => {
+          useSurfaceHostSelectionStore.getState().setSelection(SURFACE, null);
+        },
+        progress: () => {
+          useStagedSandboxStore
+            .getState()
+            .report(SURFACE, { step: "applying" });
+        },
+        provider: () => {
+          harness.updateProvidersQuery({
+            providers: [...(host.providers ?? [])],
+            status: "success",
+          });
+        },
+        busy: () => {
+          testSpies.push(runtime.beginWork());
+          expect(runtime.canConsume()).toBe(false);
+        },
+        strip: () => {
+          tabs.useTabsStore.getState().setStripOrder([]);
+          expect(tabs.useTabsStore.getState().stripOrder).toEqual([]);
+        },
+        caret: () => {
+          runtime.setSelection({ from: 2, to: 2 });
+        },
+        mirror: () => {
+          runtime.applyHostDocument(TYPED, { from: 1, to: 1 }, true);
+        },
+      };
+      act(apply[event]);
+      const changed = toolbar.getState().values;
+      if (
+        event === "permission" ||
+        event === "settings" ||
+        event === "account"
+      ) {
+        const { permission: permissionMode, selection } = toolbar.getState();
+        expectedSettings = { permissionMode, profileId: selection.profileId };
+      }
+      if (event === "settings" || event === "permission")
+        expect(changed.permission).toBe(permission);
+      if (event === "account")
+        expect(changed.selection.profileId).not.toBe(
+          before.values.selection.profileId,
+        );
+      if (event === "pin") expect(host.composerHostId).toBe(hostId);
+      const after = runtime.store.getState().contentRevision;
+      if (event === "differentHost")
+        expect(host.composerHostId).toBe("another-computer");
+      if (event === "edit" || event === "differentText")
+        expect(after).toBeGreaterThan(revision);
+      else expect(after).toBe(revision);
+    };
+    const preparation = await load(
+      import("@/components/home/hooks/prepare-desktop-landing-source"),
+    );
+    const prepare = vi.spyOn(preparation, "prepareDesktopLandingSource");
+    testSpies.push(() => prepare.mockRestore());
+    const { toast } = await load(import("sonner"));
+    const failureToast = vi.spyOn(toast, "error");
+    testSpies.push(() => failureToast.mockRestore());
+    const clickSend = () => {
+      const button = screen.getByRole("button", { name: buttonName });
+      fireEvent.pointerDown(button);
+      fireEvent.pointerUp(button);
+      fireEvent.click(button, { detail: 1 });
+    };
+    const expectAnotherCheck = async () => {
+      const next = await wait(
+        Promise.race([
+          admissionHeld.promise.then(() => "admitted"),
+          submitTerminal.promise.then(() => "settled"),
+        ]),
+      );
+      expect(
+        next,
+        "The unchanged draft must be checked again before Send settles",
+      ).toBe("admitted");
+    };
+    const finishAdmission = async () => {
+      if (during === "newer") {
+        clickSend();
+        await expectAnotherCheck();
+        releaseOwner.resolve();
+        const older = await observe(submitTerminal.promise);
+        expect.soft(older, "Only the newer press may take the draft").toEqual({
+          kind: "resolved",
+          value: false,
+        });
+        // If the older press won, finish its create below before reporting the failure.
+        if (older.kind === "resolved" && older.value === true) {
+          releaseAdmission.resolve();
+          if (submittedPromise) await observe(submittedPromise);
+          return;
+        }
+        expect(actionCalls).toBe(0);
+        expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+        submitTerminal = Promise.withResolvers<SubmitTerminal>();
+        releaseAdmission.resolve();
+        return;
+      }
+      if (acrossBalance) releaseBalance.resolve();
+      else releaseOwner.resolve();
+      if (during === "secondChange" || during === "cancel") {
+        await expectAnotherCheck();
+        if (during === "cancel")
+          useStagedSandboxStore.getState().cancel(SURFACE);
+        else changeDuringAdmission("permission");
+        releaseAdmission.resolve();
+      }
+    };
     const pressAgain = async (): Promise<void> => {
       if (outcome === "afterSupersededPress") await pressThenSupersede();
       else {
         requireReadyStage();
-        fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+        const button = screen.getByRole("button", { name: buttonName });
+        if (!during) fireEvent.click(button);
+        else {
+          clickSend();
+          expect(submitCalls).toBe(1);
+          await wait(
+            Promise.race([
+              acrossBalance ? balanceStarted.promise : ownerHeld.promise,
+              submitTerminal.promise.then(() => {
+                throw new Error("Send settled before the admission read");
+              }),
+            ]),
+          );
+          const stage = readStagedSandbox(SURFACE);
+          if (!stage || !stageStore.preparingDraft(stage))
+            throw new Error("no early start");
+          expect(stageStore.stagedSandboxLineage(stage).draftSendChecks).toBe(
+            1,
+          );
+          changeDuringAdmission(during);
+          await act(async () => {
+            await finishAdmission();
+            await observe(submitTerminal.promise);
+          });
+        }
       }
     };
-    if (outcome === "restingThenDeleted") return;
-    await pressAgain();
-    mark("observe-submit-terminal");
-    const terminal = await observe(submitTerminal.promise);
-    expect(submitCalls).toBe(presses);
-    if (terminal.kind !== "resolved")
-      throw new Error(`staged gesture ${terminal.kind}`, {
-        cause: terminal.error,
-      });
-    expect(terminal.value).toBe(true);
-    expect(submittedPromise).not.toBeNull();
-    expect(actionCalls).toBe(launches);
-    expect(actionObservation).toEqual({ desktop: true, handCalled: true });
+    const launchAccepted = async (): Promise<boolean> => {
+      if (outcome === "restingThenDeleted") return false;
+      await pressAgain();
+      mark("observe-submit-terminal");
+      const terminal = await observe(submitTerminal.promise);
+      expect(submitCalls).toBe(presses);
+      if (terminal.kind !== "resolved")
+        throw new Error(`staged gesture ${terminal.kind}`, {
+          cause: terminal.error,
+        });
+      const refused = (): boolean => {
+        if (!during) return false;
+        if (during === "recover") {
+          expect(terminal.value).toBe(false);
+          expect(confirmations).toHaveLength(0);
+          const live = Object.values(
+            pendingStore.usePendingSandboxSendStore.getState().sends,
+          );
+          expect(live).toMatchObject([{ epicConfirmed: false }]);
+          expect(
+            screen.queryByTestId("composer-host-notice")?.textContent,
+          ).toContain("Checking");
+          // Nothing invites a second send while the first may still go.
+          expect(failureToast).not.toHaveBeenCalled();
+          // The notice lasts only while that send is on record.
+          act(() => {
+            pendingStore.usePendingSandboxSendStore.setState({
+              sends: pendingBefore,
+            });
+          });
+          expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+          return true;
+        }
+        if (
+          ![
+            "busy",
+            "strip",
+            "differentHost",
+            "differentText",
+            "secondChange",
+            "cancel",
+          ].includes(during)
+        ) {
+          expect(
+            terminal.value,
+            "Send must complete for the unchanged draft and computer",
+          ).toBe(true);
+          return false;
+        }
+        expect(terminal.value).toBe(false);
+        expect(ownerReadsForCreate).toBe(
+          during === "secondChange" || during === "cancel" ? 2 : 1,
+        );
+        if (during === "busy") expect(prepare).toHaveReturnedWith(null);
+        else if (during !== "strip") expect(prepare).not.toHaveBeenCalled();
+        expect(confirmations).toHaveLength(0);
+        expect(actionCalls).toBe(during === "strip" ? 1 : 0);
+        expect(
+          pendingStore.usePendingSandboxSendStore.getState().sends,
+        ).toEqual(pendingBefore);
+        if (during === "strip") {
+          const entries = sendsPort.listUndeliveredSends(pendingName).entries;
+          expect(
+            Object.entries(entries)
+              .filter(
+                ([key]) =>
+                  key !== pendingName &&
+                  !Object.hasOwn(mainPendingBefore.entries, key),
+              )
+              .map(([, value]) => value),
+          ).toEqual(["null"]);
+        } else
+          expect(sendsPort.listUndeliveredSends(pendingName)).toEqual(
+            mainPendingBefore,
+          );
+        expect(
+          draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState().content,
+        ).toEqual(during === "differentText" ? edited : TYPED);
+        if (during === "cancel") {
+          expect(readStagedSandbox(SURFACE)?.phase).toBe("staged");
+          expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+          return true;
+        }
+        expect(readStagedSandbox(SURFACE)).toMatchObject({
+          phase: "creating",
+          draftStart: true,
+          sendTaken: false,
+        });
+        expect(
+          requester
+            .requestCompletions()
+            .filter(({ method }) => method === "epic.create"),
+        ).toHaveLength(0);
+        const notice = screen.queryByTestId("composer-host-notice");
+        expect(
+          notice?.textContent,
+          "Send returned false with the draft intact and no pending record. Expected a visible refusal",
+        ).toContain("Message not sent");
+        expect(isInaccessible(screen.getByTestId("composer-host-notice"))).toBe(
+          false,
+        );
+        return true;
+      };
+      if (refused()) return false;
+      expect(terminal.value).toBe(true);
+      expect(submittedPromise).not.toBeNull();
+      expect(actionCalls).toBe(launches);
+      expect(actionObservation).toEqual({ desktop: true, handCalled: true });
+
+      return true;
+    };
+    if (!(await launchAccepted())) return;
 
     // One pending row, in memory and in main, holding the staged sandbox.
     const pendingIds = Object.keys(
@@ -1392,9 +1793,6 @@ export const stagedSend = async (
     const frame = await readCreateFrame();
     const { epicId } =
       pendingStore.usePendingSandboxSendStore.getState().sends[pendingId];
-    const { toast } = await load(import("sonner"));
-    const failureToast = vi.spyOn(toast, "error");
-    testSpies.push(() => failureToast.mockRestore());
     // Cancel, as the sending row's Cancel runs it: main takes the record back.
     const cancelWhileCreating = async (): Promise<void> => {
       const sendModule = await load(
@@ -1475,6 +1873,33 @@ export const stagedSend = async (
     mark("observe-launch");
     await wait(launch.promise);
     const expectAccepted = (): void => {
+      if (during) {
+        const pending = pendingStore.readPendingSandboxSend(pendingId);
+        expect(pending?.epicConfirmed).toBe(true);
+        if (expectedSettings)
+          expect(pending?.settings).toMatchObject(expectedSettings);
+        if (
+          during === "pin" ||
+          during === "editor" ||
+          during === "edit" ||
+          during === "permission"
+        ) {
+          expect(ownerReadsForCreate).toBe(2);
+          expect(admissions).toBe(2);
+        }
+        expect(confirmations).toEqual([pendingId]);
+        if (!pending?.landingSource) throw new Error("missing source");
+        expect(
+          activeLedger.windows.stagedLandingSourceRetired(
+            "window-1",
+            "user-a",
+            admission.writeAdmissionId ?? admission.admissionId,
+            pendingId,
+            pending.landingSource,
+            "settled-file",
+          ),
+        ).toBe(true);
+      }
       expect(
         activeLedger.windows
           .get("window-1")

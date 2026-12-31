@@ -431,6 +431,8 @@ export interface StagedSandboxLineage {
   readonly preparation: { preparedHostId: string | null };
   retryEpoch: object;
   draftSendChecks: number;
+  /** Times the stage was cancelled, so a Send can tell Cancel from a replacement. */
+  cancels: number;
 }
 
 const stageLineages = new WeakMap<StagedSandbox, StagedSandboxLineage>();
@@ -516,6 +518,7 @@ export function stagedSandboxLineage(
     preparation: { preparedHostId: null },
     retryEpoch: {},
     draftSendChecks: 0,
+    cancels: 0,
   };
   stageLineages.set(stage, lineage);
   return lineage;
@@ -626,6 +629,7 @@ function withStage(
               preparation: lineage.preparation,
               retryEpoch: lineage.retryEpoch,
               draftSendChecks: 0,
+              cancels: 0,
             },
       );
     }
@@ -1027,6 +1031,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         if (remembered !== undefined && !savedAnchorBacked(remembered))
           terminalRequestAnchors.delete(surfaceKey);
         const unused = get().bySurface[surfaceKey];
+        if (unused !== undefined) stagedSandboxLineage(unused).cancels += 1;
         if (
           unused !== undefined &&
           preparingDraft(unused) &&
