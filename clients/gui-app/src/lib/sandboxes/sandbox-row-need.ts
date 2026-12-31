@@ -14,6 +14,7 @@ import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import {
   sandboxCreateFailureReason,
   sandboxGiveAnotherLabel,
+  sandboxPayerChangeDue,
   sandboxPublicState,
   sandboxRemovalDay,
   sandboxStateMoving,
@@ -24,7 +25,11 @@ import {
   type SandboxRowOutcome,
   type SandboxRowStatusInput,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import { sentenceCase, teamPossessive } from "@/lib/sandboxes/sandbox-strings";
+import {
+  TEAM_NO_LONGER_PAYS,
+  sentenceCase,
+  teamPossessive,
+} from "@/lib/sandboxes/sandbox-strings";
 
 /**
  * What a row that needs the person says when it folds out, or `null` for a
@@ -40,6 +45,8 @@ export function sandboxRowNeed(input: SandboxRowStatusInput): string | null {
     const verb = summary.state === "starting" ? "starts" : "resumes";
     return `No machine of this size is free right now. It ${verb} by itself when one is.`;
   }
+  if (sandboxPayerChangeDue(summary, input.payerLost))
+    return payerLostSentence(summary, input.now);
   if (sandboxPublicState(summary) === "frozen") return frozenSentence(input);
   if (summary.updating || sandboxStateMoving(summary.state)) return null;
   if (summary.state === "failed") {
@@ -61,6 +68,12 @@ function unfinishedSentence(
   const still =
     verb === "destroy" ? "here" : hostSandboxStateWord(state).toLowerCase();
   return `${sentenceCase(verb)} did not finish, so this sandbox is still ${still}.`;
+}
+
+function payerLostSentence(summary: SandboxSummary, now: number): string {
+  return summary.frozenAt === null
+    ? TEAM_NO_LONGER_PAYS
+    : `${TEAM_NO_LONGER_PAYS} It is removed ${sandboxRemovalDay(frozenDestroyAt(summary.frozenAt), now)} if it stays that way.`;
 }
 
 function frozenSentence(input: SandboxRowStatusInput): string {
@@ -90,7 +103,11 @@ function awakeSentence(input: SandboxRowStatusInput): string | null {
   if (input.setupFailed === null) return null;
   const { applied, total } = input.setupFailed;
   const missing = total - applied;
-  const whose = input.credits?.kind === "team" ? "the team's" : "your";
+  // A person's own sandbox has their settings, whoever pays for it.
+  const whose =
+    input.credits?.kind === "team" && !input.summary.payerTeamId
+      ? "the team's"
+      : "your";
   // A host that reports no settings gives no count.
   const some = missing === 0 ? "Some" : countWord(missing);
   return `${some} of ${whose} settings did not reach this sandbox. It is awake, and work on it may be missing ${missing === 1 ? "it" : "them"}.`;
@@ -114,6 +131,7 @@ function restingSentence(summary: SandboxSummary, now: number): string | null {
 const FIXES: ReadonlySet<SandboxRowMenuItem> = new Set([
   "add-credits",
   "cancel-wait",
+  "change-payer",
   "give-another",
   "repair-setup",
   "resume",

@@ -936,6 +936,26 @@ export function paidByTeamLine(teamName: string | null): string {
   return teamName === null ? TEAM_ACCOUNT_UNAVAILABLE : paidByLine(teamName);
 }
 
+/** The person lost their place in the team that pays, so nothing starts it. */
+export const TEAM_NO_LONGER_PAYS_CLAUSE = "The team no longer pays";
+export const TEAM_NO_LONGER_PAYS = `${TEAM_NO_LONGER_PAYS_CLAUSE} for this sandbox. Change who pays to start it again.`;
+export const CHANGE_WHO_PAYS = "Change who pays";
+export const STOP_TO_CHANGE_WHO_PAYS = "Stop the sandbox to change who pays.";
+
+/** What a change of payer does, naming both accounts; `null` is a team the app cannot name. */
+export function changedPayerLine(
+  from: SandboxConfigurationCopy | null,
+  to: SandboxConfigurationCopy,
+): string {
+  const before =
+    from === null ? "the team that paid until now" : accountName(from);
+  return `From now on ${accountName(to)} pays for running time and storage. What was used so far stays on ${before}.`;
+}
+
+function accountName(account: SandboxConfigurationCopy): string {
+  return account.kind === "personal" ? "your own account" : account.teamName;
+}
+
 /** The team and what it pays, as a value: `Acme, for running time and storage`. */
 export function teamPaysValue(teamName: string | null): string {
   return teamName === null
@@ -1021,14 +1041,15 @@ export function hoverTodayCost(mc: number): string {
 export function hoverSandboxIdentity(args: {
   readonly shape: string;
   readonly creator: string | null;
+  /** The whole clause: `paid by you`. */
   readonly payer: string | null;
 }): string {
   const parts = ["Sandbox", args.shape];
   if (args.creator !== null) parts.push(`started by ${args.creator}`);
-  if (args.payer !== null) parts.push(`paid by ${args.payer}`);
+  if (args.payer !== null) parts.push(args.payer);
   return parts.join(" · ");
 }
 
 export function hoverAgentIdentity(agent: string, payer: string): string {
-  return `${AGENT_SANDBOX} · created by ${agent} for this task · paid by ${payer}`;
+  return `${AGENT_SANDBOX} · created by ${agent} for this task · ${payer}`;
 }

@@ -58,10 +58,16 @@ import {
   sandboxListReadBoundary,
   sandboxListReadSequence,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  creditsOfAccount,
+  sandboxPayerAccount,
+  sandboxPayerLost,
+} from "@/lib/sandboxes/sandbox-payer";
 import { requestSandboxWake } from "@/lib/sandboxes/sandbox-wake-request";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { formatCreditsRequired } from "@/lib/sandboxes/sandbox-pricing";
 import {
+  TEAM_NO_LONGER_PAYS,
   sandboxCreditShortLine,
   teamPossessive,
   type SandboxConfigurationCopy,
@@ -495,6 +501,12 @@ function toastWakeOutcome(
       });
       return;
     case "credit-gate": {
+      if (outcome.message !== undefined) {
+        toast.warning("This sandbox can't be woken", {
+          description: outcome.message,
+        });
+        return;
+      }
       const description = creditGateDescription(outcome, configuration);
       if (description === null) {
         toast.warning(NOT_ENOUGH_CREDITS_TO_WAKE);
@@ -524,6 +536,11 @@ function toastWakeOutcome(
       return;
     }
   }
+}
+
+/** The wake was refused over what pays for it. */
+function wakeNeedsPayer(outcome: SandboxWakeOutcome): boolean {
+  return outcome.kind === "refused" || outcome.kind === "credit-gate";
 }
 
 const NOT_ENOUGH_CREDITS_TO_WAKE = "Not enough credits to wake this sandbox";
@@ -847,11 +864,14 @@ function startSandboxWakeWithNotice(input: {
     entry !== null && isRemoteHostDirectoryEntry(entry) ? entry : null;
   // A row with no owner (an authn before `owner`) or no row says nothing about whose it is.
   let configuration: SandboxConfigurationCopy | null = null;
+  let payerLost = false;
   if (remote !== null && remote.sandbox !== null) {
     if (remote.sandbox.ownerTeamName !== null) {
       configuration = { kind: "team", teamName: remote.sandbox.ownerTeamName };
     } else if (remote.owner?.kind === "user") {
-      configuration = { kind: "personal" };
+      const payer = personalSandboxPayer(client, binding.auth, hostId);
+      configuration = payer.credits;
+      payerLost = payer.lost;
     }
   }
   return runSandboxWake({
@@ -859,6 +879,7 @@ function startSandboxWakeWithNotice(input: {
     binding,
     hostId,
     configuration,
+    payerLost,
     gesture,
     pickedHost: input.pickedHost,
     report,
@@ -866,11 +887,35 @@ function startSandboxWakeWithNotice(input: {
   });
 }
 
+/** Whose credits wake a person's own sandbox: theirs, or the team's its listed row names. */
+function personalSandboxPayer(
+  client: QueryClient,
+  auth: AuthService,
+  hostId: string,
+): {
+  readonly credits: SandboxConfigurationCopy | null;
+  readonly lost: boolean;
+} {
+  const { contextMetadata, shareableTeams, status } = useAuthStore.getState();
+  const row = client
+    .getQueryData<SandboxListResponse | null>(
+      sandboxQueryKeys.list(auth, contextMetadata?.userId ?? null),
+    )
+    ?.sandboxes.find((sandbox) => sandbox.hostId === hostId);
+  return row === undefined
+    ? { credits: { kind: "personal" }, lost: false }
+    : {
+        credits: creditsOfAccount(sandboxPayerAccount(row), shareableTeams),
+        lost: sandboxPayerLost(row, status, shareableTeams),
+      };
+}
+
 function runSandboxWake(input: {
   readonly client: QueryClient;
   readonly binding: SandboxWakeBinding;
   readonly hostId: string;
   readonly configuration: SandboxConfigurationCopy | null;
+  readonly payerLost: boolean;
   readonly gesture: SandboxVerbGesture | null;
   readonly pickedHost: HostScopeOption | null;
   readonly report: (show: () => void) => void;
@@ -919,7 +964,11 @@ function runSandboxWake(input: {
         return;
       }
       void refreshHostLists(client, directory);
-      report(() => toastWakeOutcome(run.outcome, configuration));
+      report(() => {
+        if (input.payerLost && wakeNeedsPayer(run.outcome))
+          toast.warning(TEAM_NO_LONGER_PAYS);
+        else toastWakeOutcome(run.outcome, configuration);
+      });
     },
     onError: () => {
       if (!current()) return;

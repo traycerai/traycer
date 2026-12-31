@@ -53,6 +53,14 @@ const billing = vi.hoisted(() => ({
   binding: null as FakeSandboxBinding | null,
 }));
 
+// The sandbox list, which says who pays for a sandbox, is a server read.
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+  >()),
+  useSandboxRow: () => undefined,
+}));
+
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => billing.binding,

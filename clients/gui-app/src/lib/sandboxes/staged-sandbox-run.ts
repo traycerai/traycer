@@ -1077,6 +1077,8 @@ function stagedWakeFailure(
         step: "booting",
         failureCode: answered.detail,
       };
+    if (answered.kind === "credit-gate" && answered.message !== undefined)
+      return { kind: "refused", message: answered.message };
     if (answered.kind === "credit-gate")
       return {
         kind: "credits",
@@ -1661,13 +1663,16 @@ function createFailureForLine(
 ): StagedSandboxFailure {
   if (failure.kind === "refused") {
     if (failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT) {
-      return failure.reason === "unverified"
-        ? { kind: "unverified" }
-        : {
-            kind: "credits",
-            shortfallMc: failure.shortfallMc,
-            creditSource: failure.creditSource ?? null,
-          };
+      if (failure.reason === "unverified") return { kind: "unverified" };
+      // A refusal the server words itself, such as over a seat in the team that
+      // pays, is not about what the sandbox costs.
+      if (failure.message !== null && failure.message.length > 0)
+        return { kind: "refused", message: failure.message };
+      return {
+        kind: "credits",
+        shortfallMc: failure.shortfallMc,
+        creditSource: failure.creditSource ?? null,
+      };
     }
     if (failure.code === SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED) {
       return { kind: "shape" };

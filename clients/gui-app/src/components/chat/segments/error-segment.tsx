@@ -156,10 +156,6 @@ export function ErrorSegment({
   settledNoticeFindUnitId,
   failures,
 }: ErrorSegmentProps) {
-  // While whose sandbox it is is unknown, no remedy is told as the reader's.
-  const payer = useSandboxHostPayer(
-    useMaybeChatTranscript()?.payerHostId ?? null,
-  );
   const reportAction = (
     <ErrorReportAction
       error={{ code, message, recoverable, hostTimestamp }}
@@ -206,32 +202,8 @@ export function ErrorSegment({
     reportAction,
     failures,
   };
-  if (
-    refusal !== null &&
-    payer?.kind === "team" &&
-    payer.teamName.length > 0 &&
-    isSandboxFrozenRefusal(code, message)
-  ) {
-    return (
-      <TeamFrozenErrorSegmentRow
-        {...row}
-        copy={refusal}
-        teamId={payer.teamId}
-        teamName={payer.teamName}
-      />
-    );
-  }
-  if (
-    refusal !== null &&
-    payer === null &&
-    isSandboxFrozenRefusal(code, message)
-  ) {
-    return (
-      <ErrorSegmentRow
-        {...row}
-        refusal={unknownPayerFrozenRefusalCopy(refusal)}
-      />
-    );
+  if (refusal !== null && isSandboxFrozenRefusal(code, message)) {
+    return <FrozenErrorSegmentRow {...row} copy={refusal} />;
   }
   return <ErrorSegmentRow {...row} refusal={refusal} />;
 }
@@ -251,6 +223,33 @@ interface ErrorSegmentRowProps {
   readonly actions: ReactNode;
   readonly reportAction: ReactNode;
   readonly failures: ReadonlyArray<CourierFailure> | undefined;
+}
+
+/** Only this row reads who pays, so no other error row mounts that read. */
+function FrozenErrorSegmentRow(
+  props: ErrorSegmentRowProps & { readonly copy: SandboxRefusalCopy },
+): ReactNode {
+  const { copy, ...row } = props;
+  const payer = useSandboxHostPayer(
+    useMaybeChatTranscript()?.payerHostId ?? null,
+  );
+  // While who pays is unknown, no remedy is told as the reader's.
+  if (payer === null) {
+    return (
+      <ErrorSegmentRow {...row} refusal={unknownPayerFrozenRefusalCopy(copy)} />
+    );
+  }
+  if (payer.kind === "team" && payer.teamName.length > 0) {
+    return (
+      <TeamFrozenErrorSegmentRow
+        {...row}
+        copy={copy}
+        teamId={payer.teamId}
+        teamName={payer.teamName}
+      />
+    );
+  }
+  return <ErrorSegmentRow {...row} refusal={copy} />;
 }
 
 function TeamFrozenErrorSegmentRow(

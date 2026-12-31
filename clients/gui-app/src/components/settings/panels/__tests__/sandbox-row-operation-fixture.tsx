@@ -350,6 +350,7 @@ function Rows(): ReactNode {
       summary,
       configuration: LISTED_UNDER,
       credits: mocks.configuration,
+      payerLost: false,
       unreachable: false,
       frozenOffersAddCredits: mocks.offersAddCredits,
       now,

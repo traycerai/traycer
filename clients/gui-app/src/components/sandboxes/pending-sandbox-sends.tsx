@@ -195,10 +195,8 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import { useBillingUrlOf } from "@/hooks/sandboxes/use-configuration-billing-url";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
-import {
-  sandboxConfigurationOf,
-  useSandboxConfigurations,
-} from "@/hooks/sandboxes/use-sandbox-configurations";
+import { sandboxCreditsOf } from "@/hooks/sandboxes/sandbox-credits";
+import { useSandboxConfigurations } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useOpenLink } from "@/lib/links/open-link";
 import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
@@ -5362,11 +5360,12 @@ function PendingDispatchSettingsDetail(props: {
   readonly principal: SandboxConfigurationCopy | null | undefined;
 }): ReactNode {
   const configurations = useSandboxConfigurations();
-  const funding =
-    props.principal ??
-    (props.row === null
-      ? null
-      : sandboxConfigurationOf(props.row, configurations));
+  const credits =
+    props.row === null ? null : sandboxCreditsOf(props.row, configurations);
+  // The settings' principal is whose sandbox it is, which a team can pay for.
+  const funding = props.row?.payerTeamId
+    ? credits
+    : (props.principal ?? credits);
   return (
     <div className="flex w-full flex-col gap-1">
       <p>{sandboxAwakeChargeSentence(funding)}</p>
@@ -5424,20 +5423,19 @@ function PendingDispatchCreditsLine(props: {
   readonly row: SandboxSummary | null;
 }): ReactNode {
   const configurations = useSandboxConfigurations();
-  const configuration =
-    props.row === null
-      ? null
-      : sandboxConfigurationOf(props.row, configurations);
-  const offersAddCredits = useOffersAddCredits(configuration);
+  const credits =
+    props.row === null ? null : sandboxCreditsOf(props.row, configurations);
+  const offersAddCredits = useOffersAddCredits(credits);
   // Not known whose: a team's row (only a team agent sandbox names a creator)
   // reads as the sandbox page's header does for a team it cannot name; a row
   // not in hand, or one that may be the person's own, has no line.
-  if (configuration === null)
-    return props.row !== null && props.row.createdBy !== null
+  if (credits === null)
+    return props.row !== null &&
+      (props.row.createdBy !== null || props.row.payerTeamId)
       ? unnamedTeamCreditsRanOut(configurations.complete)
       : null;
-  if (configuration.kind === "team" && !offersAddCredits)
-    return teamCreditsRanOutLine(configuration.teamName);
+  if (credits.kind === "team" && !offersAddCredits)
+    return teamCreditsRanOutLine(credits.teamName);
   return pendingDispatchLineCopy(props.kind, "credits");
 }
 
@@ -5449,14 +5447,12 @@ function PendingDispatchRemedy(props: {
   readonly failure: "credits" | "settings";
 }): ReactNode {
   const configurations = useSandboxConfigurations();
-  const configuration =
-    props.row === null
-      ? null
-      : sandboxConfigurationOf(props.row, configurations);
+  const credits =
+    props.row === null ? null : sandboxCreditsOf(props.row, configurations);
   const billingUrlOf = useBillingUrlOf();
   const openLink = useOpenLink();
   const addCredits =
-    useOffersAddCredits(configuration) && props.failure === "credits";
+    useOffersAddCredits(credits) && props.failure === "credits";
   if (props.failure === "settings" && props.row !== null)
     return (
       <SandboxRetryApplyingButton
@@ -5472,8 +5468,8 @@ function PendingDispatchRemedy(props: {
       onClick={() => {
         if ((useAuthStore.getState().profile?.userId ?? null) !== props.userId)
           return;
-        if (addCredits && configuration !== null)
-          void openLink(billingUrlOf(configuration), "account", null);
+        if (addCredits && credits !== null)
+          void openLink(billingUrlOf(credits), "account", null);
         else requestSandboxPage(props.id, null);
       }}
     >

@@ -1,7 +1,7 @@
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
-import type { EpicShareableTeam } from "@/stores/auth/auth-store";
+import type { AuthStatus, EpicShareableTeam } from "@/stores/auth/auth-store";
 
 /**
  * The account a listed sandbox of a person's own is paid from. A row without
@@ -16,8 +16,26 @@ export function sandboxPayerAccount(
     : { type: "TEAM", teamId: payerTeamId };
 }
 
+/**
+ * Whether the team a sandbox names as its payer is no longer one of the
+ * person's, so it no longer pays: the sandbox stays asleep until its owner
+ * changes who does. Never said while the person's teams are not known.
+ */
+export function sandboxPayerLost(
+  summary: Pick<SandboxSummary, "payerTeamId">,
+  status: AuthStatus,
+  teams: readonly EpicShareableTeam[],
+): boolean {
+  const payerTeamId = summary.payerTeamId ?? null;
+  return (
+    payerTeamId !== null &&
+    status === "signed-in" &&
+    !teams.some((team) => team.teamId === payerTeamId)
+  );
+}
+
 /** Whose credits an account stands for; `null` for a team the app cannot name. */
-export function accountCredits(
+export function creditsOfAccount(
   account: AccountContext,
   teams: readonly EpicShareableTeam[],
 ): StageConfiguration | null {

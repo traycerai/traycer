@@ -12,6 +12,7 @@ import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { sandboxCreditsOf } from "@/hooks/sandboxes/sandbox-credits";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
@@ -20,7 +21,7 @@ import {
   SandboxCreateError,
   useSandboxCreate,
 } from "@/hooks/sandboxes/use-sandbox-create-mutation";
-import { useCreateCredits } from "@/hooks/sandboxes/use-create-credits";
+import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import {
   sandboxOperationShown,
@@ -108,7 +109,11 @@ export function SandboxFailedChatActions(props: {
     <SandboxFailedRowActions
       summary={props.summary}
       configuration={resolved}
-      credits={resolved}
+      credits={
+        resolved === null
+          ? null
+          : sandboxCreditsOf(props.summary, configurations)
+      }
     />
   );
 }
@@ -278,11 +283,11 @@ export function SandboxFailedRow(
   },
 ): ReactNode {
   const { summary, configuration } = props;
-  const createCredits = useCreateCredits();
+  const accountCredits = useAccountCredits();
   // Whose credits a Retry draws on, which the failed row's need not be. Not
   // known: worded as for someone who cannot buy.
   const buysTeamCredits = useOffersAddCredits(
-    configuration === null ? null : createCredits(configuration, null),
+    configuration === null ? null : accountCredits(configuration, null),
   );
   const create = useSandboxCreate("toast", buysTeamCredits);
   const operation = useSandboxOperation(summary.id);
@@ -320,7 +325,7 @@ export function SandboxFailedRow(
     const claim = useSandboxFailedRowRetryStore.getState().claim(accountAndRow);
     if (claim === null) return;
     const { key: requestKey, account } = claim;
-    const retryCredits = createCredits(configuration, account);
+    const retryCredits = accountCredits(configuration, account);
     await sendClaimedRetry(
       () =>
         create.mutateAsync({

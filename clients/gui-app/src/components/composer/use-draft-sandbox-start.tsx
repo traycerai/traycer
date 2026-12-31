@@ -25,7 +25,7 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 
 import type { StagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
-import { useCreateCredits } from "@/hooks/sandboxes/use-create-credits";
+import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { teamPossessive } from "@/lib/sandboxes/sandbox-strings";
 
@@ -150,7 +150,7 @@ export function useDraftSandboxStart(input: DraftInput): {
 } {
   const { surfaceKey, ownerId, hasDraft } = input;
   const stage = useStagedSandbox(surfaceKey ?? "");
-  const createCredits = useCreateCredits();
+  const accountCredits = useAccountCredits();
   const userId = useAuthStore((state) => {
     const verified = signedInUserId(state);
     return state.profile === null || state.profile.userId === verified
@@ -298,7 +298,7 @@ export function useDraftSandboxStart(input: DraftInput): {
   function controls(): ReactNode {
     if (offer === null) return null;
     const { configuration } = offer;
-    const payer = createCredits(configuration, nextCreateAccount(offer.stage));
+    const payer = accountCredits(configuration, nextCreateAccount(offer.stage));
     const credits = creditsInSentence(payer);
     if (offer.waiting)
       return (

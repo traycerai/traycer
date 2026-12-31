@@ -21,7 +21,10 @@ import {
 } from "@/lib/query-keys";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
-import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
+import {
+  sandboxFailureMessage,
+  sandboxPayerChangeFailureMessage,
+} from "@/hooks/sandboxes/sandbox-failure-copy";
 import {
   settledForStartingAccount,
   signedInUserId,
@@ -40,10 +43,17 @@ interface SandboxPatchContext {
   readonly userId: string | null;
 }
 
+function patchFailedTitle(request: SandboxPatchRequest): string {
+  return request.accountContext === undefined
+    ? "Couldn't save the sandbox's settings."
+    : "Couldn't change who pays.";
+}
+
 /**
- * `PATCH /api/sandboxes/:id` for one sandbox: its name and its idle and
- * resting periods (each `null` in the request leaves that setting as it is;
- * a resting period of `0` is never). Bound to the sandbox at hook level, so a
+ * `PATCH /api/sandboxes/:id` for one sandbox: its name, its idle and resting
+ * periods (each `null` in the request leaves that setting as it is; a resting
+ * period of `0` is never) and, where the request names one, the account that
+ * pays. Bound to the sandbox at hook level, so a
  * re-render cannot re-point a save already in flight.
  *
  * Settling refreshes the host list, the sandbox list, the fleet and the cost
@@ -79,7 +89,7 @@ export function useSandboxPatch(
       onWritePress(
         write,
         "sandboxes.patch",
-        "Couldn't save the sandbox's settings.",
+        patchFailedTitle(request),
         async (): Promise<SandboxPatchOutcome> => {
           if (binding === null) {
             throw new Error("Sign in to change this sandbox.");
@@ -93,7 +103,11 @@ export function useSandboxPatch(
           ) {
             return "gone";
           }
-          throw new Error(sandboxFailureMessage(result));
+          throw new Error(
+            request.accountContext === undefined
+              ? sandboxFailureMessage(result)
+              : sandboxPayerChangeFailureMessage(result),
+          );
         },
       ),
     onSettled: (_data, _error, request, context) => {
@@ -111,9 +125,9 @@ export function useSandboxPatch(
       });
       refreshSandboxCostQueries(queryClient, sandboxQueryKeys.costsAll());
     },
-    onError: (error, _request, context) => {
+    onError: (error, request, context) => {
       if (!settledForStartingAccount(context)) return;
-      toastFromAuthError(error, "Couldn't save the sandbox's settings.");
+      toastFromAuthError(error, patchFailedTitle(request));
     },
   });
   return useAccountFencedMutation(mutation);

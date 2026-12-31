@@ -350,12 +350,7 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
       <ChatSandboxFooter line={lineOf(state)} typingStarts changeHost={null} />,
     );
 
-    const payerLine = sandboxFrozenCause({
-      kind: "team",
-      teamId: "team-a",
-      teamName: "Acme",
-      environmentId: "team-a",
-    });
+    const payerLine = sandboxFrozenCause({ kind: "team", teamName: "Acme" });
     const paragraph = screen.getByText(payerLine);
     expect(paragraph.className).toContain("wrap-anywhere");
     expect(paragraph.parentElement?.className).toContain("flex-col");

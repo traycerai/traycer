@@ -142,6 +142,22 @@ export function sandboxFailureMessage(failure: SandboxControlFailure): string {
   );
 }
 
+/**
+ * Why a change of who pays did not go through. The server says whose account
+ * was refused and why, so its sentence comes first. An answer that did not
+ * confirm the change leaves it unknown.
+ */
+export function sandboxPayerChangeFailureMessage(
+  failure: SandboxControlFailure,
+): string {
+  if (failure.kind === "network-error")
+    return "Couldn't confirm the change. Check who pays, then try again.";
+  return (
+    (failure.kind === "refused" ? serverSentence(failure) : null) ??
+    sandboxFailureMessage(failure)
+  );
+}
+
 /** {@link sandboxFailureMessage}, or `null` where it could not say why. */
 export function sandboxFailureReason(
   failure: SandboxControlFailure,

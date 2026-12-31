@@ -65,9 +65,9 @@ import {
 } from "@/lib/sandboxes/sandbox-stage-model";
 import { sandboxPayerAccount } from "@/lib/sandboxes/sandbox-payer";
 import {
-  useCreateCredits,
-  type CreateCredits,
-} from "@/hooks/sandboxes/use-create-credits";
+  useAccountCredits,
+  type AccountCredits,
+} from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   useSandboxOperation,
@@ -758,14 +758,14 @@ function stagedTerminalOnly(
 function stageCredits(
   stage: StagedSandbox,
   listedAccount: AccountContext | null,
-  createCredits: CreateCredits,
+  accountCredits: AccountCredits,
 ): StageConfiguration | null {
   const { configuration } = stage.target;
   if (listedAccount !== null)
-    return createCredits(configuration, listedAccount);
+    return accountCredits(configuration, listedAccount);
   return stage.target.kind === "existing"
     ? configuration
-    : createCredits(configuration, stagedCreateAccount(stage));
+    : accountCredits(configuration, stagedCreateAccount(stage));
 }
 
 /**
@@ -809,7 +809,7 @@ export function useSetupLineFacts(
     sandboxList.dataUpdatedAt,
     operation,
   );
-  const createCredits = useCreateCredits();
+  const accountCredits = useAccountCredits();
   const listed = stageRow !== undefined;
   const payerTeamId = stageRow?.payerTeamId;
   return useMemo(() => {
@@ -817,7 +817,7 @@ export function useSetupLineFacts(
     const credits = stageCredits(
       stage,
       listed ? sandboxPayerAccount({ payerTeamId }) : null,
-      createCredits,
+      accountCredits,
     );
     if (stage.target.kind === "existing" || catalogue === null) {
       return {
@@ -836,7 +836,7 @@ export function useSetupLineFacts(
       };
     }
     const { shape, configuration } = stage.target;
-    const nextCredits = createCredits(configuration, nextCreateAccount(stage));
+    const nextCredits = accountCredits(configuration, nextCreateAccount(stage));
     const balance = stageBalanceMc(
       user,
       configuration,
@@ -886,7 +886,7 @@ export function useSetupLineFacts(
     };
   }, [
     catalogue,
-    createCredits,
+    accountCredits,
     listed,
     payerTeamId,
     readinessLine,

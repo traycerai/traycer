@@ -6,7 +6,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { HostSwitcherNewRow } from "@/components/settings/host-scope/host-switcher-new-rows";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
-import type { CreateCredits } from "@/hooks/sandboxes/use-create-credits";
+import type { AccountCredits } from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
 import {
@@ -133,7 +133,7 @@ export function newRowFacts(
   input: NewSandboxRowInputs & {
     readonly teamBalanceMc: TeamBalanceMc;
     readonly scope: TaskSandboxScope;
-    readonly createCredits: CreateCredits;
+    readonly accountCredits: AccountCredits;
   },
 ): readonly NewRowFacts[] {
   const configurations = stageConfigurations(input.user).filter(
@@ -145,7 +145,7 @@ export function newRowFacts(
       input.catalogue === null || shape === null
         ? null
         : stagePrice(input.catalogue, shape);
-    const credits = input.createCredits(configuration, null);
+    const credits = input.accountCredits(configuration, null);
     return {
       configuration,
       credits,

@@ -9,6 +9,7 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxDestroyBatchGuard } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
+import type { SandboxPatchOutcome } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   SANDBOX_DESTROYING,
@@ -20,6 +21,7 @@ import {
   type SandboxRowStatus,
   type SandboxSessionReport,
 } from "@/lib/sandboxes/sandbox-row-lines";
+import { alreadyDestroyedLine } from "@/lib/sandboxes/sandbox-strings";
 
 /** The sentences and helpers of `sandbox-confirm-dialogs.tsx`, kept apart so
  * that file exports components only. */
@@ -274,4 +276,14 @@ const DESTROY_WORD = "destroy";
 /** Whether the word the batch asks for is typed. */
 export function sandboxDestroyWordTyped(typed: string): boolean {
   return typed.trim().toLowerCase() === DESTROY_WORD;
+}
+
+/** Says the row went before the patch landed. */
+export function toastSandboxPatchOutcome(
+  outcome: SandboxPatchOutcome,
+  name: string,
+): void {
+  if (outcome === "gone") {
+    toast.info(alreadyDestroyedLine(name));
+  }
 }

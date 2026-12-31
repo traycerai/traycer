@@ -28,7 +28,7 @@ import type {
 } from "@/components/home/composer/composer-host-notice";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
-import { useCreateCredits } from "@/hooks/sandboxes/use-create-credits";
+import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
 import {
@@ -100,7 +100,7 @@ export function useStagedSendSignInCheck(
   const isTeamAdmin = useTeamBillingAdminOf(teamIds);
   const teamBalanceMc = useTeamBundleBalances();
   const readTeamBalance = useReadTeamBundleBalance();
-  const createCredits = useCreateCredits();
+  const accountCredits = useAccountCredits();
   const runnerHost = useRunnerHost();
   const openLink = useOpenLink();
   const addCreditsAction = useCallback(
@@ -149,7 +149,7 @@ export function useStagedSendSignInCheck(
         const balance = stageBalanceMc(
           user,
           configuration,
-          createCredits(configuration, nextCreateAccount(stage)),
+          accountCredits(configuration, nextCreateAccount(stage)),
           teamBalance,
         );
         if (stageNeedsCredits(balance, price)) {
@@ -186,7 +186,7 @@ export function useStagedSendSignInCheck(
       active,
       catalogue.data,
       addCreditsAction,
-      createCredits,
+      accountCredits,
       checksModel,
       modelNotice,
       onChooseModel,

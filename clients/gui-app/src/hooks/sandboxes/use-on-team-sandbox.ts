@@ -5,6 +5,12 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
+import { useSandboxRow } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  creditsOfAccount,
+  sandboxPayerAccount,
+} from "@/lib/sandboxes/sandbox-payer";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useHostOwnership } from "@/hooks/auth/use-host-ownership";
 import { directoryHostOwner, type HostOwnerRead } from "@/lib/host/host-owner";
 
@@ -62,12 +68,33 @@ export function useHostOwnerTeamId(hostId: string | null): string | null {
 }
 
 /**
+ * Whose credits a sandbox host runs on: those of the configuration it was
+ * created in, or of the team its listed row says pays for a person's own.
+ * `null` while that is not known, or for a team the app cannot name.
+ */
+export function useSandboxHostPayer(
+  hostId: string | null,
+): StageConfiguration | null {
+  const configuration = useSandboxHostConfiguration(hostId);
+  const personal = configuration?.kind === "personal";
+  const row = useSandboxRow("hostId", hostId, personal);
+  const teams = useAuthStore((state) => state.shareableTeams);
+  return useMemo(
+    () =>
+      personal && row !== undefined
+        ? creditsOfAccount(sandboxPayerAccount(row), teams)
+        : configuration,
+    [configuration, personal, row, teams],
+  );
+}
+
+/**
  * The configuration a sandbox host was created in, from the person's host
  * directory: Personal only when the row names the person as its owner. `null`
  * for a row with no owner, a host that is not a sandbox, and while the
  * directory cannot say.
  */
-export function useSandboxHostPayer(
+function useSandboxHostConfiguration(
   hostId: string | null,
 ): StageConfiguration | null {
   const subscribe = useCallback(

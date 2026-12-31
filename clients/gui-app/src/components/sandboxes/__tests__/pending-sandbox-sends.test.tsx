@@ -3838,7 +3838,7 @@ describe("a send whose sandbox cannot take it", () => {
         shortfallMc: 120,
         newRateMcPerHour: null,
         currentAwakeBurnMcPerHour: null,
-        message: "refused",
+        message: null,
       });
       mount();
 

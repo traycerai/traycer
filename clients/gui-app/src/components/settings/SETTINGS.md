@@ -1185,7 +1185,8 @@ is not usual: **Adding**, **Removing**, **Waiting** or **Build failed**.
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the
 awake rows' price ranges added up, over **{cost} today** and, on a team, **Team
-usage and credits**; and **Awake with nothing running**, whose **Review**
+usage and credits** (neither figure on Personal counts a sandbox a team pays
+for); and **Awake with nothing running**, whose **Review**
 filters the list to those rows. **Costing** reads **from {sum}** when an awake
 row has no known price, and **—** over **Billed by the hour while awake** when
 none has one. Awake means one thing on the page (`sandboxRowAwake`): awake,
@@ -1291,7 +1292,9 @@ on a resting row inside its warning lead. After a failed setup, **Retry
 applying** (or **Repair setup** on an older host) leads. Where available,
 **Suspend** comes just before **Stop**, followed by **Choose another host**.
 A frozen row leads with **Add credits** for whoever can add them and
-**Resume** for everyone else. A row waiting for a machine offers only
+**Resume** for everyone else. A resting sandbox whose team no longer pays, since
+the person left it, says so and leads with **Change who pays…** in place of
+what would start it. A row waiting for a machine offers only
 **Cancel**. While an action is in flight the row names it and **⋯** opens
 nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads
 the menu, while the sandbox rests in the state it was pressed from, or was
@@ -1307,7 +1310,8 @@ from a row's menu returns focus to that row's **⋯** when it closes without the
 row leaving, one opened by the fix in its fold-out returns it to the row, and
 the one from **More in Hosts** returns it to that link. A state with nothing to
 offer has no **⋯**. Keep states who pays while it is awake (you, or the team)
-once.
+once, and for a sandbox of the person's own that a team pays for, the team and
+that it pays for running time and storage.
 
 A team pod's row reads **{name} (Pod {n})**, numbered from the environment's pod
 list; when that label is another row's too, or the pod list does not name the
@@ -6222,7 +6226,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   long.", or the Secrets page's "Sandboxes only: …". An older host keeps the
   line, and so does a computer that holds no secrets and names none it lacks.
   Costs holds the awake rate and the storage rate and, for a
-  personal sandbox, today's charge
+  personal sandbox, who pays, today's charge
   and the ledger. A team's sandbox keeps the rate lines and skips the
   ledger.
 
@@ -7239,7 +7243,12 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       computer does not report it, so it has no row, and nor has an agent's
       sandbox known only from a cached list) and, on a sandbox, **Cost**
       (`host-cost-row.tsx`: rate and today, and the ledger folds open under it;
-      a team's sandbox with no price has no row). An unknown is said as unknown: "Not known while offline", "Not known
+      a team's sandbox with no price has no row). The open ledger names who
+      pays for one of the person's own sandboxes, **You** or **{team}, for
+      running time and storage**, with **Change who pays**
+      (`hosts/sandbox-payer-row.tsx`), off while the sandbox runs. A sandbox a
+      team pays for shows no balance, since the person's own does not pay for
+      it. An unknown is said as unknown: "Not known while offline", "Not known
       yet" for a cost only the ledger can say, "Not
       reported" for an older host, "Couldn't be read"; only a sandbox at rest
       is "None".

@@ -53,6 +53,7 @@ import {
   SESSIONS_UNKNOWN,
   shortPriceLabel,
   TASK_FILES,
+  TEAM_ACCOUNT_UNAVAILABLE,
   wakeString,
 } from "@/lib/sandboxes/sandbox-strings";
 import {
@@ -65,9 +66,13 @@ import {
   sandboxSessionKinds,
   sandboxShapeLine,
 } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  creditsOfAccount,
+  sandboxPayerAccount,
+} from "@/lib/sandboxes/sandbox-payer";
 import { sandboxIdleClockRuns } from "@/lib/sandboxes/sandbox-status-row";
 import { cn } from "@/lib/utils";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
 import { useEpicLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
@@ -281,6 +286,22 @@ function HostHeading(props: {
   );
 }
 
+/**
+ * Who pays for the person's own sandbox, as a clause. A team's credits pay for
+ * its sandbox, so no payer is named there.
+ */
+function hoverPayer(
+  sandbox: SandboxSummary,
+  personal: boolean,
+  member: string,
+  teams: readonly EpicShareableTeam[],
+): string | null {
+  if (!personal) return null;
+  const credits = creditsOfAccount(sandboxPayerAccount(sandbox), teams);
+  if (credits === null) return TEAM_ACCOUNT_UNAVAILABLE;
+  return `paid by ${credits.kind === "team" ? credits.teamName : member}`;
+}
+
 function HostIdentityLine(props: {
   readonly sandbox: SandboxSummary;
   readonly epicId: string;
@@ -306,10 +327,13 @@ function HostIdentityLine(props: {
   const cost = costs.data?.sandboxes.find(
     (row) => row.sandboxId === sandbox.id,
   );
-  // A team's credits pay for its sandbox, so no member is named as payer.
-  const payerName = personal
-    ? (memberName(sandbox.wakePayer, viewerUserId) ?? "you")
-    : null;
+  const teams = useAuthStore((state) => state.shareableTeams);
+  const payer = hoverPayer(
+    sandbox,
+    personal,
+    memberName(sandbox.wakePayer, viewerUserId) ?? "you",
+    teams,
+  );
   const startedBy = createdBy ?? (personal ? "you" : null);
   return (
     <p className="text-muted-foreground">
@@ -317,7 +341,7 @@ function HostIdentityLine(props: {
         sandbox={sandbox}
         creatorName={creatorName}
         startedBy={startedBy}
-        payerName={payerName}
+        payer={payer}
       />
       {props.awake
         ? ` · ${hoverAwakeMinutes(Math.max(0, Math.floor((now - sandbox.lastTransitionAt) / 60_000)))}`
@@ -399,7 +423,8 @@ function HostIdentity(props: {
   readonly sandbox: SandboxSummary;
   readonly creatorName: string | null;
   readonly startedBy: string | null;
-  readonly payerName: string | null;
+  /** `hoverPayer`. */
+  readonly payer: string | null;
 }): ReactNode {
   const { sandbox } = props;
   const shape = sandboxShapeLine(sandbox);
@@ -407,12 +432,12 @@ function HostIdentity(props: {
     return hoverSandboxIdentity({
       shape,
       creator: props.startedBy,
-      payer: props.payerName,
+      payer: props.payer,
     });
   }
   let identity = AGENT_SANDBOX;
-  if (props.creatorName !== null && props.payerName !== null) {
-    identity = hoverAgentIdentity(props.creatorName, props.payerName);
+  if (props.creatorName !== null && props.payer !== null) {
+    identity = hoverAgentIdentity(props.creatorName, props.payer);
   }
   return (
     <>

@@ -43,6 +43,7 @@ function inputOf(
     resumePending: false,
     setupFailed: null,
     credits: { kind: "personal" },
+    payerLost: false,
     viewerUserId: "u-me",
     now: LATE_EVENING,
     ...input,

@@ -37,6 +37,7 @@ export function DrawnSandboxRow(
             ? { applied: 0, total: 0 }
             : null,
         credits,
+        payerLost: false,
         viewerUserId: null,
         now,
       })}

@@ -45,7 +45,7 @@ import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
-import { useCreateCredits } from "@/hooks/sandboxes/use-create-credits";
+import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
 import { sandboxListReadBoundary } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
@@ -322,14 +322,14 @@ function StartSandbox(props: {
   const openTransport = useDurableStreamTransportFactory();
   const pending = useSandboxStartRunning(auth, surfaceKey, epicId);
   const scope = useTaskSandboxScope(epicId);
-  const createCredits = useCreateCredits();
+  const accountCredits = useAccountCredits();
   const rows = newRowFacts({
     user,
     teamBalanceMc,
     catalogue,
     defaults,
     scope,
-    createCredits,
+    accountCredits,
   });
   // Personal, or the team's own in a team's task.
   const primary = rows.at(0);
@@ -411,7 +411,7 @@ function StartSandbox(props: {
         toast.error(
           createFailureLine(
             result,
-            { credits: createCredits(configuration, guard.account), shape },
+            { credits: accountCredits(configuration, guard.account), shape },
             offer,
           ),
         );
@@ -479,7 +479,7 @@ function StartSandbox(props: {
       catalogue: read.data,
       defaults,
       scope,
-      createCredits,
+      accountCredits,
     }).find(
       (candidate) => stageConfigurationKey(candidate.configuration) === key,
     );
