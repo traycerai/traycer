@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,7 +11,9 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { PortForwardRow } from "@/components/chat/port-forward-row";
+import { setMobileApp } from "@/lib/mobile-app";
 import { tooltipTextFor } from "@/components/ui/__tests__/tooltip-probe";
 
 const openLinkSpy = vi.fn();
@@ -31,6 +34,10 @@ const directoryData = vi.hoisted(
     current: undefined,
   }),
 );
+const clipboardDescriptor = Object.getOwnPropertyDescriptor(
+  navigator,
+  "clipboard",
+);
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({ data: directoryData.current }),
 }));
@@ -44,6 +51,36 @@ function directoryEntry(over: Partial<HostDirectoryEntry>): HostDirectoryEntry {
     version: "1.0.0",
     transportDialability: "dialable",
     ...over,
+  };
+}
+
+function sandboxEntry(hostId: string, label: string): RemoteHostDirectoryEntry {
+  return {
+    hostId,
+    label,
+    kind: "remote",
+    websocketUrl: `wss://example.invalid/${hostId}`,
+    version: "1.0.0",
+    transportDialability: "dialable",
+    owner: null,
+    remoteStatus: {
+      connectivity: "connectable",
+      viewerReachability: "ok",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: null,
+      lastSeenAt: null,
+    },
+    publicKey: `public-${hostId}`,
+    pqPublicKey: null,
+    relayFuseGrace: false,
+    sandbox: {
+      state: "awake",
+      frozen: false,
+      profile: "agent",
+      ownerTeamName: null,
+      ownerTeamId: null,
+    },
   };
 }
 
@@ -74,11 +111,10 @@ function renderRow(input: {
     </QueryClientProvider>
   );
   return render(
-    <Wrapper>
-      <ul>
-        <PortForwardRow forward={input.forward} stoppable={input.stoppable} />
-      </ul>
-    </Wrapper>,
+    <ul>
+      <PortForwardRow forward={input.forward} stoppable={input.stoppable} />
+    </ul>,
+    { wrapper: Wrapper },
   );
 }
 
@@ -86,6 +122,12 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   directoryData.current = undefined;
+  setMobileApp(false);
+  if (clipboardDescriptor === undefined) {
+    Reflect.deleteProperty(navigator, "clipboard");
+  } else {
+    Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+  }
 });
 
 describe("<PortForwardRow />", () => {
@@ -336,6 +378,228 @@ describe("<PortForwardRow />", () => {
   });
 
   describe("expanded detail", () => {
+    it("shows a copyable bound address only for a named receiver in the installed app", () => {
+      setMobileApp(true);
+      directoryData.current = [
+        directoryEntry({ hostId: "host-listen", label: "Studio" }),
+        sandboxEntry("host-target", "Preview"),
+      ];
+      renderRow({
+        forward: forward({
+          listen: {
+            hostId: "host-listen",
+            requestedPort: 5173,
+            boundPort: 5174,
+          },
+          target: { hostId: "host-target", port: 5173 },
+        }),
+        stoppable: false,
+      });
+      fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
+
+      expect(document.body.textContent).toContain("On Studio · localhost:5174");
+      expect(
+        screen.getByRole("button", { name: "Copy address" }),
+      ).not.toBeNull();
+      expect(screen.getByText(/Preview · Sandbox:5173/)).not.toBeNull();
+      expect(screen.queryByRole("button", { name: /Stop|Clear/ })).toBeNull();
+    });
+
+    it("keeps receiver and source IDs out of the installed app row and withholds copy for an unnamed receiver", () => {
+      setMobileApp(true);
+      directoryData.current = [
+        directoryEntry({ hostId: "host-listen", label: "host-listen" }),
+        directoryEntry({ hostId: "host-target", label: "host-target" }),
+      ];
+      renderRow({
+        forward: forward({
+          listen: {
+            hostId: "host-listen",
+            requestedPort: 5173,
+            boundPort: 5174,
+          },
+          target: { hostId: "host-target", port: 5173 },
+        }),
+        stoppable: true,
+      });
+      fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
+
+      expect(document.body.textContent).toContain(
+        "another computer:5174 → another computer:5173",
+      );
+      expect(screen.queryByRole("button", { name: "Copy address" })).toBeNull();
+
+      expect(screen.queryByText("host-listen")).toBeNull();
+      expect(screen.queryByText("host-target")).toBeNull();
+    });
+
+    it("removes copy when a valid active forward becomes interrupted, unbound, or unavailable", () => {
+      setMobileApp(true);
+      directoryData.current = [sandboxEntry("host-listen", "Preview")];
+      const input = {
+        forward: forward({
+          listen: {
+            hostId: "host-listen",
+            requestedPort: 5173,
+            boundPort: 5174,
+          },
+        }),
+        stoppable: false,
+      };
+      const view = renderRow(input);
+      fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
+      expect(
+        screen.getByRole("button", { name: "Copy address" }),
+      ).not.toBeNull();
+
+      view.rerender(
+        <ul>
+          <PortForwardRow
+            forward={forward({
+              listen: {
+                hostId: "host-listen",
+                requestedPort: 5173,
+                boundPort: null,
+              },
+            })}
+            stoppable={false}
+          />
+        </ul>,
+      );
+      expect(screen.queryByRole("button", { name: "Copy address" })).toBeNull();
+
+      view.rerender(
+        <ul>
+          <PortForwardRow
+            forward={forward({
+              listen: {
+                hostId: "host-listen",
+                requestedPort: 5173,
+                boundPort: 5174,
+              },
+              state: "interrupted",
+            })}
+            stoppable={false}
+          />
+        </ul>,
+      );
+
+      expect(screen.queryByRole("button", { name: "Copy address" })).toBeNull();
+
+      directoryData.current = [];
+      view.rerender(
+        <ul>
+          <PortForwardRow
+            forward={forward({
+              listen: {
+                hostId: "host-listen",
+                requestedPort: 5173,
+                boundPort: 5174,
+              },
+            })}
+            stoppable={false}
+          />
+        </ul>,
+      );
+      expect(document.body.textContent).toContain("another computer:5174");
+      expect(screen.queryByRole("button", { name: "Copy address" })).toBeNull();
+    });
+
+    it("copies the bound address, not the requested port, for a non-stoppable row", async () => {
+      setMobileApp(true);
+      directoryData.current = [
+        directoryEntry({ hostId: "host-listen", label: "Studio" }),
+      ];
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      renderRow({
+        forward: forward({
+          listen: {
+            hostId: "host-listen",
+            requestedPort: 5173,
+            boundPort: 5174,
+          },
+        }),
+        stoppable: false,
+      });
+      fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
+      fireEvent.click(screen.getByRole("button", { name: "Copy address" }));
+
+      await waitFor(() =>
+        expect(writeText).toHaveBeenCalledWith("localhost:5174"),
+      );
+    });
+
+    it("does not show an older failed clipboard write after a later retry succeeds", async () => {
+      setMobileApp(true);
+      directoryData.current = [
+        directoryEntry({ hostId: "host-listen", label: "Studio" }),
+      ];
+      const writes: Array<{
+        readonly promise: Promise<void>;
+        readonly reject: (reason: unknown) => void;
+        readonly resolve: () => void;
+      }> = [];
+      const writeText = vi.fn(() => {
+        let rejectWrite: (reason: unknown) => void = () => undefined;
+        let resolveWrite: () => void = () => undefined;
+        const promise = new Promise<void>((resolve, reject) => {
+          resolveWrite = resolve;
+          rejectWrite = reject;
+        });
+        writes.push({ promise, reject: rejectWrite, resolve: resolveWrite });
+        return promise;
+      });
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      renderRow({
+        forward: forward({
+          listen: {
+            hostId: "host-listen",
+            requestedPort: 5173,
+            boundPort: 5174,
+          },
+        }),
+        stoppable: false,
+      });
+      fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
+      const copy = screen.getByRole("button", { name: "Copy address" });
+      fireEvent.click(copy);
+      await waitFor(() => expect(writes).toHaveLength(1));
+      const failedWrite = writes[0];
+      await act(async () => {
+        failedWrite.reject(new Error("clipboard failure"));
+        await failedWrite.promise.catch(() => undefined);
+      });
+      expect(screen.getByRole("alert").textContent).toBe(
+        "Couldn't copy address.",
+      );
+
+      fireEvent.click(copy);
+      fireEvent.click(copy);
+      await waitFor(() => expect(writes).toHaveLength(3));
+      const olderRetry = writes[1];
+      const newestRetry = writes[2];
+      await act(async () => {
+        newestRetry.resolve();
+        await newestRetry.promise;
+      });
+      expect(screen.queryByRole("alert")).toBeNull();
+      await act(async () => {
+        olderRetry.reject(new Error("older retry clipboard failure"));
+        await olderRetry.promise.catch(() => undefined);
+      });
+      expect(screen.queryByRole("alert")).toBeNull();
+
+      fireEvent.click(screen.getByTestId("port-forward-row-forward-1"));
+      expect(screen.queryByRole("button", { name: "Copy address" })).toBeNull();
+    });
+
     it("shows both endpoints with their directory names and kinds", () => {
       directoryData.current = [
         directoryEntry({
