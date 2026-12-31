@@ -2185,7 +2185,7 @@ describe("ChatMessages scroll policy", () => {
 
     // The list pads its content end for a frame when the DOM lags the size it
     // laid out; an End inside that padding paints an empty viewport.
-    it("uses the padded list's content end for End and keeps Space free-scrolling", async () => {
+    it("uses the content end for End and Space while the list has padding", async () => {
       const useLatch = followLatchModule.useChatTimelineFollowLatch;
       const steps: followLatchModule.ChatTimelineReaderGesture[] = [];
       const spy = vi
@@ -2236,25 +2236,19 @@ describe("ChatMessages scroll policy", () => {
       expect(scrollNode.scrollTop).toBe(domEnd - PAD_PX);
       expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
 
-      // Space requests a smooth scroll. Hold it before the first scroll report.
-      const scrollBy = vi.fn();
-      Object.defineProperty(scrollNode, "scrollBy", {
-        configurable: true,
-        value: scrollBy,
-      });
+      // Moving even the last pixel waits for a scroll report.
+      scrollNode.scrollTop -= 1;
       act(() => dispatchKeyInScope(" "));
-      expect(scrollBy).toHaveBeenCalledWith({
-        top: Math.floor(scrollNode.clientHeight * 0.875),
-        behavior: "smooth",
-      });
+      expect(scrollNode.scrollTop).toBe(domEnd - PAD_PX);
       expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
 
-      // A second End before the first scroll report moves nothing.
-      act(() => dispatchKeyInScope("End"));
+      // Another Space here moves nothing and gets no scroll report.
+      act(() => dispatchKeyInScope(" "));
+      expect(scrollNode.scrollTop).toBe(domEnd - PAD_PX);
       expect(steps).toMatchObject([
         { stepPx: domEnd - PAD_PX },
-        { keyEndScrollTop: undefined },
-        { stepPx: 0 },
+        { keyEndScrollTop: domEnd - PAD_PX },
+        { keyEndScrollTop: domEnd - PAD_PX },
       ]);
       expect(scrollNode.dataset.scrollMode).toBe("following-end");
     });
@@ -2566,36 +2560,48 @@ describe("ChatMessages scroll policy", () => {
           configurable: true,
           value: scrollBy,
         });
-        return { scrollNode, scrollBy };
+        const writes = vi.spyOn(scrollNode, "scrollTop", "set");
+        writes.mockClear();
+        return { scrollNode, scrollBy, writes };
       }
 
-      it("pages by seven eighths of the viewport, smoothly, and Shift+Space pages back", async () => {
-        const { scrollNode, scrollBy } = await freeReaderWithScrollBy();
+      it("steps by seven eighths of the viewport at once in either direction", async () => {
+        const { scrollNode, scrollBy, writes } = await freeReaderWithScrollBy();
         const step = Math.floor(scrollNode.clientHeight * 0.875);
-        expect(step).toBeGreaterThan(0);
-
         const down = pressSpace(scrollNode, { shiftKey: false });
         expect(down.defaultPrevented).toBe(true);
-        expect(scrollBy).toHaveBeenLastCalledWith({
-          top: step,
-          behavior: "smooth",
-        });
+        expect(scrollNode.scrollTop).toBe(step);
 
         pressSpace(scrollNode, { shiftKey: true });
-        expect(scrollBy).toHaveBeenLastCalledWith({
-          top: -step,
-          behavior: "smooth",
-        });
+        expect(scrollNode.scrollTop).toBe(0);
+        expect(writes.mock.calls).toEqual([[step], [0]]);
+        expect(scrollBy).not.toHaveBeenCalled();
+      });
+
+      it("clamps Space and Shift+Space at the two ends", async () => {
+        const { scrollNode, scrollBy, writes } = await freeReaderWithScrollBy();
+        const end = maxScrollTopFor(scrollNode);
+        scrollNode.scrollTop = end - 20;
+        writes.mockClear();
+        pressSpace(scrollNode, { shiftKey: false });
+        expect(writes.mock.calls).toEqual([[end]]);
+
+        scrollNode.scrollTop = 20;
+        writes.mockClear();
+        pressSpace(scrollNode, { shiftKey: true });
+        expect(writes.mock.calls).toEqual([[0]]);
+        expect(scrollBy).not.toHaveBeenCalled();
       });
 
       it("is left to a button inside the transcript", async () => {
-        const { scrollNode, scrollBy } = await freeReaderWithScrollBy();
+        const { scrollNode, scrollBy, writes } = await freeReaderWithScrollBy();
         const button = document.createElement("button");
         scrollNode.appendChild(button);
 
         const event = pressSpace(button, { shiftKey: false });
 
         expect(event.defaultPrevented).toBe(false);
+        expect(writes).not.toHaveBeenCalled();
         expect(scrollBy).not.toHaveBeenCalled();
       });
     });
