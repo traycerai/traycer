@@ -13,6 +13,11 @@ import {
   raiseKeyboard,
   showSecondArtifactBeside,
 } from "./support/phone-artifact.ts";
+import {
+  addNavigationDrawer,
+  navigationDrawer,
+  openNavigationDrawer,
+} from "./support/phone-navigation-drawer.ts";
 
 // The box a comment is written in on a phone, in the real phone tile, and the
 // reply box in the list of comments. Where the boxes land over the keyboard is
@@ -296,19 +301,8 @@ for (const { held, viewport, keyboard } of [
 
 test.describe("with the phone's navigation drawer", () => {
   test.beforeEach(async ({ page }) => {
-    await page.addInitScript(() => {
-      Reflect.set(window, "withNavigationDrawer", true);
-    });
+    await addNavigationDrawer(page);
   });
-
-  const drawer = (page: Page) => page.getByTestId("mobile-nav-drawer");
-
-  /** By key, as a tap beside the box would itself ask about the comment. */
-  async function openDrawer(page: Page): Promise<void> {
-    await page.getByRole("button", { name: "Open the menu" }).press("Enter");
-    await expect(drawer(page)).toHaveAttribute("aria-modal", "true");
-    await expect(drawer(page)).toBeFocused();
-  }
 
   // The box hears every Escape that nobody has cancelled, the drawer's too.
   test("an Escape that closes the drawer asks nothing about the comment being written, and the next one does", async ({
@@ -318,11 +312,11 @@ test.describe("with the phone's navigation drawer", () => {
     await openCommenting(page, null);
     await commentOnHeading(page, 1);
     await written(page).fill("unsent words");
-    await openDrawer(page);
+    await openNavigationDrawer(page);
 
     await page.keyboard.press("Escape");
 
-    await expect(drawer(page)).toHaveAttribute("aria-modal", "false");
+    await expect(navigationDrawer(page)).toHaveAttribute("aria-modal", "false");
     expect(questions.asked).toEqual([]);
     await expect(written(page)).toHaveText("unsent words");
 
@@ -339,15 +333,18 @@ test.describe("with the phone's navigation drawer", () => {
   ] as const)
     test(`an Escape ${focus.where} closes the drawer`, async ({ page }) => {
       await openPhoneArtifact(page, "pages");
-      await openDrawer(page);
+      await openNavigationDrawer(page);
       if (focus.control !== null) {
-        const control = drawer(page).getByRole(focus.control);
+        const control = navigationDrawer(page).getByRole(focus.control);
         await control.focus();
         await expect(control).toBeFocused();
       }
 
       await page.keyboard.press("Escape");
 
-      await expect(drawer(page)).toHaveAttribute("aria-modal", "false");
+      await expect(navigationDrawer(page)).toHaveAttribute(
+        "aria-modal",
+        "false",
+      );
     });
 });

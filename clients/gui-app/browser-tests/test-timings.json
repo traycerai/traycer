@@ -348,7 +348,7 @@
   "browser-tests/phone-drawer-history.spec.ts": 24.2,
   "browser-tests/phone-drawer-row-menu.spec.ts": 148.9,
   "browser-tests/phone-html-artifact-row.spec.ts": 53,
-  "browser-tests/phone-markdown-selection.spec.ts": 10,
+  "browser-tests/phone-markdown-selection.spec.ts": 17.8,
   "browser-tests/phone-sidebar-bots.spec.ts": 13.2,
   "browser-tests/pierre-tree-zoom.spec.ts": 0.6,
   "browser-tests/plus-new-task-shots.spec.ts": 9.1,
