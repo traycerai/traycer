@@ -1742,48 +1742,74 @@ it.each(["during", "after"])(
   },
 );
 
-it("keeps a refused Send in front when a peer closes during create", async () => {
-  const computer = bindCheckedComputer();
-  computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "old draft text"));
-  mirror.bindLandingAdoptionHost(HOST);
-  const live = mirrorComputer(mirror, computer);
-  await live.listed;
-  await settleLandingAppliesForTests();
-  openTab(OLD_ID, "old draft text");
-  const runtime = draftRuntimeRegistry.getOrHydrate(OLD_ID);
-  const attempt = runtime?.startSubmission(
-    {
-      refKey: "draft:" + OLD_ID,
-      activeItemId: useTabsStore.getState().activeItemId,
-      focusedRefKey: "draft:" + OLD_ID,
-      layoutRevision: "test-layout",
-    },
-    null,
-  );
-  if (!attempt || !runtime?.markCreateStarted(attempt))
-    throw new Error("expected a started create");
+it.each(["live", "reload after refusal", "listing before refusal"])(
+  "keeps a refused Send open through a peer close (%s)",
+  async (order) => {
+    const computer = bindCheckedComputer();
+    computer.rows.set(OLD_ID, landingDocument(OLD_ID, 1, "old draft text"));
+    mirror.bindLandingAdoptionHost(HOST);
+    let live = mirrorComputer(mirror, computer);
+    await live.listed;
+    await settleLandingAppliesForTests();
+    openTab(OLD_ID, "old draft text");
+    const reload = async () => {
+      live.release();
+      draftRuntimeRegistry.resetForTesting();
+      forgetLandingSave(OLD_ID, HOST);
+      await reloadLandingAndTabs();
+    };
+    const peerClosed = landingDocument(OLD_ID, 2, "old draft text");
+    const closed = {
+      ...peerClosed,
+      portable: { ...peerClosed.portable, closed: true },
+    };
+    computer.rows.set(OLD_ID, closed);
 
-  const peerClosed = landingDocument(OLD_ID, 2, "old draft text");
-  computer.rows.set(OLD_ID, {
-    ...peerClosed,
-    portable: { ...peerClosed.portable, closed: true },
-  });
+    if (order === "listing before refusal") {
+      await reload();
+      live = mirrorComputer(mirror, computer);
+      await live.listed;
+      await settleLandingAppliesForTests();
+    }
+    const runtime = draftRuntimeRegistry.getOrHydrate(OLD_ID);
+    const attempt = runtime?.startSubmission(
+      {
+        refKey: "draft:" + OLD_ID,
+        activeItemId: useTabsStore.getState().activeItemId,
+        focusedRefKey: "draft:" + OLD_ID,
+        layoutRevision: "test-layout",
+      },
+      null,
+    );
+    if (!attempt || !runtime?.markCreateStarted(attempt))
+      throw new Error("expected a started create");
 
-  keepUnsentLandingContent(attempt);
-  draftRuntimeRegistry.complete(attempt);
+    keepUnsentLandingContent(attempt);
+    draftRuntimeRegistry.complete(attempt);
 
-  await live.session.refresh();
-  await live.session.flush([OLD_ID]);
-  await live.session.drainWrites([OLD_ID]);
-  await live.session.refresh();
-  await settleLandingAppliesForTests();
+    if (order === "reload after refusal") {
+      await reload();
+      mirror.bindLandingAdoptionHost(HOST);
+      live = mirrorComputer(mirror, computer);
+      await live.listed;
+      await settleLandingAppliesForTests();
+    } else if (order === "listing before refusal") {
+      mirror.bindLandingAdoptionHost(HOST);
+    } else {
+      await live.session.refresh();
+    }
+    await live.session.flush([OLD_ID]);
+    await live.session.drainWrites([OLD_ID]);
+    await live.session.refresh();
+    await settleLandingAppliesForTests();
 
-  expectOpenInFront(OLD_ID, "old draft text", [OLD_ID]);
-  expect(computer.rows.get(OLD_ID)).toMatchObject({
-    revision: 2,
-    portable: { closed: true, content: typed("old draft text") },
-  });
-});
+    const { activeDraftId, drafts } = useLandingDraftStore.getState();
+    expect(activeDraftId).toBe(OLD_ID);
+    expect(drafts.find((row) => row.id === OLD_ID)?.closed).toBe(false);
+    expectOpenInFront(OLD_ID, "old draft text", [OLD_ID]);
+    expect([...computer.rows.values()]).toEqual([closed]);
+  },
+);
 
 it.each(["peer-first", "clear-first"])(
   "preserves an unseen save on empty close (%s)",
