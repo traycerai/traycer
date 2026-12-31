@@ -1,4 +1,6 @@
 import { landingSiblingFingerprint } from "@traycer-clients/shared/landing-send-operations";
+import type { IpcMainInvokeEvent } from "electron";
+import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -36,6 +38,18 @@ import {
   nodeUndeliveredSendsFs,
   UndeliveredSendsStore,
 } from "../undelivered-sends-store";
+import {
+  RunnerHostInvoke,
+  RunnerHostSync,
+} from "../../../ipc-contracts/ipc-channels";
+import {
+  registerDesktopStateIpc,
+  type DesktopStateIpcBridge,
+} from "../../ipc/desktop-state-ipc";
+import {
+  registerLandingSendsIpc,
+  type LandingSendsIpcBridge,
+} from "../../ipc/landing-sends-ipc";
 import { pendingLandingRunExpectation } from "../../ipc/pending-landing-run-match";
 import {
   createTrackedFs,
@@ -3201,25 +3215,88 @@ async function openLandingPair(dir: string) {
   sends.bindDraftAccountSession(session);
   sends.load();
   const { admissionId } = admissions.current();
-  expect(admissions.bind("peer", admissionId, ACCOUNT_A, 0)).toBe(true);
-  expect(await windows.bindLandingAccount("peer", ACCOUNT_A, admissionId)).toBe(
-    true,
+  const peer = Object.assign(new EventEmitter(), { id: 2 });
+  const records = [{ windowId: "landing-window" }, { windowId: "peer" }];
+  const bridge = {
+    disposeFns: new Array<() => void>(),
+    windowRegistry: {
+      records: () => records,
+      getRecordById: (id: string) =>
+        records.find((row) => row.windowId === id) ?? null,
+      getRecordByWebContentsId: (id: number) => records[id - 1] ?? null,
+      on: () => undefined,
+      off: () => undefined,
+    },
+    fanOut: () => undefined,
+  };
+  const invokes = new Map<
+    string,
+    Parameters<DesktopStateIpcBridge["handleInvoke"]>[1]
+  >();
+  const syncs = new Map<
+    string,
+    Parameters<LandingSendsIpcBridge["handleSync"]>[1]
+  >();
+  const endMigration = registerDesktopStateIpc(
+    {
+      ...bridge,
+      authSession: session,
+      perWindowState: windows,
+      handleInvoke: (channel, handler) => invokes.set(channel, handler),
+      handleSync: () => undefined,
+      safeSendToWindow: () => true,
+    },
+    service,
+    admissions,
+    null,
   );
-  const stopLineage = windows.onDurableLandingLineage(() =>
-    service.pruneRetiredLandingPicks((owner) =>
-      windows.retiredLandingPickKeysForOwner(owner),
-    ),
+  registerLandingSendsIpc(
+    {
+      ...bridge,
+      handleSync: (channel, handler) => syncs.set(channel, handler),
+    },
+    sends,
+    windows,
   );
+  const loadPeer = async (requestId: string) => {
+    const loadAccount = invokes.get(RunnerHostInvoke.desktopStateLoadAccount);
+    if (!loadAccount) throw new Error("Missing desktop account loader");
+    const event = { sender: { id: peer.id } } as IpcMainInvokeEvent;
+    expect(
+      await loadAccount(event, {
+        requestId,
+        accountId: ACCOUNT_A,
+        admissionId,
+        appliedClearRevision: 0,
+        importReport: scan({}),
+        emailImport: null,
+      }),
+    ).toMatchObject({ kind: "loaded", accountId: ACCOUNT_A, admissionId });
+  };
+  await loadPeer("initial");
+  const call = syncs.get(RunnerHostSync.landingSends);
+  if (!call) throw new Error("Missing landing sends handler");
   return {
     windows,
     sends,
     admissionId,
+    loadPeer,
+    peerView(draftId: string | null) {
+      call({ sender: peer }, { kind: "landing-view", draftId });
+    },
+    peerSibling(draftId: string) {
+      return call({ sender: peer }, { kind: "landing-sibling", draftId });
+    },
+    crashPeer() {
+      expect(peer.emit("render-process-gone")).toBe(true);
+    },
     async flush() {
       await store.flush();
       await service.flush();
     },
     async close() {
-      stopLineage();
+      await endMigration();
+      for (const dispose of bridge.disposeFns) dispose();
       sends.dispose();
       stopAccounts();
       admissions.dispose();
@@ -3235,8 +3312,11 @@ describe("landing settings while a second window still owns an edit", () => {
     { lane: "sandbox", key: "original", peer: "delayed" },
     { lane: "ordinary", key: "original", peer: "projected" },
     { lane: "sandbox", key: "draft", peer: "released" },
+    { lane: "ordinary", key: "draft", peer: "unrelated" },
+    { lane: "ordinary", key: "draft", peer: "discarded" },
+    { lane: "ordinary", key: "draft", peer: "crashed" },
   ])(
-    "$lane Send protects the $key model for a $peer peer",
+    "$lane Send and the $key model with a $peer peer",
     async ({ lane, key, peer }) => {
       const dir = requireDirectory();
       const id = "draft";
@@ -3279,7 +3359,8 @@ describe("landing settings while a second window still owns an edit", () => {
           landingLineageEdits:
             key === id ? [] : [{ kind: "link", draftId: id, predecessor: key }],
         });
-        if (peer === "projected")
+        if (peer !== "unrelated") pair.peerView(id);
+        if (peer === "projected" || peer === "discarded")
           await windows.update("peer", {
             landingAdmissionId: admissionId,
             landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
@@ -3354,6 +3435,33 @@ describe("landing settings while a second window still owns an edit", () => {
         }
         await pair.flush();
         expect(windows.retiredLandingPickKeys(ACCOUNT_A).has(key)).toBe(true);
+        if (
+          peer === "unrelated" ||
+          peer === "discarded" ||
+          peer === "crashed"
+        ) {
+          if (peer !== "unrelated") {
+            expect(pair.peerSibling(id)).toMatchObject({
+              kind: "landing-sibling",
+              recovery: { kept: false },
+            });
+            expect(await read(ACCOUNT_A)).toHaveProperty(model, "a-retired");
+            if (peer === "discarded") pair.peerView(null);
+            else pair.crashPeer();
+          }
+          // The replacement renderer still owns the same registered window.
+          await pair.loadPeer("after-send");
+          await pair.flush();
+          expect(windows.get("peer").landingDrafts).toHaveLength(0);
+          expect(await read(ACCOUNT_B)).toHaveProperty(model, "b-retired");
+          const account = await read(ACCOUNT_A);
+          expect(account).toHaveProperty(
+            "state.landingRunSettingsByDraftId.retained.settings.model",
+            "a-retained",
+          );
+          expect(account).not.toHaveProperty(model);
+          return;
+        }
         if (peer === "released") {
           expect(await read(ACCOUNT_A)).toHaveProperty(model, "a-retired");
           windows.clear("peer");
@@ -3362,6 +3470,8 @@ describe("landing settings while a second window still owns an edit", () => {
           expect(await read(ACCOUNT_B)).toHaveProperty(model, "b-retired");
           return;
         }
+        // A refresh in the same live renderer must preserve its pending edit.
+        await pair.loadPeer("while-editing");
         await windows.update("peer", {
           landingAdmissionId: admissionId,
           landingDraftEdits:
