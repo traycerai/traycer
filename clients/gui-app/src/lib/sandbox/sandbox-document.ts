@@ -2,7 +2,6 @@
 // limited to assets: the loader must not pull in app code.
 import FIGTREE_FONT_URL from "@fontsource-variable/figtree/files/figtree-latin-wght-normal.woff2?inline";
 import { PICTURE_IN_PICTURE_SETTLE_MS } from "../picture-in-picture-return";
-import { MAX_DOCUMENT_LOAD_MS } from "./document-load-limit";
 import { PAGE_INSET_TOP_VARIABLE } from "./theme-map";
 
 const INITIAL_DOCTYPE = /^\s*<!doctype(?:\s+[^>]*)?>/i;
@@ -63,7 +62,6 @@ interface BootstrapConfig {
   /** The page's starting `--traycer-page-inset-top`, or `""` for none. */
   readonly pageInset: string;
   readonly pictureInPictureSettleMs: number;
-  readonly maxDocumentLoadMs: number;
 }
 
 /**
@@ -86,15 +84,10 @@ function bootstrapMain(config: BootstrapConfig): void {
   const notify = (method: string, params: Record<string, unknown>): void => {
     send({ jsonrpc: "2.0", method, params });
   };
-  // Load waits for media. Only a script that can still run can renew the watch.
+  // Load waits for media. Only the app knows when the load budget is paused.
   if (config.artifactPage !== null || config.canvas) {
-    const deadline = Date.now() + config.maxDocumentLoadMs;
     const interval = window.setInterval(tick, 5_000);
     function tick(): void {
-      if (Date.now() >= deadline) {
-        window.clearInterval(interval);
-        return;
-      }
       notify("traycer/notifications/document-loading", { nonce: config.nonce });
     }
     tick();
@@ -1026,7 +1019,6 @@ export const buildDocument = (resource: LoaderResource): string => {
         ([name]) => name === PAGE_INSET_TOP_VARIABLE,
       )?.[1] ?? "",
     pictureInPictureSettleMs: PICTURE_IN_PICTURE_SETTLE_MS,
-    maxDocumentLoadMs: MAX_DOCUMENT_LOAD_MS,
   };
   return (
     "<!doctype html>" +

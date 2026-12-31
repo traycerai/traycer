@@ -24,6 +24,7 @@ import {
 } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
 import { JSDOM, VirtualConsole } from "jsdom";
+import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { ArtifactPagesFrame } from "../artifact-pages-frame";
 import { useServedManifest } from "@/hooks/epic/use-index-served-head";
 
@@ -56,10 +57,12 @@ const bytes = {
 } as const;
 const request = vi.fn<ArtifactObjectRequest>();
 const status = vi.fn();
+const onBridge = vi.fn<(bridge: SandboxBridgeHost | null) => void>();
 const readSpan = createHostObjectReader({ request, epicId: "task" });
 beforeEach(() => {
   task.setState({ hostTransportStatus: "open" });
   status.mockClear();
+  onBridge.mockClear();
   request.mockReset().mockResolvedValue(bytes);
 });
 const host = runnerHost();
@@ -104,7 +107,7 @@ function Report({
         commenting={false}
         onCommentPage={null}
         onStatus={status}
-        onBridge={null}
+        onBridge={onBridge}
         onTextSelection={null}
         onFrame={null}
         overlay={null}
@@ -514,7 +517,7 @@ it("uses the publication answer at the start of a missing read, even when the sa
   expect(latestServer()).toBe(server);
 });
 
-it.each(["slow picture", "hung script", "stalled picture"])(
+it.each(["slow picture", "reconnect", "hung script", "stalled picture"])(
   "watches the served bootstrap through a %s",
   async (scenario) => {
     render(documentFrame);
@@ -551,23 +554,35 @@ it.each(["slow picture", "hung script", "stalled picture"])(
       guest.clearInterval = window.clearInterval;
       guest.ResizeObserver = ResizeObserver;
       guest.eval(script);
-      await advance(14_999);
-      expect(status).not.toHaveBeenCalledWith("crashed");
-      await advance(5001);
-      if (scenario === "hung script") {
+      const bridge = onBridge.mock.lastCall?.[0];
+      if (!bridge) throw new Error("missing page bridge");
+      if (scenario === "reconnect") {
+        bridge.setConnectionAway(true);
+        await advance(301_000);
+        expect(bridge.status).toBe("loading");
+        bridge.setConnectionAway(false);
+      }
+      if (scenario === "hung script" || scenario === "stalled picture") {
+        await advance(scenario === "hung script" ? 14_999 : 299_999);
+        expect(bridge.status).toBe("loading");
+        await advance(1);
+        expect(bridge.status).toBe("crashed");
         expect(status).toHaveBeenCalledWith("crashed");
-      } else if (scenario === "stalled picture") {
-        await advance(270000);
-        sent.mockClear();
-        await advance(5000);
-        expect(sent.mock.calls.at(-1)?.[0]).toMatchObject({
-          method: "traycer/notifications/document-loading",
-        });
-        sent.mockClear();
-        await advance(15000);
-        expect(sent).not.toHaveBeenCalled();
-        expect(status).toHaveBeenCalledWith("crashed");
+        if (scenario === "stalled picture") {
+          const timers = vi.getTimerCount();
+          sent.mockClear();
+          status.mockClear();
+          await advance(5000);
+          expect(sent.mock.lastCall?.[0]).toMatchObject({
+            method: "traycer/notifications/document-loading",
+          });
+          expect(bridge.status).toBe("crashed");
+          expect(status).not.toHaveBeenCalled();
+          expect(vi.getTimerCount()).toBe(timers);
+        }
       } else {
+        await advance(20_000);
+        expect(bridge.status).toBe("loading");
         page.load();
         guest.dispatchEvent(new guest.Event("load"));
         expect(status).not.toHaveBeenCalledWith("crashed");
@@ -934,18 +949,6 @@ it("resumes a released server on reconnect with its previous backoff", async () 
   expect(request).toHaveBeenCalledTimes(3);
   await advance(1);
   expect(request).toHaveBeenCalledTimes(4);
-});
-
-it("caps a media load even when the served page keeps signalling", async () => {
-  render(documentFrame);
-  await flush();
-  const page = pageIn(onScreen("Report"));
-  for (let tick = 0; tick < 60; tick++) {
-    page.notify("traycer/notifications/document-loading", {});
-    await advance(5000);
-    if (tick < 59) expect(status).not.toHaveBeenCalledWith("crashed");
-  }
-  expect(status).toHaveBeenCalledWith("crashed");
 });
 
 it("warns once per page and cause until the page recovers", async () => {

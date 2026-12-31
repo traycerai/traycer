@@ -39,7 +39,6 @@ import type {
 import type { SandboxPermission } from "@/lib/sandbox/sandbox-url";
 import type { SandboxTheme } from "@/lib/sandbox/theme-map";
 import { MAX_EMBEDDED_DOWNLOAD_BYTES } from "@/lib/sandbox/download-limits";
-import { MAX_DOCUMENT_LOAD_MS } from "./document-load-limit";
 import { parseArtifactAddress } from "./artifact-serving/artifact-address";
 
 /**
@@ -292,6 +291,8 @@ export const MAX_IN_FLIGHT_APP_REQUESTS = 16;
 const MAX_OPEN_CANVAS_REQUESTS = 32;
 /** From mount until the written page proves itself with its nonce. */
 export const LOAD_TIMEOUT_MS = 15_000;
+/** A shell request can hold up load for at most five active minutes. */
+const MAX_DOCUMENT_LOAD_MS = 5 * 60_000;
 export const PING_TIMEOUT_MS = 5_000;
 /** A page that hangs must not hold up the one that replaces it. */
 const SCROLL_POSITION_TIMEOUT_MS = 500;
@@ -1635,6 +1636,8 @@ export class SandboxBridgeHost {
     if (
       document.kind === "served" &&
       this.status === "loading" &&
+      // A tick due with the watchdog must leave its timer in place.
+      Date.now() < this.loadDeadline &&
       isRecord(params) &&
       params.nonce === document.nonce
     )
