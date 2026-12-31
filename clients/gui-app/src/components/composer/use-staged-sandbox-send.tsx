@@ -73,7 +73,10 @@ import {
   useSandboxOperation,
   type SandboxRowOperation,
 } from "@/hooks/sandboxes/use-sandbox-operation";
-import { sandboxShapeLabel } from "@/lib/sandboxes/sandbox-strings";
+import {
+  retryPayerLine,
+  sandboxShapeLabel,
+} from "@/lib/sandboxes/sandbox-strings";
 import { stagedResubmitTiming } from "@/lib/sandboxes/sandbox-delivery-timing";
 import { noteStartPageStopped } from "@/stores/sandboxes/opening-send-store";
 import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
@@ -784,6 +787,18 @@ function stageCredits(
       );
 }
 
+/** Who a Retry that creates the stage's sandbox again draws on. */
+function stageRetryPayer(
+  stage: StagedSandbox,
+  accountCredits: AccountCredits,
+): string | null {
+  return stage.target.kind === "new" && stagedCreateNeedsFreshKey(stage)
+    ? retryPayerLine(
+        accountCredits(stage.target.configuration, nextCreateAccount(stage)),
+      )
+    : null;
+}
+
 /**
  * The cost for an eligible early start and the facts the setup line needs. For the
  * shape refusal the region, the shape and whether a smaller one is affordable.
@@ -835,6 +850,7 @@ export function useSetupLineFacts(
       listed ? sandboxPayerAccount({ payerTeamId }) : null,
       accountCredits,
     );
+    const retryPayer = stageRetryPayer(stage, accountCredits);
     if (stage.target.kind === "existing" || catalogue === null) {
       return {
         costLine: null,
@@ -849,6 +865,7 @@ export function useSetupLineFacts(
         capacityWaitSummary,
         terminalOnly,
         credits,
+        retryPayer,
       };
     }
     const { shape, configuration } = stage.target;
@@ -899,6 +916,7 @@ export function useSetupLineFacts(
       capacityWaitSummary,
       terminalOnly,
       credits,
+      retryPayer,
     };
   }, [
     catalogue,

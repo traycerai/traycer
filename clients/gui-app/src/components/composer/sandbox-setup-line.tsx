@@ -258,6 +258,8 @@ export interface SandboxSetupLineFacts {
   readonly terminalOnly: boolean;
   /** Whose credits pay for the stage's sandbox; `null` for a team the app cannot name. */
   readonly credits: StageConfiguration | null;
+  /** Whose credits a Retry that creates again uses. */
+  readonly retryPayer?: string | null;
 }
 
 /**
@@ -577,10 +579,9 @@ function SandboxRefusalLine(props: {
     case "unverified":
       sentence = COULDNT_VERIFY_BALANCE;
       remedies = (
-        <LineButton
-          label={RETRY}
-          testId="sandbox-refusal-retry"
-          onClick={actions.onRetry}
+        <RefusalRetry
+          payer={props.facts.retryPayer}
+          onRetry={actions.onRetry}
         />
       );
       break;
@@ -600,10 +601,9 @@ function SandboxRefusalLine(props: {
     case "unavailable":
       sentence = SANDBOXES_UNAVAILABLE;
       remedies = (
-        <LineButton
-          label={RETRY}
-          testId="sandbox-refusal-retry"
-          onClick={actions.onRetry}
+        <RefusalRetry
+          payer={props.facts.retryPayer}
+          onRetry={actions.onRetry}
         />
       );
       break;
@@ -664,6 +664,22 @@ function SandboxRefusalLine(props: {
         </div>
       </div>
     </div>
+  );
+}
+
+function RefusalRetry(props: {
+  readonly payer: string | null | undefined;
+  readonly onRetry: () => void;
+}): ReactNode {
+  return (
+    <>
+      <RetryPayer line={props.payer ?? null} />
+      <LineButton
+        label={RETRY}
+        testId="sandbox-refusal-retry"
+        onClick={props.onRetry}
+      />
+    </>
   );
 }
 
@@ -808,6 +824,7 @@ function SandboxProgressLine(props: {
     sandboxStoppable: props.facts.sandboxStoppable,
     terminalOnly: props.facts.terminalOnly,
     credits: props.facts.credits,
+    retryPayer: props.facts.retryPayer ?? null,
   };
   const title = progressTitle(
     view,
@@ -861,6 +878,7 @@ interface ProgressView {
   readonly sandboxStoppable: boolean;
   readonly terminalOnly: boolean;
   readonly credits: StageConfiguration | null;
+  readonly retryPayer: string | null;
 }
 
 function isTakingLonger(
@@ -1017,6 +1035,9 @@ function ProgressDetail(props: {
         terminalOnly={terminalOnly}
         onOpenTerminal={failure === null ? props.actions.onOpenTerminal : null}
       />
+      {failure?.kind === "failed" && !resuming ? (
+        <RetryPayer line={props.view.retryPayer} />
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <ProgressBranchButtons view={props.view} actions={props.actions} />
         {supportCode === null ? null : (
@@ -1027,6 +1048,14 @@ function ProgressDetail(props: {
         )}
       </div>
     </div>
+  );
+}
+
+function RetryPayer(props: { readonly line: string | null }): ReactNode {
+  return props.line === null ? null : (
+    <p className="m-0 w-full" data-testid="sandbox-retry-payer">
+      {props.line}
+    </p>
   );
 }
 

@@ -740,6 +740,7 @@ describe("undelivered sends on the desktop", () => {
           clientRequestId: "request-1",
           sendId: "send-1",
           action: "retry-stage",
+          pressedAccount: { type: "PERSONAL" },
         }),
       ).toBeNull();
       expect(

@@ -1,5 +1,6 @@
 import type { StateStorage } from "zustand/middleware";
 import { v4 as uuidv4 } from "uuid";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import {
   recordMapStorageKey,
   persistKey,
@@ -34,6 +35,8 @@ export interface PendingStageRetryRequest {
   readonly id: string;
   readonly userId: string | null;
   readonly clientRequestId: string | null;
+  /** Who the press was shown would pay, should its Retry create again. */
+  readonly pressedAccount?: AccountContext;
 }
 
 export interface PendingDispatchRetryRequest {
@@ -221,8 +224,10 @@ export function requestPendingStageRetry(input: {
   readonly clientRequestId: string | null;
   readonly sendId: string;
   readonly action: PendingStageRetryAction;
+  readonly pressedAccount: AccountContext;
 }): string | null {
-  const { name, surfaceKey, userId, clientRequestId, sendId } = input;
+  const { name, surfaceKey, userId, clientRequestId, sendId, pressedAccount } =
+    input;
   if (desktopUndeliveredSends()) {
     const id = uuidv4();
     return writeRetryRequest(
@@ -234,6 +239,7 @@ export function requestPendingStageRetry(input: {
           action: input.action,
           userId,
           clientRequestId,
+          pressedAccount,
         } satisfies PendingStageRetryRequest),
         guard: {
           kind: "stage",
@@ -263,6 +269,7 @@ export function requestPendingStageRetry(input: {
       action: input.action,
       userId,
       clientRequestId,
+      pressedAccount,
     } satisfies PendingStageRetryRequest;
     if (
       !record(send) ||

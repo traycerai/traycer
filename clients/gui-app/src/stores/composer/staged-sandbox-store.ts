@@ -1161,6 +1161,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           clientRequestId: stage.clientRequestId,
           sendId: surfaceKey.slice(PENDING_SEND_SURFACE_PREFIX.length),
           action,
+          pressedAccount: pressedCreateAccount(stage),
         });
         if (id !== null) await useStagedSandboxStore.persist.rehydrate();
         return id;
