@@ -466,6 +466,69 @@ describe("BrowserViewportToolbar", () => {
     expect(resize).toHaveBeenCalledOnce();
   });
 
+  it("accepts a new drag after losing the viewport size mid-drag", () => {
+    const resize = vi.fn<BrowserViewportController["resize"]>(() =>
+      Promise.resolve(),
+    );
+    const controller = makeController({ resize });
+    const scrollRef = handlesScrollRef(1048);
+    const grips = (size: BrowserViewportController["size"]) => (
+      <BrowserViewportHandles
+        controller={{ ...controller, size }}
+        scrollRef={scrollRef}
+      />
+    );
+    const view = render(grips(controller.size));
+    const right = () =>
+      screen.getByRole("separator", { name: "Resize viewport width" });
+    fireEvent.pointerDown(right(), { button: 0, pointerId: 1, clientX: 10 });
+    view.rerender(grips(null));
+    view.rerender(grips(controller.size));
+    fireEvent.pointerDown(right(), { button: 0, pointerId: 2, clientX: 20 });
+    fireEvent.pointerMove(right(), { pointerId: 2, clientX: 50 });
+    fireEvent.pointerUp(right(), { pointerId: 2 });
+    expect(resize.mock.calls).toEqual([[420, 844, expect.any(Object)]]);
+  });
+
+  it("keeps a second pointer from taking ownership of the active resize grip", () => {
+    const resize = vi.fn<BrowserViewportController["resize"]>(() =>
+      Promise.resolve(),
+    );
+    const controller = makeController({ resize });
+    render(
+      <BrowserViewportHandles
+        controller={controller}
+        scrollRef={handlesScrollRef(1048)}
+      />,
+    );
+    const right = screen.getByRole("separator", {
+      name: "Resize viewport width",
+    });
+    const bottom = screen.getByRole("separator", {
+      name: "Resize viewport height",
+    });
+
+    fireEvent.pointerDown(right, {
+      button: 0,
+      pointerId: 1,
+      clientX: 100,
+      clientY: 10,
+    });
+    fireEvent.pointerMove(right, { pointerId: 1, clientX: 120, clientY: 10 });
+    fireEvent.pointerDown(bottom, {
+      button: 0,
+      pointerId: 2,
+      clientX: 10,
+      clientY: 100,
+    });
+    fireEvent.pointerMove(bottom, { pointerId: 2, clientX: 10, clientY: 140 });
+    fireEvent.pointerUp(bottom, { pointerId: 2, clientX: 10, clientY: 140 });
+    fireEvent.pointerMove(right, { pointerId: 1, clientX: 130, clientY: 10 });
+    fireEvent.pointerUp(right, { pointerId: 1, clientX: 130, clientY: 10 });
+
+    expect(resize.mock.calls).toEqual([[420, 844, expect.any(Object)]]);
+  });
+
   it("does not replay a pointer move after pointerup and a newer reset", () => {
     let flushFrame: ((time: number) => void) | null = null;
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
@@ -731,6 +794,7 @@ describe("BrowserViewportToolbar", () => {
     });
     expect(resize).toHaveBeenCalledWith(400, 844, expect.any(Object));
 
+    fireEvent.pointerUp(left, { pointerId: 1 });
     const corner = screen.getByRole("button", {
       name: "Resize viewport from bottom left",
     });

@@ -228,6 +228,23 @@ describe("a personal task's public link", () => {
     expect(writeText).toHaveBeenLastCalledWith("https://example.com/s/1");
   });
 
+  it("closes Replace confirmation when a refreshed public URL changes", async () => {
+    const host = openServedDialog({ publicUrl: "https://example.com/s/old" });
+    await publicLink();
+    fireEvent.click(button("Replace link"));
+    expect(screen.getByTestId("confirm-action")).toBeTruthy();
+
+    host.server.changeElsewhere({ publicLink: "rotate" });
+    await host.queryClient.invalidateQueries();
+
+    await waitFor(() =>
+      expect(screen.queryByTestId("confirm-action")).toBeNull(),
+    );
+    expect(host.updates).toEqual([]);
+    fireEvent.click(button("Replace link"));
+    expect(screen.getByTestId("confirm-action")).toBeTruthy();
+  });
+
   it("has no link switch where the cloud cannot make links, and still invites", async () => {
     const host = openServedDialog({ publicLinkAvailable: false });
     await screen.findByRole("textbox", { name: "Email address" });
@@ -785,7 +802,7 @@ describe("while the sharing is being read or changed", () => {
       // The change can end with no link, and with it no Copy or Replace.
       const disabled = (): ReadonlyArray<boolean> =>
         [
-          toggle,
+          screen.getByRole("switch", { name: "Public link" }),
           screen.queryByRole("button", { name: "Copy public link" }),
           screen.queryByRole("button", { name: "Replace link" }),
           button("Copy invite link"),

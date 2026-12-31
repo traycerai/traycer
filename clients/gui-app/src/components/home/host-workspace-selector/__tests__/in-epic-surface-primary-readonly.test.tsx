@@ -672,23 +672,22 @@ describe("an idle chat's folder whose owed worktree failed", () => {
 
   it("reads an adopted worktree as that worktree, on its branch, once picked", async () => {
     failedWorktreePaths = ["/repo/alpha"];
-    listByPathsMocks.workspaces = listByPathsMocks.workspaces.map(
-      (workspace) =>
-        workspace.workspacePath === "/repo/alpha"
-          ? {
-              ...workspace,
-              worktrees: [
-                ...workspace.worktrees,
-                {
-                  worktreePath: "/wt/adopted",
-                  branch: "feat/adopted",
-                  head: null,
-                  isMain: false,
-                  isLocked: false,
-                },
-              ],
-            }
-          : workspace,
+    listByPathsMocks.workspaces = listByPathsMocks.workspaces.map((workspace) =>
+      workspace.workspacePath === "/repo/alpha"
+        ? {
+            ...workspace,
+            worktrees: [
+              ...workspace.worktrees,
+              {
+                worktreePath: "/wt/adopted",
+                branch: "feat/adopted",
+                head: null,
+                isMain: false,
+                isLocked: false,
+              },
+            ],
+          }
+        : workspace,
     );
     renderBoundSurface("chat", true, null, BINDING);
     const alphaRow = await findAlphaRow();

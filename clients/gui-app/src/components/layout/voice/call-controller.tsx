@@ -45,6 +45,7 @@ import { useAuthService } from "@/lib/host";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { useFollowedChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { watchAudioLevel, type AudioLevelWatch } from "@/lib/voice/audio-level";
+import { createCallAnalytics } from "@/lib/voice/call-analytics";
 import {
   CALL_AWAY_LIMIT_MS,
   CALL_HELD_CARDS_LINE,
@@ -276,6 +277,7 @@ export function CallController(): ReactNode {
   // One scheduler per window, built at the first call and reset at each
   // call's end.
   const attemptRef = useRef<Attempt | null>(null);
+  const [analytics] = useState(createCallAnalytics);
   const landingChatRef = useRef<LandingCallChat | null>(null);
   const landingReadyTimerRef = useRef<number | null>(null);
   const speechRef = useRef<SpeechScheduler | null>(null);
@@ -896,16 +898,18 @@ export function CallController(): ReactNode {
       sendLastWords();
       releaseLocal();
       useVoiceSessionStore.getState().sessionEnded(reason);
+      analytics.ended(reason ?? "ended");
     },
-    [releaseAudio, releaseLocal, sendLastWords],
+    [analytics, releaseAudio, releaseLocal, sendLastWords],
   );
   /** The same, for a dial that never became a call. */
   const refuseLocal = useCallback(
     (refusal: VoiceRefusal) => {
       releaseLocal();
       useVoiceSessionStore.getState().sessionRefused(refusal);
+      analytics.failed(refusal);
     },
-    [releaseLocal],
+    [analytics, releaseLocal],
   );
 
   /**
@@ -1299,6 +1303,7 @@ export function CallController(): ReactNode {
         expiresAt: attempt.expiresAt,
         engine: attempt.engine,
       });
+      analytics.live();
       ensureSpeech().setReady(true);
       conversationRef.current?.begin();
       cardsRef.current?.begin();
@@ -1322,6 +1327,7 @@ export function CallController(): ReactNode {
       return true;
     },
     [
+      analytics,
       auth,
       clearTimers,
       endRoute,
@@ -1568,6 +1574,7 @@ export function CallController(): ReactNode {
       end("ended");
       const store = useVoiceSessionStore.getState();
       store.sessionConnecting(origin, title);
+      analytics.started(typeof origin === "string" ? "start_page" : "chat");
       const { sessionToken, signIn } = useVoiceSessionStore.getState();
       const current = (): boolean => {
         const now = useVoiceSessionStore.getState();
@@ -1584,7 +1591,7 @@ export function CallController(): ReactNode {
       shortSessionsRef.current = 0;
       return { current, authority, signIn };
     },
-    [auth, end, refuseLocal],
+    [analytics, auth, end, refuseLocal],
   );
 
   const prepareCall = useCallback(

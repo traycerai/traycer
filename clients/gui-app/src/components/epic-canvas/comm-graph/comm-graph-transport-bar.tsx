@@ -594,7 +594,7 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
 
   const handlePointerDown = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
-      if (dragPointerRef.current !== null) return;
+      if (event.button !== 0 || dragPointerRef.current !== null) return;
       const pointer = pointerOnTrack(event.clientX);
       if (pointer === null) return;
       // Capture so a drag that leaves the track keeps scrubbing instead of

@@ -35,6 +35,7 @@ import {
 } from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
+  LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
   registerExtraImageRootSource,
   resetLandingImageBudgetReservationsForTesting,
   type LandingImageBudgetReservation,
@@ -115,7 +116,6 @@ registerExtraImageRootSource({
     return [];
   },
 });
-
 const landingImageStoreMocks = vi.hoisted(() => ({
   put: vi.fn<(bytes: ImageBytes) => Promise<string>>(),
   actualPut: null as ((bytes: ImageBytes) => Promise<string>) | null,
@@ -1146,6 +1146,45 @@ describe("preparation runs INSIDE the job, and its output is what lands", () => 
     // Produced by the preparer, so the host can take it by hash - the
     // complement of the fallback cases above.
     expect(rewrite.byHashEligible).toBe(true);
+  });
+
+  it("admits a compressible rich paste when only its capped reservation fits", async () => {
+    installCodecDoubles();
+    const held = realReserve()(null, [
+      { hash: null, bytes: LANDING_IMAGE_BUDGET_BYTES - 6 * 1024 * 1024 },
+    ]);
+    if (held === null) throw new Error("Could not reserve the draft budget");
+    const sourceBytes = pngBytesWithHeader(3000, 1000, 10 * 1024 * 1024);
+    const editor = fakeEditor({ type: "doc", content: [] });
+    const { result } = renderHook(() =>
+      useComposerPendingImageIngest({
+        editorRef: { current: editor.handle },
+        runPendingImageJob: immediateRunPendingImageJob,
+        draftId: null,
+      }),
+    );
+
+    const outcomes = result.current.ingestPastedComposerImages([
+      {
+        fileName: "compressible.png",
+        mimeType: "image/png",
+        b64content: bytesToBase64(sourceBytes),
+      },
+    ]);
+
+    expect(outcomes.at(0)?.kind).toBe("accepted");
+    expect(
+      landingImageBudgetMocks.reserveLandingImageBudget.mock.calls[0]?.[1],
+    ).toEqual([{ hash: null, bytes: LANDING_IMAGE_MAX_BYTES_PER_IMAGE }]);
+    await waitFor(() =>
+      expect(editor.rewriteImageAttachmentHashById).toHaveBeenCalledTimes(1),
+    );
+    const afterRewrite = realReserve()(null, [
+      { hash: null, bytes: 6 * 1024 * 1024 - 1024 },
+    ]);
+    expect(afterRewrite).not.toBeNull();
+    afterRewrite?.release();
+    held.release();
   });
 });
 

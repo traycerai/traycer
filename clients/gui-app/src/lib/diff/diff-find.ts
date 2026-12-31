@@ -51,7 +51,7 @@ export function buildDiffFindIndexFromPatch(args: {
   readonly cacheKey: string;
   readonly unitScopeId: string | null;
 }): DiffFindIndex {
-  const parsed = parsePatchFiles(args.patch, args.cacheKey);
+  const parsed = parsePatchFiles(args.patch, { cacheKeyPrefix: args.cacheKey });
   const metadataUnits = buildDiffFindMetadataUnits(args.metadataUnits);
   const rowUnits = parsed.flatMap((patchGroup, patchIndex) =>
     patchGroup.files.flatMap((file, fileIndex) =>

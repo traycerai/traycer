@@ -258,22 +258,18 @@ export function useProvidersMcpMutate(
             const savedByService = async (): Promise<McpMutateAnswer> => ({
               kind: "service",
               data: mapProvidersListToMcpServers({
-                response: await sendOnPress(
-                  write,
-                  "providers.list",
-                  null,
-                  () =>
-                    requiresAccountFloor
-                      ? pressedClient.requestWithSignalRequiringHostMethodVersion(
-                          "providers.list",
-                          nativeMcpListParams(listParams),
-                          undefined,
-                          ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-                        )
-                      : pressedClient.request(
-                          "providers.list",
-                          nativeMcpListParams(listParams),
-                        ),
+                response: await sendOnPress(write, "providers.list", null, () =>
+                  requiresAccountFloor
+                    ? pressedClient.requestWithSignalRequiringHostMethodVersion(
+                        "providers.list",
+                        nativeMcpListParams(listParams),
+                        undefined,
+                        ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+                      )
+                    : pressedClient.request(
+                        "providers.list",
+                        nativeMcpListParams(listParams),
+                      ),
                 ),
               }),
             });

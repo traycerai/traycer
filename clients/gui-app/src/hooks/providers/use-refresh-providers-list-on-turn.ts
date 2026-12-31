@@ -45,7 +45,11 @@ export function useRefreshProvidersListOnTurn(
         // first, otherwise-due invalidation.
         lastInvalidatedAtRef.current = 0;
         return subscribeChatTurnCompletions((completion) => {
-          if (completion.harnessId !== harnessId) return;
+          if (
+            completion.harnessId !== harnessId ||
+            completion.hostId !== hostId
+          )
+            return;
           const now = Date.now();
           if (
             now - lastInvalidatedAtRef.current <

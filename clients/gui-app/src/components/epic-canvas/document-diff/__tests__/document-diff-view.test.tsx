@@ -7,6 +7,8 @@
  * shares the block, so a `.docx` reads exactly like a `.pdf` here.
  */
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import { DndContext } from "@dnd-kit/core";
+import userEvent from "@testing-library/user-event";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
@@ -15,6 +17,7 @@ import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 // `TileOpenIntent` rather than an `any` the assertions would have to cast.
 type OpenTileMock = Mock<(intent: TileOpenIntent) => NestedFocusTarget | null>;
 
+const onDragStart = vi.fn();
 const state = vi.hoisted((): { openTile: OpenTileMock } => ({
   openTile: vi.fn(),
 }));
@@ -66,6 +69,11 @@ function renderView(
         overrides.sizeBytes === undefined ? 2_048 : overrides.sizeBytes
       }
     />,
+    {
+      wrapper: ({ children }) => (
+        <DndContext onDragStart={onDragStart}>{children}</DndContext>
+      ),
+    },
   );
 }
 
@@ -115,6 +123,20 @@ describe("DocumentDiffView", () => {
       filePath: "docs/brief.docx",
     });
   });
+
+  it.each(["{Enter}", " "])(
+    "opens the document by keyboard (%s) without dragging",
+    async (key) => {
+      renderView({});
+      screen.getByRole("button", { name: "Open report.pdf" }).focus();
+      await userEvent.keyboard(key);
+      expect(onDragStart).not.toHaveBeenCalled();
+      expect(lastIntent().node).toMatchObject({
+        type: "workspace-file",
+        filePath: "docs/report.pdf",
+      });
+    },
+  );
 
   it("opens the current version as a workspace file tile", () => {
     renderView({});

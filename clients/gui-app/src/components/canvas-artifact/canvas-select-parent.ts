@@ -1,4 +1,7 @@
-import type { CanvasFrameRegistry } from "./canvas-frame-registry";
+import {
+  isBoardOnShow,
+  type CanvasFrameRegistry,
+} from "./canvas-frame-registry";
 import {
   isCanvasBoardRoot,
   useCanvasSelectionStore,
@@ -29,7 +32,8 @@ export async function selectCanvasParentElement(
     if (
       registry.get(selection.boardPath).bridge !== bridge ||
       useCanvasSelectionStore.getState().generation !== generation ||
-      !canvasSelectionIsCurrent(selection)
+      !canvasSelectionIsCurrent(selection) ||
+      !isBoardOnShow(registry, selection.boardPath)
     )
       return false;
     if (element === null || isCanvasBoardRoot(element))

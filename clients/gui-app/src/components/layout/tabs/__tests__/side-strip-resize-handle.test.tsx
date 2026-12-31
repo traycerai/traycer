@@ -152,6 +152,21 @@ describe("SideStripResizeHandle", () => {
     });
   });
 
+  it("collapses on a release past the snap point even when the last move stayed expanded", () => {
+    const { handle, strip } = renderHandle(
+      "left",
+      240,
+      SIDE_STRIP_MAX_WIDTH_PX,
+    );
+    drag(handle, 500, 460);
+    expect(strip.style.width).toBe("200px");
+    release(handle, 370);
+    expect(useSideTabStripStore.getState()).toMatchObject({
+      collapsed: true,
+      widthPx: 240,
+    });
+  });
+
   it("follows the pointer inversely on a right strip", () => {
     const { handle, strip } = renderHandle(
       "right",

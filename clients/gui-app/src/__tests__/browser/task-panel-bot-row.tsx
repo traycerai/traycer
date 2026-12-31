@@ -57,7 +57,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
+import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
@@ -2286,7 +2286,7 @@ export function BotRowFixture(): ReactNode {
           {CONNECT_RUNNER === null && discord === null ? null : (
             <UnifiedConnectorConnectMount />
           )}
-          {SETTINGS_LOCAL ? <EnvironmentSheetsHost /> : null}
+          {SETTINGS_LOCAL ? <OnePlanMoveDialog /> : null}
           {WITH_SETTINGS_DIALOG ? (
             <EpicViewTabContext value={VIEW_TAB_ID}>
               <BotConnectorSettingsClientContext value={CONNECTOR_CLIENT}>
