@@ -247,6 +247,11 @@ const attemptOpenGap = vi.hoisted(() => ({
   step: null as (() => void) | null,
 }));
 
+/** Runs once, when a restart note's temporary file is opened. */
+const restartNoteOpened = vi.hoisted(() => ({
+  step: null as (() => void) | null,
+}));
+
 const supervisorListingRace = vi.hoisted(() => ({
   path: null as string | null,
   before: null as (() => void) | null,
@@ -306,6 +311,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         String(args[0]) === attemptOpenGap.path
       ) {
         rmSync(attemptOpenGap.path);
+      }
+      if (basename(String(args[0])).startsWith(".stop-intent.")) {
+        const step = restartNoteOpened.step;
+        restartNoteOpened.step = null;
+        step?.();
       }
       try {
         return await actual.open(...args);
@@ -1057,6 +1067,12 @@ function registerAfterConfirm(result: RegisterHostLoginItemResult): {
 /** A folder in the note's place: its rename fails. */
 function blockRestartNote(): void {
   mkdirSync(join(restartNotePath(), "occupied"), { recursive: true });
+}
+
+/** The update lock is gone by the time the next note is written. */
+function loseAuthorityDuringNextNote(): void {
+  restartNoteOpened.step = () =>
+    rmSync(updateAttemptLockPath(getHostFsLayout("production").rootDir));
 }
 
 /** Deferred control over a mocked async call - resolve/reject on demand. */
@@ -19267,6 +19283,54 @@ describe("packaged-mac activation: restart note", () => {
     expect(register.noteAtBootout()).toBe("no bootout");
     expect(outcome.kind).toBe("busy");
     expect(existsSync(restartNotePath())).toBe(false);
+  });
+
+  it("goes on with a forced activation when the host picked up work while it was written", async () => {
+    const controller = packagedMacHost(true);
+    vi.mocked(probeHostActivityBusy).mockImplementation(async () =>
+      existsSync(restartNotePath()),
+    );
+    const register = registerAfterConfirm("enabled");
+
+    const outcome = await controller.activateInstalled(true, true);
+
+    expect(register.noteAtBootout()).toMatchObject({ reason: "restart" });
+    expect(outcome.kind).toBe("ok");
+  });
+
+  // Nothing after the bootout could register the host again.
+  it.each<[string, (controller: HostController) => Promise<unknown>]>([
+    ["a forced activation", (c) => c.activateInstalled(true, true)],
+    ["Register service", (c) => c.registerService({ kind: "background" })],
+  ])(
+    "leaves the host running when %s loses the update lock while it is written",
+    async (_name, run) => {
+      const controller = packagedMacHost(true);
+      loseAuthorityDuringNextNote();
+      const register = registerAfterConfirm("enabled");
+
+      await run(controller).catch(() => undefined);
+
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      expect(register.noteAtBootout()).toBe("no bootout");
+    },
+  );
+
+  it("stops the cycle at a later point when the update lock is lost while it is written", async () => {
+    const controller = packagedMacHost(true);
+    const answers: unknown[] = [];
+    vi.mocked(registerHostLoginItem).mockImplementationOnce(
+      async (_revalidate, confirmTarget) => {
+        answers.push(await confirmTarget?.());
+        loseAuthorityDuringNextNote();
+        answers.push(await confirmTarget?.());
+        return "deferred-busy";
+      },
+    );
+
+    await controller.activateInstalled(true, true).catch(() => undefined);
+
+    expect(answers).toEqual([true, false]);
   });
 
   it("leaves the host running when it cannot be written, and says the update waits", async () => {

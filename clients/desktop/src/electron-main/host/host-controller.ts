@@ -72,6 +72,7 @@ import {
   TERMINAL_ATTEMPT_RETENTION_MS,
   updateAttemptLockPath,
   updateAttemptRecordPath,
+  verifyUpdateMutationCapability,
   readHostUpdateLastAttempt,
   writeHostUpdateLastAttempt,
   type HostUpdateAttemptIdentity,
@@ -3216,18 +3217,24 @@ export class HostController {
       const status = await register(async () => {
         if (!(await gate.mayStop())) return false;
         if (!(await this.publishedHostMayBeRunning())) return true;
-        // It throws only when the authority is gone.
         const note = await publishRestartTombstoneWithAttempt(
           capability,
           this.layout,
         ).catch(() => null);
         if (note === null || note.kind !== "published") {
-          noteRefused = note === null || !(noted || gate.stopWithoutNote);
+          // Asked again: authority lost during the write only reads as one more
+          // reason the note wasn't published.
+          const authority = await verifyUpdateMutationCapability(
+            capability,
+            this.layout.rootDir,
+          );
+          noteRefused =
+            authority.kind !== "live" || !(noted || gate.stopWithoutNote);
           log.warn(
             "[host-controller] login item registration: no restart note",
             {
               cause: note === null ? "authority lost" : note.cause,
-              stopped: noteRefused,
+              refused: noteRefused,
             },
           );
           return !noteRefused;
