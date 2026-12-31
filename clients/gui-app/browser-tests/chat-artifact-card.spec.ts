@@ -535,6 +535,46 @@ test("a longer page's own controls work in its card", async ({ page }) => {
   await expect(raisedCard(page, CARD_A)).toHaveCount(0);
 });
 
+test("the wheel over a long page leaves the latest message once the page is at its top", async ({
+  page,
+}) => {
+  await openAt(page, `${fixture("chat-artifact-card")}?tall&last`);
+  await scrollTranscriptToEnd(page);
+  await expectLongPageLive(page);
+  await atRest(card(page, CARD_A));
+  const scroller = page.locator(transcriptNode());
+  const end = await scroller.evaluate((node) => node.scrollTop);
+  const over = await elementCenter(page, CARD_A, "#plain");
+  await page.mouse.move(over.x, over.y);
+
+  await page.mouse.wheel(0, -120);
+
+  await expect
+    .poll(() => scroller.evaluate((node) => node.scrollTop))
+    .toBeCloseTo(end - 120, 0);
+  await nextFrames(page, 12);
+  expect(await scroller.evaluate((node) => node.scrollTop)).toBeCloseTo(
+    end - 120,
+    0,
+  );
+});
+
+test("a page read further down while raised keeps its place in the card", async ({
+  page,
+}) => {
+  await openLongCard(page, 60);
+  await expandCard(page, CARD_A);
+  await pageFrame(page, CARD_A)
+    .locator("body")
+    .evaluate(() => window.scrollTo(0, 600));
+
+  await closeCard(page, CARD_A);
+
+  await expectCardHeight(page);
+  await nextFrames(page, 4);
+  expect((await pageState(page)).scrolled).toBe(600);
+});
+
 async function openMoreAfterUncut(page: Page): Promise<void> {
   const { frame } = previewA(page);
   await expect
@@ -1030,6 +1070,16 @@ function pageState(page: Page) {
       followed: body.dataset.followed ?? null,
       scrolled: window.scrollY,
     }));
+}
+
+/** Raise card A as a revealed comment thread does, the phone's one way. */
+async function raiseFromThread(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const probe = (window as ProbeWindow).__chatCardProbe;
+    if (probe === undefined) throw new Error("no chat card probe");
+    probe.revealThread("report-a");
+  });
+  await expect(raisedCard(page, CARD_A)).toBeVisible();
 }
 
 /** Card A's long preview with a link, its top `offset` under the transcript's. */
@@ -1607,12 +1657,7 @@ test.describe("on a phone", () => {
     page,
   }) => {
     await openLongCard(page, 200);
-    await page.evaluate(() => {
-      const probe = (window as ProbeWindow).__chatCardProbe;
-      if (probe === undefined) throw new Error("no chat card probe");
-      probe.revealThread("report-a");
-    });
-    await expect(raisedCard(page, CARD_A)).toBeVisible();
+    await raiseFromThread(page);
     await pageFrame(page, CARD_A)
       .locator("body")
       .evaluate(() => window.scrollTo(0, 600));
@@ -1623,6 +1668,29 @@ test.describe("on a phone", () => {
     await expect(raisedCard(page, CARD_A)).toHaveCount(0);
     await expectCardTotalHeight(page, 240);
     await expect.poll(async () => (await pageState(page)).scrolled).toBe(0);
+  });
+
+  test("zooming a slightly too-tall page out makes its preview's controls usable", async ({
+    page,
+  }) => {
+    await openAt(page, `${fixture("chat-artifact-card")}?controls`);
+    await bringIntoView(page, CARD_A);
+    const height = await previewA(page).frame.evaluate(
+      (element) => element.clientHeight,
+    );
+    await setPageRootHeight(page, `${String(Math.ceil(height * 1.1))}px`);
+    await expectCutFrame(page);
+    await raiseFromThread(page);
+    const raised = raisedCard(page, CARD_A);
+    await raised.getByRole("button", { name: "More actions" }).tap();
+    await page.getByRole("menuitem", { name: "Zoom out" }).tap();
+    // The menu stays open for the next step.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+
+    await closeCard(page, CARD_A);
+
+    await openMoreAfterUncut(page);
   });
 
   test("a phone preview's Open button stays at the transcript's top until the preview ends", async ({
