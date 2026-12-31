@@ -10,12 +10,6 @@ function findSubcommand(parent: Command, name: string): Command | null {
 }
 
 describe("link-phone registration", () => {
-  it("registers `link-phone` alongside the other auth commands", () => {
-    const program = buildProgram();
-    const cmd = findSubcommand(program, "link-phone");
-    expect(cmd, "expected `link-phone` to be registered").not.toBeNull();
-  });
-
   it("carries --no-qr and the shared runner flags", () => {
     const program = buildProgram();
     const cmd = findSubcommand(program, "link-phone");

@@ -28,14 +28,11 @@ import {
 } from "./sweep-host-row-observer";
 
 /**
- * The host as a CONTROL inside the confirmation - the whole of what replaced
- * the standalone "which host?" step.
- *
  * These cases drive the REAL dialog, because every claim here is about the two
  * halves being one surface: the chip names the machine the census in front of
  * it was taken on, switching it re-proves against the other machine's client,
- * and only visible, dialable alternatives can ask for worktree counts. The flow's own latch and its fallbacks are asserted
- * separately, against a captured dialog, in `sweep-worktrees-flow.test.tsx`.
+ * and only visible, dialable alternatives can ask for worktree counts.
+ * `sweep-worktrees-flow.test.tsx` tests the flow's latch and fallbacks.
  *
  * Everything is asserted against the client's HOST ID rather than against
  * copy: "the census moved" means the candidates query ran on the other
@@ -323,11 +320,6 @@ function sweepRow(worktreePath: string): EpicSweepWorktreeRow {
   };
 }
 
-/**
- * Built through a typed factory rather than a cast, matching
- * `landing-placement.test.ts`: the ban on `as any` / `as unknown` applies in
- * tests too.
- */
 function clientAddressing(hostId: string): HostClient<HostRpcRegistry> {
   const client: Pick<HostClient<HostRpcRegistry>, "getActiveHostId"> = {
     getActiveHostId: () => hostId,

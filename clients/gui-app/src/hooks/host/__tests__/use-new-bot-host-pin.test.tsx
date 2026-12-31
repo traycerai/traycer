@@ -79,7 +79,6 @@ function requireAnswer(): NewBotHostAnswer {
   return mocks.answer.current;
 }
 
-/** The rule's answer with `ready` computers listed, `last` the person's last, and `read` or not. */
 function rule(
   ready: readonly string[],
   more: {

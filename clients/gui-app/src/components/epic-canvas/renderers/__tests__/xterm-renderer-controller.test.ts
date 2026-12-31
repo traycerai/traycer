@@ -112,7 +112,6 @@ afterEach(() => {
 
 describe("createXtermRendererController", () => {
   it("reattach after grace loads a new canvas addon and refreshes all rows", () => {
-    // Invariant 1: Reattach paints with the canvas renderer.
     vi.useFakeTimers();
     const { controller, loadCanvasAddon, refreshAllRows } =
       createTrackedController(null);
@@ -142,7 +141,6 @@ describe("createXtermRendererController", () => {
   });
 
   it("unpresented engine holds no canvas addon or canvas DOM after the grace", () => {
-    // Invariant 2: Unpresented engines hold no canvas.
     vi.useFakeTimers();
     const container = document.createElement("div");
     const { controller } = createTrackedController(container);
@@ -164,7 +162,6 @@ describe("createXtermRendererController", () => {
   });
 
   it("a flicker inside the grace keeps the same canvas addon and does not load another", () => {
-    // Invariant 3: A flicker within the grace costs nothing.
     vi.useFakeTimers();
     const { controller, loadCanvasAddon, refreshAllRows } =
       createTrackedController(null);
@@ -191,7 +188,6 @@ describe("createXtermRendererController", () => {
   });
 
   it("overlapping presented mounts keep the canvas live after one presented release", () => {
-    // Invariant 4: Overlapping mounts do not flip the state.
     vi.useFakeTimers();
     const instanceId = "overlap-instance";
     const entry = acquireXtermHost(instanceId, makeCanvasHostEntry);
@@ -220,7 +216,6 @@ describe("createXtermRendererController", () => {
   });
 
   it("dispose is idempotent while a grace timer is pending and the timer is a no-op", () => {
-    // Invariant 6: Disposal is idempotent under teardown.
     vi.useFakeTimers();
     const fake = createFakeCanvasAddon(null);
     const loadCanvasAddon = vi.fn((): CanvasAddon | null => fake.addon);

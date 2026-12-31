@@ -2087,7 +2087,6 @@ describe("sandboxShapeAndCostLine", () => {
     expect(line).toBe(
       "Linux · 2 vCPU · 4 GB · $0.12 an hour while awake · created by Planner for Sandbox setup",
     );
-    expect(line).not.toContain("paid by");
     expect(
       sandboxShapeAndCostLine(
         sandboxSummaryFixture({
@@ -2351,7 +2350,6 @@ describe("team credits in the shape and cost line", () => {
 
   it("names the team's credits whether another member paid last or no payer is named", () => {
     expect(sandboxShapeAndCostLine(summary, team)).toBe(CREDITS);
-    expect(sandboxShapeAndCostLine(summary, team)).not.toContain("paid by");
     expect(sandboxShapeAndCostLine({ ...summary, wakePayer: null }, team)).toBe(
       CREDITS,
     );
@@ -2370,16 +2368,12 @@ describe("team credits in the shape and cost line", () => {
       wakePayer: { userId: "payer", displayName: null },
     };
     expect(sandboxShapeAndCostLine(unnamed, team)).toBe(CREDITS);
-    expect(sandboxShapeAndCostLine(unnamed, team)).not.toContain("a member");
     expect(
       sandboxShapeAndCostLine({ ...unnamed, state: "suspended" }, team),
     ).toBe(CREDITS);
     expect(
       sandboxShapeAndCostLine({ ...unnamed, state: "stopped" }, team),
     ).not.toContain("waking it makes you the payer");
-    expect(sandboxShapeAndCostLine({ ...unnamed, state: "awake" }, team)).toBe(
-      CREDITS,
-    );
   });
   it("keeps team credits on frozen rows and preserves personal credits", () => {
     expect(
@@ -2609,10 +2603,9 @@ describe("sandbox times across a time-zone change", () => {
   it("reads a time in the offset its own day has, when 1 January and 1 July share another", () => {
     const at = Date.UTC(2026, 5, 15, 12, 0);
     vi.stubEnv("TZ", "UTC");
-    const shown = new Date(at).getTime();
     vi.spyOn(Date.prototype, "getTimezoneOffset").mockImplementation(
       function offset(this: Date): number {
-        return this.getTime() === shown ? -330 : 0;
+        return this.getTime() === at ? -330 : 0;
       },
     );
     expect(formatSandboxTime(at)).toBe("17:30");

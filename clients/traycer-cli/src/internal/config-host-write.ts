@@ -29,15 +29,10 @@ type ConfigWriteMethod =
   | "config.env.delete";
 
 /**
- * Null selects the existing file road, only before any request is sent.
- * `signIn`: the sign-in to ask the host under; null only where the machine's
- * own is managed.
- *
- * A machine whose sign-in is managed holds no person's: its running host takes
- * the save through the managed door, agent commands included, and this never
- * answers null, so nothing is written to the file. No host running, a host
- * whose door does not take the method, or its refusal is the command's error.
- * A marker that cannot be read is refused the same way, never the file.
+ * A null result permits file fallback only before dispatch. A null sign-in
+ * is accepted only on managed machines, which must write through their host
+ * even for agents. There, a missing host, unsupported method or refusal fails
+ * the command. An unreadable managed marker also forbids file fallback.
  */
 export async function writeConfigViaRunningHost<
   Method extends ConfigWriteMethod,
@@ -81,13 +76,9 @@ async function readViaManagedHost<T>(
 }
 
 /**
- * Hands a save authn accepted in `environmentId` to this computer's running
- * host, under `signIn`, and returns once that host has read it, so the next
- * terminal or agent it starts has the save. From any session, Desktop's and
- * an agent's included: the host serves its own copy of the environment, which
- * no shared file stands in for. With no host running, an older host, a host
- * that cannot read now, or any failure or timeout of the call, it returns as
- * if nothing were asked: the save stands and the host's bell brings it.
+ * After authn accepts a save, wait for the host to refresh its own copy
+ * for the next spawn, even from Desktop or an agent. The shared file cannot
+ * supply it. Failure or timeout leaves the save intact for the host’s bell.
  */
 export async function handSaveToRunningHost(
   signIn: HostAuth,
@@ -100,11 +91,7 @@ export async function handSaveToRunningHost(
   }
 }
 
-/**
- * The variables the running host has in force, asked under `signIn` (null: a
- * managed machine's door), or null when no host answers
- * (`readFromRunningHost`).
- */
+/** Null sign-in uses the managed door. A null result permits fallback. */
 export async function listEnvViaRunningHost(
   signIn: HostAuth | null,
 ): Promise<ResponseOfMethod<HostRpcRegistry, "config.env.list"> | null> {
@@ -115,11 +102,7 @@ export async function listEnvViaRunningHost(
   );
 }
 
-/**
- * The shell selection the running host has in force, asked under `signIn`
- * (null: a managed machine's door), or null when no host answers
- * (`readFromRunningHost`).
- */
+/** Null sign-in uses the managed door. A null result permits fallback. */
 export async function getShellViaRunningHost(
   signIn: HostAuth | null,
 ): Promise<ResponseOfMethod<HostRpcRegistry, "config.shell.get"> | null> {

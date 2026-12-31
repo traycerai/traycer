@@ -21,13 +21,10 @@ import {
 import { hostListResultForOwner } from "./browser-sessions-stream-fixture";
 
 /**
- * Main resolves a host id itself (H10 ruling 1).
- *
- * The renderer passes an ID and nothing else, because a directory row carries
- * the host's static Noise key: a renderer-supplied row would let a compromised
- * renderer aim main's jar stream at a host it controls, which is the whole
- * ticket. These pin that the resolution happens here, off main's own local-host
- * snapshot and main's own bearer.
+ * The renderer supplies only the host ID. Main uses its local snapshot
+ * and fetches remote rows with its own bearer. A remote row supplies the
+ * static Noise key, so a renderer-supplied row could redirect the cookie
+ * jar stream to a host the renderer controls.
  */
 
 vi.mock("../../app/logger", () => ({

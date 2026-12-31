@@ -260,8 +260,6 @@ describe("<CommandPalette />", () => {
   });
 
   it("the global palette never shows the in-pane opener categories", async () => {
-    // The opener now renders inline in empty panes (pane-opener.tsx), never in
-    // the modal ⌘K palette.
     render(wrap(<div>app</div>));
     act(() => {
       useCommandPaletteStore.getState().setOpen(true);

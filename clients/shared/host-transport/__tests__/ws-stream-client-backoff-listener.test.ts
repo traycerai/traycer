@@ -8,11 +8,6 @@ import {
 import { signalsBackoff, type IStreamSession } from "../i-stream-session";
 import type { WsStreamClient } from "../ws-stream-client";
 
-/**
- * A listener told of a backoff is the caller's code. One that throws must not
- * stop the stream's reconnect, nor keep the listeners after it from hearing.
- */
-
 const WAIT = { timeout: 2_000, interval: 10 };
 
 describe("a backoff listener that throws", () => {

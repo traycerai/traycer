@@ -246,7 +246,6 @@ describe("a move through a path an earlier move from this device changes", () =>
     });
     const commandsBefore = seam.worker.view().writeCommands?.length;
 
-    // The same path in the other direction, begun and admitted behind both.
     await expect(
       seam.handle.store.getState().enqueueWriteCommand({
         kind: "reparent-artifact",

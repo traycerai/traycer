@@ -126,8 +126,6 @@ export interface EpicSidebarColumnProps {
   readonly side: EdgeSide;
 }
 
-// Draws for its own props only. Its live inputs, a task switch's among them, use
-// context or component-owned store subscriptions, which update through the memo.
 export const EpicSidebarColumn = memo(function EpicSidebarColumn(
   props: EpicSidebarColumnProps,
 ): ReactNode {
@@ -325,12 +323,6 @@ function ColumnRail(props: {
   );
 }
 
-/**
- * The row at the top of the column, over the rail: the task's chip and title,
- * then the buttons chosen for it and the task's menu once its session is open.
- * The column collapses to its strip of icons from the lit rail icon, its
- * shortcut or the palette.
- */
 function ColumnTaskHeader(props: {
   readonly epicId: string;
   readonly tabId: string;

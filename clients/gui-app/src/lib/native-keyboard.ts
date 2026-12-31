@@ -5,15 +5,9 @@
  * imports Capacitor, and in a plain browser tab (or on desktop) the state
  * simply never leaves its closed default.
  *
- * Why this exists: the mobile app runs the keyboard in overlay mode
- * (`resize: none`), so the webview is never resized for it and the
- * visualViewport-derived inset (`useVirtualKeyboardInset`) measures 0 the whole
- * time the keyboard is up. Anything that needs "is the keyboard open?" as a fact -
- * the terminal key bar dropping its home-indicator padding, the terminal
- * deferring its PTY re-grid until the show/hide transition settles - was
- * reading a signal that could never fire. The plugin events are the only
- * authoritative source in that mode, and they arrive BEFORE the animation
- * starts, which the measured inset never could.
+ * On iOS the keyboard overlays the webview, so visualViewport reports no inset.
+ * Will-show precedes animation so the terminal can adjust home-indicator
+ * padding and defer PTY resizing until transitions settle.
  *
  * The shell publishes the keyboard's physical height separately from its
  * layout inset: Android resizes the webview, while iOS subtracts the inset
@@ -114,12 +108,8 @@ export function runWhenNativeKeyboardSettled(fn: () => void): () => void {
  * written; nor is it in a browser or on desktop. An unset or unparsable value
  * reads 0.
  *
- * The inline style is read rather than the computed one because the bridge is
- * its only writer, and it keeps this a plain attribute read with no style
- * resolution. The value changes exactly when the state above does, so
- * `subscribeNativeKeyboardState` is the change signal for it. It moves at the
- * will- events, so for the length of a hide animation it reads 0 while the
- * keyboard is still sliding away - the same as the layout does.
+ * Read the bridge's inline value to skip style resolution. It can reach
+ * zero before hiding ends. Subscribe via subscribeNativeKeyboardState.
  */
 export function readNativeKeyboardInsetPx(): number {
   if (typeof document === "undefined") return 0;

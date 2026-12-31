@@ -71,20 +71,17 @@ describe("effectiveWorktreeIntent", () => {
     expect(result).toEqual(seedIntent);
   });
 
-  it("synthesizes a local entry AND stamps it primary for a non-git folder with no staged entry - the finding-1 regression", () => {
+  it("synthesizes a local entry AND stamps it primary for a non-git folder with no staged entry", () => {
     // Two folders seeded: a git folder (auto-staged as a worktree entry) and
     // a non-git folder (never auto-staged - non-git folders can't fork a
     // worktree). "Set as primary" switches to the NON-GIT folder.
     const ws = workspace({
       folders: [GIT_FOLDER, NON_GIT_FOLDER],
-      // The user just switched primary to the non-git folder.
       primaryPath: NON_GIT_FOLDER.path,
     });
     const seedIntent: WorktreeIntent = {
       entries: [stagedWorktreeEntry(GIT_FOLDER.path, true)],
     };
-    // Only the git folder ever reached the staging store (auto-seed effect
-    // only stages git folders); the non-git folder has NO staged entry.
     const stagedIntent: WorktreeIntent = {
       entries: [stagedWorktreeEntry(GIT_FOLDER.path, true)],
     };
@@ -95,13 +92,10 @@ describe("effectiveWorktreeIntent", () => {
       stagedIntent,
     });
 
-    expect(result).not.toBeNull();
     const primaries = result?.entries.filter((e) => e.isPrimary) ?? [];
-    // Exactly one primary - the non-git folder - never zero.
     expect(primaries).toHaveLength(1);
     expect(primaries[0]?.workspacePath).toBe(NON_GIT_FOLDER.path);
     expect(primaries[0]?.kind).toBe("local");
-    // The git folder is demoted but still present (never dropped).
     const gitEntry = result?.entries.find(
       (e) => e.workspacePath === GIT_FOLDER.path,
     );

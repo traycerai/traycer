@@ -565,7 +565,6 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
       });
       await expect(page.locator(PILL)).toHaveAttribute("data-words-shown", "");
 
-      // Exact repro from the review: wide -> the threshold -> one under.
       await page.evaluate(() => {
         window.__lowerDock?.set({ pane: 638 });
       });

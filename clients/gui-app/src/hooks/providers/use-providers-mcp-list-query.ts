@@ -45,7 +45,6 @@ export function useProvidersMcpList(args: {
     "providers.list",
     McpListData
   >({
-    // Semantic suffix: independent of deleted providers.mcpList method name.
     cacheKeyIdentity: ["providers", "native", "mcp"],
     client,
     method: "providers.list",

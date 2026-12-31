@@ -1,5 +1,5 @@
 /**
- * Shared fixtures for the #4406 placement and canvas tests: real canvas store,
+ * Shared fixtures for the placement and canvas tests: real canvas store,
  * real expectation module, one task with two tabs and a held entry for B.
  */
 import { vi } from "vitest";
@@ -101,7 +101,6 @@ export function tokenAt(address: ChatOpenAddress): string {
   return entry.token;
 }
 
-/** Files B's entry, pending or checked, and returns its token. */
 export function fileB(checked: boolean): string {
   const token = fileAt(ADDRESS);
   if (checked) markChatOpenExpectationChecked(ADDRESS, token);

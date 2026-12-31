@@ -435,9 +435,7 @@ function prepareStagedPress(
 } | null {
   const anchor = terminalRequestAnchor(surfaceKey, picked);
   // A task tab's picker sends its terminal with the task; a draft's goes
-  // before any task exists. A run without them keeps no saved request: main's
-  // picker and mobile dialog tests drive a tab's run with no task and no Web
-  // Locks, and their expectations hold.
+  // before any task exists. Other runs keep no saved terminal request.
   const ownRun = isTaskTerminalSurface(surfaceKey)
     ? taskId !== null && picked.sendTaken
     : taskId === null;

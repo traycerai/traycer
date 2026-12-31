@@ -73,7 +73,6 @@ describe("MarkdownBlock memo bail during streaming", () => {
     expect(baseline).toBe(1);
 
     headingRenders = [];
-    // Stream more text into ONLY the tail block.
     rerender(
       <StreamHarness content={`${settled}Tail growing more and more`} />,
     );
@@ -81,7 +80,6 @@ describe("MarkdownBlock memo bail during streaming", () => {
     const settledRerenders = headingRenders.filter((text) =>
       text.includes("Title"),
     ).length;
-    // EXPECTATION: the settled heading block's memo bails -> 0 re-renders.
     expect(settledRerenders).toBe(0);
   });
 

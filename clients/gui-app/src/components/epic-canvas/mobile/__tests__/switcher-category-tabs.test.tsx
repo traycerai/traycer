@@ -148,11 +148,8 @@ describe("<SwitcherCategoryTabs />", () => {
     const imposedOffset = baseline.find(
       (token) =>
         modifierOf(token).includes("after:") &&
-        // The offset is a NEGATIVE utility (`-bottom-1.25`), and it has been
-        // spelled as a positive arbitrary one (`bottom-[-5px]`) before. Match
-        // either, or this positive control goes quietly dead the next time the
-        // primitive changes its mind about which spelling to use - which is
-        // the exact failure the rest of this file exists to catch.
+        // Match both -bottom-1.25 and bottom-[-5px] so the positive control
+        // survives either spelling.
         /^-?bottom-/.test(utilityOf(token)),
     );
     expect(imposedOffset).toBeDefined();

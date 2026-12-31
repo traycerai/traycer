@@ -1,9 +1,6 @@
 /**
- * Hand-written fakes for the two native-boundary slices `MobileAuthSheet`
- * depends on - the OS auth-sheet plugin and the `@capacitor/app` `appUrlOpen`
- * bridge - mirroring the plugin-mocking convention the rest of this
- * workspace's `__tests__/` use: fake at the package boundary, plain classes
- * with `vi.fn` spies, never touching real Capacitor.
+ * Fake the OS auth sheet and Capacitor's `appUrlOpen` bridge at their
+ * package boundaries so tests never call native code.
  */
 import { describe, expect, it, vi } from "vitest";
 import type { PluginListenerHandle } from "@capacitor/core";

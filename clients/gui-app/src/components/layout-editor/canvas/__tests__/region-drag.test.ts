@@ -364,7 +364,7 @@ describe("dragging a region on the canvas", () => {
 });
 
 /**
- * The eleven panels with no link and no divider.
+ * Panels without links or dividers.
  *
  * What most of these cases are about is the drag ENGINE's geometry, so they
  * use this flat list rather than the shipped rail's own stack - the "carries
@@ -466,7 +466,7 @@ describe("dragging in the sidebar rail", () => {
     // A divider the user added between Bots and Artifacts (which the drop
     // pushes to 52..88, centre 70). The same clientY:40 (32px past the
     // clientY:8 grab point) carries the divider's leading edge to 80, past
-    // Artifacts' centre and short of Files' at 110, so it settles right
+    // Artifacts' centre and short of Terminals' at 110, so it settles right
     // after Artifacts instead of before it.
     const entries: ReadonlyArray<RailEntry> = [
       ...FLAT_RAIL.slice(0, 1),

@@ -62,7 +62,6 @@ describe("<BootstrapLogDisclosure />", () => {
     cleanup();
     mountDisclosure(host);
 
-    // Still expanded on the surface that took over.
     expect(
       screen.getByTestId("local-host-loading-toggle-details").textContent,
     ).toContain("Hide details");
@@ -93,17 +92,8 @@ describe("<BootstrapLogDisclosure />", () => {
     ).not.toBeNull();
   });
 
-  /**
-   * The disclosure toggle NAMES the region it expands, in both states.
-   *
-   * `aria-expanded` alone tells assistive tech that something expanded without
-   * saying what, so the toggle also carries `aria-controls`. What that buys
-   * depends entirely on the id RESOLVING: a dangling `aria-controls` is worse
-   * than none, because it announces a control that operates nothing. The region
-   * therefore stays in the DOM under `hidden` rather than unmounting, and the
-   * closed state is the half of this that can silently rot - which is why it is
-   * asserted first and by the same lookup the browser does.
-   */
+  // Keep the closed region mounted under `hidden` so `aria-controls` resolves
+  // before the first click. `aria-expanded` alone cannot identify the region.
   it("names its region with an aria-controls that resolves both closed and open", () => {
     mountDisclosure(buildHost(new MockTraycerCli()));
 
@@ -115,23 +105,16 @@ describe("<BootstrapLogDisclosure />", () => {
     // the wrong reason and read as the same defect.
     expect(regionId).not.toBeNull();
     expect(regionId).not.toBe("");
-    // CLOSED. The state where an unmounted region would leave the id dangling.
     expect(document.getElementById(String(regionId))).not.toBeNull();
 
     fireEvent.click(toggle);
 
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    // The SAME id, still resolving: a region that remounts under a fresh id
-    // each time would satisfy a per-state lookup while breaking the reference
-    // the toggle already published.
+    // A new id on remount would break the reference already published.
     expect(toggle.getAttribute("aria-controls")).toBe(regionId);
     const region = document.getElementById(String(regionId));
-    expect(region).not.toBeNull();
-    // And it is the region that actually holds the disclosed content, not an
-    // empty node that happens to carry the id. Anchored on the "Configure
-    // shell…" action rather than the log tail: the tail arrives with the status
-    // query, so asserting through it would make this pass or fail on fetch
-    // timing instead of on the reference under test.
+    // Check the static settings action inside the region. The log tail
+    // depends on the timing of the status query.
     expect(
       region?.contains(screen.getByTestId("local-host-open-shell-settings")),
     ).toBe(true);

@@ -6,13 +6,8 @@
  * interaction from OUTSIDE, and a surface that dismisses on outside
  * interactions closes itself the moment someone picks a host — that is, the
  * picker closes the panel it exists to scope, and no host can ever be chosen.
- * The header's usage popover hit this first; the worktree pickers embed the
- * same switcher inside their own popovers and would each hit it in turn.
- *
- * So the guard is written once, keyed on a marker the switcher sets, instead of
- * each container re-deriving "was that click one of mine" from a test id it
- * happens to know about. A container that forgets it does not fail subtly: its
- * panel shuts on the first click in the list.
+ * Use the shared marker so containers can recognize the list without
+ * depending on test IDs.
  */
 export const HOST_SWITCHER_LIST_ATTRIBUTE = "data-host-switcher-list";
 

@@ -450,7 +450,6 @@ function useTerminalStagedLaunch(input: {
   };
 }
 
-/** `Launch`, or `Open terminal` while a sandbox is staged. */
 function TerminalLaunchButton(props: {
   readonly staged: boolean;
   readonly disabled: boolean;

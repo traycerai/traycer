@@ -286,7 +286,6 @@ describe("draft image writes across a Clear", () => {
     await vi.waitUntil(() => preferences.appliedClearRevision() !== null, {
       timeout: 2_000,
     });
-    // The retried open applied the clear the window lived through.
     expect(preferences.appliedClearCount()).toBe(1);
     const old = imageBytes("an image from the draft before the clear");
     await expect(early.put(old)).rejects.toBeInstanceOf(

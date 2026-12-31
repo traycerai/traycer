@@ -10,8 +10,7 @@ import {
 
 /**
  * The private channel between the migration coordinator (the CLI) and the
- * host's offline `data-maintenance` role (design: issue-718 "Offline
- * maintenance interface"). The coordinator spawns the host executable with an
+ * host's offline `data-maintenance` role. The coordinator spawns it with an
  * argument array - never shell text - and talks over the child's own stdin and
  * stdout pipes: one request frame in, any number of progress frames and
  * exactly one final frame out. There is no socket, port or HTTP endpoint.

@@ -9,10 +9,8 @@ import { createArtifactExport } from "@/lib/artifacts";
 import { unzipSync } from "fflate";
 
 /**
- * Still round-trips through a real `Y.XmlFragment` rather than handing the
- * builder its input string back: the export used to serialize the fragment
- * itself, so parsing and re-serializing here keeps these expectations pinned to
- * the same bytes that change moved OUT of the builder.
+ * Round-trip through a real Y.XmlFragment so expectations cover the bytes
+ * produced by the export serializer.
  */
 function createBody(markdown: string): string {
   const doc = new Y.Doc();
@@ -325,7 +323,6 @@ describe("createArtifactExport", () => {
     for (const path of paths) {
       expect(path.length).toBeLessThanOrEqual(200);
     }
-    // A flat export keeps its full-length stems.
     const flat = await createArtifactExport({
       artifacts: [{ ...chain[0], parentId: null }],
       format: "markdown",

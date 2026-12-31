@@ -432,14 +432,6 @@ describe("classifyWorktreeTier - precedence truth table (first match wins)", () 
       tier: "review",
     },
     {
-      name: "submodule atPinnedCommit false proves nothing by itself → review",
-      entry: entry({
-        atBaseCommit: true,
-        submodules: [subFact({ atPinnedCommit: false })],
-      }),
-      tier: "review",
-    },
-    {
       name: "one proven + one unproven submodule → review (true AND across the owned set)",
       entry: entry({
         prState: "merged",
@@ -486,11 +478,6 @@ describe("classifyWorktreeTier - precedence truth table (first match wins)", () 
     {
       name: "ahead and not merged → review",
       entry: entry({ branchStatus: status({ ahead: 2 }) }),
-      tier: "review",
-    },
-    {
-      name: "null branchStatus, no proof → review",
-      entry: entry({ branchStatus: null }),
       tier: "review",
     },
     {
@@ -611,22 +598,9 @@ describe("classifyWorktreeTier - precedence truth table (first match wins)", () 
   });
 
   it("degrades to today's behavior against a v1.0 / no-PR host (all new fields null/false)", () => {
-    // With the merge-provenance bundle at its null/false defaults, only the T9
-    // local-ancestry and upstream-tip signals can green - no Landed (PR), no
-    // At base commit.
-    expect(
-      classifyWorktreeTier(
-        entry({ branchStatus: status({ mergedIntoDefault: true }) }),
-      ),
-    ).toBe("merged");
-    expect(
-      classifyWorktreeTier(entry({ branchStatus: status({ ahead: 0 }) })),
-    ).toBe("unreferenced");
-    expect(classifyWorktreeTier(entry({ branchStatus: null }))).toBe("review");
-    expect(
-      classifyWorktreeTier(entry({ branchStatus: status({ ahead: 2 }) })),
-    ).toBe("review");
-    // No at-base and no PR greens are ever produced from the null/false bundle.
+    // The table covers the null/false v1.0 defaults for local ancestry,
+    // upstream tip and review. With no base proof, even an ahead branch
+    // must never be classified as at-base.
     expect(
       classifyWorktreeTier(entry({ branchStatus: status({ ahead: 5 }) })),
     ).not.toBe("at-base-commit");

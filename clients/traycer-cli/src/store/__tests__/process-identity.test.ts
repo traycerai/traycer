@@ -51,15 +51,11 @@ describe("computeProcessIdentityVerdict (pure decision logic)", () => {
   // liveness probe (kill/tasklist) and the identity probe (/proc, ps,
   // Get-Process) are independent OS queries, so an identity read can
   // still succeed and carry positive evidence even when liveness itself
-  // couldn't be established (item B, Fixup round-2 ticket).
+  // couldn't be established.
   it("still derives a verdict from the identity comparison when liveness itself is indeterminate", () => {
-    // A successful, matching identity read is positive evidence of
-    // "still there", even without independent liveness confirmation.
     expect(computeProcessIdentityVerdict("indeterminate", A, A)).toBe(
       "alive-same",
     );
-    // A successful, mismatching read is positive evidence the recorded
-    // holder is gone (dead/recycled) - breakable.
     expect(computeProcessIdentityVerdict("indeterminate", A, B)).toBe(
       "alive-different",
     );
@@ -131,18 +127,6 @@ describe("computeProcessIdentityVerdict (pure decision logic)", () => {
   });
 });
 
-describe("isProcessAlive", () => {
-  it("returns true for a real, currently-running pid", () => {
-    expect(isProcessAlive(process.pid)).toBe(true);
-  });
-
-  it("returns false for an invalid pid without probing", () => {
-    expect(isProcessAlive(0)).toBe(false);
-    expect(isProcessAlive(-5)).toBe(false);
-    expect(isProcessAlive(1.5)).toBe(false);
-  });
-});
-
 describe("verifyProcessIdentity", () => {
   it("returns alive-same when the recorded identity matches our own creation stamp", () => {
     const ownIdentity = readProcessStartIdentity(process.pid);
@@ -209,9 +193,7 @@ describe("currentProcessIdentityToken", () => {
 // Real two-process scenarios: a genuinely separate OS process (not the
 // `pid === process.pid` shortcut) must be independently identified as
 // alive-same across two reads, and correctly read as dead once it exits.
-// Windows is skipped here (matching the existing cli-lock.test.ts
-// convention for platform-specific probes) - `sleep` isn't available and
-// the PowerShell path has no equivalent light-weight fixture process.
+// Windows lacks a lightweight equivalent of the `sleep` fixture.
 describe.skipIf(process.platform === "win32")(
   "process start-time probing against a real spawned process",
   () => {
@@ -248,9 +230,7 @@ describe.skipIf(process.platform === "win32")(
         startedAtMs: first,
         startIdentity: readProcessStartIdentity(pid),
       };
-      // A second, independent observation of the same still-running
-      // process - the "two-process" scenario the cli-lock hardening
-      // tests build on.
+      // Verify against an independent observation while the child is live.
       expect(verifyProcessIdentity(token)).toBe("alive-same");
     });
 

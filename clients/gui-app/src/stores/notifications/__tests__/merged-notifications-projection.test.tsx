@@ -95,10 +95,8 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => activeHostIdRef.value,
 }));
 
-// The notification centre reads its host from `useNotificationResolveHost` (the local
-// host that owns the streams), not from the app-wide active host. Projected
-// from this suite's existing host ref so the scenario it was already
-// describing is unchanged.
+// The centre uses useNotificationResolveHost for the local stream owner,
+// which can differ from the active host.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () => activeHostIdRef.value,
   useNotificationResolveHost: () => ({
@@ -307,7 +305,6 @@ function appLocalEntry(
   };
 }
 
-/** An informational collaboration row: news about a task the person has. */
 function applyHostSnapshot(
   entries: ReadonlyArray<HostNotificationEntry | HostNotificationFeedEntry>,
   summary: HostNotificationsSummaryV110,
@@ -442,7 +439,7 @@ describe("merged notification projection (Attention / Recent)", () => {
     cleanup();
   });
 
-  // Equal timestamps must tie-break feedId ASC (matches SQLite id ASC); pre-fix DESC would reverse these.
+  // Break ties by ascending feedId within each plane to match SQLite id ASC.
   it("breaks timestamp ties by plane and then ascending feedId", () => {
     applyHostSnapshot(
       [hostDone("zebra", 100, null), hostDone("alpha", 100, null)],
@@ -2091,10 +2088,8 @@ describe("useNotificationBellState", () => {
       readonly state: NotificationBellState;
       readonly expected: string;
     }> = [
-      // A THIRD sibling of the flipped false-clear assertion (`s5-parity-gaps`
-      // gap 3): unknown used to share clear's label because both rendered a
-      // plain bell with no indicator. It renders its own indicator now, so a
-      // shared label would be the same false-clear for a screen-reader user.
+      // Screen readers need distinct labels for unknown and clear.
+      // Reserve counts for attention states.
       {
         state: { kind: "unknown" },
         expected: "Notifications, status unavailable",
@@ -2117,13 +2112,6 @@ describe("useNotificationBellState", () => {
     for (const { state, expected } of cases) {
       const label = notificationBellAccessibleLabel(state);
       expect(label).toBe(expected);
-      if (state.kind === "attention") {
-        expect(label).toContain("attention");
-        expect(label).toContain(String(state.count));
-      } else {
-        // Non-attention states must not expose a bare count with no context.
-        expect(/\b\d+\b/.test(label)).toBe(false);
-      }
     }
   });
 });

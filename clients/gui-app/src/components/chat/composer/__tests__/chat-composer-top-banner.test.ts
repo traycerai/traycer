@@ -12,7 +12,6 @@ describe("resolveComposerTopBannerKind", () => {
         rateLimitVisible: true,
       }),
     ).toBe("fallback");
-    // Falsification: move the fallbackVisible guard below the profileDisabled short-circuit in chat-composer-top-banner.ts and THIS assertion must go red.
     expect(
       resolveComposerTopBannerKind({
         fallbackVisible: true,

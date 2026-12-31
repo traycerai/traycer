@@ -203,12 +203,8 @@ describe("customizeSource", () => {
   });
 });
 
-/**
- * LV2-07 said a real left click on this row did nothing while Enter on the
- * same row opened a session, so the row is driven here as a POINTER rather
- * than through `item.run`: the palette mounted, the row found by its label,
- * and an ordinary `click` on it.
- */
+// Click a mounted row. Keyboard activation or a direct call to item.run
+// would miss a broken pointer handler.
 describe("the row under a mouse", () => {
   it("runs the item and closes the palette on a click", async () => {
     renderPalette();

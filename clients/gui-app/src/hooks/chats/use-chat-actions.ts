@@ -32,11 +32,6 @@ type SendChatMessageInput = SendChatSessionMessageInput;
 /**
  * Memoised stable callbacks bound to a `ChatSessionStoreHandle`.
  *
- * The chat tile previously called `handle.store.getState().X()` from
- * inside callbacks. Each call read the store fresh, which is correct,
- * but the callbacks themselves were created on every render. That was
- * harmless but spread the host-RPC surface across the renderer.
- *
  * `useChatActions(handle)` consolidates every action the tile needs into
  * a single memoised object. The actions read store state fresh on
  * invocation (via `handle.store.getState()`), so the chat-session store

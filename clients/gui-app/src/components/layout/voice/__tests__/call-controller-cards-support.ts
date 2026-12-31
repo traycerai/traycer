@@ -98,7 +98,6 @@ export function picked(
   };
 }
 
-/** The person says `words`, and the route makes `outcome` of them. */
 export async function answer(
   words: string,
   outcome: VoiceAnswerOutcome,
@@ -280,7 +279,6 @@ export async function raiseInterview(
   await settle();
 }
 
-/** Exactly the lines given to the voice so far, in order. */
 export function expectSpoken(lines: ReadonlyArray<string>): void {
   expect(appendedTexts()).toEqual(lines);
 }
@@ -294,7 +292,6 @@ export const SECRET: ChatRequest = {
   payload: { name: "API_KEY" },
 };
 
-/** A request for one field called `label`, offering `options`. */
 export function fieldCard(
   label: string,
   options: ReadonlyArray<string>,

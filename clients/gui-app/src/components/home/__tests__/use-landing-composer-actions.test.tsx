@@ -1551,12 +1551,6 @@ describe("useLandingComposerActions", () => {
     queryClient.clear();
   });
 
-  // The workspace context is read for the host active at submit; on the
-  // session-cold image path an IndexedDB await separates that read from the
-  // create, and `epic.create` dispatches to whichever host is active THEN.
-  // Creating on B with A's paths would bind the epic to a machine the user
-  // never composed against and file its remembered intent under a host that
-  // will never read it.
   it("does not trip the drift refusal when the binding flips mid-await - placement and context are both captured at submit", async () => {
     setSingleWorkspace();
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
@@ -2044,15 +2038,8 @@ describe("useLandingComposerActions", () => {
       });
     });
 
-    // Submission resolves through the THREE-LEG resolver now, not the partition
-    // alone, and that resolver CONTAINS an IndexedDB fault by design: a broken
-    // local store is precisely when the host and cloud legs matter. So a
-    // rejected read no longer aborts on the spot with a storage message - it
-    // becomes a leg-1 miss, the other two are tried, and the create is refused
-    // only when all three come back empty.
-    //
-    // What this test has always guaranteed is unchanged and is what it still
-    // asserts: the failure is NOT silent, and no epic is created behind it.
+    // A failed IndexedDB read counts as a miss so the host and cloud can still
+    // supply the bytes. Refuse creation if all three sources miss.
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledWith(
         "Couldn't attach an image.",
@@ -3843,15 +3830,6 @@ describe("useLandingComposerActions", () => {
     },
   );
 
-  /**
-   * `isPending`, the field `landing-composer.tsx`'s `isSubmitting` reads
-   * (`runtimeState.isSubmitting || actions.isPending`). These pins
-   * are on the hook that backs it, exercising the REAL
-   * `useEpicCreateForClient(target.client)` mutation this suite's harness
-   * already wires (a deferred `landingMocks.request`, not a mocked
-   * `isPending`), so a regression back to a second, uncalled observer would
-   * fail this.
-   */
   describe("the list's New task draft", () => {
     const TASK_INTRO: LandingDraftIntro = {
       kind: "task",
@@ -4674,10 +4652,8 @@ describe("useLandingComposerActions", () => {
       );
       pollMocks.pollEpicExistence.mockResolvedValue("exists");
 
-      // `gcTime: Infinity` - see the accepted-create control above: an
-      // observer-less seed under the shared `gcTime: 0` is collected the
-      // instant it is written, and reading it back would answer `undefined`
-      // whether or not the restore ran.
+      // Keep unobserved seeds alive. With zero GC time the cache can be empty
+      // even if the restore never ran.
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: Infinity } },
       });
@@ -4829,9 +4805,6 @@ describe("useLandingComposerActions", () => {
         }
         return Promise.resolve({});
       });
-      // `gcTime: Infinity` - same reason as the recovered-success control
-      // above: an observer-less seed under the shared `gcTime: 0` is
-      // collected the instant it is written.
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: Infinity } },
       });
@@ -5786,14 +5759,8 @@ function findImageNode(node: JsonContent): JsonContent | null {
 /**
  * The handoff's image node, which is HASH-ONLY by design.
  *
- * This helper used to be read as "the canonical source of the submitted
- * content". It is not, and has not been since the composer went hash-first:
- * `finalizeSubmission` builds the handoff entry from `hashOnlyContent` and the
- * wire payload from `resolvedContent`, deliberately, because the handoff is
- * PERSISTED - keeping base64 out of it is what keeps it out of `localStorage`,
- * and the hash is what lets the entry root those bytes against the image GC
- * until the resend inlines them itself. A case about re-inlined BYTES reads
- * {@link imageAttrsFromEpicCreate}; this one is for asserting the hash.
+ * Persist the hash to protect the bytes from GC without putting base64 in
+ * localStorage. Check the wire bytes with {@link imageAttrsFromEpicCreate}.
  */
 function handoffImageNode(): JsonContent {
   const handoffs = Object.values(

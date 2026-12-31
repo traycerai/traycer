@@ -254,8 +254,8 @@ function textOrNull(bytes: Uint8Array): string | null {
 
 /**
  * The name and description in `SKILL.md`'s front matter, read as the server
- * reads them: YAML between `---` lines at the top. Null when either is
- * missing or the name is not one a skill can have.
+ * reads them, as YAML between `---` lines at the top. Both fields must be
+ * nonempty strings after trimming.
  */
 function frontMatter(
   raw: string,

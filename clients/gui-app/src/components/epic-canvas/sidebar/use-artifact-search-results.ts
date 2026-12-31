@@ -60,13 +60,8 @@ export function useArtifactSearchResults(args: {
   readonly debouncedQuery: string;
 }): ArtifactSearchResults {
   const { epicId, debouncedQuery } = args;
-  // BOTH from the Epic session, and that is the point - these two were once read
-  // from two different sources (the ambient client, and the app-wide addressable
-  // id beside it) and then used together: the id keys the scope signature AND
-  // binds every opened hit's tile for life. So during a re-point - when the
-  // panel stays interactive while only the canvas goes inert - this searched one
-  // machine and opened the results as tiles bound to another. One source makes
-  // them incapable of disagreeing.
+  // Get both client and hostId from the Epic session so search scope and
+  // opened tiles stay on the same host during a switch.
   const kinds = useArtifactTypeFilter(epicId);
   const {
     client,

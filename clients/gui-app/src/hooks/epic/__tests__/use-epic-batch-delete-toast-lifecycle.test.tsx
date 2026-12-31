@@ -28,11 +28,9 @@ import type {
  * dismissed (success, error) or advanced to the worktree phase (approved
  * cleanup) from the mutation's own lifecycle.
  *
- * Real: the hook, `useHostMutation`, the `QueryClient`'s mutation cache, the
- * `progressToast` seam and the outcome emitters. Faked at their boundaries: the
- * host (a client whose `epic.batchDelete` promise the test holds and settles),
- * the router, the worktree cleanup stream, `sonner` itself, and the host-error
- * toast (which has its own suite).
+ * Hold the host's epic.batchDelete promise and fake the router, worktree
+ * stream, sonner and host-error toast. Keep the mutation cache, progress
+ * toast and outcome emitters real.
  */
 
 type ToastCall = readonly [ReactNode, ExternalToast | undefined];
@@ -361,7 +359,6 @@ describe("the delete's progress toast", () => {
       // Still the regular toast variant, so it stays closable.
       expect(options?.closeButton).toBe(true);
       expect(options?.dismissible).toBe(true);
-      // The host has been asked and has not answered.
       expect(hostRequest(0).method).toBe("epic.batchDelete");
       expect(mocks.toastDismiss).not.toHaveBeenCalled();
       expect(mocks.toastSuccess).not.toHaveBeenCalled();
@@ -458,7 +455,6 @@ describe("the delete's progress toast", () => {
       expect(orderOf(mocks.toastDismiss)).toBeLessThan(
         orderOf(mocks.toastSuccess),
       );
-      // One progress toast, never re-used for the outcome.
       expect(mocks.toastMessage).toHaveBeenCalledTimes(1);
       expect(mocks.runWorktreeCleanup).not.toHaveBeenCalled();
     });
@@ -714,7 +710,6 @@ describe("the delete's progress toast", () => {
       const [error, fallback] = mocks.toastFromHostError.mock.calls.at(0) ?? [];
       expect(error).toBeInstanceOf(HostRpcError);
       expect(fallback).toBe("Couldn't delete tasks.");
-      // No outcome toast on a failure that never reached a result.
       expect(mocks.toastSuccess).not.toHaveBeenCalled();
       expect(mocks.runWorktreeCleanup).not.toHaveBeenCalled();
     });
@@ -765,8 +760,6 @@ describe("the delete's progress toast", () => {
       });
     }
 
-    // #2546 composed with #2555: a batch of Tasks is ONE `epic.batchDelete`,
-    // so the unreachable host is answered once, for the whole batch.
     it("says the host is offline once when the one request for several Tasks never reached it", async () => {
       const view = renderBatchDelete();
       view.dispatch(deleteOf(["epic-a", "epic-b", "epic-c"], null));
@@ -895,8 +888,6 @@ describe("the delete's progress toast", () => {
       expect(mocks.runWorktreeCleanup.mock.calls.at(0)?.[1].paths).toEqual([
         "/wt/a",
       ]);
-      // The tasks are gone, the worktrees are not: nothing is dismissed or
-      // summarised yet.
       expect(mocks.toastDismiss).not.toHaveBeenCalled();
       expect(mocks.toastSuccess).not.toHaveBeenCalled();
 
@@ -997,7 +988,6 @@ describe("the delete's progress toast", () => {
         expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
       });
       expect(mocks.toastDismiss).toHaveBeenCalledWith(id);
-      // The Task deletion happened, so the plain epic outcome is what says so.
       expect(mocks.toastSuccess).toHaveBeenCalledWith("Task was deleted");
       expect(orderOf(mocks.toastDismiss)).toBeLessThan(
         orderOf(mocks.toastSuccess),
@@ -1085,8 +1075,7 @@ describe("the delete's progress toast", () => {
       expect(mocks.toastFromHostError).not.toHaveBeenCalled();
     });
 
-    // traycerai/traycer#2546: reachability alone is not the
-    // remedy when part of the selection was refused for the sign-in.
+    // Reachability alone cannot fix a sign-in refusal.
     it("names the sign-in refusal beside the unreachable host when the admitted local Task never reached it", async () => {
       useAuthStore.setState({ status: "unverified" });
       const view = renderBatchDelete();
@@ -1126,15 +1115,11 @@ describe("the delete's progress toast", () => {
         "Traycer can't reach that host right now, so nothing on it was changed.",
       );
       expect(description).toContain("couldn't confirm your sign-in");
-      // One notice: the unreachable-host line is not raised on its own too.
       expect(mocks.toastMessage).toHaveBeenCalledTimes(1);
       expect(mocks.toastFromHostError).not.toHaveBeenCalled();
     });
 
-    // traycerai/traycer thread taE6z: a generic error after the send
-    // proves nothing about the admitted Task - the host can commit the purge
-    // and then throw. Only the refused Task is said not deleted; the request's
-    // failure gets the notice it gets with nothing refused.
+    // A host can commit the purge and then throw. Only the refusal is certain.
     it("says only the refused Task was not deleted when the admitted request fails with a generic error", async () => {
       useAuthStore.setState({ status: "unverified" });
       const view = renderBatchDelete();
@@ -1183,10 +1168,7 @@ describe("the delete's progress toast", () => {
       ).not.toContain("Couldn't delete 2 tasks.");
     });
 
-    // traycerai/traycer thread taE6z: the admitted request was sent and its
-    // answer lost. The refused ids were never sent, the admitted one may or
-    // may not have been deleted: two notices, each true of its own ids, and
-    // neither says the whole selection failed.
+    // Separate notices distinguish unsent ids from a lost reply.
     it("says the sign-in refusal and the admitted Task's unknown outcome apart when its answer was lost", async () => {
       useAuthStore.setState({ status: "unverified" });
       const view = renderBatchDelete();
@@ -1232,7 +1214,6 @@ describe("the delete's progress toast", () => {
         "They were not deleted because Traycer couldn't confirm your sign-in. Try again once you're signed in.",
       );
       expect(mocks.toastError.mock.calls[0]?.[1]?.id).not.toBe(unknownId);
-      // Nothing says the whole selection failed.
       expect(
         JSON.stringify([
           mocks.toastError.mock.calls,

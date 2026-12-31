@@ -214,19 +214,11 @@ describe("<EpicRootDragOverlayContent />", () => {
     ).toBe("traycer-internal › traycer");
   });
 
-  /**
-   * One shared wrapper around every chip variant. Guest tiles are ordinary
-   * DOM now, so this is stacking rather than native-view occlusion, but the
-   * wrapper still has to be a single ancestor: a per-chip marker nested a
-   * second surface for the same chip, which is the shape the published-chat
-   * miss came from.
-   */
+  // Each chip needs one shared ancestor for DOM stacking. A per-chip
+  // marker would nest a second surface under the wrapper.
   describe("drag overlay wrapper", () => {
     function overlayMarker(): HTMLElement {
       const markers = screen.getAllByTestId("drag-overlay-marker");
-      // Exactly one: a per-chip marker re-added under this wrapper would nest a
-      // second occlusion surface for the same chip, which is the shape the
-      // published-chat miss came from.
       expect(markers.length).toBe(1);
       return markers[0];
     }
@@ -275,8 +267,6 @@ describe("<EpicRootDragOverlayContent />", () => {
       view: { collapsedFileKeys: [] },
     };
 
-    // Every chip variant that renders its tile's `name`, published-chat first:
-    // that is the one the per-chip markers missed.
     const namedTileVariants: NonNodeTileRefs = {
       "chat-draft": {
         type: "chat-draft",

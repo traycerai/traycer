@@ -137,7 +137,6 @@ export function signInRejectedCliError(_rejection: SignInRejection): CliError {
   return storedCredentialRejectedCliError();
 }
 
-/** What a command says when the gate ends it. */
 export function refusalEndingCliError(ending: CliRefusalEnding): CliError {
   return ending.kind === "sign-in-rejected"
     ? signInRejectedCliError(ending.rejection)
@@ -157,7 +156,6 @@ export function hostTokenFailureCliError(failure: CliHostRefusal): CliError {
         details: null,
         exitCode: 1,
       });
-    // No sign-in is held: this machine is signed out in fact.
     case "no-sign-in":
       return signedOutCliError();
     // The stored sign-in was replaced while this command ran: someone may

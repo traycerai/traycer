@@ -60,7 +60,6 @@ const EPIC_ID = "epic-share-dialog";
 const ARTIFACT_ID = "artifact-1";
 const WARNING = /People you share with can see every version/;
 
-/** The request that changes only what `fields` names. */
 function change(
   fields: Partial<UpdateArtifactShareRequest>,
 ): UpdateArtifactShareRequest {
@@ -128,7 +127,6 @@ function openDialog(input: {
   };
 }
 
-/** The dialog over a server that keeps the sharing, starting from `initial`. */
 function openServedDialog(
   initial: Parameters<typeof createArtifactShareServer>[0],
 ) {

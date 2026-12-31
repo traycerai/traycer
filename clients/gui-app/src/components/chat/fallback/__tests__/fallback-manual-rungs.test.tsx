@@ -48,30 +48,17 @@ const harness = vi.hoisted(() => {
   // The published confirmed actions, in order. The announcer reads this slot
   // for real; here it is a recorder so a case can assert what was published.
   const publishedActions: unknown[] = [];
-  // Same idea for MF11's unattended-outcome channel: `useFallbackRunManualRung`
-  // reaches `publishUnattended` through the reporting object built from this
-  // slice's own `usePublishUnattendedFallbackOutcome`, which in turn resolves
-  // through `useExistingChatSessionHandle` -> `handle.store.getState()`. A
-  // slice omitting this member fails the same way the comment below warns
-  // about for `publishConfirmedManualFallbackAction`: a production stack trace
-  // inside `use-unattended-fallback-outcome.ts` wearing a fixture gap.
+  // `usePublishUnattendedFallbackOutcome` reads the publisher from
+  // `handle.store.getState()`. An incomplete slice fails inside the hook.
   const publishedUnattended: unknown[] = [];
-  // `publishConfirmedManualFallbackAction` is part of the slice, not an extra
-  // on the double: the component reaches it through
-  // `handle.store.getState()`, so a slice that omits it fails as
-  // "publishConfirmedManualFallbackAction is not a function" thrown INSIDE
-  // `use-confirmed-manual-action.ts` - a fixture gap wearing a production
-  // stack trace, which is the same class as the under-modelled `onSuccess`
-  // below.
+  // `use-confirmed-manual-action.ts` also reads its publisher from
+  // `handle.store.getState()`, so the action belongs on the slice.
   //
   // `access` and `connectionStatus` are the chat's ACT CAPABILITY, and they
   // are part of the slice for the same reason the two publishers are: the
   // component reaches them through `handle.store`, so a slice that omitted
   // them would answer `undefined` and silently disable every affordance in
-  // this file - a fixture gap that reads as "the feature is broken" rather
-  // than "the double is short". The default is the state every case here
-  // assumed before the gate existed: this user owns the chat and its stream is
-  // up. The two cases where it is not are pinned explicitly below.
+  // this file. Default to permission to act and an open stream.
   type Slice = {
     lastFailedAttempt: LastFailedAttempt | undefined;
     access: { readonly canAct: boolean } | null;
@@ -99,8 +86,7 @@ const harness = vi.hoisted(() => {
     getInitialState: (): Slice => initialSlice(),
     // MERGES, because zustand's `setState` merges shallowly and the call sites
     // here pass only `{ lastFailedAttempt }`. A replacing double would drop
-    // the action above on the first `setState` and reintroduce exactly the
-    // failure this slice was widened to fix - silently, one call later.
+    // the publisher actions on the first `setState`.
     setState: (next: Partial<Slice>): Slice => {
       state = { ...state, ...next };
       for (const listener of listeners) {
@@ -122,10 +108,8 @@ const harness = vi.hoisted(() => {
   });
   return {
     mutate: vi.fn(),
-    // `useIsMutatingOf`'s answer, and the filters it was asked with.
     mutating: 0,
     mutatingArgs: new Array<unknown>(),
-    // Every props object the stubbed chooser rendered with, newest last.
     pickerProps: [] as ComponentProps<typeof RoutingDestinationPicker>[],
     openSettings: vi.fn(),
     toast: vi.fn(),
@@ -287,20 +271,14 @@ vi.mock("@/hooks/host/use-host-scoped-mutation", () => ({
       ) => {
         harness.mutate(vars);
         setState({ isPending: true, variables: vars });
-        // TanStack runs the hook-level onSuccess in addition to the per-call
-        // one. The refusal note (per-call) and the announcer hand-off (hook-level) both depend on firing.
+        // Model both TanStack callbacks. The hook records the card's refusal
+        // or hands it to the announcer. The chooser can answer per call.
         //
         // BOTH receive `vars` as the second argument, because that is TanStack's
         // real signature - `onSuccess(data, variables, context)` - and the
         // hook-level handler reads it: the confirmed-action record is built from
         // `variables.rung` / `.userMessageId` / `.turnId` / `.target`, which the
-        // response does not carry. Passing only `result` here modelled the
-        // callback too narrowly, and the omission was invisible for as long as
-        // nothing read the second parameter; the moment the record landed it
-        // surfaced as `TypeError: Cannot read properties of undefined (reading
-        // 'rung')` thrown INSIDE `use-fallback-actions.ts`, which reads as a
-        // production bug rather than a fixture gap. Model the full signature even
-        // where a parameter is currently unread.
+        // response does not carry. Keep passing variables to both callbacks.
         const deliver = (result: MockRungResponse): void => {
           setState({ isPending: false, variables: undefined });
           if (args.onSuccess !== undefined) {
@@ -438,7 +416,6 @@ function seedActCapability(input: {
   });
 }
 
-/** Narrows a queried control to the element whose `disabled` is the answer. */
 function buttonNamed(name: string): HTMLButtonElement {
   const element = screen.getByRole("button", { name });
   if (!(element instanceof HTMLButtonElement)) {
@@ -544,7 +521,6 @@ describe("FallbackManualRungActions", () => {
     const text = row.parentElement?.textContent ?? "";
     expect(text).not.toMatch(BANNED_VOCABULARY);
     expect(text).not.toContain("rate_limit");
-    // The retired text-link entry into settings is gone from this card.
     expect(screen.queryByRole("button", { name: "Model routing" })).toBeNull();
   });
 
@@ -609,9 +585,6 @@ describe("FallbackManualRungActions", () => {
       }),
     );
     renderActions(TURN_ID);
-    // Falsification: `formatWaitTime` always returning `formatClockTime` -
-    // this button is never found, since its name still carries the bare
-    // clock time instead of the weekday-qualified form.
     expect(
       screen.getByRole("button", {
         name: `Wait until ${formatResetDateTime(farResetsAt)}`,
@@ -799,7 +772,6 @@ describe("FallbackManualRungActions", () => {
     fireEvent.click(retry);
     expect(harness.mutate).not.toHaveBeenCalled();
 
-    // And it comes back on its own when the stream does.
     act(() => {
       seedActCapability({ canAct: true, connectionStatus: "open" });
     });
@@ -829,9 +801,7 @@ describe("FallbackManualRungActions", () => {
     expect(harness.mutate).not.toHaveBeenCalled();
   });
 
-  // Clutter cuts, 2026-09-27: the card's explanation block renders ONLY the
-  // beyond-cap sentence. Every other disposition leaves the whole card's text
-  // free of any sentence about resets or waiting.
+  // Only `beyond_cap` explains a missing Wait button on the card.
   it.each([
     { waitDisposition: "eligible", resetsAt: RESETS_AT },
     { waitDisposition: "checking", resetsAt: undefined },
@@ -852,7 +822,6 @@ describe("FallbackManualRungActions", () => {
       );
       const { container } = renderActions(TURN_ID);
       const text = container.textContent;
-      // The card is its buttons and the empty refusal region, nothing else.
       expect(text).toBe("Switch to…Retry");
       expect(text).not.toContain("resets");
       expect(text).not.toContain("nothing to wait for");
@@ -861,9 +830,8 @@ describe("FallbackManualRungActions", () => {
     },
   );
 
-  // `checking` renders nothing (clutter cuts, 2026-09-27); `beyond_cap` is the
-  // one disposition with a standing sentence, pinned below. Both are literal,
-  // neither derived from `describeWaitDisposition`.
+  // Check literal text independently of `describeWaitDisposition`. The
+  // `beyond_cap` case below is the positive control.
   it("renders no sentence while a reset probe is in flight", () => {
     seedAttempt(
       positiveAttempt({
@@ -876,12 +844,9 @@ describe("FallbackManualRungActions", () => {
       }),
     );
     renderActions(TURN_ID);
-    // Falsification: make the `checking` arm of `describeWaitDisposition`
-    // return any sentence and the card text below picks it up.
     const retry = screen.getByRole("button", { name: "Retry" });
     const text = retry.parentElement?.parentElement?.textContent ?? "";
     expect(text).not.toContain("Checking when this limit resets");
-    // The card's only content is its buttons and the empty refusal region.
     expect(text).toBe("Retry");
   });
 
@@ -897,13 +862,9 @@ describe("FallbackManualRungActions", () => {
       }),
     );
     const { unmount, container } = renderActions(TURN_ID);
-    // Falsification: swap the `resetsAtLabel === null` branches in
-    // `describeWaitDisposition`'s `beyond_cap` arm - this goes red for a
-    // failure with no verified reset time in hand.
     expect(
       screen.getByText("This limit resets later than Traycer is set to wait."),
     ).toBeDefined();
-    // Exactly that one sentence: nothing else about resets or waiting.
     expect(container.textContent).toBe(
       "This limit resets later than Traycer is set to wait.Retry",
     );
@@ -944,8 +905,6 @@ describe("FallbackManualRungActions", () => {
     );
     renderActions(TURN_ID);
     const resetsAtLabel = formatResetDateTime(farResetsAt);
-    // Falsification: `formatWaitTime` always returning `formatClockTime` -
-    // this reads the bare clock time instead of the weekday-qualified form.
     expect(
       screen.getByText(
         `This limit resets at ${resetsAtLabel} — longer than Traycer is set to wait.`,
@@ -953,10 +912,6 @@ describe("FallbackManualRungActions", () => {
     ).toBeDefined();
   });
 
-  // The no-reset sentence is the answer to a pressed Wait and appears nowhere
-  // else: pressing Wait and being refused with `no_verified_reset` writes it
-  // into the refusal note, exactly once, and the rest of the card stays free
-  // of it.
   it("writes the provider sentence only into the refusal note when Wait is refused with no_verified_reset", () => {
     const sentence =
       "The provider hasn't said when this limit resets, so there's nothing to wait for.";
@@ -975,7 +930,6 @@ describe("FallbackManualRungActions", () => {
       detail: { kind: "no_verified_reset", label: "x", retryable: false },
     };
     const { container } = renderActions(TURN_ID);
-    // Before the press: nowhere on the card.
     expect(container.textContent).not.toContain("hasn't said");
     fireEvent.click(
       screen.getByRole("button", {
@@ -994,12 +948,8 @@ describe("FallbackManualRungActions", () => {
     expect(harness.toast).not.toHaveBeenCalled();
   });
 
-  // `attempt_unavailable` now returns `null` from `describeWaitDisposition`
-  // (see that module: the withdrawn sentence claimed no cause and named no
-  // remedy, so the honest copy is none) - the row renders no wait sentence at
-  // all, silently. Retry still has to stay enabled and clickable beside that
-  // silence: this is the control that would catch a regression back to a
-  // sentence claiming something false about the account the message ran on.
+  // `attempt_unavailable` establishes no cause or remedy. Avoid guessing
+  // which account ran the message, and keep Retry usable.
   it("renders no wait sentence for attempt_unavailable, and keeps Retry enabled beside its absence", () => {
     seedAttempt(
       positiveAttempt({
@@ -1012,9 +962,6 @@ describe("FallbackManualRungActions", () => {
       }),
     );
     renderActions(TURN_ID);
-    // Falsification: revert the `attempt_unavailable` arm of
-    // `describeWaitDisposition` to return a sentence instead of `null` - this
-    // assertion must go red.
     expect(
       screen.queryByText("Waiting isn't available for this message."),
     ).toBeNull();
@@ -1037,14 +984,11 @@ describe("FallbackManualRungActions", () => {
       }),
     );
     renderActions(TURN_ID);
-    // Falsification: drop the rungs.includes(...) guards and render the buttons unconditionally — this assertion must go red.
     expect(screen.queryByTestId("failed-turn-actions")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Switch to…" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Wait until/ })).toBeNull();
-    // The "Model routing" text link was retired from the card: the settings
-    // entry is the routing card's gear, and an action-less failed row is not a
-    // place to bring it back.
+    // Settings belong on the routing card's gear.
     expect(screen.queryByRole("button", { name: "Model routing" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Model routing" })).toBeNull();
   });
@@ -1052,7 +996,6 @@ describe("FallbackManualRungActions", () => {
   it("renders nothing when lastFailedAttempt is undefined", () => {
     seedAttempt(undefined);
     renderActions(TURN_ID);
-    // Falsification: delete the if (attempt === undefined) return null line — this assertion must go red.
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Switch to…" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Model routing" })).toBeNull();
@@ -1070,7 +1013,6 @@ describe("FallbackManualRungActions", () => {
       }),
     );
     renderActions("turn-b");
-    // Falsification: remove the attempt.turnId !== turnId guard — this assertion must go red.
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 
     cleanup();
@@ -1089,7 +1031,6 @@ describe("FallbackManualRungActions", () => {
     act(() => {
       harness.store.setState({ lastFailedAttempt: undefined });
     });
-    // Falsification: make the hook remember its last non-undefined value — this assertion must go red.
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
@@ -1105,8 +1046,6 @@ describe("FallbackManualRungActions", () => {
       }),
     );
     renderActions(TURN_ID);
-    // Falsification: reinstate an auth early return - no button renders and
-    // this goes red. Make `switchLeads` true for auth - the order flips.
     const buttons = screen.getAllByRole("button", {
       name: /^(Retry|Switch to…|Wait until )/,
     });
@@ -1167,17 +1106,12 @@ describe("FallbackManualRungActions", () => {
       }),
     );
     renderActions(TURN_ID);
-    // Falsification: change waitUntilLabel to gate on resetsAt alone — this assertion must go red.
     expect(screen.queryByRole("button", { name: /Wait until/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Retry" })).toBeDefined();
   });
 
-  // The manual retry had no feedback of its own between the click and the
-  // next frame - `disabled` was the only signal, and it read identically to
-  // every other rung's mutation being in flight. `ManualRetryButton` now
-  // carries its OWN inline spinner, driven by `retryInFlight` - `isPending`
-  // AND `variables.rung === "retry"` - so a Switch pick in flight does not
-  // light up a Retry button that never fired.
+  // A pending manual action disables Retry. Only a Retry press should
+  // show its spinner. Wait shares its mutation and Switch uses the picker.
   it("shows the inline spinner on Retry only while ITS OWN mutation is in flight", () => {
     seedAttempt(
       positiveAttempt({
@@ -1193,30 +1127,24 @@ describe("FallbackManualRungActions", () => {
     renderActions(TURN_ID);
 
     const retry = buttonNamed("Retry");
-    // No spinner before the click - falsification: render `inFlight` `true`
-    // unconditionally and this goes red.
+    // Check the idle state before the press.
     expect(retry.querySelector('[aria-hidden="true"]')).toBeNull();
 
     fireEvent.click(retry);
-    // Falsification: drop the `runManualRung.variables.rung === "retry"` half
-    // of `retryInFlight` (leaving only `isPending`) - this still passes on its
-    // own, but the next assertion (a Switch in flight) would then go red.
+    // This press checks the Retry path. `isPending` alone would pass here
+    // too, since this test does not press Wait or Switch.
     expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
     expect(harness.pendingResponses).toHaveLength(1);
 
     act(() => {
       harness.pendingResponses[0]({ outcome: "applied", detail: null });
     });
-    // Delivered, not removed - the recorder only ever pushes. Clear it so the
-    // Switch below is unambiguously the NEXT entry.
+    // Delivery leaves the callback in the recorder. Clear it after use.
     harness.pendingResponses.length = 0;
     expect(retry.querySelector('[aria-hidden="true"]')).toBeNull();
   });
 
-  // F-reorder: Retry moves to AFTER the Switch… menu when the failure is
-  // `rate_limit` or `billing` AND a switch is on offer - see `switchLeads`'s
-  // own doc for why (retrying the same account for a spent quota is unlikely
-  // to help, so the useful control leads).
+  // Lead with Switch when retrying a spent quota is unlikely to help.
   it("renders Retry after Switch… for rate_limit and billing when a switch is available", () => {
     // Built literally rather than through `positiveAttempt`, whose `reason`
     // is narrowed to `"rate_limit" | "auth"` (see its own type) - `billing`
@@ -1239,9 +1167,6 @@ describe("FallbackManualRungActions", () => {
       const buttons = screen.getAllByRole("button", {
         name: /^(Retry|Switch to…)$/,
       });
-      // Falsification: delete the `switchLeads` gate around `retryButton`'s
-      // two placements in `fallback-manual-rungs.tsx` - Retry would render
-      // first regardless of `reason`, and this goes red for both reasons.
       expect(
         buttons.map((b) => b.textContent),
         reason,
@@ -1290,7 +1215,6 @@ describe("FallbackManualRungActions", () => {
     harness.mutationResult = { outcome: "applied", detail: null };
     renderActions(TURN_ID);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    // Falsification: hard-code userMessageId: "" at the call site — this assertion must go red.
     expect(harness.mutate).toHaveBeenCalledWith({
       epicId: EPIC_ID,
       chatId: CHAT_ID,
@@ -1424,11 +1348,8 @@ describe("FallbackManualRungActions", () => {
     );
     harness.mutationResult = { outcome: "rung_unavailable", detail: null };
     renderActions(TURN_ID);
-    // The live region is mounted before any refusal, and empty.
     expect(screen.getByTestId("failed-turn-refusal").textContent).toBe("");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    // Falsification: put the `toast(message)` line back in
-    // `useFallbackRunManualRung`'s hook-level onSuccess and this goes red.
     expect(harness.toast).not.toHaveBeenCalled();
     const note = screen.getByTestId("failed-turn-refusal");
     expect(note.getAttribute("role")).toBe("status");
@@ -1887,7 +1808,6 @@ describe("FallbackManualRungActions", () => {
           screen.getByTestId("failed-turn-actions"),
         ).getAllByRole("button");
         expect(buttons.map((b) => b.textContent)).toEqual(order);
-        // Exactly one default; the rest outline. Never ghost or secondary.
         expect(buttons.map((b) => b.getAttribute("data-variant"))).toEqual([
           "default",
           "outline",
@@ -1943,9 +1863,8 @@ describe("FallbackManualRungActions", () => {
   });
 
   /**
-   * The Switch to… button follows `eligibleRungs` and nothing else (clutter
-   * cuts, 2026-09-27). The card never explains a missing switch: the picker
-   * opens the full composer picker, so there is no sentence to print.
+   * With a seed and no refusal, `eligibleRungs` controls Switch even when
+   * routing lacks a destination. The full composer picker still opens.
    */
   describe("the switch button follows eligibleRungs only", () => {
     it("offers Switch to… when eligible, even with switchDisposition no_destination", () => {
@@ -2006,11 +1925,9 @@ describe("FallbackManualRungActions", () => {
    * `REASON_ELIGIBLE_RUNGS[attempt.failure.reason].includes("wait")`, the
    * shared matrix the host engine reads too.
    *
-   * Every case uses `beyond_cap`, the one disposition the card still stands a
-   * line for (clutter cuts, 2026-09-27): a case on any other disposition would
-   * pass with the gate deleted. The control - `rate_limit` keeps the line - is
-   * "renders the beyond-cap sentence, with and without a named reset time"
-   * above.
+   * Only `beyond_cap` shows a sentence. Other dispositions would pass
+   * without the gate. The rate-limit test above checks that the sentence
+   * appears with and without a named reset time.
    */
   describe("the wait explanation is a rate-limit-only fact", () => {
     it("does not show the beyond-cap sentence for missing_terminal_event, and still renders Retry", () => {

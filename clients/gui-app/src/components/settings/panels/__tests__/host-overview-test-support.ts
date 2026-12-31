@@ -228,11 +228,7 @@ export function ExternalHostRestartTrigger(props: {
 /**
  * Select one of the Overview's tabs and wait for its pane to become active.
  *
- * The auto-update switch, the version picker and the OS service controls now
- * live directly on the Updates and Installation tabs, shown open, rather than
- * behind a collapsed "Advanced" disclosure. Radix's `TabsTrigger` activates on
- * MOUSEDOWN, not click — `fireEvent.click` alone does nothing — so this fires
- * a `mousedown` the way the `⋯` menu trigger above needs a `pointerdown`.
+ * Radix activates tabs on `mousedown`. A click alone does nothing.
  *
  * Settled on the pane's own `data-state`, not on its presence: Radix wraps
  * `TabsContent` in a `Presence`, so the pane's element (and its `data-testid`)
@@ -417,8 +413,7 @@ export function buildOverviewHostFixture(options: {
     schedulingPolicy: hostRpcSchedulingPolicy,
     // REQUIRED for the requester below: `captureAuthority` re-resolves a
     // requester's entry against the live directory and refuses one it cannot
-    // find. `bind()` used to satisfy that lookup through the client's own
-    // slot-reading fallback.
+    // find.
     findHostById: (hostId) => (hostId === entry.hostId ? entry : null),
     messenger,
   });
@@ -428,11 +423,7 @@ export function buildOverviewHostFixture(options: {
   );
 
   return {
-    // A requester pinned to this fixture's host, where `bind()` used to put
-    // the same host in the client's slot. The EXPORTED SHAPE is unchanged - a
-    // requester is a `HostClient<HostRpcRegistry>` and forwards every request
-    // to the spine below, so the per-fixture RPC counters this module hands
-    // out keep counting the same calls.
+    // Pin requests to the fixture host so its RPC counters see them.
     client: client.createRequester(entry),
     hostId: options.hostId,
     identity: () => identity,
@@ -465,12 +456,9 @@ export const NOT_INSTALLED_CONTROLLER_STATUS: HostControllerStatus = {
 /**
  * The local CLI bridge (`IHostManagement`) for the recovery-console suite.
  *
- * Mirrors `makeManagement` in `host-settings-panel-mutations.test.tsx` (read
- * for the pattern, not imported — that file is owned by another concurrent
- * writer). Every method is stubbed with a benign default so the recovery
- * console can mount without every query rejecting; `installedRecord` is the
- * one override that matters for these tests, since `deriveStatus` reads it to
- * tell "stopped" (a record exists) from "not installed" (`null`).
+ * Stub the queries needed at mount. Override `installedRecord` so
+ * `deriveStatus` can distinguish "stopped" (a record exists) from
+ * "not installed" (`null`).
  */
 export function buildOverviewManagement(
   overrides: Partial<IHostManagement>,
@@ -546,10 +534,7 @@ export function buildOverviewManagement(
         effectiveName: input.customName ?? "recovery-host",
       }),
     ),
-    // Spread LAST, over the whole interface rather than field by field. The
-    // old shape admitted exactly two overridable methods, so a test needing a
-    // third had to edit this shared fixture - which every other suite then
-    // inherits.
+    // Spread last so any test can override individual methods.
     ...overrides,
   };
 }
@@ -572,10 +557,7 @@ export function makeInstalledRecord(version: string): HostInstalledRecord {
 /**
  * A `host.update.check` manifest carrying one installable version.
  *
- * `versions` is what the Overview's list renders, so a suite that stubs the
- * check with an EMPTY array has no Install row to click — which is how four
- * install-path tests stopped reaching the RPC they were about the moment the
- * single "Update to v…" button became a list.
+ * An empty `versions` array leaves no Install row to click.
  *
  * `platforms` deliberately holds exactly ONE key, matching what a current CLI
  * emits: `host available --json` projects every entry to

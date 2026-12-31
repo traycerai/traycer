@@ -432,15 +432,9 @@ describe("host method poll policy table", () => {
     const policy = HOST_METHOD_POLL_TABLE["host.update.check"].poll;
 
     it("polls only the CLI's absence: a floor-refused catalog row is not a lane here", () => {
-      // The CLI-floor recheck used to be a lane in this table, keyed on the
-      // response alone. Which floored row the Overview offers a remedy for is
-      // its summary walk's answer - the matching stable and the later RCs on
-      // the INSTALLED line - and the response carries no installed version,
-      // so the classifier kept a 30 s cadence on floored rows no remedy named
-      // (any row of an `installed-rc` catalog, another release line included).
-      // The recheck belongs to the Overview now (`useHostOverviewUpdates`,
-      // keyed on the remedy it renders). Restoring a floor arm here would
-      // classify either response below to a lane and turn this pin RED.
+      // Overview knows the installed version needed to select a floor
+      // remedy on the installed line. useHostOverviewUpdates rechecks that
+      // remedy because the response alone cannot identify it.
       const flooredLatest = checkResponse(
         floorManifest({
           latest: "1.3.0",
@@ -468,10 +462,6 @@ describe("host method poll policy table", () => {
     });
 
     it("preserves the existing cli-unavailable recovery lane", () => {
-      // Removing the cli-unavailable arm would classify this response to
-      // `false` and lose the one DATA-driven recovery poll this table still
-      // owns for the method (its two error lanes are separate); this lane pin
-      // must turn RED under that ablation.
       const response: HostUpdateCheckResponseV11 = {
         outcome: "cli-unavailable",
       };
@@ -481,11 +471,8 @@ describe("host method poll policy table", () => {
     });
   });
 
-  // `host.status` used to be un-polled entirely. It is now opted in
-  // (`poll: { kind: "fixed", intervalMs: 10_000 }`) for one caller: the
-  // Overview's drain affordance, whose `liveBusySessionCount` must stay a LIVE
-  // reading under the query's 30s `staleTime` — see `host-overview-rpc.ts` and
-  // `liveBusySessionCount` in `my-hosts-model.ts`.
+  // Overview needs a live busy-session count for draining. Poll before the
+  // query goes stale at 30 s.
   it("polls host.status on a fixed 10s cadence, comfortably under its query's staleTime", () => {
     const policy = HOST_METHOD_POLL_TABLE["host.status"].poll;
     const intervalMs: number = policy.intervalMs;
@@ -516,13 +503,8 @@ describe("host method poll policy table", () => {
     });
   });
 
-  // `host.getInstallationInfo` used to have no cadence at all. It is now
-  // opted in for one caller: the Overview derives the two record-derived
-  // parks (`legacy-update-facts.ts`) from the install/staged records beside
-  // the live `host.status` read, and those records change UNDER a mounted
-  // page — a detached `traycer host update` commits or parks, Desktop's
-  // launch converge swaps bytes — so a read that only goes stale on its own
-  // never observes them.
+  // Overview reads install and staged records alongside host.status. Poll
+  // while mounted to observe external updates that commit or pause.
   it("polls host.getInstallationInfo on a fixed 10s cadence, matching host.status", () => {
     const policy = HOST_METHOD_POLL_TABLE["host.getInstallationInfo"].poll;
     const intervalMs: number = policy.intervalMs;
@@ -866,9 +848,6 @@ describe("host method poll policy table", () => {
       ).toBe(PROVIDERS_RETRY_SCHEDULED_POLL_LANE);
     });
 
-    // The whole point of the lane, stated as a bound rather than as the two
-    // numbers: it has to be faster than the lane it replaces, or it is a new
-    // id doing nothing.
     it("is faster than the steady lane it takes the cell off", () => {
       expect(PROVIDERS_RETRY_SCHEDULED_POLL_LANE.maxDelayMs).toBeLessThan(
         PROVIDERS_STEADY_POLL_LANE.initialDelayMs,
@@ -1090,9 +1069,7 @@ describe("epic.chatPublicationState poll lane terminates on `definitive`", () =>
   });
 
   it("stops polling once `definitive` names a reason, for every reason including one this build does not recognise", () => {
-    // Same base fixture (published: false) that would otherwise poll forever
-    // - only `definitive` varies across the four cases, isolating it as the
-    // cause of the lane dropping rather than some other field.
+    // Vary only definitive to isolate why polling stops.
     for (const definitive of [
       "chat-deleted",
       "lineage-superseded",

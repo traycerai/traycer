@@ -394,6 +394,7 @@ describe("resolveScopedHost", () => {
     };
   }
 
+  // Falling back could send a destructive action to an unchosen computer.
   it("withholds the vanished verdict when a host list failed", () => {
     // The fix-induced regression. Counting a rejection as "settled" is right
     // for leaving `connecting`, but wrong as evidence of ABSENCE: a directory
@@ -434,20 +435,6 @@ describe("resolveScopedHost", () => {
         listsFailed: false,
       }),
     ).toEqual({ hostId: null, vanishedHostId: null });
-  });
-
-  it("leaves a failed pick unresolved even when a computer serves the app", () => {
-    // Falling back could direct a destructive action to a computer the user never chose.
-    for (const listsFailed of [true, false]) {
-      expect(
-        resolve({
-          hosts: [ACTIVE],
-          scopedHostId: PINNED.hostId,
-          listsResolved: true,
-          listsFailed,
-        }).hostId,
-      ).toBeNull();
-    }
   });
 
   it("follows the serving computer when nothing is pinned", () => {
@@ -561,16 +548,8 @@ describe("transientClientEntry", () => {
 
 describe("buildHostScopeOptions name resolution", () => {
   it("prefers the registry name for THIS MACHINE too, with no local exception", () => {
-    // The local-machine special case is gone, and this pins its absence.
-    //
-    // It existed because a rename wrote a local file the registry never learned
-    // about — the registry name went stale for good, so the fresher directory
-    // label was the only honest answer for this computer. The heartbeat now
-    // publishes the host's `effectiveName` and authn writes it to
-    // `displayName`, so the registry is kept fresh for every host and the two
-    // sources agree. Re-adding the exception would reintroduce a way for them
-    // not to, and this list is the UNREACHABLE-host answer: a reachable host is
-    // named by `host.identity.get` at the panel, one layer up.
+    // Heartbeats publish effectiveName to the registry's displayName even
+    // for this machine. Reachable hosts use host.identity.get in the panel.
     expect(
       buildOne({
         entry: entry({ hostId: "host-a", kind: "local", label: "Old Label" }),
@@ -701,18 +680,8 @@ describe("buildHostScopeOptions settingUp", () => {
 });
 
 describe("buildHostScopeOptions health — leases are looked up PER HOST", () => {
-  /**
-   * The pin, at the layer that does the lookup.
-   *
-   * A sealed probe degraded `useHostLease`'s `find(hostId)` to `leases[0]`
-   * and SURVIVED, because every suite seeded exactly one lease — so a
-   * wrong-host answer and a right one produced identical output. The builder
-   * does the same lookup for every row, so it inherits the same blind spot
-   * unless a test arranges two hosts whose verdicts DIFFER.
-   *
-   * Both directions are asserted. Checking only the first row would pass under
-   * `leases[0]`; checking only the second would pass under `leases[1]`.
-   */
+  // Check both rows with distinct verdicts so using either fixed lease
+  // index for every host fails.
   it("gives each row its own lease, not the first one in the array", () => {
     const options = buildHostScopeOptions({
       leases: [

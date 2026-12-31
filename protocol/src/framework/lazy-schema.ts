@@ -141,7 +141,6 @@ function zodInternals(schema: object): object {
 type Construction = {
   /** The instance `build` returned, discarded once the stand-in is built. */
   readonly built: object;
-  /** Its `_zod`. */
   readonly internals: object;
   readonly prototype: object | null;
   readonly def: object;
@@ -150,10 +149,7 @@ type Construction = {
   readonly initialise: (inst: object) => void;
 };
 
-/**
- * Reads what `construct` needs from the instance `build` returned, before
- * anything touches the stand-in.
- */
+/** Read construction state before mutating the stand-in. */
 function readConstruction(built: object): Construction {
   const internals = zodInternals(built);
   const def: unknown = Reflect.get(internals, "def");
@@ -294,7 +290,7 @@ function construct(standIn: object, construction: Construction): void {
           Reflect.apply(hook, undefined, []);
         }
       }
-      // Released, as `new` leaves it.
+      // Clear the deferred hooks as `new` does.
       Reflect.set(ownInternals, "deferred", undefined);
     }
     // `new` hands the finished instance to the global post-processor last
@@ -308,7 +304,6 @@ function construct(standIn: object, construction: Construction): void {
     }
     refuseLostInternals(internals, ownInternals);
     refuseLostMetadata(construction.built, standIn);
-    // As `new` leaves it.
     Object.defineProperty(standIn, "_zod", { configurable: false });
   } catch (error) {
     // Put the trigger back so every later read reaches `materialise`, which

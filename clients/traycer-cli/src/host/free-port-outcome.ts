@@ -4,13 +4,6 @@ import { CLI_ERROR_CODES, cliError, type CliError } from "../runner/errors";
 // Shared failure shaping for the two port-conflict repairs (`host free-port`
 // and `host free-port-and-restart`).
 //
-// Both commands used to return `exitCode: 0` whenever `killConflictingPortOwner`
-// came back with a `killError`, demoting a failed repair to a warning string
-// inside a success envelope; `free-port-and-restart` additionally restarted
-// the host while the foreign listener was still bound. Doctor and Desktop
-// could therefore report a completed port-conflict repair over a conflict
-// that was never resolved (audit finding CLI-011).
-//
 // The shaping lives here rather than in either command because the two must
 // not drift: they are the same repair, and Desktop picks between them purely
 // on whether it is also driving the restart itself
@@ -60,10 +53,7 @@ export function portRepairFailure(opts: {
   // These two conditions co-occur in the ESRCH race: the original owner exits
   // between the ownership probe and the SIGTERM (so `killError` is set) while
   // a supervisor has already replaced it (so verification identified a
-  // different holder). Checking `killError` first - as this did - emitted
-  // "could not terminate pid <original>, terminate it yourself", naming a
-  // process that is already gone and silently discarding the one piece of
-  // evidence that could act on: the pid actually holding the port now.
+  // different holder). Direct the user to the current listener.
   //
   // The signal error is still reported in `details.killError`; it is simply
   // not the most useful thing to say when we know who holds the port.
@@ -89,11 +79,8 @@ export function portRepairFailure(opts: {
   //
   // The combination is reachable - the owner exits just before the SIGTERM
   // (ESRCH) and the follow-up probe is then unavailable or times out, leaving
-  // no holder. Checking `killError` first told the user to terminate the
-  // already-dead original pid and threw away the probe-specific recovery,
-  // which is the only advice that could change the next result. Saying "we
-  // could not determine whether the port is free" is both true and useful; the
-  // signal's fate rides along in the message and in `details.killError`.
+  // no confirmed holder. Give probe recovery advice and preserve the signal
+  // error in the message and `details.killError`.
   if (result.release === "unverified") {
     // The probe advice has to name the probe this platform actually runs.
     // `pidOwnsPort` dispatches on `process.platform`: Windows never invokes

@@ -27,9 +27,9 @@ import {
 
 /**
  * Reads the current bearer string for the retry gate, tolerating a released
- * or empty lease (whose `getBearerToken()` throws) by returning `null`. The
- * gate then compares before/after: when `after` is null, or `after` equals
- * `before`, no rotation happened, so don't retry.
+ * or empty lease (whose getBearerToken() throws) by returning null.
+ * A retry needs a readable bearer. Revalidators that handle host refusals
+ * can report a host token rotation without changing the sign-in bearer.
  */
 function readBearer(source: OpenFrameBearerSource): string | null {
   try {
@@ -96,12 +96,9 @@ export function hostRejectedBeforeRequest(error: unknown): boolean {
 }
 
 /**
- * Wraps an `IHostMessenger` so a `HostRpcError` with `code ===
- * "UNAUTHORIZED"` triggers `auth.revalidateExpectedBearer(authority.bearer)`
- * before the error propagates. The host never refreshes tokens itself - it
- * only signals `UNAUTHORIZED` - so this wrapper is the single client-side
- * place that closes the refresh loop for unary RPC, shared by the renderer and
- * the CLI.
+ * Recover unary requests on UNAUTHORIZED for sign-in. For host-only tokens
+ * use the host's refusal reason when available, otherwise UNAUTHORIZED.
+ * Skip transient refusals and respect the caller's recovery scope.
  *
  * Recovery is bound to the request's own authority, the bearer object that
  * produced the rejected `open`, not to whatever context is current: by the
@@ -110,9 +107,9 @@ export function hostRejectedBeforeRequest(error: unknown): boolean {
  * say-so would act on a session the refusal says nothing about. A recovery
  * whose bearer is no longer current comes back `"superseded"`.
  *
- * A revalidation that rotated the bearer is followed by one more `request`
- * attempt, whose failure propagates. One that did not rotate rethrows the
- * original error; an abort during recovery rejects with
+ * Retry once after rotation. Host-only tokens can rotate while the sign-in
+ * bearer stays unchanged. Without rotation, rethrow the original error.
+ * An abort during recovery rejects with
  * `HostRequestAbortedError`, and a superseded recovery with
  * `HostAuthoritySupersededError`.
  *

@@ -571,18 +571,10 @@ export const epicCreateV12 = defineRpcContract({
   responseSchema: createEpicResponseSchemaV12,
 });
 
-// Both `@1.2` request fields are ADDITIVE OPTIONALS, so a `@1.1` request
-// already satisfies the `@1.2` schema and the request upgrade is the identity -
-// absence reads as `false`, which is exactly what a `@1.1` caller meant: it
-// uploaded nothing by hash and it expects a worktree the response waited for.
-//
-// The response upgrade is the identity too, and deliberately so: the only
-// difference is the WIDER refusal enum, and every `@1.1` refusal kind is a
-// `@1.2` refusal kind. Nothing to synthesize in either direction.
-//
-// One exception since the `@1.2` initial message grew `sentFromHostId`: a
-// `@1.1` caller's folded chat names no machine, so the upgrade fills the
-// honest `null` on its initial message and leaves everything else as sent.
+// Absent `@1.2` flags mean no upload by hash and a wait for the worktree.
+// `@1.1` names no sending machine, so add `sentFromHostId: null` to an
+// initial message. Responses pass through because `@1.2` accepts all
+// `@1.1` refusal kinds.
 export const epicCreateUpgradeV11ToV12 = defineUpgradePath<
   typeof epicCreateV11,
   typeof epicCreateV12
@@ -944,11 +936,8 @@ export const epicCreateChatV10 = defineRpcContract({
 // the existing precise-boundary shape, tagged `boundary: "assistantMessage"`,
 // beside a new `boundary: "latest"` variant that names only the source chat -
 // the host resolves the boundary itself via `buildLatestCheckpointForkSeed`.
-// This is a NEW MINOR, not an in-place edit of `epicCreateChatV10`: unlike
-// the cloud-chat-read methods introduced on this same train (whose {1,0}
-// never shipped), `epic.createChat@1.0` is already in released hosts, so its
-// shape is frozen. See `createChatForkSourceSchemaV11`'s doc in
-// `unary-schemas.ts`.
+// Keep the released `epic.createChat@1.0` shape frozen. See
+// `createChatForkSourceSchemaV11` in `unary-schemas.ts`.
 export const epicCreateChatV11 = defineRpcContract({
   method: "epic.createChat",
   schemaVersion: { major: 1, minor: 1 } as const,
@@ -2016,10 +2005,8 @@ export const epicReadCloudChatPayloadV10 = defineRpcContract({
   responseSchema: readCloudChatPayloadResponseSchema,
 });
 
-// Visibility mutations sit beside the five cloud-chat reads on the same
-// optional-capability channel (`degrade: unsupported`). The five reads plus
-// these two freeze together at the next release. Request keys use `taskId`
-// (cloud-chat convention), not `epicId`.
+// Like cloud-chat reads, visibility mutations use `taskId` and are optional
+// (`degrade: unsupported`).
 
 export const epicSetCloudChatVisibilityV11 = defineRpcContract({
   method: "epic.setCloudChatVisibility",
@@ -2123,8 +2110,7 @@ export const epicChatReplicaReadV10 = defineRpcContract({
 // local like the two reads above it: it answers out of the host's own chat
 // registry, so a host that predates it has no second place to serve it from.
 // `@1.7` says on each row whether the host is still converting it from a
-// terminal agent (`pendingMove`). It is the only installed minor: the older
-// ones are retired with it (see `chat-records.ts`), so it has no upgrade path.
+// terminal agent (`pendingMove`).
 export const epicListChatRecordsV17 = defineRpcContract({
   method: "epic.listChatRecords",
   schemaVersion: { major: 1, minor: 7 } as const,
@@ -2745,8 +2731,7 @@ export const epicFetchArtifactAttachmentV11 = defineRpcContract({
 // re-exported here, so `export *` consumers see exactly one binding.
 
 // A native subagent's conversation carried on as its own chat, through
-// session import (see `continueSubagentRequestSchema`). New method, first
-// minor: nothing released carries it, so there is nothing to upgrade from.
+// session import (see `continueSubagentRequestSchema`).
 export const epicContinueSubagentV10 = defineRpcContract({
   method: "epic.continueSubagent",
   schemaVersion: { major: 1, minor: 0 } as const,

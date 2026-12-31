@@ -16,9 +16,8 @@ const MAX_JSON_VALUE_DEPTH = 64;
  * Separates the two reasons a value can fail to parse, because they call for
  * opposite handling inside an object.
  *
- * `undefined` means "not representable as JSON" (`undefined`, a function, a
- * non-finite number). `JSON.stringify` omits such a property, so dropping it
- * keeps a round-tripped snapshot equal to what the sender meant.
+ * `undefined` tells the object parser to omit the property. This includes
+ * functions, undefined values and non-finite numbers.
  *
  * `DEPTH_EXCEEDED` means the value was well-formed but too deep to walk. That
  * one must fail the WHOLE value: dropping the property instead would let a
@@ -135,9 +134,7 @@ export function parseLandingDraft(
   if (typeof obj.id !== "string") {
     return null;
   }
-  // T6: a landing draft now carries rich `content` (the editor JSON). Require
-  // a non-null object `content`; a legacy prompt-only entry has no `content`
-  // and is dropped — intended (no back-compat; dev feature).
+  // Legacy prompt-only drafts lack `content` and are rejected.
   const content = parseJsonValue(obj.content);
   // A device-only draft keeps its text in `deviceOnly`, its `content` null.
   const deviceOnly = parseJsonValue(obj.deviceOnly) ?? null;

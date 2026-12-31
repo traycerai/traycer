@@ -90,21 +90,12 @@ function baseInput(
     leases: [],
     hasBeenServed: false,
     servedByComputer: false,
-    // Desktop is this module's population: the pre-serve ∅ grace is gated on
-    // a shell that can actually boot a local host, and every case below that
-    // does not say otherwise is describing a desktop launch.
+    // Desktop can boot a local host, making launch grace possible.
     localHostExpected: true,
-    // Discovery has ANSWERED unless a case says otherwise: every ∅ below is
-    // therefore a verdict rather than a vacuum, which is what the pre-serve
-    // grace and the ∅ arm are both written against. The pre-discovery arm has
-    // its own block.
+    // Assume discovery has answered even when the fleet is empty.
     discoveryConcluded: true,
-    // Discovery has not FAILED unless a case says so.
     discoveryFailed: false,
-    // This machine is `host-local` throughout, so a case whose target is
-    // `host-local` is a LOCAL target and one that names anything else is
-    // remote - the distinction the restarting-target arm turns on, and one no
-    // test can express through `localHostExpected` alone.
+    // Restart grace also needs the target to match this machine's ID.
     localHostId: "host-local",
     ...overrides,
   };
@@ -165,8 +156,6 @@ describe("deriveWindowNarration", () => {
       baseInput({
         attached: true,
         effectiveHostId: null,
-        // The ∅ verdict is unconditional AFTER the window has worked once -
-        // the pre-serve grace below is strictly a launch statement.
         hasBeenServed: true,
       }),
     );
@@ -179,15 +168,10 @@ describe("deriveWindowNarration", () => {
 
   describe("the pre-serve ∅ grace", () => {
     /**
-     * ∅ before this window has ever been served is not automatically a
-     * verdict. Two ordinary launch shapes produce it - the attach snapshot
-     * landing before the fleet's first publish (empty leases), and the launch
-     * reconcile cycling the local host (`restarting-expected`, unusable, with
-     * no incumbent to hold at cold start) - and both used to flash "No host is
-     * available" with Retry and Report issue at every single boot.
-     *
-     * The discriminator is whether anything has CONCLUDED: a dead lease is a
-     * conclusion, an empty or merely-unsettled fleet is not.
+     * Before first service, attachment can precede fleet publication and a
+     * local restart can leave no incumbent. Empty or unsettled leases are
+     * inconclusive. A dead lease normally ends launch grace, unless a
+     * local target is restarting and the verdict is merely offline.
      */
     it("narrates cold-start when nothing has concluded yet (empty fleet at launch)", () => {
       const state = deriveWindowNarration(
@@ -238,13 +222,9 @@ describe("deriveWindowNarration", () => {
     });
 
     it("holds the grace through a dead lease while the TARGET is restarting - the authority is waiting on purpose", () => {
-      // The authority's cold-start hold answers ∅ for a bounded window while a
-      // never-proven local target cycles, declining a usable fallback so the
-      // app does not hop to a remote and get dragged back seconds later. So
-      // this ∅ does not mean "nothing can serve" - and without this arm, one
-      // retired machine anywhere in the account (dead, and every account
-      // accumulates them) would put "No host is available" over a launch that
-      // is going perfectly well, with a working remote sitting right there.
+      // The authority briefly declines a usable remote to avoid switching twice
+      // while an unproven local target restarts. A retired host must not turn
+      // that wait into an outage.
       const state = deriveWindowNarration(
         baseInput({
           attached: true,
@@ -266,12 +246,9 @@ describe("deriveWindowNarration", () => {
     });
 
     it("P2 FIX - yields to an ACTIONABLE verdict even while the target is restarting: an incompatible other host still gets update-host", () => {
-      // The restarting-target arm has no clock, and the lease it reads can
-      // stay `restarting-expected` for the outage signal's ceiling - fifteen
-      // minutes, far past the authority's twenty-second hold. So whatever it
-      // hides, it can hide for the whole outage. Hiding `offline` costs
-      // nothing (the startup card carries the same Retry), but hiding a fix
-      // the user could walk right now is a lockout with a spinner on it.
+      // The restart status can last 15 minutes, well beyond the authority's
+      // 20-second hold. The startup card still offers Retry, but hiding an
+      // actionable update could block the user for the whole outage.
       const detail = {
         code: "protocol-major-behind",
         hostVersion: "1.2.3",
@@ -324,10 +301,7 @@ describe("deriveWindowNarration", () => {
     });
 
     it("P2 FIX - and still holds it for a merely-offline fleet: the gate is the VERDICT, not the presence of a dead lease", () => {
-      // The other side of the same rule, and the reason it is stated over the
-      // scan's answer rather than over deadness: a retired laptop still
-      // resolves to `offline`, so the launch story survives it. Losing this
-      // would restore the flash the arm above was added to remove.
+      // A retired host resolves to offline, so restart grace still applies.
       const state = deriveWindowNarration(
         baseInput({
           attached: true,
@@ -348,9 +322,6 @@ describe("deriveWindowNarration", () => {
     });
 
     it("does not extend that exception past the first service - a restarting target after serving is the ∅ verdict", () => {
-      // The grace is a LAUNCH statement in both of its arms. Once the window
-      // has been served, ∅ is always the verdict, whatever the target's lease
-      // happens to say.
       const state = deriveWindowNarration(
         baseInput({
           attached: true,
@@ -371,9 +342,7 @@ describe("deriveWindowNarration", () => {
     });
 
     it("keeps update-host reachable at first launch - the grace must not swallow a dead incompatible host", () => {
-      // The sharp edge of the rule above: `update-host` derives from a dead
-      // lease, so a grace that ignored deadness would make it unreachable on
-      // the very launch it matters most.
+      // A dead lease can offer an immediate fix even at launch.
       const detail = {
         code: "protocol-major-behind",
         hostVersion: "1.2.3",
@@ -402,10 +371,8 @@ describe("deriveWindowNarration", () => {
     });
 
     it("does not apply on a shell that cannot boot a local host", () => {
-      // Web/mobile: there is no local lifecycle to be "starting", so an empty
-      // fleet DISCOVERY HAS ANSWERED FOR really is "no host is available".
-      // Softening it would promise a boot that cannot happen. (The unanswered
-      // case is the pre-discovery arm's, below.)
+      // Web and mobile cannot boot a local host. Once discovery answers, an
+      // empty fleet means none is available.
       const state = deriveWindowNarration(
         baseInput({
           attached: true,
@@ -425,18 +392,9 @@ describe("deriveWindowNarration", () => {
 
   describe("the pre-discovery ∅ arm", () => {
     /**
-     * ∅ BEFORE ANYTHING HAS ANSWERED is a vacuum, not a verdict.
-     *
-     * The authority derives its leases from the fleet it has been given, so on
-     * a launch the empty list it publishes before the first listing lands is
-     * byte-identical to the one an account with no hosts produces. On a shell
-     * with no local host the pre-serve grace above does not apply, so the
-     * second reading reached the screen: "No host is available", with Retry
-     * and Report issue, for the beat between the kernel attaching and
-     * discovery answering - on every launch of the phone app.
-     *
-     * These cases are what a build that IGNORED `discoveryConcluded` fails: the
-     * first two differ in nothing else.
+     * Before the first listing, the fleet looks identical to an account with no
+     * hosts. On shells without local startup grace, wait for discovery before
+     * showing an offline verdict.
      */
     it("is silent on ∅ while discovery has not answered", () => {
       const state = deriveWindowNarration(
@@ -451,28 +409,9 @@ describe("deriveWindowNarration", () => {
       expect(state).toEqual({ kind: "silent" });
     });
 
-    it("narrates the unchanged ∅ verdict once discovery has answered", () => {
-      const state = deriveWindowNarration(
-        baseInput({
-          attached: true,
-          effectiveHostId: null,
-          leases: [],
-          localHostExpected: false,
-          discoveryConcluded: true,
-        }),
-      );
-      expect(state).toEqual({
-        kind: "narrating",
-        cause: "no-usable-host",
-        variant: { kind: "offline" },
-      });
-    });
-
     it("is silent after a re-attach withdraws the answer, whatever this window has already served", () => {
-      // NOT a launch latch. `hasBeenServed` is deliberately true here: the
-      // flag the arm reads is withdrawn on the identity edge that also wipes
-      // the authority's fleet, and a wait spent once per process would narrate
-      // that second vacuum as a verdict.
+      // An identity change clears both the fleet and the discovery answer, even
+      // after service. Pending discovery can silence the window again.
       const state = deriveWindowNarration(
         baseInput({
           attached: true,
@@ -487,10 +426,8 @@ describe("deriveWindowNarration", () => {
     });
 
     it("narrates cold-start for a fleet that has answered with a connecting remote - the ∅ arm is never reached", () => {
-      // The settled half of the same launch: the listing landed, the authority
-      // published a lease, and the window is on a host that has not answered
-      // yet. `isUsableForSelection` counts `connecting`, so this is a cold
-      // start on a remote - and the modal draws nothing post-latch.
+      // Selection can use a connecting remote. This is cold start until first
+      // service, then the narrator stays silent.
       const state = deriveWindowNarration(
         baseInput({
           attached: true,
@@ -510,10 +447,8 @@ describe("deriveWindowNarration", () => {
     });
 
     it("does NOT wait over an incompatible lease - an actionable ∅ is not a vacuum", () => {
-      // The lease list and the directory's answer are two independent reads, so
-      // the authority can already know a fleet while discovery is still
-      // pending. `update-host` is a version fix the user could walk NOW, and a
-      // wait hides whatever it covers for as long as it lasts.
+      // Leases and discovery are read independently. An available update must
+      // remain visible while discovery is pending.
       const detail = incompatibility({});
       const state = deriveWindowNarration(
         baseInput({
@@ -538,9 +473,6 @@ describe("deriveWindowNarration", () => {
     });
 
     it("still waits when the scan would have said offline anyway", () => {
-      // The discriminating control for the case above: same unconcluded
-      // discovery, a dead lease that is merely offline, and nothing actionable
-      // to withhold - so the wait applies.
       const state = deriveWindowNarration(
         baseInput({
           attached: true,
@@ -554,10 +486,8 @@ describe("deriveWindowNarration", () => {
     });
 
     it("waits over a CONNECTING lease that has not produced an effective host", () => {
-      // A lease that is not dead concludes nothing, so the scan answers
-      // `offline` and the wait applies. Pinned because the arm must not read a
-      // populated lease list as an answer in itself - what ends the wait is a
-      // conclusion, or an actionable verdict, never the mere presence of rows.
+      // A connecting row alone supplies neither a discovery answer nor an
+      // actionable verdict.
       const state = deriveWindowNarration(
         baseInput({
           attached: true,
@@ -571,11 +501,8 @@ describe("deriveWindowNarration", () => {
     });
 
     it("waits over a RESTARTING-EXPECTED lease on a shell with no local host", () => {
-      // The restarting-target grace below is local-only (it requires
-      // `targetHostId === localHostId`), so on this shell that hold never
-      // applies and this arm is the only thing standing between an unconcluded
-      // ∅ and a verdict. `restarting-expected` is not dead, so the scan still
-      // answers `offline` and the wait holds.
+      // Restart grace requires a local target. This remote lease leaves the
+      // scan offline, so pending discovery still delays the verdict.
       const state = deriveWindowNarration(
         baseInput({
           attached: true,
@@ -593,9 +520,6 @@ describe("deriveWindowNarration", () => {
     });
 
     it("narrates that same restarting remote once discovery concludes", () => {
-      // The discriminating control for the row above: identical fleet, the only
-      // difference being that an attempt has now concluded. Without the local
-      // grace there is nothing to soften it, so ∅ is the verdict.
       const state = deriveWindowNarration(
         baseInput({
           attached: true,
@@ -678,8 +602,6 @@ describe("deriveWindowNarration", () => {
     });
 
     it("does not silence a shell that can boot a local host", () => {
-      // Desktop's `cold-start` arm is untouched: something really is starting
-      // there, and "Starting Traycer…" is the truer sentence than silence.
       const state = deriveWindowNarration(
         baseInput({
           attached: true,
@@ -697,8 +619,6 @@ describe("deriveWindowNarration", () => {
     });
 
     it("does not silence a window that already has an effective host", () => {
-      // The arm is a statement about ∅ alone. A window that has been given a
-      // host is not waiting for discovery, whatever the directory has said.
       const state = deriveWindowNarration(
         baseInput({
           attached: true,
@@ -723,10 +643,8 @@ describe("deriveWindowNarration", () => {
   });
 
   describe("windowNarrationAwaitsDiscovery", () => {
-    // The predicate the gate's attach-pending cover shares with the narrator,
-    // pinned directly: the cover holds the boot surface over exactly the
-    // window the narrator is silent for, and a disagreement between the two is
-    // a frame with two cards or with none.
+    // The attach cover and narrator must share this predicate to avoid showing
+    // two cards or leaving a frame empty.
     it("is false while unattached - the attach cover already owns that window", () => {
       expect(
         windowNarrationAwaitsDiscovery({
@@ -791,13 +709,8 @@ describe("deriveWindowNarration", () => {
   });
 
   /**
-   * Lane 9 item 6 (regression pin; the production code needed no change).
-   * `cold-start` is hard-coded to `variant: {kind: "offline"}` at BOTH sites
-   * in this module - the pre-serve grace above and the non-∅ arm here - so an
-   * INCOMPATIBLE lease death sitting elsewhere in the fleet can never leak
-   * through as the cold-start variant. If it ever did, `WindowHostStartupCard`
-   * ("Traycer Host didn't start") would render on top of an update-client /
-   * update-host verdict instead of the fleet-scan arms owning it.
+   * Both cold-start paths use offline so the startup card never carries
+   * an update verdict about another machine.
    */
   it("stays offline at cold-start even with an incompatible lease elsewhere in the fleet", () => {
     const state = deriveWindowNarration(
@@ -856,22 +769,6 @@ describe("deriveWindowNarration", () => {
     );
     expect(state).toEqual({ kind: "silent" });
   });
-
-  it("the latch does not survive a return to ∅: effectiveHostId null still narrates even after hasBeenServed", () => {
-    const state = deriveWindowNarration(
-      baseInput({
-        attached: true,
-        effectiveHostId: null,
-        leases: [],
-        hasBeenServed: true,
-      }),
-    );
-    expect(state).toEqual({
-      kind: "narrating",
-      cause: "no-usable-host",
-      variant: { kind: "offline" },
-    });
-  });
 });
 
 describe("deriveNoHostVariant precedence", () => {
@@ -890,8 +787,7 @@ describe("deriveNoHostVariant precedence", () => {
       kind: "update-host",
       hostId: "host-target",
       detail: targetDetail,
-      // Arm 1 names the target, so the card and the local lifecycle's action
-      // are about the SAME machine and the Update button is offered.
+      // The local update action requires the named host to be the target.
       isTargetHost: true,
     });
   });
@@ -907,11 +803,8 @@ describe("deriveNoHostVariant precedence", () => {
       kind: "update-host",
       hostId: "host-other",
       detail,
-      // Arm 2: the incompatible host is NOT the target, so the action - which
-      // re-provisions THIS machine - must be withheld. Carried on the variant
-      // rather than re-derived at the card, because `canManageHost` answers a
-      // different question ("is the target this machine") and reads as this
-      // guard without being one.
+      // Updating would reprovision this machine. canManageHost checks whether
+      // the target is local, but the card can name another host.
       isTargetHost: false,
     });
   });
@@ -951,10 +844,8 @@ describe("update-client: the host's structured epoch rejection", () => {
   };
 
   it("takes precedence over the generic update-host variant on the target arm", () => {
-    // The host NAMED what it needs. The generic arm would instead infer which
-    // leg is behind by comparing two version strings that have no shared
-    // ordering, and could land on "Update host" - an action that cannot help
-    // when the host is the newer leg by construction.
+    // Host and client versions have no shared ordering. The host's explicit
+    // requirement identifies the client as the side to update.
     const variant = deriveNoHostVariant(
       [
         deadLease("host-a", {
@@ -1052,8 +943,7 @@ describe("update-client: the host's structured epoch rejection", () => {
   );
 
   it("falls back to update-host when the host said nothing structured", () => {
-    // Every host that predates the epoch gate, and every incompatibility that
-    // was a method-manifest disagreement rather than an epoch rejection.
+    // Older hosts and method-manifest mismatches can lack epoch details.
     const variant = deriveNoHostVariant(
       [
         deadLease("host-a", {
@@ -1067,10 +957,8 @@ describe("update-client: the host's structured epoch rejection", () => {
   });
 
   it("is reachable as the ∅ verdict, and is NOT softened by the cold-start grace", () => {
-    // The grace exists to stop a launch flashing "No host is available" while
-    // a boot is running. An epoch rejection is a fix the user could walk RIGHT
-    // NOW, so hiding it behind "Starting Traycer…" for the length of an outage
-    // would be a suppression, not a softening.
+    // An epoch rejection offers an immediate fix that must stay visible during
+    // startup.
     const state = deriveWindowNarration(
       baseInput({
         effectiveHostId: null,

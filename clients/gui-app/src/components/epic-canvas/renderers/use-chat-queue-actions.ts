@@ -162,7 +162,6 @@ function waitingPromptItem(
   return item;
 }
 
-/** Whether a frame about the item may be sent now. */
 function canActOnWaitingItem(
   state: ChatSessionState,
   queueItemId: string,
@@ -173,10 +172,6 @@ function canActOnWaitingItem(
   );
 }
 
-/**
- * Whether this chat can answer a waiting message's question at all: it is
- * connected, may act, and a turn runs that is not stopping.
- */
 function chatCanActOnWaitingSends(state: ChatSessionState): boolean {
   return (
     state.connectionStatus === "open" &&
@@ -505,7 +500,6 @@ export function useChatQueueActions(
     personWriteRefusal,
     sendWaitsRefusal,
   } = input;
-  // The draft row is this chat's in this task.
   const draftAddress = useMemo(
     () => ({ epicId: currentEpicId, chatId: nodeId }),
     [currentEpicId, nodeId],
@@ -631,12 +625,7 @@ export function useChatQueueActions(
   /**
    * The ONLY place the saved-draft ref is dropped, and it always releases the
    * root with it.
-   *
-   * Written as one function on purpose. The two were separate, and the discard
-   * effect below cleared the ref without releasing - so a SUCCESSFUL queue-edit
-   * save left the discarded draft's image hashes rooted for the life of the
-   * mounted tile. Any future path that drops this snapshot has to come through
-   * here, which is what stops the next one from forgetting.
+   * Otherwise discarded images stay rooted while the tile remains mounted.
    */
   const dropQueuedEditSnapshot =
     useCallback((): QueuedEditDraftSnapshot | null => {

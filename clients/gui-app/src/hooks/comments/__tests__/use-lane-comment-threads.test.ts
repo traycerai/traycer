@@ -24,12 +24,7 @@ describe("commentThreadsShouldPoll", () => {
   // precedence back to the poll only once the poll has answered SINCE the lane
   // dropped - so if nothing makes the poll answer, that arm is unreachable and
   // the resolver holds retained rows forever.
-  //
-  // Nothing did. The query configures `staleTime` and `refetchOnWindowFocus`,
-  // and `staleTime` marks data stale without SCHEDULING a request; a
-  // lane-status transition invalidates nothing. On a continuously focused
-  // window with a permanently dead lane, remote additions, deletions and
-  // status changes stayed frozen indefinitely.
+  // staleTime alone schedules no request in a continuously focused window.
   it("polls while the lane is DOWN", () => {
     expect(commentThreadsShouldPoll(1_000)).toBe(true);
   });
@@ -49,8 +44,7 @@ describe("commentThreadsShouldPoll", () => {
     // Both halves are required and they live in different files, so either can
     // be removed without the other failing to compile. `poll: true` against a
     // `poll: null` table entry is silently inert - `useHostQuery` only reads
-    // the flag when a policy exists - which is exactly the shape of the bug
-    // being fixed: a mechanism that looks wired and schedules nothing.
+    // the flag when a policy exists.
     expect(HOST_METHOD_POLL_TABLE["epic.listCommentThreads"].poll).toEqual({
       kind: "fixed",
       intervalMs: 15_000,
@@ -66,7 +60,6 @@ describe("selectLaneCommentThreads", () => {
   it("returns the empty array, NOT null, for a key present with zero threads", () => {
     const byArtifactId = { [ARTIFACT_ID]: [] };
     expect(selectLaneCommentThreads(byArtifactId, ARTIFACT_ID)).toEqual([]);
-    expect(selectLaneCommentThreads(byArtifactId, ARTIFACT_ID)).not.toBeNull();
   });
 
   it("returns rows present under the key BY REFERENCE, not a copy", () => {
@@ -161,9 +154,6 @@ describe("resolveArtifactCommentThreads", () => {
   });
 
   /**
-   * THE REDDENING ONE for the ordering fix, and the whole reason the resolver
-   * takes instants rather than a boolean.
-   *
    * The stimulus is a REMOTE delete: another client removes a thread, the
    * removal reaches this surface over the lane, and nothing invalidates this
    * surface's poll cache because this surface did not mutate. So the cache
@@ -246,7 +236,6 @@ describe("resolveArtifactCommentThreads", () => {
       pollRequestedAt: null,
     });
     expect(result.threads).toEqual([]);
-    expect(result.threads).not.toBeNull();
     expect(result.source).toBe("state-lane");
   });
 

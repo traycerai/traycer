@@ -55,10 +55,7 @@ describe("removeHostPidMetadataForPurge", () => {
   });
 });
 
-// `uninstallHost` (Tech Plan, "host uninstall ... removes staged/
-// alongside install/") - a genuine sandbox exercising the real
-// filesystem removal, not a mocked call-count check, since the whole
-// point is that BOTH directories are actually gone from disk afterward.
+// Verify real removal of both staged and installed files in the sandbox.
 type Environment = "dev" | "production";
 
 let sandboxRoot = "";

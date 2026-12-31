@@ -159,9 +159,6 @@ export function createLinuxController(
   };
 }
 
-// Pluggable runner shape kept consistent with macOS so the three
-// controllers expose the same factory signature, even when Linux
-// doesn't currently use the seam.
 export type ProcessRunner = typeof runCommand;
 
 /**
@@ -475,14 +472,6 @@ async function statusService(label: ServiceLabel): Promise<ServiceStatus> {
  * and it is derived from the host's own force-exit watchdog rather than from
  * a unit directive, exactly as the force path's is.
  *
- * That also REMOVES a mismatch rather than adding one. The old non-force stop
- * could not promise the host was down: its runner caps the subprocess at 15s
- * while the unit's stop job may run for its whole `TimeoutStopSec`
- * (`SYSTEMD_TIMEOUT_STOP_SECONDS`, or systemd's 90s default on a unit not yet
- * re-registered), which is why `--force` needs a confirm-and-escalate dance
- * to promise anything. Owning the whole ladder
- * lets this path promise what the old one could not.
- *
  * ## Confirmation is INSTANCE-BOUND, and must be
  *
  * Two obvious confirmations are both wrong here, and wrong because of this
@@ -594,13 +583,7 @@ async function stopForRestartService(
   // cgroup. For an ordinary restart that is simply `forcedRecycle`: the
   // relaunch recycles instead of starting, and the update proceeds.
   //
-  // `--force` promises more than that, and Q13's first cut silently dropped
-  // the promise. This function replaced `stopService(label, run,
-  // options.force, "restart")`, and the replacement took no `force` at all -
-  // so `host restart --force` on Linux stopped escalating to the published
-  // host and stopped REPORTING a stop that had not taken effect. A hung host
-  // is not "unprovable, carry on"; it is a forced stop that failed, and the
-  // caller asked to be told.
+  // A forced restart must escalate and report failure if the host hangs.
   //
   // So the last escalation is restored, with the operation carried through
   // so the message names `host restart --force` rather than `host stop
@@ -652,16 +635,9 @@ async function killUnit(
  * "right for discovery … and wrong for a gate that must fail closed: a torn or
  * momentarily unreadable record is not evidence that no host is running".
  *
- * This is such a gate, and the fold cost it the whole SIGTERM grace: `null`
- * returned instantly, so the caller sent SIGKILL in the same tick. A host
- * whose `pid.json` was being rewritten as the signal landed was killed outright
- * instead of draining. The outcome was never wrong - `forcedRecycle: true`
- * either way - only the ladder collapsed, which is invisible in the return
- * value and therefore in every test that only asserted the return value.
- *
- * `macos.ts`'s takeover gate took the same correction in an earlier round
- * (`refuseIfPublishedHostAlive`, "Codex, traycer#1761, round 7"); this is the
- * same reader misused at a different site.
+ * An unreadable record during a rewrite must not cut short the SIGTERM
+ * grace and trigger immediate SIGKILL. The final `forcedRecycle` value
+ * alone cannot reveal that timing error.
  */
 async function waitForSignalledHostGone(
   signalled: HostPidMetadataEvidence,

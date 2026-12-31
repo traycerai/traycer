@@ -32,10 +32,6 @@ export function useSimulatorInventoryRefreshOnMount(args: {
   const live = sessions.lifecycle === "live";
   const ready = supported && live && sessions.state?.packState.kind === "ready";
   const refresh = sessions.refresh;
-  // A refresh is owed until it is sent while live and ready; the debt comes
-  // back whenever either stops holding - the stream leaving `live`, or the
-  // pack leaving `ready` (off, installing, failed) - so the next time both
-  // hold again, one refresh goes out.
   const owed = useRef(true);
   useEffect(() => {
     if (!live || !ready) {

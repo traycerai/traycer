@@ -479,10 +479,6 @@ describe("new chat command actions", () => {
     });
 
     it("surfaces a warning toast when the 30s wait actually expires", () => {
-      // The fallback used to expire silently - "clicked Fork, nothing
-      // happened for a minute" with nothing in the UI to explain it. Ablation:
-      // drop the `reportChatProjectionWaitExpired` call from the timeout arm
-      // and this assertion is the only thing that would catch the regression.
       seedActiveGroup();
 
       openCreatedChatWhenProjected({

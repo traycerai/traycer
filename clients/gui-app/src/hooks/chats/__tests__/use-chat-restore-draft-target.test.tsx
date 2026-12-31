@@ -25,24 +25,12 @@ const TILE: StartupChatTile = {
 };
 const PLAIN = { epicId: TILE.epicId, chatId: TILE.chatId };
 
-function binding(input: {
-  readonly hostId: string;
-  readonly tile: StartupChatTile;
-}): OpeningBinding {
+function confirmedBinding(overrides: Partial<OpeningBinding>): OpeningBinding {
   return {
-    tile: input.tile,
-    hostId: input.hostId,
-  };
-}
-
-function confirmedBinding(
-  overrides: Partial<Parameters<typeof binding>[0]>,
-): OpeningBinding {
-  return binding({
     hostId: HOST,
     tile: TILE,
     ...overrides,
-  });
+  };
 }
 
 function owner(
@@ -82,10 +70,6 @@ function resolveTarget(
 }
 
 describe("useChatRestoreDraftTarget: no restored editor", () => {
-  it("is the tile's plain chat address while its composer takes input", () => {
-    expect(resolveTarget(null, HOST, () => true).resolve()).toEqual(PLAIN);
-  });
-
   it("waits when the tile's composer takes no input", () => {
     expect(resolveTarget(null, HOST, () => false).resolve()).toBeNull();
   });
@@ -111,17 +95,14 @@ describe("useChatRestoreDraftTarget: a new task opening", () => {
     ).toEqual(PLAIN);
   });
 
-  it.each([["held off the live slot", { acceptsLiveSlot: false }]])(
-    "waits while the opening editor is %s",
-    (_name, state) => {
-      const target = resolveTarget(
-        owner(confirmedBinding({}), state),
-        HOST,
-        () => true,
-      );
-      expect(target.resolve()).toBeNull();
-    },
-  );
+  it("waits while the opening editor is held off the live slot", () => {
+    const target = resolveTarget(
+      owner(confirmedBinding({}), { acceptsLiveSlot: false }),
+      HOST,
+      () => true,
+    );
+    expect(target.resolve()).toBeNull();
+  });
 
   it("waits when the opening editor belongs to another tile", () => {
     const other = confirmedBinding({

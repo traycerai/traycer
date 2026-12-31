@@ -260,6 +260,7 @@ import {
   type RecordedRequest,
 } from "./segments/use-request-session";
 import { requestDayWord } from "./segments/request-answer-links";
+import { AnswerContent } from "./segments/answer-content";
 import { settledAnswerLines } from "./segments/request-question-values";
 import { useRequestJump } from "./use-open-chat-requests";
 import { useTombstonedProfileLabel } from "./use-tombstoned-profile-label";
@@ -937,7 +938,6 @@ function RequestAnswerBubble(props: {
   );
 }
 
-/** The answer bubble's own content: the link up to the request, then the answer. */
 function RequestAnswerContent(props: {
   readonly messageId: string;
   readonly recorded: RecordedRequest | null;
@@ -1126,7 +1126,6 @@ function AnswerChip(props: { readonly children: string }): ReactNode {
   );
 }
 
-/** The answer as the person gave it, by the kind of request. */
 function RequestAnswerWords(props: {
   readonly recorded: RecordedRequest;
 }): ReactNode {
@@ -1154,7 +1153,12 @@ function RequestAnswerWords(props: {
       return settledAnswerLines(recorded.input, settlement).map((line) => (
         <div key={line.key} className="flex min-w-0 flex-col">
           <p className="m-0 text-ui-sm text-muted-foreground">{line.asked}</p>
-          <p className="m-0">{line.answer}</p>
+          <AnswerContent
+            text={line.answer}
+            variant="message"
+            className="gap-0"
+            plain={<p className="m-0">{line.answer}</p>}
+          />
         </div>
       ));
     }
@@ -2670,9 +2674,7 @@ function InlineUserMessageEditor(props: {
   useLayoutEffect(() => {
     const focusFrame = focusFrameRef;
     const visibilityFrame = visibilityFrameRef;
-    // ComposerMenu is now caret-anchored (portal'd to body, positioned by
-    // floating-ui), so it picks the best direction at open-time on its own.
-    // No headroom-reserving scroll needed.
+    // The caret-anchored menu picks its direction, so reserve no headroom.
     let attempt = 0;
     const focusWhenReady = (): void => {
       if (!focusedRef.current) {
@@ -3064,10 +3066,8 @@ function MessageCopyGlyph(props: {
  * confirm on every pointer type - so this trigger unmounts while that confirm
  * occupies the same corner, and no second confirm surface is introduced.
  *
- * Mirrors the chip's gating: Edit/Delete only while `actions` is present and
- * enabled (`canModifyMessages`, not pending), each only on a message that
- * offers it (`onEdit`, `onDeleteRequest`); Copy whenever there is text,
- * including mid-stream when `actions` is null.
+ * Match chip gating for Edit and Delete. Copy needs only nonblank text,
+ * even while streaming with no actions.
  */
 function UserMessageTouchMenu({
   confirmingDelete,

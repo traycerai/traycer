@@ -19,10 +19,7 @@ import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
  * ## Only the queries that BUILD their own keys are here
  *
  * `chat.list` and the payload list go through `useHostQuery`, which owns its own
- * key shape. Builders for those used to sit here too and matched nothing - a
- * future invalidation would have reached for one, produced a key no query uses,
- * and silently done nothing. A key builder with no consumer is worse than
- * absent.
+ * key shape. A separate builder could silently invalidate nothing.
  *
  * ## Every key carries the OWNER, because a chat id is not an identity
  *

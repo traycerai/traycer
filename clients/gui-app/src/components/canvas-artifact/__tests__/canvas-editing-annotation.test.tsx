@@ -143,11 +143,9 @@ let stage: HTMLElement | null = null;
 /** What the mounted overlay reads its board and the canvas view from. */
 let registry = new CanvasFrameRegistry();
 
-/** The main part of the button, which names the one bot the task holds. */
 const SEND_TO_CHAT_ONE = { name: /^Send to\s*Chat one$/ };
 const CHOOSE_WHO = { name: "Choose who to send to" };
 
-/** A task holding one bot, the recipient every pick below names. */
 const CHAT_ONE: ChatProjection = chatProjection("chat-1", {
   chatKind: "bot",
   title: "Chat one",

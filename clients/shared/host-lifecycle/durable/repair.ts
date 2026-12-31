@@ -1,30 +1,11 @@
-// Repair of durable-intent sentinels — plan §I2a, second half.
+// Corrupt, unreadable or unsupported sentinels must allow a start to avoid
+// lockout. Unless `host stop` replaces the bad bytes, the monitor can miss
+// the refusal on every tick and keep restarting the host.
 //
-// "Proceeding past a bad record without rewriting it converts a lockout into
-// an endless loop of proceeding."
-//
-// The direction split (§2.1.1) says a `corrupt` / `unreadable` /
-// `unsupported-version` sentinel must not suppress a start. That closes the
-// lockout and opens a loop, because nothing rewrites the bad bytes: `host stop`
-// writes its intent, the monitor tick re-reads the *same* corrupt bytes,
-// reads no refusal, and restarts — forever. The user cannot stop their host,
-// and the "undo" the permissive direction is justified by is exactly the
-// mechanism that is broken.
-//
-// `DurableIntentEffect` has `set-` / `clear-` / `preserve-` arms and no arm
-// that says "these bytes are wrong; replace them". This module supplies that
-// arm — `repair-canonical` — plus the single canonical encoder its actuator
-// writes, so there is exactly one definition of "canonical shape" and it is
-// the shape `decodeBooleanSentinel` accepts under *either* sentinel key.
-//
-// Scope, stated rather than implied: this covers the two boolean sentinels.
-// §I2a asks for one repair effect covering versioned *records* too, and that
-// is deliberately not here — "canonical shape" is not derivable for a record
-// whose bytes we could not decode (rewriting an `unsupported-version`
-// `install.json` to our own v1 destroys a newer writer's state, and a corrupt
-// `install.json` has no reconstructible content). Record repair needs a
-// remove/reconstruct disposition and its own decision; this arm does not
-// silently pretend to cover it.
+// Repair only the boolean decision established by the user's intent. Use
+// the same canonical encoder for both sentinels. Corrupt versioned records
+// cannot be reconstructed from their bytes, and rewriting an unsupported
+// version could destroy a newer writer's state.
 
 import type { Evidence } from "../evidence";
 import type { BooleanSentinelKey } from "./sentinel";
@@ -50,14 +31,8 @@ export type DurableRepairPriorDecode =
   | "indeterminate";
 
 /**
- * The missing `DurableIntentEffect` arm.
- *
- * Semantics: **write `value` to `target` in canonical shape**, replacing
- * whatever bytes are there. It supersedes `set-` / `clear-` for the sentinel an
- * intent establishes — `set-stopped-by-user` says *what* to persist but not
- * that a wrong-shaped file must stop being wrong-shaped — and it replaces
- * `preserve-` wherever preserving would leave a fault on disk that the next
- * tick re-reads.
+ * This effect writes `value` over the target in canonical form so
+ * the next monitor tick can read the decision.
  *
  * It is emitted for the sentinel the intent **establishes** (`stop` →
  * stopped-by-user := true, `restart` → stopped-by-user := false, `remove` →
@@ -98,8 +73,7 @@ export const CANONICAL_BOOLEAN_SENTINEL_VERSION = 1;
  * and this encoder → the real shipped reader); when the reader is updated,
  * delete the key here and that test tells you whether you were right.
  *
- * Uniform over both sentinels rather than special-cased to removed-by-user: a
- * special case is what someone deletes in two years as obviously redundant.
+ * Include each sentinel's own legacy key to keep both formats consistent.
  *
  * The output decodes to `observed(value)` at the target's **own** key, and to
  * `corrupt` at the other one — a repaired file copied to the wrong path is
@@ -170,11 +144,7 @@ export function repairCanonical(
   };
 }
 
-/**
- * Evidence line for a repair (I3). Returned as a string so this module stays
- * below the planner and never imports `ActionEvidence`; the planner wraps it
- * with `source: "durable"`.
- */
+/** Plain text keeps the codec independent of planner evidence types. */
 export function repairCanonicalVerdict(effect: RepairCanonicalEffect): string {
   return `${effect.target} rewritten to canonical ${String(effect.value)} (prior decode: ${effect.priorDecode})`;
 }

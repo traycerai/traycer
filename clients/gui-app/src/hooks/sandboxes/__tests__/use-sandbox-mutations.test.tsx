@@ -1571,7 +1571,6 @@ function startBatch(
   return outcomes;
 }
 
-/** Runs one batch to its end. */
 async function runBatch(
   targets: readonly SandboxBatchTarget[],
 ): Promise<SandboxBatchOutcome[]> {

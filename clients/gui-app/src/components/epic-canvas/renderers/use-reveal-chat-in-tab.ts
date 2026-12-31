@@ -22,8 +22,7 @@ interface ChatRevealScope {
  * surface (terminal, artifact) because the step after "put this in that
  * chat's draft" is always "and show me that chat".
  *
- * `dedupe` is the "already on this canvas?" branch: a chat that is open is
- * brought forward, and only a chat that is not gets a fresh tile.
+ * Let tile placement bring an open chat forward or create a tile for it.
  *
  * A chat that opens here is bound to `chat.hostId ?? tabHostId` - its own
  * recorded host, or the tile's (the session's in the sidebar) for a legacy chat. Never the host of

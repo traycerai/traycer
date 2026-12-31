@@ -12,23 +12,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Pending CLI upgrade is staged by `traycer cli upgrade` when the
-// live binary is locked (Windows: the host supervisor holds the
-// .exe). These tests cover:
-//
-//   - Doctor surfaces a stable `CLI_UPGRADE_PENDING` issue while the
-//     pendingUpgrade manifest field is populated.
-//   - Doctor's fix action is `host-restart` (the only restart path
-//     that releases the binary lock; the GUI Doctor card already
-//     wires this through `management.restartHost`).
-//   - `finalizePendingCliUpgrade` swaps the staged binary in place
-//     when the live path is writable and clears the pending state
-//     (this is what `host restart` calls between stop/start, when
-//     the supervisor has just released the lock).
-//   - When the staged binary is gone, Doctor surfaces a recovery
-//     message without offering a Doctor auto-fix button.
-//   - When the live binary is still locked, finalize reports
-//     `still-locked` and preserves the pendingUpgrade manifest field.
+// On Windows the supervisor can lock the CLI binary. For an eligible staged
+// upgrade Doctor offers restart so finalizePendingCliUpgrade can swap between
+// stop and start. Keep pendingUpgrade if still locked. A missing staged file
+// needs manual recovery.
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
@@ -267,13 +254,8 @@ describe("finalizePendingCliUpgrade", () => {
     expect(reread.pendingUpgrade.version).toBe("1.5.1");
   });
 
-  // The other half of the floor, and the reason it reads consent at all. Same
-  // two versions as the case above - 1.5.1 staged under 1.5.2-rc.2 - but the
-  // person named that version with `--allow-downgrade`, and `cli upgrade`
-  // recorded it because the live binary was locked and the publish had to wait
-  // for a restart. Reading the ordering alone refused this too, which left
-  // `cli upgrade --target X --allow-downgrade` unable to complete at all on a
-  // locked binary while Doctor pointed at that very command.
+  // A locked binary delays publication until restart. Honor the recorded
+  // --allow-downgrade consent then or an explicit downgrade cannot finish.
   it("publishes a staged version below the installed one when the record carries downgrade consent", async () => {
     const liveBinaryPath = join(workHome, "bin", "traycer");
     const stagedBinaryPath = join(workHome, "bin", "traycer-1.5.1");

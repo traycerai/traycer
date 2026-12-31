@@ -19,9 +19,6 @@ const CATEGORY_BY_SOURCE: Readonly<
   "app-local": "system",
 };
 
-// A `Record` gives every category exactly one label, and TypeScript rejects
-// the object if a category is ever added without one - unlike a hand-listed
-// options array, which would silently omit it instead of failing to compile.
 export const NOTIFICATION_CATEGORY_LABELS: Readonly<
   Record<NotificationCategory, string>
 > = {

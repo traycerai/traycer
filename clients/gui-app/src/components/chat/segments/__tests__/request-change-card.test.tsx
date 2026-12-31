@@ -295,7 +295,6 @@ function allHeld(): boolean {
   return buttons().every(isHeld);
 }
 
-/** The time in the card's header. */
 function headerTime(): string | null {
   return document.querySelector("time")?.getAttribute("datetime") ?? null;
 }

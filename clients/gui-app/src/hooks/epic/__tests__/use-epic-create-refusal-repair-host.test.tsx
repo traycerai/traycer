@@ -272,10 +272,7 @@ describe("a refused epic.create repairs the host it was dispatched to", () => {
     await rendered.result.current.mutateAsync(CREATE_VARIABLES);
 
     expect(toastErrorCalls).toHaveLength(1);
-    // Indexed non-optionally: the length assertion above already establishes
-    // the call, so `call?.` was an optional chain on a value the type says is
-    // present. `action` keeps its chain - that one is `| undefined` on the
-    // captured shape, so the question it asks is real.
+    // Length establishes the call. Its action is still optional.
     const call = toastErrorCalls[0];
     // Verbatim, both of them: the typed arm exists so the host's sentences
     // reach the screen instead of "Couldn't create epic."
@@ -400,21 +397,14 @@ describe("a second refusal for the same host while the dialog is mounted", () =>
     });
 
     const description = screen.getByRole("dialog").textContent;
-    // Before the fix, `repairRefusal` from the rebind above survived this
-    // prop change and kept rendering the rebind's remedy over request B's
-    // own words.
     expect(description).toContain(REFUSAL_B.message);
     expect(description).toContain(REFUSAL_B.remedy);
     expect(description).not.toContain(REBIND_REFUSAL.remedy);
     expect(description).not.toContain(REFUSAL_A.message);
   });
 
-  /**
-   * The rebind warning used to go in `cascadeSummary`, which the confirm dialog
-   * wraps in "This will also delete … nested under it" - so the warning rendered
-   * as a claim about deleting a paragraph of prose. It belongs in the
-   * description, where it reads as the sentence it is.
-   */
+  // The dialog wraps `cascadeSummary` in a deletion count, so put the rebind
+  // warning in the description.
   it("states the rebind warning as prose, not as a cascade count", () => {
     openLocalStoreRepair({ hostId: PLACEMENT_HOST_ID, refusal: REFUSAL_A });
     render(createElement(LocalStoreRepairDialogHost));
@@ -539,10 +529,7 @@ describe("a missing-attachment-bytes refusal retries once under the same idempot
         "epic.create": () => {
           const call = createCallCount;
           createCallCount += 1;
-          // `.at`, not `[]` - see `epic-existence-poll.ts`'s `backoffMs` for
-          // the same reasoning: a plain index read is typed as the element
-          // type at any index, so the overrun this guard exists to name was
-          // invisible to the compiler and the guard itself was dead.
+          // `.at` exposes a possible overrun to TypeScript. Indexing hides it.
           const response = createResponses.at(call);
           if (response === undefined) {
             throw new Error(`unexpected epic.create call ${String(call)}`);
@@ -611,10 +598,8 @@ describe("a missing-attachment-bytes refusal retries once under the same idempot
     const acceptedTask = null;
     const fixture = createRetryFixture([
       { roomInfo: null, task: acceptedTask, refusal: MISSING_BYTES_REFUSAL },
-      // `roomInfo: null` IS the success shape - the wire's own comment says so,
-      // and a room carries no field this case reads. What separates this
-      // response from the refusal above it is the ABSENT `refusal`, nothing
-      // else. (The `{ docId }` this used to carry was on no schema at all.)
+      // Both responses can have null roomInfo. The retry succeeds here
+      // because the hook sees no refusal.
       { roomInfo: null, task: acceptedTask, initialTurnStarted: true },
     ]);
     const rendered = renderHook(() => useEpicCreateForClient(fixture.client), {
@@ -688,31 +673,10 @@ describe("a missing-attachment-bytes refusal retries once under the same idempot
     expect(useLocalStoreRepairStore.getState().pending).toBeNull();
   });
 
-  // NARROWED (was "the binding seed survives the first refusal that the
-  // retry then succeeds past"): that title claimed to pin the seed's
-  // survival THROUGH the retry, but this harness mounts only
-  // `useEpicCreateForClient` - the mutation hook - and nothing in this hook
-  // ever CLEARS a seed entry, on a refusal, a retry, or a success. The
-  // clearing logic (`clearEpicCreateSeedPending` / `clearUnheldEpicCreateSeed`)
-  // lives entirely in `createLandingEpic`'s own `.then`/`.catch`
-  // (`use-landing-composer-actions.ts`), which this harness does not mount.
-  // So the old assertion passed even if a first refusal leaked straight
-  // through to a caller that DOES clear on refusal - it was proving that
-  // THIS hook doesn't touch the entry, not that the retry protects it.
-  //
-  // What this case still legitimately covers: `armEpicCreateSeedHoldTimer`
-  // is a no-op for a pair with no entry (documented at its own definition)
-  // and, more to the point, this mutation hook's `onSuccess` never calls any
-  // of the clearing functions - only the re-registering/arming ones. A
-  // pre-existing entry is therefore inert cargo to this hook regardless of
-  // how many refusals the retry absorbs underneath it.
-  //
-  // The real pin for "does the seed survive a missing-attachment-bytes
-  // refusal the retry then succeeds past" is in the landing suite, which
-  // owns the teardown this harness cannot reach:
-  // `src/components/home/__tests__/use-landing-composer-actions.test.tsx`,
-  // describe "missing-attachment-bytes refusal retry survives the seed
-  // (B3-7)".
+  // This hook can restore or arm a seed. The landing caller handles
+  // cleanup. Arming a missing entry does nothing. For teardown across a
+  // retry, see `use-landing-composer-actions.test.tsx`
+  // under "missing-attachment-bytes refusal retry survives the seed".
   it("never clears a pre-existing seed entry of its own accord, refusal-then-retry included", async () => {
     const hash = await putAndEnd(
       startImageWrite(),

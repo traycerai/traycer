@@ -123,10 +123,7 @@ const byteLengthSchema = lazySchema(() => z.number().int().nonnegative());
  *
  * ## Why it is admissible under "no field derived from a body that can grow"
  *
- * The rule above bounds the skeleton's SIZE, and this is fixed-width by
- * construction (see `finishContentFingerprint`) however large the body is. It
- * is derived from a growing body and is itself bounded, which is exactly the
- * shape the rule permits - `byteLength` is the same bargain.
+ * The digest stays bounded as the body grows. See finishContentFingerprint.
  *
  * ## Not a contract, and not an identity
  *
@@ -136,22 +133,10 @@ const byteLengthSchema = lazySchema(() => z.number().int().nonnegative());
  * answers one question - "must I drop what I am holding for this ordinal" -
  * and a false "yes" costs one refetch while a false "no" is the bug above.
  *
- * That is also what lets the DERIVATION change without the schema changing,
- * and on 10 September 2026 it did: `build-skeleton.ts` stopped feeding every
- * record's whole encoding through the fingerprint's sequential lanes and now
- * combines one fixed-width fingerprint per record, in row order. Same field,
- * same width, different value for the same body - because a live chat rebuilds
- * this on every commit, and re-encoding the whole transcript to answer for one
- * changed record was O(transcript) work per streamed token batch.
- *
- * The price is one connection's worth of refetching, paid once. A client that
- * is holding rows when its host restarts onto the new derivation compares its
- * digests against digests computed the new way, finds every one of them
- * different, and receives every row it holds in `updated` - so it drops those
- * bodies and fetches them again. That is the ordinary, designed-for response to
- * an `updated`; it costs one round of range requests and nothing renders wrong
- * in the meantime. A digest that is a hint and not an identity is exactly a
- * digest whose derivation may be replaced at this price.
+ * `build-skeleton.ts` combines fixed-width record fingerprints in row order
+ * to avoid re-encoding the whole transcript on each streamed token batch.
+ * Changing that derivation needs no schema change but can cost one round
+ * of refetches for all held rows when the host restarts.
  *
  * Two SOURCES may likewise disagree: a live chat and a published copy of it
  * compute digests with and without a fingerprint memo respectively, and while
@@ -173,11 +158,8 @@ const bodyDigestSchema = lazySchema(() => z.string().min(1).max(32));
  * user turn lose its "…", because a truncated preview and a message that
  * happens to be 200 characters long are then indistinguishable.
  *
- * So the producer ships one character past the consumer's budget and the
- * consumer truncates as it always has. The alternatives were a `truncated`
- * flag (a second field carrying one bit that the string itself already
- * implies) or moving the compactor into shared code (the right end state, and
- * part of the shared-derivation extraction - not something to half-do here).
+ * The extra character signals truncation without a separate flag or
+ * moving the consumer's compactor into the producer.
  */
 export const ROW_SKELETON_PREVIEW_MAX_CHARS = 201;
 
@@ -205,11 +187,6 @@ export const rowSkeletonEntrySchema = lazySchema(() =>
      * `system` is the setup card and the forked-chat link; a notification anchor
      * and a synthesized stopped-turn boundary render as `assistant`; a steer
      * bubble renders as `user`.
-     *
-     * An earlier draft narrowed this to the two persisted roles on the grounds
-     * that `system` had no persisted counterpart. That was right about records
-     * and wrong about rows - which is the whole distinction this schema now
-     * carries.
      */
     role: z.enum(["user", "assistant", "system"]),
     byteLength: byteLengthSchema,

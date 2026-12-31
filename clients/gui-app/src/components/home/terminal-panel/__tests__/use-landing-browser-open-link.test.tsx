@@ -500,11 +500,8 @@ describe("useLandingBrowserOpenLink", () => {
     );
   });
 
-  // The FOREGROUND arm has the same obligation the background one does, and
-  // used to have none of the protection: it landed through `addTab`, which
-  // activates whatever it adds. A reader who switched rows while the device
-  // was answering was pulled onto a popup they had already navigated away
-  // from - the very race `fulfillPlaceholder` refuses for the direct open.
+  // A foreground popup must respect a selection made while the device answers,
+  // just like a direct open.
   it("does not pull the reader off the row they switched to while a foreground popup was in flight", async () => {
     const select = vi.fn();
     const deferred = deferredOpenTab();
@@ -675,10 +672,7 @@ describe("useLandingBrowserOpenLink", () => {
     );
   });
 
-  // Both moves at once, which is what a row comparison cannot survive: the
-  // opener goes away AND the reader then picks somewhere deliberately. The
-  // opener's absence used to be read as "the store moved this, so the popup
-  // may still front" - and the row the reader chose afterwards was taken.
+  // Closing the opener does not override the reader's later choice.
   it("does not front a foreground popup when the reader picks a row after the opener was closed", async () => {
     const deferred = deferredOpenTab();
     const { result } = renderOpener(
@@ -829,13 +823,9 @@ describe("useLandingBrowserOpenLink", () => {
     );
   });
 
-  // A CREATION is a choice too, and naming the two selection actions rather
-  // than the property left this out. `claimAskedRow` returns null without
-  // opening a chooser when the strip already has rows, so `app.terminal.new`
-  // lands its terminal through `fulfillPlaceholder(tab, null)` - which takes
-  // the selection while no chooser is up. With only `activateTab` and
-  // `openPlaceholder` bumping, the revision sat still and the late popup took
-  // the terminal the reader had just asked for.
+  // Creation also changes selection. With existing rows, claimAskedRow can
+  // return null without a chooser, so fulfillPlaceholder must advance the
+  // revision even then.
   it("does not front a popup over a terminal created while it was in flight", async () => {
     const deferred = deferredOpenTab();
     const { result } = renderOpener(
@@ -858,9 +848,6 @@ describe("useLandingBrowserOpenLink", () => {
       expect(deferred.calls).toHaveLength(1);
     });
 
-    // Exactly the call `addTerminalTab` makes when `claimAskedRow()` answered
-    // `null`: no chooser was ever opened, so nothing in the old writer set
-    // ran.
     act(() => {
       useLandingPanelStore.getState().fulfillPlaceholder(
         {
@@ -896,9 +883,8 @@ describe("useLandingBrowserOpenLink", () => {
     );
   });
 
-  // The same shape through the other creation writer the enumeration turned
-  // up: a provider sign-in's "Start again" lands its terminal with `addTab`,
-  // which activates and never went near a chooser either.
+  // A provider sign-in restart activates its terminal through addTab without
+  // opening a chooser.
   it("does not front a popup over a tab added by an explicit create", async () => {
     const deferred = deferredOpenTab();
     const { result } = renderOpener(
@@ -951,9 +937,7 @@ describe("useLandingBrowserOpenLink", () => {
     );
   });
 
-  // A page can emit two `window.open` calls in one tick. A single pending SLOT
-  // let the second overwrite the first before either was dispatched, so one of
-  // the two popups vanished with no refusal and no toast.
+  // Queue both window.open calls from one tick so neither disappears silently.
   it("opens both popups when a page raises two in one tick", async () => {
     const settles: Array<(identity: BrowserOpenedTab) => void> = [];
     const openTab = vi.fn(

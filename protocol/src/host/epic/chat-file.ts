@@ -9,37 +9,26 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * ## Why not `epic.readChatAttachment`
  *
- * That method's media type is HOST-AUTHORITATIVE: the host sniffs the bytes and
- * answers only for a supported image, on the disk leg and the cloud leg alike,
- * and its response is the frozen image enum. A file is not an image, so serving
- * it there would mean a branch that skips that guarantee. A file is read here
- * and that method keeps refusing non-images. A new minor of it would have cost
- * the same as a new method: an older host answers unsupported either way.
+ * The image method sniffs both disk and cloud bytes and returns a fixed
+ * image type. Keep non-images separate so that guarantee holds; a new minor
+ * would still be unsupported on older hosts.
  *
  * ## Bytes only
  *
- * The found arm names no type and no file name. A download starts from a chip,
- * and the chip already holds the node's `fileName` and `mediaType`, which are
- * the one source for both. The cloud copy of a file is its raw bytes under
- * their digest, so a cloud-leg answer could only have restated the node or
- * invented a value.
+ * The chip supplies fileName and mediaType. Cloud storage has just the raw
+ * bytes keyed by digest.
  *
  * ## Same request, same gate, same single reason
  *
- * Everything `chat-attachment.ts` argues about the request holds unchanged.
- * `chatId` is REQUIRED because a hash is a content address, not a capability:
- * it is the authorization subject that gates a local-disk hit the way live
- * viewing of that chat is gated, and without it any epic participant could read
- * any private chat's file on that host. `plane: "local-only"` asks for the disk
- * leg alone. Every way of not obtaining the bytes collapses to `missing`, so the
- * response is no existence oracle over other people's chats; transient failures
- * ride the RPC error channel instead.
+ * Require chatId and enforce the chat ACL on both legs. A digest grants
+ * no access to private files. Local-only skips the cloud leg. Use missing
+ * for both denial and absence to hide private chats. Transient failures
+ * use the RPC error channel.
  *
  * ## Optional capability
  *
- * Registered `degrade: { kind: "unsupported" }` and NOT on the released floor:
- * a new method name is handshake-fatal against a released peer. A host that
- * predates it has never stored a file attachment.
+ * Keep this optional with unsupported degradation. Adding a method to the
+ * released floor would break handshakes with hosts predating file storage.
  */
 
 /** Lowercase hex sha256 - the only form a content address is written in. */

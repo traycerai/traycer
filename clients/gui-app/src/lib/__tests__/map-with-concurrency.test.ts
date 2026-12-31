@@ -20,15 +20,8 @@ function deferred<T>(): {
 
 describe("mapWithConcurrency", () => {
   it("keeps results in input order even when items settle out of order", async () => {
-    // Five items, limit 2: at most two indices are ever claimed at once, and
-    // the claimed index is always the LOWEST unclaimed one - `next` only
-    // moves forward, so item 0 is claimed first and item 4 last. The
-    // reversed-completion property this shape can actually realize is: each
-    // later item resolves and frees its worker to claim the next one, while
-    // item 0 - claimed first - is left outstanding until every other item has
-    // already resolved. A naive `results.push(await fn())` implementation
-    // would put item 0's result LAST; the correct one keeps it at index 0
-    // regardless of when it settles.
+    // Hold index 0 open while items 1..4 settle through the second slot;
+    // completion-order insertion (`push`) would place item 0 last instead of 0.
     const items = ["a", "b", "c", "d", "e"];
     const deferreds = items.map(() => deferred<string>());
     const resultPromise = mapWithConcurrency(
@@ -48,7 +41,6 @@ describe("mapWithConcurrency", () => {
     await tick();
     deferreds[4].resolve("E");
     await tick();
-    // Only item 0 is left outstanding now - resolved dead last.
     deferreds[0].resolve("A");
 
     const results = await resultPromise;
@@ -79,7 +71,6 @@ describe("mapWithConcurrency", () => {
       await tick();
     }
     expect(peak).toBe(limit);
-    expect(inFlight).toBeLessThanOrEqual(limit);
 
     for (let index = 0; index < items.length; index += 1) {
       deferreds[index].resolve(index * 100);

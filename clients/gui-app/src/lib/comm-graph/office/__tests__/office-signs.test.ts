@@ -1,10 +1,6 @@
 /**
- * Resolver-level coverage for `office-signs.ts` - the sign anchor projection
- * (F5), the LOD-0 sign/host-label gate (F10), and board roster filtering,
- * all without a camera or a canvas in the way. The component's own
- * suite keeps one integration case per finding; these pin the rule itself so
- * a camera-only regression there cannot be mistaken for a projection defect
- * here, and vice versa.
+ * Test projection, level of detail and roster filtering independently of the
+ * camera and canvas so integration failures can be isolated.
  */
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
@@ -48,35 +44,18 @@ import {
 } from "@/lib/comm-graph/office/views/office-view";
 
 /**
- * NOTHING IN ANY WARD: what a case that is not about the civic signs hands the
- * resolver.
- *
- * The storeys passed beside it are the real plan's, so a civic sign that does
- * appear still resolves against its own room - it just counts nobody.
+ * Keep the plan's rooms for civic signs but count nobody.
  */
 const NO_CIVIC_COUNTS = {
   occupiedByRoom: new Map<string, number>(),
 };
 
-/** A stopped clock with motion unreduced: no sign in these cases blinks. */
 const STILL_SIGN_CLOCK = { nowMs: 0, reducedMotion: false };
 
 /**
- * A plate's width in the face it is ACTUALLY DRAWN IN, derived rather than
- * guessed.
- *
- * jsdom has no text shaping, so the width has to be computed - but it is
- * computed from the same declaration the renderer sets on the context. Every
- * face in `OFFICE_SIGN_MONOSPACE_STACK` advances 0.6em a character, and
- * `ctx.letterSpacing` counts towards `measureText` as well as towards the
- * painted glyphs, so the plate's real advance is 0.68em - 6.8px at
- * `OFFICE_SIGN_FONT_PX`, not the flat 6 an untracked face would give.
- *
- * That thirteen percent is not cosmetic. It is what separates a rung that fits
- * from one that overflows the room it names, and it is why the expectations
- * below are stated as "the rung this many pixels admits" rather than as a
- * character budget. Changing the font size or the tracking moves this number
- * and moves those expectations with it, which is the point of deriving it.
+ * jsdom lacks text shaping. Derive the renderer's advance from its font and
+ * tracking. Letter spacing counts toward measured width, giving 0.68em or 6.8px
+ * at 10px. Choose rungs by padded pixels, not character counts.
  */
 const MONOSPACE_ADVANCE_EM = 0.6;
 const CHAR_PX =
@@ -86,31 +65,15 @@ function measure(text: string): number {
   return text.length * CHAR_PX + PLATE_PADDING_PX;
 }
 
-/** A board's own width on screen at zoom 1: sixteen pixels a tile. */
+/** At zoom 1 each tile spans 16px. */
 function boardWidthPx(widthTiles: number): number {
   return widthTiles * OFFICE_TILE;
 }
 
 /**
- * THE INVARIANT, shared between the sweep (below) and the real
- * 309 Building case: the HQ board's ladder no longer has a rung of
- * manufactured initials, because the third `nameRungs` element it used to
- * letter with is gone. Two regexes capture this, and both
- * are approximations - narrowed here to what the ladder is actually allowed
- * to produce:
- *
- * - `\w` matches digits as well as letters, so the
- *   `/^(\w( |$))+$/` also matches the legitimate bare-total rung ("5",
- *   "309"). Narrowed to `[A-Za-z]` so a digit can never trip it.
- * - `/^\w{2,5}$/` likewise matches "309". Narrowed to `[A-Za-z]{2,5}`.
- * - Neither regex catches the removed ` · `-joined shape ("R · T · L"), so
- *   that gets its own check: every ` · `-separated part is a single letter.
- * - "No isolated single letters" cannot be taken literally either - the
- *   required COUNTS rung IS "2D · 3W · 0I", whose D/W/I are isolated
- *   letters that must stay legal. The honest rule is narrower: a letter may
- *   stand alone only when a digit is attached to it. `ISOLATED_LETTER`
- *   encodes exactly that - a letter neither preceded by a digit nor part of
- *   a longer letter-run trips it.
+ * Reject manufactured initials whether spaced, joined or separated by dots. Use
+ * ASCII letters because digits are legal bare totals. Keep digit-prefixed count
+ * labels such as 2D, while rejecting isolated letters.
  */
 const ALL_SINGLE_LETTERS_SPACED = /^([A-Za-z]( |$))+$/;
 const ALL_SINGLE_LETTERS_RUN = /^[A-Za-z]{2,5}$/;
@@ -122,13 +85,7 @@ function isAllDotSeparatedSingleLetters(text: string): boolean {
 }
 
 /**
- * `null` when `text` is not a manufactured-initials shape; a message quoting
- * `text` and naming which shape it took otherwise. Returning the message
- * rather than a bare boolean is the point: `expect(x).toBe(false)` prints
- * only "expected true to be false", which names neither the width that broke
- * nor the string the board actually produced, while `expect(offense).toBeNull()`
- * prints the message - the offending text and the rule it broke - straight
- * into the failure.
+ * Return the offending text and rule so failures identify both.
  */
 function manufacturedInitialsOffense(text: string): string | null {
   if (ALL_SINGLE_LETTERS_SPACED.test(text)) {
@@ -146,15 +103,10 @@ function manufacturedInitialsOffense(text: string): string | null {
   return null;
 }
 
-/** A run of letters this long is a name, never an abbreviation. */
 const NAME_LETTER_RUN = /[A-Za-z]{3,}/;
 
 /**
- * THE POSITIVE INVARIANT, as an offender message rather than a boolean for
- * the same reason as `manufacturedInitialsOffense` above: every rung the new
- * ladder can produce either spells a name (a letter-run of three or more
- * characters), or says a number (a digit, from the counts or the bare-total
- * tail). `null` when `text` satisfies that; a message quoting `text` otherwise.
+ * Accept a name of at least three letters or a digit from counts or totals.
  */
 function unacceptableBoardRungReason(text: string): string | null {
   if (NAME_LETTER_RUN.test(text) || /\d/.test(text)) {
@@ -163,7 +115,6 @@ function unacceptableBoardRungReason(text: string): string | null {
   return `"${text}" is neither a name nor a number`;
 }
 
-/** A projector that shifts every projected x by +2048px - the F5 recipe. */
 const SHIFTED_PROJECTOR: OfficeProjector = {
   project: (col, row) => ({
     x: 2048 + col * OFFICE_TILE,
@@ -272,11 +223,8 @@ describe("officeSignsToDraw - F5 projected anchor", () => {
     });
     expect(drawn).toHaveLength(1);
     const [resolved] = drawn;
-    // Projected tile (2,2): x = 2048 + 2*16 = 2080, y = 2*16 = 32.
     expect(resolved.anchor).toEqual({ x: 2080, y: 32 });
-    // Centre of a two-tile board hanging off that anchor: 2080 + 16 = 2096 -
-    // the same value the original reproduction and the component's
-    // integration case (plus its fixed camera) both pin.
+    // The center lies one tile to the right of the projected anchor.
     expect(officeSignCenterX(resolved)).toBe(2096);
   });
 });
@@ -318,8 +266,7 @@ describe("officeSignsToDraw / officeFloorSignsToDraw - F10 LOD-0 gate", () => {
     });
     expect(atOverview).toEqual([]);
 
-    // Control: the same two floors at LOD 1 DO produce a label each, so the
-    // LOD-0 case above is a real gate and not an empty-input coincidence.
+    // The LOD 1 control rules out empty input.
     const atOffice = officeFloorSignsToDraw({
       floors,
       hostNameById,
@@ -347,22 +294,14 @@ describe("officeBoardText - F11 roster filtering and width", () => {
       available: boardWidthPx(6),
       measure,
     });
-    // Only the visible owner is counted: 1 doing, 0 waiting, 0 idle - not the
-    // "1D · 0W · 1I" the unfiltered roster would have produced by defaulting
-    // the absent future member to idle. Six tiles is ninety-six pixels, which
-    // the spelt-out reading does not fit, so this is the abbreviated rung -
-    // the counts are what the case is about, not the vocabulary.
+    // Exclude invisible agents instead of counting them as idle. Six tiles
+    // fit the abbreviations but are too narrow for the full wording.
     expect(text).toBe("1D · 0W · 0I");
   });
 
   it("fixup 7: agrees with an ordinary board's counts at the board's own eight tiles, and only differs once a name rung fits", () => {
-    // EIGHT TILES, the width a real HQ board has. `nameRungs` no longer has
-    // an initials rung to fall to, so these one-word names give the SAME two
-    // name rungs twice over - "Alpha · Beta · Gamma · Delta · Epsilon"
-    // (38 chars, 266.4px) as both written and first names - and neither fits
-    // 128px. The ladder falls straight to the roster's counts, which is
-    // exactly what an ordinary `board` over the same roster would say: this
-    // is the point, not a coincidence.
+    // One-word names give identical written and first names. Neither fits
+    // 128px, so HQ and ordinary boards must agree on the counts.
     const sign = boardSign({
       kind: "hq-board",
       agentIds: ["a", "b", "c", "d", "e"],
@@ -405,10 +344,7 @@ describe("officeBoardText - F11 roster filtering and width", () => {
     expect(hqAtEight).toBe(ordinaryAtEight);
     expect(measure(writtenNamesJoined)).toBeGreaterThan(boardWidthPx(8));
 
-    // GIVEN THE PIXELS FOR NAMES the two boards diverge again: the written
-    // names' own rung fits at seventeen tiles (272px against its 266.4px;
-    // sixteen tiles' 256px does not), and only the HQ board uses it - an
-    // ordinary `board` never letters names at any width.
+    // Only HQ boards use names when the measured width permits.
     const wideTiles = Math.ceil(measure(writtenNamesJoined) / OFFICE_TILE);
     const ordinaryAtWide = officeBoardText({
       sign: { ...sign, kind: "board", widthTiles: wideTiles },
@@ -432,7 +368,6 @@ describe("officeBoardText - F11 roster filtering and width", () => {
 });
 
 describe("officeBoardText - F11 five HQ names, laid out to the board", () => {
-  /** The fixture: six agents, ordinary two-word names. */
   const ROSTER = ["a", "b", "c", "d", "e", "f"];
   const STATUS_BY_ID = new Map<string, OfficeAgentStatus>([
     ["a", "attention"],
@@ -452,11 +387,7 @@ describe("officeBoardText - F11 five HQ names, laid out to the board", () => {
   ]);
 
   it("fixup 7: names all five hottest agents once the first-names rung fits, never dropping the fifth", () => {
-    // EIGHT TILES no longer letters these five names - the ladder falls to
-    // the roster's counts there instead (see the "agrees ... at the board's
-    // own eight tiles" case above). This pins the other half of the
-    // promise: at a width wide enough for the FIRST-NAMES rung, all five are
-    // still named, never four-plus-a-drop.
+    // Size the board for all five first names.
     const firstNamesJoined = "Alpha · Beta · Gamma · Delta · Epsilon";
     const wideTiles = Math.ceil(measure(firstNamesJoined) / OFFICE_TILE);
     const sign = boardSign({
@@ -474,13 +405,7 @@ describe("officeBoardText - F11 five HQ names, laid out to the board", () => {
       measure,
     });
 
-    // FIVE ENTRIES. The fifth-hottest used to be dropped whole because adding
-    // its name overran a character budget; a board that omits an agent has
-    // failed at the one thing it is for.
     expect(text).toBe(firstNamesJoined);
-    // Zeta Idle is sixth and stays off, which is the ranking working.
-    expect(text).not.toContain("Zeta");
-    // And the chosen rung actually fits the room it names.
     expect(measure(text)).toBeLessThanOrEqual(available);
   });
 
@@ -498,8 +423,6 @@ describe("officeBoardText - F11 five HQ names, laid out to the board", () => {
       available: boardWidthPx(48),
       measure,
     });
-    // The ladder is chosen by width, not pinned to its narrowest rung: given
-    // the pixels, the board says the names.
     expect(text).toBe(
       "Alpha Build · Beta Queue · Gamma Store · Delta Auth · Epsilon Docs",
     );
@@ -519,8 +442,6 @@ describe("officeBoardText - F11 five HQ names, laid out to the board", () => {
 
     expect(available).toBe(96);
     expect(measure(text)).toBeLessThanOrEqual(available);
-    // And it had to step: the spelt-out reading of this same roster is nearly
-    // three times the board, which is the overflow the finding measured.
     expect(measure("2 doing · 3 waiting · 1 idle")).toBeGreaterThan(available);
     expect(text).toBe("2D · 3W · 1I");
   });
@@ -574,15 +495,9 @@ for (const viewId of ["towers", "building"] as const) {
       });
       expect(drawn).toHaveLength(1);
       const counted = board.agentIds.length - 1;
-      // The same counts the spelt-out reading would have carried - the hidden
-      // member excluded rather than defaulted to idle - said at the rung a
-      // six-tile board has the pixels for. What this case is about is WHO was
-      // counted; the vocabulary is the ladder doing its own job.
+      // Exclude the hidden member from the idle count.
       expect(drawn[0].text).toBe(`${counted}D · 0W · 0I`);
-      // That rung is the one MEASUREMENT picks, not the one a character budget
-      // would have. Six tiles is ninety-six pixels and the spelt-out reading
-      // needs well over twice that, so the sentence is not withheld here to
-      // keep an expectation green - it genuinely does not fit the room.
+      // Show that the longer wording exceeds six tiles.
       const available = boardWidthPx(6);
       expect(measure(drawn[0].text)).toBeLessThanOrEqual(available);
       expect(measure(`${counted} doing · 0 waiting · 0 idle`)).toBeGreaterThan(
@@ -617,10 +532,7 @@ for (const viewId of ["towers", "building"] as const) {
       const full = `${counts.doing} doing · ${counts.waiting} waiting · ${counts.idle} idle · ${counts.archived} archived`;
       const short = `${counts.doing}D · ${counts.waiting}W · ${counts.idle}I · ${counts.archived}A`;
       const compact = `${counts.doing}D ${counts.waiting}W ${counts.idle}I ${counts.archived}A`;
-      // A board sized to each rung in turn: just wide enough for that one, and
-      // therefore too narrow for the one above it. Derived rather than written
-      // down, because the counts come off a REAL roster and a hard-coded width
-      // would pin this case to one plan's population.
+      // Derive tile widths from the real roster so they follow plan changes.
       const tilesFor = (text: string): number =>
         Math.ceil(measure(text) / OFFICE_TILE);
       const drawn = officeSignsToDraw({
@@ -645,10 +557,7 @@ for (const viewId of ["towers", "building"] as const) {
       expect(drawn[0].text).toBe(full);
       expect(drawn[1].text).toBe(short);
       expect(drawn[2].text).toBe(compact);
-      // Each board took the widest reading ITS pixels admit: the rung it got
-      // fits, and the rung above it does not. Without the second half of that
-      // pair the three expectations would also pass for a resolver that always
-      // returned the narrowest reading it had.
+      // Verify each narrower width excludes the previous rung.
       const widths = [full, short, compact].map((text) =>
         boardWidthPx(tilesFor(text)),
       );
@@ -668,10 +577,7 @@ for (const viewId of ["towers", "building"] as const) {
       const statuses = new Map(statusById);
       const hqNames = new Map(names);
       for (const agentId of hq.agentIds) statuses.set(agentId, "idle");
-      // Coolest first, so the ranking has to REVERSE this to be right: an
-      // implementation that kept roster order would read the names
-      // backwards, and one that sorted by id would not produce this order at
-      // all.
+      // Reverse heat order so neither roster nor id order suffices.
       const heat: ReadonlyArray<OfficeAgentStatus> = [
         "background",
         "awaiting",
@@ -679,9 +585,7 @@ for (const viewId of ["towers", "building"] as const) {
         "failure",
         "attention",
       ];
-      // NAMES OF ORDINARY LENGTH - the lengths a real roster carries, and at
-      // this board's own width they do not fit as first names, let alone
-      // written out.
+      // Even the first names must exceed this board's own width.
       const written: ReadonlyArray<string> = [
         "Lena Fischer",
         "Omar Haddad",
@@ -694,11 +598,7 @@ for (const viewId of ["towers", "building"] as const) {
         hqNames.set(hottest[index], written[index]);
       }
       const visibleAgentIds = new Set(epic.agents.map((person) => person.id));
-      // THE BOARD'S OWN WIDTH, off the real plan - not a width reverse-derived
-      // from the answer, which would make any rung the right one. Neither
-      // name rung fits it, so the ladder falls to the roster's counts rather
-      // than lettering initials - "PR MW ID OH LF" was the removed initials
-      // rung this case used to pin.
+      // Use the real plan width to avoid sizing the board to the answer.
       const available = boardWidthPx(hq.widthTiles);
       const drawnAtOwnWidth = officeSignsToDraw({
         floors: layout.floors,
@@ -721,8 +621,6 @@ for (const viewId of ["towers", "building"] as const) {
       const firstNamesJoined = "Priya · Marcus · Ines · Omar · Lena";
       expect(measure(firstNamesJoined)).toBeGreaterThan(available);
 
-      // GIVEN THE PIXELS FOR FIRST NAMES the same roster still ranks hottest
-      // first and keeps all five identities - the point of an HQ board.
       const wideTiles = Math.ceil(measure(firstNamesJoined) / OFFICE_TILE);
       const drawnWide = officeSignsToDraw({
         floors: layout.floors,
@@ -770,22 +668,12 @@ for (const viewId of ["towers", "building"] as const) {
       zoom: 1,
       measure,
       projector: OFFICE_VIEWS[viewId].painter.projector(layout),
-      // CLOSE-UP: an ownerless aggregate plate ("Solo desks", "Bullpen · N
-      // live solos") is fixture lettering now - `officeSignLetteredAt` keeps
-      // it off the floor at office zoom (lod 1) and only letters it from
-      // lod 2. The rule this case pins (an ownerless plate's own ladder,
-      // never re-lettered from an owner) is unaffected by which band draws
-      // it, so it is observed at the band where these signs still appear.
+      // Ownerless plates are lettered at LOD 2.
       lod: 2,
     });
     expect(drawn).toHaveLength(aggregate.length + 1);
-    // OWNERLESS PLATES ARE NEVER RE-LETTERED FROM AN OWNER. `ownerAgentId` is
-    // `null` on every aggregate sign, so the resolver has nothing to look
-    // "Renamed owner" up by - each still comes down ITS OWN ladder (rule 3).
-    // Towers' solo plates at this population are wide enough to hold "Solo
-    // desks" whole at every rung; Building's bullpen plates are rule 3's own
-    // reproduction - narrower than the plan's " live solos" wording but wide
-    // enough for the count, which the ladder drops last rather than first.
+    // Ownerless plates use their own ladder. Keep the bullpen count when its
+    // full description no longer fits.
     for (const sign of aggregate) {
       const resolved = drawn.find((entry) => entry.sign === sign);
       if (resolved === undefined) throw new Error("expected aggregate sign");
@@ -798,14 +686,8 @@ for (const viewId of ["towers", "building"] as const) {
         expect(resolved.text).toBe(sign.text.replace(" live solos", ""));
       }
     }
-    // AN OWNED PLATE IS RE-LETTERED FROM THE CURRENT NAME, NOT THE PLAN'S: the
-    // sign was written at plan time from whoever led that room then, and the
-    // resolver derives its ladder from `nameById` at the CURSOR instead
-    // (`plateRungsFor`'s `"name"` case). This plate is two tiles wide, so the
-    // ladder has nowhere to go but initials - "Ro" are "Renamed owner"'s,
-    // which only the LIVE name can have produced: the plan's own text here
-    // (`owner.text`, asserted below to differ) never contained an "o" in that
-    // position for the ladder to have found by accident.
+    // At two tiles only initials fit. Ro identifies the owner at the cursor
+    // because the plan's name has different initials.
     const resolvedOwner = drawn.find((entry) => entry.sign === owner);
     if (resolvedOwner === undefined) throw new Error("expected owned plate");
     expect(owner.widthTiles).toBe(2);
@@ -819,10 +701,7 @@ describe("officeBoardText - fixup 3 F11 the ladder never overflows its board", (
   const visible = new Set(FIVE);
 
   /**
-   * The first reproduction: five SINGLE-WORD names on the eight-tile
-   * board a real HQ has. The old ladder held every one-word name whole at all
-   * three rungs, so the separators were the only width it could give back, and
-   * the widest reading was also the narrowest: 212.61px against 128.
+   * Single-word names cannot shrink on the first-name rung.
    */
   it("fixup 7: counts rather than lettering initials when five single-word names don't fit an eight-tile board", () => {
     const sign = boardSign({
@@ -853,11 +732,8 @@ describe("officeBoardText - fixup 3 F11 the ladder never overflows its board", (
       available,
       measure,
     });
-    // Both name rungs are the SAME string for one-word names - "Alpha · Beta
-    // · Gamma · Delta · Epsilon", 266.4px against these 128 - so neither
-    // fits and the ladder falls straight to the roster's counts: doing (c,
-    // e), waiting (a, b, d), none idle. The removed third rung this case
-    // used to pin, "A · B · G · D · E", is gone.
+    // Neither name rung fits in 128px. Count c and e as doing, a, b and d as
+    // waiting.
     expect(text).toBe("2D · 3W · 0I");
     expect(measure(text)).toBeLessThanOrEqual(available);
     expect(measure("Alpha · Beta · Gamma · Delta · Epsilon")).toBeGreaterThan(
@@ -866,8 +742,7 @@ describe("officeBoardText - fixup 3 F11 the ladder never overflows its board", (
   });
 
   /**
-   * The other two: zoom 0.7, the included lower boundary of lod 1,
-   * where every rung the ladder had ran wider than the board.
+   * Zoom 0.7 is the inclusive lower boundary of LOD 1.
    */
   it("steps a six-tile count board below its last rung at the 0.7 zoom boundary", () => {
     const sign = boardSign({
@@ -894,7 +769,6 @@ describe("officeBoardText - fixup 3 F11 the ladder never overflows its board", (
     // after each count is what lets the separators go without ambiguity.
     expect(text).toBe("1D1W1I1A");
     expect(measure(text)).toBeLessThanOrEqual(available);
-    // What the old last rung was, and that it did not fit these 67.2px.
     expect(measure("1D 1W 1I 1A")).toBeGreaterThan(available);
   });
 
@@ -927,11 +801,7 @@ describe("officeBoardText - fixup 3 F11 the ladder never overflows its board", (
       available,
       measure,
     });
-    // Neither name rung fits at these 89.6px - the first-names rung alone,
-    // "Priya · Marcus · Ines · Omar · Lena", measures well over twice that -
-    // so the ladder falls to the roster's counts: doing (c, e), waiting (a,
-    // b, d), none idle. The old last rung here, "PRMWIDOHLF" (ten initials
-    // run together), is gone along with the rung it came from.
+    // At 89.6px even the first names overflow. Use counts.
     expect(text).toBe("2D · 3W · 0I");
     expect(measure(text)).toBeLessThanOrEqual(available);
     expect(measure("Priya · Marcus · Ines · Omar · Lena")).toBeGreaterThan(
@@ -940,8 +810,7 @@ describe("officeBoardText - fixup 3 F11 the ladder never overflows its board", (
   });
 
   /**
-   * The guarantee itself, at the worst case a real office can present: the
-   * narrowest board any plan emits, at the lowest zoom lod 1 includes.
+   * Exercise the narrowest board at the lowest LOD 1 zoom.
    */
   it("fits the narrowest board at the lowest zoom, whatever the roster", () => {
     const sign = boardSign({
@@ -964,24 +833,14 @@ describe("officeBoardText - fixup 3 F11 the ladder never overflows its board", (
       available,
       measure,
     });
-    // Two tiles at 0.7 is 22.4px, which holds one character and its padding.
-    // Nothing about these five names can be said in it, and the board says so
-    // rather than painting over the room next door.
+    // Two tiles at 0.7 give 22.4px including padding.
     expect(measure(text)).toBeLessThanOrEqual(available);
     expect(text.length).toBeLessThanOrEqual(2);
   });
 });
 
 /**
- * Finding L2: the HQ board used to letter its way down PAST the
- * first-names rung into manufactured initials - " · "-joined, then spaced,
- * then run together - and a real HQ board is eight tiles, which at office
- * zoom (0.92x) is well under the first-names rung's own width for any real
- * roster. The live sitting read `R R R R R` / `T T T T L` off the top
- * storey, which names nobody and reads as a rendering fault. The fix drops
- * that rung entirely: below first names the ladder falls to the roster's
- * COUNTS, `boardRenderings(countRoster(roster, statusById))` - the same
- * reading, over the same roster, that an ordinary `board` already gives.
+ * Below first names, HQ falls back to the ordinary board's roster counts.
  */
 describe("officeBoardText - fixup 7: the HQ board never letters manufactured initials", () => {
   const ROSTER = ["a", "b", "c", "d", "e", "f"];
@@ -1004,15 +863,7 @@ describe("officeBoardText - fixup 7: the HQ board never letters manufactured ini
   const visible = new Set(ROSTER);
 
   /**
-   * THE SWEEP. `hqBoardText`'s ladder used to hand a too-narrow board four
-   * rungs in a row that name nobody - " · "-joined initials, spaced
-   * initials, run-together initials - between the first-names rung and the
-   * bare total. Those rungs are gone: the ladder is now written names, first
-   * names, then straight to the roster's counts. Sweeping every width from
-   * the written names' own pixels down to nothing crosses every width the
-   * old ladder used to answer with initials (roughly 90px-260px for this
-   * five-name fixture), and none of the strings this ladder returns may take
-   * that shape.
+   * Sweep down from written names through every transition to counts.
    */
   it("never emits a manufactured-initials rung, at any width from the written names down to zero", () => {
     const sign = boardSign({
@@ -1020,18 +871,11 @@ describe("officeBoardText - fixup 7: the HQ board never letters manufactured ini
       agentIds: ROSTER,
       widthTiles: 8,
     });
-    // The top five by heat (a-e; f is sixth and stays off), written out in
-    // full and " · "-joined - the widest rung the ladder has.
     const writtenNamesJoined =
       "Alpha Build · Beta Queue · Gamma Store · Delta Auth · Epsilon Docs";
     const widestPx = measure(writtenNamesJoined);
     const seen = new Set<string>();
-    // COLLECTED RATHER THAN ASSERTED IN THE LOOP, the way this directory's
-    // `office-board-fit.test.ts` collects its overflow offenders: a bare
-    // `expect(...).toBe(false)` inside a sweep prints "expected true to be
-    // false" and names neither the width that broke nor what the board said
-    // there, which leaves the next reader to re-derive the whole sweep by
-    // hand. Each offender carries its own width and reading instead.
+    // Collect offending readings with their widths for diagnosis.
     const offenders: string[] = [];
     for (let available = widestPx; available >= 0; available -= 4) {
       const text = officeBoardText({
@@ -1049,19 +893,14 @@ describe("officeBoardText - fixup 7: the HQ board never letters manufactured ini
         offenders.push(`at ${available}px available: ${reason}`);
     }
     expect(offenders).toEqual([]);
-    // THE SWEEP WAS NOT VACUOUS: it actually crossed a rung change, and both
-    // a name rung and a counts rung appeared among what it saw.
+    // Require a transition between names and counts.
     expect(seen.size).toBeGreaterThan(1);
     expect([...seen].some((text) => NAME_LETTER_RUN.test(text))).toBe(true);
     expect([...seen].some((text) => /\d/.test(text))).toBe(true);
   });
 
   /**
-   * The real 309 Building plan, at Office zoom - the exact shape the live
-   * sitting found the finding in. `realObliqueSigns` names every agent
-   * `Name <id>`, so the first-names rung is five copies of the literal word
-   * "Name"; even that measures wider than the board's own pixels at 0.92,
-   * so the fall to counts here is not an artifact of unusually long names.
+   * Even five copies of the short first name Name overflow this board at 0.92.
    */
   it("never letters initials on the real 309 Building's HQ board at Office zoom, and its first-names rung genuinely doesn't fit", () => {
     const { epic, layout, names, statusById } = realObliqueSigns("building");
@@ -1083,28 +922,18 @@ describe("officeBoardText - fixup 7: the HQ board never letters manufactured ini
     });
     expect(drawn).toHaveLength(1);
     const text = drawn[0].text;
-    // A digit: the counts rung this width falls to, over a real 309-agent
-    // roster. Asserted with `toMatch` rather than on a boolean so a failure
-    // prints the reading the board actually drew at Office zoom.
+    // A digit identifies counts here. Match directly to report the text.
     expect(text).toMatch(/\d/);
     expect(manufacturedInitialsOffense(text)).toBeNull();
 
-    // IT HAD TO STEP, not merely landed on a rung that happens to have a
-    // digit in it.
+    // Verify that first names really do overflow.
     const firstNamesJoined = "Name · Name · Name · Name · Name";
     const available = officeBoardWidthPx(hq, 0.92);
     expect(measure(firstNamesJoined)).toBeGreaterThan(available);
   });
 
   /**
-   * Rule 1 says the counts are over the board's WHOLE cursor-filtered
-   * roster, not over the five-or-fewer named agents - "the same ids an
-   * ordinary `board` counts". Every other case in this file happens to use a
-   * roster where all five hottest are also all the agents on the board, so
-   * roster and named coincide and an implementation that counted only the
-   * five names would still pass them. This fixture's sixth agent, "f", is
-   * what tells the two apart: idle, sixth-hottest, never named on this
-   * board - but still ON it.
+   * The sixth agent is never named but must count toward the roster.
    */
   it("counts the whole roster, not just the five agents it names", () => {
     const sign = boardSign({
@@ -1121,23 +950,13 @@ describe("officeBoardText - fixup 7: the HQ board never letters manufactured ini
       available,
       measure,
     });
-    // Written names (456.8px) and first names (266.4px) both overflow these
-    // 128px, so the ladder falls to counts. Counting only the five named
-    // agents (a-e) would give "2D · 3W · 0I" - "f"'s idle status never
-    // counted. Counting the whole roster (a-f), the rule this case pins,
-    // gives "2D · 3W · 1I" instead: doing (c, e), waiting (a, b, d), idle
-    // (f).
+    // Only f contributes to the idle count.
     expect(text).toBe("2D · 3W · 1I");
     expect(measure(text)).toBeLessThanOrEqual(available);
   });
 
   /**
-   * The same distinction at the ladder's own tail. The removed rung used to
-   * end `lastResortRungs(named.length)` - always the number of NAMES, "5"
-   * here whatever the roster held. `boardRenderings`'s own tail counts the
-   * roster `hqBoardText` counts with instead - six, not five - because a
-   * rung whose whole job is "how many are on this board" must not undercount
-   * the one member it never got a chance to name.
+   * Include unnamed roster members in the bare total too.
    */
   it("the bare-total tail says the roster's total, not the number of names", () => {
     const sign = boardSign({
@@ -1164,20 +983,12 @@ describe("officeBoardText - fixup 7: the HQ board never letters manufactured ini
 });
 
 /**
- * CR2: `hqBoardText` used to slice the top five BY HEAT first, then drop any
- * of the five missing from `nameById` - so an unnamed agent inside the top
- * five cost the board a name rather than handing its slot to the next
- * hottest agent who actually has one. The doc comment at `hqBoardText`
- * ("All five are listed whatever the width") is the spec; this is what holds
- * the code to it.
+ * Filter unnamed agents before taking the five hottest names.
  */
 describe("officeBoardText - CR2 an unnamed agent in the top five does not cost the board a name", () => {
   /**
-   * Six agents, each a DISTINCT heat so the ranking cannot be mistaken for an
-   * id tie-break: attention through idle, one status apart, in roster order.
-   * "c" sits third-hottest - inside the top five - and is missing from
-   * `nameById` on purpose; "f" is sixth-hottest and named, so it is the one
-   * promotion has to find.
+   * Distinct heats avoid ties. Third-ranked c is unnamed, promoting sixth-
+   * ranked f.
    */
   const ROSTER = ["a", "b", "c", "d", "e", "f"];
   const STATUS_BY_ID = new Map<string, OfficeAgentStatus>([
@@ -1188,7 +999,6 @@ describe("officeBoardText - CR2 an unnamed agent in the top five does not cost t
     ["e", "background"],
     ["f", "idle"],
   ]);
-  /** "c" has no entry - the unnamed agent inside the top five. */
   const NAME_BY_ID = new Map([
     ["a", "Alpha One"],
     ["b", "Beta Two"],
@@ -1201,8 +1011,7 @@ describe("officeBoardText - CR2 an unnamed agent in the top five does not cost t
     const sign = boardSign({
       kind: "hq-board",
       agentIds: ROSTER,
-      // Wide enough that the ladder spells every name out - this case is
-      // about WHICH five are chosen, not how far they get abbreviated.
+      // Allow full names to isolate ranking.
       widthTiles: 48,
     });
     const text = officeBoardText({
@@ -1214,12 +1023,7 @@ describe("officeBoardText - CR2 an unnamed agent in the top five does not cost t
       measure,
     });
 
-    // FIVE NAMES. Today the board stops at four - "c" cost the board its own
-    // slot instead of handing it to "f" - which is exactly the defect this
-    // case exists to catch.
     expect(text.split(" · ")).toHaveLength(5);
-    // The promoted agent is actually among them, not merely a count that
-    // happens to reach five some other way.
     expect(text).toContain("Zeta Six");
   });
 });
@@ -1231,11 +1035,8 @@ describe("compareHeat - the comparator contract", () => {
   ]);
 
   /**
-   * An id against itself. The sort at the HQ board's heart is entitled to act
-   * on whatever this answers, so answering 1 here makes the order of a roster
-   * carrying a duplicate implementation-defined - and that is a property of
-   * the engine's sort, not of the office, so the rule is stated here rather
-   * than through a board whose text cannot show it either way.
+   * Test comparator reflexivity directly because rendered text can hide
+   * inconsistent ordering of duplicate ids.
    */
   it("answers zero for an id compared with itself", () => {
     expect(compareHeat("a", "a", statusById)).toBe(0);
@@ -1243,11 +1044,8 @@ describe("compareHeat - the comparator contract", () => {
   });
 
   it("still orders hotter first and breaks remaining ties by id", () => {
-    // "a" is attention, "b" is idle: heat decides, whichever way round it is
-    // asked, and the two answers are opposite rather than both positive.
     expect(compareHeat("a", "b", statusById)).toBeLessThan(0);
     expect(compareHeat("b", "a", statusById)).toBeGreaterThan(0);
-    // Equal heat, different ids: the id decides, and still antisymmetrically.
     const tied = new Map<string, OfficeAgentStatus>([
       ["x", "idle"],
       ["y", "idle"],
@@ -1258,14 +1056,8 @@ describe("compareHeat - the comparator contract", () => {
 });
 
 /**
- * Rule 1 (finding M2): `officeFloorSignsToDraw` used to gate on
- * `floors.length <= 1`, so a host holding several floors got a label on
- * EVERY ONE of them - `host-a` x9 and `host-b` x10 down the two towers,
- * `Unattributed` x21 down the thousand-agent Building. The plan already
- * paints the name once, across the building's own `host` sign at its foot;
- * the fix is grouping by HOST rather than counting floors, so a stack gets
- * no per-storey label at all and only a host that holds exactly one floor
- * (every host on Floor, Campus and City) keeps one.
+ * Group by host. Stacked floors share one name at the foot of the building. A
+ * host with just one floor keeps the floor label when peers are present.
  */
 describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, not per storey", () => {
   it("draws none of the old per-storey labels on a real two-host Towers or Building - the name lives on the foot sign instead", () => {
@@ -1288,10 +1080,7 @@ describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, 
         previous: null,
         draft: null,
       });
-      // An oblique storey stack: the shape the finding measured. Sixty floors
-      // on Towers, twenty-eight on Building at this population - a two-digit
-      // multiple of "one label per storey", not a coincidence a smaller
-      // fixture could pass by accident.
+      // Require a real stack so the test can detect repeated labels.
       expect(layout.floors.length).toBeGreaterThan(20);
       const hostNameById = new Map([
         ["host-a", "Host A"],
@@ -1304,9 +1093,7 @@ describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, 
         lod: 1,
       });
       expect(floorSigns).toEqual([]);
-      // The name is not gone - it moved. Both hosts still get exactly one
-      // `host` sign each, across the whole building's foot, and that sign
-      // resolves through the ordinary resolver with the host's own name.
+      // Both hosts still need their names at the foot of the building.
       const hostSigns = layout.signs.filter((sign) => sign.kind === "host");
       expect(hostSigns).toHaveLength(2);
       const drawnHostSigns = officeSignsToDraw({
@@ -1331,9 +1118,7 @@ describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, 
   });
 
   it("still labels each host once on a view that never stacks a host's floors, in a pure two-floor fixture", () => {
-    // Floor, Campus and City give every host exactly one floor apiece, so
-    // this is the group-of-one branch: `emptyFloor` pins it without a real
-    // packer's geometry in the way.
+    // Isolate single-floor hosts from packer geometry.
     const floors = [
       emptyFloor({ hostId: "host-a" }),
       emptyFloor({ hostId: "host-b" }),
@@ -1371,9 +1156,7 @@ describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, 
       previous: null,
       draft: null,
     });
-    // The rule this case pins: Floor packs one floor PER HOST, so every group
-    // in `officeFloorSignsToDraw`'s host map has exactly one member and the
-    // group-of-one branch fires for both, the same as it always did.
+    // The Floor view uses one floor per host.
     expect(layout.floors).toHaveLength(2);
     const hostNameById = new Map([
       ["host-a", "Host A"],
@@ -1391,17 +1174,8 @@ describe("officeFloorSignsToDraw - fixup 6 rule 1: one host label per building, 
 });
 
 /**
- * Rule 3 (finding L1): the resolver used to hand the renderer the
- * plan's literal text unconditionally, so a bullpen plate's `Bullpen · 9 live
- * solos` (22 characters) went in whole and the RENDERER's own twelve-char
- * budget (`OFFICE_SIGN_PLATE_MAX_CHARS`, `truncateSign` in the canvas) cut it
- * to `BULLPEN · 9…` - the count is the part that got cut, because it sits
- * after everything else in the string being trimmed. That assertion would
- * have passed before this change too: the ellipsis was never the resolver's to
- * add or withhold. What is actually new is that the RESOLVER now steps the
- * reading down itself, so nothing it hands the renderer is left for that
- * budget to cut - proven here by size (the character budget) and by pixels
- * (the plate's own tiles), never by the ellipsis the renderer alone decides.
+ * The renderer adds any ellipsis, so test resolver fit against both the
+ * character budget and the plate's pixel width to protect the count.
  */
 describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down rungs, never mid-word", () => {
   it("keeps the count and drops only ` live solos` on real wide bullpen plates, within both the character budget and the pod's own pixels", () => {
@@ -1432,11 +1206,7 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
           sign.kind === "plate" &&
           sign.text.startsWith("Bullpen · ") &&
           sign.text.endsWith(" live solos") &&
-          // SEVENTEEN, not the eighteen this pod is wide: a plate stops short of
-          // the tile its own team board letters, so the widest solo bank's plate
-          // gives that one up. The pod is unchanged and so is everything this
-          // case is about - the reading is still over the character budget and
-          // still has to come down a rung.
+          // The pod's team board reserves one of its eighteen tiles.
           sign.widthTiles === 17,
       );
       expect(wideBullpens.length).toBeGreaterThan(0);
@@ -1454,23 +1224,15 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
         zoom: 1,
         measure,
         projector: OFFICE_VIEWS.building.painter.projector(layout),
-        // CLOSE-UP: these bullpen plates are ownerless (a bench, not a
-        // lead's room), so `officeSignLetteredAt` withholds them at office
-        // zoom now - see the aggregate-text case above. The rung this case
-        // pins is unaffected by which band draws it.
+        // Ownerless bullpen plates need close-up detail.
         lod: 2,
       });
       expect(drawn).toHaveLength(wideBullpens.length);
       for (const entry of drawn) {
-        // What the base commit handed the renderer for this exact plate -
-        // over budget on its own, which is what made the renderer's cut land
-        // mid-number rather than never happening at all.
+        // The plan text must exceed the renderer's character budget.
         expect(entry.sign.text.length).toBeGreaterThan(
           OFFICE_SIGN_PLATE_MAX_CHARS,
         );
-        // THE COUNT SURVIVES; ONLY THE WORDS AFTER IT ARE DROPPED - rule 3's
-        // own ladder drops "Bullpen · N live solos" to "Bullpen · N" before
-        // it drops the number, so the plate still says how many.
         expect(entry.text).toBe(entry.sign.text.replace(" live solos", ""));
         expect(entry.text.length).toBeLessThanOrEqual(
           OFFICE_SIGN_PLATE_MAX_CHARS,
@@ -1526,12 +1288,10 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
       zoom: 1,
       measure,
       projector: OFFICE_VIEWS.building.painter.projector(layout),
-      // CLOSE-UP: ownerless, so office zoom now withholds it - see the
-      // aggregate-text case above.
+      // Use close-up to test fit independently of the count gate.
       lod: 2,
     });
     expect(drawn).toHaveLength(1);
-    // `BP`, not `Bul…` or any other cut of a word this plate had no room for.
     expect(drawn[0].text).toBe("BP");
     const available = officePlateWidthPx(narrowBullpen.widthTiles, 1);
     expect(measure("Bullpen")).toBeGreaterThan(available);
@@ -1539,11 +1299,8 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
   });
 
   /**
-   * Towers' own population never seats a solo bench narrow enough to force
-   * this ladder past its first rung - every real solo plate here has the
-   * pixels for "Solo desks" whole - so the narrower two rungs are pinned on a
-   * plate carrying the exact ladder `roomRungs` (`oblique-plan.ts`) declares
-   * for Towers, exercised through the real resolver rather than a copy of it.
+   * Each Towers bench here fits Solo desks. Exercise the resolver on narrower
+   * plates with the same rungs as the plan's soloNames.
    */
   it("steps a solo-desks plate through its own ladder as the pod narrows", () => {
     const rungs = ["Solo desks", "Solos", "SD"];
@@ -1576,9 +1333,7 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
         zoom: 1,
         measure,
         projector: SHIFTED_PROJECTOR,
-        // CLOSE-UP: this plate has no owner (a solo bench), so office zoom
-        // (lod 1) now withholds it entirely - the ladder it steps down is
-        // the same one at lod 2, where fixture lettering is drawn again.
+        // This ownerless bench has no count to show at office zoom.
         lod: 2,
       });
       expect(drawn).toHaveLength(1);
@@ -1588,13 +1343,8 @@ describe("officeSignsToDraw - fixup 6 rule 3: bullpen and solo plates come down 
 });
 
 /**
- * Fixture lettering ("SOLO DESKS", "CAFETERIA", a
- * counterless "FRONT DESK") waits for close-up now; lettering that reports
- * something - a count, a name, which machine this is - still shows at office
- * zoom. `officeSignLetteredAt` is the rule alone, with no camera or resolver
- * sweep around it: lod 0 and lod 2 are unconditional (nothing is lettered
- * at overview, everything is at close-up, whatever the sign), so only lod 1
- * has a kind-by-kind answer to pin.
+ * LOD 1 distinguishes reports from fixtures. LOD 0 hides all lettering and
+ * LOD 2 shows it all.
  */
 describe("officeSignLetteredAt - fixture lettering waits for close-up", () => {
   function minimalSign(
@@ -1640,9 +1390,6 @@ describe("officeSignLetteredAt - fixture lettering waits for close-up", () => {
   });
 
   it("letters every kind at close-up, even an ownerless plate or a civic sign whose reading reports nothing", () => {
-    // THE LEAST FAVOURABLE INPUT for every kind at once - no owner, no
-    // report - still comes back lettered: lod 2 is a floor under the whole
-    // switch, not a case that happens to answer true today.
     for (const kind of ALL_KINDS) {
       expect(
         officeSignLetteredAt({
@@ -1671,9 +1418,7 @@ describe("officeSignLetteredAt - fixture lettering waits for close-up", () => {
     expect(
       officeSignLetteredAt({ sign: reporting, lod: 1, reports: true }),
     ).toBe(true);
-    // A counterless reading - the help desk, or a ward too narrow for its
-    // own number here - is a fixture at this band: `FRONT DESK` said
-    // nothing new on the first frame and says nothing new on this one.
+    // Without a visible counter the room name is fixture text.
     expect(
       officeSignLetteredAt({ sign: reporting, lod: 1, reports: false }),
     ).toBe(false);
@@ -1688,9 +1433,7 @@ describe("officeSignLetteredAt - fixture lettering waits for close-up", () => {
           reports: false,
         }),
       ).toBe(true);
-      // No owner: the plan's own written summary ("Solo desks", "Bullpen ·
-      // N live solos") is the repetition at issue, and
-      // the BOARD beside it still carries the count at this band.
+      // An adjacent board, if present, reports its count independently.
       expect(
         officeSignLetteredAt({
           sign: minimalSign({ kind, ownerAgentId: null }),
@@ -1715,11 +1458,8 @@ describe("officeSignLetteredAt - fixture lettering waits for close-up", () => {
 /**
  * THE CIVIC SIGN'S OWN LADDER, and the beacon a roadless ward carries.
  *
- * A civic plate is a SUMMARY, like a board: the renderer draws the reading
- * this module chose and truncates nothing. The fit is therefore pixels
- * against `officePlateWidthPx`, never the name-plate character budget that
- * would cut `Infirmary · 3 of 4` to `Infirmary · 3…`. Widths below are
- * derived from `measure`, the same way the board cases derive theirs.
+ * The renderer never truncates civic summaries. Measure pixels against
+ * officePlateWidthPx because the name-plate limit would cut the count.
  */
 describe("officeCivicSignText - the civic counter ladder", () => {
   const WARD_ID = "ward/0/civic/infirmary";
@@ -1743,9 +1483,7 @@ describe("officeCivicSignText - the civic counter ladder", () => {
       floorIndex: 0,
       kerbTile: null,
       ...overrides,
-      // AFTER the spread and read off it, because a spread `Partial` would
-      // widen the field back to optional. "Walled" is the default because the
-      // rooms these cases letter are rooms; a case about a counter says so.
+      // Default to rooms after spreading Partial so enclosure stays required.
       enclosure: overrides.enclosure ?? "walled",
     };
   }
@@ -1764,10 +1502,7 @@ describe("officeCivicSignText - the civic counter ladder", () => {
   /**
    * HOW MANY TILES AT ZOOM 1 ADMIT THIS READING.
    *
-   * `officePlateWidthPx(widthTiles, 1) = widthTiles * OFFICE_TILE`, so this
-   * is the exact width at which `measure(text)` equals the plate. Named
-   * rather than written down: changing the face moves the tile count with
-   * the pixels, which is the point of deriving it.
+   * Derive exact fit from the font so changes to the face move the limit.
    */
   function widthTilesFor(text: string): number {
     return measure(text) / OFFICE_TILE;
@@ -1789,20 +1524,6 @@ describe("officeCivicSignText - the civic counter ladder", () => {
     }).text;
   }
 
-  it("says the counter rung at a width derived from that rung's own pixels", () => {
-    const widthTiles = widthTilesFor(COUNTER_RUNG);
-    const available = officePlateWidthPx(widthTiles, CIVIC_ZOOM);
-    expect(measure(COUNTER_RUNG)).toBeLessThanOrEqual(available);
-    expect(
-      civicText({
-        room: WARD,
-        tally: THREE_OF_FOUR,
-        lod: 2,
-        widthTiles,
-      }),
-    ).toBe(COUNTER_RUNG);
-  });
-
   it("falls to the room's word when the counter rung overflows and the word fits", () => {
     const widthTiles = widthTilesFor(WORD_RUNG);
     const available = officePlateWidthPx(widthTiles, CIVIC_ZOOM);
@@ -1819,11 +1540,8 @@ describe("officeCivicSignText - the civic counter ladder", () => {
   });
 
   it("never drops the count when the counter rung's pixels fit, even past the name-plate character budget", () => {
-    // THE LADDER EXISTS FOR THIS. `Infirmary · 3 of 4` is eighteen
-    // characters, past `OFFICE_SIGN_PLATE_MAX_CHARS` (12). A civic sign
-    // that inherited the name-plate budget would filter the counter rung
-    // out and letter the word instead, which is a dropped count at a
-    // width the room can actually hold.
+    // Applying the 12-character plate limit to this 18-character counter would
+    // drop a count the room can display.
     expect(COUNTER_RUNG.length).toBeGreaterThan(OFFICE_SIGN_PLATE_MAX_CHARS);
     const widthTiles = widthTilesFor(COUNTER_RUNG);
     const available = officePlateWidthPx(widthTiles, CIVIC_ZOOM);
@@ -1835,16 +1553,10 @@ describe("officeCivicSignText - the civic counter ladder", () => {
       widthTiles,
     });
     expect(text).toBe(COUNTER_RUNG);
-    expect(text).not.toBe(WORD_RUNG);
   });
 
   it("says the counter rung at lod 1 too, now that a civic sign reports at office zoom (OFFICE_SIGN_COUNTER_LOD)", () => {
-    // A ward's counter-less reading ("FRONT DESK") was named
-    // as prominent and not adding value - the counter is what makes the
-    // sign worth its pixels, so the band that draws the sign and the band
-    // that draws its number are the same band by construction now. This
-    // used to say WORD_RUNG at lod 1 and only carry the counter from lod 2;
-    // that split is gone.
+    // The count is why the sign is visible at office zoom.
     const widthTiles = widthTilesFor(COUNTER_RUNG);
     const available = officePlateWidthPx(widthTiles, CIVIC_ZOOM);
     expect(measure(COUNTER_RUNG)).toBeLessThanOrEqual(available);
@@ -1900,12 +1612,8 @@ describe("officeCivicSignText - the civic counter ladder", () => {
   });
 
   it("still draws the word when even the word overflows the plate", () => {
-    // THE WORD IS THE FLOOR. A civic sign is never dropped and never
-    // reads `…`: every `area` plate on a Floor storey already overflows
-    // its two tiles, and a ward is an area. The help desk is the real
-    // two-tile civic sign - its bounds ARE the counter row - and
-    // `Front desk` at 76px is wider than two tiles at every zoom,
-    // including close-up's 51.2px at zoom 1.6.
+    // The room name must survive overflow without an ellipsis. Even at close-up
+    // the two-tile help desk cannot fit its name.
     const epic = makeTestEpic("one-team", 12, 1);
     const statusById = new Map(epic.statusById);
     const partition = shownOfficePopulation({
@@ -1934,8 +1642,7 @@ describe("officeCivicSignText - the civic counter ladder", () => {
     );
     if (sign === undefined) throw new Error("expected the help-desk sign");
     expect(sign.widthTiles).toBe(2);
-    // CLOSE-UP'S TWO-TILE PLATE. Two tiles at zoom 1.6 is 51.2px;
-    // `Front desk` is 10 × 6.8px + 8px padding = 76px.
+    // 10 × 6.8px + 8px padding exceeds 51.2px at zoom 1.6.
     const HELP_DESK_OVERFLOW_ZOOM = 1.6;
     const available = officePlateWidthPx(
       sign.widthTiles,
@@ -1956,10 +1663,7 @@ describe("officeCivicSignText - the civic counter ladder", () => {
 });
 
 /**
- * THE MEDBAY BEACON. Mission control has no street, so no ambulance can
- * come: the light on the ward's own sign is the whole of the alarm
- * there. A floor WITH a road keeps the light off, because the vehicle is
- * the alarm on that view.
+ * On roadless floors the beacon replaces the ambulance alarm.
  */
 describe("officeSignsToDraw - the medbay beacon", () => {
   const WARD_ID = "medbay/0/civic/infirmary";
@@ -1977,8 +1681,8 @@ describe("officeSignsToDraw - the medbay beacon", () => {
     kerbTile: null,
   };
   /**
-   * Wide enough for the full counter rung at zoom 1, so a missing plate
-   * cannot masquerade as `sirenFrame: null`.
+   * Fit the full counter at zoom 1 to distinguish a missing sign from an unlit
+   * beacon.
    */
   const BEACON_SIGN_TILES = 20;
 
@@ -2026,14 +1730,9 @@ describe("officeSignsToDraw - the medbay beacon", () => {
   }
 
   it("rests on the dark frame while the roadless ward is empty, reduced motion or not", () => {
-    expect(OFFICE_SIREN_FRAME_MS).toBe(250);
     const floor = emptyFloor({ road: null, civic: [WARD] });
-    // EMPTY: the lamp is there and is not telling anybody to hurry.
-    // Tried at every interesting clock, including the occupied-side
-    // boundaries, so a bug that ignored occupancy and just blinked
-    // would not hide behind "we only sampled 0 ms". Reduced motion
-    // must not light an empty ward either - holding the lit frame is
-    // the OCCUPIED reduced-motion state, not the empty one.
+    // Sample occupied blink boundaries to catch unconditional blinking. Reduced
+    // motion holds the lamp lit only when occupied.
     for (const reducedMotion of [false, true]) {
       for (const nowMs of [0, 125, 250, 375, 1_000]) {
         expect(
@@ -2053,8 +1752,7 @@ describe("officeSignsToDraw - the medbay beacon", () => {
         nowMs,
         reducedMotion: false,
       });
-    // OCCUPIED: floor(nowMs / 250) % 2, pinned on the boundary itself
-    // rather than "two different values". 0 is the dark lens, 1 the lit.
+    // 0 is dark and 1 is lit. Check the exact 250 ms boundaries.
     expect(at(249)).toBe(0);
     expect(at(250)).toBe(1);
     expect(at(499)).toBe(1);
@@ -2066,9 +1764,7 @@ describe("officeSignsToDraw - the medbay beacon", () => {
   });
 
   it("holds the lit frame at every clock while occupied under reduced motion", () => {
-    // Holding the DARK frame would make an occupied ward look empty
-    // for exactly the reader who cannot watch it blink. The lit frame
-    // is the one that still says "someone is in here".
+    // A steady dark lamp would make an occupied ward look empty.
     const floor = emptyFloor({ road: null, civic: [WARD] });
     for (const nowMs of [0, 125, 249, 250, 375, 499, 500, 1_000]) {
       expect(
@@ -2094,9 +1790,7 @@ describe("officeSignsToDraw - the medbay beacon", () => {
         exitTile: { col: 1, row: 15 },
       },
     });
-    // The sign still draws - a missing plate would also look like
-    // `sirenFrame === null`. Occupied, so a roadless floor would be
-    // blinking; the road is what keeps the light off.
+    // Require the occupied sign so only the road explains a missing beacon.
     expect(
       resolveBeacon({
         floor,
@@ -2108,11 +1802,6 @@ describe("officeSignsToDraw - the medbay beacon", () => {
   });
 });
 
-/**
- * THE FULL RESOLVER at office zoom, end to end - `officeSignLetteredAt`
- * above pins the rule in isolation; these run it through `officeSignsToDraw`
- * itself, the way a view's real signs reach it.
- */
 describe("officeSignsToDraw - lod 1 fixture lettering gate (feedback round 1)", () => {
   function civicRoom(
     overrides: Partial<OfficeCivicRoom> & {
@@ -2239,7 +1928,6 @@ describe("officeSignsToDraw - lod 1 fixture lettering gate (feedback round 1)", 
     });
     expect(drawn).toHaveLength(1);
     expect(drawn[0].text).toBe(rung);
-    expect(drawn[0].text).toContain("3 of 4");
   });
 
   it("drops a counterless help-desk sign at office zoom - the queue in front of it is the count", () => {
@@ -2309,12 +1997,9 @@ describe("officeSignsToDraw - lod 1 fixture lettering gate (feedback round 1)", 
       name: "Infirmary",
       seatIds: ["bed-0", "bed-1", "bed-2", "bed-3"],
     });
-    // ROADLESS: no ambulance can come, so the light on the sign is the whole
-    // of the alarm - it must survive even where the counter cannot.
+    // Without an ambulance the beacon must survive a missing counter.
     const floor = emptyFloor({ road: null, civic: [room] });
-    // NARROW: room for the bare word but not for "Infirmary · 3 of 4" -
-    // `reports` comes back false, which is exactly the case a beacon has to
-    // override.
+    // Fit only the word to force the beacon to override reports: false.
     const narrowWidth = Math.ceil(measure("Infirmary") / OFFICE_TILE);
     const available = officePlateWidthPx(narrowWidth, 1);
     expect(measure("Infirmary · 3 of 4")).toBeGreaterThan(available);
@@ -2344,11 +2029,8 @@ describe("officeSignsToDraw - lod 1 fixture lettering gate (feedback round 1)", 
 
 describe("nameTagTextThatFits - fixup 8 the tag ladder: written, clipped, first word, initials, nothing", () => {
   /**
-   * The tag's OWN face - `LABEL_FONT` in the renderer, 10px monospace,
-   * untracked and unpadded - not the plate's (bold, tracked, padded) `measure`
-   * above. Every face in the monospace stack advances 0.6em a character, so
-   * ten pixels is six a character with nothing added, which is the same
-   * arithmetic the canvas suite's `modelledTextWidth` uses for this face.
+   * Match the renderer's unpadded, untracked 10px LABEL_FONT. Monospace
+   * advances 0.6em per character, as in modelledTextWidth.
    */
   function tagMeasure(text: string): number {
     return text.length * 6;
@@ -2364,10 +2046,8 @@ describe("nameTagTextThatFits - fixup 8 the tag ladder: written, clipped, first 
 
   it("rung 2: clips to an ellipsis when the written name overflows but a 9-character prefix fits", () => {
     const name = "Orchestrator"; // 12 chars, one word
-    // Written: 72px. Not admitted at 60px.
     expect(tagMeasure(name)).toBeGreaterThan(60);
-    // "Orchestra…" is 10 chars = 60px, and is the LONGEST prefix (>= 6 kept
-    // characters) this budget admits: "Orchestrat…" (11 chars) is 66px.
+    // Nine letters plus ellipsis fit exactly. One more needs 66px.
     expect(
       nameTagTextThatFits({ name, widthPx: 60, measure: tagMeasure }),
     ).toBe("Orchestra…");
@@ -2375,10 +2055,8 @@ describe("nameTagTextThatFits - fixup 8 the tag ladder: written, clipped, first 
 
   it("rung 3: falls to the first word when the written name and every clip overflow", () => {
     const name = "Alpha Sitter";
-    // 32px admits "Alpha" (5 * 6 = 30) but not "Alpha Sitter" (72) and not
-    // any clip: the narrowest clip this floor allows keeps 6 characters,
-    // "Alpha " -> trimmed to "Alpha" (5, under the floor) the moment the
-    // trailing space is dropped, so rung 2 never has a candidate here.
+    // Trimming the sixth character leaves five, below the clip minimum. Alpha
+    // alone fits at 30px.
     expect(
       nameTagTextThatFits({ name, widthPx: 32, measure: tagMeasure }),
     ).toBe("Alpha");
@@ -2394,11 +2072,7 @@ describe("nameTagTextThatFits - fixup 8 the tag ladder: written, clipped, first 
 
   it("the six-character floor: a budget that would admit only a five-character clip skips rung 2 and lands on the first word", () => {
     const name = "Ada Blackwellstein";
-    // Every clip this ladder will TRY keeps at least 6 characters, so its
-    // narrowest candidate is "Ada Bl…" (7 chars) at 42px. A 40px budget
-    // admits nothing narrower than that - a 5-character clip, "Ada B…" at
-    // 36px, would fit, but the floor never offers it - so rung 2 fails
-    // outright and the ladder falls all the way to the first word.
+    // Ada Bl… needs 42px. Ada B… would fit at 36px but breaks the minimum.
     expect(
       nameTagTextThatFits({ name, widthPx: 40, measure: tagMeasure }),
     ).toBe("Ada");
@@ -2406,9 +2080,7 @@ describe("nameTagTextThatFits - fixup 8 the tag ladder: written, clipped, first 
 
   it("never returns a one-letter initials set: a hyphenated single word's lone initial is refused even when it would fit", () => {
     const name = "team-4-member-1"; // one word: no spaces to split on.
-    // "t" alone is 6px and would fit comfortably at 20px, but a single
-    // initial is not a rung - the ladder has nowhere else to go, so it
-    // returns null rather than a floor of identical single letters.
+    // Single initials would give many agents identical tags.
     expect(tagMeasure("t")).toBeLessThanOrEqual(20);
     expect(
       nameTagTextThatFits({ name, widthPx: 20, measure: tagMeasure }),
@@ -2417,9 +2089,7 @@ describe("nameTagTextThatFits - fixup 8 the tag ladder: written, clipped, first 
 
   it("a hyphenated single word over a one-tile budget draws no tag at all", () => {
     const name = "team-6-member-1";
-    // 16px (one tile at zoom 1): the written name overflows, its only "first
-    // word" IS the written name (no rung 3), and its initials are the single
-    // letter "t" (no rung 4 either). Nothing is left to draw.
+    // Hyphens leave one word and just one disallowed initial.
     expect(
       nameTagTextThatFits({ name, widthPx: 16, measure: tagMeasure }),
     ).toBeNull();
@@ -2427,29 +2097,14 @@ describe("nameTagTextThatFits - fixup 8 the tag ladder: written, clipped, first 
 });
 
 /**
- * A SIGN'S MOUNT: a board hung on a wall face is right for a WALLED room, but
- * three quarters of the civic rooms are `enclosure: "open"` - a plaza ward, a
- * row of waiting chairs, a reception counter - and an open room has no wall
- * to hang one on. Landing it anyway put the board on the room's own first
- * row, which is the row the room is FURNISHED along: the Dispensary's board
- * stood in a bed and hid the agent lying in it, the waiting room's took a
- * chair, and the front desk's collected the name tag of whoever was standing
- * at the counter. `mount` is the resolver's answer to "does this sign have a
- * wall to hang from" - `civic` is the one kind whose room might not, so it
- * alone defers to `room.enclosure`; every other kind hangs off structure the
- * plan already guarantees it (a cabin's own wall, a pod's glass, a building's
- * own face) and is `"wall"` unconditionally.
+ * Civic signs can lack a wall. Float their open-room signs above the first
+ * row so boards cannot hide agents, furniture or name tags. Other kinds have
+ * guaranteed mounting surfaces.
  */
 describe("officeSignsToDraw - a civic sign's mount follows its room's enclosure", () => {
   /**
-   * THE REAL FLOOR PLAN, not a hand-built room. `buildCivicRecord`
-   * (office-layout.ts) gives every storey's infirmary and waiting room a
-   * shell - `enclosure: "walled"` - and the front desk and the archive are
-   * written `"open"`: a counter and a door standing in the BUILDING's own
-   * wall, never rooms of their own. Reading the rooms straight off this plan
-   * rather than writing one by hand is what makes the non-vacuous control
-   * below a check on the real fixture instead of on a room this suite
-   * invented to pass.
+   * Use the real Floor plan to exercise both enclosures. Infirmary and waiting
+   * room have walls. Front desk and archive use the building shell.
    */
   function realFloorCivicRooms(): {
     readonly civicRooms: ReadonlyArray<OfficeCivicRoom>;
@@ -2488,16 +2143,12 @@ describe("officeSignsToDraw - a civic sign's mount follows its room's enclosure"
       zoom: 1,
       measure,
       projector: OFFICE_VIEWS.floor.painter.projector(layout),
-      // CLOSE-UP: `officeSignLetteredAt` letters every civic sign
-      // unconditionally at lod 2, whatever its counter does - so nothing
-      // here is dropped for width and the sweep below sees every room this
-      // plan made, not whichever ones happened to fit their own pixels.
+      // Close-up includes every civic sign regardless of counter width.
       lod: 2,
     });
     return { civicRooms, drawn };
   }
 
-  /** The drawn signs whose room carries this `enclosure`, off the plan's own list. */
   function mountedSignsFor(
     civicRooms: ReadonlyArray<OfficeCivicRoom>,
     drawn: ReadonlyArray<OfficeSignToDraw>,
@@ -2530,20 +2181,14 @@ describe("officeSignsToDraw - a civic sign's mount follows its room's enclosure"
   });
 
   it("mounts an open civic room's sign floating, never on a wall it does not have", () => {
-    // An open room - a reception counter, a bench row - has no structure of
-    // its own for a board to hang from, so its sign has to float above the
-    // room instead of landing on the furniture row it would otherwise cover.
+    // Floating keeps the sign clear of the furniture row.
     const { civicRooms, drawn } = realFloorCivicRooms();
     const openSigns = mountedSignsFor(civicRooms, drawn, "open");
-    // Non-vacuous on its own too: this run's real Floor plan actually
-    // produced a drawn sign for an open room, not zero of them.
     expect(openSigns.length).toBeGreaterThan(0);
     for (const entry of openSigns) expect(entry.mount.kind).toBe("floating");
   });
 
   it("mounts a walled civic room's sign on the wall", () => {
-    // A walled room has a wall, so its sign hangs on it exactly as every
-    // other sign in the office does - the board sprite is correct there.
     const { civicRooms, drawn } = realFloorCivicRooms();
     const walledSigns = mountedSignsFor(civicRooms, drawn, "walled");
     expect(walledSigns.length).toBeGreaterThan(0);
@@ -2552,16 +2197,10 @@ describe("officeSignsToDraw - a civic sign's mount follows its room's enclosure"
 });
 
 /**
- * EVERY OTHER KIND OF SIGN, which hangs off structure the plan already
- * guarantees it rather than a room whose walls are conditional - a cabin's
- * own wall, a pod's glass outline, a building's own face. None of these seven
- * kinds carries an `enclosure` at all, so `mount` cannot be anything but
- * `"wall"` for them; this pins that across the two views that between them
- * emit all seven, rather than trusting the civic branch above to be the only
- * one that matters.
+ * Together the two views emit all seven non-civic kinds, each with a guaranteed
+ * mounting surface.
  */
 describe("officeSignsToDraw - every non-civic sign kind mounts on a wall", () => {
-  /** Every kind `officeSignsToDraw` can emit, minus `civic` - covered above. */
   const NON_CIVIC_KINDS: ReadonlyArray<OfficeSignKind> = [
     "room",
     "pod",
@@ -2622,11 +2261,8 @@ describe("officeSignsToDraw - every non-civic sign kind mounts on a wall", () =>
       lod: 2,
     });
 
-    // BUILDING is the oblique view whose storeys carry `host`, `plate` and
-    // `hq-board` signs - none of which a Floor plan ever emits - plus, widened
-    // the way `realBoard` already does for the rest of this file, a `board`
-    // reliably wide enough to be lettered rather than one of its own real
-    // per-team boards, which can be as little as one tile at this population.
+    // Building adds host, plate and hq-board. Widen the team board because a
+    // one-tile board can lose its lettering.
     const {
       epic: buildingEpic,
       layout: buildingLayout,
@@ -2669,10 +2305,7 @@ describe("officeSignsToDraw - every non-civic sign kind mounts on a wall", () =>
 
     const drawn = [...floorDrawn, ...buildingDrawn];
     const seenKinds = new Set(drawn.map((entry) => entry.sign.kind));
-    // COLLECTED RATHER THAN ASSERTED IN THE LOOP, the same style the
-    // manufactured-initials sweep above uses: each offender names its own
-    // kind and the mount it wrongly got, rather than a bare
-    // `expect(...).toBe("wall")` that would print only the first mismatch.
+    // Report every wrong kind and mount in one failure.
     const offenders = drawn
       .filter((entry) => entry.mount.kind !== "wall")
       .map(
@@ -2680,9 +2313,7 @@ describe("officeSignsToDraw - every non-civic sign kind mounts on a wall", () =>
           `${entry.sign.kind} sign resolved mount "${entry.mount.kind}"`,
       );
     expect(offenders).toEqual([]);
-    // NON-VACUOUS PER KIND: the sweep actually produced a drawn sign of every
-    // kind under test, not a subset that happened to survive the cursor and
-    // the lettering gate while the rest silently dropped out of `drawn`.
+    // Check the lettering gate left every kind represented.
     const missingKinds = NON_CIVIC_KINDS.filter((kind) => !seenKinds.has(kind));
     expect(missingKinds).toEqual([]);
   });
@@ -2691,31 +2322,14 @@ describe("officeSignsToDraw - every non-civic sign kind mounts on a wall", () =>
 /**
  * THE FLOATING CLEARANCE'S OWN ROW, not the sign's own tile.
  *
- * `civicSignToDraw` used to lift a floating plate off `entry.anchor.y` alone
- * - the SIGN's own tile, projected - which is a row too low whenever the
- * sign's tile is not on the room's own first row. All four help desks
- * (Floor, City, Campus, Mission control) letter from `signTile.row ===
- * bounds.row + 1`: the sign sits on the counter and the queue stands above
- * it, so their plates landed back inside the room's own first row - the
- * queue row an agent stands in at the counter. `mount.clearWorldY` now reads
- * the room's own first row instead, taken at the SIGN's own column through
- * the view's projector, and `Math.min`'d with the anchor so a sign the plan
- * already lettered from ABOVE its box (Campus's waiting room, the oblique
- * archive) is not dragged back down onto it.
- *
- * Swept across every view the registry ships, not just Floor: the
- * relationship between a sign's tile and its room's bounds is written
- * independently by each view's own plan, and `realFloorCivicRooms` above
- * already proves the MOUNT itself (wall vs. floating) on Floor alone - this
- * proves the floating CLEARANCE across all six.
+ * Each view positions rooms independently. Four help desks put the counter one
+ * row below the queue. Project the first row at the sign's column to clear
+ * waiting agents. Keep higher anchors such as Campus's waiting room and the
+ * oblique archive.
  */
 describe("officeSignsToDraw - a floating civic sign's clearance is its room's own first row, not its sign's tile", () => {
   /**
-   * THE REAL PLAN FOR ONE VIEW, at office zoom (lod 2) - `realFloorCivicRooms`
-   * above, generalized from Floor to every view the registry ships. The
-   * projector is returned alongside the drawn signs rather than rebuilt from
-   * the layout a second time, so every check below reads the room's first
-   * row through the exact projector `civicSignToDraw` itself used.
+   * Share the resolver's projector so each view measures the same row.
    */
   function realCivicRoomsFor(viewId: OfficeViewId): {
     readonly civicRooms: ReadonlyArray<OfficeCivicRoom>;
@@ -2754,22 +2368,14 @@ describe("officeSignsToDraw - a floating civic sign's clearance is its room's ow
       zoom: 1,
       measure,
       projector,
-      // CLOSE-UP: the same band `realFloorCivicRooms` reads at - every civic
-      // sign is lettered unconditionally here, so nothing is dropped for
-      // width and the sweep sees every open room the plan made, not
-      // whichever ones happened to fit their own pixels.
+      // Close-up avoids losing signs to width filtering.
       lod: 2,
     });
     return { civicRooms, drawn, projector };
   }
 
   /**
-   * Every drawn civic sign paired with its OWN room, restricted to
-   * `enclosure: "open"` - the only rooms `civicSignToDraw` ever floats.
-   * Matched by `civicRoomId` off the plan's own room list, the same join
-   * `mountedSignsFor` above does; a sign the resolver could not place
-   * against a room (or whose room is walled) is left out here rather than
-   * counted.
+   * Join on civicRoomId and skip unmatched or walled rooms.
    */
   function openRoomEntries(
     civicRooms: ReadonlyArray<OfficeCivicRoom>,
@@ -2807,10 +2413,7 @@ describe("officeSignsToDraw - a floating civic sign's clearance is its room's ow
           );
           continue;
         }
-        // THE ROOM'S OWN FIRST ROW, taken at the SIGN's column through the
-        // SAME projector the resolver used - two of the four help desks
-        // letter from a column outside their own box entirely, so the row
-        // has to be read at the sign's column, never the room's.
+        // Two help desks have sign columns outside the room bounds.
         const roomFirstRowY = projector.project(
           entry.sign.tile.col,
           room.bounds.row,
@@ -2832,23 +2435,14 @@ describe("officeSignsToDraw - a floating civic sign's clearance is its room's ow
       }
     }
     expect(offenders).toEqual([]);
-    // NON-VACUOUS ACROSS THE WHOLE REGISTRY: every one of the six views put
-    // at least one open civic room through this sweep, so a view that
-    // stopped emitting an open room (or started emitting none of its own)
-    // would show up as a missing id here rather than as a sweep that quietly
-    // covered less than it used to.
+    // Detect a view that stopped producing open rooms.
     const missingViews = OFFICE_VIEW_IDS.filter((id) => !seenViews.has(id));
     expect(missingViews).toEqual([]);
   });
 
   it("actually covers the four help desks a floating plate used to drop into the queue row - Floor, City, Campus and Mission control", () => {
-    // THE NON-VACUITY CONTROL FOR THE CASE ABOVE. If a future plan change
-    // moved every help desk's sign onto its own room's top row - dRow 0, the
-    // way Towers' and Building's already are - the sweep above would keep
-    // passing (clearWorldY would just equal the room's first row every time)
-    // without ever exercising the exact off-by-one shape the bug had. This
-    // is what makes that impossible to do silently: the four views the bug
-    // actually named have to keep showing up here.
+    // If every sign moved onto its room's top row the clearance check would
+    // miss a one-row error. Require the four offset help desks.
     const coveredViews = new Set<OfficeViewId>();
     for (const viewId of OFFICE_VIEW_IDS) {
       const { civicRooms, drawn } = realCivicRoomsFor(viewId);
@@ -2879,9 +2473,8 @@ describe("officeSignsToDraw - a floating civic sign's clearance is its room's ow
     for (const viewId of OFFICE_VIEW_IDS) {
       const { civicRooms, drawn } = realCivicRoomsFor(viewId);
       for (const { entry, room } of openRoomEntries(civicRooms, drawn)) {
-        // ABOVE ITS OWN BOUNDS ROW: a smaller row is drawn higher on screen.
-        // Campus's waiting room letters from a row above its own box, and so
-        // does the oblique archive, two rows above.
+        // Smaller rows are higher, as at Campus's waiting room and the oblique
+        // archive.
         if (room.signTile.row >= room.bounds.row) continue;
         sawALiftedRoom = true;
         const label = `${viewId}/${room.kind}`;
@@ -2899,19 +2492,15 @@ describe("officeSignsToDraw - a floating civic sign's clearance is its room's ow
       }
     }
     expect(offenders).toEqual([]);
-    // NOT VACUOUS: the sweep actually crossed a room lettered from above its
-    // own box - Campus's waiting room and the oblique archive - or the check
-    // above would have passed over an empty set.
+    // Require at least one sign above its room.
     expect(sawALiftedRoom).toBe(true);
   });
 });
 
-/** As many people as `count`, `m0` first. */
 function peopleIds(count: number): ReadonlyArray<string> {
   return Array.from({ length: count }, (_unused, index) => `m${index}`);
 }
 
-/** The signs as drawn at `zoom`, with `visible` of the people there. */
 function drawnSigns(args: {
   readonly signs: ReadonlyArray<OfficeSign>;
   readonly visible: ReadonlyArray<string>;
@@ -2938,7 +2527,6 @@ function drawnSigns(args: {
   });
 }
 
-/** A plate over `widthTiles`, owned by `m0` unless a case says otherwise. */
 function plateSign(overrides: Partial<OfficeSign>): OfficeSign {
   return {
     kind: "plate",
@@ -2956,7 +2544,6 @@ function plateSign(overrides: Partial<OfficeSign>): OfficeSign {
 
 const NO_STATUSES: ReadonlyMap<string, OfficeAgentStatus> = new Map();
 
-/** The plate over one desk, counting `seated` of `team`, with everybody shown. */
 function countingPlate(
   team: ReadonlyArray<string>,
   seated: ReadonlyArray<string>,
@@ -3138,7 +2725,6 @@ describe("officeSignsToDraw - a plate over one desk counts who sits there", () =
 /** Every board size a count can need, from one character to four. */
 const BOARD_COUNTS: ReadonlyArray<number> = [1, 9, 10, 99, 100, 999, 1000];
 
-/** The zooms a one-tile board of `people` is checked at. */
 function boardZooms(people: number): ReadonlyArray<number> {
   const fits = measure(`${people}`) / OFFICE_TILE;
   return [0.7, 1, 1.6, fits - 0.01, fits];

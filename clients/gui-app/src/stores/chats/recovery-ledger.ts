@@ -19,39 +19,26 @@ import type { RangeDeclaration } from "@/stores/chats/range-record-cache";
 /**
  * # One recovery ledger: what was asked, what is owed, what may be trusted
  *
- * This ledger subsumes the two latches that used to answer recovery questions
- * in parallel - `outstandingHydrationRequests` and
- * `resnapshotRequestedForEpoch` - and carries the summary-assembly trust
- * state beside them, so "is this scope still owed something" is answered in
- * exactly one place. Never add a third parallel answer to the same question:
- * both prior loss-recovery defects were two records of one fact drifting.
+ * Keep obligations and trust together. Parallel records can drift and
+ * leave missing data marked trusted.
  *
  * ## Entries, not flags
  *
- * An entry is an OBLIGATION: something was asked of the host, or announced by
- * it, and until the close condition arrives the scope it names is untrusted.
- * Entries are `open` until closed (removed), replaced (a new entry carries
- * the obligation), or `abandoned` - the honest terminal when the watchdog
- * budget is exhausted. Abandoned is rendered-but-degraded via the existing
- * degraded surfaces, never permanent untrust; epoch stagnation is real
- * (append-only chats live at epoch 0 forever), so a per-epoch budget is not a
+ * A replacement entry carries the obligation forward. Replacing a request
+ * does not establish trust. When the watchdog stops retrying, abandoned
+ * streams still render as degraded. Append-only chats can stay
+ * at epoch 0 forever, so a per-epoch budget is not a
  * global bound and abandonment must be representable.
  *
  * ## The rebuild boundary subsumes, it does not clear
  *
- * An accepted authority boundary (a rebuild announcement, a rebase, or a
- * voided index - the same three cases the dedup slot releases on) replaces
- * every open range entry at once: their pre-boundary answers must never seat,
- * because a pre-boundary-framed answer is indistinguishable from a
- * post-boundary slice of current state (the host slices at answer time). The
- * obligation is not lost - a rebuild announcement opens the
- * `skeleton-completion` entry whose close hands planning back to the fresh
- * skeleton, and the planner re-derives every still-required gap continuously
- * (it is NOT gated on the open entry; gating it strands the delivered prefix
- * behind a close that never comes when the stream stalls into abandonment).
- * An aux-only rebroadcast is none of the three cases and supersedes nothing:
- * frequent aux frames whose drip discards every slow answer in turn is the
- * documented starvation this distinction exists to prevent.
+ * Rebuild announcements, rebases and voided indexes retire range requests
+ * except those explicitly kept. Retired requests cannot vouch for answers
+ * because the host slices at answer time and the framing can predate the
+ * returned state. The index may still validate the returned records.
+ * Keep planning gaps even while skeleton completion is pending. A stalled
+ * stream could otherwise strand the delivered prefix after abandonment.
+ * Aux-only broadcasts must leave reads alone or starve slow answers.
  */
 
 export const MAX_OUTSTANDING_HYDRATION_REQUESTS = 8;
@@ -125,10 +112,8 @@ export interface RangeAnswer {
 
 export interface RecoveryLedger {
   /**
-   * Record a framed range request. When the cap binds, the OLDEST entries are
-   * evicted and returned so the caller can supersede-and-replan them into one
-   * NEW wider request that carries their obligation - cap-eviction-as-silent-
-   * trust is outlawed; an unrecorded response is discarded, never seated.
+   * At the cap, replan the oldest evicted obligations as one wider request.
+   * Treat untracked answers as stale even when eviction freed their slots.
    */
   readonly openRange: (input: {
     readonly foldedOpening?: boolean | undefined;
@@ -142,19 +127,16 @@ export interface RecoveryLedger {
     readonly declaration: RangeDeclaration | null;
   }) => { readonly capEvicted: readonly RecoveryRangeEntry[] };
   /**
-   * Mark ordinals invalidated while requests were outstanding - the existing
-   * supersede semantics, verbatim: `"all"` (or a newer epoch) voids every
-   * entry's answer; same-epoch ordinal invalidations accumulate per entry.
+   * "all" or a newer epoch voids the answer. Within the same epoch,
+   * accumulate invalidated ordinals in the requested range.
    */
   readonly markRangesSuperseded: (input: {
     readonly epoch: number;
     readonly invalidated: readonly number[] | "all";
   }) => void;
   /**
-   * Should this answer be thrown away rather than seated? Untracked answers
-   * are discarded - absence means a boundary, a downgrade or the cap dropped
-   * the record, which is precisely the state in which nothing recorded what
-   * happened to those ordinals while the answer was in the air.
+   * Untracked answers are stale because invalidations during the read may
+   * be missing after a boundary, downgrade or eviction.
    */
   readonly rangeAnswerIsStale: (answer: RangeAnswer) => boolean;
   /** A range can carry a changed row's records under another ordinal. */
@@ -187,12 +169,9 @@ export interface RecoveryLedger {
   /** Whether any range obligation is open - the streaming-echo gate's read. */
   readonly hasOpenRanges: () => boolean;
   /**
-   * An accepted authority boundary (rebuild announcement / rebase / voided
-   * index - the slot-release predicate). Replaces EVERY open range entry;
-   * closes the epoch's resnapshot entries (the boundary is what they asked
-   * for); when the boundary ANNOUNCES a rebuild, opens
-   * `skeleton-completion@epoch` to carry the subsumed obligations to a close
-   * that is guaranteed within the watchdog budget.
+   * Carry keepRequests into the new epoch with their original request
+   * epochs. Retire the rest and close all resnapshot requests. A rebuild
+   * announcement opens skeleton completion under the watchdog budget.
    */
   readonly authorityBoundary: (input: {
     readonly epoch: number;
@@ -202,10 +181,8 @@ export interface RecoveryLedger {
   /** `skeletonComplete` became true for this epoch - the rebuild delivered. */
   readonly skeletonCompleted: (epoch: number) => void;
   /**
-   * Dedup + obligation for one resnapshot ask. `false` means an entry is
-   * already open for this epoch and the send must be suppressed - the pending
-   * answer repairs whatever prompted the re-ask, and re-sending per prompt is
-   * the request loop this store already shipped once.
+   * On false, suppress the duplicate ask. The pending resnapshot covers
+   * this epoch and sending on each prompt would loop.
    */
   readonly openResnapshot: (epoch: number) => boolean;
   /**
@@ -221,13 +198,10 @@ export interface RecoveryLedger {
    */
   readonly hasOpenResnapshot: (epoch: number) => boolean;
   /**
-   * A chunk of `generation` was OBSERVED - healthy path and recovery path
-   * alike, nonzero `fromIndex` included ("observed" because the generation's
-   * actual first chunk may itself be the dropped one). A new generation's
-   * first observed chunk replaces the previous generation's entry - entries
-   * never accumulate, and a dropped final chunk for gen N cannot hold the
-   * seated flag hostage once gen N+1 arrives. A non-final chunk of the
-   * current generation RE-OPENS a closed entry (un-seats).
+   * Observe current-epoch chunks before checking for gaps, even on recovery
+   * or a nonzero start. A new generation replaces the previous one even if
+   * its final chunk was lost. Each observation reopens the assembly until
+   * the caller confirms contiguous coverage through a final chunk.
    */
   readonly observeSummaryChunk: (generation: number) => void;
   /** The generation's final chunk landed with contiguous coverage. */
@@ -238,10 +212,7 @@ export interface RecoveryLedger {
    * vouches for nothing and the next chunk must read as a change.
    */
   readonly resetSummaryStream: () => void;
-  /**
-   * The one derivation of both published trust flags. Deriving one and
-   * hand-setting the other is the two-answers drift this ledger removes.
-   */
+  /** Derive both published trust flags together so they cannot drift. */
   readonly summaryTrust: () => SummaryTrust;
   /**
    * Watchdog budget exhausted for this epoch: recovery entries move to the
@@ -510,16 +481,11 @@ export function createRecoveryLedger(
         retireIndexedBodyRevisions();
         endDeclarations(removed);
       }
-      // The boundary is what the resnapshot asked for - its entries close,
-      // whichever epoch asked (an epoch change replaces old-epoch entries by
-      // definition, and a same-epoch rebuild answers the same obligation).
+      // The boundary answers resnapshot requests from any epoch.
       dropRecoveries((entry) => entry.scope !== "resnapshot");
-      // Recovery entries from other epochs describe streams that can no
-      // longer arrive, and a same-epoch ABANDONED entry's obligation is
-      // re-carried by whatever this boundary opens - keeping it would let
-      // rebuild-abandon cycles at a stagnant epoch accumulate residue for
-      // the life of the session. The boundary's own epoch's OPEN entries
-      // carry forward.
+      // Discard entries from other epochs and abandoned entries so repeated
+      // rebuilds at the same epoch cannot accumulate them. Keep open skeleton
+      // requests for this epoch.
       dropRecoveries(
         (entry) => entry.epoch === input.epoch && entry.state === "open",
       );

@@ -34,7 +34,6 @@ describe("hostRestartUpgradeV10ToV11.upgradeResponse", () => {
       outcome: "busy",
       verdict: { busySessionCount: 3, blockers: null },
     });
-    // The bridged result is a valid v1.1 response.
     expect(hostRestartResponseV11Schema.parse(upgraded)).toEqual(upgraded);
   });
 

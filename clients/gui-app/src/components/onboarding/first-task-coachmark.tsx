@@ -144,13 +144,8 @@ export function FirstTaskCoachmark(props: {
   // chose. And it is the one step whose action does not settle it - opening a
   // task is what acknowledges it, through the click listener above.
   //
-  // `tasks-pick` is deliberately NOT in that set, though it looks like its
-  // twin. A focus ring is the whole affordance there, and on the phone this
-  // step only ever runs on there is no visible focus and no keyboard to carry
-  // it - so focusing the row left a button that measurably did nothing. The
-  // cost of pressing it is a task the user did not choose, which on this step
-  // is recoverable in one gesture (it opens a task they already own, and Back
-  // returns), where a dead control is not recoverable at all.
+  // Touch users may see no effect from focus alone. For tasks-pick,
+  // activate the first matching task row in the drawer.
   const interact =
     writing || props.step === "imported"
       ? focusGuideTarget

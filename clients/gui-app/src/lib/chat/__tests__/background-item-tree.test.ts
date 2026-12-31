@@ -246,8 +246,6 @@ describe("backgroundHeaderSummary", () => {
     ).toBe("2 running · 1 held");
   });
 
-  // Composition order the implementation uses: running, held, waiting, then
-  // port forwards last.
   it("composes with the existing parts in running, held, waiting, port-forward order", () => {
     expect(
       backgroundHeaderSummary({

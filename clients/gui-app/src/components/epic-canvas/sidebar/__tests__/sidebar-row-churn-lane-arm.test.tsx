@@ -1,22 +1,11 @@
 /**
- * The sidebar row-churn fixes, driven on the LANE arm rather than the doc arm.
+ * Sidebar row renders after a state snapshot.
  *
  * ## Why this file exists beside the doc-arm pins
  *
- * `sidebar-panel-path-memo-churn.test.tsx` and
- * `sidebar-chat-row-node-churn.test.tsx` both drive the doc arm - a `Y.Doc` and
- * `epic.subscribe`. The capture these fixes were measured against runs the LANE
- * arm (`epic.state.subscribe` + `epic.status.subscribe`), and the two arms reach
- * the projection by different routes: the doc arm's incremental path rebuilds the
- * tree only when a `*_TREE_KEYS` member moves, while the lane arm runs a FULL
- * projection per update and re-mints every node's `updatedAt` from its record
- * unconditionally. A pin written against one door proves nothing about the other,
- * which is exactly how this epic spent two rounds of a perf gate.
- *
- * So this suite spends the plumbing to open the real lanes and hand the store a
- * real `epic.state.subscribe@1.0` snapshot, parsed by the wire's own schema. It
- * is deliberately ONE case: the arm is what is under test here, not the fixes'
- * every dimension, which the doc-arm suites already cover case by case.
+ * Exercise `epic.state.subscribe` and `epic.status.subscribe` with
+ * schema-validated snapshots. A full projection refreshes timestamps even
+ * without structural changes.
  *
  * ## The stimulus, and why a snapshot rather than a delta
  *
@@ -266,10 +255,7 @@ describe("the sidebar rows, on the lane arm", () => {
       );
     });
 
-    // Non-vacuity, and it is the whole point of paying for this arm: the stamps
-    // reached the TREE with no structural key having moved - which is the thing
-    // the doc arm's incremental path would NOT have done - and left the titles
-    // alone.
+    // Verify the tree received the new timestamps without changing titles.
     const nodesAfter = rig.handle.store.getState().tree.nodeById;
     expect(ROW_IDS.map((id) => nodesAfter[id].title)).toEqual(titlesBefore);
     expect(bumpedIds.map((id) => nodesAfter[id].updatedAt)).toEqual(

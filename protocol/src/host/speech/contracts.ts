@@ -1,11 +1,5 @@
-/**
- * Unary `speech.*` RPC contracts for the on-device dictation model lifecycle.
- *
- * The live audio stream is carried by the `speech.dictate` streaming contract
- * (co-located in `./subscribe.ts`). These contracts only manage the model
- * files the recognizer needs: a status read and an idempotent "ensure
- * downloaded" trigger. Schemas live in `./schemas.ts`.
- */
+// Unary calls manage local model files. The barrel exports the live
+// speech.dictate stream from subscribe.ts, so avoid a duplicate export here.
 import { z } from "zod";
 import { defineRpcContract } from "@traycer/protocol/framework/index";
 import { speechModelStatusSchema } from "@traycer/protocol/host/speech/schemas";
@@ -58,7 +52,3 @@ export const speechEnsureModelV10 = defineRpcContract({
   requestSchema: speechEnsureModelRequestSchema,
   responseSchema: speechEnsureModelResponseSchema,
 });
-
-// `speechDictateV10` is intentionally NOT re-exported here - it lives in
-// `./subscribe.ts` and the barrel (`./index.ts`) already surfaces it from there.
-// Re-exporting it would duplicate it on the barrel.

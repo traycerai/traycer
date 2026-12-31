@@ -206,13 +206,9 @@ export const chatShardStorageSchema = lazySchema(() =>
 );
 
 /**
- * Public structural mirror of the registered record.
- *
- * The record's Zod value lives behind the `_internal/` privacy boundary, so
- * this module carries the type and the encoder instead - consumers (and the
- * encoder itself) never import the private schema module or take a dependency
- * cycle through the registry. `chat-sync-record-shape.test.ts` asserts this
- * type and the registered value stay mutually assignable.
+ * `chat-sync-record-shape.test.ts` checks mutual assignability with the reader.
+ * The registered writer is narrower. This mirror keeps consumers and the
+ * encoder independent of the private registry and avoids an import cycle.
  */
 export type ChatShardRecord = {
   readonly schemaVersion: ChatSyncPayloadVersion;

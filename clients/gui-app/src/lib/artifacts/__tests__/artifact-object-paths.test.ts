@@ -416,9 +416,7 @@ describe("createArtifactOutsideReferenceResolver", () => {
     ]);
     const resolve = createArtifactOutsideReferenceResolver(artifacts);
 
-    // ArtifactManifestEntry is the protocol ArtifactObjectRef, status
-    // included - the resolver hands the object through wholesale rather
-    // than stripping it.
+    // The resolver must preserve the complete protocol ArtifactObjectRef.
     expect(resolve("assets/logo.png")).toEqual({
       sha256: SHA_A,
       byteLength: 1024,
@@ -480,8 +478,7 @@ describe("createArtifactOutsideReferenceResolver", () => {
       parentId: null,
       layout: "file",
       relativePath: "partial.bin",
-      // `object` intentionally absent - the projector drops a file artifact
-      // entirely rather than ever surfacing a partially-populated object.
+      // The projector drops files with incomplete objects.
     });
 
     expect(

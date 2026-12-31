@@ -31,13 +31,8 @@ import {
   providerProfile,
 } from "./fallback-fixtures";
 
-/**
- * The scene the routing chooser's suites share: one failed Claude tuple, one
- * sibling account, one Codex destination, the three entry points, and the
- * handful of queries every case asks of the open popover. Kept apart from
- * `routing-picker-kit.tsx` because that module is imported BY the `vi.mock`
- * factories, and this one imports the component those mocks stand behind.
- */
+// Keep the chooser import out of routing-picker-kit.tsx. The vi.mock
+// factories import that kit to build the chooser's dependencies.
 
 export const WORK_PROFILE = "work01-profile";
 export const FAILED_PROFILE = "failed01-profile";
@@ -174,7 +169,6 @@ export function countdownAt(pending: PendingFallback): RoutingDestinationEntry {
   return { kind: "countdown", pending };
 }
 
-/** The countdown entry once the frame says `choosing`. */
 export function countdown(): RoutingDestinationEntry {
   return countdownAt(CHOOSING_PENDING);
 }
@@ -223,7 +217,6 @@ export function chooser(
   );
 }
 
-/** The trigger's three props, for the tests that are about the trigger. */
 export interface TriggerProps {
   readonly label: ReactNode;
   readonly ariaLabel: string | null;
@@ -284,7 +277,6 @@ export function confirmButton(label: string): HTMLButtonElement {
   return button;
 }
 
-/** The chooser's one confirm. */
 export function footerConfirm(): HTMLButtonElement {
   const dialog = screen.getByRole("dialog", { name: "Select model" });
   const found = within(dialog).getByRole("button", { name: "Switch" });

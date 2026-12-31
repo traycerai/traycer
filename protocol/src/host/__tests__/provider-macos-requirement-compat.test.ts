@@ -311,7 +311,6 @@ describe("providers.usePackVersion@1.1 carries the macos-ineligible arm", () => 
       hostRpcRegistry["providers.usePackVersion"][1].versions[0].contract
         .responseSchema;
     expect(v10.safeParse({ result: MACOS_INELIGIBLE }).success).toBe(false);
-    // The three released codes are untouched.
     expect(
       v10.safeParse({
         result: { ok: false, code: "host-ineligible", detail: null },

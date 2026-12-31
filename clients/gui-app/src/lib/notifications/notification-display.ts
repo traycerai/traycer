@@ -1015,6 +1015,7 @@ function activationRoute(
       return parsed.envelope.route;
     case "legacy":
       return parsed.payload;
+    case "taskLink":
     case "chatLink":
     case "connectorLink":
     case "unknown":

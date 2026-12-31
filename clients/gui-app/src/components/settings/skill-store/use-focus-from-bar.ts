@@ -26,7 +26,6 @@ export const TICKABLE_TABLE = "tickable-table";
  * Settings window behind would otherwise take the keyboard.
  */
 export function useFocusFromBar(): {
-  /** On the button. */
   readonly opener: RefObject<HTMLButtonElement | null>;
   readonly onCloseAutoFocus: (event: Event) => void;
 } {

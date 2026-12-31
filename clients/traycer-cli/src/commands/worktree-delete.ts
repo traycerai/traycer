@@ -358,11 +358,8 @@ function deleteOnStoredSignIn(
       releasedSignOn: session.releasedSignOn,
       userId: session.bearer.identity.userId,
       clock: null,
-      // Provisioning rides along here too. It used to be opted out because a
-      // one-shot command must not interrupt with an email-OTP challenge; now that
-      // the mint is silent there is nothing to interrupt, and only a host that
-      // reports `missing` triggers it - a host that already holds a credential is
-      // left alone.
+      // Mint silently for `missing` or `needs-reauth` so the one-shot
+      // stream never waits for an email challenge.
       hostCredentialMint: createCliHostCredentialMintFlow({
         authnBaseUrl,
         // Read through the lease each time rather than capturing `auth.token`: a
@@ -741,12 +738,6 @@ function runDeleteCommand(
  * `progress` channel so stdout stays parseable; in human mode it goes to
  * stderr, keeping stdout for the teardown output itself.
  */
-/**
- * Reads the lease without letting a signed-out lease throw. Only the released
- * signal maps to null - any other lease failure is a real bug and must not be
- * masked into "no credential, carry on".
- */
-
 function relayStatus(ctx: CommandContext, message: string): void {
   if (ctx.runtime.json) {
     ctx.progress({
@@ -837,15 +828,9 @@ function streamDroppedCliError(): CliError {
 }
 
 /**
- * Map a fatal stream close to a stable CliError. A released host's refusal of
- * this person's sign-in keeps the released CLI's line (the `UNAUTHORIZED` arm
- * below), and a current team host's refusal naming its reason keeps the team
- * sentence. Then a refusal by the host's door decides, by its reason
- * (`hostDoorRefusalCliError`). No sign-in is
- * refreshed while this one-shot runs (`auth: null`), so nothing here knows the
- * machine to be signed out, and no arm gives sign-in advice. Then, by code: a
- * credential rejected, a protocol skew (`HOST_INCOMPATIBLE`), and anything
- * else unexpected.
+ * Check the host floor first. Preserve released sign-in and named team
+ * refusals before checking the host door, local team and generic code.
+ * The `UNAUTHORIZED` fallback advises login after credential rejection.
  *
  * Exported for its own suite: the message this builds is the ONLY thing a CLI
  * user sees when a worktree-delete stream is fatally closed, and its epoch arm

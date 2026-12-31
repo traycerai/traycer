@@ -880,9 +880,6 @@ function labelledBot(id: string): ChatProjection {
   });
 }
 
-// Two of the bots, and the set-aside bot's two older threads (no stated
-// kind), carry a reason while the task's chats are updated: the status lane's
-// result names them unchecked or set aside, on this host.
 /** What the surface's bot is doing, from the product's own activity store. */
 function seedSurfaceBot(): void {
   SESSION.store.setState({
@@ -1857,11 +1854,6 @@ function connectorBindingAnswer(
   }
 }
 
-/**
- * The bot's connector settings as the server answers them for a bot whose
- * Slack is not connected yet, on a server without the trigger descriptors
- * route, so the dialog draws Channels and no Triggers.
- */
 function connectorAnswer(
   request: BotConnectorSettingsRequest,
 ): BotConnectorSettingsResult {

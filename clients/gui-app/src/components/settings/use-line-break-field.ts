@@ -6,7 +6,6 @@ export function hasLineBreak(value: string): boolean {
 }
 
 interface LineBreakField {
-  /** The row shows its multi-line field. */
   readonly multiline: boolean;
   readonly onPaste: (event: ClipboardEvent<HTMLInputElement>) => void;
   /** Focuses the multi-line field with the caret after a pasted text. */
@@ -14,12 +13,9 @@ interface LineBreakField {
 }
 
 /**
- * Which field a value row shows. The multi-line one once `lineBreak` holds (the
- * saved value or the draft has a line break) or a paste brings one, and from
- * then on for the row's life, so removing the last line break never swaps the
- * field under the caret. A paste with a line break is taken before the
- * single-line field strips it: the value gets the pasted text in place of the
- * selection, with its line breaks as LF, as the multi-line field reads them.
+ * Keep multiline mode once a value or paste contains a line break so
+ * removing the last break preserves the caret. Intercept multiline pastes
+ * before the input strips breaks and normalize them to LF.
  */
 export function useLineBreakField(
   lineBreak: boolean,

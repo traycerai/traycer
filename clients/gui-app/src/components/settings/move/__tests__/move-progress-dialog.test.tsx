@@ -346,7 +346,6 @@ function movedStatusOf(
   });
 }
 
-/** `applied` of `total` item statuses, applied ones first. */
 function itemStatusesOf(
   applied: number,
   total: number,
@@ -467,7 +466,6 @@ interface Harness {
   readonly verdictPaths: readonly string[];
   readonly feed: StatusFeed;
   readonly queryClient: QueryClient;
-  /** How many times the dialog has asked the computer for its status. */
   readonly statusReads: () => number;
   /** The fake clock's time at each status request, in order. */
   readonly statusReadTimes: () => readonly number[];

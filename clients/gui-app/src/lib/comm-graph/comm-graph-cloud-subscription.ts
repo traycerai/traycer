@@ -769,11 +769,8 @@ export class CommGraphCloudSubscriptionManager {
   /**
    * Publishes applied rows, at most once per window.
    *
-   * ROWS ARE APPLIED AS THEY ARRIVE AND PUBLISHED IN BATCHES. An epic's history
-   * arrives as hundreds of frames a second, each in a task of its own, and a
-   * publish is a render of everything that reads the feed. Publishing per
-   * frame made a few thousand rows cost a few thousand renders of a graph
-   * that grew by one row each time.
+   * Apply rows as they arrive and batch updates so a burst of history
+   * frames need not trigger a render for each frame.
    *
    * LEADING EDGE, THEN A TRAILING ONE. A frame that arrives after a quiet
    * window publishes immediately, so a lone live row lands as it always did.
@@ -788,12 +785,9 @@ export class CommGraphCloudSubscriptionManager {
    * Such a publish carries every row applied so far, so it also retires the
    * timer.
    *
-   * WHAT A BATCH COSTS: `lastArrival` holds the newest arrival only, so live
-   * rows that land inside one window pulse once between them, where each used
-   * to pulse on its own. That is accepted. Letting an arrival skip the window
-   * would bring back a publish per row for the one case that most needs
-   * batching, because a backlog that overflows the first snapshot is delivered
-   * as arrivals.
+   * WHAT A BATCH COSTS: `lastArrival` holds only the newest eligible row,
+   * so a batch can trigger at most one new pulse. Keep event frames in the
+   * window because they also carry backlog beyond the first snapshot.
    */
   private requestDataCommit(): void {
     if (this.disposed) return;

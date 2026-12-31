@@ -176,10 +176,7 @@ describe("eventMaterializesTranscriptRow", () => {
 
   it("returns false for chat.forked with an EMPTY-STRING sourceChatId", () => {
     // `renderableMetadataString` rejects `""` specifically, and the module doc
-    // names `sourceChatId: ""` as the drift that put bodies under the wrong
-    // rows. The suite covered missing keys and non-string values but never the
-    // empty string, so the rule that exists for the documented failure was the
-    // one rule with no test behind it.
+    // explains how an empty sourceChatId shifts bodies onto the wrong rows.
     const event = makeChatEvent({
       eventId: "e-empty-chat",
       type: "chat.forked",

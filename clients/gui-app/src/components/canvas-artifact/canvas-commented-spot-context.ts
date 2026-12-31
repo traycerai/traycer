@@ -1,7 +1,6 @@
 import { createContext } from "react";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 
-/** What the comment being written on a canvas is about. */
 export type CanvasCommentedSpot = Pick<
   AnchoredCommentDraft,
   "anchor" | "selection"

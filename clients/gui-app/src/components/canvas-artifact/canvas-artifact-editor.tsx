@@ -338,7 +338,6 @@ function useCanvasControlsPlace(
   return phone && readOnly ? "row" : "over-canvas";
 }
 
-/** The pills at the top of a canvas: its pages and tools, and its view. */
 function CanvasFloatingControls(props: {
   readonly readOnly: boolean;
   readonly commenting: boolean;
@@ -459,7 +458,6 @@ function CanvasFlowSize({
 
 /** How long after a reveal a pane resize still refits it. */
 const REVEAL_REFIT_WINDOW_MS = 1000;
-/** How long a reveal glides to its target viewport. */
 const REVEAL_GLIDE_MS = 200;
 const REVEAL_AREA_PADDING = "6.52%";
 
@@ -1497,7 +1495,6 @@ function CanvasEditorSurface({
       cancelWheelSettlement();
       const current = viewportRef.current;
       pageViews.moveTo(pageId, current);
-      // A page switch stops play, here as everywhere.
       if (pageId !== page) stopPlay();
       // The pins of a board being tried out wait for comment mode, and someone
       // who asked to see a comment on it is no longer trying it out.
@@ -1583,7 +1580,6 @@ function CanvasEditorSurface({
       const board = snapshot.boards[path];
       rememberBoard(path);
       const boardPage = canvasItemPage(snapshot.pages, board);
-      // A page switch stops play, here as everywhere.
       if (boardPage !== page) stopPlay();
       if (activeFullscreen !== null) {
         // For when full view closes: the board is on the canvas then too.

@@ -20,18 +20,15 @@ import type {
   GithubListAsker,
 } from "@/stores/settings/github-accounts-store";
 
-/** What GitHub is being connected with, or how that ended. */
 export type GithubTrip =
   /** To the browser, open or failed. */
   | { readonly kind: "attempt"; readonly view: ReturnView }
   /** Without a browser, on its way or refused. */
   | { readonly kind: "connect"; readonly connect: GithubDirectConnect }
-  /** The list of accounts is open. */
   | { readonly kind: "choosing" }
   /** It never began. */
   | { readonly kind: "refused"; readonly line: string };
 
-/** Why the last press on an account came to nothing. */
 export interface GithubPressFailure {
   readonly press: "account" | "give-up";
   readonly linkId: string;
@@ -40,9 +37,7 @@ export interface GithubPressFailure {
 
 /** The last press here. What it began knows it by `asker`. */
 type GithubPress =
-  /** The tile. */
   | { readonly kind: "add"; readonly asker: GithubListAsker }
-  /** An account's own button. */
   | {
       readonly kind: "account";
       readonly linkId: string;
@@ -172,7 +167,6 @@ export function useGithubTrip(
   const running = tripOf(connection, failure);
   const trip = running?.trip ?? null;
   const here = canConnect && connection.scope !== null;
-  /** What a press begins is told apart by its asker, for as long as it goes on. */
   const starts = (
     next: Exclude<GithubPress, { readonly kind: "give-up" }>,
   ): GithubStarts => {

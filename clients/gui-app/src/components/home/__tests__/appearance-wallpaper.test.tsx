@@ -36,14 +36,8 @@ describe("AppearanceWallpaper", () => {
       onload: (() => void) | null = null;
       readonly naturalWidth = 2000;
       readonly naturalHeight = 2000;
-      private imageSrc = "";
 
-      get src(): string {
-        return this.imageSrc;
-      }
-
-      set src(value: string) {
-        this.imageSrc = value;
+      set src(_value: string) {
         queueMicrotask(() => this.onload?.());
       }
     }
@@ -506,7 +500,6 @@ describe("AppearanceWallpaper", () => {
       await resumeOldestYield();
       expect(liveMutations()).toBe(0);
 
-      // Only the newest pass finishes, and it paints exactly one frame.
       await drain();
       expect(livePaints()).toBe(1);
     });
@@ -561,7 +554,6 @@ describe("AppearanceWallpaper", () => {
       expect(liveMutations()).toBe(framePainted);
       expect(imageProcessingMocks.yieldImageWork).toHaveBeenCalledTimes(passes);
 
-      // Back to the size the frame was drawn at: nothing to repaint.
       await resize(2000, 2000);
       await drain();
       expect(liveMutations()).toBe(framePainted);

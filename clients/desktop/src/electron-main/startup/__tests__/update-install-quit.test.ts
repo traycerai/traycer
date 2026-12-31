@@ -26,11 +26,8 @@ function snapshotWithTab(tabId: string, name: string): PerWindowSnapshot {
   };
 }
 
-// Fixup B4: quit is instant everywhere else - the tech plan's ONE deliberate
-// bounded exception is "quit keeps a <=10s best-effort drain of an in-flight
-// mutation." This used to be 2 minutes (matching the CLI runner's own per-
-// call timeout headroom instead of the quit-time bound), so "Restart to
-// install" could hang the app open for two minutes behind a wedged mutation.
+// Allow up to ten seconds for a pending host mutation so it cannot
+// block restart indefinitely.
 describe("QUIT_HOST_MUTATION_DRAIN_TIMEOUT_MS", () => {
   it("is bounded at 10 seconds, per the tech plan's quit-time drain exception", () => {
     expect(QUIT_HOST_MUTATION_DRAIN_TIMEOUT_MS).toBeLessThanOrEqual(10_000);
@@ -65,10 +62,7 @@ describe("runUpdateInstallQuitSequence", () => {
   it("still drains and quits when the host mutation drain throws (fail-open)", async () => {
     const order: string[] = [];
     await runUpdateInstallQuitSequence({
-      // Fixup D2: push a marker before rejecting - a plain
-      // `Promise.reject(...)` leaves no trace that `drainHostMutation` was
-      // ever invoked, so a regression that dropped the call entirely would
-      // still produce the same ["drain", "authorize"] order.
+      // Record the attempt before rejecting so a skipped host drain fails.
       drainHostMutation: () => {
         order.push("host-drain-attempt");
         return Promise.reject(new Error("drain blew up"));
@@ -94,9 +88,7 @@ describe("runUpdateInstallQuitSequence", () => {
     await runUpdateInstallQuitSequence({
       drainHostMutation: async () => true,
       isInstallPending: () => true,
-      // Fixup D2: same gap as above - mark the attempt before rejecting so a
-      // dropped call to `drainRendererProjection` can't masquerade as one
-      // that ran and was caught.
+      // Record the attempt before rejecting so a skipped renderer drain fails.
       drainRendererProjection: () => {
         order.push("renderer-drain-attempt");
         return Promise.reject(new Error("renderer went away"));
@@ -179,9 +171,7 @@ describe("runUpdateInstallQuitSequence", () => {
 
       let flushed: Promise<void> = Promise.resolve();
       await runUpdateInstallQuitSequence({
-        // The user renames/moves a tab while the (potentially minutes-long)
-        // host mutation drain runs; the renderer holds the change, the
-        // main-process store does not yet.
+        // During the host drain, the renderer has the tab edit before main does.
         drainHostMutation: async () => true,
         isInstallPending: () => true,
         // The real drain asks the renderer for a fresh snapshot; the renderer

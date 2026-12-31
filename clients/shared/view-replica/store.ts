@@ -15,29 +15,14 @@ import {
 import type { ViewReplicaRow, ViewReplicaService } from "./service";
 
 /**
- * The client replica tier: one durable store of the account-wide pages the
- * app paints before their serving tier answers (History's first page and
- * the notification feed).
- *
- * It is a RENDER-BEFORE-CONFIRM cache, which this client did not have before:
- * a cached page paints at once, stating that it is cached, and is replaced by
- * the serving tier's answer when that arrives. The fetch is never put in front
- * of the paint, and the paint never waits on the store either: a read answers
- * synchronously from memory, which {@link ViewReplicaStore.warm} fills at
- * startup, off the paint path. A read before warming is a miss.
- *
- * What makes a cached page safe to show:
- *
- * - IDENTITY. A page is keyed by every member of {@link ViewReplicaIdentity},
- *   account first. Any difference - another account, tier, request, source
- *   epoch or client canonical version - is a miss, never a down-projection.
- * - READ-YOUR-WRITE FLOOR. A confirmed write (a pin, a mark-read) raises the
- *   floor of its service; a page observed before the floor is a miss, so a
- *   stale page never visibly reverts what the person just did.
- * - ROW PROVENANCE. Every row carries the scope that authorized it, so losing
- *   a team withdraws that team's rows and keeps the page.
- * - EVICTION BY CLASS ({@link ViewReplicaEviction}): what an authority loss
- *   does to the replica depends on what was lost.
+ * Show cached History and feed pages as cached until the serving tier
+ * answers. Read synchronously from memory so paint never waits on storage
+ * or network. Reads miss until {@link ViewReplicaStore.warm} completes.
+ * Match every {@link ViewReplicaIdentity} field, account first. A confirmed
+ * write raises the service floor so older pages cannot undo it on screen.
+ * Each row records its authorizing scope so losing a team withdraws its
+ * rows while keeping the page. See {@link ViewReplicaEviction} for other
+ * authority changes.
  */
 export class ViewReplicaStore {
   readonly #backend: ViewReplicaBackend | null;

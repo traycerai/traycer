@@ -23,7 +23,7 @@ export const claimShutdownRequestSchema = lazySchema(() =>
  * a `traycer host stop` are byte-identical from inside the process - the same
  * cooperative claim, the same commit, the same exit 0 - and only the caller
  * knows a start follows. Restart intent published by the host is what keeps a
- * deliberate restart from reading as death on every attached client (D5/M1),
+ * deliberate restart from reading as death on every attached client,
  * so it has to travel from whoever holds the intent.
  *
  * `transitionId` already encodes the operation by convention (`cli-restart-…`
@@ -37,10 +37,7 @@ export const shutdownClaimIntentSchema = lazySchema(() =>
 export type ShutdownClaimIntent = z.infer<typeof shutdownClaimIntentSchema>;
 
 /**
- * @1.1 adds the additive `intent`. A @1.0 peer's request is upgraded to
- * `"shutdown"` - the conservative reading, and the one that reproduces
- * today's behaviour exactly: no tombstone, the client bounces as it always
- * has. A @1.1 CLIENT against a @1.0 HOST needs no downgrade path because the
+ * A @1.1 client against a @1.0 host needs no downgrade path because the
  * shapes are supersets within the major: `prepareRequestPayload` re-parses
  * against the older minor's schema, which strips `intent`.
  */

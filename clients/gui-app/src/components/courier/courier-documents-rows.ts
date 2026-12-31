@@ -15,7 +15,6 @@ export type CourierDocumentsRow =
   | {
       readonly verb: "Updated" | "Deleted";
       readonly count: number;
-      /** "tickets" when every document is one, else "documents". */
       readonly noun: string;
     };
 

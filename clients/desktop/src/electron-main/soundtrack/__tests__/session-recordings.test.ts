@@ -249,7 +249,6 @@ describe("SessionRecordings: what a recording id may do", () => {
     ).resolves.toEqual({ kind: "refused" });
     await store.close(OWNER, "rec-1", null);
 
-    // Nothing was written, so nothing is kept.
     expect(await names()).toEqual([]);
   });
 
@@ -411,7 +410,6 @@ describe("SessionRecordings: a disk that falls behind", () => {
     await expect(store.close(OWNER, "rec-1", null)).resolves.toEqual({
       kind: "write-failed",
     });
-    // Only the byte the disk had in hand reached it.
     expect(
       await readFile(join(folder, "session-2026-11-06-1722.webm")),
     ).toHaveLength(1);

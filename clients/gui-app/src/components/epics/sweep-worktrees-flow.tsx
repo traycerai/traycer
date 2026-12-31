@@ -10,10 +10,9 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
  * Where a Sweep is: shut, waiting on the fleet, on the surface's own client,
  * or carrying a choice.
  *
- * There is no "picking" arm, and its absence is the design. A standalone host
- * step could only ask the question a screen away from the census that answers
- * it, so the census now carries the question: the dialog opens on the host the
- * surface is pointed at, and the host is a control inside it.
+ * Keep the host picker beside the census so people can see what each host
+ * owns. When there is a choice, a preferred host with a dialable route can
+ * override the surface's initial host.
  *
  * The arms are separate rather than one arm with flags, because they answer to
  * different authorities and only the union makes that unmistakable. `pending`
@@ -47,10 +46,7 @@ interface SweepHostChoicePhase {
    * `null` is the UNCHOSEN state: the fleet has a choice in it and the surface
    * could not name the host it is pointed at, so nobody has answered "which
    * machine" yet. The dialog still OPENS - it asks, on the chip, and runs no
-   * census until it is answered. It deliberately does not wait invisibly:
-   * every caller clears its own "sweep is open" state from `onOpenChange`, so
-   * a flow that renders nothing leaves the request armed with no dialog, no
-   * spinner and no way to cancel it.
+   * census until it is answered.
    */
   readonly openedOnHostId: string | null;
   /** Where a person has since sent it. `null` ⇒ still the opened host. */
@@ -83,12 +79,6 @@ type SweepFlowPhase =
 const CLOSED: SweepFlowPhase = { kind: "closed" };
 /**
  * A Sweep somebody clicked, before the directory has said what the fleet is.
- *
- * It is a phase rather than a return, because the alternative is a click that
- * produces nothing at all: every caller arms its own "sweep is open" state and
- * disarms it from `onOpenChange`, so a flow that renders nothing leaves the
- * request armed with no dialog to cancel - and a directory query that never
- * settles makes that permanent. The dialog opens and says what it is doing.
  *
  * It shows no chip. Not "Choose a host" either: we do not yet know whether
  * this account HAS a choice, and flashing a chooser at a single-host install
@@ -126,12 +116,8 @@ interface SweepWorktreesFlowProps {
  * Sweep, end to end: open the confirmation on the host in front of you, and
  * let a person move it when the fleet gives them somewhere to move it to.
  *
- * The confirmation dialog, its candidates query and the sweep mutation are
- * untouched by this - they already take a caller-resolved client, and this is
- * simply a caller that can resolve more than one. Everything Sweep's safety
- * rests on is therefore preserved by construction rather than by care: the
- * census is still the dialog's own cheap walk, the authorization is still its
- * forced act-time proof, and the swept `hostId` is still frozen from that
+ * `SweepWorktreesDialog` takes the resolved client, runs the census, forces
+ * act-time proof on authorization, and freezes the swept `hostId` from that
  * proof.
  *
  * **An open dialog is re-pointed only by the person in front of it.** Three
@@ -162,8 +148,6 @@ export function SweepWorktreesFlow(props: SweepWorktreesFlowProps): ReactNode {
     null,
   );
 
-  // The React-recommended "adjust state during render" idiom, as used by the
-  // dialog below for its own retargeting.
   if (selectionKey !== decidedKey) {
     applySelectionChange({
       selectionKey,
@@ -336,18 +320,9 @@ function sweepClientSource(
  *
  * It defers the DECISION on an unanswered directory - an unanswered one is not
  * an empty one, and deciding against it would hand a multi-host account the
- * single-host path for the one open where it matters - but it never defers the
- * DIALOG. Those used to be the same thing, and that is the bug both of the
- * open-time states below exist to close.
- *
- * Every caller arms its own "sweep is open" state and disarms it from
- * `onOpenChange`, so any render that produces no dialog leaves the request
- * armed with no way to see it, cancel it, or wait it out - permanently, if
- * whatever we were waiting for never arrives. So a click always opens
- * something honest: `pending` while the directory is still answering, and
- * `choice` with no host yet ("unchosen") when the fleet has a choice in it but
- * the surface cannot name the machine it is on. Both say what they are, both
- * census nothing, and both Cancel.
+ * single-host path for the one open where it matters - but never defers the
+ * DIALOG. `pending` opens while the directory answers. A multi-host fleet
+ * with neither a surface host nor a usable hint opens an unchosen `choice`.
  */
 function applySelectionChange(input: {
   readonly selectionKey: string | null;

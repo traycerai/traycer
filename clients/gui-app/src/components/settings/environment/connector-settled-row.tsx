@@ -78,6 +78,7 @@ import {
   type ToolListQuery,
 } from "./connector-reach";
 import { McpToolReads } from "./connector-tool-reads";
+import { useConnectorFailurePrefix } from "./use-connector-failure-prefix";
 import { ConnectorToolsPanel } from "./connector-tools-panel";
 import { ConnectorHostsMenu } from "./hosts-differ-menu";
 import type {
@@ -1041,6 +1042,7 @@ function ReadStanding(props: {
   readonly children: (standing: StandingLine) => ReactNode;
 }): ReactNode {
   const { server, providers, lists, standing, children } = props;
+  const prefix = useConnectorFailurePrefix();
   const retried = useProvidersAskedAgain(server.item?.key);
   const reads = lists.map((list, at) => ({
     list,
@@ -1048,15 +1050,22 @@ function ReadStanding(props: {
       retried.includes(providers[at]) ||
       (providers[at] === "antigravity" && list.isFetching),
   }));
-  return children(reachedLine(serverReach(server, reads), standing));
+  return children(reachedLine(serverReach(server, reads), standing, prefix));
 }
 
-function reachedLine(reach: ServerReach, standing: StandingLine): StandingLine {
+function reachedLine(
+  reach: ServerReach,
+  standing: StandingLine,
+  prefix: string,
+): StandingLine {
   switch (reach.kind) {
     case "connected":
       return { tone: "done", line: COPY.connected(standing.line) };
     case "failed":
-      return { tone: "failed", line: `${reach.reason} · ${standing.line}` };
+      return {
+        tone: "failed",
+        line: `${prefix}${reach.reason} · ${standing.line}`,
+      };
     case "unknown":
       return standing;
   }

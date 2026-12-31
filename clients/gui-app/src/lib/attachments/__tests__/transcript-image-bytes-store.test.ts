@@ -94,7 +94,6 @@ describe("transcript-image-bytes-store", () => {
     expect(transcriptImageDbName("user-1")).toBe(
       "traycer-gui-app:user-1:transcript-images",
     );
-    expect(transcriptImageDbName("user-1")).not.toContain("landing-images");
   });
 
   it("does not serve one chat's bytes under another chat's scope", async () => {
@@ -245,7 +244,6 @@ describe("transcript image relaunch cost", () => {
     const wire = wireBytesFor(decoded);
     expect(PREPARED_IMAGE_MAX_BYTES).toBe(3_932_160);
     expect(wire).toBe(10_485_760);
-    expect(wire).toBeGreaterThan(10 * 1024 * 1024 - 1);
   });
 });
 

@@ -278,7 +278,6 @@ describe("skills that arrive after a follow", () => {
     let before = reads();
     shell.skills = [listedSkill({ skillId: "came-later" })];
 
-    // 10, 20, 40, 60 and 90 seconds after the follow.
     for (const seconds of [10, 10, 20, 20, 30]) {
       await pass(seconds * 1000 - 1);
       expect(reads()).toBe(before);

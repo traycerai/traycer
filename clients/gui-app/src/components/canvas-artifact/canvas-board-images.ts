@@ -32,9 +32,8 @@ interface FailedImage {
 }
 
 /**
- * The pictures one board could not get. Each file is asked for by the rule of
- * an image note. The page shows the words meanwhile, and loads the picture
- * again once it is there.
+ * Retry missing board images like image notes. Show text until the
+ * page can reload the picture.
  */
 export class BoardImages {
   private readonly images = new Map<string, FailedImage>();

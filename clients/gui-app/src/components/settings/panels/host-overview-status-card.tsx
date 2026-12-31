@@ -24,21 +24,9 @@ import {
 } from "@/components/settings/panels/host-overview-model";
 
 /**
- * The Overview status card's moving parts — the pieces that differ between a
- * host that can do a thing and one that cannot.
- *
- * The card itself is `HostIdentityCard`, shared: the whole point of the
- * restructure is that a local host and a remote host are described by the SAME
- * component reading the SAME RPCs, so anything that would have become an
- * `isLocalMachine` branch in the card had to become an input to it instead.
- */
-
-/**
- * One action, with its reason for being unavailable attached.
- *
- * A disabled button that cannot say why is the failure mode this replaces: an
- * old host and a host with no CLI both produced a greyed-out control, and the
- * remedies are completely different (update the host / install the CLI).
+ * Local and remote cards use the same RPCs. Pass availability as an input
+ * and explain the remedy, since an old host needs an update while a missing
+ * CLI needs installing.
  */
 export function HostOverviewActionButton(props: {
   readonly label: string;
@@ -81,11 +69,8 @@ export function HostOverviewActionButton(props: {
       {pending ? (
         <AgentSpinningDots
           className="mr-2 size-3"
-          // Named, unlike this card's other spinners: this one is the only
-          // evidence that the button a person pressed is still the button doing
-          // the work, and `disabled` cannot stand in for it — three different
-          // props drive that. See the retry-name pin in
-          // `host-overview-identity-card.test.tsx`.
+          // The spinner identifies a pending press. Busy and degraded
+          // actions are also disabled.
           testId={`${testId}-spinner`}
           variant={undefined}
         />
@@ -183,10 +168,8 @@ export function HostOverviewNameAction(props: {
       variant="muted"
       size="inline"
       className="size-7 shrink-0"
-      // Opening a disabled editor is the other half of the same focus-loss
-      // finding: block the TRIGGER while there is no name data to edit - and
-      // while a write is still settling, since the editor closes before the
-      // settle and a second editor would race it.
+      // Don't open an editor without data or race an unsettled write after
+      // the previous editor closes.
       disabled={
         degrade !== null || !props.loaded || props.pendingWrite || props.locked
       }
@@ -255,15 +238,10 @@ export function HostOverviewNotice(props: {
 }
 
 /**
- * One maintenance verb, as a menu item that can say why it is unavailable.
- *
- * The footer verb bar these came from could hang a tooltip off a disabled
- * button. A menu item cannot reliably do that — a disabled item takes no
- * pointer events and the menu owns the focus scope — but it has something
- * better: room for a second line. So the degrade reason is RENDERED under the
- * label rather than hidden behind a hover, which is strictly more legible than
- * what it replaces. The per-item discipline is unchanged: each asks its OWN
- * method, and none is disabled by another's absence.
+ * Show each degraded action's reason beneath its label. Tooltips are
+ * unreliable because hard-disabled items get no pointer events and the
+ * menu owns focus. Check each action's method independently so a missing
+ * method does not disable unrelated actions.
  */
 function HostOverviewMenuAction(props: {
   readonly label: string;

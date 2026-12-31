@@ -10,7 +10,7 @@ import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-regi
  * (and its card, and its live region) have gone still has somewhere to put the
  * answer. That is the whole point: a menu's per-call
  * `mutate(vars, { onSuccess })` handler is skipped once its observer has no
- * listeners, so before this the refusal was not late, it was lost.
+ * listeners.
  */
 export type UnattendedFallbackOutcomePublisher = (text: string) => void;
 

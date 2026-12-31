@@ -338,13 +338,11 @@ describe("the Buttons by the task title row", () => {
   const REVERT = { name: "Reset buttons by the task title to default: None" };
   const stored = () => useLayoutStore.getState().arrangement.taskTitleActions;
 
-  it("ticks an action into the stored list in the menu's order, and puts the list back empty", () => {
+  it("offers only the surviving title actions and puts the selected list back empty", () => {
     render(<AreaRows surface="sidebar" place="leading" />);
     const boxes = screen.getAllByRole("checkbox");
     expect(boxes.map((box) => box.closest("label")?.textContent)).toEqual([
       "Dashboard",
-      "Workers",
-      "Office",
       "Clean up worktrees",
     ]);
     expect(screen.queryByRole("button", REVERT)).toBeNull();
@@ -367,7 +365,7 @@ describe("the Buttons by the task title row", () => {
     beginSession();
     render(<AreaRows surface="sidebar" place="leading" />);
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Office" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Dashboard" }));
     expect(historyDepth()).toBe(1);
 
     useLayoutEditorStore.getState().undo();

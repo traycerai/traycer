@@ -220,12 +220,8 @@ describe("comm-graph tile schema", () => {
   });
 
   it("clears a degraded officeView's dormant Auto outcome too, not just the choice (Finding 20)", () => {
-    // An explicit office view this build cannot honour degrades to
-    // null - "inherit the Settings default". The Auto outcome recorded under
-    // that now-unknown pick is dormant, but if the inherited default is Auto
-    // at the same generation the renderer trusts it and skips measurement,
-    // reopening an arbitrarily old decision the degraded pick never stood
-    // for. Both the outcome and its generation stamp must go with it.
+    // An unreadable choice invalidates both the legacy Auto outcome and
+    // its generation stamp.
     const parsed = parseTileRef({
       id: commGraphTileId(EPIC_ID),
       instanceId: "inst-1",
@@ -252,9 +248,7 @@ describe("comm-graph tile schema", () => {
   });
 
   it("keeps a dormant Auto outcome when officeView is ABSENT - inherited from the start, not a degrade (Finding 20)", () => {
-    // Non-vacuous contrast: an ABSENT officeView is "inherit from the
-    // start", not a value this build failed to read, so it must not trigger
-    // the same clear the unreadable-value case above does.
+    // An absent choice inherits the default, so the metadata is still valid.
     const parsed = parseTileRef({
       id: commGraphTileId(EPIC_ID),
       instanceId: "inst-1",
@@ -623,20 +617,8 @@ describe("comm-graph tile schema", () => {
     });
 
     it("migrates a pre-D68 office-mode record's camera into officeCamera, stamped Floor regardless of a stray officeCameraView", () => {
-      // Absent `officeCamera`, `office` mode, a non-neutral camera - those
-      // numbers were the office's under the old one-camera model, and the
-      // split hands them to the field that now owns them.
-      //
-      // `officeCameraView: "building"` here is a shape no
-      // real persisted record can carry - every writer sets `officeCamera`
-      // and `officeCameraView` together in the same write (see the two
-      // `updateCommGraphTileOfficeCamera*` call sites), and `officeCameraView`
-      // did not exist before `officeCamera` did, so a genuinely pre-split
-      // record has neither. `migrates` gates purely on `officeCamera` being
-      // absent, and now unconditionally stamps a migrated camera "floor" -
-      // the one view its coordinates could have addressed under the old
-      // one-camera model - rather than trusting a stray stamp that could not
-      // have been written by this application.
+      // Legacy office coordinates framed Floor. Writers store the camera
+      // and its view together, so a stray stamp alone cannot override that.
       const parsed = parseTileRef({
         id: commGraphTileId(EPIC_ID),
         instanceId: "inst-1",
@@ -758,21 +740,8 @@ describe("comm-graph tile schema", () => {
     });
 
     it("keeps a Graph-mode camera when the office record is stale - x/y/zoom are the Graph's since D68, not the office's to zero (fixup 12, Finding B)", () => {
-      // The case above seeds GRAPH-NEUTRAL coordinates (`x: 0, y: 0, zoom:
-      // 1`) alongside its stale id, so it cannot see this defect at all:
-      // zeroing a camera that already reads as zero is invisible. This one
-      // seeds the Graph's own NON-NEUTRAL framing instead
-      // - so the zeroing actually shows up as a lost pan
-      // rather than a no-op.
-      //
-      // `stale` here degrades from an unknown `officeView` ("atrium" ships
-      // in no build), which is unrelated to the mode this record is in: a
-      // GRAPH-mode tile has never had an office view of its own, so a
-      // degraded `officeView` says nothing about whether this tile's
-      // camera is trustworthy. Before the split the shared x/y/zoom were the
-      // OFFICE's, so wiping them on any staleness was correct; after it
-      // they are the Graph's alone, and a stale office field has no claim
-      // on them.
+      // A neutral camera would hide an accidental reset. A stale office
+      // view says nothing about the graph's own framing.
       const parsed = parseTileRef({
         id: commGraphTileId(EPIC_ID),
         instanceId: "inst-1",
@@ -791,15 +760,9 @@ describe("comm-graph tile schema", () => {
       });
       expect(parsed?.type).toBe("comm-graph");
       if (parsed === null || parsed.type !== "comm-graph") return;
-      // THE CLAIM: the Graph's own framing survives an unrelated stale
-      // OFFICE record untouched. Red at `2240afa89` by exactly the
-      // zeroing the `stale` branch still applies unconditionally.
       expect(parsed.view.x).toBe(155);
       expect(parsed.view.y).toBe(266);
       expect(parsed.view.zoom).toBe(2);
-      // The office's own fields still retire exactly as the stale branch
-      // always meant them to - this half of the claim is unchanged by the
-      // fix and stays green throughout.
       expect(parsed.view.officeView).toBeNull();
       expect(parsed.view.officeCamera).toBeNull();
     });
@@ -860,11 +823,8 @@ describe("comm-graph tile schema", () => {
       expect(parsed.view.officeCameraView).toBe("building");
     });
 
-    it("still retires the camera when the ACTIVE Auto outcome is stale", () => {
-      // Control (a): the tile IS on Auto (`officeView: "auto"`) this time, so
-      // the dormant-outcome exception does not apply - `officeAutoView` is
-      // the camera's only source of a framed view, and its unreadability
-      // still degrades it.
+    it("clears the camera for the retired Auto choice", () => {
+      // The retired layout's camera cannot frame Floor.
       const parsed = parseTileRef({
         id: commGraphTileId(EPIC_ID),
         instanceId: "inst-1",
@@ -1246,10 +1206,7 @@ describe("updateCommGraphTileOfficeCamera", () => {
   }
 
   it("moves the camera and writes the framed view, leaving mode, officeView and officeAutoView untouched", () => {
-    // A REAL semantic change, not just a fixture edit. The office's
-    // write no longer moves x/y/zoom at all - those are the graph's now -
-    // it writes `officeCamera` instead, and x/y/zoom stay exactly as they
-    // were (the fixture's defaults, since nothing set them).
+    // The graph owns x, y and zoom independently of officeCamera.
     const state = stateWithChoice();
     const next = updateCommGraphTileOfficeCamera(
       state,
@@ -1274,11 +1231,8 @@ describe("updateCommGraphTileOfficeCamera", () => {
   });
 
   it("returns the same state object when neither the camera nor the framed view has changed", () => {
-    // The no-op path compares `officeCamera` now, not x/y/zoom - the
-    // shared fixture starts that field `null`, so a state actually AT the
-    // camera being written has to seed it first, rather than reading back
-    // whatever x/y/zoom already held (those say nothing about the office
-    // any more).
+    // Seed officeCamera because the fixture leaves it null. The graph's
+    // coordinates cannot establish an office camera match.
     const state = stateWithChoice();
     const ref = Object.values(state.tilesByInstanceId)[0];
     if (ref === undefined || ref.type !== "comm-graph") {

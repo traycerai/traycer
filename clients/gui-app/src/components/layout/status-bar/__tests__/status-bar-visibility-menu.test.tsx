@@ -128,8 +128,6 @@ describe("<StatusBarVisibilityMenu />", () => {
     ]);
   });
 
-  // The old "Status bar settings…" jump is gone: customizing goes through the
-  // one door, on the region this menu is anchored on (L-19).
   it("opens the editor on the usage region from 'Customize Layout'", () => {
     renderMenu(PROVIDERS, BOTH_READINGS);
     openMenu();
@@ -189,11 +187,8 @@ describe("<StatusBarVisibilityMenu />", () => {
   });
 
   it("drops 'Move to tab strip' on a narrow viewport, where it would move nothing", () => {
-    // Below `md` the shell answers with `mobileFooter` and ignores `placement`
-    // altogether, while the mobile header draws its usage controls whatever
-    // `placement` says. The item would write a preference the user cannot see
-    // the effect of, and leave it waiting for the next desktop window - so it
-    // takes the same gate the Layout page puts on the placement row.
+    // Below md, the footer ignores desktop placement. Match the Layout page
+    // so the menu cannot invisibly change the next desktop window.
     viewport.mobile = true;
     renderMenu(PROVIDERS, BOTH_READINGS);
     openMenu();
@@ -201,7 +196,6 @@ describe("<StatusBarVisibilityMenu />", () => {
     expect(
       screen.queryByRole("menuitem", { name: "Move to tab strip" }),
     ).toBeNull();
-    // The gate is on that one item, not on the menu.
     expect(
       screen.getByRole("menuitem", { name: "Customize Layout" }),
     ).not.toBeNull();
@@ -402,10 +396,8 @@ describe("<StatusBarVisibilityMenu /> while another window holds the editor (T6)
 });
 
 /**
- * L-159: the menu names what the BAR is drawing. Since L-156 either reading
- * can be in the top bar, where it carries its own menu, so a menu keyed on a
- * literal offered verbs for a region nowhere near the pointer and a switch
- * over a readout drawn in the other bar.
+ * Either reading can have its own top bar menu. A fixed list could
+ * control a reading in the other bar.
  */
 describe("<StatusBarVisibilityMenu /> names what the bar holds (L-159)", () => {
   it("offers the monitor's switch only while the monitor is in this bar", () => {

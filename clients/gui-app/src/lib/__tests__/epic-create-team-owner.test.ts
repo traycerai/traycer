@@ -11,11 +11,6 @@ import {
   teamCreateRejectionMessage,
 } from "@/lib/epic-create-admission";
 
-/**
- * Team create admission: the floor a team create pays before any frame, and
- * what a rejected team create says.
- */
-
 const HOST_TOO_OLD = "This host can't create team tasks yet. Update the host.";
 
 function floorRefusal(minor: number): HostMethodVersionUnsatisfiedError {

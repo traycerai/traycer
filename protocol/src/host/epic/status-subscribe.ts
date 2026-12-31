@@ -46,11 +46,8 @@
  * Without that rule, a transition-only fact silently becomes unrecoverable
  * across a reconnect: the client missed the frame, no cursor can replay it, and
  * the snapshot does not mention it - so the fact is simply gone, and the client
- * renders a session it believes is healthy. This is not hypothetical; the
- * migration frames shipped that way in the first cut of this contract, and a
- * client reconnecting mid-migration could not distinguish "no migration" from
- * "migration running, next progress frame pending" while the state lane held
- * its snapshot for the same migration.
+ * renders a session it believes is healthy. Reconnecting clients must see an
+ * ongoing migration even before its next progress frame.
  *
  * The sweep, kind by kind - extend it when adding a frame:
  *
@@ -84,8 +81,6 @@
  * Snapshot-then-delta, and UNKNOWN is never clean. Under-reporting dirtiness is
  * the dangerous direction: a pill that says "all changes synced" over work the
  * cloud has never seen is a claim about the user's data that nothing supports.
- * This is the rule `epic.subscribe@1.1`'s `dirtySnapshot` established, and it is
- * restated here because it was learned rather than designed.
  *
  * UNKNOWN now has TWO representations, and they are different situations:
  *
@@ -166,15 +161,9 @@
  *
  * ## The durability legs ride on this lane, not on a sibling
  *
- * `epic.subscribe@1.4`-`@1.6` grew five optional keys on its `cloudSyncStatus`
- * frame - `durability`, `pauseReason`, `promotionState`, `localProtection`,
- * `freshness` - and the lanes shipped their first cut WITHOUT them. A GUI on
- * the lane arm therefore had no durability wire at all: the store read
- * `{kind: "legacy"}` for every epic, the durability badge rendered nothing,
- * and an unpromoted local-homed epic with the cloud down was indistinguishable
- * from a healthy cloud-homed one. Measured on the local-first E2E run
- * (2026-09-05), and the exact silence-as-reassurance defect the `@1.6` minor
- * was minted to end.
+ * From @1.1 the status lane shares durability, pauseReason, promotionState,
+ * localProtection and freshness with epic.subscribe@1.6. Without these,
+ * clients can mistake an unpromoted local epic for a healthy cloud copy.
  *
  * The same five keys, the SAME schemas (imported, never restated), on the same
  * two frames the monolith carries them on: the `snapshot` - because a client
@@ -189,9 +178,7 @@
  * read that timed out) can say nothing rather than something false; a client
  * reads that silence conservatively, exactly as it reads a `@1.6` peer's.
  *
- * Added to `@1.0` in place rather than as `@1.1`, on the same terms the
- * three-state `deletion` was redefined: no released host or client speaks
- * this lane yet, so there is no peer to stay additive for.
+ * Send these keys only at @1.1 or later. Released @1.0 decoders are strict.
  *
  * ## The security epoch, scoped honestly
  *
@@ -292,12 +279,8 @@ export type EpicDeletionAttribution = z.infer<
  * have been deleted by a collaborator while this host was offline - and the
  * client would render a healthy session for an epic that no longer exists.
  *
- * `null` was already TAKEN by the two-state shape, meaning "not deleted". A
- * third state could only have been squeezed in by overloading it, which would
- * make the SAFE reading and the UNKNOWN reading the same wire value - exactly
- * the collapse the `dirty` tri-state exists to prevent one field over. So the
- * shape is redefined rather than extended, which is free here: the line is
- * unreleased.
+ * Keep unknown distinct from not deleted. A shared null value would turn
+ * uncertainty into reassurance.
  *
  * ## The states
  *
@@ -703,9 +686,8 @@ export type EpicStatusSubscribeServerFrameV10 = z.infer<
  * therefore the floor the host must clear before putting them on the wire.
  *
  * Exported because the schema and the emission gate are ONE fact. The legs
- * were originally added to `@1.0` itself, on the reading that five optional
- * keys cannot break anyone; cli-v1.3.0 then shipped `@1.0`, and the release
- * baseline named the mistake. Optionality protects a NEW client reading an
+ * require @1.1 because cli-v1.3.0 shipped a strict @1.0 decoder. Optionality
+ * protects a NEW client reading an
  * OLD host - it does nothing for the case that matters here, an old client
  * strict-decoding a new host's extra keys.
  */
@@ -812,11 +794,9 @@ export type EpicStatusSubscribeServerFrameV12 = z.infer<
  * `chatMigrationResult` frame and the snapshot's `chatMigrationGeneration`.
  * The floor the host must clear before sending either.
  *
- * 1.3 is unreleased: no release tag speaks it, so its frame still grows in
- * place (`chatCreateReadiness`, unchecked reasons, `progress`). If `main` reaches its own 1.3 first, this
- * line is renumbered above main's at the merge, and this floor moves with
- * it. Once a released host speaks 1.3, a new field needs a new minor, a strip
- * below it and a `COMPATIBILITY.md` entry.
+ * Keep the floor aligned with the first minor carrying chat migration. After
+ * release, new fields require a new minor, stripping for older peers and a
+ * COMPATIBILITY.md entry.
  */
 export const EPIC_STATUS_CHAT_MIGRATION_MINOR = 3;
 
@@ -1433,10 +1413,8 @@ function epicStatusFrameBelowChatMigration(
 /**
  * `ping` and nothing else.
  *
- * The monolith carried a `retryMigration` CLIENT frame, and that is the one
- * thing deliberately not ported: a retry is a command, it needs a reply, and a
- * frame on a fire-and-forget stream can give it neither. It moves to
- * `epic.retryMigration` as a unary.
+ * Use the epic.retryMigration unary for an acceptance reply. The status
+ * stream carries progress.
  */
 export const epicStatusSubscribeClientFrameSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("kind", [

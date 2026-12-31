@@ -38,9 +38,8 @@ const SRC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 /**
  * A Tailwind variant keyed on bare `data-selected`, in either the plain or the
- * `group-`/`peer-` scoped form. The negative lookbehind keeps this off the
- * attribute WRITE (`data-selected="true"`) and off the already-correct value
- * form (`data-[selected=true]:`), both of which contain the same letters.
+ * `group-`/`peer-` scoped form. The colon after the optional name excludes
+ * attribute writes, and bracketed value variants lack the bare spelling.
  */
 const BARE_VARIANT = /(?:group-|peer-)?data-selected(?:\/[a-z0-9-]+)?:/;
 

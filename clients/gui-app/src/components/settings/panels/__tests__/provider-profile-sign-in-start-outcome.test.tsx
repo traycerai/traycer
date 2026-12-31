@@ -89,7 +89,6 @@ vi.mock("@/hooks/providers/use-account-profile-recolor", () => ({
     error: null,
   }),
 }));
-// A spy, so a test can see which link a button sent the user to.
 const links = vi.hoisted(() => ({
   openLink: vi.fn<(url: string, kind: string, event: unknown) => unknown>(),
 }));
@@ -295,9 +294,7 @@ describe.each(MOUNT_MODES)(
     it("leaves 'Opening the sign-in page…' when providers.startLogin is refused", async () => {
       renderSignInDialog(Wrapper);
 
-      expect(
-        screen.getByRole("heading", { name: "Sign in to Surya 2" }),
-      ).toBeTruthy();
+      screen.getByRole("heading", { name: "Sign in to Surya 2" });
       expect(screen.getByText("Opening the sign-in page…")).toBeTruthy();
 
       // The hook's own toast, once. This is the half that always worked: it
@@ -308,11 +305,7 @@ describe.each(MOUNT_MODES)(
         "Couldn't start the sign-in flow.",
       );
 
-      // The dialog follows it: the refusal is said inline, the pending step
-      // is gone, and the retry is live - not a spinner outliving the toast.
-      expect(
-        await screen.findByText("Sign-in did not start. Try again when ready."),
-      ).toBeTruthy();
+      await screen.findByText("Sign-in did not start. Try again when ready.");
       expect(screen.queryByText("Opening the sign-in page…")).toBeNull();
       const retry = screen.getByRole("button", { name: "Retry" });
       expect(retry.hasAttribute("disabled")).toBe(false);
@@ -326,11 +319,8 @@ describe.each(MOUNT_MODES)(
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 
       await waitFor(() => expect(startLoginCalls()).toBe(2));
-      // Refused again: the dialog settles again rather than sticking.
       await waitFor(() => expect(toastFromHostError).toHaveBeenCalledTimes(2));
-      expect(
-        await screen.findByText("Sign-in did not start. Try again when ready."),
-      ).toBeTruthy();
+      await screen.findByText("Sign-in did not start. Try again when ready.");
       expect(screen.queryByText("Opening the sign-in page…")).toBeNull();
     });
 
@@ -484,8 +474,6 @@ function antigravityState(profile: ProviderProfile): ProviderCliState {
   return { ...claudeState(profile), providerId: "antigravity" };
 }
 
-/** The host answers `startLogin` with a started sign-in and holds `awaitLogin`
- *  until the browser leg is over, then answers it with `awaitAnswer`. */
 function answerSignInWith(awaitAnswer: {
   readonly state: null;
   readonly existingProfileId: string | null;

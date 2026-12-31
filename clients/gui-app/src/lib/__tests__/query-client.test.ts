@@ -12,15 +12,9 @@ import type { RpcErrorCode } from "@traycer/protocol/framework";
 import { createAppQueryClient } from "@/lib/query-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 
-// Regression coverage for the wake-from-sleep freeze: Chromium can report
-// `navigator.onLine === false` indefinitely after an OS sleep/wake in the
-// desktop shell, and under TanStack's default `networkMode: "online"` that
-// silently parked every query (`fetchStatus: "paused"`) and every mutation
-// (paused-pending) until the app was relaunched - send / next-steps buttons
-// went inert while the stream layer (wired to the OS resume pulse) kept
-// flowing. The app's `networkMode: "always"` default must keep both running
-// regardless of what the browser thinks connectivity is; host RPCs target the
-// loopback host anyway.
+// Chromium can report `navigator.onLine === false` indefinitely after OS
+// sleep/wake; `networkMode: "always"` keeps queries and mutations from pausing
+// when host RPCs target loopback anyway.
 describe("createAppQueryClient while the browser reports offline", () => {
   afterEach(() => {
     onlineManager.setOnline(true);
@@ -48,8 +42,6 @@ describe("createAppQueryClient while the browser reports offline", () => {
       mutationFn: () => Promise.resolve("sent"),
     });
     const mutation = observer.mutate();
-    // The paused-pending state is the dead-button symptom: `mutate()` accepted
-    // the click but nothing will ever run until connectivity is re-reported.
     expect(observer.getCurrentResult().isPaused).toBe(false);
     await expect(mutation).resolves.toBe("sent");
   });
@@ -59,12 +51,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/**
- * Runs a failing query through the real client and returns the `error` object
- * the app-wide `onError` actually emitted, parsed back out of the structured
- * console line. No mocking of the logger: what this asserts is exactly the text
- * a support log would carry.
- */
+/** Parse the real logger's output captured by the console.warn spy. */
 async function loggedErrorFieldsForQueryFailure(
   failure: Error,
 ): Promise<Record<string, unknown>> {
@@ -73,10 +60,7 @@ async function loggedErrorFieldsForQueryFailure(
     const client = createAppQueryClient();
     await client
       .fetchQuery({
-        // `failure` belongs in the key because `queryFn` closes over it. The
-        // name is carried too: keys hash through `JSON.stringify`, an `Error`
-        // serializes to `{}`, and without it both cases would collide on one
-        // cache entry.
+        // Include `failure` in `queryKey` because `queryFn` closes over it.
         queryKey: ["failure-logging", failure.name, failure],
         queryFn: () => Promise.reject(failure),
         retry: false,
@@ -102,18 +86,9 @@ async function loggedErrorFieldsForQueryFailure(
   }
 }
 
-// This callback fires BEFORE a hook's own `onError`, so what it records is what
-// a support log actually carries - and it cannot be undone downstream.
-//
-// A `HostRpcError` must be logged in FULL: summarizing it reduced every report
-// to `{ name: "HostRpcError", messageLength: 198, stack: null }`, which is why
-// traycerai/traycer#1556 could not be diagnosed from its own logs.
-//
-// Everything else must stay SUMMARIZED. Six hooks feeding this cache
-// deliberately call `appLogger.errorSummary` in their own `onError` because
-// their messages quote the user - `use-epic-export-artifacts-mutation` throws
-// `"<artifact.title>" is still loading.`. A global full log defeats all six,
-// and it does so silently, which is how it shipped the first time.
+// Cache `onError` runs before per-hook handlers: `HostRpcError` logs in full
+// for diagnostics, while other errors log only a summary so messages quoting
+// user content (such as artifact titles) are never written verbatim.
 describe("createAppQueryClient failure logging", () => {
   it("summarizes a non-host error whose message quotes the user", async () => {
     const described = await loggedErrorFieldsForQueryFailure(
@@ -192,7 +167,6 @@ describe("createAppQueryClient query key hashing", () => {
 // A lasting refusal answers the same at once, so the app's single retry would
 // only make the person wait for the same answer twice.
 describe("createAppQueryClient retry of a host read", () => {
-  /** How many requests a read that always fails with `code` makes. */
   async function requestsFor(code: RpcErrorCode): Promise<number> {
     const client = createAppQueryClient();
     let requests = 0;
@@ -230,7 +204,6 @@ describe("createAppQueryClient retry of a host read", () => {
 });
 
 describe("createAppQueryClient exact lookups", () => {
-  /** Asks for the last of `size` cached rows and counts reads of the asked key. */
   async function askForLastRow(size: number) {
     const client = createAppQueryClient();
     for (let id = 0; id < size; id += 1) {
@@ -275,7 +248,6 @@ describe("createAppQueryClient exact lookups", () => {
     });
   });
 
-  /** One answered, one never answered and one observed, in-flight entry. */
   function seedRows(client: QueryClient): void {
     client.setQueryData(["row", { kind: "box", id: "answered" }], 1);
     client.getQueryCache().build(client, {
@@ -297,7 +269,6 @@ describe("createAppQueryClient exact lookups", () => {
     "type" | "stale" | "fetchStatus" | "predicate"
   >;
 
-  /** What `find` and an exact `findAll` answer for each asked key. */
   function lookups(client: QueryClient, filter: OtherFilters) {
     const cache = client.getQueryCache();
     return ["answered", "unanswered", "busy", "absent"].map((id) => {
@@ -367,7 +338,6 @@ describe("createAppQueryClient query error log suppression", () => {
   function parsedLogLines(spy: {
     readonly mock: { readonly calls: ReadonlyArray<ReadonlyArray<unknown>> };
   }): Array<{
-    readonly message: string;
     readonly raw: string;
     readonly fields: Record<string, unknown>;
   }> {
@@ -376,11 +346,7 @@ describe("createAppQueryClient query error log suppression", () => {
       const parsed: unknown = JSON.parse(raw.slice(raw.indexOf("{")));
       const fields =
         isRecord(parsed) && isRecord(parsed.fields) ? parsed.fields : {};
-      const message =
-        isRecord(parsed) && typeof parsed.message === "string"
-          ? parsed.message
-          : raw;
-      return { message, raw, fields };
+      return { raw, fields };
     });
   }
 
@@ -423,8 +389,8 @@ describe("createAppQueryClient query error log suppression", () => {
           })
           .catch(() => undefined);
 
-      // 1. First failure logs immediately and in full, never leaking the hash/account id.
       await runFetch();
+      // Never log the raw query hash. It can contain an account ID.
       const firstLines = parsedLogLines(warn).filter((l) =>
         l.raw.includes("[query] request failed"),
       );
@@ -432,7 +398,6 @@ describe("createAppQueryClient query error log suppression", () => {
       expect(firstLines[0]?.raw).not.toContain("secret-account-id-12345");
       expect(firstLines[0]?.fields.suppressedCount).toBeUndefined();
 
-      // 2. Five more failures within 60 s (even with changing messages) are suppressed.
       for (let i = 0; i < 5; i += 1) {
         vi.advanceTimersByTime(1_000);
         await runFetch();
@@ -443,7 +408,6 @@ describe("createAppQueryClient query error log suppression", () => {
         ),
       ).toHaveLength(1);
 
-      // 3. Past 60 s, the next failure logs with suppressedCount: 5.
       vi.advanceTimersByTime(60_000);
       await runFetch();
       const afterWindow = parsedLogLines(warn).filter((l) =>
@@ -453,7 +417,6 @@ describe("createAppQueryClient query error log suppression", () => {
       expect(afterWindow[1]?.fields.suppressedCount).toBe(5);
       expect(afterWindow[1]?.raw).not.toContain("secret-account-id-12345");
 
-      // 4. Two more suppressed failures, then recovery reports suppressedCount: 2.
       vi.advanceTimersByTime(1_000);
       await runFetch();
       vi.advanceTimersByTime(1_000);
@@ -507,7 +470,6 @@ describe("createAppQueryClient query error log suppression", () => {
       );
       expect(queryWarns).toHaveLength(2);
 
-      // Mutations are never suppressed.
       for (let i = 0; i < 3; i += 1) {
         const observer = new MutationObserver(client, {
           mutationKey: ["save-settings"],
@@ -557,13 +519,11 @@ describe("createAppQueryClient query error log suppression", () => {
           })
           .catch(() => undefined);
 
-      // Fail key 0 once, then push 512 other distinct queries to evict key 0.
       await failKey(0);
       for (let i = 1; i <= 512; i += 1) {
         await failKey(i);
       }
       const before = warn.mock.calls.length;
-      // Key 0 was evicted from the bounded map, so failing it again logs fresh.
       await failKey(0);
       expect(warn.mock.calls.length).toBe(before + 1);
     } finally {

@@ -11,11 +11,7 @@ import type { TabRef } from "@/stores/tabs/types";
  * stay in the store for history but are not strip sources. Retirement can precede another window's
  * storage-event cleanup of its local row.
  *
- * Defined once on purpose. Reconciliation (the command coordinator) and
- * hydration/sanitize (desktop persistence) have to agree on exactly what counts
- * as a source ref; when each kept its own copy, a new source kind or a changed
- * filter could reach one side only and silently desync placement from
- * hydration.
+ * Keep reconciliation and hydration in sync by sharing the source filter.
  */
 export function tabSourceRefs(): ReadonlyArray<TabRef> {
   const canvas = useEpicCanvasStore.getState();

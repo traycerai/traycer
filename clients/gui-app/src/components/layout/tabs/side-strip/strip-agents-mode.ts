@@ -7,10 +7,9 @@ import { useArrangementValue } from "@/lib/layout-overrides";
 import { useTabStripPlacement } from "@/components/layout/tabs/use-tab-strip-placement";
 
 /**
- * Whether the strip's own rows list their tasks' live agents (D9): the
- * desktop's split pairs, and the phone shell's task history by its own word.
- * Only an expanded vertical strip has room for them. Whether any list draws
- * them is the person's choice, {@link useBotsUnderTasks}.
+ * Desktop split pairs have room for live agents only in an expanded
+ * vertical strip. The phone shell's task history overrides that check
+ * wherever it appears. Both still respect {@link useBotsUnderTasks}.
  */
 export function useLiveAgentsInStrip(): boolean {
   const listed = useContext(LiveAgentsListedContext);
@@ -52,6 +51,5 @@ export function useBotsUnderTasks(): boolean {
 export function useSectionedStrip(): boolean {
   const placement = useTabStripPlacement();
   const phone = useMobileStripForm() !== null;
-  // Off on the phone for now, until the task list's own grouping replaces it.
   return !phone && placement !== "top";
 }

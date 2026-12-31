@@ -492,8 +492,6 @@ describe("GeneralSettingsPanel", () => {
     expect(
       screen.queryByRole("switch", { name: "Show global resources button" }),
     ).toBeNull();
-    // Queried by the control the Layout page actually renders for it - the
-    // name this ever had as a switch here was never the one the row used.
     expect(
       screen.queryByRole("group", { name: "Resource chips on sidebar rows" }),
     ).toBeNull();
@@ -557,10 +555,7 @@ describe("GeneralSettingsPanel", () => {
     ).toBeTruthy();
   });
 
-  // The Danger Zone used to mix three scopes in one red box: one machine's
-  // snapshots, this device's installation, and this app's state. Only the last
-  // is app-global, so it is the only one that stays; the other two live on the
-  // machine's own page, where the title already names the target.
+  // Machine-specific actions belong on the named machine's page.
   it("keeps only the app-global destructive action", () => {
     renderPanel();
 
@@ -582,7 +577,6 @@ describe("GeneralSettingsPanel", () => {
     );
 
     expect(screen.getByText("Clear local app state?")).toBeTruthy();
-    // Opening the dialog must not trigger the wipe.
     expect(clearAllPersistedStoresMock).not.toHaveBeenCalled();
   });
 
@@ -641,8 +635,6 @@ describe("GeneralSettingsPanel", () => {
     await waitFor(() => {
       expect(clearAllPersistedStoresMock).toHaveBeenCalledTimes(1);
     });
-    // The fallback resolves a host clear function (NOT null) that degrades
-    // through get + update instead of leaving host state intact.
     const hostClear = clearAllPersistedStoresMock.mock.calls[0]?.[0].hostClear;
     expect(typeof hostClear).toBe("function");
 
@@ -721,9 +713,6 @@ describe("GeneralSettingsPanel", () => {
   it("renders named sections as h2 headings outside separate bordered cards", () => {
     renderPanel();
 
-    // SettingsGroup renders real <h2> labels, not row-shaped bands inside a
-    // single shared card. Each group is its own <section>; the h2 and the
-    // bordered rows-container are siblings.
     const sectionTitles = [
       "Messages & composer",
       "Agents",
@@ -737,12 +726,10 @@ describe("GeneralSettingsPanel", () => {
     for (const heading of headings) {
       const section = heading.closest("section");
       expect(section).not.toBeNull();
-      // Heading sits outside the bordered card (sibling of the card div).
       expect(heading.closest("div.rounded-lg")).toBeNull();
       expect(section?.contains(heading)).toBe(true);
     }
 
-    // Representative rows live inside each section's card, not the heading.
     const voice = screen.getByText("Voice input");
     const preventSleep = screen.getByText("Prevent sleep while running");
     const snapshots = screen.getByText("Local app state");
@@ -751,20 +738,17 @@ describe("GeneralSettingsPanel", () => {
     const agentsHeading = headings[1];
     const dangerHeading = headings[2];
 
-    // Heading and its rows do NOT share the closest bordered card.
     expect(chatHeading.closest("div.rounded-lg")).toBeNull();
     expect(voice.closest("div.rounded-lg")).not.toBeNull();
     expect(voice.closest("div.rounded-lg")).not.toBe(
       chatHeading.closest("div.rounded-lg"),
     );
 
-    // Two rows in the same group DO share the bordered card.
     const quote = screen.getByText("Quote reply on text selection");
     expect(voice.closest("div.rounded-lg")).toBe(
       quote.closest("div.rounded-lg"),
     );
 
-    // Rows from different groups do NOT share a card.
     expect(voice.closest("div.rounded-lg")).not.toBe(
       preventSleep.closest("div.rounded-lg"),
     );
@@ -772,13 +756,11 @@ describe("GeneralSettingsPanel", () => {
       snapshots.closest("div.rounded-lg"),
     );
 
-    // Each heading's section owns its representative row.
     expect(chatHeading.closest("section")).toBe(voice.closest("section"));
     expect(agentsHeading.closest("section")).toBe(
       preventSleep.closest("section"),
     );
     expect(dangerHeading.closest("section")).toBe(snapshots.closest("section"));
-    // Distinct sections per group.
     expect(chatHeading.closest("section")).not.toBe(
       agentsHeading.closest("section"),
     );
@@ -796,7 +778,6 @@ describe("GeneralSettingsPanel", () => {
     const preventSleep = screen.getByText("Prevent sleep while running");
     const snapshots = screen.getByText("Local app state");
 
-    // Messages & composer rows sit between that header and Agents.
     expect(documentPosition(chat, voice)).toBe("before");
     expect(documentPosition(voice, quote)).toBe("before");
     expect(documentPosition(quote, agents)).toBe("before");
@@ -808,7 +789,6 @@ describe("GeneralSettingsPanel", () => {
     expect(documentPosition(chat, preventSleep)).toBe("before");
     expect(documentPosition(preventSleep, agents)).not.toBe("before");
 
-    // Danger Zone content after its header.
     expect(documentPosition(danger, snapshots)).toBe("before");
   });
 
@@ -822,10 +802,7 @@ describe("GeneralSettingsPanel", () => {
   it("renders the Worktree branch prefix editor (moved from Worktrees)", () => {
     renderPanel();
 
-    // The global default now lives on General (the Worktrees page is
-    // inventory-only). Assert the actual editor mounted, not just its label
-    // text, so a regression that drops `WorktreeBranchPrefixSection` fails
-    // loudly here.
+    // A label alone would pass even if the editor disappeared.
     screen.getByRole("textbox", { name: "Branch prefix" });
     screen.getByText("Worktree branch prefix");
   });

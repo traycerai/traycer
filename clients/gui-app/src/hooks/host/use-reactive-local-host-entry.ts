@@ -8,9 +8,7 @@ import { hostDirectoryEntryEquals } from "@traycer-clients/shared/host-client/ho
  * client is running on - independent of whichever host is currently active
  * (`useAddressableHostId`) or tab-bound (`useTabHostId`). This is a third,
  * narrower scope: consumers that must always talk to "this machine"
- * regardless of what the user has selected elsewhere in the app (currently
- * only the notifications stream, per the G8 decision - notifications never
- * follow the active host).
+ * regardless of host selection.
  *
  * `null` on shells with no local host (browser/mobile) and before the host
  * runtime has resolved a binding.

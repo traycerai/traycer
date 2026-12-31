@@ -123,7 +123,6 @@ function UsageWidgetState(props: {
   return <UsageWidgetFigure widget={widget} data={data} />;
 }
 
-/** Usage over time, or one row per harness, model or day. */
 function UsageWidgetFigure(props: {
   readonly widget: UsageWidget;
   readonly data: UsageSummaryResponse;

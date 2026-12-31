@@ -99,7 +99,6 @@ describe("credentials primitives (real filesystem)", () => {
         0,
       );
       expect(second.mtimeMs).toBeGreaterThan(first.mtimeMs);
-      // The returned value matches what actually landed on disk.
       expect(statSync(credPath).mtimeMs).toBe(second.mtimeMs);
     });
 

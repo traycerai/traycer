@@ -139,7 +139,6 @@ interface TaskAncestry {
   readonly chatsListed: boolean;
   /** With {@link TaskAncestry.lookups}, what {@link TaskAncestry.mayArrive} reads. */
   readonly references: ChatRecordRefs["byKey"];
-  /** {@link chatLookupRevision}. */
   readonly lookups: string;
   /** {@link chatMayArrive}, of a chat {@link TaskAncestry.chats} lacks. */
   readonly mayArrive: (chatId: string) => boolean;

@@ -6,14 +6,8 @@ import {
   type SystemdProbeRunner,
 } from "../systemd-health";
 
-/**
- * The Linux doctor probes, fixture-driven. Until this module existed doctor
- * had ZERO Linux probes while `service/platforms/linux.ts` claimed "Doctor
- * surfaces the missing linger as a warning" - and `service status`
- * deliberately keys liveness off pid metadata, so a failed / restart-looping
- * unit read as plain "stopped" with nowhere that told the truth. Each row
- * here is one of those dead ends.
- */
+// PID-based status can show failed or restart-looping units as stopped.
+// Without linger, the host stops when the last session ends.
 
 const LABEL_ID = "ai.traycer.host";
 const UNIT = `${LABEL_ID}.service`;

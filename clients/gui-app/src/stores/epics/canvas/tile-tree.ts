@@ -29,8 +29,7 @@ export type EdgeDropPosition = "left" | "right" | "top" | "bottom";
 /**
  * Leaf of the split tree - a VS Code-style tab group. `tabInstanceIds` are
  * per-tab identities (NOT content ids); `activeTabId` / `previewTabId`
- * reference entries of `tabInstanceIds`. An empty pane is valid only at the
- * root, where it acts as a drop zone.
+ * reference entries of `tabInstanceIds`. Empty panes can serve as drop zones.
  */
 export interface TilePane {
   readonly kind: "pane";

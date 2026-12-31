@@ -771,9 +771,7 @@ describe("<AppDiagnosticsSettingsPanel />", () => {
     });
   });
 
-  // Both groups render in every shell — with their own "only on desktop"
-  // line when a bridge is missing — so the search index offers them always.
-  // Both ends: a bridge-dependent anchor would fail the absent case.
+  // Desktop and browser keep search targets even when bridges are absent.
   it("matches the search index with every bridge absent", () => {
     const host = makeHost(null);
     renderPanel(host);

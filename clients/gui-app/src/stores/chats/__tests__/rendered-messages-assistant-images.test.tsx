@@ -1870,11 +1870,7 @@ describe("useRenderedMessages pre-image assistant records", () => {
       [textBlock("text-1", 2001, `![cat](${source})`)],
     );
 
-    // Before the fix this threw "Invalid value used as weak map key" out of
-    // `imageResolutionsIdentityToken` - `WeakMap.set(undefined, …)` - and the
-    // chat tile came down through its error boundary. Rendering at all is the
-    // regression guard; the assertions pin that it degrades to "no resolutions"
-    // rather than to a row that silently drops its prose.
+    // Missing image resolutions must neither break rendering nor hide prose.
     const { result } = renderRenderedMessages({ messages: [assistant] });
 
     expect(result.current).toHaveLength(1);

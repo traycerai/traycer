@@ -1,6 +1,4 @@
 /**
- * Task delete when the active host is down (issue #1628, design 4.6).
- *
  * `epic.batchDelete` goes to the active host while its lease can serve. When
  * it cannot, the call goes to a live host - this machine's host first, then any
  * other live host - carrying only the cloud-homed ids; the local-homed ones
@@ -10,11 +8,6 @@
  * A stand-in deletes its ids from the ACCOUNT, so the answer it gives is
  * tombstoned account-wide even when an older one omits `home`; and the active
  * host's worktrees cannot be removed while it is down, which the toast says.
- *
- * Real: the hook, `useHostMutation`, the `QueryClient`, the selection
- * authority store, the auth store (signed in). Faked at their boundaries: the
- * hosts (one client per host id, recording what it was sent), the router,
- * sonner, the reportable toasts, the worktree cleanup and the host-error toast.
  */
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -198,7 +191,6 @@ async function dispatch(variables: BatchDeleteEpicVariables): Promise<void> {
   });
 }
 
-/** The rows local-homed now, among `ids`. */
 function localHomed(...ids: string[]): (epicId: string) => boolean {
   return (epicId) => ids.includes(epicId);
 }
@@ -246,8 +238,6 @@ describe("Task delete while the active host is down", () => {
         idempotencyKey: expect.any(String) as string,
       },
     ]);
-    // The outcome counts the person's whole selection: the refused Task is
-    // one of three, with the reason it was not deleted.
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
     expect(mocks.reportableWarningToast).toHaveBeenCalledTimes(1);
     expect(mocks.reportableWarningToast.mock.calls[0]?.[0]).toBe(
@@ -299,14 +289,11 @@ describe("Task delete while the active host is down", () => {
         "They were not deleted because Traycer can't reach the host they are on. Try again once that host is reachable.",
     });
     expect(mocks.toastFromHostError).not.toHaveBeenCalled();
-    // The progress toast is taken down, never left spinning.
     expect(mocks.toastDismiss).toHaveBeenCalled();
   });
 
-  // #2561 composed with the fallback route: a delete chosen under another
-  // account sends nothing, on any route. The ids the stand-in would have
-  // been sent are refused for the account; the local-homed ones keep their
-  // own reason, since choosing them again cannot reach the down host.
+  // An account change blocks dispatch. Local tasks remain unreachable even
+  // if selected again under the new account.
   it("sends nothing when the account changed, keeping the down host's reason for its local-homed ids", async () => {
     publishLeases(lease("active", "dead"), lease("this-machine", "ready"));
 
@@ -327,10 +314,7 @@ describe("Task delete while the active host is down", () => {
     });
   });
 
-  // traycer#2556 composed with the fallback route: the stand-in's request
-  // never reaches its host, so its cloud-homed ids were not deleted either.
-  // One notice gives both reasons - the stand-in unreachable and the
-  // local-homed Task left on the down host - over the whole selection.
+  // The stand-in never receives the request, so its cloud tasks also remain.
   it("names the down host's local-homed Task beside the unreachable stand-in, in one notice", async () => {
     publishLeases(lease("active", "dead"), lease("this-machine", "ready"));
     hosts.state.failWith = new RetryableTransportError({
@@ -364,27 +348,8 @@ describe("Task delete while the active host is down", () => {
     expect(mocks.reportableErrorToast.mock.calls[0]?.[1]).toEqual({
       description: `${OWNER_HOST_UNREACHABLE_NOTICE} · ${EPIC_DELETE_HOST_UNREACHABLE_MESSAGE}`,
     });
-    // One notice: the unreachable-host line is not raised on its own too.
     expect(mocks.toastFromHostError).not.toHaveBeenCalled();
     expect(mocks.toastDismiss).toHaveBeenCalled();
-  });
-
-  it("does not try to remove the down host's worktrees", async () => {
-    publishLeases(lease("active", "dead"), lease("this-machine", "ready"));
-
-    await dispatch({
-      ids: ["cloud-a"],
-      isLocalHomedNow: localHomed(),
-      boundUserId: "user-1",
-      worktreeCleanup: {
-        candidates: [{ worktreePath: "/wt/a", ownerEpicIds: ["cloud-a"] }],
-      },
-    });
-
-    expect(hosts.state.sent.map((request) => request.hostId)).toEqual([
-      "this-machine",
-    ]);
-    expect(mocks.runWorktreeCleanup).not.toHaveBeenCalled();
   });
 
   it("warns that the approved worktree was not removed, and why", async () => {
@@ -399,6 +364,9 @@ describe("Task delete while the active host is down", () => {
       },
     });
 
+    expect(hosts.state.sent.map((request) => request.hostId)).toEqual([
+      "this-machine",
+    ]);
     expect(mocks.runWorktreeCleanup).not.toHaveBeenCalled();
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
     expect(mocks.reportableWarningToast).toHaveBeenCalledTimes(1);
@@ -483,8 +451,7 @@ describe("Task delete through a stand-in host that omits `home`", () => {
   });
 
   it("keeps a stand-in's explicit `home: local` scoped to the stand-in that deleted it", async () => {
-    // Codex thread 4303057015 on dc648adf0: the local tombstone belongs to the
-    // host that performed the delete, never to the down host it stood in for.
+    // Scope a local tombstone to the host that deleted the task.
     publishLeases(lease("active", "dead"), lease("this-machine", "ready"));
     hosts.state.home = "local";
 
@@ -501,9 +468,7 @@ describe("Task delete through a stand-in host that omits `home`", () => {
   });
 
   it("tells other windows the scopes this window tombstoned in, under the host that deleted", async () => {
-    // Codex thread 4303240636 on d74e2198: the cross-window notice named the
-    // down active host and every receiver tombstoned account-wide, hiding a
-    // local-homed Task a sibling host still serves.
+    // An account-wide tombstone would hide a sibling host's local task.
     publishLeases(lease("active", "dead"), lease("this-machine", "ready"));
     hosts.state.home = "local";
 

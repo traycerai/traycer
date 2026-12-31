@@ -5,11 +5,9 @@ import {
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 
 /**
- * Appearance's tabs and the sections of each, in the order both are
- * listed. The one answer to where a row lives: a section's id IS the key of its
- * definition group, so a row's section is the group it already declares.
- *
- * Data only. What a section looks like is `appearance-section-views.tsx`.
+ * The tab and section arrays set display order. Section IDs normally match
+ * definition groups. HOME_OF maps the exceptions to their sections.
+ * `appearance-section-views.tsx` handles rendering.
  */
 
 export type AppearanceTabId = "look" | "layout" | "tools";

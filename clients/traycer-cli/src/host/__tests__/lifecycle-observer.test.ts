@@ -383,7 +383,6 @@ describe("applyLifecycleTick", () => {
 
 describe("runIsAdoptable", () => {
   it("a foreground run is never adoptable; granted and unattended are", () => {
-    // Red on head: `runIsAdoptable` does not exist yet.
     expect(runIsAdoptable("foreground")).toBe(false);
     expect(runIsAdoptable("granted")).toBe(true);
     expect(runIsAdoptable("unattended")).toBe(true);
@@ -392,8 +391,6 @@ describe("runIsAdoptable", () => {
 
 describe("applyLifecycleTick - observer admission gate", () => {
   it("a foreground run never adopts, even with a live 'stop' presence", () => {
-    // Red on head: `applyLifecycleTick` has no notion of `admission` and
-    // adopts on any live presence regardless of how the run was admitted.
     const result = applyLifecycleTick(
       state({ admission: "foreground" }),
       { mode: "linked", rev: 1, presence: presence(10, "stop", "alive") },
@@ -404,9 +401,6 @@ describe("applyLifecycleTick - observer admission gate", () => {
   });
 
   it("a foreground run initially adopted (a live Linked desktop at start) is un-adopted on the first tick", () => {
-    // Red on head: `applyLifecycleTick` only ever sets `adopted` to `true`
-    // once seen (or leaves a `true` initial value alone) - it never clears
-    // one that should never have been set for a `foreground` run.
     const result = applyLifecycleTick(
       state({ admission: "foreground", adopted: true }),
       { mode: "linked", rev: 1, presence: presence(10, "stop", "dead") },
@@ -431,9 +425,6 @@ describe("applyLifecycleTick - observer admission gate", () => {
 
 describe("applyLifecycleTick - indeterminate vs absent presence", () => {
   it("an 'indeterminate' observation (an invalid/unreadable record) answers unknown, never fires, and keeps lastPresence", () => {
-    // Red on head: `LifecycleTickObservation.presence` has no `"indeterminate"`
-    // member yet, so head's `presence === null` / `.liveness` logic does not
-    // recognize this at all and does not preserve `lastPresence`.
     const adoptedStopState = state({
       adopted: true,
       mode: "linked",
@@ -588,8 +579,6 @@ function rig(input: {
       watch.failed = false;
       return handle;
     },
-    // Red on head - `LifecycleObserverRuntime` has no `processExists`
-    // seam yet, so this is simply ignored by production code today.
     processExists: (_pid: number) => existence.value,
   };
   const readsImpl: LifecycleRecordReads = {
@@ -619,8 +608,6 @@ function rig(input: {
     nowIso: () => "2026-01-01T00:00:00.000Z",
     pollMs: LIFECYCLE_OBSERVER_POLL_MS,
     graceMs: GRACE,
-    // Red on head - `LifecycleObserverInput` has no
-    // top-level `admission` field yet, so this is simply ignored.
     admission: input.admission,
     initial: { adopted: input.initialAdopted, lastPresence: null },
     republishOwnRecords: input.republishOwnRecords ?? (async () => undefined),
@@ -759,9 +746,6 @@ describe("startLifecycleObserver - observer admission gate", () => {
   });
 
   it("a foreground run's presence dying past the grace never attempts a teardown", async () => {
-    // Red on head: `rig`'s `admission: "granted"` is ignored by production
-    // (`LifecycleObserverInput` has no `admission` field), so a `foreground`
-    // run here adopts and tears down exactly like a `granted` one.
     const r = rig({
       initialAdopted: false,
       mode: "linked",
@@ -782,8 +766,6 @@ describe("startLifecycleObserver - observer admission gate", () => {
   });
 
   it("a foreground run initially adopted (host-start.ts's own publish beside a live Linked desktop) is un-adopted on the first tick", async () => {
-    // Red on head: production only ever moves `adopted` from false to true,
-    // sticky - it never un-adopts an initial value it was handed.
     const r = rig({
       initialAdopted: true,
       mode: "linked",
@@ -824,8 +806,6 @@ describe("startLifecycleObserver - observer admission gate", () => {
 describe("startLifecycleObserver - presence-probe reuse", () => {
   it("background and none modes never probe presence", async () => {
     for (const mode of ["background", "none"] as const) {
-      // Red on head: `observe()` unconditionally calls `reads.probePresence`
-      // whenever a presence record parses, regardless of mode.
       const r = rig({
         initialAdopted: false,
         mode,
@@ -847,8 +827,6 @@ describe("startLifecycleObserver - presence-probe reuse", () => {
   });
 
   it("an alive verdict is reused for the same pid+identity while runtime.processExists() === 'exists', within the reuse window", async () => {
-    // Red on head: `LifecycleObserverRuntime` has no `processExists` seam and
-    // `observe()` always re-probes, so this counts 4, not 1.
     const r = rig({
       initialAdopted: false,
       mode: "linked",
@@ -988,14 +966,8 @@ describe("startLifecycleObserver", () => {
   });
 
   it("a record that goes missing (absent) after adoption still fires", async () => {
-    // Rewritten from the earlier pin, which looped absent -> invalid ->
-    // unreadable and asserted all three still fired. That was the defect: an
-    // `invalid` or `unreadable` record is not evidence the desktop is gone,
-    // only that this read could not confirm either way, and treating it as
-    // `gone` fires a teardown on a read failure, not on absence. Only a
-    // genuinely ABSENT record reads as gone here now; the invalid/unreadable
-    // cases get their own dedicated reds below ("indeterminate records
-    // never fire").
+    // A missing record can mean the desktop is gone. Invalid or unreadable
+    // records leave its status unknown and must never trigger teardown.
     const r = rig({
       initialAdopted: true,
       mode: "linked",
@@ -1021,10 +993,6 @@ describe("startLifecycleObserver", () => {
       { kind: "invalid" },
       { kind: "unreadable", cause: "EACCES" },
     ] as const) {
-      // Red on head: an invalid/unreadable presence read collapses to `null`
-      // in `observe()` today, which reads exactly like `gone` and fires the
-      // teardown after the grace - it must instead answer `unknown` and never
-      // fire.
       const r = rig({
         initialAdopted: true,
         mode: "linked",
@@ -1375,10 +1343,8 @@ describe("startLifecycleObserver", () => {
   });
 
   it("while gated inside the lock, a fresh reconfirm that sees the desktop come back alive cancels - no commit", async () => {
-    // Green on head: the reconfirm closure passed to `teardown.attempt` is a
-    // fresh `observeAndApply()`, not the stale observation that triggered the
-    // attempt, so a desktop that reappears while the attempt is gated inside
-    // the lock is seen and the teardown stands down.
+    // Observe again inside the lock so a returning desktop can cancel
+    // teardown before commit.
     const r = rig({
       initialAdopted: true,
       mode: "linked",

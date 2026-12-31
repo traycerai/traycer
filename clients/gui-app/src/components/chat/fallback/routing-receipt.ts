@@ -84,9 +84,7 @@ const REPORT_CAUSE_LABEL = "Cause";
  * The settled notice as a bug report reads it: the raw record, one row per
  * line, appended to the error the report already carries.
  *
- * This is what the settled card's "Details for a bug report" disclosure used
- * to draw (clutter cuts, 2026-09-27: the debug icon is now the card's one
- * bug-report affordance). RAW on purpose, unlike {@link receiptStepText}: the
+ * Unlike {@link receiptStepText}, the report keeps the raw data. It uses the
  * step's `kind` as written, the model slug unresolved, `resumedAt` as an ISO
  * instant rather than a local clock time - whoever reads the report is
  * matching it against host logs, not deciding what to do next.
@@ -98,8 +96,7 @@ const REPORT_CAUSE_LABEL = "Cause";
  * ## One fact, one line
  *
  * The host's detail rows are the raw record and win wherever they say the
- * same thing (drive, 2026-09-27: "Cause: Every step was tried" printed twice,
- * and each Step line restated the route its Hop row gave in full):
+ * same thing as the receipt.
  *
  * - The receipt's cause is dropped when a row already carries it, by label or
  *   by value. It stays for a host that sent no such row.

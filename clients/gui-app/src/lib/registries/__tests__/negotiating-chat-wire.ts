@@ -6,6 +6,8 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { canonicalForMethodVersionLine } from "@traycer/protocol/framework/compat-helpers";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
+  notifySubscribeWritten,
+  type SubscribeWriteObserver,
   prepareStreamSubscribeRequest,
   selectStreamSubscribeVersion,
 } from "@traycer/protocol/host-transport/remote/stream-codec";
@@ -49,7 +51,9 @@ export class NegotiatingChatClient extends FakeStreamClient {
   private open(
     method: string,
     pinnedTo: SchemaVersion | null,
-    paramsProvider: (onWireVersion: SchemaVersion | null) => unknown,
+    paramsProvider: ((onWireVersion: SchemaVersion | null) => unknown) & {
+      onSubscribeWritten?: SubscribeWriteObserver | undefined;
+    },
   ): FakeStreamSession {
     const peer: SchemaVersion = { major: 1, minor: this.peerMinor() };
     if (pinnedTo !== null && peer.minor < pinnedTo.minor) {
@@ -107,6 +111,7 @@ export class NegotiatingChatClient extends FakeStreamClient {
           record(prepare({ major: 1, minor: this.peerMinor() }));
         },
       });
+      notifySubscribeWritten(paramsProvider.onSubscribeWritten, "legacy");
     };
     record(first);
     return session;

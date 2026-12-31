@@ -1,7 +1,3 @@
-/**
- * What a PagerDuty trigger's row says beyond where it listens: where its
- * answers go, whether incidents reach the bot, and one to try before the first.
- */
 import {
   createMemoryHistory,
   createRootRoute,
@@ -269,9 +265,7 @@ describe("a PagerDuty trigger's row", () => {
     const [row] = await drawRows(server, false);
     const clock = formatMessageTime(Date.parse(AT), Date.now());
 
-    expect(
-      within(row).getByText("Answers: a note on the incident"),
-    ).toBeTruthy();
+    within(row).getByText("Answers: a note on the incident");
     expect(within(row).queryByText(/By hand/u)).toBeNull();
     expect(within(row).queryByRole("button", TRY)).toBeNull();
     await userEvent.click(
@@ -281,9 +275,7 @@ describe("a PagerDuty trigger's row", () => {
     const received = await screen.findByRole("dialog", {
       name: "What Build bot received",
     });
-    expect(
-      await within(received).findByText("Checkout is failing"),
-    ).toBeTruthy();
+    await within(received).findByText("Checkout is failing");
   });
 
   it("says that none came yet, and when PagerDuty's own test arrived", async () => {

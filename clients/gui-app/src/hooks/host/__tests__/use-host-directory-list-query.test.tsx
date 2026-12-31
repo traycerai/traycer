@@ -75,12 +75,8 @@ afterEach(() => {
 
 describe("useHostDirectoryList", () => {
   it("keeps the previous entries visible across a directory emit instead of blanking to undefined", async () => {
-    // REGRESSION: the directory revision used to be part of the query key, so
-    // every emit minted a FRESH cache entry - `data: undefined` + fetching -
-    // for every consumer at once. `useHostReachability` maps that to
-    // "checking", which swapped each terminal tile for a loading skeleton and
-    // unmounted its xterm subtree; the 15s registry poll made it a permanent
-    // ~15s flicker across the host picker, workspace selector and tiles.
+    // Keep entries while refetching. An undefined frame sends reachability
+    // back to checking and unmounts the terminal on a directory poll.
     const fake = makeDirectory([mockRemoteHostEntry]);
     directoryRef.value = fake.directory;
     const queryClient = makeQueryClient();
@@ -106,9 +102,6 @@ describe("useHostDirectoryList", () => {
       expect(rendered.result.current.data).toHaveLength(2);
     });
 
-    // Every render from the emit onwards must still carry entries - no
-    // undefined window, which is what the consumers rendered a loading state
-    // (and the tiles an unmount) for.
     expect(observed.slice(rendersBeforeEmit)).not.toContain(undefined);
   });
 
@@ -127,9 +120,7 @@ describe("useHostDirectoryList", () => {
 
     fake.emit([{ ...mockRemoteHostEntry, label: "Renamed" }]);
     await waitFor(() => {
-      // The emit must still REACH the consumer - a stable key that never
-      // refetches would pass the no-undefined assertion above by serving a
-      // stale list forever (the 2026-07-14 boot-empty-list incident).
+      // A permanently stale list would also avoid undefined frames.
       expect(rendered.result.current.data?.[0]?.label).toBe("Renamed");
     });
     expect(fake.list).toHaveBeenCalledTimes(2);

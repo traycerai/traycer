@@ -350,10 +350,9 @@ export interface ComposerPromptEditorHandle {
     rewrite: ImageAttachmentRewrite,
   ) => boolean;
   /**
-   * Insert a finalized dictation segment at the caret (with a trailing space
-   * so consecutive segments don't run together). Focuses first so the
-   * insertion lands at the live cursor and the caret advances past it -
-   * sequential segments append cleanly.
+   * Insert dictation at the caret when focused, otherwise append to the
+   * last text block without taking focus. A trailing space keeps consecutive
+   * segments separate.
    */
   readonly insertDictatedText: (text: string) => void;
   /**
@@ -590,9 +589,6 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       onSubmitRef.current(source);
     },
   }));
-  // Live placeholder source. The editor is built once, so a changing placeholder
-  // (e.g. the mid-turn steer hint) flows through this stable getter rather than
-  // rebuilding extensions; an effect below re-reads it via a no-op transaction.
   const getPlaceholder = usePlaceholderGetter(placeholder);
   const getHasPastedImageBytes =
     usePastedImageBytesPresenceGetter(hasPastedImageBytes);

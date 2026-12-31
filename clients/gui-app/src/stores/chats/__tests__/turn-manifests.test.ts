@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
-import type { RecordRef } from "@traycer/protocol/host/agent/gui/subscribe-records";
+import type {
+  RecordRef,
+  TurnManifest,
+} from "@traycer/protocol/host/agent/gui/subscribe-records";
 import { createTurnReducer } from "../turn-manifests";
-import type { TurnReduction } from "../turn-records";
+import type { TurnInput, TurnReduction } from "../turn-records";
 import { turnMessage } from "./range-record-fixtures";
 import {
   bodies,
@@ -524,6 +527,59 @@ describe("turn renames", () => {
     expect(drawn(reducer.apply(turn([manifest("a", x)], x)))).toEqual([
       ["b", y.tag],
     ]);
+  });
+
+  describe("an owner that the next snapshot no longer names", () => {
+    const owner = (id: string, terminal: boolean, ordinal: number | null) => {
+      const t = { ...manifest(id, x), terminal };
+      t.placement.rows.push({
+        rowId: "row-x",
+        ordinal,
+        hidden: false,
+        context: {},
+      });
+      return t;
+    };
+    const named = (t: TurnManifest): TurnInput => ({
+      kind: "snapshot",
+      turns: [t],
+      liveTurnIds: [t.turnId],
+      bodies: bodies(x),
+    });
+    const after = (first: TurnInput, turns: TurnManifest[]) => {
+      const reducer = createTurnReducer();
+      reducer.apply(first);
+      return reducer.apply({
+        kind: "snapshot",
+        turns,
+        position: { epoch: 1, indexRevision: 4 },
+        liveTurnIds: [],
+        bodies: bodies(),
+      });
+    };
+
+    it.each([
+      ["a finished turn", named(owner("t/x", true, 0))],
+      ["a sent message", named(owner("m/x", true, 0))],
+      ["a running turn", named(owner("t/x", false, 0))],
+      [
+        "a running turn last seen in a frame",
+        turn([owner("t/x", false, 0)], x),
+      ],
+    ])("keeps %s that has a place in the index", (_, first) => {
+      const state = after(first, []);
+      expect(drawn(state).map(([, tag]) => tag)).toEqual([x.tag]);
+      expect(state.publication.frozen.size).toBe(0);
+    });
+
+    it("drops it at once when its manifest says it was removed", () => {
+      const first = named(owner("m/x", true, 0));
+      expect(drawn(after(first, [manifest("m/x")]))).toEqual([]);
+    });
+
+    it("drops a message without a place in the index", () => {
+      expect(drawn(after(named(owner("m/x", true, null)), []))).toEqual([]);
+    });
   });
 
   it("retains one picture through randomized repeated renames, delays and superseding moves", () => {

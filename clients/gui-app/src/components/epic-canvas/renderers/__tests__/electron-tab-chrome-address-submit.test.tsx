@@ -264,8 +264,7 @@ function submitFormValue(value: string): void {
 
 /**
  * Navigations stay in flight until the test accepts or refuses one.
- * Accepting flushes the two microtasks between the control settling and
- * the bar calling focusPage, which runs only after navigateToUrl resolves.
+ * focusPage receives the pending acceptance promise at submission.
  */
 function holdNavigations() {
   const settlers: Array<{
@@ -289,8 +288,7 @@ function holdNavigations() {
   const flushSettled = async (settle: () => void): Promise<void> => {
     await act(async () => {
       settle();
-      // The refusal (or the true result) is one microtask; the bar's
-      // focusPage decision is the microtask after that.
+      // Flush the handlers waiting on the navigation result.
       await Promise.resolve();
       await Promise.resolve();
     });

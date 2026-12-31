@@ -188,7 +188,6 @@ describe("a pool task loss reported to a session still being built", () => {
       expect(registry.peek(EPIC_ID)).toBe(outgoingHandle);
       reportLoss(spy.sessions.at(1), NEXT_EPOCH, loss);
 
-      // Any of the three ends the wait: the close, "failed", or a redial.
       await waitFor(() =>
         expect(
           !useEpicCanvasStore.getState().openTabOrder.includes(TAB_ID) ||

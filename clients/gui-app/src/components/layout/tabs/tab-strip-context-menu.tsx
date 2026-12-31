@@ -147,12 +147,7 @@ function tabPinUnavailableReason(input: {
   | "preserved-orphan"
   | "unverified-session"
   | null {
-  // The two row reasons are SPLIT rather than one `"row"` verdict, and that is
-  // no longer cosmetic. They were collapsed while both were permanent and both
-  // wore the same label; `local-home` is now conditional on the host, so a
-  // single verdict would have to pick one of two sentences for two states that
-  // have stopped coinciding - and the surviving one, preserved-orphan, is the
-  // one whose epic is NOT merely local ("its cloud copy was deleted").
+  // A preserved orphan lost its cloud copy. Local pin support cannot help.
   if (input.preservedOrphan) return "preserved-orphan";
   // A local-homed tab RETURNS from here either way and never reaches the
   // session check. The `@1.1` host serves this pin off its own disk - its
@@ -161,22 +156,15 @@ function tabPinUnavailableReason(input: {
   // verdict is not a reason to refuse. `useEpicSetPinned` carries the same
   // exemption at dispatch.
   if (input.localOnly) {
-    // Two different unavailabilities, and they used to share one verdict
-    // because they shared one sentence ("stored on the connected device" was
-    // true of both). Now that the `local-home` sentence names a remedy - a
-    // newer host - a row whose pin reading simply never arrived must not wear
-    // it: that host may already speak `@1.1`, and telling the person to update
-    // it changes nothing. Checked first because it is the more specific fact.
+    // Check unanswered pins first. The host may already support @1.1,
+    // so suggesting an update could send the user to the wrong remedy.
     if (input.pinReadingUnanswered) return "pin-unknown";
     return input.localHomePinSupported ? null : "local-home";
   }
   if (!input.cloudAuthorized) return "unverified-session";
-  // A cloud-homed row the host settled without resolving - a cloud leg past
-  // its deadline, a 5xx, an errored chunk. Before this arm it had no entry at
-  // all and spun forever, because "still loading" was the only state a
-  // missing reading could render. Opening the menu re-asks
-  // (`useRetryUnansweredTaskPinReading`), so the label resolves itself when
-  // the host answers.
+  // A timeout, 5xx or failed chunk can leave a cloud pin unanswered.
+  // Show the unknown state. On menu open, useRetryUnansweredTaskPinReading
+  // can retry active queries, but the host may still have no answer.
   if (input.pinReadingUnanswered) return "pin-unknown";
   return null;
 }

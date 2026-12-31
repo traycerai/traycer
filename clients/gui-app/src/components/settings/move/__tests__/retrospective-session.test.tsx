@@ -97,7 +97,6 @@ interface SessionHarness {
   /** Reads every active query again, as a poll or an invalidation does. */
   readonly rereadAll: () => Promise<void>;
   readonly statusReads: () => number;
-  /** How many times the computer's own review was read. */
   readonly reviewReads: () => number;
 }
 
@@ -115,8 +114,6 @@ function renderSessionWith(
     readonly onOpenChange: (open: boolean) => void;
     /** The date the computer's own review gives for the upload; null reads none. */
     readonly evidenceAt?: number | null;
-    /** The computer's review cannot be read. */
-    readonly reviewFails?: boolean;
     /** `environment.status` is not answered until released. */
     readonly holdStatus?: boolean;
     /** Host methods beyond the review's, and the whole host's manifest. */
@@ -143,8 +140,6 @@ function renderSessionWith(
     },
     "environment.review": () => {
       reviewReads += 1;
-      if (session.reviewFails === true)
-        throw new Error("the review cannot be read");
       return {
         shownAt: null,
         acknowledgedAt: null,
@@ -232,7 +227,7 @@ describe("<RetrospectiveSession /> Stop using Personal", () => {
       [],
     );
 
-    expect(await screen.findByTestId("retrospective-still-local")).toBeTruthy();
+    await screen.findByTestId("retrospective-still-local");
     expect(screen.queryByTestId("retrospective-move-to-personal")).toBeNull();
   });
 
@@ -352,12 +347,10 @@ describe("<RetrospectiveSession /> an upload no person accepted", () => {
     });
 
     const sheet = await screen.findByTestId("retrospective-sheet");
-    expect(within(sheet).getByText(/What an earlier version/)).toBeTruthy();
-    expect(
-      await within(sheet).findByText(
-        `An earlier version of Traycer shared this computer's settings into Personal ${onSettingsDate(EVIDENCE_AT)} without asking.`,
-      ),
-    ).toBeTruthy();
+    within(sheet).getByText(/What an earlier version/);
+    await within(sheet).findByText(
+      `An earlier version of Traycer shared this computer's settings into Personal ${onSettingsDate(EVIDENCE_AT)} without asking.`,
+    );
     expect(screen.queryByTestId("retrospective-held-commands")).toBeNull();
     expect(screen.queryByRole("heading", { name: "Review" })).toBeNull();
     await waitFor(() => expect(recorded).toEqual(["shown"]));
@@ -390,7 +383,7 @@ describe("<RetrospectiveSession /> before the computer's planes are known", () =
 
     view.releaseStatus();
 
-    expect(await screen.findByTestId("retrospective-sheet")).toBeTruthy();
+    await screen.findByTestId("retrospective-sheet");
     expect(screen.queryByRole("heading", { name: "Review" })).toBeNull();
   });
 });
@@ -480,7 +473,7 @@ async function closeStopSheetWhilePending(): Promise<{
   const row = await screen.findByTestId("personal-leave-codex-folder-one");
   fireEvent.click(within(row).getByRole("button", { name: "Sign in" }));
   fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
-  expect(await screen.findByText("Signed in")).toBeTruthy();
+  await screen.findByText("Signed in");
   fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
   await requested.promise;
 

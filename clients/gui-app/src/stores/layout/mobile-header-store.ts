@@ -15,15 +15,9 @@ import { create } from "zustand";
  * That split is load-bearing. Surfaces here deliberately outlive their own
  * presentation - the landing terminal panel stays mounted behind an epic tab,
  * History or Settings to keep its PTYs warm - so "mounted" and "on screen" are
- * different facts, and they change in different commits. A single cell written
- * at those edges has to re-derive the level from them: every writer must gate
- * its publish on presentation, re-assert it when its surface is presented
- * again, and order its release against the next writer's claim. Each of those
- * obligations is a bug when one writer misses it. A registry keyed by surface
- * makes the writes commutative - registering and unregistering different keys
- * cannot race, a stale entry is simply never resolved - and the header's
- * output a pure function of layout state, correct in the same commit the
- * presented surface changes.
+ * different facts, and they change in different commits. Surface keys let
+ * writers register and release independently. Resolving only the presented
+ * key updates the header with the layout even if stale entries remain.
  */
 interface MobileHeaderState {
   readonly rightActionEntries: ReadonlyMap<string, ReactNode>;
