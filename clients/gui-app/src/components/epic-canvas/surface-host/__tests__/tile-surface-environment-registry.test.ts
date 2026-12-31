@@ -657,9 +657,8 @@ describe("tile surface environment registry", () => {
     expect(getTileSurfaceMembership().has("chat-1")).toBe(true);
 
     // Simulate the registry module initializing (or being reset) while
-    // membership is already non-empty - the "normal shape" the suite
-    // flagged, since the canvas/tabs stores are synchronously hydrated
-    // before this module's own module-load-time snapshot runs.
+    // membership is non-empty. Canvas and tab stores hydrate synchronously
+    // before the registry takes its initial snapshot.
     resetTileSurfaceEnvironmentRegistryForTesting();
 
     publishTileSurfaceEnvironment(environment({}));

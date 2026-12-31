@@ -297,7 +297,6 @@ describe("launcher-less forms (M1 direct, M2 inline): patch ONLY ProgramArgument
       if (result.kind !== "refreshed") throw new Error("unreachable");
       expect(result.appliesAt).toBe("next-login");
 
-      // The launcher is written too - a patched plist now runs it.
       expect(await readFile(launcherPath(label), "utf8")).toBe(
         buildHostStartLauncherScript(label.id),
       );
@@ -313,8 +312,6 @@ describe("launcher-less forms (M1 direct, M2 inline): patch ONLY ProgramArgument
       expect(newPlist).toContain(CUSTOM_PATH);
       expect((await stat(plistPath(label))).mode & 0o777).toBe(0o644);
 
-      // The registered CLI invocation is carried over unchanged, now routed
-      // through the launcher file.
       expect(programArgumentsOf(newPlist)).toEqual([
         launcherPath(label),
         CLI.command,

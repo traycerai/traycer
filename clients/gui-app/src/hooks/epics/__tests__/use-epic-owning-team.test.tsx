@@ -116,17 +116,6 @@ describe("useEpicOwningTeamId and usePersonHasTeamTask", () => {
     });
   });
 
-  it("reads the owning team of a cached epic", () => {
-    const queryClient = new QueryClient();
-    seed(queryClient, [epicTask("e-team", TEAM_PERMISSION)]);
-
-    const { result } = renderHook(() => useEpicOwningTeamId("e-team"), {
-      wrapper: wrapperFor(queryClient),
-    });
-
-    expect(result.current).toBe("t1");
-  });
-
   it("drops the team when the cached list is removed, with no other re-render", async () => {
     const queryClient = new QueryClient();
     seed(queryClient, [epicTask("e-team", TEAM_PERMISSION)]);

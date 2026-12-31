@@ -372,7 +372,6 @@ const slackConnectedChannelSchema = lazySchema(() =>
   }),
 );
 
-/** The environment's live Discord or Teams install, as this bot uses it. */
 const installConnectedChannelSchema = lazySchema(() =>
   z.strictObject({
     provider: z.enum(["discord", "teams"]),

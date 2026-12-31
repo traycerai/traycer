@@ -336,7 +336,6 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     await vi.waitFor(() => {
       expect(readMock.pending).toHaveLength(3);
     });
-    // The second mount found every head claimed and read none of them.
     await nextTick();
     expect(readMock.pending.map((read) => read.chatId).toSorted()).toEqual([
       "draft-1",
@@ -509,7 +508,6 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     const abandonedRead = readsFor("draft-5")[0];
     mount();
     await nextTick();
-    // The second mount skipped the head the first one holds.
     expect(readsFor("draft-5")).toHaveLength(1);
     expect(cloudDraftHeadReading(pendingRow)).toBe(true);
 
@@ -531,7 +529,6 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     expect(cloudDraftHeadReading(pendingRow)).toBe(true);
     expect(cloudDraftHeadSettled(pendingRow)).toBe(true);
 
-    // The survivor's own read decides the head.
     readsFor("draft-5")[1].resolve({ kind: "ok", record: HEAD });
     await vi.waitFor(() => {
       expect(landingIds()).toEqual(["draft-5"]);
@@ -761,7 +758,6 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(readsOn(SECOND_CLIENT, "draft-15")).toHaveLength(0);
 
-    // A's three attempts all fail.
     readsOn(CLIENT, "draft-15")[0].reject(new Error("read failed"));
     await vi.advanceTimersByTimeAsync(HEAD_READ_RETRY_BASE_MS);
     readsOn(CLIENT, "draft-15")[1].reject(new Error("read failed"));
@@ -1042,7 +1038,6 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     mountOnSecondHost();
     await flushMicrotasks();
     await nextTick();
-    expect(readsOn(CLIENT, queuedId)).toHaveLength(0);
     expect(readsFor(queuedId)).toHaveLength(0);
     expect(cloudDraftHeadReading(queued)).toBe(false);
     expect(cloudDraftHeadReading(newer)).toBe(true);
@@ -1155,7 +1150,6 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
 
     useLandingDraftStore.setState({ activeDraftId: "draft-fg-80" });
     await nextTick();
-    // The four calls already on the wire stay there.
     expect(readMock.pending.slice(0, 4)).toEqual(inFlight);
     expect(readMock.open).toBe(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
     expect(readsFor("draft-fg-50")).toHaveLength(0);

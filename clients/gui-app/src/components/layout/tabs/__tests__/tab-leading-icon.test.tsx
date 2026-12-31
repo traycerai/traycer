@@ -177,10 +177,8 @@ function advanceClock(ms: number): void {
 }
 
 /**
- * The claim the retired browser driver's running phase made of the expanded strip and
- * the top header: both draw a running turn through this one component, so what
- * the glyph IS and how it moves are decided here. The shared status clock is
- * the only timer, and it is driven by fake timers.
+ * The expanded strip and top header share this running glyph and its single
+ * status clock. Use fake timers to drive it.
  */
 describe("a running turn's status glyph", () => {
   beforeEach(() => {

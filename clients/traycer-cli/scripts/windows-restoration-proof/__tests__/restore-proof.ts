@@ -275,8 +275,6 @@ interface TaskInstanceAncestryProof {
   readonly engineIsWrapper: boolean;
   readonly engineIsWrapperParent: boolean;
   readonly engineIsLauncherParent: boolean;
-  readonly taskDefinitionUnchanged: true;
-  readonly sameInstanceReRead: true;
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -631,8 +629,6 @@ if ([int]$registered.State -ne 4 -or $currentInstances.Count -ne 1 -or [Guid]::P
     engineIsWrapper: parsed.engineIsWrapper,
     engineIsWrapperParent: parsed.engineIsWrapperParent,
     engineIsLauncherParent: parsed.engineIsLauncherParent,
-    taskDefinitionUnchanged: true,
-    sameInstanceReRead: true,
   };
 }
 
@@ -764,14 +760,8 @@ async function holdTaskInvocation(
     );
   }
   if (
-    (actualLogonType !== expectedLogonType &&
-      !(
-        actualLogonType === null && principal.logonType === expectedComLogonType
-      )) ||
-    (actualRunLevel !== expectedRunLevel &&
-      !(
-        actualRunLevel === null && principal.runLevel === expectedComRunLevel
-      )) ||
+    (actualLogonType !== null && actualLogonType !== expectedLogonType) ||
+    (actualRunLevel !== null && actualRunLevel !== expectedRunLevel) ||
     principal.logonType !== expectedComLogonType ||
     principal.runLevel !== expectedComRunLevel ||
     !principal.userMatches ||

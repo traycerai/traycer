@@ -789,11 +789,9 @@ describe("Review with an agent and Merge with an agent", () => {
     const confirm = await screen.findByRole("dialog", {
       name: "Approve selected changes?",
     });
-    expect(
-      within(confirm).getByText(
-        "Ready to approve now: old-notes (restore) and house-style (who gets it).",
-      ),
-    ).toBeTruthy();
+    within(confirm).getByText(
+      "Ready to approve now: old-notes (restore) and house-style (who gets it).",
+    );
     await user.click(
       within(confirm).getByRole("button", { name: "Review with an agent" }),
     );
@@ -925,7 +923,6 @@ describe("Review with an agent and Merge with an agent", () => {
     const user = userEvent.setup();
     const strip = await openNeedsApproval();
 
-    // Header button: aria-disabled="true", tooltip shown, clicking starts no draft.
     const headerReview = screen.getByRole("button", {
       name: REVIEW_ALL_NAME,
     });
@@ -935,7 +932,6 @@ describe("Review with an agent and Merge with an agent", () => {
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     expect(routerNavigation.navigate).not.toHaveBeenCalled();
 
-    // Single-change ordinary review footer button.
     await user.click(needsApprovalRowButton(strip, "triage", false));
     const singleDialog = await screen.findByRole("dialog", { name: "triage" });
     await within(singleDialog).findByTestId("diff-patch");
@@ -951,7 +947,6 @@ describe("Review with an agent and Merge with an agent", () => {
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    // 2 changes dialog Merge with an agent button.
     await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const competingDialog = await screen.findByRole("dialog", {
       name: "review-rules",
@@ -1023,7 +1018,6 @@ describe("Review with an agent and Merge with an agent", () => {
     await user.click(within(confirm).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    // Single-change ordinary review footer hides it.
     await user.click(needsApprovalRowButton(strip, "triage", false));
     const singleDialog = await screen.findByRole("dialog", { name: "triage" });
     await within(singleDialog).findByTestId("diff-patch");
@@ -1037,7 +1031,6 @@ describe("Review with an agent and Merge with an agent", () => {
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    // 2 changes dialog footer hides Merge with an agent.
     await user.click(needsApprovalRowButton(strip, "review-rules", false));
     const competingDialog = await screen.findByRole("dialog", {
       name: "review-rules",

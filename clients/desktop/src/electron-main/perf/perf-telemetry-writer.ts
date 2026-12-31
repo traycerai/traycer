@@ -33,9 +33,8 @@ export interface PerfTelemetryEvent {
   readonly fields: Readonly<Record<string, PerfFieldValue>>;
 }
 
-// Serialized append chain: each event awaits the prior write so lines never
-// interleave. The chain always resolves (failures are caught) so a single bad
-// write can't wedge the queue.
+// Serialize appends so lines cannot interleave. Catch failures so later writes
+// still run.
 let writeChain: Promise<void> = Promise.resolve();
 
 function perfFilePath(): string {
@@ -69,10 +68,6 @@ async function persist(event: PerfTelemetryEvent): Promise<void> {
   await appendFile(filePath, `${JSON.stringify(event)}\n`, "utf8");
 }
 
-/**
- * Queue one perf event for append. Fire-and-forget by design: it returns
- * immediately, never throws, and a failed write is logged once (not rethrown).
- */
 export function appendPerfEvent(event: PerfTelemetryEvent): void {
   writeChain = writeChain
     .then(() => persist(event))

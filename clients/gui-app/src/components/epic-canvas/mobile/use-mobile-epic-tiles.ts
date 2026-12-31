@@ -17,14 +17,8 @@ export interface MobileEpicTilesApi {
 }
 
 /**
- * Tile-switch contract for the mobile epic view. The current-tile bar and
- * Phase 2's "Switch tab" bottom sheet both read `tiles` + `currentInstanceId`
- * and switch via `selectTile` from here, so there is one source of truth for
- * "which tiles exist and which is current".
- *
- * `currentInstanceId` is derived from the SAME {@link selectMobileTile} rule
- * that `MobileEpicTileView` renders, so the bar/sheet highlight always matches
- * the tile on screen.
+ * Use the same {@link selectMobileTile} rule as MobileEpicTileView so the
+ * open-tabs menu highlights the primary tile even in a split view.
  */
 export function useMobileEpicTiles(tabId: string): MobileEpicTilesApi {
   const canvas = useEpicCanvas(tabId);

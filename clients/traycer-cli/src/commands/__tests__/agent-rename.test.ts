@@ -1,10 +1,4 @@
-/**
- * `traycer agent rename` command function.
- *
- * Pins: the rename reaches the host's `epic.renameChat@1.0` with the agent id and the trimmed
- * name, the result is printed, and a blank name or an agent that runs on
- * another host is refused before anything is written.
- */
+// The host accepts the agent ID as the chat ID in `epic.renameChat@1.0`.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAgentRenameCommand } from "../agent-rename";
 import { callAgentHostRpc } from "../../internal/host-rpc";
@@ -204,8 +198,7 @@ describe("agent rename command function", () => {
       (err: unknown) => err,
     );
 
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
+    if (!(error instanceof CliError)) expect.fail("expected a CliError");
     expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
     expect(rpcMock).not.toHaveBeenCalled();
   });
@@ -222,8 +215,7 @@ describe("agent rename command function", () => {
       name: "Release prep",
     }).catch((err: unknown) => err);
 
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
+    if (!(error instanceof CliError)) expect.fail("expected a CliError");
     expect(error.code).toBe(CLI_ERROR_CODES.AGENT_NOT_LOCAL);
     expect(error.message).toContain("chat_1");
     expect(rpcMock).toHaveBeenCalledTimes(1);
@@ -279,8 +271,7 @@ describe("agent rename command function", () => {
       name: "Build watcher",
     }).catch((err: unknown) => err);
 
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
+    if (!(error instanceof CliError)) expect.fail("expected a CliError");
     expect(error.code).not.toBe(CLI_ERROR_CODES.AGENT_NOT_LOCAL);
     expect(error.message).toContain("rename refused");
   });
@@ -295,8 +286,7 @@ describe("agent rename command function", () => {
       name: "Release prep",
     }).catch((err: unknown) => err);
 
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
+    if (!(error instanceof CliError)) expect.fail("expected a CliError");
     expect(error.code).toBe(CLI_ERROR_CODES.AGENT_RECORD_NOT_FOUND);
     expect(rpcMock).toHaveBeenCalledTimes(1);
   });
@@ -309,8 +299,7 @@ describe("agent rename command function", () => {
       name: "Release prep",
     })(makeCtx()).catch((err: unknown) => err);
 
-    expect(error).toBeInstanceOf(CliError);
-    if (!(error instanceof CliError)) throw new Error("unreachable");
+    if (!(error instanceof CliError)) expect.fail("expected a CliError");
     expect(error.code).toBe(CLI_ERROR_CODES.INVALID_ARGUMENT);
     expect(rpcMock).not.toHaveBeenCalled();
   });

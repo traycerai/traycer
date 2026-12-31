@@ -47,14 +47,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
  * fails UNAUTHORIZED and the transport asks `revalidateExpectedBearer` (unary)
  * or `revalidateCurrentContext` (stream) what to do.
  *
- * Before the fix each of those asks re-ran `/api/v3/user` AND re-spent the
- * refresh token authn had already refused, then re-raised "session expired",
- * so the toast came back on every host request (a refresh roughly every three
- * seconds). Now the latch answers `rejected` without asking authn anything
- * while the session is `unverified` (`signed-in` holds a verdict and is never
- * answered from the latch). While a sign-in attempt is replacing the session
- * (`signing-in`) the check stands down as `superseded` instead, asking authn
- * nothing either: the attempt, not the refused session, decides what comes next.
+ * While unverified, the latch answers rejected without contacting authn,
+ * avoiding repeated refreshes and expiry notices. Signed-in sessions
+ * bypass it. During sign-in, checks return superseded without contacting
+ * authn so the new attempt decides the outcome.
  *
  * The shell is sent to the sign-in page (`hostRefusedHeldBearer`) only when
  * the held bearer has actually EXPIRED. A host also answers UNAUTHORIZED to
@@ -79,12 +75,9 @@ import { useAuthStore } from "@/stores/auth/auth-store";
  * cross-window revoke channel, which carries the scope
  * (`ingestCloudAuthorizationRevoked`), so it flags the bearer at once as well.
  *
- * Fixtures follow `auth-service-session-recovery-wake.test.ts`: a
- * `MockRunnerHost`, a `fetch` double keyed on the two authn routes (counted,
- * so "asks authn nothing" is a number rather than an absence), fake timers
- * with a CONTROLLED system time (the expiry decision reads `Date.now()`),
- * driven with `vi.advanceTimersByTimeAsync` and `vi.setSystemTime`, never a
- * `vi.waitFor` on a spy count.
+ * Count both authn routes and expiry deliveries to catch repeats. Expiry
+ * reads Date.now(), so drive fake time with vi.advanceTimersByTimeAsync
+ * and vi.setSystemTime instead of polling spy counts with vi.waitFor.
  */
 
 // The identity route `validateAuthTokenIdentity*` calls FIRST (see
@@ -115,10 +108,8 @@ class ScriptedStreamSocket implements StreamWebSocketLike {
   }
 }
 
-/** How many host refusals the "it used to come back every time" tests replay. */
 const HOST_REFUSALS = 10;
 
-/** The fake wall clock every test starts at. */
 const NOW_MS = Date.parse("2026-10-16T12:00:00.000Z");
 const MINUTE_MS = 60_000;
 
@@ -142,12 +133,9 @@ function jwtExpiringAt(expiresAtMs: number): string {
   return `${header}.${payload}.signature`;
 }
 
-/** Expired a minute before the fake `NOW_MS`. */
 const EXPIRED_TOKEN = jwtExpiringAt(NOW_MS - MINUTE_MS);
-/** Still valid at `NOW_MS`, and expires a few minutes later. */
 const EXPIRES_AT_MS = NOW_MS + 5 * MINUTE_MS;
 const SOON_EXPIRING_TOKEN = jwtExpiringAt(EXPIRES_AT_MS);
-/** A fake time at which `SOON_EXPIRING_TOKEN` has expired. */
 const PAST_EXPIRY_MS = EXPIRES_AT_MS + MINUTE_MS;
 /**
  * Still valid at `NOW_MS` for half an hour: the bearer a person signs in on
@@ -155,7 +143,6 @@ const PAST_EXPIRY_MS = EXPIRES_AT_MS + MINUTE_MS;
  */
 const LONG_LIVED_EXPIRES_AT_MS = NOW_MS + 30 * MINUTE_MS;
 const LONG_LIVED_TOKEN = jwtExpiringAt(LONG_LIVED_EXPIRES_AT_MS);
-/** A fake time at which `LONG_LIVED_TOKEN` has expired. */
 const LONG_LIVED_PAST_EXPIRY_MS = LONG_LIVED_EXPIRES_AT_MS + MINUTE_MS;
 
 type FetchHandler = (
@@ -379,7 +366,6 @@ function repeated(count: number, outcome: string): string[] {
   return Array.from({ length: count }, () => outcome);
 }
 
-/** Replays `count` unary host refusals of `credentials`. */
 async function refuseUnary(
   service: AuthService,
   credentials: OpenFrameBearerSource,
@@ -553,8 +539,6 @@ describe("AuthService - a host refusing the bearer of a session authn refused", 
       HOST_REFUSALS,
     );
 
-    // The fetch counts come first: this is where the bug showed, a validation
-    // and a re-spent refresh per refusal.
     expect(authn.validationCalls).toBe(validationAtVerdict);
     expect(authn.refreshCalls).toBe(refreshAtVerdict);
     expect(expiry.count()).toBe(1);
@@ -858,9 +842,7 @@ describe("AuthService - a host refusing the bearer of a session authn refused", 
 
     const outcomes = await refuseUnary(service, credentials, 5);
 
-    // The fetch counts first. Before the fix this validated, re-spent the
-    // refresh token, re-raised the expiry - and the demotion it ended in
-    // overwrote `signing-in`, taking the device-code screen away mid-attempt.
+    // Demotion here would dismiss the device-code screen mid-attempt.
     expect(authn.validationCalls).toBe(validationAtVerdict);
     expect(authn.refreshCalls).toBe(refreshAtVerdict);
     expect(expiry.count()).toBe(1);

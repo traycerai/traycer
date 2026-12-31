@@ -39,25 +39,14 @@ export function settleUnknownEpicTitleWrite(
 }
 
 /**
- * The tail both direct epic-title renames share: wait for the authority's
- * answer, run the caller's own committed work, and turn anything else into the
- * one toast.
- *
- * Extracted because the two call sites (the header tab strip and the mobile
- * epic header) held BYTE-IDENTICAL copies of this tail, and a copy is what let
- * the same defect be missed at both: when `waitForWriteCommand` became total
- * and started REJECTING on teardown, each site's fulfillment-only `.then` was
- * left turning that into an unhandled rejection. One tail means the next change
- * to the contract is answered once.
- *
- * The two sites are NOT collapsed further: their committed arms genuinely
- * differ (the mobile one owns analytics and a success toast that the strip
- * deliberately does not raise), which is exactly what `onCommitted` carries.
+ * Title surfaces share settlement. Each caller handles its own commit
+ * work through `onCommitted`, including mobile analytics and success toast.
+ * Report refusals, supersession and abandoned pool writes. Handle session
+ * replacement separately, ignore expired outcomes and rethrow other faults.
  */
 export function settleEpicTitleWrite(
   settled: Promise<CommandRecord<EpicWriteCommandIntent>>,
   options: {
-    /** Ran only for a committed answer - the caller's own cache/analytics work. */
     readonly onCommitted: () => void;
     /** `source` on the failure toast, so the report names the surface. */
     readonly source: string;
@@ -111,22 +100,10 @@ export function settleEpicTitleWrite(
 /**
  * Terminal handler for the DETACHED half of a direct epic-title rename.
  *
- * `onCommit` is declared void-returning, so both surfaces hand their async
- * commit straight to `void` - and everything that commit awaits BEFORE it
- * reaches `settleEpicTitleWrite` is outside that tail's reach. One awaited call
- * matters: `enqueueWriteCommand` runs through `callOrNullOnTeardown`, which
- * answers `null` for a disposed bridge and RETHROWS every real fault, exactly
- * so a decode failure or a worker that threw is not mistaken for a closed
- * session. Detached, that fault was an unhandled rejection and - the half the
- * person renaming actually experiences - a rename that silently did nothing,
- * on the one path here that raises no toast when every sibling arm does.
- *
- * Deliberately NOT modelled on this module's other export. `settleEpicTitleWrite`
- * rethrows a genuine settlement failure on purpose, and a test pins that: by
- * then the command is with an authority and the surface has already been told,
- * so swallowing it would hide a real fault. Here the write never got that far
- * and nothing has been reported, so the honest answer is the same failure toast
- * the sibling arms raise - a report, not a blanket catch.
+ * Callers do not await `onCommit`. The bridge returns null on teardown but
+ * rethrows worker and decode faults. Report detached failures here so the
+ * rename cannot fail silently. Session cancellation needs no toast. The
+ * separate settlement handler rethrows unexpected faults.
  */
 export function settleDetachedEpicTitleCommit(
   commit: Promise<void>,

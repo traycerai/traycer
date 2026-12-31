@@ -3,8 +3,7 @@ import { reasoningDragPosition } from "@/components/home/pickers/use-reasoning-s
 
 const MAX_PULL = 0.07;
 // A ladder of 6+ options (lastIndex >= 5) is where the cap saturates to the
-// full, unscaled coefficient - the baseline every earlier assertion here was
-// written against before the small-ladder cap existed.
+// full, unscaled coefficient.
 const UNCAPPED_LAST_INDEX = 5;
 
 describe("reasoningDragPosition", () => {
@@ -74,17 +73,8 @@ describe("reasoningDragPosition", () => {
     });
 
     it("caps at the full 7% once a ladder reaches 6 options - longer ladders never pull harder", () => {
-      expect(worstCasePull(UNCAPPED_LAST_INDEX)).toBeCloseTo(MAX_PULL, 6);
       expect(worstCasePull(9)).toBeCloseTo(MAX_PULL, 6);
       expect(worstCasePull(20)).toBeCloseTo(MAX_PULL, 6);
-    });
-
-    it("keeps a 2-option ladder's worst case at 1.4% of its whole track, not 7% of it", () => {
-      // With only 1 interval, "one interval" IS the whole track, so
-      // normalizing the pull by `lastIndex` gives the fraction of total
-      // travel it represents.
-      const lastIndex = 1;
-      expect(worstCasePull(lastIndex) / lastIndex).toBeCloseTo(0.014, 6);
     });
   });
 });

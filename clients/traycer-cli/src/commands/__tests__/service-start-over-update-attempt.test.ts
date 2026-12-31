@@ -19,26 +19,10 @@ import {
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
 
-// `traycer host service start`
-// (`commands/service-start.ts:125-133`) takes its segment under admission
-// `service-maintenance`. The shared contender's `dispositionFor`
-// (`clients/shared/host-update/contender.ts:1252-1271`) REFUSES that
-// admission on ANY nonterminal attempt record - unlike
-// `supervisor-relaunch-maintenance` and `lifecycle-teardown-maintenance`,
-// nothing upgrades it for a parked/interrupted record whose own next act is
-// exactly this command's start. So in exactly the same states - a parked
-// `waiting-for-work`, a MATCHING `waiting-to-activate`, or an interrupted
-// `restarting`/`active`/`activate` record with no live holder, host down
-// after a teardown - the terminal's explicit `host service start` refuses
-// with `E_HOST_UPDATE_ATTEMPT_ACTIVE` for as long as the record stands. That same remedy
-// fixed `host ensure`'s equivalent branch by starting it under the
-// supervisor-relaunch admission (`withCliSupervisorRelaunchSegment`); `host
-// service start` still refuses.
-//
-// This suite drives `buildServiceStartCommand` end to end with the REAL
-// outer update-attempt lock and the REAL shared contender, and writes a
-// genuine attempt record to disk so the contention this bug is about is
-// real, not mocked away.
+// `host service start` uses supervisor-relaunch admission. It can start
+// over `waiting-for-work`, a matching `waiting-to-activate`, or an
+// interrupted attempt whose next action allows that start. Exercise the
+// real outer lock and shared contender against attempt records on disk.
 //
 // HOME is redirected to a private temp dir BEFORE anything reads it (in
 // addition to `vitest.setup.ts`'s file-wide isolation): `store/paths` binds
@@ -372,8 +356,7 @@ const RECORD_CASES: readonly RecordCase[] = [
       },
     }),
   },
-  // The updater died between its pre-swap stop and `applying` (RCA
-  // forced-host-update-stuck-restart, 2026-10-09): the record is
+  // The updater died after its pre-swap stop, before `applying`. The record is
   // pre-placement, unheld, and has not been written for longer than
   // `RECOMMENDED_ATTEMPT_STALENESS_MS`, so it is interrupted and the start
   // brings up the INSTALLED bytes beside it.
@@ -508,9 +491,6 @@ describe("buildServiceStartCommand - the explicit start, over a standing update-
   // Control: a `waiting-to-activate` whose claim generation does NOT match
   // the install record must stay refused - the exemption is the
   // disposition's own identity check, not a blanket bypass for any park.
-  // Refused today for an unrelated reason (`service-maintenance` refuses
-  // every nonterminal record outright), and must stay refused once the fix
-  // adopts the supervisor-relaunch admission, for the real reason this time.
   it("control: a waiting-to-activate record with a MISMATCHED claim generation stays refused, and start is never called", async () => {
     const hostHomeDirPath = await freshHome();
     const installRecord = sampleInstallRecord(INSTALLED_VERSION);

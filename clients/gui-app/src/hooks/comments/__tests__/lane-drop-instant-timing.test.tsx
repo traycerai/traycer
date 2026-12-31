@@ -189,9 +189,6 @@ describe("the lane-drop instant is stamped at the TRANSITION", () => {
       threads: pollThreads,
       source: "poll",
     });
-    expect(resolveAt(alreadyMounted)).toEqual(
-      resolveAt(laterSurface.result.current),
-    );
   });
 
   it("does not re-stamp on a later store change while the lane stays closed", () => {

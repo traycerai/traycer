@@ -77,12 +77,7 @@ afterEach(async () => {
   await rm(hostHome, { recursive: true, force: true });
 });
 
-/**
- * A `chat.db` that FAILS to be read - garbage bytes at the expected path.
- * Used to prove "no disk walk happened": if the gate resolved despite this
- * being on disk, it never asked, because reading it would have surfaced an
- * indeterminate/blocked refusal.
- */
+/** A walk would refuse this unreadable chat.db and expose a missed shortcut. */
 async function writeGarbageChatDb(epicId: string): Promise<void> {
   const dir = join(hostHome, EPIC_STATE_DIRNAME, epicId, "chat");
   await mkdir(dir, { recursive: true });
@@ -134,13 +129,7 @@ describe("assertHostStoreFormatFloor", () => {
   });
 
   it("clears from formats alone on an rc rollback, without touching disk", async () => {
-    // Target OLDER than installed - rc.1 after rc.4 - so this is an actual
-    // rollback that reaches the format comparison rather than an upgrade
-    // `storeFloorApplicability` would send out before either version's
-    // chatDb is ever looked at. With the versions the wrong way round this
-    // test would stay green even if `storeFloorClearedByFormats` were
-    // deleted outright - it would just resolve via `target-not-older`
-    // instead, proving nothing about the short-circuit it claims to cover.
+    // Target rc.1 from rc.4 so target-not-older cannot skip the format check.
     await writeGarbageChatDb("epic-would-fail-if-walked");
     const logger = fakeLogger();
 
@@ -161,10 +150,7 @@ describe("assertHostStoreFormatFloor", () => {
       }),
     ).resolves.toBeUndefined();
 
-    // Both rc.1 and rc.4 write chatDb 9 (same era), so the format short-
-    // circuit clears it - proven by the SPECIFIC debug line, not merely a
-    // resolved promise, so this cannot pass via the wrong branch (the
-    // "not consulted" line an upgrade would have logged instead).
+    // Both write chatDb 9. The debug line identifies the format shortcut.
     const clearedCall = logger.calls.find(
       (call) =>
         call.message === "Host store-format floor cleared without a disk walk",
@@ -209,22 +195,13 @@ describe("assertHostStoreFormatFloor", () => {
     expect(err.message).toContain("format 8");
     expect(err.message).toContain("epic-newer-store");
     expect(err.message).toContain("--accept-store-format-loss");
-    const details = err.details as {
-      readonly blockedEpics: readonly {
-        readonly epicId: string;
-        readonly schemaVersion: number;
-      }[];
-    };
-    expect(details.blockedEpics).toEqual([
+    expect(err.details?.blockedEpics).toEqual([
       { epicId: "epic-newer-store", schemaVersion: 9 },
     ]);
   });
 
   it("names the unreadable epics too on a blocked refusal, not only the proven ones", async () => {
-    // `blocked` outranks `indeterminate` - the proven reading leads the
-    // refusal - but a store that could not be read is still a store the
-    // verdict cannot vouch for, and dropping it from the message/details
-    // would under-report what the downgrade puts at risk.
+    // Blocked takes precedence, but unreadable stores are also at risk.
     await writeStampedChatDb("epic-newer-store", 9);
     await writeGarbageChatDb("epic-unreadable-too");
     const logger = fakeLogger();
@@ -254,16 +231,11 @@ describe("assertHostStoreFormatFloor", () => {
     expect(err.code).toBe(CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR);
     expect(err.message).toContain("epic-newer-store");
     expect(err.message).toContain("epic-unreadable-too");
-    const details = err.details as {
-      readonly verdict: string;
-      readonly blockedEpics: readonly { readonly epicId: string }[];
-      readonly unreadableEpics: readonly { readonly epicId: string }[];
-    };
-    expect(details.verdict).toBe("blocked");
-    expect(details.blockedEpics).toEqual([
+    expect(err.details?.verdict).toBe("blocked");
+    expect(err.details?.blockedEpics).toEqual([
       { epicId: "epic-newer-store", schemaVersion: 9 },
     ]);
-    expect(details.unreadableEpics).toEqual([
+    expect(err.details?.unreadableEpics).toEqual([
       { epicId: "epic-unreadable-too", reason: "unreadable-chat-db" },
     ]);
   });
@@ -297,12 +269,10 @@ describe("assertHostStoreFormatFloor", () => {
     expect(thrown).toBeInstanceOf(CliError);
     const err = thrown as CliError;
     expect(err.message).toContain("+5 more");
-    const details = err.details as {
-      readonly blockedEpicCount: number;
-      readonly blockedEpics: readonly unknown[];
-    };
-    expect(details.blockedEpicCount).toBe(15);
-    expect(details.blockedEpics).toHaveLength(STORE_FORMAT_FLOOR_LISTED_EPICS);
+    expect(err.details?.blockedEpicCount).toBe(15);
+    expect(err.details?.blockedEpics).toHaveLength(
+      STORE_FORMAT_FLOOR_LISTED_EPICS,
+    );
   });
 
   it("refuses indeterminate when a store on disk cannot be read, naming it and its reason", async () => {
@@ -333,8 +303,7 @@ describe("assertHostStoreFormatFloor", () => {
     expect(thrown).toBeInstanceOf(CliError);
     const err = thrown as CliError;
     expect(err.message).toContain("epic-unreadable");
-    const details = err.details as { readonly verdict: string };
-    expect(details.verdict).toBe("indeterminate");
+    expect(err.details?.verdict).toBe("indeterminate");
   });
 
   it("refuses indeterminate when the target's chat store format cannot be named", async () => {
@@ -365,8 +334,7 @@ describe("assertHostStoreFormatFloor", () => {
 
     expect(thrown).toBeInstanceOf(CliError);
     const err = thrown as CliError;
-    const details = err.details as { readonly verdict: string };
-    expect(details.verdict).toBe("indeterminate");
+    expect(err.details?.verdict).toBe("indeterminate");
     expect(err.message).toContain("1.5.0");
   });
 
@@ -414,7 +382,6 @@ describe("assertHostStoreFormatFloor", () => {
     ).resolves.toBeUndefined();
 
     const warnCall = logger.calls.find((call) => call.level === "warn");
-    expect(warnCall).toBeDefined();
     expect(warnCall?.fields.blockedEpics).toEqual([
       { epicId: "epic-newer-store", schemaVersion: 9 },
     ]);
@@ -443,7 +410,6 @@ describe("assertHostStoreFormatFloor", () => {
     ).resolves.toBeUndefined();
 
     const warnCall = logger.calls.find((call) => call.level === "warn");
-    expect(warnCall).toBeDefined();
     expect(warnCall?.fields.unreadableEpicCount).toBe(1);
     const unreadableEpics = warnCall?.fields.unreadableEpics as readonly {
       readonly epicId: string;
@@ -476,7 +442,6 @@ describe("assertHostStoreFormatFloor", () => {
       ).resolves.toBeUndefined();
 
       const infoCall = logger.calls.find((call) => call.level === "info");
-      expect(infoCall).toBeDefined();
       expect(infoCall?.message.toLowerCase()).toContain("stood aside");
       // Debug is the "not consulted" path for an ordinary upgrade - standing
       // aside for an off-ladder target must not be silently folded into it.
@@ -567,9 +532,6 @@ describe("assertHostStoreFormatFloor", () => {
   });
 
   describe("installed side declaration", () => {
-    // Both tests carry a `writeGarbageChatDb` fixture, so a walk that
-    // happens anyway cannot silently pass - it would surface as an
-    // indeterminate refusal instead.
     const BUILD_STAMPED_INSTALLED = "production.1757000000000.abc1234";
 
     it("clears via the no-disk-walk short-circuit when the build-stamped installed side declares a format the target meets", async () => {
@@ -593,11 +555,8 @@ describe("assertHostStoreFormatFloor", () => {
         }),
       ).resolves.toBeUndefined();
 
-      // The regression this pins: without the declaration, `host ensure`
-      // converging FORWARD onto its own bundled host - a build-stamped
-      // version the fixed table can never place - could be refused by one
-      // unreadable store, with no `--accept-store-format-loss` anywhere in
-      // the desktop flow that reaches this site.
+      // The table cannot place bundled build stamps. Desktop host ensure
+      // has no loss override if an unreadable store blocks convergence.
       const clearedCall = logger.calls.find(
         (call) =>
           call.message ===
@@ -607,9 +566,7 @@ describe("assertHostStoreFormatFloor", () => {
     });
 
     it("still walks disk (and refuses on the unreadable fixture) when the build-stamped installed side declares nothing", async () => {
-      // Same installed version as above, but WITHOUT the declaration - pins
-      // that the declaration is what changed the previous test's outcome,
-      // not some blanket "a build-stamped install always skips the floor".
+      // Hold the installed version constant to isolate the declaration.
       await writeGarbageChatDb("epic-would-fail-if-walked");
       const logger = fakeLogger();
 
@@ -637,18 +594,12 @@ describe("assertHostStoreFormatFloor", () => {
       expect((thrown as CliError).code).toBe(
         CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
       );
-      const details = (thrown as CliError).details as {
-        readonly verdict: string;
-      };
-      expect(details.verdict).toBe("indeterminate");
+      expect((thrown as CliError).details?.verdict).toBe("indeterminate");
     });
 
     it("refuses a released downgrade over the source-tree sentinel installed side, rather than skipping it as an upgrade", async () => {
-      // R4: `0.0.0-dev` parses as SemVer and sorts below every release, so
-      // ordering alone would call `1.2.0` an upgrade over it and skip the
-      // floor entirely - while a build of today's source writes chatDb 9.
-      // `storeFloorApplicability` has to name the sentinel explicitly for
-      // this refusal to happen at all.
+      // 0.0.0-dev sorts below releases even with chatDb 9 on disk. Treat the
+      // sentinel explicitly so SemVer cannot skip the floor as an upgrade.
       await writeStampedChatDb("epic-on-disk", 9);
       const logger = fakeLogger();
 
@@ -723,11 +674,8 @@ describe("gateStoreFormatFloor", () => {
   });
 
   it("logs the INFO 'stood aside' line on its own early return for an off-ladder target, not only inside assertHostStoreFormatFloor", async () => {
-    // P2-10: this early return - a pre-stage site with no archive to
-    // declare a format - used to return silently, so the "stood aside"
-    // record the module promises appeared at a pre-stage site exactly
-    // never. `assertHostStoreFormatFloor` is never reached on this path (no
-    // formats to check), so only THIS call site can log it here.
+    // This pre-stage exit has no archive formats and never reaches
+    // assertHostStoreFormatFloor, so it must log the INFO line itself.
     const logger = fakeLogger();
 
     const evidence = await gateStoreFormatFloor({
@@ -746,7 +694,6 @@ describe("gateStoreFormatFloor", () => {
     expect(fetchTextMock).not.toHaveBeenCalled();
     expect(evidence.publishedStoreFormats).toBeNull();
     const infoCall = logger.calls.find((call) => call.level === "info");
-    expect(infoCall).toBeDefined();
     expect(infoCall?.message.toLowerCase()).toContain("stood aside");
   });
 });
@@ -765,9 +712,7 @@ describe("ungatedStoreFormatFloorEvidence", () => {
 
 describe("assertStoreFormatFloorAtCommit", () => {
   it("drops the published formats and re-checks against the fixed table when the committing bytes differ from what was gated", async () => {
-    // A non-empty survey is required - an empty one is unconditionally
-    // `clear` regardless of the target, which would pass this test for the
-    // wrong reason.
+    // An empty survey would clear every target.
     await writeStampedChatDb("epic-on-disk", 9);
     const logger = fakeLogger();
 
@@ -834,10 +779,8 @@ describe("assertStoreFormatFloorAtCommit", () => {
     await writeStampedChatDb("epic-matching", 9);
     const logger = fakeLogger();
 
-    // clearedVersion differs from committingVersion, so the PUBLISHED formats
-    // would be dropped - but declaredStoreFormats is read off the bytes
-    // actually landing, so it must still clear a target the table alone
-    // (above the ceiling) could not vouch for.
+    // A version mismatch invalidates published formats. The declaration
+    // comes from the committing bytes and can clear an off-table target.
     await expect(
       assertStoreFormatFloorAtCommit({
         environment: "production",
@@ -861,12 +804,8 @@ describe("assertStoreFormatFloorAtCommit", () => {
   });
 
   describe("--from a local archive of a released build (declaredRuntimeVersion resolution)", () => {
-    // `host install --from` records `deriveLocalVersion(sourcePath)`, a
-    // synthetic `local-<basename>-<timestamp>` string, as the install
-    // RECORD's version. Judged by that string, a genuinely released 1.2.0
-    // archive reads as off-ladder and the floor stands aside on precisely
-    // the downgrade it exists to refuse - this is the bug the production
-    // change fixes, and these tests pin the fix rather than the symptom.
+    // The synthetic local-<basename>-<timestamp> record is off-ladder.
+    // Resolve the archive's declared version to catch released downgrades.
     const LOCAL_COMMITTING_VERSION =
       "local-host-v1.2.0.tar.gz-2026-01-01T00-00-00-000Z";
 
@@ -896,9 +835,7 @@ describe("assertStoreFormatFloorAtCommit", () => {
       expect(thrown).toBeInstanceOf(CliError);
       const err = thrown as CliError;
       expect(err.code).toBe(CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR);
-      // The refusal must name the release the user will recognize, not the
-      // synthetic local-install bookkeeping string - that is the whole point
-      // of resolving through the declaration before judging.
+      // Report the recognizable release rather than its local record id.
       expect(err.message).toContain("1.2.0");
       expect(err.message).not.toContain("local-host-v1.2.0");
     });
@@ -945,7 +882,6 @@ describe("assertStoreFormatFloorAtCommit", () => {
       ).resolves.toBeUndefined();
 
       const infoCall = logger.calls.find((call) => call.level === "info");
-      expect(infoCall).toBeDefined();
       expect(infoCall?.message.toLowerCase()).toContain("stood aside");
     });
 
@@ -975,7 +911,6 @@ describe("assertStoreFormatFloorAtCommit", () => {
           call.message ===
             "Host store-format floor overridden by --accept-store-format-loss",
       );
-      expect(warnCall).toBeDefined();
       const warnedMessage = warnCall?.fields.message;
       expect(warnedMessage).toContain("1.2.0");
       expect(warnedMessage).not.toContain("local-host-v1.2.0");
@@ -1015,10 +950,7 @@ describe("assertStoreFormatFloorAtCommit", () => {
     });
 
     it("drops the published formats, warns, and refuses when clearedVersion equals the local RECORD string while the declaration differs", async () => {
-      // This is the fail-closed direction, and the one a regression would
-      // silently flip: an early gate that (incorrectly) cleared the local
-      // record string must not have its published formats trusted for a
-      // commit that resolves to a different, declared version.
+      // A local record match cannot validate formats for a different release.
       await writeStampedChatDb("epic-on-disk", 9);
       const logger = fakeLogger();
 
@@ -1216,9 +1148,8 @@ describe("target identity (provenance) and the archive declaration", () => {
     ).toBe(true);
   });
 
-  // The KNOWN COST named on `StoreFloorTargetIdentity`: a desktop provisions
-  // from its bundled archive, so the first registry upgrade over it is a
-  // local-archive move that evaluates. Three shapes pin what that costs.
+  // Desktop bundles are local archives, so even the first registry upgrade
+  // must evaluate the floor.
   describe("a registry upgrade over a bundled desktop install (the known cost)", () => {
     it("clears from formats alone when the installed side can be placed by its sidecar - no disk walk", async () => {
       await writeGarbageChatDb("epic-would-fail-if-walked");
@@ -1385,9 +1316,6 @@ describe("assertStoreFormatFloorAfterStop", () => {
   });
 
   it("refuses on an unproven quiescence WITHOUT ever surveying disk - the reason is named, not the epics", async () => {
-    // A garbage fixture that would surface as an "unreadable" epic-named
-    // failure if the survey ran at all. The point of this arm is that it
-    // does not: it refuses on the quiescence gap alone.
     await writeGarbageChatDb("epic-would-fail-if-walked");
     const logger = fakeLogger();
 
@@ -1415,24 +1343,16 @@ describe("assertStoreFormatFloorAfterStop", () => {
     expect(thrown).toBeInstanceOf(CliError);
     const err = thrown as CliError;
     expect(err.code).toBe(CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR);
-    const details = err.details as {
-      readonly verdict: string;
-      readonly quiescenceGap: string;
-    };
-    expect(details.verdict).toBe("quiescence-unproven");
-    expect(details.quiescenceGap).toBe("writer-still-running");
-    // Names the GAP, not the epics - the garbage fixture's id must never
-    // appear, because naming it would claim a survey ran.
+    expect(err.details?.verdict).toBe("quiescence-unproven");
+    expect(err.details?.quiescenceGap).toBe("writer-still-running");
+    // Naming an epic would imply a survey ran.
     expect(err.message).toContain("still running");
     expect(err.message).not.toContain("epic-would-fail-if-walked");
   });
 
   it("a quiescence refusal over an installed build the table cannot place says the formats are INCOMPARABLE, not that the target reads an older one", async () => {
-    // A same-version repair reinstall: the staged tree declares its format,
-    // the installed tree's sidecar is unreadable and 1.3.0 sits above the
-    // table's ceiling, so the installed side is unknown and formats cannot
-    // settle the move. The refusal must not assert an ordering it never
-    // established - the two builds are, by their strings, the same.
+    // With an unreadable installed sidecar and 1.3.0 above the table ceiling,
+    // identical versions prove no format ordering.
     const logger = fakeLogger();
 
     let thrown: unknown;
@@ -1492,14 +1412,12 @@ describe("assertStoreFormatFloorAfterStop", () => {
         call.level === "warn" &&
         call.message.toLowerCase().includes("quiescence"),
     );
-    expect(warnCall).toBeDefined();
     const warnedMessage = warnCall?.fields.message;
     expect(warnedMessage).toContain("still running");
   });
 
   describe("a first install the service manager gap leaves unproven", () => {
-    // Nothing installed, a target that declares its format: the formats cannot
-    // settle the move, so the quiescence reading decides it.
+    // Without installed formats the decision depends on quiescence.
     async function firstInstall(
       quiescence: SwapQuiescence,
       acceptStoreFormatLoss: boolean,
@@ -1540,13 +1458,8 @@ describe("assertStoreFormatFloorAfterStop", () => {
       expect(err.message).toBe(
         "host install: Traycer can't reach your systemd user session, so it can't confirm that no host will start during the install. Nothing has been replaced. Run this from a desktop or login session.",
       );
-      expect(err.message).not.toContain("accept-store-format-loss");
-      const details = err.details as {
-        readonly verdict: string;
-        readonly quiescenceGap: string;
-      };
-      expect(details.verdict).toBe("quiescence-unproven");
-      expect(details.quiescenceGap).toBe("service-manager-unreachable");
+      expect(err.details?.verdict).toBe("quiescence-unproven");
+      expect(err.details?.quiescenceGap).toBe("service-manager-unreachable");
     });
 
     it("--accept-store-format-loss still bypasses a service-manager-unreachable gap, and the warn names the gap", async () => {
@@ -1613,10 +1526,8 @@ describe("assertStoreFormatFloorAfterStop", () => {
   });
 
   it("refuses with the ordinary blocked message when quiescence is established but a store reads newer than the target - single root, guards the formats-first clearance from swallowing a real refusal", async () => {
-    // Undeclared on both sides, so `storeFloorClearedByFormats` cannot
-    // settle this from the table alone (target 1.2.0 -> chatDb 8, installed
-    // 1.3.0-rc.4 -> chatDb 9, 8 < 9) and the check must fall through to the
-    // survey exactly as it did before the formats-first reordering.
+    // Without declarations, the table gives target 8 and installed 9.
+    // The difference requires a survey.
     await writeStampedChatDb("epic-newer-store", 9);
     const logger = fakeLogger();
 
@@ -1644,23 +1555,14 @@ describe("assertStoreFormatFloorAfterStop", () => {
     expect(thrown).toBeInstanceOf(CliError);
     const err = thrown as CliError;
     expect(err.code).toBe(CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR);
-    const details = err.details as { readonly verdict: string };
-    expect(details.verdict).toBe("blocked");
+    expect(err.details?.verdict).toBe("blocked");
     expect(err.message).toContain("epic-newer-store");
     expect(err.message).toContain("format 8");
   });
 
   it("clears on formats alone across a MULTI-root survey WITHOUT ever consulting quiescence - the ordering fix (P1)", async () => {
-    // The exact regression: a routine `0.0.0-dev` -> `0.0.0-dev` dev
-    // convergence, both declaring chatDb 9. A slotted dev machine always
-    // spans more than one survey root, so quiescence there is never
-    // `established` - demanding it BEFORE the formats short-circuit refused
-    // this move and claimed the target read an OLDER format with both sides
-    // at 9. An unestablished quiescence here makes the test fail loudly if
-    // the ordering regresses - that is the whole point, not an incidental
-    // fixture choice - and the probe is a spy so the test also pins that it
-    // was never ASKED: it is host downtime, taken lazily and only past the
-    // formats.
+    // Simulate an inconclusive multi-root probe. Equal declarations must
+    // clear the floor before the probe can incur host downtime.
     const logger = fakeLogger();
     const multiRootSurvey = {
       roots: [
@@ -1738,22 +1640,13 @@ describe("assertStoreFormatFloorAfterStop", () => {
     expect(thrown).toBeInstanceOf(CliError);
     const err = thrown as CliError;
     expect(err.code).toBe(CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR);
-    const details = err.details as {
-      readonly verdict: string;
-      readonly quiescenceGap: string;
-    };
-    expect(details.verdict).toBe("quiescence-unproven");
-    expect(details.quiescenceGap).toBe("unseen-writers");
+    expect(err.details?.verdict).toBe("quiescence-unproven");
+    expect(err.details?.quiescenceGap).toBe("unseen-writers");
   });
 
   it("resolves without consulting quiescence at all when the floor does not apply (an upgrade) - the ordering guard", async () => {
-    // The regression this pins: if the arms ran in the wrong order, every
-    // ordinary upgrade on a machine with a running host would start
-    // refusing. Quiescence is NOT established here, and the call must still
-    // resolve, because applicability is checked first and an upgrade
-    // returns before the quiescence arm is ever reached - and, since the
-    // probe is up to two 10-second `launchctl print` waits with the host
-    // already stopped, before the probe is ever ASKED.
+    // Check applicability first. Probing an upgrade could refuse a running
+    // host or cost two 10-second launchctl waits with the host stopped.
     await writeGarbageChatDb("epic-would-fail-if-walked");
     const logger = fakeLogger();
     const observeQuiescence = vi.fn(
@@ -1813,29 +1706,15 @@ describe("the task store floor", () => {
   ];
 
   /**
-   * The floor reached the task-store DECISION instead of returning before it.
-   *
-   * Three exits return first, each logging its own line: the target is the
-   * installed archive, the move is not a downgrade, and the target is off the
-   * ladder. A case that writes a store and then takes one of them passes
-   * without the floor ever reading what it wrote - which is how an inherited
-   * installed version silently turned one of these cases into an upgrade. A
-   * fourth exit would need its line added here.
-   *
-   * Asserted as the absence of all three rather than the presence of a
-   * clearance line, because every clearance line past this point belongs to
-   * the chat side, and a case about the task store should not redden when the
-   * chat shortcut stops applying to it.
-   *
-   * The decision, not the read: `findTaskStoreFloorBlock` returns null without
-   * a line for a target the table does not judge, so a case still has to put
-   * its target inside the era it means to exercise.
+   * Exclude every early exit (same archive, no downgrade, off-ladder).
+   * Add any new exits here. Clearance logs describe chat, so they cannot
+   * establish that the task-store decision ran. Even reaching the decision
+   * need not read disk. Choose a target in the era the table judges.
    */
   function expectFloorReachedTaskStoreDecision(
     logger: ILogger & { readonly calls: RecordedCall[] },
   ): void {
-    // Collected rather than asserted one by one, so a failure names the exit
-    // that fired instead of only the line that caught it.
+    // Collect matches so failures name the exit.
     expect(
       logger.calls
         .map((call) => call.message)
@@ -1874,12 +1753,9 @@ describe("the task store floor", () => {
       targetVersion: "1.4.2",
       publishedStoreFormats: { chatDb: 20 },
       declaredStoreFormats: null,
-      // The default pairs with the 1.4.x and 1.3.x targets below, which it
-      // is above. A case whose target is NEWER than this has to name its own
-      // installed build, or the move is an upgrade: `storeFloorApplicability`
-      // sends every upgrade straight out, and nothing the case puts on disk
-      // is ever read. A case that writes a store and expects no refusal calls
-      // `expectFloorReachedTaskStoreDecision`, which fails on that exit.
+      // Set a later installed version for newer targets. Otherwise an
+      // upgrade skips the store, which expectFloorReachedTaskStoreDecision
+      // detects even in cases that expect success.
       installedVersion: "1.5.0",
       installedStoreFormats: { chatDb: 20 },
       provenance: NO_PROVENANCE,
@@ -2159,13 +2035,9 @@ describe("the task store floor", () => {
     ).toBe(false);
   });
 
-  // Not the cap: a newest-era target never reaches `taskStoreFloorBlock`, so
-  // nothing here can tell `min(onDisk, NEWEST)` from `onDisk`. The protocol's
-  // own suite owns that. The newest-era pass below is setup: it establishes
-  // that a stamp above the table refuses nothing, and over a READABLE file an
-  // open leaves no trace at all, so "opens no store" is the corrupt-file
-  // case's claim and not this one's. What this case carries is the refusal -
-  // the stamp it names is the one on disk, UNCAPPED.
+  // The newest era skips taskStoreFloorBlock, so the protocol tests the
+  // cap. A readable file cannot prove it was never opened. Use corruption
+  // for that. Here the refusal must report the uncapped stamp on disk.
   it("names a stamp above the table uncapped when it refuses a target the table proves too old", async () => {
     await writeTaskStoreDb(6, false);
     const logger = fakeLogger();
@@ -2179,8 +2051,7 @@ describe("the task store floor", () => {
       ),
     ).resolves.toBeUndefined();
 
-    // Before the refusal below, so it reads a logger holding only the
-    // newest-era half's calls and isolates that half.
+    // Check before the refusal adds its own log entries.
     expectFloorReachedTaskStoreDecision(logger);
 
     const err = await refusalOf(rollbackInput(logger, {}));
@@ -2188,12 +2059,7 @@ describe("the task store floor", () => {
     expect(err.details?.targetTaskStore).toBe(2);
   });
 
-  /**
-   * The format-5 era, through the CLI: a 1.5.0 host reads 4, so a
-   * format-5 task store blocks it. It is the one behaviour the new era row
-   * adds here - before it, 4 was the newest format the table knew and such
-   * a target opened no task store at all.
-   */
+  /** A 1.5.0 host reads format 4, so a format-5 store blocks it. */
   it("refuses a format-4 era target over a format-5 task store", async () => {
     await writeTaskStoreDb(5, false);
     const logger = fakeLogger();

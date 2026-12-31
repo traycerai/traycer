@@ -45,7 +45,6 @@ export type RoutingSaveStatus =
       readonly onMatch: RoutingSaveOutcome;
     };
 
-/** One write and the policy it sends. */
 interface QueuedWrite {
   readonly policy: FallbackPolicy;
   readonly write: RoutingWrite;

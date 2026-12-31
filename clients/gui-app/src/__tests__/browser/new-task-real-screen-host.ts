@@ -45,27 +45,11 @@ import {
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 /**
- * The host side of a new task's first moments on the Start Page fixture
- * (`?ack=held`), released by the spec one step at a time:
- *
- * - `acknowledge()` answers the held `epic.create`. The host registers the
- *   task's session with no snapshot yet just before it answers, as a host that
- *   opened the task would;
- * - `grantOwnership()` answers the desktop ownership claim the placed tab
- *   sends to the main process. Every claim is recorded (`claimsFor`) and every
- *   other task's is answered at once; the reserved task's is held, so until it
- *   is granted the app's session controller acquires nothing, and once it is
- *   it adopts the warm handle. It refuses to grant a claim that has not
- *   arrived, so an early claim cannot be answered ahead of its time;
- * - `deliverSnapshot()` delivers the first snapshot: the bot the create named,
- *   and no artifacts, or with `&artifact=1` one spec, `SNAPSHOT_ARTIFACT_ID`.
- *   Under `&holdBot=1` the snapshot comes without the bot's record, which the
- *   spec delivers apart (`window.__newTaskChat.deliverBotRecord`);
- *
- * The bot's chat is the spec's too (`window.__newTaskChat`).
- *
- * Nothing else about the task is answered, so until the grant the tab has no
- * session handle.
+ * With `?ack=held`, acknowledge the create to register a warm session
+ * before answering. Only the reserved task waits for ownership. Grant its
+ * claim once it arrives so the tab can adopt the handle, then deliver the
+ * snapshot. `&artifact=1` includes a spec. `&holdBot=1` defers the bot
+ * record to `deliverBotRecord` after the task snapshot.
  */
 export interface NewTaskRealScreenApi {
   /** The ids the held `epic.create` named, once it reached the host. */

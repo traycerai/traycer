@@ -361,8 +361,6 @@ export function CanvasBoardFrame({
   }, []);
   useEffect(() => events?.onReloadable?.(path, reload), [events, path, reload]);
   const connectionAway = useMaybeEpicStore(isConnectionAway, false);
-  // Whether the connection was away since the board was last loaded again for
-  // that.
   const hadBreak = useRef(false);
   useEffect(() => {
     bridgeRef.current?.setConnectionAway(connectionAway);

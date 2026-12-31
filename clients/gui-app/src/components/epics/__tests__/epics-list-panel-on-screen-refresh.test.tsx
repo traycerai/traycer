@@ -142,10 +142,7 @@ function clockFromNow(): (ms: number) => Promise<void> {
 
 /** A promise the test resolves when it calls `open`. */
 function gate(): { readonly opened: Promise<void>; readonly open: () => void } {
-  let open: () => void = () => undefined;
-  const opened = new Promise<void>((resolve) => {
-    open = resolve;
-  });
+  const { promise: opened, resolve: open } = Promise.withResolvers<void>();
   return { opened, open };
 }
 

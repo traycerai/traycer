@@ -27,10 +27,7 @@ import { useHostOptions } from "@/components/settings/host-scope/use-host-option
  * list by another name, so `listsFailed` says so and `retryLists` asks for the
  * sandbox list again.
  *
- * Wired through the real `useHostOptions`, with the three list hooks mocked at
- * their boundary, so a regression in the WIRING fails here and not only in the
- * pure predicate (`sandboxSummariesUnread`, covered in
- * `use-host-scope-status.test.ts`).
+ * Run useHostOptions against mocked lists to cover the hook wiring.
  */
 
 interface QueryStub<Data> {

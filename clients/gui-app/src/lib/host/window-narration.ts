@@ -20,21 +20,16 @@ import {
  * WHAT THE WINDOW NARRATOR SAYS, as a pure function of the authority's
  * projection (status narration).
  *
- * Exactly one narrator per scope: this module owns the WINDOW scope, and the
- * window scope owns exactly two facts - "nothing can serve this window" and
- * "nothing has served it yet". Everything else (a single host dying while
- * others work, a switch, a probe) is narrated at the surface or tile that owns
- * it and must never reach here.
+ * Narrate window-wide blockers, including cold start, no usable host,
+ * a stalled local record and door states. Leave individual host failures,
+ * switches and probes to the affected tile or surface.
  *
- * Deliberately hook-free and store-free. The whole verdict is a function of
- * four authority values plus one per-window latch, so it is decided here and
- * tested here; `use-window-narration.ts` only supplies the inputs. Keeping the
- * derivation out of React is what lets the variant precedence below be pinned
- * directly rather than through a rendered surface.
+ * `use-window-narration.ts` supplies the inputs. Keeping precedence
+ * independent of hooks and stores lets tests exercise it directly.
  */
 
 /**
- * Which of the two window-scope facts is being narrated.
+ * Reasons for window narration.
  *
  * - `no-usable-host` - the authority's ∅ verdict: it derived no effective host
  *   at all. Reachable at any point in a window's life, including long after
@@ -158,7 +153,7 @@ export function ownDoorCover(
 }
 
 /**
- * The three variants, and the actions each may offer.
+ * Window variants and their available actions.
  *
  * `update-host` carries the lease's own structured detail rather than a
  * message string: it is the SAME `SelectionIncompatibility` the compat probe
@@ -437,12 +432,9 @@ export function findLease(
  *
  * Ordered, total, and deterministic:
  *
- *  1. The TARGET host is dead because it is incompatible -> `update-host` on
- *     it. Target-first so the card names the machine the user was actually
- *     trying to use, rather than whichever incompatible row sorts first.
- *  2. Some OTHER lease is dead because it is incompatible -> `update-host` on
- *     it. Reached when the target is fine-but-unusable for another reason
- *     while an incompatible host is the recoverable one.
+ *  1. Prefer an incompatible target so the card names the host the user
+ *     chose. Its details determine whether to update the client or host.
+ *  2. Otherwise use the first incompatible lease, if any.
  *  3. Otherwise -> `offline`, the retryable arm. An empty lease list lands
  *     here too.
  */
@@ -725,71 +717,22 @@ export function deriveWindowNarration(
   if (!input.attached) return { kind: "silent" };
   const peerOrCover = peerOrCoverNarration(input);
   if (peerOrCover !== null) return peerOrCover;
-  // NOBODY HAS ASKED YET, so nothing may report a verdict. An ∅ derived from a
-  // fleet no attempt has concluded for is indistinguishable from an ∅ derived
-  // from an account that owns no hosts - both are an empty lease list - and on
-  // a shell with no local host the pre-serve grace below does not soften it, so
-  // the second reading would be narrated as fact.
-  //
-  // The frame is not left empty: the gate holds the launch mark over exactly
-  // this window, gated on the same predicate
-  // (see `windowNarrationAwaitsDiscovery`).
-  //
-  // OUTSIDE the pre-serve grace below, and not gated on `hasBeenServed`: the
-  // wait is a statement about the answer, not about this window's history, and
-  // the flag it reads is withdrawn on the identity edge that also wipes the
-  // authority's fleet. A launch-only latch would narrate the same vacuum on the
-  // way back from a re-attach.
+  // Before discovery an empty fleet looks like an account with no hosts.
+  // Check before hasBeenServed because identity changes clear discovery
+  // and the fleet even on re-attach. The launch mark covers the wait.
   if (windowNarrationAwaitsDiscovery(input)) return { kind: "silent" };
   if (input.effectiveHostId === null) {
-    // THE PRE-SERVE GRACE: before this window has ever been served, an ∅
-    // whose fleet has not CONCLUDED anything is a start in progress, not a
-    // verdict. Two launch shapes land here and both used to flash "No host
-    // is available" with Retry and Report issue at every boot:
+    // Before first service, allow an expected local host time to start.
+    // A dead lease normally ends this grace. A restarting local target
+    // can still be starting while another machine is dead. The authority
+    // briefly holds back fallback to avoid switching hosts twice.
+    // The restart exception requires matching target and local IDs because
+    // re-enrollment can make them disagree.
     //
-    //  - the attach snapshot arriving before the fleet's first publish
-    //    (empty lease list), and
-    //  - the launch reconcile cycling the local host (`restarting-expected`
-    //    is unusable, and at cold start there is no incumbent to hold).
-    //
-    // A DEAD lease is a conclusion, so any dead lease disqualifies the grace
-    // and the ∅ scan below runs - which is also what keeps `update-host`
-    // reachable at first launch: it derives from dead
-    // leases. After the window has served once, ∅ is always the verdict arm;
-    // the grace is strictly a launch statement.
-    //
-    // UNLESS THE LOCAL TARGET ITSELF IS RESTARTING, which is a start in
-    // progress stated by the authority's own lease rather than inferred from
-    // the absence of conclusions. The authority holds ∅ for a bounded window
-    // while a never-proven local target cycles (its cold-start hold),
-    // deliberately declining a usable fallback so the app does not hop and hop
-    // back - so during that hold ∅ does NOT mean "nothing can serve this
-    // window", and the scan below would say so anyway the moment the account
-    // contains one dead machine (a retired laptop). That is the same reasoning
-    // the non-∅ cold-start arm already applies further down: whatever else is
-    // wrong out there belongs to the surface chip or the tile, not to the
-    // window's launch story.
-    //
-    // Apply the launch grace only when the authority and the directory
-    // agree on this machine's host. Their IDs can differ during re-enrollment.
-    //
-    // ⚠ ONLY WHERE THE SCAN WOULD HAVE SAID `offline` ANYWAY, and that gate is
-    // the difference between softening a verdict and SUPPRESSING one. This arm
-    // has no clock: it reads a lease status the outage signal can hold for
-    // `LOCAL_EXPECTED_OUTAGE_CEILING_MS` (15 minutes), far past the authority's
-    // 20-second hold, so anything it hides it can hide for the whole outage. On
-    // `offline` there is nothing to hide - a start in progress draws nothing,
-    // the app stays usable meanwhile, and still waiting is the truer picture
-    // while the boot is genuinely running. `update-host` is the
-    // opposite: a version fix the user could walk NOW (arm 2 of the scan - an
-    // incompatible OTHER host while the target cycles), and a local restart is
-    // not a reason to withhold it for a quarter of an hour.
-    //
-    // Asking `deriveNoHostVariant` rather than enumerating dead reasons is
-    // deliberate: an enumeration written against what is reachable now would
-    // be a rule that quietly stops matching when that precedence moves.
-    // Deferring to the scan itself makes a new variant actionable by default,
-    // which is the safe direction to be wrong in.
+    // Soften only `offline`. The expected outage can last 15 minutes
+    // (`LOCAL_EXPECTED_OUTAGE_CEILING_MS`), beyond the authority’s
+    // 20-second hold. Keep actionable updates visible throughout and let
+    // `deriveNoHostVariant` make new variants actionable by default.
     const targetLease = findLease(input.leases, input.targetHostId);
     const noHostVariant = deriveNoHostVariant(input.leases, input.targetHostId);
     const localTargetRestarting =

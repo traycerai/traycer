@@ -86,32 +86,12 @@ const NEUTRAL_CAMERA: CommGraphTileCamera = {
 };
 
 /**
- * WHAT THIS MOUNT WATCHED HAPPEN: the resolved view its last render handed the
- * canvas a camera for, the Settings default it resolved through, and the
- * stored view as it stood when a default change moved that resolved view.
+ * A saved stamp cannot establish whether this mount saw the default move.
+ * Track that here. A mode switch can replace the view object without an
+ * office write, and an old stamp can already name the arriving view.
  *
- * The record on the view state answers the change NOBODY saw. It cannot answer
- * the change this tile watched happen over a camera saved before the record
- * existed: that camera carries `null`, which at render is indistinguishable
- * from a tile whose default never moved. The two differ by a fact about this
- * mount, so this mount is what holds it.
- *
- * `armed` IS A PLAIN FLAG, and the release is something a writer says rather
- * than something the stored value implies. It used to hold the stored view
- * OBJECT and release on identity: a writer had replaced it, and the record
- * named the arriving view. Both can be true with no office writer having run -
- * a mode switch replaces the object for free, and a record can have named that
- * view since long before the move (a tile saved under a Settings default of
- * Building, reopened while the default is Floor, carries
- * `officeCameraView: "building"` over a camera nothing has touched). That was
- * the defect, and no cleverer key fixes it: a camera-object key leaks
- * on the two above - `officeCamera: null` is a legitimate armed
- * value, so `null` cannot also be the unarmed sentinel, and a write the store
- * collapses by value produces no new reference to notice.
- *
- * So every writer that can speak FOR the arriving view calls `releaseWitness`
- * after its own write, and nothing else can release. A flag is enough once the
- * release is explicit, which is why there is no camera token here to wrap.
+ * Use an explicit flag. A null camera can be armed and equal writes can
+ * preserve object identity, so neither value nor identity proves release.
  */
 interface OfficeCameraWitness {
   readonly view: OfficeViewId | null;
@@ -120,29 +100,14 @@ interface OfficeCameraWitness {
 }
 
 /**
- * WHICH WRITER moved the resolved view, which is the whole question.
- *
- * An explicit view pick writes the camera
- * they mean in the SAME store write, so nothing is owed once one of them has
- * landed. A Settings default change is not a write to this tile: it moves the
- * resolved view from outside, and the reset that follows is an effect - a
- * commit too late for the runtime it was meant for. So the default moving is
- * what arms this, and it is not inferred from the shape of the value (whether
- * the record differs, whether either side of the move is `null`), which is
- * what the two previous versions of this rule got wrong.
+ * A view pick writes its camera immediately. A settings change moves the
+ * resolved view before its reset effect runs, so arm on that transition.
  */
 function nextArmed(
   witness: OfficeCameraWitness,
   resolvedViewId: OfficeViewId,
   defaultChoice: OfficeViewChoice,
 ): boolean {
-  // ARMING ONLY. This used to decide the release too, by INFERRING it from the
-  // stored value: a writer had replaced the view object AND the record named
-  // the arriving view. Both halves can be true with no office writer having
-  // run - a mode switch replaces the object for free, and the record can have
-  // named the view since long before the move - which is the defect this
-  // replaces. A release is now something a writer SAYS (`releaseWitness`),
-  // never something the store's shape implies.
   if (witness.view === resolvedViewId) return witness.armed;
   return witness.defaultChoice !== defaultChoice;
 }
@@ -169,14 +134,9 @@ function nextOfficeCameraWitness(
 }
 
 /**
- * Adjusting state DURING RENDER, which is the only place this can live.
- *
- * The replacement canvas builds its one-time runtime from the camera it is
- * handed on its first render, so evidence of a transition has to be in hand in
- * that same render: an effect is a frame too late, and a ref is not something
- * React lets a render read. React re-runs this component with the adjusted
- * state before committing, which is exactly the ordering wanted - the canvas
- * that actually mounts is the one built from the adjusted decision.
+ * The replacement canvas initializes its runtime from the first camera.
+ * An effect would run too late and render cannot read a ref. Adjust state
+ * during render so React retries before committing the new canvas.
  */
 function useWitnessedOfficeViewMove(
   resolvedViewId: OfficeViewId,
@@ -191,10 +151,7 @@ function useWitnessedOfficeViewMove(
   }));
   const next = nextOfficeCameraWitness(witness, resolvedViewId, defaultChoice);
   if (next !== witness) setWitness(next);
-  // Called by each writer that speaks FOR the arriving view, after its write.
-  // A no-op when nothing is armed, and - the point of constraint 2 - it runs
-  // even when the write itself was a by-value no-op in the store, so a release
-  // never depends on the store growing a new object.
+  // Writers release after the write even if the store elides an equal value.
   const releaseWitness = useCallback(() => {
     setWitness((current) =>
       current.armed ? { ...current, armed: false } : current,
@@ -204,33 +161,14 @@ function useWitnessedOfficeViewMove(
 }
 
 /**
- * THE CAMERA THE CANVAS IS BUILT WITH - decided here, in render, not in an
- * effect.
+ * The keyed canvas seeds its runtime once. If the camera belongs to
+ * another view, project a neutral one before mount. A later reset can
+ * leave the next wheel event saving out-of-bounds coordinates.
  *
- * A view change swaps the canvas's key, and the replacement builds its
- * one-time runtime from the camera it is handed on its FIRST render
- * (`createOfficeRuntime` reads x/y/zoom once and keeps them). An effect that
- * resets the store afterwards is too late: the runtime is already framing
- * `{2500, 5000}` in a world that ends at `{1376, 320}`, and the next wheel
- * persists those coordinates stamped with the new view. The store writes that
- * follow this merely make the record agree with what the canvas already has.
- *
- * TWO KINDS OF EVIDENCE, because there are two ways a camera comes to frame
- * the wrong office. The record names the view a camera was saved under and is
- * what a tile reopened after a default moved has; the witness is what a tile
- * that watched the default move has, and is the only evidence a camera saved
- * before the record existed leaves behind. A `null` record on its own still
- * means "nobody framed this", which is kept rather than reset.
- *
- * They are read as an OR rather than folded together on purpose: the witness
- * fires on a default change whatever the record says, including a record that
- * already names the arriving view, because a record is about the camera's past
- * and the witness is about a writer that has not run yet.
- *
- * OFFICE ONLY. The same view object is handed to the Graph canvas, where the
- * camera belongs to the Graph - neutralising it there would erase a framing
- * the office has no claim on. A witnessed move made while the Graph is up
- * stays owed and is spent on the next office render instead.
+ * A mismatched stamp catches a default change while closed. A witnessed
+ * move matters independently, even when the stamp is absent or already
+ * matches. Preserve unstamped cameras otherwise. Only project in office
+ * mode because the graph owns the top-level camera fields.
  */
 function officeViewForCanvas(
   view: CommGraphTileViewState,
@@ -245,12 +183,8 @@ function officeViewForCanvas(
     (view.officeCameraView !== null &&
       view.officeCameraView !== resolvedViewId);
   if (framesAnotherView) {
-    // `officeCamera` is cleared alongside the three projected fields even
-    // though the canvas never reads it: "this camera frames another view"
-    // means there is no office camera for THIS one, and a projection whose
-    // two halves disagreed would be a trap for the next reader. The STORE is
-    // untouched - this is the value handed to the canvas, and the effect
-    // below is what settles the record.
+    // Clear both representations in the projection so they agree. The
+    // effect updates the store separately.
     return {
       ...view,
       ...NEUTRAL_CAMERA,
@@ -378,17 +312,11 @@ export function CommGraphTile(props: CommGraphTileProps) {
     settingsDefaultView,
   );
 
-  // The OFFICE's camera write, which also records the view it frames. Safe to
-  // close over the resolved view despite the 150ms debounce: a view change
-  // remounts the canvas, and that unmount cancels the pending write - the
-  // shipped "cancels a pending camera persist on unmount" case is exactly
-  // this guarantee.
+  // Capture the resolved view despite the 150 ms debounce. A view change
+  // remounts the canvas and unmount cancels the pending write.
   const handleOfficeCameraChange = useCallback(
     (camera: CommGraphTileCamera) => {
       updateOfficeCamera(viewTabId, node.id, camera, resolvedViewId);
-      // The office has framed the arriving view with its own hands, which is
-      // the strongest release there is: whatever the witness was holding out
-      // for has now happened.
       releaseWitness();
     },
     [node.id, releaseWitness, resolvedViewId, updateOfficeCamera, viewTabId],
@@ -407,32 +335,15 @@ export function CommGraphTile(props: CommGraphTileProps) {
   );
 
   /**
-   * A default that changes WHILE THIS TILE WATCHES owes the camera the same
-   * reset a pick does.
-   *
-   * Kept as its own rule beside the record below, because the two answer
-   * different questions. This one knows the default moved just now, so it
-   * resets whatever the record says - including a tile from before the record
-   * existed, which is the original reproduction. The record answers the
-   * case nobody was here to see.
-   *
-   * This is the STORE side of that move; the witness above has already handed
-   * the arriving canvas a neutral camera, so what lands here is the store
-   * agreeing with a runtime that was built right, not a correction to one that
-   * was not.
-   *
-   * Only a tile still FOLLOWING the default is moved - an explicit pick and
-   * its framing are nobody else's to touch - and only when the resolved view
-   * actually changes, so switching between two defaults this tile resolves
-   * identically moves nothing.
+   * Persist the reset already projected for this render. Only an office
+   * still following the default should reset when that default changes.
+   * An explicit pick owns its framing.
    */
   const followedDefaultRef = useRef<OfficeViewChoice>(settingsDefaultView);
   useEffect(() => {
     const previous = followedDefaultRef.current;
     if (previous === settingsDefaultView) return;
     followedDefaultRef.current = settingsDefaultView;
-    // Only a tile still FOLLOWING the default moves; an explicit pick owns its
-    // own framing.
     if (node.view.officeView !== null) return;
     if (node.view.mode !== "office") return;
     const before = previous;
@@ -453,41 +364,15 @@ export function CommGraphTile(props: CommGraphTileProps) {
   ]);
 
   /**
-   * THE CAMERA IS ABOUT A VIEW, and stops meaning anything when that view
-   * changes underneath it.
-   *
-   * The case the effect above cannot see: the default moved while this tile
-   * was CLOSED, and it has just reopened over coordinates that addressed a
-   * different floor. Nothing in this mount witnessed the change, so the only
-   * evidence is the record the camera carries.
-   *
-   * A `null` record means nobody framed this camera, which is why a tile saved
-   * before this field existed keeps its framing rather than being reset on
-   * first sight. Equal means the numbers still describe what is drawn. The
-   * write carries the new view with it, so this settles in one pass instead of
-   * firing on every render.
-   *
-   * A PICK never reaches here: it writes the camera and the record together,
-   * so they already agree by the time this runs.
-   *
-   * ONE GAP, and it closes itself: a tile persisted before this field existed
-   * carries no record, so a default changed while it was closed keeps the old
-   * framing once. The alternative - treating "no record" as "reset" - would
-   * throw away the framing of every saved tile on the upgrade, which is the
-   * worse of the two. It self-heals on first contact: any office camera write
-   * records the view, and a default change seen while mounted resets anyway.
+   * On reopen only the stamp can reveal a changed default. Reset a mismatch
+   * and stamp the new view in the same write so it settles in one pass.
+   * Preserve unstamped cameras unless a move was witnessed. This can keep
+   * stale framing until the next office write, but avoids discarding every
+   * legacy camera on upgrade.
    */
   useEffect(() => {
-    // NO MODE GATE, deliberately. This used to skip while the Graph was up,
-    // because the camera it retired was the one BOTH renderers shared and
-    // neutralising it would have thrown away a framing the office had no
-    // claim on. The camera split removed the sharing: the two fields written below are the
-    // office's alone and the Graph reads neither, so this can settle its own
-    // fields with the Graph on screen and no office canvas mounted at all.
-    // That is what stops the Graph-mode default move from reaching the office
-    // as a stale camera in the first place.
-    // The RECORD arm needs a destination to compare the stamp against, so it
-    // still waits for one. The WITNESS arm below does not - see there.
+    // These fields belong only to the office, so clear stale office framing
+    // even while the graph is visible. Its camera remains independent.
     const recordNamesAnotherView =
       node.view.officeCameraView !== null &&
       node.view.officeCameraView !== resolvedViewId;
@@ -495,10 +380,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
       witnessedMove && node.view.officeCamera !== null;
     if (!recordNamesAnotherView && !witnessDistrustsTheCamera) return;
     updateOfficeCamera(viewTabId, node.id, NEUTRAL_CAMERA, resolvedViewId);
-    // The write above RELEASES the witness with it, and the two are
-    // load-bearing on each other: the release is explicit (a by-value no-op in
-    // the store must still release), and because it always sets a camera that
-    // was non-null to `null`, it always terminates rather than re-firing.
+    // Release even if the store collapses an equal camera write.
     releaseWitness();
   }, [
     node.id,

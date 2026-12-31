@@ -93,7 +93,6 @@ interface ToastButton {
   readonly onClick: () => void;
 }
 
-/** The options this app passes `toast()`, as the double reads them back. */
 interface ToastOptions {
   readonly id: string | undefined;
   readonly description: ReactNode | null | undefined;
@@ -368,7 +367,6 @@ function mountGuideWithLifecycleBridge(): {
   };
 }
 
-/** This computer, with a fake host answering `environment.status` with `status`. */
 function computerWithStatus(status: EnvironmentStatusResponseV14): void {
   const { client } = buildEnvironmentClient({
     hostId: "old",
@@ -383,10 +381,6 @@ function computerWithStatus(status: EnvironmentStatusResponseV14): void {
   thisComputer.current = { hostId: "old", hostName: "Old laptop", client };
 }
 
-/**
- * This computer, whose `environment.status` answers `status` once and then
- * fails. `statusReads` counts the reads the host has been asked.
- */
 function computerWhoseStatusFailsAfterOneRead(
   status: EnvironmentStatusResponseV14,
 ): { readonly statusReads: () => number } {
@@ -1186,10 +1180,8 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     });
 
     it("lets the reminder show again for whoever signs in next", async () => {
-      // The retire takes the invitation down without the person answering it,
-      // so it also has to forget that one was outstanding. Left standing, the
-      // next identity's Start page would hold its reminder back for ever,
-      // waiting on an answer to a toast nobody can see.
+      // Retiring an unanswered invitation must clear the outstanding flag
+      // or the next person's reminder will wait forever.
       computerWithStatus(NOT_MOVED_STATUS);
       signInAs("user-a", "alice@example.test");
       const { view } = mountGuideWithLifecycleBridge();
@@ -1205,8 +1197,6 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       );
       view.unmount();
 
-      // Whoever signs in next is on a computer that has moved: no invitation
-      // to make, so the reminder is the toast this Start page owes them.
       toastState.reset();
       toastState.mockClear();
       computerWithStatus(environmentStatusFixture({}));

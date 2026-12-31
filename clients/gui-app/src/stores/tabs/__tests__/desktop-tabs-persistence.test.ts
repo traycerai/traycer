@@ -957,26 +957,15 @@ describe("desktop tabs persistence", () => {
 });
 
 /**
- * RG6: this module's own `legacySystemTabs` consumes the SAME shared
- * `SETTINGS_PATHS` allowlist (`stores/tabs/settings-paths.ts`) that
- * `store.ts` does - deliberately NOT derived from `SETTINGS_SECTIONS`, for
- * the reason stated on that shared constant: sharing removes the
- * repeated-omission mechanism. `hydrateDesktopTabs` reaches
- * `legacySystemTabs` only on the LEGACY path - no persisted v2 layout - via a
- * legacy HISTORY ROUTE, so a settings tab here comes from that route rather
- * than from `systemTabs` in the snapshot.
+ * With no v2 layout, legacySystemTabs reads the history route. Drive it
+ * from SETTINGS_SECTIONS independently of the shared SETTINGS_PATHS so
+ * an omission in that allowlist fails here as well as in store migration.
  */
 describe("RG6: desktop-tabs-persistence's own legacySystemTabs recognizes every registered settings route", () => {
   it.each(SETTINGS_SECTIONS.map((section) => section.id))(
     "a legacy history route of /settings/%s hydrates a settings system tab at that route",
     (sectionId) => {
       hydrateDesktopTabs(emptySnapshot(), true, `/settings/${sectionId}`);
-      // Falsification: remove any one id from the shared `SETTINGS_PATHS` -
-      // exactly that section's case reddens here AND in the sibling sweep in
-      // `settings-kind.test.ts`, since both this module's `legacySystemTabs`
-      // and `store.ts`'s migration path now read the same constant. Each
-      // sweep still pins its own consumer's wiring to it, which is why
-      // unifying the DATA didn't make either sweep redundant.
       expect(useTabsStore.getState().systemTabs.settings?.lastPath).toBe(
         `/settings/${sectionId}`,
       );
@@ -1468,7 +1457,6 @@ describe("desktop tabs persistence before the landing admission is agreed", () =
     ).rejects.toThrow("Desktop did not acknowledge a durable tab projection");
     expect(readSplitCompatibility().supported).toBe(true);
 
-    // A later tab switch still persists instead of being permanently locked out.
     runtime.tabsStore.useTabsStore
       .getState()
       .focusRef({ kind: "epic", id: tabB });

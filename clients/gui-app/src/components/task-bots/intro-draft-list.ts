@@ -12,7 +12,6 @@ import {
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 
-/** What the task list says about the tasks it lists. */
 export interface NewConversationTargets {
   /** The colour a task made a factory in an environment takes, from the list as drawn. */
   readonly factoryBadgeColor: (environmentId: string) => TaskListBadgeColor;

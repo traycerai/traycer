@@ -36,9 +36,6 @@ export function useWorktreeListByWorkspacePathsForClient(
   ResponseOfMethod<HostRpcRegistry, "worktree.listByWorkspacePaths">,
   HostRpcError
 > {
-  // Host id is part of the query key. Retain previous data across path-set
-  // edits on the SAME host, but never across a host switch — the previous
-  // host's git verdicts must not render as the new host's truth.
   const { hostId } = useReactiveHostReadiness(client);
   return useHostQuery<HostRpcRegistry, "worktree.listByWorkspacePaths">({
     cacheKeyIdentity: undefined,

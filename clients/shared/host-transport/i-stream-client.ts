@@ -7,18 +7,8 @@ import type { StreamParamsProvider } from "@traycer/protocol/host-transport/remo
 export type { StreamParamsProvider };
 
 /**
- * Subscribe-only seam over a streaming transport (transport-seam spike).
- *
- * The typed stream wrappers (`TerminalStreamClient`, `ChatStreamClient`, …) only
- * ever call `subscribe(...)`, but they used to type their dependency as the
- * concrete `WsStreamClient`, whose private members make a different producer
- * class non-substitutable (nominal typing on privates). Depending on this
- * interface instead lets a remote mux transport (`RemoteStreamClient`) stand in
- * for the local `WsStreamClient` with no wrapper change — the entire
- * "upper layers unchanged" delta the spike proved.
- *
- * `WsStreamClient` implements it unchanged, so every existing caller keeps
- * compiling.
+ * Typed wrappers share this subscription surface across local WebSockets
+ * and remote multiplexing. Concrete private members would prevent substitution.
  */
 export interface IStreamClient<Registry extends VersionedStreamRpcRegistry> {
   /**
@@ -86,9 +76,8 @@ export interface IStreamClient<Registry extends VersionedStreamRpcRegistry> {
   ): IStreamSession;
 
   /**
-   * The schema version the peer negotiated for `method`, or `null` when it is
-   * not (yet) known. Wrappers use it to gate additive minor-line features
-   * (e.g. `ChatStreamClient.sameTurnSteeringProtocolSupported`).
+   * Wrappers gate additive features on the peer's negotiated version for
+   * `method`. A null result means the version is unknown.
    *
    * Part of this seam rather than the concrete `WsStreamClient` because those
    * wrappers depend on the interface: leaving it off would make a wrapper that

@@ -6,18 +6,11 @@ import {
 import type { LayoutFacts } from "@/components/layout-editor/regions/row-availability";
 import { DEFAULT_LAYOUT_SNAPSHOT } from "@/stores/layout/layout-store";
 
-/**
- * Find a setting's own matcher (L-07): `wordStartMatch` never fires mid-word,
- * and `layoutFindResults` is the one function that turns a query into the
- * ranked list the UI draws.
- */
-
 const FACTS: LayoutFacts = { voiceInputEnabled: true };
 
 describe("wordStartMatch", () => {
   it("skips a mid-word occurrence and finds a later word-start one", () => {
-    // "shar" sits inside "Resharing" too, but only the second occurrence -
-    // the one that opens "sharing" - starts a word.
+    // Skip the "shar" inside "Resharing". Only "sharing" starts a word.
     expect(wordStartMatch("Resharing sharing", "shar")).toEqual([10, 13]);
   });
 
@@ -173,7 +166,6 @@ describe("layoutFindResults", () => {
   });
 
   it("finds Minimap through its artifact keywords - the minimap now sits on artifacts too", () => {
-    // "headings" is a Minimap-only keyword, so it surfaces as the sole result.
     expect(
       layoutFindResults("headings", DEFAULT_LAYOUT_SNAPSHOT, FACTS, undefined),
     ).toEqual([

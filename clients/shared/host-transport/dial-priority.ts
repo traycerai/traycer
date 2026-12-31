@@ -47,10 +47,8 @@ export type { DialPriority };
  *
  * ## The second pass, from the re-measure
  *
- * The first table was drawn from what the boot flood was ALREADY dialling as
- * background. The re-measure enumerated what it dialled INTERACTIVE-by-default
- * and asked of each one the only question this file answers: which rendered
- * surface waits on its FIRST answer. Sixteen were examined; twelve moved.
+ * A boot call needs interactive priority when a rendered surface waits on
+ * its first answer.
  *
  * | method | surface that waits on the first answer |
  * | --- | --- |
@@ -76,7 +74,6 @@ export type { DialPriority };
  * rather than a decoration arriving second.
  */
 const BACKGROUND_METHODS: ReadonlySet<string> = new Set([
-  // From the boot enumeration (lever 2).
   "agent.gui.listModels",
   "agent.gui.listHarnesses",
   "host.getRateLimitUsage",
@@ -92,7 +89,6 @@ const BACKGROUND_METHODS: ReadonlySet<string> = new Set([
   "terminal.list",
   "terminal.plain.list",
   "terminal.plain.subscribeList",
-  // From the re-measure (lever 6). Evidence per method in the table above.
   "providers.list",
   "epic.recordViewed",
   "host.notifications.watch",

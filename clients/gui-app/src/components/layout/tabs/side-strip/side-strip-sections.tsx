@@ -55,10 +55,10 @@ import { StripSectionsContext } from "./strip-sections-context";
  * you. The tabs' drawn order is published for the tab-number and next/previous
  * shortcuts, and numbers the Alt-digit badges.
  *
- * The rail draws the same sections as runs of tiles: a hairline before each run, Needs you's beaded in amber, no
- * headers, so no fold, no chip, and no tile for a task with no tab (the
- * Notifications tile counts its prompt). It is this same component, so the
- * announcer, the holds and the drawn order carry across a collapse.
+ * The rail draws runs of tiles, a hairline before each and an amber bead for
+ * Needs you, with no headers, folds, chips or tiles for tasks without tabs
+ * (Notifications still counts their prompts). It is this same component, so
+ * the announcer, the holds and the drawn order carry across a collapse.
  *
  * A task that changes section slides there and glows, unless the pointer is on
  * its row or keyboard focus is, in which case it stays until the person leaves

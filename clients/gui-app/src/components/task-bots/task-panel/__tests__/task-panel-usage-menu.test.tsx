@@ -597,7 +597,6 @@ describe("the task panel's More menu, its groups", () => {
     expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
   });
 
-  /** Opens the task's dashboard from its menu. */
   async function openDashboard(): Promise<void> {
     recordNegotiatedHostMethods("host-test", [
       "host.usage.summary",

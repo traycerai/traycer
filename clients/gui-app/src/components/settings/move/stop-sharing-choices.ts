@@ -44,7 +44,6 @@ export function stopRowAddress(row: {
  */
 export type StopChoiceMap = { readonly [key: string]: StopChoice | undefined };
 
-/** Confirm is enabled only once every row that needs a choice has one. */
 export function stopSharingConfirmEnabled(
   needsChoice: readonly StopNeedsChoiceRow[],
   choices: StopChoiceMap,

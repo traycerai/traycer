@@ -69,8 +69,6 @@ describe("useHistorySearchStore persisted-state rehydration", () => {
       JSON.stringify({ state: { search: "garbage" }, version: 1 }),
     );
 
-    // Rehydration must complete without throwing, unlike the old verbatim
-    // shallow merge, which handed a string to every `HistorySearchState` reader.
     await useHistorySearchStore.persist.rehydrate();
 
     expect(useHistorySearchStore.getState().search).toEqual(

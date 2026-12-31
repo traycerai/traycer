@@ -270,10 +270,6 @@ describe("collectComposerDirtyWrites: never-typed empty draft gate", () => {
     expect(dirty[0]?.draft.content).toEqual(TYPED);
   });
 
-  // The lost-ACK case: typed once (so `revision` moved), that first upsert
-  // committed on the host but its reply never arrived (so `hostRevision` is
-  // still 0), then erased. A gate keyed on `hostRevision` would withhold this
-  // forever and leave the deleted content published.
   it("still collects an erased draft whose first upsert never acked", async () => {
     useComposerDraftStore.setState({
       drafts: {
@@ -378,8 +374,6 @@ describe("collectComposerDirtyWrites: pending inline image node race rule", () =
       publication: null,
       chatTitle: null,
       epicTitle: null,
-      // `supersedes` names the ancestor a fork-only draft replaces (#1913);
-      // this fixture is an ordinary draft, which never has one.
       supersedes: null,
     };
   }

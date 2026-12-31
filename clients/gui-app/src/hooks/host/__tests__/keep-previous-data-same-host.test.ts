@@ -44,17 +44,11 @@ describe("keepPreviousDataForSameHost", () => {
   });
 });
 
-/**
- * Wiring pins: each such hook must pass its live hostId into this helper. A
- * regression that deletes `placeholderData` or wires bare `keepPreviousData`
- * fails here (source-level) and in the per-hook host-switch integration tests.
- *
- * `use-workspace-entries` has TWO option sites (scoped search + legacy) — both
- * must wire the helper; counting occurrences catches deleting one of them.
- */
+// Scope placeholder data to the live host ID, including both search and
+// legacy options in use-workspace-entries. Bare keepPreviousData can
+// show the previous host's rows after a switch.
 describe("D1 wiring pins", () => {
   it("wires keepPreviousDataForSameHost in all four host-keyed hooks", () => {
-    // hooks/host/__tests__ → hooks/
     const hooksRoot = join(import.meta.dirname, "../..");
     const files: ReadonlyArray<{
       readonly rel: string;
@@ -65,7 +59,6 @@ describe("D1 wiring pins", () => {
         minOccurrences: 1,
       },
       {
-        // Two options: { staleTime, placeholderData } for search + legacy.
         rel: "composer/use-workspace-entries.ts",
         minOccurrences: 2,
       },
@@ -81,23 +74,16 @@ describe("D1 wiring pins", () => {
     for (const file of files) {
       const source = readFileSync(join(hooksRoot, file.rel), "utf8");
       const matches = source.match(/keepPreviousDataForSameHost/g) ?? [];
-      // Import + each call site. For entries: import + one shared const used twice
-      // still only 2 mentions (import + const), or import + 2 inlines = 3.
-      // Require at least import + one usage; for entries require the identifier
-      // appears ≥2 times AND both option objects use `placeholderData`.
+      // A single shared helper call can serve both option objects.
       expect(
         matches.length,
         `${file.rel} must reference keepPreviousDataForSameHost`,
       ).toBeGreaterThanOrEqual(file.minOccurrences);
       expect(source).not.toMatch(/placeholderData:\s*keepPreviousData\b/);
       if (file.rel.endsWith("use-workspace-entries.ts")) {
-        // Both option sites: `{ staleTime: 30_000, placeholderData }` (shorthand).
         const optionPlaceholderCount = (
           source.match(/placeholderData(?!\s*:)/g) ?? []
         ).length;
-        // One const assignment + two option-object shorthand uses = 3, or
-        // shorthand twice only if the const is `placeholderData = ...`.
-        // Count option objects that include the property (search + legacy).
         const optionObjectsWithPlaceholder = (
           source.match(/staleTime:\s*30_000,\s*placeholderData/g) ?? []
         ).length;

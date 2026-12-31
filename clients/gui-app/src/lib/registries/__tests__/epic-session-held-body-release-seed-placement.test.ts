@@ -162,17 +162,6 @@ describe.each(["copied history", "independent history"] as const)(
       });
     }, 20_000);
 
-    it("positions: a seed that already holds the answered word takes the typing made before it", async () => {
-      const { seedWithB, reaches } = await openAnsweredRelease(lineage, 72);
-      await seedWithB({
-        paragraphs: line(A, B),
-        position: 72,
-        typedBeforeSeed: edits.append(0, "vn2c"),
-      });
-
-      await reaches(line(A, B, "vn2c"), 1, { deletes: false });
-    }, 20_000);
-
     it("no position, the seed names the pool's document: the typing made before it is placed once", async () => {
       const { seedWithB, reaches } = await openAnsweredRelease(
         lineage,

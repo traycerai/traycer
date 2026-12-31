@@ -561,7 +561,6 @@ describe("computeMovePlan — local_to_personal", () => {
     expect(plan.summary.hasRemoteAccessChange).toBe(false);
     expect(plan.rows.some((r) => r.category === "remote_access")).toBe(false);
 
-    // Accounts move
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "move",
@@ -577,7 +576,6 @@ describe("computeMovePlan — local_to_personal", () => {
       profileId: "prof-1",
     });
 
-    // Variables move with launch-sensitive classification
     expect(isLaunchSensitiveEnvName("NODE_OPTIONS")).toBe(true);
     expect(isLaunchSensitiveEnvName("FOO")).toBe(false);
     expect(plan.operations).toContainEqual({
@@ -760,7 +758,6 @@ describe("computeMovePlan — local_to_personal", () => {
       requiresExecutableWrite: true,
     });
 
-    // traycer_cloud model provider moves + hidden config
     expect(plan.operations).toContainEqual({
       op: "stage_model_provider_key",
       environmentId: "env-personal",
@@ -777,7 +774,6 @@ describe("computeMovePlan — local_to_personal", () => {
       requiresExecutableWrite: false,
     });
 
-    // Machine-only xconn / xmprov stay
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "stay",
@@ -944,7 +940,6 @@ describe("computeMovePlan — local_to_personal", () => {
 
     expect(plan.firstMoveToPersonal).toBe(false);
 
-    // Personal's values win (replaced)
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "replaced",
@@ -953,7 +948,6 @@ describe("computeMovePlan — local_to_personal", () => {
         after: "personal",
       }),
     );
-    // Identical items appear as same
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "same",
@@ -962,7 +956,6 @@ describe("computeMovePlan — local_to_personal", () => {
         after: "1",
       }),
     );
-    // Items only in Personal appear as gain
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "gain",
@@ -971,7 +964,6 @@ describe("computeMovePlan — local_to_personal", () => {
         after: "from-personal",
       }),
     );
-    // Missing items still move
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "move",
@@ -1942,7 +1934,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
         after: "gain-val",
       }),
     );
-    // Ignores os: "macos" completely on linux host
     expect(zeroTeamPlan.rows.some((r) => r.key === "var:MAC_ONLY_VAR")).toBe(
       false,
     );
@@ -1960,7 +1951,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       credentialHandoff: "team_enrolled_key",
     });
 
-    // Populated team comparison
     const populatedTeam = makeCloudSnapshot({
       kind: "team",
       environmentId: "env-team-pop",
@@ -2132,7 +2122,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       },
     ]);
 
-    // Offline clean departure WITH storedSourceTeamSnapshot
     const offlineWithStored = parsePlan(
       computeMovePlan(
         null,
@@ -2221,7 +2210,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       offline: true,
     });
 
-    // Offline clean departure WITHOUT storedSourceTeamSnapshot
     const offlineBare = parsePlan(
       computeMovePlan(
         null,
@@ -2919,7 +2907,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       }),
     );
 
-    // Differing visibility produces a single replaced mprov row
     const destHidden = makeCloudSnapshot({
       kind: "personal",
       environmentId: "env-personal",
@@ -3132,7 +3119,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       ),
     );
 
-    // Both active destination harnesses flipped Off -> On
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "replaced",
@@ -3150,7 +3136,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       }),
     );
 
-    // Gained account on Off -> On harness is NOT suppressed
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "gain",
@@ -3169,7 +3154,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       }),
     );
 
-    // Machine-only stay rows + put_host_override operations are preserved on Off -> On
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "stay",
@@ -3483,7 +3467,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       }),
     );
 
-    // Toggle-only grouping remains preserved
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "replaced",
@@ -3801,7 +3784,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     );
     expect(() => canonicalJsonStringify(gainPlan)).not.toThrow();
 
-    // Matching own empty string `""` for `constructor` => `same`
     const destEmptyCtor = makeCloudSnapshot({
       kind: "team",
       environmentId: "env-team",
@@ -3842,7 +3824,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     );
     expect(() => canonicalJsonStringify(samePlan)).not.toThrow();
 
-    // Differing own string (`""` vs `"dest-ctor"`) for `constructor` => `replaced`
     const replacedPlan = parsePlan(
       computeMovePlan(
         makeDeclarative({ variables: ownEmptySource }),

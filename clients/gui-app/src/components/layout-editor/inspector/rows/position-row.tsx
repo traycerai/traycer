@@ -17,12 +17,6 @@ import type { RegionId } from "@/lib/layout/region-id";
 import type { ShownRowAvailability } from "@/components/layout-editor/regions/row-availability";
 
 /**
- * Where a region sits, in the two shapes a row's disclosure draws: where a bar
- * reading lives, and which edge of its surface the minimap is anchored to. Its
- * place in a list IS its row's place in that list.
- */
-
-/**
  * Where a bar reading lives: the usage cluster and the resource monitor each
  * answer for themselves, in one picker that writes the bar and, for the status
  * bar, the end of it.

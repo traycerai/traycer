@@ -29,9 +29,9 @@ import {
  *    from which to tell the credential before this mutation from the one
  *    after it.
  *
- * Called only for a `done` result. A `pending` OAuth attempt has changed
- * nothing yet, and invalidating on it would re-list (and so re-lease a managed
- * server) on every poll tick.
+ * Invalidate on `done` and on custom config writes even if credentials fail.
+ * A pending OAuth poll changes nothing. Invalidating each tick would re-list
+ * and re-lease the managed server.
  *
  * In-flight fetches on both scopes are cancelled before invalidating: a
  * request started before the mutation carries the pre-mutation state, and if

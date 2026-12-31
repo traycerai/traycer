@@ -1,13 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { cn } from "@/lib/utils";
 
-// Regression: the custom `--text-*` typography tokens must be registered
-// with the class merger as font sizes (`cn.config.mjs`). Before that,
-// `text-ui-sm` was
-// classified as a text COLOR and silently dropped whenever a real color
-// joined the same merge - e.g. the git panel's active row gained
-// `text-accent-foreground` and lost its font size, rendering bigger than
-// its siblings.
+// Register custom --text-* tokens as font sizes in cn.config.mjs. Otherwise
+// a text color can displace the size when the classes merge.
 describe("cn custom font-size tokens", () => {
   it("keeps a custom font size alongside a text color", () => {
     expect(cn("text-ui-sm", "text-accent-foreground")).toBe(

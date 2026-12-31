@@ -5,16 +5,9 @@ export const EMPTY_ORIGIN_AFFORDANCE_LABEL =
 export const EMPTY_ORIGIN_AFFORDANCE_TEST_ID = "empty-origin-edit-affordance";
 
 /**
- * Shared alternate activation entry point for a diff/file host whose real
- * content is empty. `@pierre/diffs` renders zero lines for empty content
- * (`splitFileContents` returns `[]` for `""`, and an empty new/untracked
- * `FileDiffMetadata` carries zero hunks) - the entire click-to-edit path is
- * gated on the library's own line/token click callbacks, which never fire
- * without a rendered line. This is the one alternate entry point for that
- * case, shared by the workspace-file source surface and the single/aggregate
- * Git-diff surfaces: a single-row, keyboard- and pointer-accessible control
- * that activates through the same shared `activateEmptyOrigin` adapter
- * method a real line click would use - no separate save/session path.
+ * Empty files render no lines and empty new diffs have no hunks, so no
+ * line or token can receive a click. Route pointer and keyboard activation
+ * through the shared activateEmptyOrigin adapter to keep one edit session.
  *
  * The caller stacks this in the same CSS Grid cell as the real
  * `<File>`/`<FileDiff>` (or its loading placeholder) so removing it never

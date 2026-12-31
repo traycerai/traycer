@@ -31,12 +31,8 @@ export interface OwnerSettingsHeaderView {
   readonly modelLabel: string | null;
   readonly reasoningLabel: string | null;
   readonly serviceTierLabel: string | null;
-  /** Corner badge for the harness mark, NOT a text segment: the profile name
-   *  used to ride at the end of the line, where a long label ("Anthropic work
-   *  account") wrapped the row onto a second line and pushed the permission
-   *  mode - the one value here with a safety consequence - out of first sight.
-   *  Same `AccentDot` projection the composer's model-picker trigger uses, so
-   *  the same profile reads as the same mark on both surfaces. */
+  /** Match the composer's profile dot. A long account name could wrap the
+   * row and push permission mode out of sight. */
   readonly profileAccentDot: ProfileAccentDotInput | null;
   /** The mode the chat runs as (a removed mode runs as Auto), not a
    *  pre-resolved label: the header needs BOTH the label and the mode's icon,

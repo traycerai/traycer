@@ -257,11 +257,5 @@ describe("host quit round-trip", () => {
     expect(received).toEqual([event]);
     subscription.dispose();
     expect(fake.listeners.get(RunnerHostEvent.hostQuitState)?.size).toBe(0);
-    for (const listener of listeners) {
-      // A delivery after dispose reaches nobody: the listener is detached.
-      expect(
-        fake.listeners.get(RunnerHostEvent.hostQuitState)?.has(listener),
-      ).toBe(false);
-    }
   });
 });

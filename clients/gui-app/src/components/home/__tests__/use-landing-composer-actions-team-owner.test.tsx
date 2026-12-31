@@ -1457,6 +1457,7 @@ function editorHandleForPrompt(prompt: string): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     dismissActiveSuggestion: () => false,

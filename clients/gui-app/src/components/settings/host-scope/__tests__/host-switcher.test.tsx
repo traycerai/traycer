@@ -21,12 +21,8 @@ import {
 } from "@/components/settings/host-scope/host-scope-model";
 
 /**
- * The switcher's empty state is the second consumer of the rule the gate
- * already enforces: a FAILED host list is not an empty account. These cases
- * exist because the rule was fixed at the gate and this consumer was missed —
- * the sidebar confidently said "No hosts yet" beside a panel saying the lists
- * failed, and its Add-host opener recorded an empty known-hosts snapshot that
- * a later successful retry turned into a false "your host just connected".
+ * A failed host list is not an empty account: offer Retry rather than claim
+ * "No hosts yet" or snapshot an empty known-hosts baseline for Add.
  */
 
 vi.mock("@/lib/host", async (importOriginal) => ({

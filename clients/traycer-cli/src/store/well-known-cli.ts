@@ -120,9 +120,8 @@ export async function isPackagedRun(): Promise<boolean> {
 // REGISTRATION path. A channel whose upgrade replaces the real executable
 // without re-registering - winget, whose portable manifest cannot run a
 // post-install hook at all - therefore leaves the slot holding the previous
-// version's bytes, and ordinary `login` / `host status` runs return through
-// auto-bootstrap's already-ready branch without ever resolving. The service
-// and the host daemon would keep launching the old CLI indefinitely.
+// version's bytes. Ordinary ready-state commands can skip registration,
+// leaving the service and host daemon using a stale CLI.
 //
 // Guards, in order, each cheap enough to sit on every CLI startup:
 //
@@ -132,13 +131,9 @@ export async function isPackagedRun(): Promise<boolean> {
 //     `~/.traycer` slot.
 //   - the slot already IS the authoritative source - the Desktop case,
 //     where the anchored binary is the slot itself.
-//   - the slot already MIRRORS that source: staging copies the source's
-//     mtime onto the slot (see `stageWellKnownCliBinary`), so "same size
-//     and same mtime" means the slot is a faithful copy of that exact
-//     file. Any upgrade changes one of the two, including a package manager
-//     that preserves archive timestamps and happens to ship a same-sized
-//     binary - mirroring is what makes an OLDER timestamp detectable, which
-//     a `slot newer than source` comparison could not see.
+//   - without a usable record, compare size and millisecond mtime. Equality
+//     is a proxy that can miss same-size replacements with preserved times.
+//     A different timestamp matters even if the replacement is older.
 //
 // A slot that passes that last guard with no staging record ADOPTS one, once,
 // rather than staying on the timestamp proxy for the rest of its life. See
@@ -214,9 +209,6 @@ export async function refreshWellKnownSlotForSupervisedStart(
   return refreshSlot(environment, SUPERVISED_START_LOCK_WAIT_MS);
 }
 
-// One implementation behind both wrappers on purpose: the two differ only in
-// how long they are willing to wait, and a second copy of the decision logic
-// is how the two would drift into disagreeing about what "stale" means.
 async function refreshSlot(
   environment: Environment,
   lockWaitMs: number,
@@ -437,7 +429,6 @@ type SlotRefreshPlan =
       readonly sourceStat: Stats;
     };
 
-// What to do about the slot: stage it, adopt a record for it, or leave it.
 async function slotRefreshPlan(
   environment: Environment,
   wellKnownPath: string,
@@ -461,11 +452,8 @@ async function slotRefreshPlan(
   // exists for must keep converging, and a slot that cannot say what it is
   // has no seniority to assert.
   //
-  // Only ever reached with a REGULAR-FILE slot, since the symlink arm below
-  // returns first. That ordering is no longer load-bearing for recursion
-  // safety, though it once was argued to be: `slotOutranksRunning` refuses to
-  // spawn this process's own image whatever spelling names it, and that is
-  // the single place the rule is now stated.
+  // Symlinks follow a separate path. slotOutranksRunning guards both
+  // paths against probing the running image recursively.
   const guardedStage = async (): Promise<SlotRefreshPlan> => {
     if (!anchored && (await slotOutranksRunning(wellKnownPath))) {
       return { kind: "current" };
@@ -478,18 +466,13 @@ async function slotRefreshPlan(
   // `mirroredSourceStat` would compare that source against itself, report a
   // copy, and leave the link in place forever - until the package manager
   // moved its target and the slot began dangling, taking the registered
-  // service and host-side CLI discovery down with it. A symlink is
-  // therefore never "already fresh"; it is always restaged into a real
-  // file.
+  // service and host-side CLI discovery down with it. Handle links before
+  // checking records or comparing timestamps.
   const slotStat = await lstatOrNull(wellKnownPath);
   if (slotStat === null) return { kind: "stage", source };
   if (slotStat.isSymbolicLink()) {
-    // De-symlinking must not double as a downgrade. This arm decides what
-    // `guardedStage` decides for a regular-file slot - which bytes replace
-    // the slot - so it owes the same rule: an unanchored nomination may
-    // fill or refresh a slot, never demote one. Copying the running binary
-    // over a link that points at a NEWER CLI demotes the registered
-    // service, which is the very downgrade the guard exists to prevent.
+    // An unanchored refresh must not downgrade the service by replacing
+    // a link to a newer CLI with our older binary.
     //
     // The question is asked of the link's TARGET rather than of the slot
     // because the target is what the bytes ARE. Probing either spelling
@@ -501,26 +484,14 @@ async function slotRefreshPlan(
     //
     // A target that outranks is left ALONE - never copied. This planner
     // stages only bytes an authority vouches for: the manifest's binary, or
-    // the image this process is running. Bytes merely FOUND at the end of a
-    // link are neither, and every trust once extended to them needed its own
-    // guard (a spelling that named this process's own image, an npm script
-    // that answers `--version` fine, a FIFO that blocks the read). Those
-    // guards all remain, because the probe still spawns the target - but no
-    // verdict they produce can put foreign bytes in the slot any more.
+    // the image this process is running. A version response alone cannot
+    // authorize copying an arbitrary link target.
     //
-    // Declining to copy is not declining to repair; it is delegating the
-    // repair to its rightful author. "Strictly newer than this process"
-    // implies the target carries this same refresh - it runs before
-    // commander parses the `--version` the probe just asked for - so the
-    // child, launched as the target, declines to probe its own image and
-    // stages the slot from itself, de-symlinking it with exactly the bytes
-    // this arm used to copy. By the time the probe's answer arrives here the
-    // link is normally already a regular file. When the child could not act
-    // (it lost the CLI lock to a sibling writer), the link survives one more
-    // round: bounded staleness the next probe or the target's next own run
-    // repairs, never a wedge. And a link that later DANGLES stops answering,
-    // loses seniority, and is staged over - self-healing Desktop's old
-    // symlink slot never had.
+    // A newer packaged CLI carrying this refresh runs it before parsing
+    // --version. The child skips probing its own image and can replace
+    // the link itself. Eligibility alone cannot establish that a target
+    // runs this refresh. Lock contention may defer repair to a later probe
+    // or run. A dangling link loses seniority.
     //
     // Not strictly newer - older, equal, unreadable, ineligible, dangling -
     // all fall through to the ordinary stage from `source`, which
@@ -591,14 +562,8 @@ async function slotRefreshPlan(
 // again, and spawns another ~100 MB process per level until the timeouts
 // unwind, orphaning every descendant deeper than the one `execFile` can kill.
 //
-// Two call sites have now been written believing a PATH comparison upstream
-// made that impossible, and both were wrong in the same way: recursion is a
-// question about binary IDENTITY, `resolve` compares SPELLING, and a symlink
-// is precisely where one file has two of them. `resolve(wellKnownPath) ===
-// source` is only accidentally an identity test - true for a regular-file
-// slot, false for a symlinked one naming the very same bytes. So the identity
-// test belongs in front of the spawn, once, where no third call site can
-// reintroduce it, and `canonicalBinaryPath` is what collapses the spellings.
+// A symlink can name this same image under another path. Compare canonical
+// paths here before spawning so every caller gets the recursion guard.
 //
 // `false` is not a bail-out here but the exact answer: nothing is strictly
 // newer than itself. Its effect - stage - is also right, since bytes
@@ -629,13 +594,8 @@ async function slotOutranksRunning(candidatePath: string): Promise<boolean> {
   // lose the contest and get staged over with the running SEA - and the same
   // for a script somehow sitting AT the slot by hand.
   //
-  // Eligibility is also what makes the symlink arm's delegation sound. That
-  // arm leaves an outranking target alone on the grounds that the target,
-  // spawned by this very probe, repairs the slot itself - which only a
-  // PACKAGED CLI does (`isPackagedRun` gates the refresh). Checked here,
-  // before the spawn, every target that can win the contest is a real
-  // executable image, so the thing deferred to is a thing that carries the
-  // healer.
+  // Only packaged CLIs run the refresh that can repair their own link.
+  // Check eligibility before spawning a candidate to determine seniority.
   if (!(await isSlotEligibleBinary(candidatePath))) return false;
   let reported: string;
   try {
@@ -973,16 +933,9 @@ async function readSlotSourceRecord(
 // - which B keeps matching, so the slot would never be refreshed again. Each
 // caller passes the stat its own reasoning was carried out against.
 //
-// Two callers, resting on premises of DIFFERENT strength, and the difference
-// is worth stating because the record itself cannot express it. Staging
-// passes the stat it PROVED describes the bytes it copied, and declines to
-// call this at all when it could prove no such thing. Adoption
-// (`slotRefreshPlan`) passes the stat that proved only same-size, same-mtime
-// against a slot some other writer published - so the record it lays down is
-// exactly as good as that proxy, no better. That is still the right trade
-// there: the alternative on that path is a slot that consults the proxy
-// forever and can never improve, whereas one record turns every LATER
-// replacement into an exact inode comparison.
+// Staging checks source identity across the copy. Adoption can rely on
+// size and mtime, though Windows entry images get additional checks.
+// Recording even a weaker match lets refresh detect replacements by inode.
 async function writeSlotSourceRecord(
   wellKnownPath: string,
   source: string,
@@ -1055,11 +1008,8 @@ export type WellKnownCliStageOutcome =
   // Reported rather than silently dropped: the host stays unable to see
   // this install, and callers surface that.
   | { readonly staged: "not-applicable"; readonly wellKnownPath: string }
-  // A refresh was WANTED but another writer held the CLI lock, so nothing was
-  // read or written. Distinct from every outcome above, all of which mean the
-  // slot is in the state it should be: this one means it may not be, and
-  // nobody checked. Produced only by the refresh path - `stageWellKnownCliBinary`
-  // is called with the lock already held and never returns it.
+  // Only refresh can defer. A busy CLI lock leaves the slot potentially
+  // stale. Staging itself runs with the lock held.
   | { readonly staged: "deferred-busy"; readonly wellKnownPath: string }
   // Best-effort failure: the caller's primary contract (manifest write,
   // service registration against the real binary) still holds; only the
@@ -1176,17 +1126,12 @@ export async function stageWellKnownCliBinary(opts: {
         await chmod(staging, 0o755);
       }
     }
-    // Mirror the source's timestamps onto the copy. This is what lets
-    // `refreshWellKnownSlotIfStale` decide freshness by identity rather
-    // than by recency: a slot whose (size, mtime) equal its source's is a
-    // faithful copy of that exact file, so ANY replacement of the source is
-    // detectable - including a package manager that preserves archive
-    // timestamps and ships a same-sized binary with an OLDER mtime, which
-    // no "is the slot newer?" comparison could ever see.
+    // Mirror timestamps best-effort so the fallback detects even an older
+    // mtime. Equal size and mtime cannot prove byte identity.
     //
-    // Skipped when the source changed under the copy: the staged file then
-    // keeps its own just-now mtime, mirrors nothing, and the next refresh
-    // re-stages it. Failing toward one redundant copy is the entire point -
+    // Skip mirroring if the source stats are missing or fail isSameFile.
+    // Keeping the staged file’s own mtime favors restaging on refresh, but
+    // a timestamp collision is possible. A redundant copy is preferable since
     // failing the other way leaves a permanently stale slot wearing a fresh
     // timestamp. Best-effort otherwise: an unsupported filesystem costs
     // freshness precision, not the staging.
@@ -1291,19 +1236,9 @@ export async function stageWellKnownCliBinary(opts: {
       opts.windowsCandidate.signedEnvelope,
     ).catch(() => undefined);
   }
-  // Deliberately no record when the copy raced a replacement. The next run
-  // finds none and falls back to the timestamp test - which the skipped
-  // `utimes` above makes FAIL - and restages. That costs one redundant copy;
-  // writing a record anyway would cost a slot that is permanently stale and
-  // permanently sure it is not.
-  //
-  // The skipped `utimes` is doing double duty now that the fallback can
-  // ADOPT a record instead of only staging. An un-mirrored slot fails the
-  // size/mtime test, so it can never be adopted either - which matters more
-  // than it used to, because an adoption here would bind a record to the
-  // RACING replacement's identity and reach exactly the permanent staleness
-  // this branch declines to write. Both escapes from this state are closed
-  // by the same one line not running.
+  // A replacement during the copy could bind stale bytes to the new
+  // source identity. Withhold the record and skip timestamp mirroring
+  // above so the fallback is less likely to adopt the stale slot.
   if (copiedSource !== null) {
     await writeSlotSourceRecord(wellKnownPath, source, copiedSource);
   }
@@ -1384,10 +1319,8 @@ const ASIDE_INFLIGHT_WINDOW_MS = 5 * 60 * 1000;
 // `.old-` / `.staging-` prefixes, and this is neither.
 const SLOT_SOURCE_RECORD_SUFFIX = ".source.json";
 
-// Milliseconds encoded in a `<binary>.old-<ts>-<pid>` or
-// `.mtime-probe-<ts>-<pid>-<uuid>` name, or null when the name does not carry
-// one (a leftover from a CLI old enough to predate the stamp). Null sweeps,
-// since nothing that shape can belong to a writer running this code.
+// The .old- suffix encodes milliseconds. Sweep unstamped leftovers
+// because current writers always stamp their files.
 function leftoverStampedAt(entry: string, prefix: string): number | null {
   const suffix = entry.slice(prefix.length);
   const separator = suffix.indexOf("-");

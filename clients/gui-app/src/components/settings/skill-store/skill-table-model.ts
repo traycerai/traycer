@@ -51,10 +51,8 @@ export const COLUMN_NAMES: Readonly<Record<ValueColumn, string>> = {
   status: "On or off",
 };
 
-/** The columns the table can be sorted by. */
 export type SortedColumn = Exclude<SkillSort["column"], "changed">;
 
-/** What each column's order is called, and that order turned round. */
 export const SORT_WORDS: Readonly<Record<SortedColumn, SortWords>> = {
   name: A_TO_Z,
   who: ["Widest first", "Narrowest first"],
@@ -193,7 +191,6 @@ export interface TableContents {
   readonly values: Readonly<Record<ValueColumn, readonly TableValue[]>>;
 }
 
-/** The whole list: `rows` as they are. */
 export function tableContents(
   environment: SkillsPickEnvironment,
   rows: readonly ListRow[],
@@ -215,7 +212,6 @@ export function tableContents(
   };
 }
 
-/** One bot's table: the ones of the environment's rows that reach it. */
 export function botTableContents(
   environment: SkillsPickEnvironment,
   bot: BotPlace,
@@ -242,18 +238,15 @@ const MODE_VALUES = SETTINGS_IN_ORDER.map((setting) =>
   plainValue({ key: setting, label: skillModeLabel(setting), mark: null }),
 );
 
-/** The settings that some of the rows have. */
 function modeValues(rows: readonly ListRow[]): readonly TableValue[] {
   const found = new Set(rows.map((row) => modeValue(row).key));
   return MODE_VALUES.filter(({ key }) => found.has(key));
 }
 
-/** What stands between a table's skills and their Source. */
 export function secondColumn({ bot }: TableContents): "who" | "from" {
   return bot === null ? "who" : "from";
 }
 
-/** What the table can be filtered by. */
 function valueColumns(table: TableContents): readonly ValueColumn[] {
   return ["source", secondColumn(table), "mode", "status"];
 }
@@ -468,7 +461,6 @@ export function matchingRows(
   );
 }
 
-/** The table's columns as its filter offers them. */
 export function filterColumns(
   table: TableContents,
   { search, ticks }: SkillListView,
@@ -497,7 +489,6 @@ export function filterColumns(
   }));
 }
 
-/** The ones of `rows` that have the value. */
 function rowsWith(
   table: TableContents,
   column: ValueColumn,
@@ -614,7 +605,6 @@ function isTask(value: TableValue): boolean {
   return value.mark?.kind === "task" || value.mark?.kind === "factory";
 }
 
-/** The rows under one heading. */
 export interface RowGroup {
   readonly value: TableValue;
   readonly rows: readonly ListRow[];

@@ -481,11 +481,8 @@ describe("MarkdownAnchor", () => {
   });
 
   it("routes a Windows drive link through the surface policy end to end", () => {
-    // Full render path: `markdownUrlTransform` normalizes the drive href to a
-    // `file:` URL, `rehype-sanitize` keeps it via the `file` allow-list, and the
-    // rendered anchor's click classifies it back to a native drive path with the
-    // trailing location intact. Guards CL-4 against the sanitize layer silently
-    // emptying the href (the click would otherwise be a no-op).
+    // Render through sanitization. An empty href would silently disable
+    // the click, which must preserve the drive path and line number.
     const host = createRunnerHost();
     const openFileLink = vi.fn(() => true);
     render(
@@ -509,8 +506,6 @@ describe("MarkdownAnchor", () => {
     );
 
     const link = screen.getByRole("link", { name: "App" });
-    // The drive href survived the sanitize allow-list as the raw drive path, not
-    // an empty string (which is what made the click a no-op before CL-4).
     expect(link.getAttribute("href")).toBe("C:/Users/x/app.ts:1177");
 
     fireEvent.click(link);

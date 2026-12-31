@@ -244,11 +244,8 @@ export interface StartProviderLoginInput {
  * Asks the host to start a sign-in and keeps asking until the answer is
  * final.
  *
- * One call is no longer always enough. A host that is still fetching the
- * provider's pack, or whose login child needs longer to come up than a call
- * may take, answers `pending` and means it: the same question, asked again,
- * attaches to the work already under way. A caller that stopped at the first
- * answer showed "Sign-in did not start" for a sign-in that was starting.
+ * While a pack downloads or the login child starts, the host can answer
+ * `pending`. Repeating the request attaches to the work in progress.
  *
  * Resolves with the first answer that carries no `pending`, or with the
  * latest answer once `shouldStop` ends the asking or the host has said

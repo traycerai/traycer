@@ -117,11 +117,9 @@ export interface DiffContentFrameProps {
    * Stable file identity for cross-surface find/navigation and exact-host
    * resolution (parity with `DiffBundleFileSectionFrame`, which stamps the
    * same attributes on its own outer wrapper for the aggregate view). `null`
-   * while this host's file isn't resolvable yet. Every caller of this frame
-   * should supply one instead of leaving single-file/workspace hosts with
-   * only the generic `data-diffs-host` marker - see ADR on Diffs host
-   * identity for why an ambiguous host is unsafe for both automation and the
-   * app's own find/focus/ownership logic.
+   * while unresolved or for surfaces without file identity. Supply the
+   * identity for workspace and single-file Git hosts so automation and
+   * find/focus can distinguish them.
    */
   readonly fileIdentity: DiffContentFrameFileIdentity | null;
   readonly children: ReactNode;
@@ -235,12 +233,8 @@ export function DiffContentPrimitive(
   const pierreOverflow = resolvePierreOverflow(props.wordWrap);
   const confirmedEmptyNewFile =
     props.isEmptyFile && isConfirmedEmptyNewFileDiff(fileDiffs);
-  // An empty file's `FileDiffMetadata` carries zero hunks, so it never
-  // renders a clickable line/token - `emptyOriginAdapter` is the adapter to
-  // activate through when that's true, or `null` when the affordance
-  // shouldn't show (not empty, no adapter, or a real editor already
-  // attached). Narrowing this way (rather than a separate boolean) lets
-  // TypeScript track that the adapter is defined everywhere it's used below.
+  // Zero hunks leave no clickable token. Narrow the adapter itself so
+  // TypeScript knows it exists wherever the empty-file action uses it.
   const emptyOriginAdapter =
     confirmedEmptyNewFile &&
     props.editAdapter !== undefined &&
@@ -313,7 +307,6 @@ function isConfirmedEmptyNewFileDiff(
   );
 }
 
-/** Extracted to avoid a nested ternary across the plain-file/diff/loading three-way branch. */
 function renderDiffContentBody(args: {
   readonly loadDiffFiles: FileDiffContentsLoader | undefined;
   readonly plainFileEditSession: NonNullable<

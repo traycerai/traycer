@@ -49,9 +49,12 @@ import {
   type RailPanelId,
   type PanelVisibilityOverrideById,
 } from "@/lib/left-panel-ids";
+import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import {
   DEFAULT_SORT_MODE,
   isDefaultSort,
+  isSortDirection,
+  isSortField,
   SORT_DIRECTION,
   type SortDirection,
   type SortField,
@@ -90,7 +93,7 @@ export function isSortModeActive(mode: SortMode): boolean {
   return !isDefaultSort(mode);
 }
 
-function flipDirection(direction: SortDirection): SortDirection {
+export function flipDirection(direction: SortDirection): SortDirection {
   return direction === SORT_DIRECTION.Asc
     ? SORT_DIRECTION.Desc
     : SORT_DIRECTION.Asc;
@@ -203,6 +206,11 @@ interface LeftPanelStore {
     Record<string, readonly EpicArtifactKind[]>
   >;
   readonly artifactSortByEpicId: Readonly<Record<string, SortMode>>;
+  /**
+   * Each task's Bots ordering while it is a sort. A task with no entry is in
+   * Custom, the person's own order.
+   */
+  readonly botsOrderingByEpicId: Readonly<Record<string, SortMode>>;
 
   readonly getActivePanelId: (tabId: string) => RailPanelId;
   readonly setActivePanelId: (tabId: string, panelId: RailPanelId) => void;
@@ -269,6 +277,8 @@ interface LeftPanelStore {
   readonly toggleArtifactKind: (epicId: string, kind: EpicArtifactKind) => void;
   readonly clearArtifactTypeFilter: (epicId: string) => void;
   readonly resetArtifactView: (epicId: string) => void;
+  /** Sorts the task's Bots list, or returns it to Custom with `null`. */
+  readonly setBotsOrdering: (epicId: string, ordering: BotsOrdering) => void;
 }
 
 const PERSIST_KEY = persistKey(STORE_KEYS.leftPanel);
@@ -509,6 +519,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       chatArchiveVisibilityByEpicId: {},
       chatSortByEpicId: {},
       artifactSortByEpicId: {},
+      botsOrderingByEpicId: {},
       artifactKindsByEpicId: {},
 
       getActivePanelId: (tabId) => activePanel(get(), tabId),
@@ -994,6 +1005,21 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           return { artifactSortByEpicId, artifactKindsByEpicId };
         });
       },
+
+      setBotsOrdering: (epicId, ordering) => {
+        set((state) => {
+          const current = botsOrderingOf(state, epicId);
+          if (
+            current?.field === ordering?.field &&
+            current?.direction === ordering?.direction
+          )
+            return state;
+          const botsOrderingByEpicId = { ...state.botsOrderingByEpicId };
+          if (ordering === null) delete botsOrderingByEpicId[epicId];
+          else botsOrderingByEpicId[epicId] = ordering;
+          return { botsOrderingByEpicId };
+        });
+      },
     }),
     {
       ...basePersistOptions(PERSIST_KEY),
@@ -1029,6 +1055,7 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           state.artifactSortByEpicId,
           isSortModeActive,
         ),
+        botsOrderingByEpicId: state.botsOrderingByEpicId,
       }),
       merge: mergeLeftPanelPersistedState,
     },
@@ -1081,6 +1108,27 @@ export function useArtifactSort(epicId: string): SortMode {
   return useLeftPanelStore((s) =>
     getFilterOrEmpty(s.artifactSortByEpicId, epicId, EMPTY_ARTIFACT_SORT),
   );
+}
+
+/**
+ * The task's Bots ordering as stored: its sort, or `null` for Custom, which
+ * is also what an entry this build cannot read counts as.
+ */
+export function botsOrderingOf(
+  state: Pick<LeftPanelStore, "botsOrderingByEpicId">,
+  epicId: string,
+): BotsOrdering {
+  if (!Object.hasOwn(state.botsOrderingByEpicId, epicId)) return null;
+  const stored: unknown = state.botsOrderingByEpicId[epicId];
+  return isRecord(stored) &&
+    isSortField(stored.field) &&
+    isSortDirection(stored.direction)
+    ? state.botsOrderingByEpicId[epicId]
+    : null;
+}
+
+export function useBotsOrdering(epicId: string): BotsOrdering {
+  return useLeftPanelStore((state) => botsOrderingOf(state, epicId));
 }
 
 export function useActiveLeftPanelId(tabId: string): RailPanelId {

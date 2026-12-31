@@ -98,7 +98,6 @@ describe("a chat tile's remembered mark", () => {
     },
   );
 
-  // Guards: an older build drops any mark, so these pass there too.
   it.each<{ readonly saved: string; readonly mark: DesktopJsonValue }>([
     { saved: "an unknown kind", mark: { kind: "squad" } },
     {
@@ -144,8 +143,6 @@ describe("parseEpicCanvasState", () => {
     const state = requireParse({
       root: {
         kind: "pane",
-        // The pane references the malformed tab between two valid siblings, so the
-        // parser must drop the unparsable entry and keep the rest.
         id: "pane-1",
         tabInstanceIds: [
           CHAT_A.instanceId,
@@ -158,7 +155,6 @@ describe("parseEpicCanvasState", () => {
       activePaneId: "pane-1",
       tilesByInstanceId: {
         [CHAT_A.instanceId]: ser(CHAT_A),
-        // A malformed tile payload (invalid type) is dropped; its siblings survive.
         "broken-instance": {
           id: "broken",
           instanceId: "broken-instance",
@@ -529,7 +525,6 @@ describe("parseCanvasByTabId", () => {
 
     const parsed = parseCanvasByTabId({
       "tab-valid": valid,
-      // Non-object canvas -> parseEpicCanvasState returns null, entry dropped.
       "tab-invalid": 123,
     });
 

@@ -35,12 +35,8 @@ export function sortModelProviderEntries(
  * Where the credential in effect comes from, as a badge - in the upstream app's
  * own vocabulary, so a row reads the same in both places.
  *
- * `api` is "API key" rather than "Saved in {provider}". The longer phrasing was
- * making a true and useful point (a key entered here goes to the PROVIDER's own
- * store, never Traycer's) but it was making it in the one slot that has to be
- * scannable at a glance across ~180 rows, and it read as a different fact from
- * the one the upstream app states for the identical row. The provenance point
- * survives in {@link sourceBadgeHint}, which is where a sentence belongs.
+ * Keep API key badges short. {@link sourceBadgeHint} explains that the
+ * provider stores the key in its own credential store.
  *
  * `config` splits on `configDeclaredCustom` - the host's copy of upstream's
  * `T(id)` predicate, true for a provider the user DECLARED in the config file
@@ -87,19 +83,12 @@ export function sourceBadgeHint(
  * What a user should know before signing a provider in that ALREADY has a
  * credential from somewhere else - or null when there is nothing to warn about.
  *
- * This used to gate the affordance rather than annotate it: a row sourced from
- * the environment offered no Connect at all, on the reasoning that OpenCode
- * resolves env before its own auth store, so a key stored from here would be
- * shadowed and the click would appear to work while changing nothing.
+ * Keep Connect available so users can prepare a stored credential for
+ * when the overriding shell variable is unset.
  *
  * The precedence is real - observed live, an account holding a stored `openai`
  * OAuth credential still reports `source: "env"` while OPENAI_API_KEY is
- * exported - but blocking was the wrong response to it. Setting up a provider
- * and choosing which credential wins are different decisions: a user may
- * legitimately want the OAuth sign-in in place for when the variable is not
- * exported, or intend to unset it afterwards. OpenCode's own app lets you
- * configure any provider regardless of where its current credential comes from,
- * and ours refusing to was a restriction we invented.
+ * exported.
  *
  * So the row keeps its Connect button and the dialog says this instead.
  */
@@ -109,10 +98,7 @@ export function credentialPrecedenceNotice(
 ): string | null {
   switch (source) {
     case "env":
-      // No longer names the variable: `credentialKey` carried that, and it went
-      // with the classifier. The provider's own env var name is not something
-      // the client can know without one, and guessing it would be worse than
-      // the general statement.
+      // The client lacks the variable name, so avoid guessing it.
       return "A shell variable on this host already provides this credential, and it takes precedence - what you save here will not take effect until that variable is unset.";
     case "config":
       // Possessive rather than "A/An {label}": the article cannot be derived
@@ -153,12 +139,8 @@ export function extractConfirmationCode(
   instructions: string | null,
 ): string | null {
   if (instructions === null) return null;
-  const trimmed = instructions.trim();
-  if (trimmed.length === 0) return null;
-  if (CONFIRMATION_CODE_PATTERN.test(trimmed)) return trimmed;
-  const tail = trimmed.split(":").pop();
-  if (tail === undefined) return null;
-  const candidate = tail.trim();
+  const start = instructions.lastIndexOf(":") + 1;
+  const candidate = instructions.slice(start).trim();
   return CONFIRMATION_CODE_PATTERN.test(candidate) ? candidate : null;
 }
 
@@ -192,9 +174,7 @@ export type ConnectChoice = {
  * SYNTHESIS LIVES HOST-SIDE. When `/provider/auth` advertises nothing for a
  * provider, the host puts a generic `{type: "api", label: "API key"}` method in
  * `methods[]` - so every row arrives with at least one method and this function
- * only ever maps what it was given. It used to synthesize a plain-key choice
- * here too, which was correct before the host did it and became a second
- * source of truth for one field the moment it did.
+ * only ever maps what it was given.
  *
  * An empty `methods` therefore means the HOST offered nothing, not that we
  * forgot to add something - the caller renders the honest empty state.

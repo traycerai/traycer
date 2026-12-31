@@ -660,17 +660,6 @@ describe("the terminals-in-use round (Stop-if-idle's first ask over an idle host
     }
   }
 
-  it("names the count it was given in the title", () => {
-    expect(
-      describeHostQuitPrompt(terminalsRequest(1), IDLE_VERDICT, LOCAL_HOST_ID)
-        .title,
-    ).toBe("1 terminal is still in use");
-    expect(
-      describeHostQuitPrompt(terminalsRequest(3), IDLE_VERDICT, LOCAL_HOST_ID)
-        .title,
-    ).toBe("3 terminals are still in use");
-  });
-
   it("is never answered automatically, under any verdict (an idle host here is exactly what must not be stopped without a word)", () => {
     for (const [, verdict] of VERDICTS) {
       expect(

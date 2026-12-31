@@ -25,15 +25,10 @@ export const MOVE_DISCLOSURE_VERSION = 2;
 
 export const PLAN_CHANGED_TEXT = "This list changed. Read it again.";
 
-/** A move this computer is no longer waiting to start: nothing was moved. */
 export function notAwaitingLine(hostName: string): string {
   return `${hostName} has no move waiting to start, so nothing moved.`;
 }
 
-/**
- * Other computers by name: up to two named (`A`, `A and B`), from three the
- * first two and a count (`A, B and 2 more`).
- */
 function namedOthers(hostNames: readonly string[]): string {
   const [first = "", second = ""] = hostNames;
   if (hostNames.length === 1) return first;
@@ -79,7 +74,6 @@ export function moveRecipientSentence(hostNames: readonly string[]): string {
   return `Today that is ${namedOthers(hostNames)}, and any ${later}`;
 }
 
-/** What moving gives the computer, under the sheet's title. */
 export const MOVE_SHEET_DESCRIPTION =
   "It will use your Personal settings. Nothing is deleted from this computer, and you can move it back any time.";
 
@@ -95,7 +89,6 @@ export function nothingToMoveLine(hostName: string): string {
 export const GUIDE_DIFFERS_NOTE =
   "Agent selection guide: yours moves only if Personal never had one; otherwise this computer uses Personal's and yours is set aside.";
 
-/** Nothing would leave this computer: no row moves. */
 export function planMovesNothing(plan: MovePlan): boolean {
   return plan.rows.moves.length === 0;
 }
@@ -107,16 +100,11 @@ export function planMovesNothing(plan: MovePlan): boolean {
  */
 export type MoveChoices = ReadonlyMap<string, MoveKeyChoice>;
 
-/** A Moves row's choice key. */
 export function moveItemChoiceKey(row: MoveRow): string {
   return environmentMoveItemChoiceKey(row.kind, row.key);
 }
 
-/**
- * The choices a Moves row offers: `Leave on this computer only` on a
- * variable, a provider override and a provider key. Any other row moves as
- * planned.
- */
+/** In Moves, only variables, overrides and provider keys offer this choice. */
 export function moveRowChoices(row: MoveRow): { readonly stays: boolean } {
   return {
     stays:
@@ -128,15 +116,9 @@ export function moveRowChoices(row: MoveRow): { readonly stays: boolean } {
 
 export interface MovesSectionRow {
   readonly row: MoveRow;
-  /** The key the row's choice is sent under. */
   readonly choiceKey: string;
 }
 
-/**
- * What the Moves section lists: every row of the plan that leaves this
- * computer. A row left on this computer only (`stays`) is not in it: it is
- * under Stays.
- */
 export function movesSectionRows(
   plan: MovePlan,
   choices: MoveChoices,
@@ -148,11 +130,7 @@ export function movesSectionRows(
   });
 }
 
-/**
- * The rows the person left on this computer only, which Stays lists after
- * the plan's own: the Moves rows they chose `stays` on, each with its choice
- * key so Stays can take the choice back.
- */
+/** Stays appends these to the plan's rows so users can undo each choice. */
 export function rowsLeftHere(
   plan: MovePlan,
   choices: MoveChoices,
@@ -223,10 +201,6 @@ const STAYS_BY_NAME_KINDS: ReadonlySet<MoveRow["kind"]> = new Set([
 
 export const STAYS_MCP_SERVERS_TITLE = "MCP servers";
 
-/**
- * Stays rows as Details draws them: every MCP server by its name, and every
- * other row on its own, with its sentence.
- */
 export function staysRowsByName(rows: readonly MoveRow[]): {
   readonly mcpServerNames: readonly string[];
   readonly others: readonly MoveRow[];
@@ -254,14 +228,9 @@ export function planMovesASecret(
 }
 
 /**
- * The sheet's sections after Moves, in the order it draws them; one with no
- * `empty` line is left out while it has no rows. `detailSeparator` sits
- * between a row's label and its detail: a differing row's detail is a
- * sentence about that item, so it reads `<label>: <detail>`.
- * `null` means a row with a detail shows the detail alone: a stays row's
- * reason starts with the item's name (`github (MCP server) runs … on this
- * computer, so it stays here and keeps working.`), so the label would name it
- * twice.
+ * Sections follow Moves in display order. Omit empty sections without an
+ * `empty` message. When a detail already names the item, a null separator
+ * hides the redundant label.
  */
 export const MOVE_SECTIONS = [
   {

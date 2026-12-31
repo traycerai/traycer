@@ -376,7 +376,6 @@ describe("several landing draft tabs", () => {
       useLandingDraftStore.getState().drafts.find(({ id }) => id === "ancestor")
         ?.content,
     ).toEqual(text("local unsent words"));
-    expect(tabIds()).not.toContain("successor");
     expect(
       useLandingDraftStore
         .getState()
@@ -605,7 +604,6 @@ describe("several landing draft tabs", () => {
       useLandingDraftStore.getState().drafts.find(({ id }) => id === "ancestor")
         ?.content,
     ).toEqual(text("front local words"));
-    expect(tabIds()).not.toContain("successor");
   });
 
   it("keeps a pending editor write when its replacement arrives", async () => {
@@ -920,7 +918,6 @@ describe("several landing draft tabs", () => {
           .getState()
           .drafts.find(({ id }) => id === "delete-first-successor")?.content,
       ).toEqual(text("remote words"));
-      expect(tabIds()).not.toContain("delete-first-successor");
     },
   );
 

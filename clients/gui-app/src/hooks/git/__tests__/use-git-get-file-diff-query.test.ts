@@ -20,17 +20,9 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { gitQueryKeys } from "@/lib/query-keys/git-query-keys";
 import { useGitGetFileDiffQuery } from "../use-git-get-file-diff-query";
 
-// The client is an ARGUMENT now, not an ambient read. The hook used to call
-// `useHostClient()` while taking `hostId` separately and asserting in a comment
-// that the two were "correlated 1:1" - they were not, which is the D15 defect
-// `routesToThePassedClient` below pins. There is deliberately NO `@/lib/host`
-// mock left in this file: an app-wide read reintroduced here has nothing to
-// answer it.
-//
-// Real clients over mock messengers rather than chained `as unknown as`
-// assertions - the repo's lint forbids those in tests as much as in production,
-// and a stub would also hide the day this hook starts calling something it
-// lacks.
+// Leave the ambient host unmocked. Using it could cache another host's
+// patch under the tile's key. Real clients over mock messengers also
+// expose missing methods that a cast could hide.
 function buildClient(args: {
   readonly entry: typeof mockLocalHostEntry;
   readonly onFileDiff: (
@@ -142,7 +134,6 @@ describe("useGitGetFileDiffQuery", () => {
       DEFAULT_GIT_FILE_DIFF_BYTE_BUDGET,
     );
 
-    // Manually verify key structure includes OIDs
     expect(expectedKey).toContain(headSha);
     expect(expectedKey).toContain(stagedOid);
     expect(expectedKey).toContain(worktreeOid);
@@ -250,11 +241,6 @@ describe("useGitGetFileDiffQuery", () => {
     ]);
   });
 
-  // The D15 arm. `hostId` names the TILE's host and `client` must be the one
-  // that addresses it; the hook used to read `useHostClient()` here, so a tile
-  // bound to A kept its A-shaped query key while the request went to whichever
-  // host the app was pointed at. Two real clients, and the app-wide one must
-  // stay untouched.
   it("routes the request to the PASSED client, never an app-wide one", async () => {
     const { result } = renderHook(
       () =>
@@ -276,9 +262,6 @@ describe("useGitGetFileDiffQuery", () => {
     );
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    // Non-vacuous in both directions: the tile's messenger answered, and the
-    // app-wide client - which is live and would have answered with a different
-    // patch - was never asked.
     expect(tileRequests).toHaveLength(1);
     expect(tileClient.getActiveHostId()).toBe(mockLocalHostEntry.hostId);
     expect(appWideRequests).toEqual([]);

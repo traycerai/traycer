@@ -16,10 +16,6 @@ await vi.hoisted(async () => {
   usePrivateHome();
 });
 
-// Inside a sandbox the repeat gate and the spool work together: a command
-// that fails the same way every run reports once, and the host finds one
-// record, not one per run.
-
 let spoolDir: string;
 let priorExitCode: number | string | null | undefined;
 

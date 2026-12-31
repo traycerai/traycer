@@ -6,15 +6,10 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { preferenceStorage } from "@/lib/persist/preference-storage";
 
 /**
- * Global, persisted "whose subscription am I looking at" selector. Mirrors the
- * `AccountContext` pattern from the VS Code extension (PERSONAL / ORG / TEAM),
- * minus ORG - this app only exposes the signed-in user and the teams they
- * belong to (`teamSubscriptions`). Drives which subscription the Settings →
- * Providers → Traycer panel shows AND, stamped onto `chatRunSettings`, which
- * account a Traycer run bills.
- *
- * The shape is the canonical `AccountContext` from `@traycer/protocol`, so the
- * UI selector and the run-billing wire field can never drift.
+ * The persisted personal or team selection drives Settings →
+ * Providers → Traycer and the account billed via
+ * chatRunSettings. Share the protocol type to keep the selector
+ * and wire field aligned.
  */
 export type { AccountContext } from "@traycer/protocol/common/schemas";
 

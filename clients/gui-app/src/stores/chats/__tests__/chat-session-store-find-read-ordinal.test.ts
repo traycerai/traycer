@@ -16,12 +16,9 @@ import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 
 /**
- * `findReadOrdinal` is REQUIRED hydration, never a viewport move.
- *
- * Chat find reads an index hit's row to confirm it, and nothing scrolls to that
- * row - so unless the store names it to the planner, nothing will ever fetch it.
- * Driven through the real store and its real planner; only the stream client
- * is a double, recording every `loadRange` the store sends.
+ * Chat find must request hydration through the planner because confirming
+ * an index hit never scrolls its row into view. Record the real store's
+ * loadRange requests with a fake stream client.
  */
 const EPIC_ID = "epic-find-read";
 const CHAT_ID = "chat-find-read";

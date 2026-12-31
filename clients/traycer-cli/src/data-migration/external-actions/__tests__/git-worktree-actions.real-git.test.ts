@@ -190,8 +190,7 @@ async function initRepo(path: string): Promise<void> {
 /**
  * Repository A with one managed linked worktree under `<root>/src`, dirty
  * (tracked edit + untracked files), plus an unrelated repository B with a
- * linked worktree of its own. The destination copy is made by `copyAfter`
- * (default: right away), so a case can change the source first.
+ * linked worktree of its own. `mutateSource` runs before the copy.
  */
 async function makeFixture(options: {
   readonly mutateSource: (fixture: Fixture) => Promise<void>;
@@ -301,7 +300,6 @@ describe(
         );
       }
 
-      // Planning is read-only.
       expect(await capture(fixture)).toEqual(initial);
       const adminId = basename(fixture.adminDir);
 

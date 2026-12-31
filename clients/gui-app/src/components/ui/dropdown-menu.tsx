@@ -381,10 +381,8 @@ type DropdownMenuSubContentProps = React.ComponentProps<
    * `menu` is a list of rows and gets the row gutter. `panel` is a submenu
    * holding a small FORM or a paragraph rather than rows - the add-node
    * launcher, the browser's site-information card - which needs a reading
-   * margin and body type instead. Both sites built it by hand and disagreed
-   * (`p-2` against `p-3`); this is that composition with one name. The rhythm
-   * BETWEEN the panel's children stays the caller's, because only the caller
-   * knows how many there are.
+   * margin and body type instead. The caller controls spacing between
+   * children because only it knows how many there are.
    */
   readonly layout?: "menu" | "panel";
   /** `tooltip`: the label tooltips' theme tokens, as `PopoverContent` has it. */

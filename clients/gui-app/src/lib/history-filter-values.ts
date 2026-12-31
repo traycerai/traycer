@@ -2,7 +2,6 @@ import type { HistoryWorkspaceRef } from "@/components/home/data/home-page.data"
 import { workspaceKey } from "@/components/home/data/home-page.data";
 import { labelNameKey } from "@traycer/protocol/host/organization/label-name";
 
-/** A filter's values with one turned on or off. */
 export function withToggledValue<T extends string>(
   values: ReadonlyArray<T>,
   value: T,

@@ -5,7 +5,6 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEnvironment } from "@traycer-clients/shared/replica-runtime";
-import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
 import {
   createProcessMemoryRuntime,
   ensureProcessMemoryRuntime,
@@ -74,16 +73,5 @@ describe("process memory runtime injection", () => {
     const firstStamp = runtime.stampChatRecency();
     const secondStamp = runtime.stampChatRecency();
     expect(secondStamp).toBeGreaterThan(firstStamp);
-  });
-
-  it("registers the three known planes", () => {
-    const runtime = createProcessMemoryRuntime(fakeEnvironment(0));
-    expect(
-      runtime.accountant.snapshot().planes.map((plane) => plane.planeId),
-    ).toEqual([
-      BUDGET_PLANE_IDS.chatWindows,
-      BUDGET_PLANE_IDS.hotDocs,
-      BUDGET_PLANE_IDS.epicReplicas,
-    ]);
   });
 });

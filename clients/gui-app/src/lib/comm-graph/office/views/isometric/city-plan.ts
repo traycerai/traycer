@@ -124,14 +124,7 @@ const GROUP_COLS = 3;
  * `3 + min(11, floor(activity / 4))`: three storeys, then one per four
  * messages, to fourteen.
  *
- * IT USED TO BE `1 + min(6, …)`, and that is the whole of why the reading was
- * "does it represent high rises? but people are too large in front of
- * the buildings". A storey is {@link ISO_STOREY_HEIGHT} = 8 sprite pixels and
- * a character is {@link OFFICE_CHARACTER_HEIGHT} = 20, so the FLOOR of that
- * range was a building 8 px tall standing next to a person two and a half
- * times its height, and the CEILING was 56 px - under three people. A city of
- * buildings nobody could enter without stooping does not read as a city at any
- * zoom, and no amount of window art fixes a silhouette.
+ * Each storey is 8 sprite pixels and a character is 20.
  *
  * Three storeys is 24 px, just over a person: a shopfront, which is what an
  * agent that has said almost nothing should be. Fourteen is 112 px, five and a
@@ -183,27 +176,17 @@ const CITY_STACK_HEIGHT = CITY_MAX_STOREYS * ISO_STOREY_HEIGHT + ISO_SPIRE_LIFT;
  * `d >= 4` at office zoom and `d >= 3` at close-up, so FOUR is the number, and
  * plate widths never enter it.
  *
- * With a one-row foot the last lot row ends one row above the plate, and a
- * two-row lot puts its own plate exactly two rows above it: `d = 2`, which
- * overprints by 8.4 px at 0.7 and 1.2 px at 1.6. Measured across populations
- * 8-140 plus eight larger ones, that happens at TWENTY-TWO of them - 15-17,
- * 50-52, 85-91, 99-105, 112, 160 - every one with the same signature, a lot
- * plate two rows above the host plate in its own column. Three rows here makes
- * the smallest `d` four, and the sweep finds nothing at any population.
+ * Before the civic quarter, a one-row foot left `d = 2` for a two-row lot
+ * in the last row. This caused overlap at 22 sampled populations (8.4 px
+ * at 0.7 and 1.2 px at 1.6).
  *
  * THREE RATHER THAN FOUR because the lot's own body pays for one row: a two-row
  * lot ending at the last content row has its plate one row above that, so a
  * three-row foot puts four rows between the two plates. A one-row lot would need
  * four, and City has none - the smallest lot is a two-row door pair.
  *
- * ITS OWN WITNESS, now that the civic quarter is planned. When this constant
- * arrived, the 22 populations it was measured on were all outside the three the
- * plate case runs, so nothing in the suite reddened when it was wrong - a gap
- * stated plainly at the time. The quarter closes it: the WAREHOUSE band is the
- * lowest thing in the district, so its plate is the one nearest the host's.
- * Measured by putting this back to 1 with the quarter in place - the shared plate
- * case reds at all three populations, `civic "WAREHOUSE" at 1,24 overlaps host
- * "UNATTRIBUTED" at 1,26 by 2.8 px` and the same at 1,56 and 1,83.
+ * With the civic quarter, the warehouse sits lowest. A one-row foot
+ * makes its plate overlap the host plate by 2.8 px at office zoom.
  *
  * IT IS CITY'S OWN, NOT `ISO_DISTRICT_RING`. Raising the shared ring to 3 was
  * measured and fails three ways: it does not fix City at all, because the ring
@@ -211,9 +194,7 @@ const CITY_STACK_HEIGHT = CITY_MAX_STOREYS * ISO_STOREY_HEIGHT + ISO_SPIRE_LIFT;
  * 2 and all 22 populations still overprinting; it breaks Campus, whose walk to
  * its civic seats and kerbs reds at 12 and 309 agents; and it costs four rows
  * and four columns in both views instead of two rows in one. This costs +2 rows
- * and no columns: 18x16 -> 18x18, 44x48 -> 44x50, 70x81 -> 70x83. (Those figures
- * are from before the civic quarter, which moved every City row count again; the
- * +2 this constant is responsible for is unchanged.)
+ * and no columns.
  */
 const CITY_FOOT_RING_ROWS = 3;
 
@@ -262,7 +243,7 @@ const SHELTER_ROWS = 2;
 /** Two tiles of shelter, which is what the `bus-shelter` sprite spans. */
 const SHELTER_COLS = 2;
 
-/** How many agents this district houses, which sets its civic capacity. */
+/** Agent count sets the district's civic capacity. */
 function cityDistrictAgents(work: CityDistrictWork): number {
   let total = 0;
   for (const need of work.needs) total += need.memberAgentIds.length;
@@ -284,27 +265,10 @@ function cityDistrictAgents(work: CityDistrictWork): number {
  * `contentBottom - 2`. One gap row puts the hospital's plate at `d = 3`, and two
  * make it `d = 4`, which clears at 16.8 px whatever the columns do.
  *
- * FOUR MEASUREMENTS, and which plate rule was in force matters to each - so they
- * are attributed rather than pooled, because the first two were taken while the
- * plates were still sized by their rooms' frontage:
- *
- *   frontage plates, one gap row: the suite's own populations red - `AGENT-ROOT`
- *   over `HOSPITAL` by 2.8 px at 12 agents, `TEAM-5-LEAD` over it by a whole 14
- *   at 309.
- *
- *   frontage plates, two gap rows: still red at the pinned populations -
- *   `TEAM-5-LEAD` at 309 and `TEAM-19-LEAD` at 1,000, both by 8.4 px. This is
- *   what makes `CITY_CIVIC_PLATE_TILES` load-bearing and not a second belt.
- *
- *   six-tile plates, one gap row: 26 overprints across the sweep, every one the
- *   same-column pair at 2.8 px - and NONE of them at 12, 309 or 1,000. The shared
- *   plate suite samples 15 agents (`office-plans.test.ts`'s `TRIAGE_SCALES`) for
- *   exactly this reason: that case reds under the one-gap-row mutant while City's
- *   own structural clearance case asserts the two rows against the rooms the
- *   packer placed - two guards now, not one.
- *
- *   six-tile plates, two gap rows - as shipped: zero overprints, in both
- *   isometric views, across every population in the sweep.
+ * With six-tile plates, the 15-agent case in `office-plans.test.ts`
+ * (`TRIAGE_SCALES`) catches a one-row gap (2.8 px overlap) that 12, 309
+ * and 1,000 miss. Wider frontage plates can overlap even with two rows,
+ * hence `CITY_CIVIC_PLATE_TILES`.
  *
  * Between the bands themselves ONE gap is enough, because both plates are civic
  * and the overhangs cancel: `d = 3` gives `24 * 0.7 = 16.8`.
@@ -344,7 +308,6 @@ function cityCivicBands(contentBottom: number): CityCivicBands {
   };
 }
 
-/** The row the packer's own blocks come down to, gaps and all. */
 function cityContentBottom(district: PlacedDistrict): number {
   let bottom = 0;
   for (const block of district.blocks) {
@@ -402,12 +365,10 @@ function cityCivicCapacity(district: PlacedDistrict): {
  */
 const CITY_CIVIC_PLATE_TILES = 6;
 
-/** The bus stop's width: the shelter, or its seat row if that is wider. */
 function shelterCols(chairs: number): number {
   return Math.max(SHELTER_COLS, chairs);
 }
 
-/** How wide the hospital's band comes to at this bed count. */
 function hospitalCols(beds: number): number {
   return HOSPITAL_WALL_COLS + beds * BED_WIDTH_TILES;
 }
@@ -468,7 +429,6 @@ export function cityLotAisle(
   };
 }
 
-/** What a block is FOR, before it has a rectangle. */
 interface CityBlockNeed {
   readonly localId: string;
   readonly kind: CityFrozenBlock["kind"];
@@ -480,7 +440,6 @@ interface CityBlockNeed {
 interface CityDistrictWork {
   readonly hostKey: string;
   readonly hostId: string | null;
-  readonly hqAgentId: string | null;
   readonly needs: ReadonlyArray<CityBlockNeed>;
 }
 
@@ -562,7 +521,6 @@ function workFor(host: OfficeHostPopulation): CityDistrictWork {
   return {
     hostKey: isoHostKey(host.hostId),
     hostId: host.hostId,
-    hqAgentId: host.hqAgentId,
     needs: needsFor(host),
   };
 }
@@ -576,13 +534,12 @@ function districtWork(
   const peopled = new Set(work.map((district) => district.hostKey));
   for (const { hostId, hostKey } of standing) {
     if (peopled.has(hostKey)) continue;
-    work.push({ hostKey, hostId, hqAgentId: null, needs: [] });
+    work.push({ hostKey, hostId, needs: [] });
   }
   if (work.length === 0) {
     work.push({
       hostKey: isoHostKey(null),
       hostId: null,
-      hqAgentId: null,
       needs: [
         {
           localId: "solos/0",
@@ -715,12 +672,6 @@ function placeDistrict(args: PlaceDistrictArgs): PlacedDistrict {
     // contract asks for a road tile ONE STEP from the help desk's own door -
     // which IS that lobby tile, because the police station is the
     // reception that was already there.
-    //
-    // Measured before this line existed: the tallest-first order below put the
-    // park wherever its height fell, and at a thousand agents the lobby landed
-    // 59 columns from the lane, where `expectKerbPromise` wants 1. The comment
-    // at `addPending` above already said the park went first; the sort was
-    // quietly undoing it.
     if (left.kind !== right.kind) {
       if (left.kind === "park") return -1;
       if (right.kind === "park") return 1;
@@ -773,7 +724,6 @@ function placeDistrict(args: PlaceDistrictArgs): PlacedDistrict {
   };
 }
 
-/** A block of more lots, for a district that has too few. */
 function annexFor(
   district: PlacedDistrict,
   lots: number,
@@ -824,7 +774,6 @@ function seatIdOf(block: CityPlacedBlock, index: number): string {
   return [block.hostId ?? ISO_SEAT_ID_NONE, block.blockId, index].join("/");
 }
 
-/** Every lot of a block, by seat. */
 function lotSeatIds(block: CityPlacedBlock): ReadonlyArray<string> {
   return Array.from({ length: block.capacity }, (_, index) =>
     seatIdOf(block, index),
@@ -879,7 +828,7 @@ interface CityPack {
   readonly rows: number;
 }
 
-/** Storeys for an agent with this many messages in the picture. */
+/** Activity counts the events on this agent's displayed edges. */
 function storeysFor(activity: number): number {
   return (
     CITY_MIN_STOREYS +
@@ -895,7 +844,6 @@ interface Skyline {
   readonly spireSeatIds: ReadonlySet<string>;
 }
 
-/** How tall the building of every seat stands, and which carry the spire. */
 function skylineOf(
   seatIds: Iterable<string>,
   ownerOf: (seatId: string) => string | null,
@@ -1050,7 +998,7 @@ function honourExistingSeats(
   }
 }
 
-/** The first free lot in any of these blocks, in their order. */
+/** Search blocks in the given order. */
 function firstFreeLotIn(
   blocks: ReadonlyArray<CityPlacedBlock>,
   ledger: LotLedger,

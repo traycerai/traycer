@@ -91,7 +91,6 @@ function cardFrame(page: Page): Locator {
   return cardContainer(page).locator(":scope > div");
 }
 
-/** Asserts card width, column fill at 390 px, button touch height, and zero overflow. */
 async function expectCardLayout(
   page: Page,
   width: number,
@@ -351,17 +350,14 @@ for (const theme of THEMES) {
         ).toBeEnabled();
 
         const others: ReadonlyArray<{
-          readonly name: string;
           readonly prompt: ProposalScene;
           readonly waiting: ProposalScene;
         }> = [
           {
-            name: "Linear",
             prompt: "linear-chat-1",
             waiting: "linear-chat-waiting",
           },
           {
-            name: "GitHub",
             prompt: "github-chat-1",
             waiting: "github-chat-waiting",
           },

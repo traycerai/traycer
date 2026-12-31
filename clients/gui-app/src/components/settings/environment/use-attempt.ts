@@ -21,7 +21,6 @@ export interface OpenAttempt {
   readonly back: () => void;
 }
 
-/** Null for an attempt that failed. */
 export function useAttempt(view: ReturnView, name: string): OpenAttempt | null {
   /** The approval whose code is being typed. The next one starts without. */
   const [typing, setTyping] = useState<number | null>(null);

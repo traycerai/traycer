@@ -23,7 +23,7 @@ import {
   type RoleChangeRig,
 } from "./role-change-rig";
 import { RoleChangeHeading } from "@/components/chat-role-change/role-change-heading";
-import { WorkerRoleMenu } from "@/components/chat-role-change/worker-role-menu";
+import { WorkerRoleButtons } from "@/components/chat-role-change/worker-role-buttons";
 import { RoleChangeNotices } from "@/components/chat-role-change/role-change-notices";
 import {
   invalidateEpicChatRecords,
@@ -81,8 +81,8 @@ function setRole(rig: RoleChangeRig, role: "owner" | null): void {
   });
 }
 
-/** The task open with `chats` listed, and the menu of `chatId` mounted. */
-async function mountMenu(
+/** The task open with `chats` listed, and the buttons of `chatId` mounted. */
+async function mountButtons(
   chats: readonly ChatRecordSummaryV116[],
   chatId: string,
 ): Promise<RoleChangeRig> {
@@ -100,7 +100,7 @@ async function mountMenu(
   });
   await waitFor(() => expect(rig.chatRecord(chatId)).toBeDefined());
   setRole(rig, "owner");
-  render(<WorkerRoleMenu chatId={chatId} />, { wrapper: rig.wrapper });
+  render(<WorkerRoleButtons chatId={chatId} />, { wrapper: rig.wrapper });
   return rig;
 }
 
@@ -116,17 +116,14 @@ function mountNotices(rig: RoleChangeRig): void {
   );
 }
 
-const trigger = (): HTMLElement | null =>
-  screen.queryByRole("button", { name: "Worker actions for worker" });
+const buttonNames = (): readonly string[] =>
+  screen.queryAllByRole("button").map((button) => button.textContent.trim());
 
 async function openDialog(
   user: UserEvent,
   entry: "Make thread…" | "Make bot…",
 ): Promise<void> {
-  await user.click(
-    await screen.findByRole("button", { name: "Worker actions for worker" }),
-  );
-  await user.click(await screen.findByRole("menuitem", { name: entry }));
+  await user.click(await screen.findByRole("button", { name: entry }));
   await screen.findByRole("dialog");
 }
 
@@ -149,9 +146,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("a worker's role menu", () => {
+describe("a worker's role buttons", () => {
   it("asks before it makes the worker a thread of its bot, and closes on the list's answer", async () => {
-    const rig = await mountMenu(
+    const rig = await mountButtons(
       [
         bot,
         worker,
@@ -201,7 +198,7 @@ describe("a worker's role menu", () => {
   });
 
   it("says so when the computer can make a bot of it but no thread", async () => {
-    const rig = await mountMenu([bot, worker], "worker");
+    const rig = await mountButtons([bot, worker], "worker");
     rig.host.setSupported(rig.epicId, {
       kind: "supported",
       changes: [{ from: "agent", to: "bot" }],
@@ -231,7 +228,7 @@ describe("a worker's role menu", () => {
       ],
     },
   ])("puts a worker started $how under that thread", async ({ chats }) => {
-    const rig = await mountMenu([bot, thread, ...chats], "worker");
+    const rig = await mountButtons([bot, thread, ...chats], "worker");
     const user = userEvent.setup();
     await openDialog(user, "Make thread…");
 
@@ -263,7 +260,7 @@ describe("a worker's role menu", () => {
   });
 
   it("makes the worker a bot", async () => {
-    const rig = await mountMenu([bot, worker], "worker");
+    const rig = await mountButtons([bot, worker], "worker");
     const user = userEvent.setup();
     await openDialog(user, "Make bot…");
 
@@ -277,7 +274,7 @@ describe("a worker's role menu", () => {
   });
 
   it("says in the dialog why it was refused, and can be pressed again", async () => {
-    const rig = await mountMenu([bot, worker], "worker");
+    const rig = await mountButtons([bot, worker], "worker");
     mountNotices(rig);
     const error = vi.spyOn(toast, "error");
     const user = userEvent.setup();
@@ -301,7 +298,7 @@ describe("a worker's role menu", () => {
   });
 
   it("says in the notice a refusal that comes after the dialog was closed", async () => {
-    const rig = await mountMenu([bot, worker], "worker");
+    const rig = await mountButtons([bot, worker], "worker");
     mountNotices(rig);
     const error = vi.spyOn(toast, "error");
     const user = userEvent.setup();
@@ -320,7 +317,7 @@ describe("a worker's role menu", () => {
   });
 
   it("says a refusal in the notice when its worker bot is archived while the dialog is pressed", async () => {
-    const rig = await mountMenu([bot, worker], "worker");
+    const rig = await mountButtons([bot, worker], "worker");
     mountNotices(rig);
     const user = userEvent.setup();
     await openDialog(user, "Make thread…");
@@ -339,26 +336,19 @@ describe("a worker's role menu", () => {
   });
 
   it("offers no thread while the worker's bot is archived", async () => {
-    await mountMenu(
+    await mountButtons(
       [{ ...bot, archived: true, archivedAt: 50 }, worker],
       "worker",
     );
-    await userEvent.setup().click(
-      await screen.findByRole("button", {
-        name: "Worker actions for worker",
-      }),
-    );
 
-    expect(
-      (await screen.findAllByRole("menuitem")).map((item) =>
-        item.textContent.trim(),
-      ),
-    ).toEqual(["Make bot…"]);
+    await waitFor(() => expect(buttonNames()).toEqual(["Make bot…"]));
   });
 
-  it("goes when the worker is another person's", async () => {
-    const rig = await mountMenu([bot, worker], "worker");
-    await waitFor(() => expect(trigger()).not.toBeNull());
+  it("go when the worker is another person's", async () => {
+    const rig = await mountButtons([bot, worker], "worker");
+    await waitFor(() =>
+      expect(buttonNames()).toEqual(["Make thread…", "Make bot…"]),
+    );
     const handle = getOpenEpicRegistry().peek(rig.epicId);
     if (handle === null) throw new Error("the task is not open");
 
@@ -374,24 +364,28 @@ describe("a worker's role menu", () => {
       }));
     });
 
-    await waitFor(() => expect(trigger()).toBeNull());
+    await waitFor(() => expect(buttonNames()).toEqual([]));
   });
 
-  it("goes when the computer has not both methods any more", async () => {
-    const rig = await mountMenu([bot, worker], "worker");
-    await waitFor(() => expect(trigger()).not.toBeNull());
+  it("go when the computer has not both methods any more", async () => {
+    const rig = await mountButtons([bot, worker], "worker");
+    await waitFor(() =>
+      expect(buttonNames()).toEqual(["Make thread…", "Make bot…"]),
+    );
 
     rig.serveOnly(["epic.changeChatRole"]);
 
-    await waitFor(() => expect(trigger()).toBeNull());
+    await waitFor(() => expect(buttonNames()).toEqual([]));
   });
 
-  it("goes when the person may not edit the task any more", async () => {
-    const rig = await mountMenu([bot, worker], "worker");
-    await waitFor(() => expect(trigger()).not.toBeNull());
+  it("go when the person may not edit the task any more", async () => {
+    const rig = await mountButtons([bot, worker], "worker");
+    await waitFor(() =>
+      expect(buttonNames()).toEqual(["Make thread…", "Make bot…"]),
+    );
 
     setRole(rig, null);
 
-    await waitFor(() => expect(trigger()).toBeNull());
+    await waitFor(() => expect(buttonNames()).toEqual([]));
   });
 });

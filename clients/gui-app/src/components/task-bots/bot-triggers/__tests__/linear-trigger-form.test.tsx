@@ -1,7 +1,3 @@
-/**
- * The statuses under Linear's "Issue status changed", and what a saved row
- * says of them. Over a fake connector client (`bot-triggers-test-support.tsx`).
- */
 import { screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

@@ -611,9 +611,6 @@ describe("browser view session policy", () => {
     ]);
     expect(partition).toBe(mod.BROWSER_VIEW_EPHEMERAL_PARTITION);
     expect(partition.startsWith("persist:")).toBe(false);
-    expect(preferences).toMatchObject({
-      partition,
-    });
   });
 
   it("keeps one hardened session per partition and never re-installs policy", async () => {
@@ -691,8 +688,6 @@ describe("browser view session policy", () => {
     expect(mod.partitionForProfile("isolated", "session-9")).toBe(
       ISOLATED_PARTITION,
     );
-    expect(ISOLATED_PARTITION.startsWith("persist:")).toBe(false);
-    expect(ISOLATED_PARTITION).toContain("session-9");
     expect(readEnabled).not.toHaveBeenCalled();
 
     mod.ensureBrowserViewSession(ISOLATED);

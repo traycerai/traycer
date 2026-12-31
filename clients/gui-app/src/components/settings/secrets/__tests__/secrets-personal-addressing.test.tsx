@@ -204,8 +204,8 @@ describe("Personal's secrets on a computer whose settings have not moved", () =>
     renderSecrets(harness);
 
     const error = await screen.findByTestId("secrets-page-error");
-    // K1-a: the page's own line, never the host's refusal body. This pick is
-    // the person's own settings on this computer, so it names no team.
+    // Local settings belong to the person, so use the page's own error
+    // without naming a team or displaying the host's refusal body.
     expect(error.textContent).toContain("Couldn't read Personal's secrets.");
     expect(document.body.textContent).not.toContain(NOT_SET_UP);
     expect(document.body.textContent).not.toContain("this team");

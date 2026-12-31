@@ -12,14 +12,8 @@ import {
 } from "./support/chat-scroll-oracle";
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
 
-/**
- * The PHONE family of the chat-scroll scenario matrix: the real transcript
- * (`src/__tests__/browser/chat-scroll-model.tsx`) under real CDP touch input
- * at 390x844, in two modes. "chrome" is Chrome's mobile emulation as it is.
- * "ios-like" also withholds `touchmove` from the page once a touch is down
- * and removes `scrollend`, which is what iOS WebKit does once its native pan
- * owns the touch. A failing scenario is a finding about the transcript.
- */
+// Drive CDP touch input at 390x844. Compare Chrome mobile emulation with
+// an iOS-like pan that hides touchmove and scrollend from the transcript.
 
 type Mode = "chrome" | "ios-like";
 
@@ -75,7 +69,6 @@ const startStream = (page: Page): Promise<void> =>
 const stopStream = (page: Page): Promise<void> =>
   page.evaluate(() => window.__chatScrollProbe.stopStream());
 
-/** Stream for `ms`, stop, and check the reader's intent held. */
 async function streamThenCheck(
   page: Page,
   intent: ReaderIntent,
@@ -178,7 +171,6 @@ async function momentumOver(page: Page): Promise<void> {
   }
 }
 
-/** Following, streaming; a slow swipe up detaches; stream stopped; at rest. */
 async function detachWhileStreaming(page: Page): Promise<ChatScrollView> {
   await startStream(page);
   await nextFrames(page, 12);
@@ -189,7 +181,6 @@ async function detachWhileStreaming(page: Page): Promise<ChatScrollView> {
   return expectAtRest(page, intentOf(view), "detached");
 }
 
-/** Run a scenario; on failure append the per-frame timeline to the message. */
 function scenario(
   name: string,
   body: (page: Page, mode: Mode) => Promise<void>,
@@ -358,8 +349,7 @@ const REMOUNTS = [
 ] as const;
 type Remount = (typeof REMOUNTS)[number];
 
-/** `remountLater` / `remountMoved` ride the probe outside its declared
- *  contract, so they are reached by name. */
+/** The probe type declares remountLater but omits remountMoved. */
 async function remountBy(page: Page, remount: Remount): Promise<void> {
   await page.evaluate(
     ({ path, same }) => {

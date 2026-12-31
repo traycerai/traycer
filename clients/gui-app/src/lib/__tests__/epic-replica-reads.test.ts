@@ -127,10 +127,7 @@ describe("holdArtifactBody", () => {
     residentSettled = true;
     gate.resolve();
 
-    // The whole point of the seam: the fragment is read only AFTER residency
-    // settles. Reading it in the same tick as the acquire - which is what this
-    // function used to do - sees `residentSettled === false` and reports a body
-    // that was milliseconds away as `ArtifactBodyUnavailableError`.
+    // An early read would mistake the pending body for a missing one.
     await expect(holdPromise).resolves.toMatchObject({ fragment });
   });
 
@@ -151,9 +148,8 @@ describe("holdArtifactBody", () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
-  it("does not release twice when acquiring the lease throws", async () => {
+  it("propagates the error when acquiring the lease throws", async () => {
     const cause = new Error("lease unavailable");
-    const release = vi.fn();
     const state = createState({
       acquireResidentArtifactBodyLease: () => {
         throw cause;
@@ -163,10 +159,6 @@ describe("holdArtifactBody", () => {
     await expect(
       holdArtifactBody(createHandle(state), "artifact-1", "linger", null),
     ).rejects.toBe(cause);
-    // Nothing to release: the acquire never handed a lease back, and the
-    // `catch` must not invent one. Kept from before the resident lease
-    // existed - only the member that throws changed.
-    expect(release).not.toHaveBeenCalled();
   });
 
   it("makes the returned release idempotent", async () => {

@@ -113,8 +113,7 @@ function cloudChatViewerIdOf(state: AuthState): string {
  * Deliberately NOT folded into {@link useCloudChatViewerId}. That helper answers
  * "who is viewing", and `unverified` has an answer to that - an identity read
  * off this device's credentials file - which the LOCAL chat-registry reads keyed
- * by the same viewer still need. Gating the identity would disable those too,
- * which is the local plane this PR exists to keep serving.
+ * by the same viewer still need.
  *
  * The reads below are the other half: `epic.listCloudChats`,
  * `epic.resolveCloudChatHead`, `epic.listCloudChatPayloads` and
@@ -264,9 +263,7 @@ export function useCloudChatList(
  * canvas's record-liveness sweep (an in-flight list reads every cloud row as
  * absent, so it would reap exactly the never-adopted chats the exemption exists
  * for) and the sidebar's "No agents yet." state (a task whose only agents are
- * remote is not empty). Both derived it locally and both got it wrong in a
- * different direction, which is why the predicate lives here, beside the query it
- * describes.
+ * remote is not empty).
  *
  * `isSuccess || isError` alone is NOT it: this query disables itself when there
  * is no client or no resolved viewer, and a disabled query never reaches either
@@ -275,19 +272,13 @@ export function useCloudChatList(
  *
  * ## `cloudAuthorized`, and why it is required here too
  *
- * Same trap as {@link cloudChatListAuthorizesRecordSweep}, same fix, and they
- * are required arguments in both places precisely so the family cannot be half
- * fixed: `!query.isEnabled` conflates two disabled states that mean opposite
- * things. Disabled for want of a client or a viewer is "nothing will ever
- * answer" - a final answer, and the reason this predicate exists. Disabled for
+ * As in {@link cloudChatListAuthorizesRecordSweep}, `!query.isEnabled`
+ * conflates two disabled states. Lack of a client or viewer means
+ * "nothing will ever answer", which is a final answer. Disabled for
  * want of AUTHORIZATION is "the answer exists and this session may not ask for
  * it", which is not settled at all.
  *
- * Left unsplit, this predicate reported an unverified session's list as SETTLED
- * and EMPTY, which the sidebar turned into "No agents yet." for a task whose
- * agents are all remote - a false statement produced by a session that simply
- * could not look. Consumers must render the unauthorized case as its own arm;
- * see the sidebar's empty-state branch.
+ * Show unauthorized separately so remote-only tasks cannot appear empty.
  */
 export function isCloudChatListSettled(
   query: Pick<
@@ -317,14 +308,6 @@ export function isCloudChatListSettled(
  * settles - nothing will ever answer, and the sweep cannot wait forever.
  *
  * ## Why `cloudAuthorized` is a REQUIRED second argument
- *
- * The `!query.isEnabled` arm above is the whole reason this parameter exists,
- * and it is a trap rather than a subtlety. `useCloudChatList` now disables
- * itself when the session holds no cloud verdict, and "disabled" was the
- * strongest AUTHORIZING arm here - so gating the query alone would have turned
- * an `unverified` session into one that reaps every restored record-less tab on
- * mount. The read would have been made safe and the destruction it feeds
- * unleashed by the same edit.
  *
  * The two disabled cases are genuinely different and cannot be told apart from
  * `isEnabled`: disabled for want of a viewer or a task id means nothing will
@@ -446,9 +429,7 @@ export function useCloudChatRead(
   const { client, identity, expectedOwnerHostId } = args;
   const hostId = useRequesterHostId(client);
 
-  // A named function rather than an inline arrow, matching `useHostQuery`'s own
-  // construction: the whole point of this hook is that the read is a PIPELINE
-  // over two methods, so its inputs cannot all be key components.
+  // The second read depends on the first result, unavailable at key creation.
   const run = async ({
     signal,
   }: {
@@ -594,69 +575,22 @@ export function useCloudChatRead(
  * keys on): a new publication commits its head first and its payloads after,
  * so the list is re-asked once per edge and the markers for payloads
  * published with the new head heal along with the transcript. It does NOT
- * heal a payload that lands after a head with no further head - that is the
- * payload-debt item below, unchanged.
+ * heal a late payload on its own. Another head change or remount can.
  *
- * A bounded self-poll was evaluated to close that and REJECTED. All four
- * reasons are structural rather than matters of taste, so they are written
- * here instead of being rediscovered:
- *
- * 1. **There is no caller-owned interval to set.** `useHostQuery` omits
- *    `refetchInterval` from its options type on purpose - cadence belongs to
- *    `HOST_METHOD_POLL_TABLE`, where a `condition` policy classifies from THIS
- *    method's response alone. Nothing in a `ListCloudChatPayloadsResponse`
- *    says whether it is short, so the condition cannot be written where the
- *    conditions live.
- * 2. **The only predicate that can say "short" cannot say "not yet".** That
- *    predicate is "wanted is not a subset of available": the refs the
- *    assembled chat names, tested against this list through
- *    `resolverFromPayloadRefs` - which is precisely the
- *    `fidelity.missingPayloads > 0` the transcript already computes
- *    downstream. It is equally true in the ordinary STEADY state: content that
- *    only ever lived on the originating device, a payload the publisher
- *    skipped as too large or could not read, a chat published by a host that
- *    predates payload upload entirely. A poll gated on it would spend its
- *    whole window on chats that can never converge.
- * 3. **The obvious discriminator does not discriminate.** "The head was
- *    committed seconds ago", read off the summary's `publishedAt`, excludes
- *    the archived chats nobody is reading and admits every chat somebody IS
- *    reading: a live chat recommits its head each turn, so its `publishedAt`
- *    is always fresh. It also compares a server-stamped timestamp against a
- *    browser clock, which fails silently, in both directions, under skew.
- * 4. **The bound would have to encode the publisher's internals.** How long
- *    "not yet" lasts is the owning host's blob retry ladder and its park
- *    interval - numbers this client does not know, must not copy, and cannot
- *    observe.
+ * HOST_METHOD_POLL_TABLE owns polling. This response gives no completion
+ * signal. Missing payloads may be local-only, too large, unreadable or from
+ * an older publisher. New turns can refresh publishedAt, and browser clock
+ * skew makes server timestamps unreliable. The reader cannot infer the
+ * publisher's retry and parking schedule.
  *
  * ## What the host would have to emit instead
  *
- * The fix belongs where the fact already is. The publisher settles each blob
- * pass on a count of what it still OWES and parks the chat when it gives up,
- * so "more payloads are coming" is a fact it holds precisely. It has to travel
- * on the cloud ROW, because a reader is generally on a different device than
- * the owning host: `epic.chatBackupStatus` cannot stand in, it is a local read
- * that answers about the host being asked.
+ * The publisher tracks outstanding payloads. A remote reader would need
+ * that signal on the cloud row because local backup status describes the
+ * host being queried. To preserve older contracts, use a new major with a
+ * bridge or an optional method.
  *
- * So: the publisher records its payload debt on the chat row, and this list
- * answers with it. Adding a key to an existing unary response is breaking for
- * an older client even when nullable - the same rule that kept this answer off
- * the head resolve in the first place - so that is a new major of
- * `epic.listCloudChatPayloads` with a bridge, or a new optional method name.
- * Either way an older host degrades to exactly today's behavior.
- *
- * The client side then costs one table entry and nothing in this hook:
- * `defineConditionPolicy("epic.listCloudChatPayloads", ...)`, returning a lane
- * while the outcome reports debt and `false` once it does not. The episode
- * coordinator already supplies everything a hand-rolled interval would have
- * had to invent - backoff between an initial and a maximum delay, an episode
- * that ends when the condition clears, stop-on-unmount and stop-when-disabled
- * off observer activity, and a reset on host/auth transitions - and a parked
- * or unpublishable payload reports NO debt, so the poll that could never
- * converge never starts. `staleTime: 0`, the viewer-scoped key and the
- * no-identity gate below are untouched by any of it (a condition policy owns
- * `retry`, which is already `false` here).
- *
- * The four facts that reading rests on - one request per mount with no
+ * The four refetch rules - one request per mount with no
  * interval behind it, a remount that refetches, a focus event that does not,
  * and one refetch per head edge - are pinned in
  * `__tests__/cloud-chat-payload-list-healing.test.tsx`.
@@ -670,9 +604,7 @@ export function useCloudChatPayloadList(
   const viewerUserId = useCloudChatViewerId();
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
   const { identity, recordHeadSha256 } = args;
-  // `identity` is frequently a fresh object per render at the call site, so the
-  // params are memoized on its three fields rather than its reference -
-  // otherwise every render would mint a new query key.
+  // Memoize by field because callers can recreate identity on every render.
   const params = useMemo(
     () => ({
       taskId: identity?.taskId ?? "",
@@ -744,10 +676,7 @@ export function useCloudChatPayloadList(
  *
  * ## Why the decode lives in the queryFn
  *
- * Returning the raw RPC response and decoding at the call site is what the
- * first version did, and it put UNVERIFIED bytes in a component's hands - the
- * dialog held the ref, dropped it, and rendered whatever came back under it.
- * Fetching and verifying as ONE operation removes the opportunity: nothing
+ * Fetch and verify in one operation so nothing
  * downstream of this hook can obtain payload bytes that have not been hashed
  * against the address they were requested by. That is the same shape the shard
  * path already has, where `assembleChat` owns fetch-and-verify together.

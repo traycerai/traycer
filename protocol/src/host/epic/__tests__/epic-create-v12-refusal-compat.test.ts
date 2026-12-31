@@ -7,14 +7,6 @@ import {
   epicCreateRefusalKindSchemaV12,
 } from "@traycer/protocol/host/epic/unary-schemas";
 
-/**
- * Refusal-kind compat, per the tech plan's Verification section: a `@1.1`
- * peer must fail the whole parse on a `@1.2`-only refusal kind (never widen
- * silently), a `@1.1` client parsing a `@1.2` SUCCESS body (no refusal) must
- * stay green, and `epic.createChat`'s `@1.0`/`@1.1` response - which has never
- * had a `refusal` key at all - must strip one rather than choke on it.
- */
-
 describe("epic.create refusal-kind compat", () => {
   it("epicCreateRefusalKindSchema rejects the @1.2-only kind", () => {
     expect(

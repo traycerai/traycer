@@ -267,7 +267,6 @@ interface ServedPlan {
 interface E2eHarness {
   readonly disconnect: () => void;
   readonly queryClient: QueryClient;
-  /** How many times the account's environment list has been read. */
   readonly environmentListReads: () => number;
   readonly plansServed: ServedPlan[];
   /** Every move-plan call, including a refusal that served no plan. */
@@ -794,7 +793,6 @@ function handleE2eAcceptanceRead(
   });
 }
 
-/** Mounts the dialog on a local-to-personal move whose execute answers `conflict`. */
 const ANY_COUNT: unknown = expect.any(Number);
 
 function mountConflict(reason: string | undefined): E2eHarness {
@@ -817,7 +815,6 @@ function mountConflict(reason: string | undefined): E2eHarness {
 
 async function confirmConflict(reason: string | undefined): Promise<{
   readonly harness: E2eHarness;
-  /** Reads of the environment list made before Confirm was pressed. */
   readonly listReadsBeforeConfirm: number;
 }> {
   const harness = mountConflict(reason);
@@ -1142,7 +1139,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       profileSignIns: [],
     });
 
-    // Apply the exact server-stored operations and verify zero drift from rendered after-state.
     const postMove = applyPlanOperationsToEffectiveSnapshot({
       sourceDeclarative: initialSnapshot.declarative,
       destSnapshot,
@@ -1174,7 +1170,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       initialSnapshot.declarative.mcpServers,
     );
 
-    // Post-confirm pick & navigation.
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "personal",
     });
@@ -3132,7 +3127,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         ),
       ).toBeTruthy();
 
-      // Confirm again after stale release: work is now untouched.
       fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
       await waitFor(() =>
         expect(
@@ -4278,7 +4272,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       boundary.clients.set(OTHER_HOST_ID, other.client);
       recordNegotiatedHostManifest(OTHER_HOST_ID, fullHostManifest());
 
-      // Start move from the Getting Started card and hold execute.
       fireEvent.click(screen.getByTestId("getting-started-card-move"));
       await screen.findByTestId("one-plan-move-confirm");
       fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
@@ -4296,7 +4289,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
           .acceptanceId,
       ).toBe(TEST_ACCEPTANCE_ID);
 
-      // Dismiss the review dialog while execute is still held.
       fireEvent.click(
         within(screen.getByTestId("one-plan-move-dialog")).getByRole("button", {
           name: "Close",
@@ -4345,10 +4337,10 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
           .acceptanceId,
       ).toBe(TEST_ACCEPTANCE_ID);
 
-      // Dismiss the fresh review, then let execute fail with a lost transport response.
       act(() => {
         useOnePlanMoveStore.getState().close();
       });
+      // Lose the execute response after the review closes.
       releaseExecute();
       await waitFor(() =>
         expect(
@@ -4360,7 +4352,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         }),
       );
 
-      // Repeat after lost response: card resumes progress target; fresh review still blocks duplicate Confirm.
       fireEvent.click(screen.getByTestId("getting-started-card-move"));
       expect(useOnePlanMoveStore.getState().request).toBeNull();
       expect(useMoveProgressDialogStore.getState().target).toMatchObject({
@@ -4419,7 +4410,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         },
       ]);
 
-      // Eventual recovery: host settles on Personal, watcher verifies and marks Done.
       releaseSettledStatus();
       await waitFor(() =>
         expect(
@@ -4555,7 +4545,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
         await waitFor(() => expect(harness.executeRequests).toHaveLength(1));
 
-        // Dismiss review, then reopen progress via the Getting Started card.
         fireEvent.click(
           within(screen.getByTestId("one-plan-move-dialog")).getByRole(
             "button",
@@ -4599,7 +4588,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         // Normal known-commit Done checks still hold while the host is moving.
         expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
 
-        // Once the host settles on Personal at generation 7, Done appears.
         settled = true;
         await act(async () => {
           await harness.queryClient.refetchQueries({
@@ -4686,7 +4674,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
           to: { kind: "local" },
         });
 
-        // Initial preview fails: inline alert with Retry appears, Confirm stays disabled.
         const previewError = await screen.findByTestId(
           "one-plan-move-preview-error",
         );
@@ -4702,7 +4689,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         expect(harness.acceptanceRequests).toHaveLength(0);
         expect(harness.executeRequests).toHaveLength(0);
 
-        // Press Retry and hold the second stopPreview: Confirm stays disabled, 0 acceptance/execute.
         const retryBtn = within(previewError).getByRole("button", {
           name: "Retry",
         });
@@ -4718,7 +4704,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         expect(harness.acceptanceRequests).toHaveLength(0);
         expect(harness.executeRequests).toHaveLength(0);
 
-        // Release Retry: Retry alone never executes; choices appear (or empty list) and explicit Confirm is allowed.
         releaseRetry();
         if (mode === "profiles") {
           const workRow = await screen.findByTestId(
@@ -4737,7 +4722,6 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         expect(harness.acceptanceRequests).toHaveLength(0);
         expect(harness.executeRequests).toHaveLength(0);
 
-        // Explicit Confirm now succeeds.
         fireEvent.click(confirmBtn);
         await waitFor(() =>
           expect(

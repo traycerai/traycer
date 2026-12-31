@@ -36,37 +36,18 @@ function resolveWorkspaceLaunchPath(
 }
 
 /**
- * The SINGLE reader of live landing-terminal state (active host, default
- * client, host directory, the capability probe, and the workspace source). It
- * owns the opening-gesture snapshot and projects one `LandingTerminalTarget`
- * that every consumer reads through `useCapturedTerminalTarget()`. Because the
- * live hooks are called only here, no consumer has a live value in scope to
- * accidentally read instead of the captured target — the terminal-gesture leak
- * class is closed by construction.
- *
- * While a gesture pins the panel, host/client/availability stay captured while
- * the workspace source remains live for that captured draft. Otherwise the
- * target is live focus, so ordinary (non-gesture) operation is unchanged.
+ * Project a single routing target so consumers cannot mix live focus with
+ * a gesture's pinned host and client. Only that host can update its
+ * availability. Keep folder changes live for the captured draft.
  */
 export function LandingTerminalGestureProvider(props: {
   readonly draftId: string | null;
   readonly children: ReactNode;
 }): ReactNode {
   const { draftId } = props;
-  // The COMPOSER'S placement - this window's surface pin, or the effective
-  // host while it follows - not the app-wide selection. Every other surface on
-  // the landing page moved to that pin (the composer, the hero, the folder
-  // picker); this one still read `useAddressableHostId()` / `useHostClient()`,
-  // so a landing page pinned to host B kept listing, dialing and CREATING
-  // terminals on host A - bound to A for life - under a chip that said B, and
-  // its folder picker staged under `{landing, A, draft}` while the composer's
-  // staged under `{landing, B, draft}`: two pickers on one page describing two
-  // machines. The FROZEN submit client throughout: this provider both lists
-  // and creates through one client, and a create must provably land on the
-  // host the chip resolved (`useComposerPlacement`); a derivation move
-  // re-resolves the placement and hands this provider a new client. A draft
-  // opened for one machine (`LandingDraftTab.namedHostId`) names it, as its
-  // composer does, so the terminal beside it lists and creates there too.
+  // Default to the composer's placement, including a draft's named host
+  // and the window pin. A gesture pins its client to the captured host
+  // so a later switch cannot redirect the terminal.
   const placement = useComposerPlacement(
     useLandingDraftNamedHostId(draftId),
     draftId,
@@ -117,13 +98,8 @@ export function LandingTerminalGestureProvider(props: {
   // gesture pins), so the folder picker writes the captured draft's workspace,
   // not the focused partner's.
   const effectiveDraftId = openGesture === null ? draftId : openGesture.draftId;
-  // ...and the EFFECTIVE host, for the same reason: folder paths are
-  // host-local and now bucketed by host, so a pinned gesture's chooser must
-  // list the folders of the host its terminal will actually launch on, not
-  // the bucket of a host the landing picker has since switched to. Outside a
-  // gesture the landing surface follows the app-wide active host. The staged
-  // slot is keyed by the same pair, so a pick made under the gesture's host
-  // cannot surface on the one the picker moved to.
+  // Folder paths are host-local. Stage by effective draft and host so a
+  // pinned chooser cannot follow a host switch or leak its pick across hosts.
   const workspaceHostId =
     openGesture === null ? placement.target.resolvedHostId : openGesture.hostId;
   const stagingKey = useMemo<WorktreeStagingKey>(

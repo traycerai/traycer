@@ -394,8 +394,7 @@ describe("withCommitRetry", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect((await pending).outcome).toBe("commit-failed");
-    // The wait was cut short and its timer cleared - nothing is left to hold
-    // the event loop open.
+    // A leftover retry timer would keep the event loop open.
     expect(vi.getTimerCount()).toBe(0);
     expect(op).toHaveBeenCalledTimes(1);
   });

@@ -13,7 +13,6 @@ import { formatDayLabel } from "@/lib/usage-analytics/format-metric-value";
 import "@/styles/pixel-font.css";
 import "./share-image.css";
 
-/** The family the pixel accent sets in, declared by `pixel-font.css`. */
 export const SHARE_PIXEL_FONT_FAMILY = "Geist Pixel Square";
 
 const SITE = "traycer.ai";
@@ -99,7 +98,6 @@ const DIAGRAM_HUB_RIGHT = 76;
 const DIAGRAM_TRUNK_X = 116;
 const DIAGRAM_NODE_X = 150;
 
-/** Every agent set up on this machine, wired to Traycer. */
 export function SetUpImage(props: {
   readonly harnesses: ReadonlyArray<SetUpHarness>;
 }): ReactNode {
@@ -409,7 +407,6 @@ function DailyTokensChart(props: {
   );
 }
 
-/** The task's tokens over the window, and how its agents shared them. */
 export function UsageImage(props: {
   readonly facts: ShareUsageFacts;
 }): ReactNode {

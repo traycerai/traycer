@@ -18,8 +18,7 @@ import { hostHomeDir } from "../store/paths";
 
 // `traycer host download [version] [--automatic]` - stages a host version
 // without touching the running host: download + verify + extract happen
-// with NO `cli-lock` held and no busy check (Host Update Layer Redesign
-// Tech Plan, "CLI: two-phase split with a staged store"). Only the brief
+// without `cli-lock` or a busy check. Only the brief
 // eligibility-check and promote sections take the lock - see
 // `installer/download-stage.ts`.
 //

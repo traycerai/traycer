@@ -1120,11 +1120,6 @@ describe("managed-command output window", () => {
     expect(sentFrames).toHaveLength(1);
   });
 
-  // The property - `checking` and `host-starting` render a WORDED,
-  // phase-named, bounded wait rather than a bare endless spinner - is owned
-  // by the availability notice since the #1149 merge, and is pinned above by
-  // "names the host-directory wait by phase" / "names the host-process wait
-  // the same way the chat's own banner does". `TileHostLoadState` covers the
-  // reachable host's LOAD window (the cases earlier in this file), below the
-  // availability gate.
+  // The availability notice bounds and names the checking and host-starting
+  // waits. TileHostLoadState covers loading once the host is reachable.
 });

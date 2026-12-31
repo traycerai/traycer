@@ -1,7 +1,3 @@
-/**
- * The "Without asking" list: what a bot may do without asking, Ask again and
- * Undo, alone and at the end of the Triggers section.
- */
 import {
   cleanup,
   render,
@@ -83,7 +79,6 @@ function mountList(disabled: boolean) {
   });
 }
 
-/** The text of each row, top to bottom. */
 function rows(): Array<string | null> {
   return screen.getAllByRole("listitem").map((row) => row.textContent);
 }
@@ -100,7 +95,6 @@ function row(label: string): HTMLElement {
   return found;
 }
 
-/** The list mounted and drawn. */
 async function drawList() {
   mountList(false);
   await screen.findByRole("heading", { name: "Without asking" });
@@ -137,7 +131,6 @@ async function readIs(status: string): Promise<void> {
   );
 }
 
-/** The whole Triggers section, whose server also has the list's rows. */
 function drawSection(): void {
   cleanup();
   const triggers = createServer({ bindings: [MAIN_ONLY] });

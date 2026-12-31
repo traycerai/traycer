@@ -174,10 +174,8 @@ function initialFixture(): SandboxPanelFixture {
   };
 }
 
-/** What a test sets before it renders; every test starts from the same one. */
 export const fixture = initialFixture();
 
-/** For each file's `beforeEach`. */
 export function resetSandboxPanelFixture(): void {
   Object.assign(fixture, initialFixture());
   // The resources read runs only in a focused window.
@@ -189,7 +187,6 @@ export function resetSandboxPanelFixture(): void {
   });
 }
 
-/** For each file's `afterEach`. */
 export function cleanUpSandboxPanel(): void {
   setMobileApp(false);
   vi.restoreAllMocks();

@@ -240,8 +240,7 @@ class ControlledStreamClient extends WsStreamClient<HostStreamRpcRegistry> {
           throw new Error("controlled stream must not dial");
         },
       },
-      // Evidence became a construction input when transports began reporting
-      // dial outcomes to the selection authority; this fixture never dials.
+      // No dial evidence is needed because this fixture never dials.
       evidence: NO_TRANSPORT_EVIDENCE,
       dialTimeoutMs: 1_000,
       openAckTimeoutMs: 1_000,
@@ -337,8 +336,7 @@ class LogicalOrderingStreamClient extends WsStreamClient<HostStreamRpcRegistry> 
           throw new Error("logical stream fixture must not dial");
         },
       },
-      // Evidence became a construction input when transports began reporting
-      // dial outcomes to the selection authority; this fixture never dials.
+      // No dial evidence is needed because this fixture never dials.
       evidence: NO_TRANSPORT_EVIDENCE,
       dialTimeoutMs: 1_000,
       openAckTimeoutMs: 1_000,
@@ -414,9 +412,7 @@ function fixture(list: readonly PlainTerminalProjection[]): AuthorityFixture {
             },
     },
   });
-  // `bind()` was removed with the runtime slot (redesign P4.2); a requester
-  // for a named host is now built from a spine with `findHostById` plus
-  // `createRequesterForHostId`, so the context is set on the spine first.
+  // Set the client context before creating the named host requester.
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
@@ -1383,8 +1379,6 @@ describe("usePlainTerminalAuthority integration", () => {
     });
     await waitFor(() => expect(rendered.result.current.canMutate).toBe(true));
 
-    // Renamed to take the host explicitly once the no-arg form (which read
-    // the runtime slot) was removed with it (redesign P4.2).
     act(() =>
       test.client.notifyHostAvailabilityRecovered(HOST_ID, "reconnect"),
     );

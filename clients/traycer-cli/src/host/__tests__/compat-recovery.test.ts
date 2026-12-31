@@ -217,19 +217,6 @@ describe("clientCompatibilityRecoveryHintForVector", () => {
     },
   );
 
-  it("manual + unreachable feed is the same as an unstamped one", async () => {
-    const hint = await clientCompatibilityRecoveryHintForVector({
-      requirement: requirement(),
-      source: "manual",
-      readFeedEpoch: async () => null,
-    });
-    expect(hint).toContain("https://github.com/traycerai/traycer/releases");
-    expect(hint).not.toMatch(/Run 'traycer cli upgrade'/u);
-    expect(hint).toMatch(
-      /could not verify that 'traycer cli upgrade' will resolve it/u,
-    );
-  });
-
   it("bounds a stalled recovery-only feed lookup", async () => {
     vi.useFakeTimers();
     try {

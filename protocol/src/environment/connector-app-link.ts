@@ -1,4 +1,3 @@
-/** What the address of Webhook in the app carries. */
 export interface WebhookConnectorLink {
   /** Names one press, so an address handed over again isn't a second one. */
   readonly press: string | null;
@@ -13,7 +12,6 @@ function webhookAddress(scheme: string): string {
   return `${scheme}://settings/connectors/webhook`;
 }
 
-/** The address that opens the app at Settings, Connectors, Webhook. */
 export function webhookConnectorLink(
   scheme: string,
   link: { readonly press: string; readonly environmentId: string },

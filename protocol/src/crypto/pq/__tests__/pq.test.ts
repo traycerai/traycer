@@ -21,8 +21,6 @@ import {
   xwingEncapsulateDerand,
   xwingKeyPairFromSeed,
 } from "@traycer/protocol/crypto/pq";
-// The draft-connolly-cfrg-xwing-kem-11 test vectors, from
-// github.com/dconnolly/draft-connolly-cfrg-xwing-kem `spec/test-vectors.json`.
 import { xwingDraft11Vectors as draftVectors } from "./fixtures/xwing-draft-11";
 import {
   coefficientBaseKey,

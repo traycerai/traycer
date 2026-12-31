@@ -303,10 +303,8 @@ describe("<ChatDockCompactChip />", () => {
     );
   });
 
-  // A13 / L-97: the artifact's `.dchip` is a small BORDERED pill with the
-  // count in the foreground, and it borrows the composer toolbar's chip
-  // vocabulary (`toolbar-buttons.tsx`, restyled in the same pass) so the two
-  // rows of chips around the input read as one system.
+  // The dock and composer chips share a visual style so the two rows around
+  // the input look consistent.
   //
   // Read OFF the toolbar chip rather than restated, the way
   // `toolbar-buttons.test.tsx` reads the pill off the square: a list of class
@@ -549,12 +547,8 @@ describe("<ChatDockCompactChip />", () => {
   });
 });
 
-/**
- * L-153: a pill's tooltip is a compact hierarchy rather than the run-on
- * accessible sentence it used to repeat. The dock's own suite pins WHAT each
- * kind says; this pins how the three lines are drawn, and what a chip with no
- * lines at all falls back to.
- */
+// The dock suite checks tooltip text. Check the three-line layout and fallback
+// here.
 describe("the pill's tooltip", () => {
   afterEach(() => {
     cleanup();

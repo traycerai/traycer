@@ -87,10 +87,7 @@ describe("buildUsageChartOption", () => {
   });
 
   it("pins explicit emphasis colors so hover never runs the default color lift", () => {
-    // Regression: with no explicit emphasis color, ECharts "lifts" the
-    // series color on hover by parsing it - `var(...)` doesn't parse, the
-    // lift returns undefined, and the whole chart blanked out under the
-    // axis pointer (2026-08-11 live report).
+    // ECharts cannot parse var() for hover color lift and can blank the chart.
     for (const entry of seriesList(option)) {
       const emphasis = entry.emphasis;
       expect(emphasis?.lineStyle?.color).toMatch(/^var\(--usage-series-/);
@@ -256,10 +253,8 @@ describe("buildUsageChartOption", () => {
 
 describe("buildUsageChartOption — all-zero visible series", () => {
   it("draws no stroke for a series whose every value is zero", () => {
-    // Live staging: an unpriced grok turn contributed $0, yet
-    // its stacked boundary line traced the top of claude's mass in grok's
-    // color - a $0 harness read as owning the whole total. All-zero
-    // series render nothing; the legend chip and tooltip stay.
+    // A $0 series must keep its legend and tooltip without painting over
+    // another series’ stacked boundary.
     const zeroScale = buildUsageSeriesScale(["claude", "grok"]);
     const option = buildUsageChartOption({
       columns: buildUsageChartColumns({

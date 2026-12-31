@@ -92,9 +92,7 @@ describe("the browser composer pin is per tab", () => {
       .setSelection(firstTabKey, "host-picked-in-tab-1");
 
     const selections = useSurfaceHostSelectionStore.getState().selections;
-    // The pin the first tab chose is its own...
     expect(selections[firstTabKey]).toBe("host-picked-in-tab-1");
-    // ...and the second tab has none, so it follows its own effective host.
     expect(selections[secondTabKey]).toBeUndefined();
   });
 
@@ -113,10 +111,6 @@ describe("the browser composer pin is per tab", () => {
     // Resolving the id once per mount therefore left this hook on the
     // superseded key, so the original kept reading the very pin its duplicate
     // was reading, until an unrelated render happened to move it.
-    //
-    // Asserted as INVISIBILITY, on this file's standing rule: that the two
-    // keys differ is how the fix happens to work; that the original stops
-    // resolving the shared entry is what the defect was about.
     tabIdRef.value = "tab-original";
     const { result } = renderHook(() => useComposerSurfaceHostKey());
     const sharedKey = result.current;

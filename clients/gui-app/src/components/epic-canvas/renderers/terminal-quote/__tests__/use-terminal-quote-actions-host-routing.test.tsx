@@ -16,12 +16,8 @@ import type { ReactNode } from "react";
 // The whole point of this suite is that the create mutation is REAL: the bug
 // it guards lives in which client the mutation resolves, so a stubbed
 // `createChat` cannot see it. Only the host transport below is faked.
-//
-// The control no longer creates the chat itself - it opens the New
-// Conversation modal, which creates on send. The routing therefore has two
-// halves, and both are pinned below: the control publishes the tab's host on
-// the open request, and the modal's create hooks issue to whatever host that
-// request pins.
+// Check the tab host on the modal request and the explicit host used by
+// the create mutation on send.
 const globalClientRef = vi.hoisted(() => ({
   value: null as HostClient<HostRpcRegistry> | null,
 }));
@@ -215,8 +211,8 @@ describe("useTerminalQuoteActions host routing", () => {
     });
 
     // Nothing was created: the modal is composer-first, so no chat exists
-    // until the user sends - which is what stopped this control from leaving
-    // an empty chat behind on every dismissed quote.
+    // until the user sends. Creating earlier would leave an empty chat
+    // whenever the person dismissed a quote.
     expect(messengerRef.value?.calls).toHaveLength(0);
     const openedRequest = useNewConversationModalOpenStore.getState().request;
     expect(openedRequest).toEqual({
@@ -296,12 +292,10 @@ describe("useTerminalQuoteActions host routing", () => {
     });
     const call = messengerRef.value?.calls[0];
     expect(call?.method).toBe("epic.createChat");
-    // Where the request was addressed...
     expect(call?.authority.endpoint).toEqual({
       hostId: TAB_HOST.hostId,
       websocketUrl: TAB_HOST.websocketUrl,
     });
-    // ...and which host the chat record itself is stamped for.
     const request = createChatRequestSchema.parse(call?.params);
     expect(request.hostId).toBe(TAB_HOST.hostId);
     expect(request.epicId).toBe(EPIC_ID);

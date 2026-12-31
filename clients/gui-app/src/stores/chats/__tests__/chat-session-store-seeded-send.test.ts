@@ -474,7 +474,6 @@ describe("sendSeededUserMessage against a slot the user moved", () => {
       .getState()
       .setIntent(STAGING_KEY, NEWER_INTENT);
 
-    // The user's own send takes the pick and the mark with it.
     sendTestMessage(
       harness.handle.store,
       CONTENT,
@@ -488,14 +487,12 @@ describe("sendSeededUserMessage against a slot the user moved", () => {
     expect(stagedIntent()).toBeUndefined();
     expect(consumptionMarkActionId()).toBe(userSend.clientActionId);
 
-    // The handoff lands afterwards. It still sends its own intent...
     sendSeeded(harness);
     const seededFrame = harness.sent.at(-1);
     if (seededFrame === undefined || seededFrame.kind !== "send") {
       throw new Error("expected the seeded send frame");
     }
     expect(seededFrame.worktreeIntent).toEqual(INTENT);
-    // ...and leaves the mark where it found it.
     expect(consumptionMarkActionId()).toBe(userSend.clientActionId);
 
     // So the user's send can still hand its own worktree back.

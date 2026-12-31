@@ -101,9 +101,7 @@ import {
 interface RecordedTunnel {
   readonly target: RemoteTunnelTarget;
   readonly written: Buffer[];
-  ended: boolean;
   closed: boolean;
-  readonly handlers: RemoteTunnelHandlers;
 }
 
 function authHeader(credential: ProxyCredential): string {
@@ -115,7 +113,6 @@ function authHeader(credential: ProxyCredential): string {
 }
 
 async function startTcpServer(onConnection: (socket: Socket) => void): Promise<{
-  readonly server: Server;
   readonly port: number;
   readonly close: () => Promise<void>;
 }> {
@@ -129,7 +126,6 @@ async function startTcpServer(onConnection: (socket: Socket) => void): Promise<{
   });
   const addr = server.address() as AddressInfo;
   return {
-    server,
     port: addr.port,
     close: () =>
       new Promise<void>((resolve) => {
@@ -179,7 +175,6 @@ async function sendConnectAndExchange(
       const client = realConnect({ host: "127.0.0.1", port });
       let buffer = Buffer.alloc(0);
       let headEnd = -1;
-      let sentPayload = false;
       client.on("error", reject);
       client.on("data", (chunk: Buffer) => {
         buffer = Buffer.concat([buffer, chunk]);
@@ -192,8 +187,7 @@ async function sendConnectAndExchange(
               resolve({ head, body: "" });
               return;
             }
-            if (!sentPayload && payloadAfterConnect.length > 0) {
-              sentPayload = true;
+            if (payloadAfterConnect.length > 0) {
               client.end(payloadAfterConnect);
             }
           }
@@ -250,9 +244,7 @@ describe("RemoteProxyListener", () => {
       const record: RecordedTunnel = {
         target,
         written: [],
-        ended: false,
         closed: false,
-        handlers,
       };
       tunnels.push(record);
       queueMicrotask(() => {
@@ -264,7 +256,6 @@ describe("RemoteProxyListener", () => {
           return true;
         },
         end: () => {
-          record.ended = true;
           queueMicrotask(() => {
             if (!record.closed) {
               handlers.onData(Buffer.from(replyBody, "latin1"));

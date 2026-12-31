@@ -170,16 +170,9 @@ function subscribeChatWriteRoute(
  * Returns a plain string union, so an unchanged verdict is `Object.is`-equal
  * and re-renders nobody.
  *
- * That sentence has been here since this hook shipped and was FALSE as wired:
- * the verdict was derived AFTER the subscription, off `useChatsById()` - the
- * whole `chats.byId` map - so every row calling this re-rendered whenever any
- * chat record moved, whatever verdict it then computed. Measured on the field's
- * shape (40 chat rows, 12 bursted): 40 of 40 re-rendered per burst, and it
- * survived the row-level narrowing in `d1cb1b3a` untouched because the
- * subscription is two modules away from the row that pays for it.
- *
- * The derivation is inside `getSnapshot` now, so what this row subscribes to IS
- * its answer. `getSnapshot` must stay pure and must keep returning a primitive:
+ * Derive the verdict inside getSnapshot so unrelated chat updates do not
+ * repaint every row.
+ * `getSnapshot` must stay pure and must keep returning a primitive:
  * `useSyncExternalStore` compares snapshots with `Object.is` and would loop on
  * a freshly-allocated object. It also reads the fleet and the hosts' manifests,
  * which decide the target and its readiness, so it subscribes to them too.

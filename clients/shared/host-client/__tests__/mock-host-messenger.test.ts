@@ -354,8 +354,7 @@ describe("MockHostMessenger", () => {
     controller.abort();
 
     // The handler - the mock's host - already ran, so the write may have
-    // applied: the abort must not read as one that never left
-    // (traycerai/traycer#2546, round 11).
+    // applied. The abort must reflect possible dispatch.
     await expect(request).rejects.toMatchObject({
       name: "HostRequestAbortedError",
       requestId: "req-abort",

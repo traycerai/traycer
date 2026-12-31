@@ -601,7 +601,6 @@ function serviceTeardownIncomplete(label: ServiceLabel): Error {
   });
 }
 
-/** Final-actuator facade for a restart. */
 export async function restartHostServiceWithAttempt(
   capability: UpdateMutationCapability,
   contenderOptions: WithCliUpdateContenderOptions,
@@ -1061,10 +1060,8 @@ async function spawnedOrAlreadyRunning(
   }
 }
 
-/** How often a registration looks for a supervisor that needs no grant. */
 const RUNNING_SUPERVISOR_POLL_MS = 250;
 
-/** Final-actuator facade for the Desktop-to-CLI service takeover. */
 export async function takeoverDesktopRegistrationWithAttempt(
   capability: UpdateMutationCapability,
   contenderOptions: WithCliUpdateContenderOptions,

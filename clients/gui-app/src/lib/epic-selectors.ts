@@ -699,7 +699,6 @@ export function useEpicArtifactSyncReading(): ArtifactSyncReading {
   return { rooms, waitingNewArtifacts, pillState };
 }
 
-/** Whether live invalidations for the open epic are currently delayed. */
 export function useEpicLiveUpdatesDelayed(): boolean {
   return useEpicStore((s) => s.liveUpdatesDelayed);
 }
@@ -823,13 +822,8 @@ export function deriveEpicDurabilityView(
     return { kind: "cloudDurable", protection: stated };
   }
   if (status === null || status === "unknown") {
-    // The frame's absence rule, stated as code: an absent `durability` key
-    // from a `@1.4` peer means UNKNOWN, never synced. The
-    // earlier arm here resolving absence-beside-`armed` into the calm
-    // rendering, which let a schema-permitted omission claim "All changes
-    // synced" - the silence-as-reassurance inference this minor exists to
-    // break. The shipping host now emits `"cloud"` explicitly, so the calm
-    // case lost nothing.
+    // With durability legs, even armed local protection cannot establish
+    // cloud sync when the peer omits durability.
     return { kind: "indeterminate", protection: stated };
   }
   // `stated` KEEPS its protection leg rather than collapsing to
@@ -904,7 +898,6 @@ export function deriveEpicCloudFreshnessView(
     : { kind: "stated", state: freshness.state, reconciledAtEpochMs: null };
 }
 
-/** The composed freshness reading for the open epic. */
 export function useEpicCloudFreshnessView(): EpicCloudFreshnessView {
   // Object-shaped select; see {@link useEpicDurabilityView}.
   return useEpicStore(
@@ -1105,7 +1098,6 @@ export function useChatMigrationRetryPending(): boolean {
   return useEpicStore((s) => s.chatMigrationRetryPending);
 }
 
-/** The chat migration's Try again. */
 export function useRetryChatMigration(): () => void {
   return useEpicStore((s) => s.retryChatMigration);
 }
@@ -1621,7 +1613,6 @@ export function useEpicChatRecords(): ReadonlyArray<ChatProjection> {
   return useMaybeEpicStore(select, EMPTY_CHAT_PROJECTIONS);
 }
 
-/** Whether the epic lists any chat, whatever it is. */
 export function useEpicHasChats(): boolean {
   return useMaybeEpicStore(({ chats }) => chats.allIds.length > 0, false);
 }
@@ -1722,10 +1713,8 @@ export function useHeldChatRecords(
  * Ids of the chats whose record carries `archivedAt !== null` - the archive
  * roots the sidebar hides subtrees from.
  *
- * Returned as a SORTED array rather than a `Set` so `useShallow` can bail the
- * subscriber's re-render: archiving is rare while chat projections churn
- * constantly (titles, `updatedAt`, streaming settings), and an unsorted or
- * freshly-allocated `Set` would re-render the whole tree on every one of those.
+ * Sort ids so `useShallow` skips re-renders when titles, timestamps or
+ * streaming settings change without changing archive membership.
  */
 export function useEpicArchivedNodeIds(): ReadonlyArray<string> {
   const handle = useOpenEpicHandle();
@@ -1776,11 +1765,8 @@ export function useEpicChatIdsNamedByCloudRows(
  * registry knows but the projection has not materialized would be hidden from
  * both surfaces if the registry were the authority.
  *
- * Returned SORTED rather than as a `Set`, for the reason
- * {@link useEpicArchivedNodeIds} gives: chat projections churn constantly
- * (titles, `updatedAt`, streaming settings) while the id SET moves only on
- * create/delete, and a freshly-allocated `Set` would defeat `useShallow` and
- * re-render on every one of those.
+ * Sorted as in {@link useEpicArchivedNodeIds} so `useShallow` skips unrelated
+ * projection changes.
  */
 export function useEpicChatIds(): ReadonlyArray<string> {
   return useMaybeEpicStore(
@@ -2096,7 +2082,7 @@ export function useRegisteredEpicSessionHostId(epicId: string): string | null {
 }
 
 /**
- * Encoded per-ref tuples (`[title, hostId, userId]`, or `null`) so
+ * Encode per-ref tuples or `null` so
  * `useSyncExternalStore` compares by value: the registry and every store
  * notify on unrelated changes, and a fresh array per notification would
  * re-render the whole list surface each time.
@@ -2387,7 +2373,6 @@ function useCloudChatTitleForAbsentRecord(
     : null;
 }
 
-/** A title together with the owner of the row it was read from. */
 interface OwnedTitle {
   readonly title: string;
   readonly ownerUserId: string | null;
@@ -2472,27 +2457,16 @@ export interface EpicTabTitle {
 }
 
 /**
- * Canonical display title for a canvas tile / node. Live state is the single
- * source of truth - the projected record title for record-backed nodes, the
- * HOST's `terminal.list` rows for terminal tabs (via `useTerminalDisplayTitle`,
- * keyed by the tab's bound host + session id). The tile's persisted `name`
- * snapshot is only a fallback for tiles that have no live title (workspace
- * files, git diff, pre-hydration, a terminal session the host no longer
- * knows). Every render site (visible tab strip, drag overlay, ...) MUST read
- * through this hook - never the raw `node.name` - so the resolve cannot be
- * forgotten in one place. The tab strip also writes a record-backed tile's
- * resolved title back into that snapshot, so a reader with no live source
- * sees the last known title rather than the opening-time one.
+ * Render sites with live state read the title through this hook, not the raw
+ * `node.name`. The tab strip writes the resolved title back into `node.name`
+ * for readers without it, such as the drag overlay. The strip can prefer a
+ * conversation, browser or terminal title. Here, withheld titles keep
+ * `node.name`. Check ownership separately for display and saving. Try the
+ * projection, cloud list for a missing chat, then arm title. Fall back to the
+ * terminal session, managed command and saved name.
  *
- * A chat tab whose record the projection does not hold at all reads the cloud
- * chat list next, before the snapshot. The sidebar renders exactly such a chat
- * as a cloud-list row carrying the cloud title, so without this arm the two
- * surfaces disagree for as long as the record plane lags: the serving host's
- * replica inbox starts empty after a restart and fills by reconciliation, and
- * through that window a tile opened before its title was generated announced
- * "Untitled agent" beside a sidebar row with the real name. The list is read
- * on the Epic SESSION's client, the same one the sidebar fetches it on, so the
- * TanStack cache is shared rather than split by host.
+ * Use the epic session client for cloud titles to share the sidebar's cache
+ * and agree while the projection catches up.
  *
  * `terminalHostClient` is the tab's bound-host client for terminal nodes
  * (`null` for every other node kind). The caller resolves it so one
@@ -2566,16 +2540,9 @@ export function useEpicTabDisplayTitle(
 }
 
 /**
- * The tab's saved name, except that a chat tab saved under an untitled name -
- * "Untitled agent" from before a bot or thread had its own, or another kind's
- * - reads its kind's name now.
- *
- * Only where this task holds the chat, its own record is still untitled, and
- * its kind is settled. The saved name alone cannot tell an untitled chat from
- * one a person named "New bot"; its record can, since a typed title lives
- * there. A chat with no row here - before the task's chats load, after a host
- * restart, a teammate's or a cloud-only chat - keeps its saved name, which was
- * chosen from what was known of it when it was opened.
+ * Correct an untitled snapshot for its kind only when a known record is
+ * untitled and its kind is settled. A missing record cannot distinguish a
+ * default name from a typed title like "New bot", so keep the snapshot.
  */
 function useChatTabSnapshotName(node: EpicTabDisplayTitleNode): string {
   return useMaybeEpicStore<string>(
@@ -2786,28 +2753,13 @@ export function useEpicArtifactBodyUnsaved(
  *
  * ## Why this is not the same question as `useEpicArtifactBodyAvailability`
  *
- * `EpicArtifactRoomAvailability` has no "not asked yet" member, so every layer
- * that reads it collapses an ABSENT key into `"unavailable"` - the runtime
- * (`epic-rooms-replica.ts`), the store helper (`store.ts`), and the hook above.
- * That collapse is deliberate and correct for its callers: an editor may bind a
- * live fragment only on `"ready"`, and every other value means "not now",
- * whatever the reason.
+ * Editors bind only on `ready`, so availability can treat absence as
+ * `unavailable`. Error copy must distinguish an unanswered subscription from
+ * an explicit refusal. `Object.hasOwn` tests key presence because values never
+ * include `undefined` and `noUncheckedIndexedAccess` is off.
  *
- * It is wrong for one caller: the thing that chooses the WORDS. "This document
- * isn't available right now. It couldn't be opened on its host." is a claim
- * about a host that refused, and for the first 100-1400 ms of every cold tile
- * - measured - it was being shown about a subscribe that had not been answered
- * yet. So this hook asks the question the collapse erases: is there an entry at
- * all? `Object.hasOwn` rather than a `!== undefined` comparison because
- * `noUncheckedIndexedAccess` is off here (see this module's header), and it
- * genuinely is a key-presence test, not a value test - an entry's value is
- * never `undefined`.
- *
- * Do NOT "simplify" this by giving the availability union a fourth member: the
- * union is mirrored from two different wires (`epic.subscribe@1.0` room frames
- * and `artifact.subscribe`'s ready/unavailable pair) and every member of it is
- * a state the HOST states. "Nothing said yet" is the absence of a wire fact,
- * which is why it lives in the shape of the map rather than in its values.
+ * Keep absence out of the union. Its states come from `epic.subscribe@1.0`
+ * room frames and `artifact.subscribe` replies. Neither sends a pending state.
  */
 export function useEpicArtifactBodySubscribeAnswered(
   artifactId: string | null,
@@ -2880,8 +2832,7 @@ const registeredLiveAgentIdsCache = new WeakMap<
  * The set of agents currently "working" (executing right now) anywhere in the
  * epic, unioned across every host publishing into the user's notification room
  * - so it is cross-host and reactive (re-renders when any host's working set
- * changes). Replaces the `agent.list` 2s poll for the Workers / stop
- * panels.
+ * changes).
  */
 export function useEpicActiveAgentIds(): ReadonlySet<string> {
   const epicId = useOpenEpicHandle().epicId;
@@ -2903,10 +2854,8 @@ export function useEpicAgentActivityTiers(): ReadonlyMap<
 
 /**
  * {@link useEpicActiveAgentIds} for surfaces that render outside the open-epic
- * provider (epic tabs, the epics panel, the task list). It no longer resolves a
- * registered session handle - presence for an epic no longer depends on this
- * window having a session for it - but the name is kept so these call sites
- * still read as a set with their `useRegisteredEpic*` neighbours.
+ * provider (epic tabs, the epics panel, the task list). No registered session
+ * is required. The name groups it with nearby `useRegisteredEpic*` hooks.
  */
 export function useRegisteredEpicActiveAgentIds(
   epicId: string | null,
@@ -3031,27 +2980,10 @@ export function useEpicArtifactStatus(id: string): number | null {
  *
  * ## Subscribed to the ANSWER
  *
- * This read the whole `tree` slice and walked it in a `useMemo`, so it returned
- * a fresh `Set` on every store tick that re-minted the slice - which a body
- * write does, because it stamps `updatedAt` and `TreeNode` carries it. In the
- * sidebar that identity fed `forcedExpandedIds` -> `expandedIds` ->
- * `toggleExpanded` -> the `expansion` controller, and re-rendered every
- * memoized row. The ancestor CHAIN had not changed; only its container had.
- *
- * `useShallow` is enough despite the return being a `Set`, and needs no bespoke
- * equality - just the same wrapper the rest of this file uses. Both zustand
- * copies present in this tree compare Set MEMBERS: v5's `shallow` routes any
- * iterable carrying `.entries()` through `compareEntries` and a `Set` has one;
- * v4's has a dedicated `instanceof Set` branch that does the same. The reason
- * to say so here is not version dependence - it is that two copies exist
- * (`zustand@4.5.7` and `@5.0.15`), so a claim about `shallow` has to be read
- * off the package this workspace RESOLVES (`clients/gui-app/node_modules/
- * zustand` -> 5.0.15) rather than whichever vendored copy a grep opens first.
- *
- * Callers consume the members, never the identity: three read an active or
- * revealed node's ancestors to force-expand them, and the chat tree's reveal
- * layout effect is driven by `revealRequest`'s NONCE, not by this set's
- * identity, so stabilizing here cannot silence a reveal.
+ * Body writes can replace the tree without changing ancestors. Comparing
+ * Set membership with useShallow avoids invalidating sidebar expansion
+ * for those writes. The reveal effect also depends on revealRequest,
+ * so a new request still runs it when the ancestors stay the same.
  */
 export function useAncestorIds(nodeId: string | null): ReadonlySet<string> {
   return useEpicStore(
@@ -3262,16 +3194,10 @@ export function useChatById(id: string | null): ChatProjection | null {
  * tab binds the chat on, or `null` if it was not. A chat removed from one host
  * can live on on another: a tab bound there reads `null`.
  *
- * The record table can only say a row is GONE. This says which of the two
- * honest things an open tab may claim about that: `deleted` (the chat is gone
- * for everyone) or `revoked` (it still exists; this viewer may no longer see
- * it). Only the push stream carries the distinction - a poll that stops
- * returning a row cannot - so this reads `null` on any host without
- * `host.chatRecords.subscribe`, and the tab keeps the pre-existing
- * reachability-derived end states.
- *
- * A single per-chat scalar, so a retraction of one chat re-renders only the
- * tab rendering that chat.
+ * Only push distinguishes `deleted` for everyone from `revoked` for this
+ * viewer. A missing row in a poll proves neither. Hosts without
+ * `host.chatRecords.subscribe` return `null` here so the tab uses
+ * reachability. Selecting one scalar per chat avoids unrelated tab renders.
  */
 export function useEpicChatRetraction(
   chatId: string | null,
@@ -3476,18 +3402,9 @@ function fileArtifactViewerFromState(
  * A row's last-activity time, read from the CHAT PROJECTION
  * rather than from its `TreeNode`.
  *
- * The tree node carries an `updatedAt` too, and it is tempting to use since the
- * row already holds the node - but it is a lagging copy. `CHAT_TREE_KEYS` in
- * `epic-projector.ts` deliberately omits `updatedAt`, so touching a chat never
- * sets `structuralTreeDirty` and never rebuilds the tree; the node keeps
- * whatever `updatedAt` it had at the last STRUCTURAL change (rename, reparent,
- * create). Reading it made the sidebar row disagree with the hover card, which
- * self-sources the projection. Adding `updatedAt` to `CHAT_TREE_KEYS` would fix
- * the disagreement the wrong way round - it would rebuild the whole tree on
- * every message, which is precisely what that omission prevents.
- *
- * Selected as a primitive `number`, so `Object.is` still skips the render for
- * every unrelated projection change.
+ * The tree copies `updatedAt` from each chat during projection. Select the
+ * number directly from the chat to agree with the hover card and skip
+ * re-renders when the tree or unrelated chat fields change.
  */
 export function useEpicNodeUpdatedAt(nodeId: string): number {
   return useEpicStore((s) => {

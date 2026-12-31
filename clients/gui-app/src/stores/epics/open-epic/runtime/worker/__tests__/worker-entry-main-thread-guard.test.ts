@@ -6,13 +6,10 @@
  * entry module on a thread that has a `document` fails, and fails with an
  * error a developer can act on.
  *
- * It is worth having both because the promise is the thing that was false. The
- * guard used to check the message-target shape alone - `postMessage`,
- * `addEventListener`, `removeEventListener` - and a `Window` has all three, so
- * this import used to SUCCEED and leave a runtime posting frames into the page
- * and answering nothing. jsdom's `globalThis` is the closest thing a suite in
- * this package has to the window the mistake happens on, which is why the
- * check runs against the ambient global rather than a double.
+ * A Window also supports postMessage and adding and removing listeners, so
+ * checking those methods alone can start the runtime on the page. jsdom's
+ * ambient global gives us that window shape, including a document, without
+ * relying on a test double.
  */
 import { describe, expect, it } from "vitest";
 
@@ -42,7 +39,6 @@ describe("the runtime worker entry on the main thread", () => {
     // listener spy below sees only what the body itself adds: the guard throws
     // before `listenForErrorReportOptIn`, and that call is what would listen
     // for `message`.
-    await import("@traycer-clients/shared/replica-runtime/worker/bridge-transports");
     await import("../worker-error-reports");
     await import("../epic-runtime-worker-host");
     await import("../install-epic-runtime-core");

@@ -4,28 +4,16 @@
  * user's prose long after the `@` stopped being a mention. Dismissal here
  * means the same thing Escape does: the suggestion closes for this `@`
  * occurrence and stays closed while the caret remains in its range.
- */
-
-/**
- * True when the typed query itself signals prose rather than a mention: a
- * query starting with a space (`"@ "`), a `,` or `;` (clause punctuation that
- * never appears in file names or titles), or a double space. Deliberately
- * narrow — `.` `-` `_` `/` `:` are legitimate in paths and artifact titles,
- * and multi-word titles must stay searchable, so single spaces and other
- * punctuation never dismiss.
+ *
+ * Keep single internal spaces and path punctuation searchable in multi-word
+ * titles. Leading or double spaces dismiss, as do commas and semicolons outside
+ * GitHub sections.
  */
 export function isDismissedMentionQuery(
   query: string,
   /**
-   * True while the picker is inside a PR/Issue section.
-   *
-   * The clause-punctuation rules are switched off there, and this is not a
-   * nicety: PR and issue titles are FULL of the two characters this checks,
-   * commas and semicolons - `fix(relay): stop the busy-loop, again` - so a
-   * user typing a real title
-   * would have the menu closed out from under them mid-word. Everything a
-   * section title cannot contain still dismisses: a leading space, and a
-   * double space. Escape always does.
+   * PR and issue titles often contain commas and semicolons. Space rules and
+   * Escape still apply there.
    */
   inGithubSection: boolean,
 ): boolean {
@@ -55,26 +43,16 @@ export interface MentionNoMatchCloseInput {
    */
   readonly sourcesErrored: boolean;
   /**
-   * True when the query is a GitHub REFERENCE (`#123`, `org/repo#123`, a PR or
-   * issue URL) rather than prose.
-   *
-   * These are exempt from the zero-match close, and the exemption is the whole
-   * point of recognizing them: a reference the warm cache happens not to hold
-   * is exactly when closing the menu is wrong, because the PR/Issue sections
-   * can still resolve it. Root offers the drill-in rows instead.
+   * Keep root open for GitHub references the cache missed so the user can
+   * resolve them in a PR or issue section.
    */
   readonly referenceQuery: boolean;
 }
 
 /**
- * True when the root search settled on zero real matches and the menu should
- * dismiss. "Items empty" is not the signal: the ranking appends
- * source-matched rows it cannot re-match instead of dropping them, so the
- * visible list is rarely empty — the fuzzy pass's own match count is what
- * says nothing matched. Never fires mid-flight: cloud artifact requests ride
- * a 250ms debounce and TanStack keeps prior rows as placeholders while
- * refetching, so closing before the sources settle would dismiss the menu
- * right before the results for this query land.
+ * Use the fuzzy count because the visible list can include unmatched source
+ * rows. Wait through the 250ms cloud debounce and refetch because TanStack can
+ * show placeholder rows from the previous query.
  */
 export function shouldCloseMentionForNoMatches(
   input: MentionNoMatchCloseInput,
@@ -86,9 +64,8 @@ export function shouldCloseMentionForNoMatches(
   // been issued, so their loading/fetching flags are meaningless for it.
   if (input.query !== input.debouncedQuery) return false;
   if (input.loading || input.fetching) return false;
-  // A source that failed never returned its rows; "no matches" cannot be
-  // concluded from an incomplete search, so the menu stays open (the other
-  // dismissal rules still apply).
+  // A failed source leaves the search incomplete. Other dismissal rules still
+  // apply.
   if (input.sourcesErrored) return false;
   return input.matchedCount === 0;
 }

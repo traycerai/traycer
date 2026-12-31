@@ -335,7 +335,6 @@ describe("selector and journal records", () => {
     expect(
       await codeOf(writeMigrationJournal(f.bootstrapDir, held, planned, stale)),
     ).toBe("revision-conflict");
-    // A creator expecting nothing finds the record already there.
     expect(
       await codeOf(writeMigrationJournal(f.bootstrapDir, held, null, planned)),
     ).toBe("revision-conflict");
@@ -482,7 +481,6 @@ describe("damaged records are reported, never repaired", () => {
       reason: "torn or not a bootstrap record",
       previous: { revision: 1, phase: "planned" },
     });
-    // Reading repaired nothing.
     expect(readFileSync(journalPath(f, planned), "utf8")).toBe(torn);
   });
 
@@ -648,7 +646,6 @@ describe("restorePreviousRecordRevision", () => {
     const f = bootstrapFixture();
     const held = new FakeHeld();
     const planned = await startMigration(f, held, null, 1);
-    // Valid.
     expect(
       await codeOf(
         restorePreviousRecordRevision(f.bootstrapDir, held, {
@@ -667,7 +664,6 @@ describe("restorePreviousRecordRevision", () => {
         }),
       ),
     ).toBe("invalid-record");
-    // Absent.
     expect(
       await codeOf(
         restorePreviousRecordRevision(f.bootstrapDir, held, {
@@ -1145,13 +1141,11 @@ describe("evaluateStartupGate", () => {
     const read = readMigrationJournalSync(f.bootstrapDir, planned.id);
     if (read.kind !== "valid") throw new Error("journal should be valid");
     const record = migrationLocationOf(read.record);
-    // Wrong generation.
     writeLocationFile(f, { ...record, generation: 7 });
     expect(gateOf(f, null)).toMatchObject({
       kind: "blocked",
       code: "journal-mismatch",
     });
-    // Wrong root.
     const other = join(f.homeDir, "data-c");
     mkdirSync(other);
     writeLocationFile(f, { ...record, root: other });
@@ -1159,19 +1153,16 @@ describe("evaluateStartupGate", () => {
       kind: "blocked",
       code: "journal-mismatch",
     });
-    // Location no longer names the migration.
     writeLocationFile(f, { ...record, migrationId: null });
     expect(gateOf(f, null)).toMatchObject({
       kind: "blocked",
       code: "journal-mismatch",
     });
-    // Location removed altogether.
     rmSync(join(f.bootstrapDir, LOCATION_FILE));
     expect(gateOf(f, null)).toMatchObject({
       kind: "blocked",
       code: "journal-mismatch",
     });
-    // Restored: open again.
     writeLocationFile(f, record);
     expect(gateOf(f, null)).toEqual({ kind: "open", generation: 1 });
   });
@@ -1413,7 +1404,6 @@ describe("fixup regressions", () => {
           }),
         ),
       ).toBe("transition-refused");
-      // Refusal left the damaged bytes alone and the gate closed.
       expect(readFileSync(journalPath(f, planned), "utf8")).toBe("{");
       expect(gateOf(f, null)).toMatchObject({
         kind: "blocked",
@@ -1547,7 +1537,6 @@ describe("fixup regressions", () => {
       f: Fixture;
       held: FakeHeld;
       previous: DataLocationRecord;
-      planned: MigrationJournal;
       requested: MigrationJournal;
       pointer: DataLocationRecord;
     }> {
@@ -1563,7 +1552,7 @@ describe("fixup regressions", () => {
       const reached = await driveTo(f, held, planned, from);
       const pointer = migrationLocationOf(reached);
       const requested = await advance(f, held, reached, "rollback-requested");
-      return { f, held, previous, planned, requested, pointer };
+      return { f, held, previous, requested, pointer };
     }
 
     function parsedFile(path: string): unknown {
@@ -1601,7 +1590,6 @@ describe("fixup regressions", () => {
           bytes,
         );
         expect(readLocationRecordSync(f.bootstrapDir).kind).toBe("valid");
-        // Still valid once the journal is rolled back; the gate opens at the old generation.
         await advance(f, held, requested, "rolled-back");
         expect(readLocationRecordSync(f.bootstrapDir).kind).toBe("valid");
         expect(gateOf(f, null)).toEqual({
@@ -1728,7 +1716,6 @@ describe("fixup regressions", () => {
       ).toBe("generation-not-advanced");
       expect(existsSync(join(f.bootstrapDir, LOCATION_FILE))).toBe(false);
 
-      // The next generation is accepted and leaves a readable pair.
       const advanced = await startAnother(f, held, null, 2);
       const advancedSwitching = await driveWithoutSwitch(
         f,
@@ -1751,12 +1738,6 @@ describe("fixup regressions", () => {
 });
 
 describe("activation evidence beyond adjacency", () => {
-  const POST_ACTIVATION: readonly MigrationPhase[] = [
-    "activated",
-    "cleaning",
-    "complete",
-  ];
-
   it("a damaged cleaning journal restores to activated, keeps its activation evidence and stays unrollbackable", async () => {
     const f = bootstrapFixture();
     const held = new FakeHeld();
@@ -1804,7 +1785,6 @@ describe("activation evidence beyond adjacency", () => {
     if (read.kind !== "valid")
       throw new Error("the restored journal should be valid");
     expect(read.record.phase).toBe("cleaning");
-    expect(POST_ACTIVATION).toContain(read.record.phase);
     expect(read.record.activationRevision).toBe(activated.revision);
   });
 

@@ -4,8 +4,7 @@
  * callers pick which sources participate:
  *
  *   - `CommandPalette` (prod) feeds items from every registered source.
- *   - `CommandPaletteTestShell` skips React-backed sources so palette tests
- *     don't need a full host + query provider stack.
+ *   - `CommandPaletteTestShell` skips sources needing host or query providers.
  *
  * The cmdk view/sub-page machinery is shared with the inline in-pane opener via
  * `palette-cmdk.tsx`; this file owns only the modal chrome + the global root
@@ -82,11 +81,6 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
 const PLACEHOLDER_HINT = "Search commands…";
 
-/**
- * Props the shell hands to the injected root-list component. The shell renders
- * `RootList` ONLY inside the open dialog content, so whatever command sources it
- * subscribes to run only while the palette is open.
- */
 export interface PaletteRootListProps {
   readonly ctx: CommandContext;
   readonly effectiveQuery: string;

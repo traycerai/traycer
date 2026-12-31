@@ -64,9 +64,8 @@ export function buildChatRunSettings(input: {
     // Trim before sentinel collapse so a whitespace-only stored preference
     // ("   ", "\n", etc.) never reaches the host as a bogus tier id.
     serviceTier: trimmedServiceTier.length === 0 ? null : trimmedServiceTier,
-    // Epic Mode was removed from the product. The protocol's persisted
-    // `ChatRunSettings` still carries the field, so state the one remaining
-    // mode; nothing reads it back.
+    // Persisted ChatRunSettings still carries agentMode. The composer only
+    // offers regular mode.
     agentMode: "regular",
     profileId: selection.profileId,
     ultracode: selection.harnessId === "claude" && ultracode,

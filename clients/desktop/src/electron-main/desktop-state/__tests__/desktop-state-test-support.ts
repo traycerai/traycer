@@ -30,7 +30,6 @@ export async function writeLegacyStage(
 }
 
 interface ScheduledTimer {
-  readonly id: number;
   at: number;
   cancelled: boolean;
   readonly callback: () => void;
@@ -39,7 +38,6 @@ interface ScheduledTimer {
 /** A clock that moves only when a test calls `advance`. */
 export class FakeClock implements DesktopStateClock {
   private timeMs: number;
-  private nextId = 1;
   private readonly timers: ScheduledTimer[] = [];
 
   constructor(startMs: number) {
@@ -51,10 +49,7 @@ export class FakeClock implements DesktopStateClock {
   }
 
   schedule(delayMs: number, callback: () => void): DesktopStateTimer {
-    const id = this.nextId;
-    this.nextId += 1;
     const timer: ScheduledTimer = {
-      id,
       at: this.timeMs + delayMs,
       cancelled: false,
       callback,
@@ -73,11 +68,7 @@ export class FakeClock implements DesktopStateClock {
       let next: ScheduledTimer | null = null;
       for (const timer of this.timers) {
         if (timer.cancelled || timer.at > target) continue;
-        if (
-          next === null ||
-          timer.at < next.at ||
-          (timer.at === next.at && timer.id < next.id)
-        ) {
+        if (next === null || timer.at < next.at) {
           next = timer;
         }
       }

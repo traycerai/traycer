@@ -199,32 +199,11 @@ export type RemoteDialAttemptOutcome = "failed" | "succeeded";
 export class TransportEvidenceRelay implements TransportEvidenceReporter {
   private target: SelectionEvidenceTarget | null = null;
   /**
-   * The live sessions this relay has been told about, and the reason it holds
-   * state at all (redesign P1.3, review finding F2 half B).
-   *
-   * An attach carries the window's live-session inventory ATOMICALLY - that is
-   * why the kernel keeps its own session map instead of asking the transports
-   * at attach time (P1.1 decision 8: a re-announce step after the claim leaves
-   * an observable empty-session window in which concurrent refusals count
-   * against sockets that survived). But a kernel only learns about a session
-   * when one is ANNOUNCED, and a pooled remote session announces exactly once,
-   * at its own ready boundary: on a cache hit the session-building factory
-   * never runs. So a kernel that starts life after the sessions already exist
-   * attaches with an EMPTY inventory while live sockets are up - the
-   * phantom-ABSENCE direction of P1.1's blocker 6, where refusals accumulate
-   * against a host that is answering and the lease can reach `dead`.
-   *
-   * The relay is the one object whose lifetime already equals the session
-   * pool's - that is this module's stated invariant - so it is where
-   * pool-scoped state belongs. Deliberately NOT a queryable API: nothing reads
-   * this map from outside, it exists only to be replayed at {@link bind}. A
-   * getter would make it a second source of truth about liveness, competing
-   * with the kernel's, and the whole point is that there is one.
-   *
-   * That prohibition is about LIVENESS, and it still stands - see
-   * {@link currentSessionIdFor}, which is a read of a different map answering
-   * a different question (what is this host's session CALLED), and which no
-   * caller may turn into a liveness test.
+   * The relay lives as long as the pool. Remote sessions announce once at
+   * ready. Cache hits are silent. Replay at {@link bind}
+   * before atomic attach so refusals cannot count against surviving sockets.
+   * Keep liveness in the kernel. {@link currentSessionIdFor} names a session
+   * and must never be used to infer liveness.
    */
   private readonly liveSessions = new Map<string, LiveSessionAnnouncement>();
   /**
@@ -464,11 +443,8 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
   }
 
   private removeSession(hostId: string, sessionId: string): void {
-    // Dropped from the inventory whether or not a target is bound. A session
-    // lost during an unbound window must never be replayed as live - that is
-    // the phantom-LIVENESS direction of blocker 6, and it is worse than the
-    // absence this fix exists to close: a phantom session suppresses the death
-    // streak for its host indefinitely.
+    // Even while unbound, remove lost sessions so replay cannot falsely
+    // suppress the host's death streak.
     this.liveSessions.delete(sessionId);
     // CLEARED ONLY BY ITS OWN ID. Teardown and setup interleave - an old
     // session's `lost` routinely arrives AFTER the replacement's
@@ -477,18 +453,9 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     // the strength of the older one's departure, leaving verdicts produced
     // over a live connection anchored to nothing.
     if (this.currentSessionIds.get(hostId) === sessionId) {
-      // FALL BACK TO A SURVIVING SESSION FOR THE SAME HOST before blanking the
-      // name. The unary transport announces one session per connectivity
-      // episode and retracts it when its last socket closes, and a fresh
-      // socket per RPC means non-overlapping RPCs open and close an episode
-      // EACH. So the compat probe's own `host.status` established
-      // `local-ws:s<n>` (newest wins, above), its socket closed in the
-      // caller's `finally` before the response was mapped, and this delete
-      // ran - while `/stream`'s `local-stream:s1` was live the whole time.
-      // `currentSessionIdFor(localHostId)` then read null at the one moment
-      // the probe reads it, so every local-host compat verdict was UNANCHORED
-      // and both D13 guards in `ingestCompat` were inert. A live session is a
-      // live session; the newest one leaving does not make the older one gone.
+      // A unary probe can close its socket before its response is mapped.
+      // Fall back to a surviving session such as `/stream` so the compatibility
+      // verdict still has an anchor.
       const survivor = this.latestLiveSessionFor(hostId);
       if (survivor === null) {
         this.currentSessionIds.delete(hostId);
@@ -629,13 +596,8 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     tombstoneId: string,
     expiresAt: number | null,
   ): void {
-    // RETAINED ONLY WHILE UNBOUND. With a kernel bound the report reaches it
-    // now and there is nothing to hold; retaining anyway would mean replaying
-    // it again at the next bind, re-opening an episode the authority already
-    // knows about. The unbound window is precisely a host-runtime remount or
-    // an account switch - and a restart observed during one is the case a
-    // tombstone exists for, so dropping it there (the `?.` this replaces) is
-    // the one loss that costs the exemption its whole purpose.
+    // Keep restarts across remounts and account switches. Bound reports
+    // already reach the kernel and must not reopen an episode on rebind.
     if (this.target === null) {
       // Last write wins per host: a newer tombstone describes the restart that
       // is actually in progress, and the engine would ignore the older id as a

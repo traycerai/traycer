@@ -63,7 +63,6 @@ export function useConfigurationProviderItemsQuery() {
   return useConfigurationItemsQuery(PROVIDERS_PAGE, projectProviderItems);
 }
 
-/** Where {@link useConfigurationProviderItemsQuery} keeps its items. */
 export function configurationProviderItemsKey(
   environmentId: string,
   viewerId: string,

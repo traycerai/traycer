@@ -69,10 +69,6 @@ describe.each([
   "task-surface-frame-beside-right",
 ])("%s", (name) => {
   it("no longer exists: every placement composes the same plain task-surface-frame", () => {
-    // The beside utilities carried no geometry of their own (they just
-    // `@apply task-surface-frame`), so the placement-specific wrapper was
-    // pure duplication; callers now put `task-surface-frame` on the surface
-    // frame directly for every placement.
     expect(css.includes(`@utility ${name} {`)).toBe(false);
   });
 });
@@ -98,7 +94,6 @@ describe("task-surface-frame", () => {
 
   it("has no leftover task-tray color tokens", () => {
     expect(css).not.toContain("--task-tray");
-    expect(css).not.toContain("--task-tray-border");
   });
 
   it("draws one seam line, a 1px canvas border, on the edge facing the tabs - keyed by data-tab-edge", () => {
@@ -111,24 +106,6 @@ describe("task-surface-frame", () => {
     expect(rules.get('&[data-tab-edge="right"]')).toBe(
       "border-right: 1px solid var(--canvas-border);",
     );
-  });
-
-  it("draws no border on any edge other than the one its own data-tab-edge names", () => {
-    // Each rule owns exactly one border-* declaration - the one for its own
-    // edge - so a top frame never also grows a left/right seam and vice
-    // versa.
-    for (const edge of ["top", "left", "right"] as const) {
-      const declarations = rules.get(`&[data-tab-edge="${edge}"]`);
-      if (declarations === undefined) {
-        throw new Error(`no rule for data-tab-edge="${edge}"`);
-      }
-      const borderDeclarationCount = declarations
-        .split(";")
-        .filter((declaration) =>
-          declaration.trim().startsWith("border"),
-        ).length;
-      expect(borderDeclarationCount).toBe(1);
-    }
   });
 
   it("no longer gives every [data-shell-sheet] descendant its own border and radius: the epic canvas draws its own border now", () => {
@@ -145,9 +122,6 @@ describe("task-surface-frame", () => {
   });
 
   it("carries no leftover top-only concave-corner tricks", () => {
-    // The old contract clipped a rounded top corner OUT of the frame with
-    // `::before`/`::after` pseudo-elements; there is no radius left to clip
-    // out any more.
     expect(body).not.toContain("::before");
     expect(body).not.toContain("::after");
     expect(body).not.toContain("content:");

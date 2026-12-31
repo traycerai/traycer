@@ -1,7 +1,3 @@
-/**
- * Selection-preservation and split-pane focus isolation tests for the pane
- * opener's React-ranked list and controlled selection.
- */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import {

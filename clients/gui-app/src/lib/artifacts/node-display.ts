@@ -265,9 +265,7 @@ export const DEFAULT_EPIC_NODE_NAMES: Readonly<Record<EpicNodeKind, string>> = {
 };
 
 /**
- * Flat node record - mirrors the shape that the backend will eventually
- * return. Each node has a unique `id` and an optional `parentId` that
- * points to its parent in the hierarchy.
+ * Each flat node has a unique `id` and a nullable `parentId`.
  *
  * `hostId` is the host that hosts the
  * artifact's Y.Doc projection. Stamped at create time and stable for

@@ -92,13 +92,11 @@ describe("<RevertOnEditDialog /> as the chat tile holds it", () => {
     openQuestion();
     expect(checkbox().getAttribute("aria-checked")).toBe("true");
 
-    // The person opts out for this edit, then cancels it.
     fireEvent.click(checkbox());
     expect(checkbox().getAttribute("aria-checked")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // The next edit's question starts checked.
     openQuestion();
     expect(checkbox().getAttribute("aria-checked")).toBe("true");
   });

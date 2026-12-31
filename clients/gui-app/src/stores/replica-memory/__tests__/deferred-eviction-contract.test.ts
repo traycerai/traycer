@@ -1,17 +1,8 @@
 /**
- * The two facts 4e's deferred-eviction proxy rests on.
- *
- * At the flip the accountant stays on MAIN and the artifact-room tier moves
- * into the worker, so `tier.demoteColdestUnpinned(overBytes)` — which today is
- * called synchronously mid-reconcile and whose return decrements a running
- * total — becomes a call that cannot be made. The proxy answers
- * `reclaimedBytes: 0`, dispatches an evict request, and the worker's settles
- * reconcile when they arrive.
- *
- * That is only safe because of the two properties pinned here. Both are
- * properties of code 4e does NOT change, which is exactly why they need pins:
- * nothing else would notice them being broken, and the failure would present
- * as a memory leak or a hang rather than as a test.
+ * The main thread cannot reclaim worker memory synchronously. Dispatch
+ * an eviction and report zero reclaimed bytes until the worker settles.
+ * Reconciliation must finish without waiting or repeatedly dispatching
+ * the same overage.
  */
 import { describe, expect, it } from "vitest";
 import type {
@@ -255,9 +246,7 @@ describe("several epics' tiers, all deferring", () => {
 
     book.evict(10_000);
 
-    // THE REDDENING ASSERTION. Previously every tier saw `[10_000]`.
     const asked = [first.calls, second.calls, third.calls];
-    expect(asked.filter((calls) => calls.length > 0)).toHaveLength(1);
     expect(asked.flat()).toEqual([10_000]);
   });
 

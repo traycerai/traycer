@@ -169,8 +169,7 @@ function CommandSeparator({
  * (`"data-selected": !!selected`, which React stringifies to `"false"`), and
  * Tailwind compiles the bare form to an attribute-PRESENCE selector - so it
  * matches every row and the "selected" styling has no unselected state to
- * contrast with. That held for this row's fill, border, shadow and icon tint
- * simultaneously, which is why it read as a theme rather than as a bug.
+ * contrast with.
  *
  * `src/__tests__/data-selected-value-form-lint.test.ts` keeps the bare form
  * out of the tree; `__tests__/command-selected-state.test.tsx` checks that the
@@ -190,8 +189,7 @@ function CommandItem({
         "group-data-[row-hover=hidden]/command:not-data-[selected=true]:hover:bg-transparent",
         // `selection="flat"` (see `Command`): the cursor stops competing with
         // the primary the CHOSEN row is marked in. A foreground alpha rather
-        // than `bg-accent`, which both sites reached for and which AGENTS.md
-        // rules out on a raised surface.
+        // than `bg-accent`, which is too faint in dark presets.
         "group-data-[selection=flat]/command:data-[selected=true]:border-transparent group-data-[selection=flat]/command:data-[selected=true]:bg-foreground/8 group-data-[selection=flat]/command:data-[selected=true]:shadow-none group-data-[selection=flat]/command:data-[selected=true]:*:[svg]:text-current",
         // …and the primary it gave up is what the CHOSEN row takes instead,
         // which is the whole point of the split.

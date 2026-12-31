@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 
-/** A read that failed, and its Retry. */
 export function ReadFailed(props: {
   readonly text: string;
   readonly fetching: boolean;

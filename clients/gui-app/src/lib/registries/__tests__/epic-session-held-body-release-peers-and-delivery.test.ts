@@ -595,11 +595,7 @@ describe("a paragraph sent to a computer that never answered is not placed twice
     20_000,
   );
 
-  // What the base does with the tile open, recorded and not wished for: the
-  // window takes the second pool's copy at once, reads synced, sends the pool
-  // nothing, and shows the paragraph once. If a rule keeps the window held
-  // because something was sent and not answered, this test is the one that
-  // changes.
+  // This records the open tile's behavior without prescribing when to hold.
   it("positions: with the tile open, the base shows the paragraph once and reads synced", async () => {
     const rig = await movedToAPoolAgain("open", WITH_NEW, undefined);
     await rig.drive();

@@ -115,15 +115,7 @@ import { useHostBinding } from "@/lib/host/runtime";
 /**
  * Single owner for the chat-tile's initial-chat handoff lifecycle.
  *
- * Replaces the four sibling effects in chat-tile.tsx that previously
- * coordinated:
- *  - handoff failure detection (markFailedByAction)
- *  - failed-send restoration (restorePromptContent + ackFailedSendRestoration)
- *  - sending → consumed via acceptedActions
- *  - sending → consumed via messages
- *
- * The fifth side-effect - `waitingChat → sendMessage → markSending` - is
- * also collapsed into this hook. The decision policy lives in the pure
+ * The decision policy lives in the pure
  * `nextHandoffTransition` function so each transition is unit-testable
  * without rendering React.
  */
@@ -634,9 +626,6 @@ function useSeededSend(
     undecided,
   ]);
   if (undecided !== null) return undecided;
-  // Identity-matched so a handoff replaced while its reads were in flight (a
-  // second create in the same epic) can never send the previous one's message.
-  // The identity is per REGISTRATION, not the store key the replacement reuses.
   return resolved !== null && resolved.identity === identity
     ? resolved.send
     : null;

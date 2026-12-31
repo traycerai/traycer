@@ -26,39 +26,20 @@ import {
   RELAY_PONG_TIMEOUT_MS,
 } from "./config";
 
-/**
- * The persistent client↔relay WebSocket leg (T10 wire protocol; relay-do
- * README). One socket = one relay session = one E2E Noise session (the client's
- * single socket is its single `sid`; the relay assigns and owns `sid`).
- *
- * Responsibilities (transport-only — no Noise, no mux; those sit above):
- *  - present the `role:"client"` attach grant and await `attach_ack{sid}`;
- *  - forward opaque DATA (binary) frames both ways — client leg is `[ciphertext]`
- *    with NO sid prefix (the relay knows the sid from this authenticated socket);
- *  - surface relay CONTROL (text JSON) lifecycle frames as typed callbacks;
- *  - drive the `relay-ping`/`relay-pong` keepalive and fail the socket on missed
- *    pongs (a half-open socket after device sleep);
- *  - re-present a fresh grant in-band via a `reauth` control frame.
- *
- * The grant rides the `?grant=<jws>` query fallback (the relay also accepts the
- * preferred `Sec-WebSocket-Protocol: …, grant.<jws>` header, but the shared
- * `IStreamWebSocketFactory` only takes a URL, so the client uses the query form).
- *
- * The same socket also serves a DIRECT leg (`directUrl`): the server pool,
- * dialed with no relay in between. There is no grant and no relay to attach
- * to, so the socket's own open is the attach (`onAttachAck` fires then), and
- * relay CONTROL frames are dropped: only a relay may say a host detached or a
- * peer is gone, and a direct peer claiming either would park or kill a
- * session on words it has no standing to speak. The keepalive is kept as is -
- * the peer answers `relay-ping` with `relay-pong` - so half-open detection and
- * the wake probe behave exactly as they do on the relay leg.
- */
+// Each authenticated client socket to the relay carries one assigned sid and
+// one Noise session. Noise and mux run above this transport. Binary frames
+// carry only ciphertext because the relay already knows the socket's sid.
+// The URL-only factory needs the ?grant=<jws> fallback for the client grant
+// instead of the preferred Sec-WebSocket-Protocol header. Wait for attach_ack
+// and renew in-band with reauth.
+//
+// The direct pool leg attaches on open without a grant. Keep ping/pong and
+// wake detection, but ignore relay control messages. Only the relay has
+// authority to park or end a session by reporting a detach or a lost peer.
 
 /**
- * The close code+reason a failed wake probe reports, exported so the session
- * above can recognize this loss BY IDENTITY (structured fields on the close
- * event, not a substring of the composed log line) when deciding whether a
- * wake-probe verdict earns an immediate redial.
+ * Identify a probe timeout by the close event's code and reason, never by
+ * matching log text. The outstanding probe's policy decides immediate redial.
  */
 export const RELAY_WAKE_PROBE_TIMEOUT_CLOSE_CODE = 4006;
 export const RELAY_WAKE_PROBE_TIMEOUT_CLOSE_REASON = "relay-wake-probe-timeout";
@@ -90,15 +71,10 @@ export const RELAY_CLIENT_CLOSE_REASONS: ReadonlySet<string> = new Set([
 const RELAY_PREV_MAX_CHARS = 64;
 
 /**
- * The `prev=<code>:<reason>` value for a leg that closed with `code` and
- * `reason`, in the shape the relay Worker accepts: the reason lowercased,
- * each run of characters outside `[a-z0-9]` one `-`, trimmed of `-`, and cut
- * so the whole value fits the Worker's 64 characters. The relay closes legs
- * with spaced reasons ("host superseded", "rate limit"), and a value outside
- * that shape is dropped whole, close code included, while the code is the
- * measurement. Which reasons count is the Worker's call alone: one it does
- * not know is recorded as `<code>:other`. The host builds its `prev` with
- * this function too.
+ * Keep `prev=<code>:<slug>` within 64 characters after `=`. Normalize spaced
+ * reasons to lowercase ASCII letters and digits separated by hyphens. Invalid
+ * formatting loses the whole value. The Worker reports unknown codes as `other`
+ * and unknown reasons on known codes as `<code>:other`.
  */
 export function relayPrevQueryValue(code: number, reason: string): string {
   const head = `${code}:`;
@@ -112,12 +88,8 @@ export function relayPrevQueryValue(code: number, reason: string): string {
 }
 
 /**
- * Relay session-kill / peer-death reasons (mirror relay-do `KillReason`).
- *
- * The relay can add a reason before this client updates. Preserve that reason
- * rather than rejecting its control frame: unknown kills are transport losses
- * and therefore retryable by default. The known literals remain here for the
- * one reason with stronger semantics (`revoked`) and for call-site discovery.
+ * Preserve new relay kill reasons so older clients can retry unknown
+ * transport losses. Known reasons such as `revoked` need specific handling.
  */
 export type RelayKillReason =
   | "reauth_timeout"
@@ -126,12 +98,10 @@ export type RelayKillReason =
   | "suspended"
   | "policy_violation"
   /**
-   * The host asked the relay to drop this client leg because it can no longer
-   * serve the Noise session behind it (a residual handshake/decrypt failure, a
-   * standing sweep, a slow-session eviction). Known here for its BACKOFF
-   * semantics, not its provenance: it is still `not-host-evidence`, but the
-   * host is demonstrably alive and asking for a re-handshake, so the session
-   * redials at its current ladder rung instead of the congestion cap.
+   * The host can no longer serve this Noise session and wants a fresh
+   * handshake. Keep `not-host-evidence` provenance, but retry at the current
+   * backoff rung because the host is alive and the congestion cap need not
+   * apply.
    */
   | "session_reset"
   | (string & {});
@@ -157,7 +127,6 @@ export interface RelaySocketHandlers {
   readonly onHostDetached: () => void;
   /** The host's uplink (re)attached — resume sends on the existing Noise session. */
   readonly onHostAttached: () => void;
-  /** The relay acknowledged an in-band `reauth` grant. */
   readonly onReauthAck: () => void;
   /** The peer is gone / the session was killed — the session must full-resume. */
   readonly onPeerGone: (reason: RelayKillReason) => void;
@@ -170,7 +139,6 @@ export interface RelaySocketHandlers {
   }) => void;
 }
 
-/** How a leg's socket ended: the close code and reason it reported. */
 export interface RelayLegEnd {
   readonly code: number;
   readonly reason: string;
@@ -187,10 +155,8 @@ interface RelayLegOptions {
   readonly attachBaseUrl: string;
   readonly grantJws: string;
   /**
-   * How the last leg that CARRIED a session ended, or `null` while this client
-   * has never had one. Not the dial before this one: a dial that never reached
-   * its attach carried nothing, so it leaves this as it found it. Telemetry
-   * only.
+   * Telemetry for the last attached leg, initially null. A dial that
+   * never attached leaves this unchanged.
    */
   readonly previousLeg: RelayLegEnd | null;
   /** The session this dial claims back, or `null` for a fresh attach. */
@@ -258,16 +224,9 @@ export class RelaySocket {
   /** Last time ANY frame arrived from the relay (pong, control, or data). */
   private lastInboundAt: number;
   /**
-   * Whether application traffic is currently outstanding - explicit state, NOT
-   * a comparison of the two timestamps.
-   *
-   * `lastOutboundAt > lastInboundAt` looks equivalent and is not: `Date.now()`
-   * has millisecond resolution, so a send issued from an inbound frame's own
-   * handler - a stream frame answered by the next request, the commonest shape
-   * on this socket - reads equal, and a strict comparison resolves the tie as
-   * "not awaiting". That parks a genuinely half-open socket on the 60s idle
-   * deadline instead of the 12s detection one, for exactly the traffic pattern
-   * the fast deadline was added to catch.
+   * A send in an inbound handler can share the frame's millisecond.
+   * Comparing timestamps would lose that send, applying the idle deadline
+   * (60 s floor) instead of the fast one (12 s floor). Track event order.
    */
   private awaitingResponse = false;
   /** When the current unanswered-send run began; the fast deadline's origin. */
@@ -288,10 +247,8 @@ export class RelaySocket {
   /** A sleep that would have ended this leg did not, and the host has not answered since. */
   private sleptThrough = false;
   /**
-   * This socket's own path estimator (ticket 24, A8) - deliberately not
-   * shared with any other leg or subscription. Feeds the two liveness
-   * deadlines below, which floor on their constants and can therefore only
-   * be lengthened by it.
+   * Each leg measures its own path. The estimate can only lengthen
+   * the two liveness deadlines beyond their respective floors.
    */
   private readonly path = createRelayPathEstimator();
 
@@ -355,11 +312,9 @@ export class RelaySocket {
   }
 
   /**
-   * Dequeues this leg if its socket is still waiting for a dial slot, then
-   * closes it with no event, and answers whether it did - and goes on
-   * answering so. Decided by the gate's own ticket at this instant, so a leg
-   * that holds a slot, or has just been granted one, is never touched: its
-   * close would free the slot for the next queued socket.
+   * Silently cancel a queued dial and keep returning true once dequeued.
+   * Trust the gate's ticket so we never close a newly granted socket and
+   * release its slot to the next waiter.
    */
   cancelQueuedDial(): boolean {
     if (this.dequeued) return true;
@@ -403,63 +358,24 @@ export class RelaySocket {
   }
 
   /**
-   * Probes this socket NOW, for a caller that knows the runtime just un-froze
-   * (an OS wake, an app returning to the foreground).
+   * Probe an open socket on wake. Intervals pause during a freeze and a
+   * dropped socket can still look open. Check the idle deadline immediately,
+   * then try a ping. The caller chooses a shorter probe timeout based on
+   * the wake evidence, e.g. a mobile resume may warrant a faster verdict
+   * than a desktop wake.
    *
-   * Two things go wrong across a freeze, and this answers both. The keepalive
-   * is an INTERVAL, and an interval does not run while the runtime is stopped,
-   * so a socket the network dropped mid-freeze is not even looked at until the
-   * overdue tick lands. And the drop itself is frequently silent - the peer
-   * never got to send a close, so the socket reads open and the layer above
-   * keeps parking work on a connection that will never answer.
+   * Concurrent wake signals share one unanswered probe without another
+   * probe ping. Keep the earliest deadline and allow immediate redial to
+   * be enabled but never revoked by a joiner, regardless of arrival order.
    *
-   * So: run the scheduled check off-schedule (a socket already past
-   * `RELAY_PONG_TIMEOUT_MS` fails immediately, exactly as the tick would), and
-   * then hold the ping that check just sent to a much shorter
-   * `probeTimeoutMs` deadline. The 60s allowance is calibrated for
-   * a link that is merely slow; a wake is the one moment we have positive
-   * reason to suspect the socket is dead, and waiting out a minute to find out
-   * is most of what "the app was unusable after switching away" means. The
-   * deadline is the CALLER's because the caller holds the evidence that sizes
-   * it: a desktop wake passes `RELAY_WAKE_PROBE_TIMEOUT_MS` (the socket
-   * usually survived, be generous), a mobile resume after a measured brief
-   * background passes `RELAY_WAKE_PROBE_TIMEOUT_BACKGROUNDED_MS` (the socket
-   * is probably dead, verdict fast).
+   * Any inbound frame retires the probe. Use the arm token to ignore stale
+   * callbacks because lastInboundAt can reflect socket open or a previous
+   * probe's answer. The next probe starts with its own policy.
    *
-   * An ARMED probe timer is the whole state, and it means exactly "a ping went
-   * out and nothing has answered since". Any inbound frame disarms it; the
-   * timer surviving to its deadline is therefore proof of silence on its own,
-   * with no timestamp to compare. That correlation has to be the timer's own
-   * identity rather than a `lastInboundAt` reading, because `lastInboundAt` is
-   * also stamped when the socket OPENS and is not reset per probe - so
-   * comparing against it both credits a probe with the open's stamp and
-   * credits a later probe with an earlier probe's answer. Silence is the thing
-   * being measured; only the absence of a disarm can measure it.
-   *
-   * One probe ARM is unanswered at a time, and ownership within it is
-   * MONOTONIC. A poke that finds an arm already in flight joins it - no
-   * second ping goes out - and a joiner may only make the arm stricter:
-   * the deadline moves to the EARLIER of the two, and the failure policy
-   * (`immediateRedialOnFailure`) can be raised but never lowered. Wake
-   * bursts arrive from independent triggers with different evidence (a
-   * measured mobile resume beside a generic online edge, in either order),
-   * and whichever is stronger must win regardless of arrival order.
-   *
-   * Any inbound frame RETIRES the arm completely - deadline, policy, and
-   * token - so the poke after an answered one arms a genuinely fresh probe
-   * whose policy starts from its own arguments, never inherited. The arm
-   * token is what keeps a retired arm's scheduled deadline callback inert.
-   * No verdict is duplicated: a probe fails through the same {@link fail}
-   * path. A socket that has not opened, or is closed, has nothing to probe
-   * and is a no-op.
-   *
-   * The unanswered-arm state and its effective policy deliberately survive
-   * {@link close}, so the session's close handler can still read
-   * {@link hasUnansweredImmediateRedialProbe} - a NEGATIVE end of any kind
-   * (the probe's own deadline, an OS-delivered error close, missed pongs)
-   * while the arm was unanswered inherits the arm's policy, not only the
-   * synthetic probe-timeout close. Each connection owns its own socket
-   * object, so nothing here can leak across dials.
+   * Timeout goes through {@link fail}. Preserve unanswered state and
+   * policy across close. The session reads the policy for any loss
+   * during the probe, including errors and missed pongs.
+   * A new dial owns a fresh socket.
    */
   pokeKeepalive(
     probeTimeoutMs: number,
@@ -470,7 +386,6 @@ export class RelaySocket {
     }
     const now = Date.now();
     if (this.probeTimer !== null) {
-      // Join the in-flight arm: upgrade-only merge, no additional ping.
       this.probeImmediateRedialOnFailure =
         this.probeImmediateRedialOnFailure || immediateRedialOnFailure;
       const joinedDeadlineAt = now + probeTimeoutMs;
@@ -511,8 +426,6 @@ export class RelaySocket {
         return;
       }
       this.probeTimer = null;
-      // Still unanswered at the deadline, so nothing answered the ping this
-      // arm sent - the socket is open in name only.
       this.fail(
         RELAY_WAKE_PROBE_TIMEOUT_CLOSE_CODE,
         RELAY_WAKE_PROBE_TIMEOUT_CLOSE_REASON,
@@ -521,11 +434,8 @@ export class RelaySocket {
   }
 
   /**
-   * True while an unanswered wake-probe arm demands that a failure redial
-   * immediately. Readable after {@link close} on purpose - the session's
-   * close handler is the consumer, and the close IS the failure the arm's
-   * policy speaks to. An answered arm reads false forever: liveness was
-   * proven, so a later loss is an ordinary one.
+   * The session reads this after close. Once an inbound frame answers the
+   * probe, its policy no longer applies to subsequent losses.
    */
   hasUnansweredImmediateRedialProbe(): boolean {
     return this.probeUnanswered && this.probeImmediateRedialOnFailure;
@@ -633,11 +543,8 @@ export class RelaySocket {
       return;
     }
     if (raw === SOCKET_KEEPALIVE_PONG) {
-      // `noteInbound` already stamped it (and disarmed any wake probe); a pong
-      // carries no extra liveness meaning now that every inbound frame counts
-      // as proof the socket carries traffic. It is still the ONLY frame whose
-      // round trip this end initiated, so it is the only one that can measure
-      // the path (ticket 24, A8).
+      // Every inbound frame proves liveness and clears a wake probe.
+      // Only a pong can measure a round trip that we initiated.
       this.path.notePongReceived(Date.now());
       return;
     }
@@ -689,26 +596,18 @@ export class RelaySocket {
   }
 
   /**
-   * True once this client has sent application traffic that nothing at all has
-   * come back after. That is the literal definition of a half-open socket, and
-   * it is the only state worth paying the fast cadence for.
-   *
-   * Keepalive pings deliberately do NOT put the socket in this state. A ping
-   * that set it would make every idle session permanently "awaiting" between
-   * its own ping and pong, which is how a cheap idle cadence turns into a 5 s
-   * one for a backgrounded app that has nothing to say.
+   * Use the fast cadence while data, local text or reauth goes unanswered.
+   * Counting keepalive pings would put idle background sessions on a
+   * five-second cadence while awaiting each pong.
    */
   private isAwaitingResponse(): boolean {
     return this.awaitingResponse;
   }
 
   /**
-   * Records outbound APPLICATION traffic. `awaitingSince` is stamped only when
-   * this send OPENS a new unanswered run, and that is load-bearing rather than
-   * an optimization: the fast deadline has to be measured from the moment we
-   * started waiting, never from `lastInboundAt`. A healthy idle socket's last
-   * inbound can legitimately be a ~25 s-old pong, so a 12 s deadline measured
-   * against it would fail a perfectly good socket the instant the user typed.
+   * Start the fast deadline at the first unanswered send. A healthy idle
+   * socket's last pong may already be 25 s old, past the 12 s floor, so
+   * timing from it could fail the socket as soon as the user types.
    */
   private noteOutbound(): void {
     if (this.awaitingResponse) {
@@ -720,18 +619,14 @@ export class RelaySocket {
   }
 
   /**
-   * ANY inbound frame proves the socket carries traffic, not just a pong, and
-   * closes whatever unanswered run was open. Ordering inside `onmessage` is
-   * what makes the tie safe: this runs before the frame is dispatched, so a
-   * send issued from that dispatch re-opens the run under the same clock
-   * reading rather than being swallowed by it.
+   * Any inbound frame proves liveness. Clear the unanswered run and probe
+   * before dispatch so a same-millisecond send in the handler starts a new
+   * run.
    */
   private noteInbound(): void {
     this.lastInboundAt = Date.now();
     this.lastInboundByTheClock = this.lastInboundAt;
     this.awaitingResponse = false;
-    // Any inbound frame is the liveness proof a wake-time probe is waiting
-    // for - a pong carries no more evidence than a data frame does.
     this.clearProbe();
     if (this.sleptThrough) {
       this.sleptThrough = false;
@@ -773,22 +668,14 @@ export class RelaySocket {
   }
 
   /**
-   * Takes out of the host's silence what the wall clock did by itself.
+   * When both endpoints sleep together, discount clock jumps only on legs
+   * that opted in. Require a full missed tick so a slightly late timer in
+   * a hidden window still counts as silence.
    *
-   * In a sleep of the computer the host and this app stood still together, so
-   * that time says nothing about the host. It shows as a keepalive that missed
-   * a whole turn. A turn that is only a little late, as in a hidden window,
-   * changes nothing.
-   *
-   * A silence gets back the part of the missing time that lies inside it. One
-   * that began before the last turn holds all of it. One that began later, as
-   * with a frame that came right after the sleep, keeps at least a turn: awake,
-   * the next turn would have come within that. So every turn adds to the
-   * silence of a hung host, however many sleeps follow each other.
-   *
-   * A clock that was set back leaves times ahead of it. They count from now:
-   * until the clock had caught up, no ping would go out and no silence would
-   * be seen.
+   * Subtract at most the excess delay that overlaps each silence, keeping
+   * one tick or the actual silence if shorter. Repeated sleeps must still
+   * let silence accumulate for a hung host. Clamp future timestamps after
+   * a clock rollback so pings and timeouts need not wait for it to catch up.
    */
   private discountClockJumps(now: number): void {
     if (this.onSleptThrough === null) {
@@ -815,18 +702,9 @@ export class RelaySocket {
     this.pingTimer = setInterval(() => {
       const now = Date.now();
       const awaiting = this.isAwaitingResponse();
-      // Both deadlines FLOOR on their constant and are lengthened - never
-      // shortened - by what this socket has measured of its own path (ticket
-      // 24, A8): a jittery relayed link is what F11's false-positive
-      // `relay-missed-pongs` teardowns were made of.
-      //
-      // The AWAITING lane is additionally CAPPED, because one estimator sizes
-      // both windows and they are not the same kind of window. The idle lane
-      // can absorb whatever a slow path needs; the awaiting lane is a
-      // DETECTION window whose whole value is being fast, and a single
-      // stalled sample near the clamp would otherwise stretch its 12s out to
-      // over a minute - turning the fast detector back into the slow one it
-      // exists to pre-empt.
+      // Let jitter extend either deadline above its floor to avoid false
+      // disconnects. Cap only the awaiting deadline so a stalled sample
+      // cannot stretch the fast detector to the idle timeout.
       const floorMs = awaiting
         ? RELAY_AWAITING_PONG_TIMEOUT_MS
         : RELAY_PONG_TIMEOUT_MS;
@@ -874,12 +752,9 @@ export class RelaySocket {
   }
 
   /**
-   * The wake probe's immediate round, outside the scheduled tick's cadence
-   * gating: fail the socket outright if it is already past the idle deadline
-   * (a runtime frozen for over a minute holds a socket that is dead or
-   * NAT-expired - no reason to spend the probe window confirming it), else
-   * force-send a ping now so the probe's own deadline has an answer to wait
-   * for. Stamps `lastPingSentAt` so the scheduled tick does not double-send.
+   * On wake, fail an already stale leg without waiting out the probe.
+   * Otherwise try to ping immediately, stamping lastPingSentAt so the
+   * next scheduled tick won't send a duplicate.
    */
   private runKeepaliveTick(): void {
     if (this.closed || !this.opened) {
@@ -923,11 +798,8 @@ export class RelaySocket {
   }
 
   /**
-   * Retires the current wake-probe arm as ANSWERED: liveness is proven, so
-   * the arm's deadline, failure policy, and token all end here. The token
-   * bump is what makes a late deadline callback from this arm inert, and the
-   * policy reset is what keeps an answered arm's `immediateRedialOnFailure`
-   * from ever attaching to a later, unrelated loss.
+   * Retire an answered probe. Invalidate late callbacks and clear the
+   * immediate-redial policy so a later loss cannot inherit it.
    */
   private clearProbe(): void {
     if (this.probeTimer !== null) {
@@ -943,10 +815,8 @@ export class RelaySocket {
 
   private teardownTimers(): void {
     this.clearKeepalive();
-    // Only the probe TIMER dies with the socket. The unanswered-arm state and
-    // its failure policy deliberately survive close - retiring them here (via
-    // `clearProbe`) would erase the very evidence the session's close handler
-    // is about to read to decide whether this loss earns an immediate redial.
+    // Cancel the probe timer without calling clearProbe. The close
+    // handler still needs the unanswered state and redial policy.
     if (this.probeTimer !== null) {
       clearTimeout(this.probeTimer);
       this.probeTimer = null;

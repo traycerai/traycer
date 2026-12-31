@@ -117,14 +117,9 @@ export function isCurrentLocalFirstRevalidation(
  * either way. The generation is kept - a later dispatch still supersedes -
  * but the claim is released so the same episode can be claimed again.
  *
- * Without this a claim was permanent for the life of the episode, and one
- * ordinary sequence stranded it: authorization lost after the claim, the
- * page demoted from `pending` to `unavailable` so the arriving result could
- * not replace it, then authorization restored and the page reopened to
- * `pending` - which re-ran the dispatch effect, found the episode still
- * claimed, and refused. With mount/focus/reconnect refetching disabled and
- * an infinite `staleTime`, the cloud rows then stayed absent until an
- * explicit refresh began a new episode.
+ * If authorization lapses, a result can arrive while the page is
+ * unavailable and be dropped. Release the claim so a mounted view can
+ * revalidate when authorization returns without waiting for a remount.
  *
  * A stale lease (superseded by a newer episode) releases nothing: the claim
  * it would clear belongs to the newer dispatch.

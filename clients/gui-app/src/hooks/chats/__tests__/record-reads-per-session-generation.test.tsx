@@ -292,27 +292,21 @@ describe("record reads are scoped to the session generation", () => {
       Object.hasOwn(handleB.store.getState().chats.byId, "chat-doomed"),
     ).toBe(false);
 
-    // Pin 1: a real second request per method - not a cache hit.
     await waitFor(() => {
       expect(fixture.chatListCalls.value).toBe(2);
     });
 
-    // Pin 2: generation B's fence differs from A's - states what "generation"
-    // means for this key.
+    // Each session generation needs its own ingest fence.
     expect(handleB.store.getState().ingestFenceIdentity).not.toBe(fenceA);
 
-    // Pin 3: B's own read actually lands in B's store, fenced against B's own
-    // generation - not merely "B ignored stale data" but "B applied fresh
-    // data correctly".
+    // B must apply its own fresh data as well as reject A's stale rows.
     await waitFor(() => {
       expect(
         Object.hasOwn(handleB.store.getState().chats.byId, "chat-new-in-b"),
       ).toBe(true);
     });
 
-    // Pin 4 (re-checked directly against store contents
-    // after settling, not only inferred from the request counter above): the
-    // record deleted at the host while parked never resurrects in B.
+    // After B's read settles, check the store itself for the deleted row.
     expect(
       Object.hasOwn(handleB.store.getState().chats.byId, "chat-doomed"),
     ).toBe(false);

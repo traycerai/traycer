@@ -64,9 +64,8 @@ describe("withSqliteSnapshot - success", () => {
       (database) => database.prepare("SELECT v FROM t").all(),
     );
 
-    expect(result.ok).toBe(true);
-    if (!result.ok) throw new Error("expected ok result");
-    expect(result.value).toEqual([{ v: "hello" }]);
+    // A non-WAL database needs no -wal or -shm siblings.
+    expect(result).toEqual({ ok: true, value: [{ v: "hello" }] });
   });
 
   it("removes the per-call snapshot directory in a finally, even when the reader throws", async () => {
@@ -75,11 +74,6 @@ describe("withSqliteSnapshot - success", () => {
     const sourcePath = await makeRealSqliteFile(sourceDir, "cookies.sqlite");
     const snapshotRoot = await makeSnapshotRoot();
 
-    // A throw from the caller-supplied reader is caught by the inner
-    // try/catch around `read(database)` and reported as `{ ok: false,
-    // reason: "unreadable" }` - it never becomes a rejected promise. The
-    // finally block that removes the per-call directory has to run on this
-    // path exactly as it does on every other failure path.
     const result = await withSqliteSnapshot(
       { sourcePath, snapshotRoot, platform: process.platform },
       () => {
@@ -164,21 +158,6 @@ describe("withSqliteSnapshot - copy failure classification, end to end", () => {
       // Restore permissions so the fixture cleans up in afterEach.
       await chmod(sourcePath, 0o600);
     }
-  });
-
-  it("does not fail the copy over a missing -wal/-shm sibling - only the main file is required", async () => {
-    const sourceDir = await mkdtemp(join(tmpdir(), "sqlite-snapshot-source-"));
-    dirsToClean.push(sourceDir);
-    // A plain (non-WAL) sqlite file has no -wal/-shm siblings at all.
-    const sourcePath = await makeRealSqliteFile(sourceDir, "cookies.sqlite");
-    const snapshotRoot = await makeSnapshotRoot();
-
-    const result = await withSqliteSnapshot(
-      { sourcePath, snapshotRoot, platform: process.platform },
-      (database) => database.prepare("SELECT v FROM t").all(),
-    );
-
-    expect(result).toEqual({ ok: true, value: [{ v: "hello" }] });
   });
 });
 
@@ -278,8 +257,7 @@ describe("copySqliteFiles - retry against a moving source", () => {
     return path;
   }
 
-  // Pins: a source that moves only during the FIRST attempt succeeds on the
-  // retry, and the copy on disk matches the source's FINAL (post-move) size.
+  // Compare the snapshot to the final size after the source moved.
   it("retries once and succeeds when the source moves only during the first attempt", async () => {
     const sourceDir = await mkdtemp(join(tmpdir(), "sqlite-snapshot-source-"));
     dirsToClean.push(sourceDir);
@@ -318,8 +296,6 @@ describe("copySqliteFiles - retry against a moving source", () => {
     expect(snapshotStat.size).toBe(sourceStat.size);
   });
 
-  // Pins: a source that never holds still is reported "locked" after exactly
-  // SQLITE_SNAPSHOT_COPY_ATTEMPTS main-file copies, not fewer and not more.
   it("returns 'locked' when the source keeps moving on every attempt", async () => {
     const sourceDir = await mkdtemp(join(tmpdir(), "sqlite-snapshot-source-"));
     dirsToClean.push(sourceDir);
@@ -349,9 +325,6 @@ describe("copySqliteFiles - retry against a moving source", () => {
     expect(mainCopyCount).toBe(SQLITE_SNAPSHOT_COPY_ATTEMPTS);
   });
 
-  // Pins: a -wal sibling copied on one attempt that the source no longer has
-  // on the next attempt is unlinked from the snapshot directory, not left
-  // there paired with a newer main file.
   it("does not leave a stale -wal copy in the snapshot when the source's WAL disappears between attempts", async () => {
     const sourceDir = await mkdtemp(join(tmpdir(), "sqlite-snapshot-source-"));
     dirsToClean.push(sourceDir);

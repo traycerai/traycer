@@ -595,6 +595,7 @@ test("a growing form in use stays live when the window narrows to phone width", 
     )}px`;
   });
   await expectLongPageLive(page);
+  await input.evaluate(() => window.scrollTo(0, 40));
 
   await page.setViewportSize({ width: 390, height: 700 });
   await expectCardTotalHeight(page, 240);
@@ -605,6 +606,8 @@ test("a growing form in use stays live when the window narrows to phone width", 
       (element) => element.closest("[inert]") !== null,
     );
   expect(await inert()).toBe(false);
+  // A page cut for even a moment goes back to its top.
+  expect((await pageState(page)).scrolled).toBe(40);
   await input.pressSequentially("kept");
   await expect(input).toHaveValue("kept");
 

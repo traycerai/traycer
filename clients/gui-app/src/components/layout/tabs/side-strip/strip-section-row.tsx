@@ -67,7 +67,6 @@ export function sectionStyleOf(
   }
 }
 
-/** The row when it is a two-line one (Needs you, To review), else `null`. */
 export function twoLineRowOf(
   row: StripTaskRow | null,
 ): NeedsYouRow | ToReviewRow | null {

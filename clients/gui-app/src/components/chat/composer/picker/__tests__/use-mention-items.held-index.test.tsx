@@ -175,7 +175,6 @@ function cloudArtifact(
   };
 }
 
-/** Hits for `titles`; `updatedAt` rises down the list, against a recency sort. */
 /** Each offered row's id and title: the title tells a hit from the cloud's copy. */
 function offered(): string[][] {
   return pickerStore
@@ -199,7 +198,6 @@ const OFFERED = [
   ["spec:other:b1", "Other B1"],
 ];
 
-/** The computer revokes this person's access to the task. */
 function loseAccess(): void {
   rig.task().statusCallbacks().onTransition(
     {
@@ -213,7 +211,6 @@ function loseAccess(): void {
   );
 }
 
-/** The computer says the task was deleted. */
 function deleteTask(): void {
   rig
     .task()
@@ -320,7 +317,6 @@ async function standAgain(): Promise<void> {
   await settle(1_000);
 }
 
-/** The offered rows that are a task's own artifacts. */
 function ownRows(epicId: string): string[][] {
   return offered().filter(([id]) => id.startsWith(`spec:${epicId}:`));
 }

@@ -128,9 +128,7 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   },
 }));
 
-// The layout signal, faked per test. Real module spread back in so everything
-// else it exports keeps working. Mirrors the mocking approach used in
-// composer-shell.test.tsx.
+// Vary the viewport per test.
 const viewportMock = vi.hoisted(() => ({ phone: false }));
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
@@ -158,8 +156,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({
-    // The one navigation entry point since the tile-open refactor: the
-    // provenance link expresses "preview into this tab" as an intent.
     openTile: (intent: {
       readonly node: OpenedChatNode;
       readonly target: { readonly tabId: string } | { readonly epicId: string };

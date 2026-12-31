@@ -2,23 +2,10 @@
  * Regression pin for `startAwaitingRetry`'s rejection arm
  * (`runtime/worker/artifact-body-lease-bridge.ts`).
  *
- * `startAwaitingRetry` issues a detached `bridge.call("body/materialize", …)`
- * to re-drive an awaiting body once its room reads ready. Every OTHER
- * detached bridge call in this module takes the two-argument `.then(fulfilled,
- * rejected)` form; this one used to take a fulfillment-only `.then`, so a
- * worker-handler fault (or a disposed bridge) left `held.retrying` latched
- * `true` FOREVER. Every later ready/seed push then took the `held.retrying`
- * branch and merely set `retryRequested` for a call that no longer existed -
- * the artifact awaited for the life of the session, a permanently blank tile
- * from one transient failure.
- *
- * This drives `createArtifactBodyLeaseBridge` directly, over the same
- * `createFakeBridgePair` / `createMainBridgeEndpoint` / `stubMainCallHandlers`
- * primitives `runtime/worker/__tests__/artifact-body-lease-bridge.test.ts`
- * uses for this exact module - the level at which a specific `body/materialize`
- * call can be made to REJECT (via a scripted worker-side handler answering
- * `{ outcome: "error", … }`) while the bridge stays alive for later calls,
- * which the full-store lane rigs in this directory do not expose control over.
+ * A rejected materialize must clear held.retrying. Otherwise later ready
+ * pushes just set retryRequested on a call that has already ended.
+ * Drive the bridge directly to reject one call while keeping later calls
+ * possible. The full-store harness cannot isolate that failure.
  *
  * `DOC_KEY` is deliberately DIFFERENT from `ARTIFACT_ID` (the `@1`-arm shape,
  * where `docKey` is a room id) so an argument-order mistake in
@@ -190,10 +177,7 @@ describe("startAwaitingRetry - the rejection arm unlatches retrying", () => {
     // Let the rejection's `.then` handler run.
     await flushMicrotasks();
 
-    // A LATER push - exactly what a subsequent projection delivery does. The
-    // old fulfillment-only `.then` never unlatched `retrying`, so this call
-    // was swallowed into `retryRequested` for an in-flight call that no
-    // longer existed, and no fresh `body/materialize` was ever issued again.
+    // A later projection reporting this room ready must retry materialization.
     leases.retryAwaitingBodies((_docKey, preferred) => preferred);
     expect(worker.materializeCalls).toHaveLength(3);
   });

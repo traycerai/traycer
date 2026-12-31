@@ -86,6 +86,8 @@ describe("UserMessageAttachmentGallery", () => {
       <UserMessageAttachmentGallery
         align="end"
         browserAnnotations={undefined}
+        annotationsFindUnitId={null}
+        prQuotes={null}
         attachments={threeImageAttachments()}
       />,
     );
@@ -137,6 +139,8 @@ describe("UserMessageAttachmentGallery", () => {
         <UserMessageAttachmentGallery
           align="end"
           browserAnnotations={undefined}
+          annotationsFindUnitId={null}
+          prQuotes={null}
           attachments={threeImageAttachments()}
         />
       </>,
@@ -171,6 +175,8 @@ describe("UserMessageAttachmentGallery", () => {
       <UserMessageAttachmentGallery
         align="end"
         browserAnnotations={undefined}
+        annotationsFindUnitId={null}
+        prQuotes={null}
         attachments={threeImageAttachments().slice(0, 1)}
       />,
     );
@@ -193,6 +199,8 @@ describe("UserMessageAttachmentGallery", () => {
       <UserMessageAttachmentGallery
         align="end"
         browserAnnotations={undefined}
+        annotationsFindUnitId={null}
+        prQuotes={null}
         attachments={[
           {
             kind: "image",
@@ -210,7 +218,7 @@ describe("UserMessageAttachmentGallery", () => {
       name: "Open Image#1: missing.png (image unavailable)",
     });
     expect(
-      trigger.querySelector("[data-user-message-image-unavailable]"),
+      trigger.querySelector("[data-attachment-image-unavailable]"),
     ).not.toBeNull();
     expect(container.querySelector(".animate-pulse")).toBeNull();
 
@@ -228,6 +236,8 @@ describe("UserMessageAttachmentGallery", () => {
       <UserMessageAttachmentGallery
         align="end"
         browserAnnotations={undefined}
+        annotationsFindUnitId={null}
+        prQuotes={null}
         attachments={threeImageAttachments().slice(0, 1)}
       />,
     );
@@ -253,6 +263,8 @@ describe("UserMessageAttachmentGallery", () => {
       <UserMessageAttachmentGallery
         align="end"
         browserAnnotations={undefined}
+        annotationsFindUnitId={null}
+        prQuotes={null}
         attachments={threeImageAttachments().slice(0, 1)}
       />,
     );
@@ -284,6 +296,8 @@ describe("UserMessageAttachmentGallery", () => {
             messageId="message-first"
             align="end"
             browserAnnotations={undefined}
+            annotationsFindUnitId={null}
+            prQuotes={null}
             attachments={threeImageAttachments().slice(0, 1)}
           />
         </OpeningBotContext.Provider>,

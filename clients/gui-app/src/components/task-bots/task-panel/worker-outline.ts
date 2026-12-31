@@ -4,6 +4,7 @@ import {
   type WorkerPages,
   type WorkerStart,
 } from "@/stores/task-bots/worker-pages";
+import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import type { ThreadLine } from "./thread-display-rows";
 import {
   workerChildren,
@@ -18,6 +19,8 @@ export interface WorkerProjection {
   readonly pages: WorkerPages;
   readonly held: ReadonlyMap<string, PanelWorker>;
   readonly showArchived: boolean;
+  /** The task's Bots ordering, which every run of workers is drawn in. */
+  readonly ordering: BotsOrdering;
 }
 
 export function heldWorkers(
@@ -62,8 +65,8 @@ function branch<T>(
   group: { botId: string; folds: Map<string, WorkerFold> },
 ): Entry<T>[] {
   const { botId, folds } = group;
-  const { index, order, pages, held, showArchived } = input;
-  const children = workerChildren(order, id, showArchived);
+  const { index, order, pages, held, showArchived, ordering } = input;
+  const children = workerChildren(order, id, showArchived, ordering);
   if (!children) return [];
   const { ids: ordered, total } = children;
   if (!total) return [];

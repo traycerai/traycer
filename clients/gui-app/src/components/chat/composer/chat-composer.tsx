@@ -1290,12 +1290,9 @@ function ChatComposerImpl(
       sendDisabled,
       sendDisabledHint,
     });
-  // ONE value for both readers: the chain's `rateLimitVisible` below and the
-  // return banner, which OUTRANKS the advisory in that chain and so absorbs
-  // its sentence rather than silencing it (MF09). Withheld while the
-  // settled routing card in the transcript draws its own "Switch to…" for this
-  // account (clutter cuts, 2026-09-27) - the live routing cards are already
-  // handled by the chain below; that card is the one that lives outside it.
+  // The return banner outranks the advisory and includes its wording for
+  // the same provider and profile. Suppress both copies of the advisory
+  // when a settled routing card already offers this account's switch.
   const rateLimitAdvisory = useComposerRateLimitAdvisory({
     epicId: currentEpicId,
     chatId: taskId,
@@ -1595,6 +1592,9 @@ function ChatComposerImpl(
     });
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
+  const replaceContent = useCallback((content: JsonContent) => {
+    editorRef.current?.changeAttachments(content);
+  }, []);
 
   // Excludes the model-resolution gate: ComposerToolbarRight ANDs the
   // store-derived `modelResolved` onto the send button, and the submit hook
@@ -1821,6 +1821,8 @@ function ChatComposerImpl(
                       onCancelQueueEdit={onCancelQueueEdit}
                       queueEditNote={queueEditNote}
                       onRemoveImage={removeImage}
+                      onReplaceContent={replaceContent}
+                      locked={false}
                     />
                   }
                   editor={
@@ -2361,10 +2363,7 @@ function resolveSendBlockedHint(args: {
  * LEASE beside them, which goes through the session store and is refused by
  * `canSendAction` when `access.canAct !== true`. Nothing refuses the unary
  * verbs client-side, so this is the whole gate, and it has to be the real
- * capability. It used to be `onSubmitMessage !== null`, which is a constant:
- * the tile's `onSubmitMessage` is non-nullable and returns `false` on its own
- * `canAct` check, so a viewer — or an owner on a dropped chat stream — got
- * enabled buttons issuing actions the host cannot accept.
+ * capability.
  *
  * `sendDisabled`, not `sendBlocked`. `sendBlocked` widens the caller's flag
  * with reasons a fallback action is the ESCAPE from — the profile is disabled,

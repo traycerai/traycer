@@ -530,9 +530,6 @@ describe("<ChatRecordsStreamMount />", () => {
     // or a tab reopened on its original host. B's session must not ingest A's
     // rows: the record does not exist on B's plane, and every affordance the
     // row renders would address the wrong host.
-    //
-    // Ablation: drop the stamp comparison in the mount and the assertion
-    // below flips - the row lands.
     const foreign = openEpic("epic-1", "host-B");
     render(<MountUnderQueries />);
 
@@ -591,9 +588,6 @@ describe("<ChatRecordsStreamMount />", () => {
     // it, so there is no subscription, no error, and no empty state. The 20s
     // `epic.listChatRecords` poll is untouched by this component and remains
     // the record table's only refresh.
-    //
-    // Ablation: drop the `support === "unsupported"` arm and the mount dials a
-    // method the host will refuse on every reconnect.
     streamState.support = "unsupported";
     const handle = openEpic("epic-1", "host-A");
     handle.store
@@ -720,14 +714,6 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
   });
 });
 
-/**
- * The reopen lane: a terminal close used to leave this mount's subscription
- * dead until reload (new agents stopped appearing until the 20s poll's next
- * success, or not at all while the poll was failing too). It now opens a
- * reopen lane on the host's shared reconnect engine, mirroring the
- * notification-family stores (`notifications-session-provider.test.tsx`'s
- * "reopens activity after a recoverable terminal close").
- */
 describe("<ChatRecordsStreamMount /> the viewer's cloud chat list", () => {
   /** The list as `epic.listCloudChats` answered it, observed so a refetch can run. */
   async function listedWithCollaboratorChat(): Promise<{

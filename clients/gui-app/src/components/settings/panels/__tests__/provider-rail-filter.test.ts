@@ -83,9 +83,6 @@ describe("filterProviderRail", () => {
   });
 
   it("matches every provider carrying the substring, Codex included", () => {
-    // "Codex" contains "code" as surely as "OpenCode" does; a rule that only
-    // caught the compound names would be a prefix/word rule pretending to be a
-    // substring one.
     expect(idsFor(view({ query: "code" }))).toEqual([
       "codex",
       "claude-code",

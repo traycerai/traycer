@@ -113,7 +113,6 @@ function rowOf(kind: ConfigurationItemRouteKind): EnvironmentConfigurationItem {
   }
 }
 
-/** One row of every kind the items route serves. */
 export function rowsOfEveryKind(): EnvironmentConfigurationItem[] {
   return ITEM_ROUTE_KINDS.map(rowOf);
 }
@@ -122,11 +121,9 @@ const itemsAnswer = z.object({ items: z.array(z.unknown()) });
 
 export interface ItemReadsCloud {
   readonly cloud: EnvironmentCloud;
-  /** The items reads sent so far. */
   readonly reads: () => readonly EnvironmentTransportRequest[];
 }
 
-/** The kind each of `reads` asked for, sorted. */
 export function askedKinds(
   reads: readonly EnvironmentTransportRequest[],
 ): string[] {

@@ -601,9 +601,8 @@ function HostActivity(props: {
 }
 
 /**
- * What a held sandbox report says is running, in the card: kinds, this task's
- * titles, and sessions the busy count places in other tasks. A long list
- * wraps and scrolls. An empty report draws nothing.
+ * List this task's titles. `HostActivity` estimates sessions in other tasks by
+ * subtracting local counts from the host's busy count.
  */
 function HostActivityLines(props: {
   readonly hostWide: string | null;

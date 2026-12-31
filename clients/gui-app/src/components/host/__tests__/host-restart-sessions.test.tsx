@@ -496,16 +496,12 @@ describe("HostRestartSessions — terminal dedup", () => {
   });
 
   it("regression: a same-sessionId warm handle from a DIFFERENT, tile-less epic does not hide a later handle from an epic that HAS a valid tile", () => {
-    // Handle A: epic-warm, no backing tile (the "warm handle" case) - would
-    // previously have been the one and only entry a sessionId-only Set kept,
-    // hiding B behind it even though B is the one that can actually render.
     const warm = makeTerminalHandle({
       epicId: "epic-warm",
       sessionId: "shared-session",
       registryHostId: HOST_ID,
       title: "Warm Shell",
     });
-    // Handle B: a DIFFERENT epic, same sessionId, WITH a valid tile.
     const live = makeTerminalHandle({
       epicId: "epic-live",
       sessionId: "shared-session",
@@ -513,16 +509,13 @@ describe("HostRestartSessions — terminal dedup", () => {
       title: "Live Shell",
     });
     seedTileForHandle(live, { hostId: HOST_ID });
-    // Warm handle listed FIRST, exactly the ordering that broke the old
-    // sessionId-only `Set<string>` dedup.
+    // Put the tile-less handle first. Deduping by sessionId alone would
+    // hide the renderable handle in the other epic.
     registryHandles.current = [warm, live];
 
     renderSessions({});
 
-    // The warm handle renders nothing (no tile) - not because it was
-    // deduped away, but because RunningTerminal itself finds no tile.
     expect(screen.queryByRole("button", { name: "Warm Shell" })).toBeNull();
-    // The live handle, in a DIFFERENT epic, must still display.
     expect(screen.getByRole("button", { name: "Live Shell" })).not.toBeNull();
   });
 });

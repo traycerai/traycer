@@ -104,8 +104,6 @@ describe("the release stamp's install identity matches what the CLI registers", 
       : absolute;
   }
 
-  // Driven off the table's own keys so a target added there without a
-  // derivation check here cannot slip through as an untested row.
   const targets: readonly Environment[] = ["production", "staging"];
 
   it("covers exactly the shipped release targets", () => {

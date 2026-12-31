@@ -17,8 +17,7 @@ function isSaveChannel(value: unknown): value is RecordingSaveChannel {
  * member, which only a staging desktop build carries. A web or mobile
  * build has no bridge, any other desktop answers null for the member, and an
  * older desktop has none, so each answers null and nothing to record with is
- * drawn. Read from the global, at render, as the track set's bridge is
- * (`desktop-set.ts`).
+ * drawn. Read the global at call time, including during render.
  */
 export function desktopRecordingChannel(): RecordingSaveChannel | null {
   const host: unknown = Reflect.get(globalThis, "runnerHost");

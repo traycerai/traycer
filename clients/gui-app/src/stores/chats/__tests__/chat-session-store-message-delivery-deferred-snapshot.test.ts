@@ -35,19 +35,9 @@ import {
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 /**
- * `messageDelivery`'s deferred-windowed-snapshot supersession, on the exact
- * model `chat-session-store-last-fallback-outcome.test.ts` (D215) pins for
- * `lastFallbackOutcome`: `onMessageDeliveryChanged` writes the live state
- * directly AND calls `advanceDeferredSnapshotAux`, the same two-write shape
- * `onTurnStateChanged` uses there. A held snapshot's `messageDelivery` must
- * not survive being superseded by a live push that arrives before the tail
- * hydrates, and a later re-entry of the SAME deferred frame must not
- * resurrect the snapshot's original value over the superseding one.
- *
- * Own file for the same reason D215 is its own file: the shared helpers this
- * boundary needs (`deferredWindowedSnapshot`, `completeTail`) don't thread
- * `messageDelivery`, and widening them would cost every existing call site an
- * argument it does not use.
+ * A live push must update both delivery state and the deferred snapshot
+ * before tail hydration. Re-entering the same frame must preserve that
+ * update. Local helpers carry delivery data that shared fixtures omit.
  */
 
 const EPIC_ID = "epic-delivery-deferred";
@@ -266,8 +256,6 @@ describe("chat-session-store messageDelivery: deferred-windowed-snapshot superse
         DELIVERY_A,
       );
 
-      // A messageDeliveryChanged push arrives WHILE the snapshot is still
-      // held and supersedes the value.
       emitMessageDeliveryChanged(callbacks, DELIVERY_B);
       expect(harness.handle.store.getState().messageDelivery).toEqual(
         DELIVERY_B,
@@ -275,10 +263,7 @@ describe("chat-session-store messageDelivery: deferred-windowed-snapshot superse
 
       completeTail(harness);
 
-      // Falsification: drop the `messageDelivery: frame.delivery` line from
-      // `advanceDeferredSnapshotAux`'s `onMessageDeliveryChanged` caller -
-      // the held aux keeps replaying DELIVERY_A and this goes red once the
-      // fold runs and re-seats from the (unsuperseded) aux.
+      // The fold must keep the newer delivery for this message.
       expect(harness.handle.store.getState().messageDelivery).toEqual(
         DELIVERY_B,
       );
@@ -296,13 +281,10 @@ describe("chat-session-store messageDelivery: deferred-windowed-snapshot superse
         DELIVERY_A,
       );
 
-      // Supersede while still held.
       emitMessageDeliveryChanged(callbacks, DELIVERY_B);
 
-      // A range response that does NOT complete the tail - re-entry of the
-      // SAME deferred frame, so the store defers AGAIN rather than running
-      // the fold. Without the `heldAux` guard, this second pass would
-      // re-derive from the ORIGINAL frame's own aux and resurrect DELIVERY_A.
+      // An incomplete tail re-enters the same frame. Reuse the held updates
+      // and keep the newer delivery revision.
       callbacks.onRange({
         kind: "range",
         hasBinaryPayload: false,
@@ -321,11 +303,8 @@ describe("chat-session-store messageDelivery: deferred-windowed-snapshot superse
         },
       });
 
-      // Non-vacuousness: still deferred (not hydrated) is what proves this
-      // response actually re-entered the deferral branch rather than
-      // completing the tail or short-circuiting before touching
-      // `messageDelivery` - either of which would read DELIVERY_B too, for
-      // the wrong reason (it was already written live by the push above).
+      // Check that the tail remains deferred. DELIVERY_B alone cannot
+      // distinguish a second deferral from a completed fold.
       expect(
         isTailHydrated(harness.handle.store.getState().transcriptWindow),
       ).toBe(false);
@@ -358,12 +337,8 @@ describe("chat-session-store messageDelivery: deferred-windowed-snapshot superse
   });
 
   it("drops every local copy of a withdrawn message in the SAME deferred-seat update, before the tail hydrates", async () => {
-    // D215's own immediate-seat rule ("the OUTCOME is seated immediately")
-    // extends to the delivery view: `withoutWithdrawnOpeningCopies` runs in
-    // the exact `set()` that seats a held aux's `messageDelivery`, not only
-    // once the tail later hydrates. This is the third of the three seating
-    // paths that apply the gate (`onMessageDeliveryChanged` and the ordinary
-    // `onSnapshot` fold are covered elsewhere) - the windowed/deferred one.
+    // `withoutWithdrawnOpeningCopies` must run in the same update that
+    // publishes deferred delivery, before tail hydration.
     const harness = createWindowedHarness();
     try {
       const callbacks = harness.callbacks();
