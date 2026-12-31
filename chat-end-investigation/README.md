@@ -30,6 +30,16 @@ Each record holds the event name, elapsed milliseconds, scrollTop, maximum scrol
 
 ## Delayed history
 
-In the 40-turn fixture the short prompt can only shrink from 98 to 62 px with the existing padding. Treat the size tags in that experiment as requests. The recorded range can also change as the list revises estimates.
+In the 40-turn fixture the change in content position for the short prompt was 36 px when the test requested 60 px. Treat the size tags in that experiment as requests. The recorded range can also change as the list revises estimates.
 
 Run `held.spec.ts` the same way for the 152-turn experiment. It chooses a taller reply to shrink and records the key, before and after heights and connected status of every resized element in `sizes`. The trace ends with an extra count of hydrated items. The fixture queues an older page of messages just above the hydrated tail and returns it during the interaction. The end then receives a stream of paragraphs. The case without input also uses actual streamed tokens for the second growth in the normal delivery trials. The spec serves the fixture HTML and bundled assets from the test build directory using Playwright routing to avoid interrupted asset loads.
+
+## End during a range adjustment
+
+The chat handles End on the window in capture and stops propagation. The document listener in the earlier specs misses that key. Treat their normal End runs as controls without the requested resize or delayed delivery. Use `key.spec.ts` for those timings. It observes keydown on the window before the app mounts. It records the temporary pad, the list's end offset and the last reply's bottom relative to the viewport. It also logs the follow decisions in the local JS bundle without changing the conditions.
+
+- `control` and `resize` use a real wheel and End key 50 times each. The second changes the layout just after the key.
+- `pad` and `unpad` release a held range and dispatch a synthetic End key during or after the padding. `pill` invokes the jump button during the same interval. Check for a `fire` event before counting any forced run.
+- `hide` and `regrow` compare the position of the last reply with the physical scroll range.
+
+A temporary scroll range beyond the rendered text can produce an apparent gap even while the same text remains in view. Check the last row bottom and the tracked reading row across paints.
