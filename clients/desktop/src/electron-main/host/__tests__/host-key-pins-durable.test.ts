@@ -1,3 +1,4 @@
+import { DirectoryIssue } from "@traycer-clients/shared/host-client/ordered-directory";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -674,5 +675,74 @@ describe("desktop host key pins with the real JSON file store", () => {
     expect(surfaced).toEqual([]);
     expect(readFileSync(filePath, "utf8")).toBe(malformedFile);
     expect(readFileSync(filePath, "utf8")).toContain(row.publicKey);
+  });
+});
+
+describe("desktop registration settlement", () => {
+  const registry = "https://registry.test";
+  const owner = { kind: "user", id: "alice" } as const;
+  const seven = {
+    ...hostRow(pqKeyWire("old")),
+    owner,
+    registrationRevision: "7",
+  };
+  const fifteen = {
+    ...seven,
+    registrationRevision: "15",
+    publicKey: staticKeyHex("new"),
+    pqPublicKey: pqKeyWire("new"),
+  };
+  function issue() {
+    return new DirectoryIssue(
+      registry,
+      {
+        authority: {
+          userId: owner.id,
+          signal: new AbortController().signal,
+          canAccess: () => true,
+        },
+        current: () => true,
+        info: logger.info,
+      },
+      false,
+    );
+  }
+  async function list(row: HostListItem) {
+    const read = issue();
+    try {
+      const result = await read.accept([row]);
+      return "lookup" in result ? result.lookup(row.hostId) : result;
+    } finally {
+      read.finish();
+    }
+  }
+  function reopen() {
+    clearHostKeyPinStore();
+    installDesktopHostKeyPins();
+  }
+
+  it("persists the missing key fence before allowing a replacement after restart", async () => {
+    await applyHostKeyPins([hostRow(pqKeyWire("old"))]);
+    const missing = { ...fifteen, pqPublicKey: null };
+    expect(await list(missing)).toMatchObject({
+      kind: "withheld",
+      reason: "missing-key",
+    });
+    reopen();
+    expect(await list({ ...seven, registrationRevision: "11" })).toMatchObject({
+      kind: "withheld",
+      reason: "stale",
+    });
+    expect(await list(fifteen)).toMatchObject({ kind: "present" });
+    reopen();
+    expect(await list(seven)).toMatchObject({
+      kind: "withheld",
+      reason: "stale",
+    });
+    expect(
+      logger.info.mock.calls.filter(([line]) =>
+        line.includes("accepted changed key"),
+      ),
+    ).toEqual([["[host-key-pin] accepted changed key host=durable-host"]]);
   });
 });

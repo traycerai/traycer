@@ -1,5 +1,16 @@
 import { app, dialog } from "electron";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { isDeepStrictEqual } from "node:util";
+import { registrationRevisionSchema } from "@traycer/protocol/framework/host-registration";
+import {
+  decideRegistration,
+  type Registration,
+  type RegistrationOffer,
+  type Settlement,
+  type RegistrationRefusal,
+  type RegistrationHistory,
+  type RegistrationStore,
+} from "@traycer-clients/shared/host-client/host-registration";
 import { join } from "node:path";
 import { z } from "zod";
 import { describeLogError, log } from "../app/logger";
@@ -45,16 +56,31 @@ export function setHostKeyPinMismatchEmitter(
   mismatchEmitter = emitter;
 }
 
+const pqPinSchema = z.object({
+  publicKey: z.string(),
+  pqPublicKey: z.string(),
+});
+
+const metadataSchema = z.object({
+  registrationRevision: registrationRevisionSchema.optional(),
+  pending: z
+    .object({
+      registrationRevision: registrationRevisionSchema,
+      publicKey: z.string(),
+    })
+    .optional(),
+  // Only a second registry using this same id needs its own key slots.
+  keys: z
+    .object({ publicKey: z.string(), pqPublicKey: z.string().nullable() })
+    .optional(),
+});
+
 const payloadSchema = z.object({
   pins: z.record(z.string(), z.string()).default({}),
-  pqPins: z
-    .record(
-      z.string(),
-      z.object({ publicKey: z.string(), pqPublicKey: z.string() }),
-    )
-    .nullable()
-    .default({})
-    .catch(null),
+  pqPins: z.record(z.string(), pqPinSchema).nullable().default({}).catch(null),
+  registrations: z
+    .record(z.string(), z.record(z.string(), metadataSchema))
+    .optional(),
 });
 
 type Payload = z.infer<typeof payloadSchema>;
@@ -63,6 +89,147 @@ const FALLBACK: Payload = { pins: {}, pqPins: {} };
 
 function parsePayload(value: unknown): Payload {
   return payloadSchema.parse(value);
+}
+
+function copyPayload(payload: Payload): Payload {
+  return {
+    ...payload,
+    registrations: payload.registrations && { ...payload.registrations },
+    pins: { ...payload.pins },
+    pqPins: payload.pqPins === null ? null : { ...payload.pqPins },
+  };
+}
+
+function historyFor(
+  payload: Payload,
+  registry: string,
+  hostId: string,
+): RegistrationHistory | null {
+  const entries = payload.registrations?.[hostId];
+  const metadata = entries?.[registry];
+  if (entries && !metadata) return null;
+  const { keys, pending, registrationRevision } = metadata ?? {};
+  const pq = payload.pqPins?.[hostId];
+  const key = keys?.publicKey ?? payload.pins[hostId] ?? pq?.publicKey;
+  if (key === undefined) {
+    if (metadata) throw new Error("missing registered host pin");
+    return null;
+  }
+  const publicKey = canonicalHostStaticKey(key);
+  const matches = pq && sameHostStaticKey(hostId, pq.publicKey, publicKey);
+  const pqPublicKey = keys ? keys.pqPublicKey : matches ? pq.pqPublicKey : null;
+  return {
+    accepted: { publicKey, pqPublicKey, registrationRevision },
+    pending: pending ?? null,
+  };
+}
+
+function hasLegacyPq(payload: Payload, registry: string, hostId: string) {
+  const entries = payload.registrations?.[hostId];
+  return (
+    !!payload.pqPins?.[hostId] &&
+    (!entries || (Object.hasOwn(entries, registry) && !entries[registry].keys))
+  );
+}
+
+function writeHistory(
+  payload: Payload,
+  registry: string,
+  hostId: string,
+  history: RegistrationHistory,
+): void {
+  const { publicKey, pqPublicKey, registrationRevision } = history.accepted;
+  const entries = payload.registrations?.[hostId];
+  const separate =
+    entries !== undefined &&
+    (!Object.hasOwn(entries, registry) || entries[registry].keys !== undefined);
+  if (payload.pqPins === null)
+    throw new Error("remembered host keys are invalid");
+  if (!separate) {
+    payload.pins[hostId] = publicKey;
+    if (pqPublicKey !== null)
+      payload.pqPins[hostId] = { publicKey, pqPublicKey };
+  }
+  if (!separate && registrationRevision === undefined && !history.pending)
+    return;
+  payload.registrations ??= {};
+  payload.registrations[hostId] = {
+    ...entries,
+    [registry]: {
+      registrationRevision,
+      pending: history.pending ?? undefined,
+      keys: separate ? { publicKey, pqPublicKey } : undefined,
+    },
+  };
+}
+
+interface Entry {
+  history: RegistrationHistory | null;
+  durable: RegistrationHistory | null;
+  incomplete: boolean;
+  conflict: boolean;
+  requiresPq: boolean;
+}
+
+interface Update {
+  hostId: string;
+  entry: Entry;
+  target: RegistrationHistory;
+  replaced: boolean;
+}
+
+interface Reservation extends Update {
+  offer: RegistrationOffer;
+}
+
+interface Dispatch {
+  registry: string;
+  writes: Update[];
+  info: (line: string) => void;
+  committed: (ids: readonly string[]) => void;
+}
+
+function reserve(
+  entry: Entry,
+  offer: RegistrationOffer,
+): Reservation | RegistrationRefusal {
+  const { value, hostId } = offer;
+  const prior = entry.history?.accepted;
+  let target = decideRegistration(entry.history, value);
+  if (typeof target === "string") return target;
+  const { publicKey, pqPublicKey, registrationRevision } = value;
+  // A legacy K under a different static pin sets a minimum, never a binding.
+  if (entry.requiresPq && pqPublicKey === null && !target.pending) {
+    if (!prior || registrationRevision === undefined) return "missing-key";
+    target = { accepted: prior, pending: { registrationRevision, publicKey } };
+  }
+  const replaced =
+    !!prior &&
+    !target.pending &&
+    (prior.publicKey !== publicKey ||
+      (prior.pqPublicKey !== null && prior.pqPublicKey !== pqPublicKey));
+  entry.history =
+    replaced && registrationRevision !== undefined
+      ? {
+          accepted: prior,
+          pending: { publicKey, registrationRevision, pqPublicKey },
+        }
+      : target;
+  entry.requiresPq ||= pqPublicKey !== null;
+  return { hostId, entry, offer, target, replaced };
+}
+
+function matches(entry: Entry, value: Registration) {
+  const floor = entry.history?.pending ?? entry.history?.accepted;
+  return (
+    floor?.registrationRevision === value.registrationRevision &&
+    floor?.publicKey === value.publicKey &&
+    (floor.pqPublicKey ?? null) === value.pqPublicKey
+  );
+}
+
+function live({ offer, entry }: Reservation) {
+  return offer.current() && matches(entry, offer.value);
 }
 
 type Review = {
@@ -87,6 +254,9 @@ export function installDesktopHostKeyPins(): void {
   // flight at once (the renderer's directory poll and main's own jar-stream
   // resolve), and memoising the settled value let both start a load, both see
   // an empty map, and the second's write clobber the first's first-sight pin.
+  let initialized = false;
+  let cached = FALLBACK;
+  let coldFallback = false;
   let pins: Promise<Payload> | null = null;
   const pendingStaticPins = new Map<string, Promise<string>>();
   // A failed strict save may have renamed an approved replacement. Only that
@@ -112,10 +282,12 @@ export function installDesktopHostKeyPins(): void {
   const loaded = (): Promise<Payload> => {
     pins ??= file
       .load()
-      .then((payload) => ({
-        pins: { ...payload.pins },
-        pqPins: payload.pqPins === null ? null : { ...payload.pqPins },
-      }))
+      .then((payload) => {
+        initialized = true;
+        coldFallback = payload === FALLBACK;
+        cached = copyPayload(payload);
+        return cached;
+      })
       .catch((error: unknown) => {
         pins = null;
         throw error;
@@ -123,7 +295,284 @@ export function installDesktopHostKeyPins(): void {
     return pins;
   };
 
+  // The same queue also serializes first contact and manual review. Reserve
+  // by value before joining it: a second equal answer owns its own access.
+  const registrations = new Map<string, Map<string, Entry>>();
+  const hasRegistration = (id: string) =>
+    registrations.has(id) || cached.registrations?.[id] !== undefined;
+
+  function entryFor(registry: string, offer: RegistrationOffer): Entry {
+    const { hostId, minimum } = offer;
+    const entries = registrations.get(hostId) ?? new Map<string, Entry>();
+    const existing = entries.get(registry);
+    if (existing) return existing;
+    const durable = historyFor(cached, registry, hostId);
+    const held = cached.registrations?.[hostId] ? null : minimum;
+    const prior = durable?.accepted;
+    const same = held && prior && held.accepted.publicKey === prior.publicKey;
+    if (
+      same &&
+      prior.pqPublicKey &&
+      prior.pqPublicKey !== held.accepted.pqPublicKey
+    )
+      throw new Error("remembered host keys changed");
+    const entry: Entry = {
+      history: same || !prior ? (held ?? durable) : durable,
+      durable,
+      incomplete: coldFallback || cached.pqPins === null,
+      conflict: false,
+      requiresPq: !!held || hasLegacyPq(cached, registry, hostId),
+    };
+    entries.set(registry, entry);
+    registrations.set(hostId, entries);
+    return entry;
+  }
+
+  // A renamed batch may still owe sync or verification. Keep its facts
+  // until the next strict reread, regardless of the initiating login.
+  let dispatched: Dispatch | null = null;
+
+  function verify(disk: Payload) {
+    if (!dispatched) return;
+    const { writes: saved, registry, info, committed } = dispatched;
+    dispatched = null;
+    const changed: string[] = [];
+    const replacements: string[] = [];
+    for (const { entry, hostId, target, replaced } of saved) {
+      const actual = historyFor(disk, registry, hostId);
+      entry.conflict = !isDeepStrictEqual(actual, target);
+      // Even a rollback to the old bytes is an edit after our rename.
+      entry.durable = target;
+      if (entry.conflict) continue;
+      if (target.pending) continue;
+      if (replaced) replacements.push(hostId);
+      const pending = entry.history?.pending;
+      if (!pending) continue;
+      // A newer reservation remains fenced even when an older rename won.
+      entry.history = {
+        accepted: target.accepted,
+        pending: isDeepStrictEqual(pending, target.accepted) ? null : pending,
+      };
+      changed.push(hostId);
+    }
+    notify(replacements, changed, info, committed);
+  }
+
+  function notify(
+    replacements: string[],
+    changed: string[],
+    info: Dispatch["info"],
+    committed: Dispatch["committed"],
+  ) {
+    for (const id of replacements)
+      info(
+        `[host-key-pin] accepted changed key host=${id.replace(/[^a-zA-Z0-9_.-]/g, "_")}`,
+      );
+    if (changed.length) committed(changed);
+  }
+
+  async function compare() {
+    await file.syncPendingStrict();
+    const disk = await file.loadStrict();
+    if (!disk.pqPins) throw new Error("remembered host keys are invalid");
+    Object.assign(cached, copyPayload(disk));
+    coldFallback = false;
+    verify(disk);
+    return disk;
+  }
+
+  async function persist(
+    registry: string,
+    batch: Reservation[],
+    receipts: Map<string, Settlement>,
+    info: (line: string) => void,
+    committed: (ids: readonly string[]) => void,
+  ) {
+    const disk = await compare();
+    let pending: Reservation[] = [];
+    const revised: string[] = [];
+    const recovered: string[] = [];
+    for (const item of batch) {
+      const { hostId, entry, offer } = item;
+      if (!live(item)) continue;
+      const previous = entry.history;
+      const saved = historyFor(disk, registry, hostId);
+      if (entry.incomplete) {
+        entry.incomplete = false;
+        if (saved && !isDeepStrictEqual(entry.durable, saved)) {
+          // A cold fallback can hide a minimum. Apply it before deciding
+          // whether this same observation can be used or written.
+          entry.history = saved;
+          entry.durable = saved;
+          entry.requiresPq ||= hasLegacyPq(disk, registry, hostId);
+        }
+      }
+      entry.conflict = !isDeepStrictEqual(saved, entry.durable);
+      if (entry.conflict) continue;
+      // A previously dispatched write can change N under the reservation.
+      const update = reserve(entry, offer);
+      if (!isDeepStrictEqual(previous, entry.history)) revised.push(hostId);
+      if (typeof update === "string") {
+        receipts.set(hostId, { kind: update });
+        continue;
+      }
+      item.target = update.target;
+      item.replaced = update.replaced;
+      if (!isDeepStrictEqual(saved, item.target)) pending.push(item);
+      else {
+        if (item.replaced) {
+          entry.history = item.target;
+          recovered.push(hostId);
+          revised.push(hostId);
+        }
+        receipts.set(hostId, {
+          kind: item.target.pending ? "missing-key" : "unchanged",
+        });
+      }
+    }
+    notify(recovered, revised, info, committed);
+
+    while (pending.length) {
+      pending = pending.filter(live);
+      if (!pending.length) return;
+      const next = copyPayload(disk);
+      for (const { hostId, target } of pending)
+        writeHistory(next, registry, hostId, target);
+      const dispatch = {
+        registry,
+        writes: pending.map(({ hostId, entry, target, replaced }) => ({
+          hostId,
+          entry,
+          target,
+          replaced,
+        })),
+        info,
+        committed,
+      };
+      try {
+        if (!(await file.saveChecked(next, () => pending.every(live))))
+          continue;
+      } catch (error) {
+        if (file.hasPendingSync()) dispatched = dispatch;
+        throw error;
+      }
+      dispatched = dispatch;
+      await compare();
+      for (const { hostId, target } of pending)
+        receipts.set(hostId, {
+          kind: target.pending ? "missing-key" : "accepted",
+        });
+      return;
+    }
+  }
+
+  const ordered: RegistrationStore = {
+    get(registry, hostId) {
+      const entry = registrations.get(hostId)?.get(registry);
+      const state = entry?.history;
+      return !entry?.conflict &&
+        state &&
+        (state.pending ?? state.accepted).registrationRevision !== undefined
+        ? state
+        : null;
+    },
+    legacy(registry, hostId) {
+      const entry = registrations.get(hostId)?.get(registry);
+      const state = entry?.history;
+      return !entry?.conflict &&
+        state &&
+        !state.pending &&
+        state.accepted.registrationRevision === undefined
+        ? state.accepted
+        : null;
+    },
+    async settle(registry, offers, info, committed, progress) {
+      const receipts = new Map<string, Settlement>();
+      if (!initialized) {
+        try {
+          await loaded();
+        } catch {
+          return new Map(
+            offers.map(({ hostId }) => [
+              hostId,
+              { kind: "unavailable" } as const,
+            ]),
+          );
+        }
+      }
+      const batch: Reservation[] = [];
+      const changed: string[] = [];
+      for (const offer of offers) {
+        const { hostId } = offer;
+        if (!offer.current()) {
+          receipts.set(hostId, { kind: "retired" });
+          continue;
+        }
+        try {
+          const entry = entryFor(registry, offer);
+          const previous = entry.history;
+          const item = reserve(entry, offer);
+          if (typeof item === "string") receipts.set(hostId, { kind: item });
+          else {
+            batch.push(item);
+            if (!isDeepStrictEqual(previous, entry.history))
+              changed.push(hostId);
+          }
+        } catch {
+          receipts.set(hostId, { kind: "unavailable" });
+        }
+      }
+      if (!batch.length) return receipts;
+      const saving = serialize(() =>
+        persist(registry, batch, receipts, info, committed),
+      );
+      if (changed.length) committed(changed);
+      if (progress) {
+        const ready = new Map(receipts);
+        for (const item of batch) {
+          if (!live(item) || item.entry.conflict || item.replaced) continue;
+          ready.set(item.hostId, {
+            kind: item.target.pending ? "missing-key" : "dirty",
+          });
+        }
+        progress(ready);
+      }
+      try {
+        await saving;
+      } catch (cause) {
+        for (const { hostId, target, replaced } of batch) {
+          if (receipts.has(hostId)) continue;
+          receipts.set(
+            hostId,
+            target.pending
+              ? { kind: "missing-key" }
+              : replaced
+                ? { kind: "save-failed", cause }
+                : { kind: "dirty" },
+          );
+        }
+      }
+      for (const { hostId, offer, entry } of batch) {
+        if (!offer.current()) receipts.set(hostId, { kind: "retired" });
+        else if (entry.conflict)
+          receipts.set(hostId, { kind: "disk-disagreement" });
+        else if (
+          !receipts.has(hostId) ||
+          (!matches(entry, offer.value) &&
+            receipts.get(hostId)?.kind !== "conflict" &&
+            receipts.get(hostId)?.kind !== "unnumbered")
+        )
+          receipts.set(hostId, { kind: "stale" });
+      }
+      return receipts;
+    },
+  };
+
   const store: HostKeyPinStore = {
+    registrations: ordered,
+    hasPqPin(hostId) {
+      return cached.pqPins?.[hostId] !== undefined;
+    },
     async read(hostId) {
       const current = await loaded();
       const pending = pendingStaticPins.get(hostId);
@@ -183,11 +632,9 @@ export function installDesktopHostKeyPins(): void {
       const write = serialize(async (): Promise<string> => {
         // Do not save a fallback-empty load over an unreadable file. The
         // classical read still has its historical fallback behavior.
-        const loadedDisk = await file.loadStrict();
-        const disk = {
-          pins: { ...loadedDisk.pins },
-          pqPins: loadedDisk.pqPins === null ? null : { ...loadedDisk.pqPins },
-        };
+        const disk = copyPayload(await file.loadStrict());
+        if (hasRegistration(hostId) || disk.registrations?.[hostId])
+          throw new Error("host registration superseded pin");
         const incumbent = disk.pins[hostId];
         if (incumbent !== undefined) {
           // An earlier rename may still owe a directory sync after a failed
@@ -218,11 +665,9 @@ export function installDesktopHostKeyPins(): void {
     async pinPq(hostId, publicKey, pqPublicKey) {
       const current = await loaded();
       return serialize(async () => {
-        const loadedDisk = await file.loadStrict();
-        const disk = {
-          pins: { ...loadedDisk.pins },
-          pqPins: loadedDisk.pqPins === null ? null : { ...loadedDisk.pqPins },
-        };
+        const disk = copyPayload(await file.loadStrict());
+        if (hasRegistration(hostId) || disk.registrations?.[hostId])
+          throw new Error("host registration superseded pin");
         const pinnedStatic = disk.pins[hostId];
         if (
           pinnedStatic === undefined ||
@@ -260,7 +705,12 @@ export function installDesktopHostKeyPins(): void {
   review = async ({ hostId, code, isCurrent, readHost }) => {
     const current = await loaded();
     const incumbent = current.pins[hostId];
-    if (typeof incumbent !== "string" || !isCurrent()) return false;
+    if (
+      hasRegistration(hostId) ||
+      typeof incumbent !== "string" ||
+      !isCurrent()
+    )
+      return false;
     const matchingHost = async (): Promise<HostListItem | null> => {
       const host = await readHost();
       if (
@@ -284,7 +734,12 @@ export function installDesktopHostKeyPins(): void {
         const disk = await file.loadStrict();
         const key = disk.pins[hostId];
         const pq = disk.pqPins?.[hostId];
-        if (!isCurrent() || current.pins[hostId] !== incumbent) return false;
+        if (
+          hasRegistration(hostId) ||
+          !isCurrent() ||
+          current.pins[hostId] !== incumbent
+        )
+          return false;
         if (
           key === undefined ||
           disk.pqPins === null ||
@@ -327,6 +782,8 @@ export function installDesktopHostKeyPins(): void {
       const oldPq = disk.pqPins?.[hostId];
       if (
         !isCurrent() ||
+        hasRegistration(hostId) ||
+        disk.registrations?.[hostId] ||
         disk.pqPins === null ||
         current.pins[hostId] !== incumbent ||
         disk.pins[hostId] !== incumbent ||
@@ -338,6 +795,7 @@ export function installDesktopHostKeyPins(): void {
         return false;
       const publicKey = canonicalHostStaticKey(host.publicKey);
       const next: Payload = {
+        ...disk,
         pins: { ...disk.pins, [hostId]: publicKey },
         pqPins: {
           ...disk.pqPins,

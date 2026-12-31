@@ -226,6 +226,7 @@ vi.mock("../../app/json-file-store", () => ({
       storeState.payload = { pins: { ...payload.pins } };
       return Promise.resolve();
     },
+    hasPendingSync: () => false,
     syncPendingStrict: () => Promise.resolve(),
     // `save` swallows a persist failure; `saveStrict` is the one the pin
     // store must use, so the fake distinguishes them.
@@ -825,7 +826,7 @@ describe("desktop host post-quantum key pins", () => {
     });
   });
 
-  it("ignores a K learned under another S: once the new S is remembered the new K pins on first sight with no refusal, and a missing-K row is no lost key", async () => {
+  it("requires K across a change of S without copying the old K to the new pin", async () => {
     storeState.rawFile = {
       pins: { "host-1": "pk-S2" },
       pqPins: { "host-1": remembered("pk-S1", pqKeyWire("pq-UNDER-S1")) },
@@ -833,7 +834,7 @@ describe("desktop host post-quantum key pins", () => {
     const surfaced: HostKeyPinMismatch[] = [];
     setHostKeyPinMismatchEmitter((entry) => surfaced.push(entry));
 
-    expect(await applyHostKeyPins([item("pk-S2", undefined)])).toHaveLength(1);
+    expect(await applyHostKeyPins([item("pk-S2", undefined)])).toEqual([]);
     expect(
       await applyHostKeyPins([item("pk-S2", pqKeyWire("pq-UNDER-S2"))]),
     ).toHaveLength(1);

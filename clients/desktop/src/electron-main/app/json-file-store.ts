@@ -27,6 +27,10 @@ export interface JsonFileStore<T> {
 export interface StrictJsonFileStore<T> extends JsonFileStore<T> {
   loadStrict(): Promise<T>;
   saveStrict(value: T): Promise<void>;
+  /** Recheck staged content immediately before dispatch. False leaves the original file in place. */
+  saveChecked(value: T, current: () => boolean): Promise<boolean>;
+  /** A rejected strict save has installed its bytes but still owes directory sync. */
+  hasPendingSync(): boolean;
   syncPendingStrict(): Promise<void>;
 }
 
@@ -53,14 +57,17 @@ export function createJsonFileStore<T>(
   let durableText: string | null = null;
   let renamedText: string | null = null;
 
-  async function persist(value: T): Promise<void> {
+  async function persist(
+    value: T,
+    current: (() => boolean) | null,
+  ): Promise<boolean> {
     const text = JSON.stringify(value, null, 2);
-    if (savedJsonEquals(durableText, text)) return;
-    if (durableText === null && renamedText === null) {
+    if (!current && savedJsonEquals(durableText, text)) return true;
+    if (!current && durableText === null && renamedText === null) {
       const existing = await readFile(filePath, "utf8").catch(() => null);
       if (savedJsonEquals(existing, text)) {
         durableText = existing;
-        return;
+        return true;
       }
     }
     if (!savedJsonEquals(renamedText, text)) {
@@ -71,6 +78,10 @@ export function createJsonFileStore<T>(
       const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
       try {
         await writeFileDurably(tmp, text, 0o600);
+        if (current && !current()) {
+          await unlink(tmp);
+          return false;
+        }
         await rename(tmp, filePath);
       } catch (error) {
         await unlink(tmp).catch(() => undefined);
@@ -83,9 +94,10 @@ export function createJsonFileStore<T>(
     await syncDirectory(dirname(filePath));
     durableText = renamedText;
     renamedText = null;
+    return true;
   }
 
-  function queueWrite(action: () => Promise<void>): Promise<void> {
+  function queueWrite<R>(action: () => Promise<R>): Promise<R> {
     const next = writeChain.then(action);
     writeChain = next.then(
       () => {
@@ -112,7 +124,9 @@ export function createJsonFileStore<T>(
   }
 
   function queueSave(value: T): Promise<void> {
-    return queueWrite(() => persist(value));
+    return queueWrite(async () => {
+      await persist(value, null);
+    });
   }
 
   return {
@@ -142,6 +156,10 @@ export function createJsonFileStore<T>(
       await writeChain;
     },
     saveStrict: queueSave,
+    saveChecked(value, current) {
+      return queueWrite(() => persist(value, current));
+    },
+    hasPendingSync: () => renamedText !== null,
     syncPendingStrict() {
       return queueWrite(async () => {
         if (renamedText === null) return;

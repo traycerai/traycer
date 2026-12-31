@@ -173,6 +173,16 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       reason:
         "Each Remove all request selects at most one original connection per computer across windows and tasks. The window rechecks the account used to connect and the exact open stream.",
     },
+  "desktop/src/electron-main/host/host-key-pins.ts::receipts": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Results of one desktop pin transaction. Each id gets its own decision for this directory read only.",
+  },
+  "desktop/src/electron-main/host/host-key-pins.ts::registrations": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Local pin history per host id and registry. An authorized directory read orders replacements independently of the host process and the caller.",
+  },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
     class: "NOT-AN-ANSWER",
     reason:
