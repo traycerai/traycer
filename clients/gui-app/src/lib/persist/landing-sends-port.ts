@@ -17,6 +17,7 @@ import type {
   ConfirmedLandingDraftSource,
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
+  LandingReturn,
   LandingSendsRequest,
   LandingSendsResponse,
   LandingSendsView,
@@ -127,6 +128,7 @@ export function desktopLandingDraftPresentation(
 }
 
 let bridge: LandingSendsBridge | null = null;
+let supportsReturns = false;
 let appliedDraftClear = 0;
 
 /** What main did with a refused send's draft, kept until a restorer settles it. */
@@ -155,6 +157,7 @@ const mainDraftHandBacks = new Map<string, KeptHandBack>();
  */
 export function installDesktopLandingSends(next: LandingSendsBridge): void {
   bridge = next;
+  supportsReturns = false;
   appliedDraftClear = 0;
   mainDraftHandBacks.clear();
   useLandingSendStamps.setState({
@@ -175,6 +178,7 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
   });
   const initial = callLandingRetirement({ kind: "retirement-view" });
   if (initial.kind === "retirement-view") {
+    supportsReturns = initial.landingReturns === "landing-return-v1";
     hearRetirements(initial.snapshot);
     if (initial.deliveries !== undefined) {
       hearView(initial.deliveries, true);
@@ -429,23 +433,46 @@ export function hasSavedLandingRecovery(
 export type LandingDraftAdmission = "allowed" | "retired" | "unavailable";
 
 /** A snapshot or host row can arrive before the delivery's broadcast. */
-export function desktopLandingDraftAdmission(
+export function desktopLandingDraftAdmission(draftId: string) {
+  return readDesktopLandingAdmission(draftId, null);
+}
+export function readDesktopLandingAdmission(
   draftId: string,
+  returns: LandingReturn[] | null,
 ): LandingDraftAdmission {
   if (bridge === null) return "allowed";
-  const answer = callLandingRetirement({ kind: "check-draft", draftId });
+  const answer = callLandingRetirement({
+    kind: "check-draft",
+    draftId,
+    ...(returns && supportsReturns
+      ? { includeReturns: "landing-return-v1" }
+      : {}),
+  });
   if (answer.kind !== "draft-checked") return "unavailable";
+  if (returns && answer.returns) returns.push(...answer.returns);
   return answer.delivered ? "retired" : "allowed";
 }
 
 /** One main turn for a synchronous group of reads. Never carry this
  * answer across a wait, a store write, or into publication. A null batch
  * leaves the caller on its single-row path. */
-export function desktopAllowedDraftIds(
+export function desktopAllowedDraftIds(ids: string[]) {
+  return readDesktopAllowedDraftIds(ids, null);
+}
+export function readDesktopAllowedDraftIds(
   ids: string[],
+  returns: LandingReturn[] | null,
 ): ReadonlySet<string> | null {
   if (bridge === null || ids.length < 2) return null;
-  const reply = callLandingRetirement({ kind: "check-drafts", draftIds: ids });
+  const reply = callLandingRetirement({
+    kind: "check-drafts",
+    draftIds: ids,
+    ...(returns && supportsReturns
+      ? { includeReturns: "landing-return-v1" }
+      : {}),
+  });
+  if (returns && reply.kind === "drafts-checked" && reply.returns)
+    returns.push(...reply.returns);
   // A missing batch falls back to independent checks. A successful empty
   // set rejects every row, even if a later read would give another answer.
   return reply.kind === "drafts-checked" ? new Set(reply.allowedIds) : null;

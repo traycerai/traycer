@@ -172,6 +172,7 @@ export function selectLiveBoards({
   viewport,
   fullscreenBoard,
   playingBoard,
+  revealingBoard,
   recentBoards,
   slotBudget,
 }: {
@@ -181,11 +182,16 @@ export function selectLiveBoards({
   readonly viewport: CanvasBoardFrame;
   readonly fullscreenBoard: string | null;
   readonly playingBoard: string | null;
+  readonly revealingBoard: string | null;
   readonly recentBoards: readonly string[];
   readonly slotBudget: number;
-}): ReadonlySet<string> {
-  const live = new Set<string>();
-  if (slotBudget <= 0) return live;
+}): {
+  readonly desired: ReadonlySet<string>;
+  readonly visible: ReadonlySet<string>;
+} {
+  const desired = new Set<string>();
+  const visible = new Set<string>();
+  if (slotBudget <= 0) return { desired, visible };
   const available = (path: string): boolean =>
     Object.hasOwn(boards, path) &&
     (byteLengths === null || Object.hasOwn(byteLengths, path));
@@ -197,16 +203,26 @@ export function selectLiveBoards({
         path,
         order,
         visible:
-          frame.x < viewport.x + viewport.w &&
-          frame.x + frame.w > viewport.x &&
-          frame.y < viewport.y + viewport.h &&
-          frame.y + frame.h > viewport.y,
+          // A play link gets its turn during the glide, even before the camera settles.
+          (path === playingBoard && path === revealingBoard) ||
+          (frame.x < viewport.x + viewport.w &&
+            frame.x + frame.w > viewport.x &&
+            frame.y < viewport.y + viewport.h &&
+            frame.y + frame.h > viewport.y),
         distance:
           (frame.x + frame.w / 2 - viewport.x - viewport.w / 2) ** 2 +
           (frame.y + frame.h / 2 - viewport.y - viewport.h / 2) ** 2,
       };
     })
     .sort((a, b) => a.distance - b.distance || a.order - b.order);
+  // Until the first stage measurement only the page is known.
+  if (fullscreenBoard !== null) visible.add(fullscreenBoard);
+  else {
+    for (const board of nearest) {
+      if (board.visible || viewport.w === 0 || viewport.h === 0)
+        visible.add(board.path);
+    }
+  }
   const candidates = new Set([
     ...(fullscreenBoard === null ? [] : [fullscreenBoard]),
     ...(playingBoard === null ? [] : [playingBoard]),
@@ -220,11 +236,11 @@ export function selectLiveBoards({
     const weight =
       1 + Math.floor((byteLengths?.[path] ?? 0) / LIVE_BOARD_BYTES_PER_SLOT);
     // Even an unusually large board must be viewable when it has priority.
-    if (live.size > 0 && used + weight > slotBudget) continue;
-    live.add(path);
+    if (desired.size > 0 && used + weight > slotBudget) continue;
+    desired.add(path);
     used += weight;
   }
-  return live;
+  return { desired, visible };
 }
 export interface CursorThrottle<T> {
   readonly push: (value: T) => void;

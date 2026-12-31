@@ -475,6 +475,7 @@ type RevealTarget =
     }
   | {
       readonly kind: "point";
+      readonly board?: string;
       readonly x: number;
       readonly y: number;
       readonly zoom: number;
@@ -558,6 +559,7 @@ interface CanvasRevealController {
 function useCanvasReveal({
   flow,
   fallbackSize,
+  setRevealingBoard,
   viewportRef,
   minZoom,
   maxZoom,
@@ -565,6 +567,7 @@ function useCanvasReveal({
 }: {
   readonly flow: ReactFlowInstance<CanvasFlowNode> | null;
   readonly fallbackSize: CanvasPaneSize;
+  readonly setRevealingBoard: (path: string | null) => void;
   readonly viewportRef: { current: Viewport };
   readonly minZoom: number;
   readonly maxZoom: number;
@@ -585,8 +588,9 @@ function useCanvasReveal({
     if (glideFrameRef.current !== null) {
       window.cancelAnimationFrame(glideFrameRef.current);
       glideFrameRef.current = null;
+      setRevealingBoard(null);
     }
-  }, []);
+  }, [setRevealingBoard]);
   const clearWindow = useCallback((): void => {
     if (windowTimerRef.current !== null) {
       window.clearTimeout(windowTimerRef.current);
@@ -618,6 +622,8 @@ function useCanvasReveal({
           : fallbackSizeRef.current;
       if (!(pane.width > 0 && pane.height > 0)) return;
       cancelGlide();
+      if (reveal.kind === "point" && reveal.board !== undefined)
+        setRevealingBoard(reveal.board);
       const from = viewportRef.current;
       const to = revealTargetViewport(reveal, pane, minZoom, maxZoom);
       const startedAt = performance.now();
@@ -625,6 +631,7 @@ function useCanvasReveal({
         const elapsed = performance.now() - startedAt;
         if (elapsed >= REVEAL_GLIDE_MS) {
           glideFrameRef.current = null;
+          setRevealingBoard(null);
           viewportRef.current = to;
           void flow.setViewport(to);
           return;
@@ -641,7 +648,7 @@ function useCanvasReveal({
       };
       glideFrameRef.current = window.requestAnimationFrame(step);
     },
-    [flow, viewportRef, minZoom, maxZoom, cancelGlide],
+    [flow, viewportRef, minZoom, maxZoom, cancelGlide, setRevealingBoard],
   );
 
   const start = useCallback(
@@ -843,6 +850,7 @@ function buildBoardFlowNode(input: {
   readonly editingDisabled: boolean;
   readonly hidden: boolean;
   readonly live: boolean;
+  readonly readMode: "visible" | "preload" | "paused";
   readonly play: boolean;
 }): CanvasFlowNode {
   const frame = boardFrame(input.board);
@@ -865,6 +873,7 @@ function buildBoardFlowNode(input: {
       board: input.board,
       note: null,
       live: input.live,
+      readMode: input.readMode,
       play: input.play,
     },
   };
@@ -1136,7 +1145,9 @@ function CanvasEditorSurface({
     sizing,
     setSizing,
     rememberBoard,
+    setRevealingBoard,
     liveBoards,
+    activeBoards,
     onBoardStatus,
     renderedBoards,
     shownViewport,
@@ -1236,6 +1247,7 @@ function CanvasEditorSurface({
             editingDisabled,
             hidden: isBoardNodeHidden(path, activeFullscreen, items.boards),
             live: liveBoards.has(path),
+            readMode: activeBoards.get(path) ?? "paused",
             play: playingBoard === path,
           },
           buildBoardFlowNode,
@@ -1268,6 +1280,7 @@ function CanvasEditorSurface({
       remoteBoardDrags,
       placedNotes,
       liveBoards,
+      activeBoards,
       editingDisabled,
       playingBoard,
       activeFullscreen,
@@ -1331,6 +1344,7 @@ function CanvasEditorSurface({
   } = useCanvasReveal({
     flow,
     fallbackSize: size,
+    setRevealingBoard,
     viewportRef,
     minZoom: presentation.minZoom,
     maxZoom: presentation.maxZoom,
@@ -1425,7 +1439,8 @@ function CanvasEditorSurface({
       // A move on the current page glides so the eye can follow it. Between
       // pages it jumps: another page's boards are shown, so a glide would have
       // nothing to follow.
-      if (boardPage === page) startReveal({ kind: "point", x, y, zoom });
+      if (boardPage === page)
+        startReveal({ kind: "point", board: path, x, y, zoom });
       else void flow?.setCenter(x, y, { zoom });
     },
     [

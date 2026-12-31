@@ -4095,6 +4095,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     NOT be matched by name alone: `github@openai-curated` is a catalog entry
     whose `enabled` says nothing about the installed copy.
 
+  - The MCP server and custom model provider dialogs ask before discarding
+    changed text. The question never includes field values.
   - **Model Providers is the visual layer of `opencode auth login`**
     (`provider-model-providers-tab.tsx` +
     `provider-model-provider-connect-dialog.tsx`): the UPSTREAM LLM credentials

@@ -1,7 +1,6 @@
 /**
- * The lower surfaces hand the composer a Stop only when the turn has a way to
- * stop: with none (a new task's first message, drawn as a running turn before
- * the chat can act), Stop is drawn as a live one and a press does nothing.
+ * Check the lower surfaces with a live handler and with a deliberately missing
+ * one. The reserved new-task button has its own tests in opening-chat-record-box.
  * Setup: `chat-tile-startup-handoff-test-support.tsx`.
  */
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -56,12 +55,9 @@ describe("the composer's Stop from the lower surfaces", () => {
     expect(onStopTurn).toHaveBeenCalledTimes(1);
   });
 
-  it("is drawn live and inert when the turn has no way to stop", async () => {
+  it("does not offer Stop when the turn has no way to stop", async () => {
     render(runningTurn(null));
-
-    const stop = await screen.findByTestId("chat-stop-button");
-
-    expect(stop.hasAttribute("disabled")).toBe(false);
-    expect(stop.closest("[inert]")).not.toBeNull();
+    await screen.findByRole("textbox");
+    expect(screen.queryByTestId("chat-stop-button")).toBeNull();
   });
 });

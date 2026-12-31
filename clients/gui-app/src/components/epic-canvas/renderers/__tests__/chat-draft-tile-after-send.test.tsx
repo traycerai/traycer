@@ -13,6 +13,7 @@ import {
   reloadPage,
   inAnotherWindow,
   editInAnotherWindow,
+  atNextRequest,
 } from "./chat-draft-tile-after-send-support";
 import {
   bodySeam,
@@ -25,7 +26,7 @@ import {
   type MountedTileRig,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
 import { act, fireEvent, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { untilClockless } from "@/__tests__/until-clockless";
 import { __setHostAgentActivityHealthForTests } from "@/stores/agent-activity-store";
@@ -121,18 +122,6 @@ function signInAnotherAccount(): void {
       email: "other@test.dev",
     },
   });
-}
-
-/** Runs `then` as the next `method` request of a draft transaction is made. */
-function atNextRequest(method: "get" | "delete", then: () => void) {
-  const spy = vi
-    .spyOn(IDBObjectStore.prototype, method)
-    .mockImplementationOnce(function (this: IDBObjectStore, key) {
-      spy.mockRestore();
-      then();
-      return this[method](key);
-    });
-  return spy;
 }
 
 describe("ChatDraftTile after Send", () => {

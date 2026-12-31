@@ -1,3 +1,4 @@
+import { useLivePublication } from "@/hooks/epic/use-index-served-head";
 import { useMemo, useState } from "react";
 import type { ToolCallArtifactStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/html-artifact-versions";
@@ -52,16 +53,15 @@ export function selectArtifactRowState(
   return { kind: "stamped", manifest: stamp.manifest };
 }
 
-/** The manifest last seen with these bytes, so an identical refresh keeps the frame's source. */
+/** Snapshot refreshes keep a frame serving the same bytes. */
 export function useStableManifest(
   manifest: ArtifactManifest | null,
 ): ArtifactManifest | null {
   const [stable, setStable] = useState(manifest);
-  if (!artifactManifestsEqual(stable, manifest)) {
-    setStable(manifest);
-    return manifest;
-  }
-  return stable;
+  const same = artifactManifestsEqual(stable, manifest);
+  if (!same) setStable(manifest);
+  const kept = same ? stable : manifest;
+  return useLivePublication(kept, manifest);
 }
 
 /** Snapshot refreshes must not replace a running document with identical bytes. */

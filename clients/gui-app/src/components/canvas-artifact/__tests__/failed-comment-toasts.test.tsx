@@ -503,6 +503,12 @@ describe("a failed comment with no pin and no card in the panel", () => {
     if (page === null) throw new Error("no board");
     fireEvent.click(within(page).getByRole("button", { name: "Retry" }));
     await boards.settle();
+    // A replacement can itself be retired before a board can carry the pin.
+    for (const status of ["loading", "disposed", "loading"] as const) {
+      boards.reportStatus(BOARD, status);
+      await wait(RAISED_MS);
+      expect(onlyToast().textContent).toContain(UNCONFIRMED);
+    }
     await boards.serve(BOARD);
     await boards.until(() => expect(pinNames()).toEqual(pinned));
     await wait(RAISED_MS);
