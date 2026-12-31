@@ -3357,35 +3357,62 @@ describe("RemoteSession relink on an own-leg loss", () => {
       },
     );
 
-    it("never replays a counted chat send vetoed by its own handoff", async () => {
-      let withdrawn = false;
-      const fixture = await readyFixture({
-        ...LIVE,
-        permit: ({ kind }) => kind !== "continuation" || !withdrawn,
-      });
-      const { relay, session, spies } = fixture;
-      const { stream } = await chat(fixture, "a");
-      const handed = vi.fn(() => {
-        withdrawn = true;
-      });
-      const signal = onHostHandoff(new AbortController().signal, handed);
-      awaitHostHandoff(signal);
-      stream.sendClientFrame(withHostWithdrawal({ ...send }, signal), null);
-      await settleNoise();
-      expect(relay.applicationFrames).toEqual([]);
-      await advanceUntil(
-        () => relay.legs.length >= 2 && session.isReady(),
-        30_000,
-      );
-      await relay.host().queue;
-      expect(relay.applicationFrames).toEqual([]);
-      expect(relay.handshakes).toBe(2);
-      expect(relay.resumes).toEqual([]);
-      expect(hostHandoffPending(signal)).toBe(false);
-      expect(handed).toHaveBeenCalledTimes(1);
-      expect(spies.reportDialRefusal).not.toHaveBeenCalled();
-      expect(spies.reportDialIndeterminate).toHaveBeenCalledOnce();
-    });
+    it.each([
+      { loss: "none", revoke: true },
+      { loss: "drop", revoke: true },
+      { loss: "reconnect", revoke: true },
+      { loss: "drop", revoke: false },
+      { loss: "reconnect", revoke: false },
+    ])(
+      "counted chat send at handoff (loss=$loss, revoke=$revoke)",
+      async ({ loss, revoke }) => {
+        let withdrawn = false;
+        const fixture = await readyFixture({
+          ...LIVE,
+          permit: ({ kind }) => kind !== "continuation" || !withdrawn,
+        });
+        const { relay, session, spies } = fixture;
+        const { stream } = await chat(fixture, "a");
+        let refusals = 0;
+        let indeterminate = 0;
+        const handed = vi.fn(() => {
+          withdrawn = revoke;
+          if (loss === "drop") relay.dropLeg(1006, "net");
+          if (loss === "reconnect")
+            session.requestSessionReconnect("reentered");
+          // The leg loss reports its own outcome before handoff returns.
+          refusals = spies.reportDialRefusal.mock.calls.length;
+          indeterminate = spies.reportDialIndeterminate.mock.calls.length;
+        });
+        const signal = onHostHandoff(new AbortController().signal, handed);
+        awaitHostHandoff(signal);
+        stream.sendClientFrame(withHostWithdrawal({ ...send }, signal), null);
+        await settleNoise();
+        expect(relay.applicationFrames).toEqual([]);
+        if (revoke) {
+          await advanceUntil(
+            () => relay.legs.length >= 2 && session.isReady(),
+            30_000,
+          );
+          await relay.host().queue;
+          expect(relay.applicationFrames).toEqual([]);
+          expect(relay.handshakes).toBe(2);
+          expect(relay.resumes).toEqual([]);
+          expect(spies.reportDialIndeterminate).toHaveBeenCalledTimes(
+            indeterminate + 1,
+          );
+        } else {
+          await untilResumed(fixture, 1);
+          expect(relay.applicationFrames.map((frame) => frame.json)).toEqual([
+            send,
+          ]);
+          expect(relay.handshakes).toBe(1);
+        }
+        expect(hostHandoffPending(signal)).toBe(false);
+        expect(handed).toHaveBeenCalledTimes(1);
+        expect(spies.reportDialRefusal).toHaveBeenCalledTimes(refusals);
+      },
+    );
 
     it("retains first-write evidence across a replacement that fails before open", async () => {
       const fixture = await readyFixture(LIVE);

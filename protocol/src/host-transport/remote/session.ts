@@ -9858,7 +9858,13 @@ export class RemoteSession<
     }
     if (index !== null && muxFrame[1] === MuxFrameType.STREAM_FRAME) {
       connection.withdrawable.handedOff(index);
-      if (!current()) return;
+      if (!current()) {
+        // The handoff listener can revoke this send and start a relink in
+        // one call. Check before the counted frame can replay as a new kind.
+        if (this.connection === connection && !leg.permits(kind, streamId))
+          this.writeWithheld(generation);
+        return;
+      }
     }
     // Charged whatever the socket answers: the bytes may have left.
     reportSent(
