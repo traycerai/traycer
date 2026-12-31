@@ -44,15 +44,20 @@ import {
 } from "../canvas-selection-store";
 import {
   BOARD_PATH,
+  besideTheSend,
   disposeBridges,
   pendingSaves,
   canvasCommentView,
   canvasElement,
+  drawingOf,
   quotedSelection,
   realBridge,
   registryServing,
 } from "./canvas-edit-test-support";
+import { pageView } from "../test-support/page-view";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { pngBytesWithHeader } from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { warmSendToTask } from "@/components/task-bots/__tests__/send-to-task";
 import {
   chatProjection,
@@ -73,6 +78,9 @@ import {
 vi.mock("../use-artboard-edit", async () =>
   (await import("./canvas-edit-test-support")).artboardEditModule(),
 );
+vi.mock("@/components/task-bots/use-send-to-menu-closed", async () =>
+  (await import("./canvas-edit-test-support")).sendToMenuClosedModule(),
+);
 vi.mock("@/components/ui/agent-spinning-dots", () => ({
   AgentSpinningDots: () => null,
 }));
@@ -83,7 +91,7 @@ vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
 interface AttachInput {
   readonly address: ChatDraftAddress;
   readonly record: CanvasAnnotationRecord;
-  readonly crop: Uint8Array | null;
+  readonly crop: ImageBytes | null;
 }
 interface Outside {
   readonly attach: Mock<
@@ -113,7 +121,6 @@ vi.mock("@/hooks/files/use-artifact-object-text-query", () => ({
 }));
 vi.mock("../canvas-annotation-attach", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../canvas-annotation-attach")>()),
-  canvasWindowCaptureBridge: () => outside.capture.current,
   attachCanvasAnnotation: outside.attach,
 }));
 
@@ -154,6 +161,26 @@ const CHAT_ONE: ChatProjection = chatProjection("chat-1", {
   hostId: SCOPE.hostId,
 });
 
+/** How wide the board's frame is in the window, which a test can change. */
+let frameWidth = 640;
+
+/**
+ * A frame that measures as a browser measures one, at nothing once it is out of
+ * the window. jsdom lays nothing out; the capture rect is the frame's box.
+ */
+function boardFrame(): HTMLIFrameElement {
+  const frame = document.createElement("iframe");
+  Object.defineProperty(frame, "clientWidth", {
+    get: () => (frame.isConnected ? frameWidth : 0),
+  });
+  Object.defineProperty(frame, "clientHeight", {
+    get: () => (frame.isConnected ? 360 : 0),
+  });
+  frame.getBoundingClientRect = () =>
+    frame.isConnected ? new DOMRect(0, 0, frameWidth, 360) : new DOMRect();
+  return frame;
+}
+
 /** A canvas view on `page`, for a canvas that places the board on its first. */
 function viewOfPage(page: string) {
   return {
@@ -172,12 +199,8 @@ function mountOverlay() {
 function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
   const task = warmSendToTask(SCOPE.epicId, chats);
   const bridge = realBridge();
-  vi.spyOn(bridge, "elementBox").mockResolvedValue({
-    x: 40,
-    y: 100,
-    width: 200,
-    height: 24,
-  });
+  const place = { x: 40, y: 100, width: 200, height: 24 };
+  vi.spyOn(bridge, "elementBox").mockResolvedValue(place);
   vi.spyOn(bridge, "describeElement").mockResolvedValue(null);
   // An element with neither a tid nor a marker (one a script generated) is
   // found again by what is at its centre, so the page must answer that with
@@ -188,17 +211,14 @@ function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
     ),
   );
   registry = registryServing(bridge, SHA);
+  registry.setView(pageView({}));
   // The overlay measures the frame it sits over, and the action bar portals
   // into the pane around it, so the frame must live in one.
   stage = document.createElement("div");
   stage.className = "react-flow";
   document.body.append(stage);
-  const frame = document.createElement("iframe");
+  const frame = boardFrame();
   stage.append(frame);
-  Object.defineProperty(frame, "clientWidth", { value: 640 });
-  Object.defineProperty(frame, "clientHeight", { value: 360 });
-  // jsdom lays nothing out; the capture rect is the frame's box on screen.
-  frame.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
   registry.update(BOARD_PATH, {
     frame,
     source: {
@@ -266,6 +286,16 @@ beforeEach(() => {
   outside.reveal.mockReset();
   outside.source.current = { kind: "text", text: HTML };
   outside.capture.current = null;
+  frameWidth = 640;
+  besideTheSend.onPickerClosed = () => undefined;
+  // The desktop's bridge, where a test gives the window one.
+  vi.stubGlobal("runnerHost", {
+    platform: {
+      get window() {
+        return outside.capture.current;
+      },
+    },
+  });
   useCanvasSelectionStore.getState().clear();
   resetNegotiatedManifests();
   useNewConversationModalOpenStore.setState({ request: null });
@@ -284,6 +314,7 @@ afterEach(() => {
   stage = null;
   disposeBridges();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   useCanvasSelectionStore.getState().clear();
 });
 
@@ -330,6 +361,7 @@ const LITERAL = quotedSelection("Hello big world", 6, 9, {
   marker: 0,
 });
 const GENERATED = quotedSelection("Hello big world", 6, 9, {
+  node: "1",
   generated: true,
   marker: null,
   tid: null,
@@ -634,6 +666,55 @@ describe("attaching a selected range to a chat", () => {
     ).toHaveLength(1);
   });
 
+  /** At half size a photograph does not show the element well: its page draws it. */
+  function zoomOut(): void {
+    const frame = stage?.querySelector("iframe");
+    if (!frame) throw new Error("no board is mounted");
+    frame.getBoundingClientRect = () => new DOMRect(0, 0, 320, 180);
+  }
+
+  it("sends the page's drawing once the list is gone, with no photograph and the selection left as it is", async () => {
+    const captureRegion = vi.fn(() => Promise.resolve(new ArrayBuffer(1)));
+    outside.capture.current = { captureRegion };
+    const selectionHidden = vi.fn();
+    onTestFinished(
+      useCanvasSelectionStore.subscribe((state) => {
+        if (state.capturing) selectionHidden();
+      }),
+    );
+    const exitAnimation = holdListExitAnimation();
+    const bridge = mountOverlay();
+    const drawing = pngBytesWithHeader(10, 10, 64);
+    const draw = vi
+      .spyOn(bridge, "drawElement")
+      .mockResolvedValue(drawingOf(drawing));
+    // What shows through a page with no background of its own.
+    const frame = stage?.querySelector("iframe");
+    if (!stage || !frame) throw new Error("no board is mounted");
+    stage.style.backgroundColor = "rgb(1, 2, 3)";
+    frame.style.colorScheme = "dark";
+    zoomOut();
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    await chooseChatOneFromList();
+    const fading = await screen.findByRole("menu");
+    // Asked for while the list is still on screen.
+    expect(draw).toHaveBeenCalledOnce();
+    expect(outside.attach).not.toHaveBeenCalled();
+    exitAnimation.finish(fading);
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledWith("chat-1");
+    });
+
+    expect(outside.attach.mock.calls[0][0].crop).toEqual(drawing);
+    expect(draw).toHaveBeenCalledExactlyOnceWith(
+      { node: "1", tagName: "p", inFile: { tid: "t" } },
+      { backdrop: "rgb(1, 2, 3)", colorScheme: "dark" },
+    );
+    expect(captureRegion).not.toHaveBeenCalled();
+    expect(selectionHidden).not.toHaveBeenCalled();
+  });
+
   // The bar is only hidden meanwhile: it alone knows where the card went.
   it("still knows where it sent the card once the board has gone off show and come back", async () => {
     attachIntoDrafts();
@@ -661,7 +742,7 @@ describe("attaching a selected range to a chat", () => {
       outline: true,
       actionBarVisible: true,
     };
-    const png = new Uint8Array([137, 80, 78, 71]);
+    const png = pngBytesWithHeader(10, 10, 64);
     outside.capture.current = {
       captureRegion: vi.fn(() => {
         seen.menu = screen.queryByRole("menu") !== null;
@@ -713,18 +794,21 @@ describe("attaching a selected range to a chat", () => {
     ).toBe(false);
   });
 
-  it("photographs at once when the main part sends, as no list is on screen", async () => {
-    const png = new Uint8Array([137, 80, 78, 71]);
+  it("photographs the element when its page gives no drawing, at once from the main part", async () => {
+    const png = pngBytesWithHeader(10, 10, 64);
     outside.capture.current = {
       captureRegion: vi.fn(() => Promise.resolve(png.buffer.slice(0))),
     };
-    mountOverlay();
+    const bridge = mountOverlay();
+    zoomOut();
+    const draw = vi.spyOn(bridge, "drawElement").mockResolvedValue(null);
     select(LITERAL);
     await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
 
     await waitFor(() => {
       expect(outside.reveal).toHaveBeenCalledWith("chat-1");
     });
+    expect(draw).toHaveBeenCalledOnce();
     expect(
       outside.capture.current.captureRegion,
     ).toHaveBeenCalledExactlyOnceWith(
@@ -761,33 +845,176 @@ describe("attaching a selected range to a chat", () => {
     expect(useCanvasSelectionStore.getState().capturing).toBe(false);
   });
 
-  it("sends the card without a picture when the window holds no whole pixel of it", async () => {
-    outside.capture.current = {
-      captureRegion: vi.fn(() => Promise.resolve(new ArrayBuffer(0))),
-    };
+  it("sends the card without a picture when there is no drawing and the window holds no whole pixel of it", async () => {
+    const captureRegion = vi.fn(() => Promise.resolve(new ArrayBuffer(0)));
+    outside.capture.current = { captureRegion };
     mountOverlay();
+    zoomOut();
     select(LITERAL);
     await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
 
     await waitFor(() => {
       expect(outside.reveal).toHaveBeenCalledWith("chat-1");
     });
+    expect(captureRegion).toHaveBeenCalledOnce();
     expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(useCanvasSelectionStore.getState().capturing).toBe(false);
+  });
+
+  it.each([
+    [
+      "fails",
+      () => Promise.resolve(null),
+      "The selected region could not be captured. Try again.",
+    ],
+    ["rejects", () => Promise.reject(new Error("no capture")), "no capture"],
+  ])(
+    "says why, and sends no card, when there is no drawing and the photograph %s",
+    async (_name, photograph, message) => {
+      outside.capture.current = { captureRegion: vi.fn(photograph) };
+      mountOverlay();
+      zoomOut();
+      select(LITERAL);
+      await userEvent.click(
+        await screen.findByRole("button", SEND_TO_CHAT_ONE),
+      );
+
+      expect((await screen.findByRole("alert")).textContent).toBe(message);
+      expect(outside.attach).not.toHaveBeenCalled();
+      expect(useCanvasSelectionStore.getState().capturing).toBe(false);
+    },
+  );
+
+  it.each([
+    ["out of view", () => new DOMRect(-2000, 0, 640, 360)],
+    ["in view", () => new DOMRect(0, 0, 320, 180)],
+  ])(
+    "sends the card without a picture at once, asking its page nothing, of an element %s where no window can be photographed",
+    async (_name, place) => {
+      const bridge = mountOverlay();
+      const draw = vi.spyOn(bridge, "drawElement");
+      const frame = stage?.querySelector("iframe");
+      if (!frame) throw new Error("no board is mounted");
+      frame.getBoundingClientRect = place;
+      const sent = Promise.withResolvers<void>();
+      outside.attach.mockImplementation((input) => {
+        sent.resolve();
+        return Promise.resolve(input.record);
+      });
+      select(LITERAL);
+      const send = await screen.findByRole("button", SEND_TO_CHAT_ONE);
+      // No time passes: a send that waited for anything would not arrive.
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+
+      fireEvent.click(send);
+      await act(() => sent.promise);
+
+      expect(draw).not.toHaveBeenCalled();
+      expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
+
+  /** A window that can be photographed, and a list that stays until told. */
+  function holdSendAtTheList() {
+    const png = pngBytesWithHeader(10, 10, 64);
+    const captureRegion = vi.fn(() => Promise.resolve(png.buffer.slice(0)));
+    outside.capture.current = { captureRegion };
+    const exitAnimation = holdListExitAnimation();
+    const bridge = mountOverlay();
+    return {
+      captureRegion,
+      draw: vi.spyOn(bridge, "drawElement"),
+      /** Sends, does `change` while the list is closing, and lets it close. */
+      sendWith: async (change: () => void): Promise<void> => {
+        select(LITERAL);
+        await screen.findByRole("button", SEND_TO_CHAT_ONE);
+        await chooseChatOneFromList();
+        const fading = await screen.findByRole("menu");
+        change();
+        exitAnimation.finish(fading);
+        await waitFor(() => {
+          expect(outside.reveal).toHaveBeenCalledWith("chat-1");
+        });
+      },
+    };
+  }
+
+  it("sends the page's drawing, and photographs nothing, when a new frame takes the board's place while the list closes", async () => {
+    const held = holdSendAtTheList();
+    const drawing = pngBytesWithHeader(11, 10, 64);
+    held.draw.mockResolvedValue(drawingOf(drawing));
+
+    await held.sendWith(() => {
+      const next = boardFrame();
+      stage?.querySelector("iframe")?.replaceWith(next);
+      act(() => registry.update(BOARD_PATH, { frame: next }));
+    });
+
+    expect(held.captureRegion).not.toHaveBeenCalled();
+    expect(held.draw).toHaveBeenCalledOnce();
+    expect(outside.attach.mock.calls[0][0].crop).toEqual(drawing);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("says the picture could not be taken, and sends no card, when the capture fails", async () => {
-    outside.capture.current = {
-      captureRegion: vi.fn(() => Promise.resolve(null)),
-    };
+  it("crops the box as it was clipped at the press, and no wider, when the frame grows while the list closes", async () => {
+    // The frame's edge cuts the element, which is 200 wide from 40.
+    frameWidth = 180;
+    const held = holdSendAtTheList();
+
+    await held.sendWith(() => {
+      frameWidth = 640;
+    });
+
+    expect(held.captureRegion).toHaveBeenCalledExactlyOnceWith({
+      x: 20,
+      y: 80,
+      width: 180,
+      height: 64,
+      edges: "inside",
+    });
+  });
+
+  it("measures the board before what else waited for the list's close can move it", async () => {
+    // The frame ends where the element does: a wider one takes in more round it.
+    frameWidth = 240;
+    const captureRegion = vi.fn(() => Promise.resolve(new ArrayBuffer(0)));
+    outside.capture.current = { captureRegion };
+    const exitAnimation = holdListExitAnimation();
     mountOverlay();
     select(LITERAL);
-    await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    // Asked for its own two frames once the send has asked for its.
+    besideTheSend.onPickerClosed = () => {
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          frameWidth = 640;
+        }),
+      );
+    };
+    await chooseChatOneFromList();
+    const fading = await screen.findByRole("menu");
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
 
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "The selected region could not be captured. Try again.",
-    );
-    expect(outside.attach).not.toHaveBeenCalled();
+    exitAnimation.finish(fading);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+
+    expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
+      x: 20,
+      y: 80,
+      width: 220,
+      height: 64,
+      edges: "inside",
+    });
+    // The other waiter did widen it.
+    expect(frameWidth).toBe(640);
   });
 
   it("does not wait on animation frames the window will never paint while hidden", async () => {
@@ -796,8 +1023,9 @@ describe("attaching a selected range to a chat", () => {
     // chrome hidden until the window came back.
     vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const png = pngBytesWithHeader(10, 10, 64);
     outside.capture.current = {
-      captureRegion: vi.fn(() => Promise.resolve(new Uint8Array([1]).buffer)),
+      captureRegion: vi.fn(() => Promise.resolve(png.buffer.slice(0))),
     };
     mountOverlay();
     select(LITERAL);

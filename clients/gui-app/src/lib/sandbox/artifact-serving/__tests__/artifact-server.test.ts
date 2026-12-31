@@ -1224,6 +1224,66 @@ describe("ArtifactServer.serve — HTML documents", () => {
     );
   });
 
+  it("tells a page which files are the artifact's own, by tree path and size: no page, and none of the outside resolver's", async () => {
+    const rawHtml = new TextEncoder().encode("<p>page</p>");
+    const pageEntry = entry({
+      sha256: "sha-listing-page",
+      byteLength: rawHtml.length,
+      mediaType: "text/html",
+    });
+    const resolveOutsideReference = vi.fn(() =>
+      entry({
+        sha256: "sha-beside",
+        byteLength: rawHtml.length,
+        mediaType: "image/png",
+      }),
+    );
+    const server = new ArtifactServer({
+      treePath: "parent/report",
+      manifest: {
+        files: {
+          "index.html": pageEntry,
+          "more.htm": entry({}),
+          // A page by its media type alone.
+          notes: entry({ mediaType: "text/html; charset=utf-8" }),
+          "assets/logo.png": entry({ byteLength: 7, mediaType: "image/png" }),
+          "styles.css": entry({ byteLength: 3, mediaType: "text/css" }),
+        },
+      },
+      readSpan: spanOf(rawHtml, pageEntry.mediaType),
+      // A board's page carries the list.
+      document: { ...DOCUMENT_OPTIONS, canvas: true },
+      resolveOutsideReference,
+    });
+    // Another artifact's file, which the page can show.
+    await server.serve({
+      path: "parent/other/beside.png",
+      offset: 0,
+      length: FOUR_MIB,
+      signal: signal(),
+    });
+    expect(resolveOutsideReference).toHaveBeenCalled();
+
+    const result = await server.serve({
+      path: "parent/report/index.html",
+      offset: 0,
+      length: FOUR_MIB,
+      signal: signal(),
+    });
+
+    if (result.kind !== "bytes") throw new Error("the page was not served");
+    expect(new TextDecoder().decode(result.bytes)).toBe(
+      buildArtifactDocument("<p>page</p>", {
+        ...composedWith("/parent/report/"),
+        canvas: true,
+        artifactFiles: {
+          "/parent/report/assets/logo.png": 7,
+          "/parent/report/styles.css": 3,
+        },
+      }),
+    );
+  });
+
   it("slices a composed document across multiple requests and reassembles it exactly, reading the source only once", async () => {
     const rawHtml = new TextEncoder().encode("<p>hello artifact world</p>");
     const e = htmlEntry(rawHtml, {});

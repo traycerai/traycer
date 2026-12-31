@@ -451,6 +451,21 @@ export class ArtifactServer {
     return [...new Set(folders)];
   }
 
+  /**
+   * The files a page can show, which stay as they are while it is mounted: a
+   * change to one mounts it anew. A file of another artifact is not among them.
+   */
+  private files(): Record<string, number> {
+    return Object.fromEntries(
+      Object.entries(this.manifest.files)
+        .filter(([path, entry]) => !isDocument(path, entry))
+        .map(([path, entry]) => [
+          `/${this.treePrefix}${path}`,
+          entry.byteLength,
+        ]),
+    );
+  }
+
   private missingPage(offset: number, length: number): ArtifactServeResult {
     // Every missing page shares one stand-in, so it is composed once.
     this.missingPageBytes ??= new TextEncoder().encode(
@@ -615,6 +630,7 @@ export class ArtifactServer {
           buildArtifactDocument(new TextDecoder().decode(bytes), {
             ...this.options.document,
             artifactPageFolders: this.pageFolders(),
+            artifactFiles: this.files(),
           }),
         ),
       };

@@ -24,6 +24,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { expectFocusRingInset } from "@/components/ui/__tests__/dialog-scroll-layout-assertions";
 import { CanvasArtifactEditor } from "../canvas-artifact-editor";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
+import { CANVAS_STRETCHED_ATTRIBUTE } from "../canvas-wheel";
 import type { CanvasFrameEvents } from "../canvas-frame";
 import type { CanvasCommentView } from "../canvas-frame-registry";
 import type { CanvasFlowNode } from "../canvas-node-context";
@@ -1196,6 +1197,75 @@ describe("CanvasArtifactEditor resize", () => {
       y: 0,
       w: 1280,
       h: 800,
+    });
+  });
+});
+
+describe("where the editor says the things of the page on show are", () => {
+  const boardId = `board:${HOME}`;
+  const noteId = "note:note-1";
+
+  /** Mounts the editor, and answers with a read of its places as of then. */
+  function mountForPlaces() {
+    const onCanvasView = vi.fn<(view: CanvasCommentView | null) => void>();
+    mountEditorWithEvents(canvasFrameEvents({ onCanvasView }));
+    return () => {
+      const view = onCanvasView.mock.lastCall?.[0];
+      if (!view || view.page === null) throw new Error("no canvas is on show");
+      const { boards, notes } = view.placedOn(view.page);
+      return {
+        board: boards.get(HOME)?.frame,
+        note: notes.get("note-1")?.frame,
+      };
+    };
+  }
+
+  it("is where a drag has them while it lasts", () => {
+    const places = mountForPlaces();
+
+    streamChanges([
+      {
+        type: "position",
+        id: boardId,
+        position: { x: 300, y: 40 },
+        dragging: true,
+      },
+      {
+        type: "position",
+        id: noteId,
+        position: { x: 130, y: 260 },
+        dragging: true,
+      },
+    ]);
+
+    expect(places()).toMatchObject({
+      board: { x: 300, y: 40 },
+      note: { x: 130, y: 260 },
+    });
+  });
+
+  it("is where a resize has them while it lasts", () => {
+    const places = mountForPlaces();
+
+    streamChanges(
+      [
+        { id: boardId, x: 80, y: 50, width: 1000, height: 700 },
+        { id: noteId, x: 90, y: 190, width: 300, height: 240 },
+      ].flatMap(({ id, x, y, width, height }) => [
+        { type: "position" as const, id, position: { x, y } },
+        {
+          type: "dimensions" as const,
+          id,
+          resizing: true,
+          setAttributes: true,
+          dimensions: { width, height },
+        },
+      ]),
+    );
+
+    expect(places()).toEqual({
+      board: { x: 80, y: 50, w: 1000, h: 700 },
+      note: { x: 90, y: 190, w: 300, h: 240 },
     });
   });
 });
@@ -3176,6 +3246,63 @@ describe("CanvasArtifactEditor zoom gestures", () => {
     vi.advanceTimersByTime(200);
 
     expect(flow.setViewport).not.toHaveBeenCalled();
+  });
+
+  /** Whether each of the zoom layers is marked as stretched. */
+  function stretched(): boolean[] {
+    return [pane(), overlayLayer()].map((layer) =>
+      layer.hasAttribute(CANVAS_STRETCHED_ATTRIBUTE),
+    );
+  }
+  /** The next frame, and what waits for it. */
+  async function presented(): Promise<void> {
+    frame();
+    await act(() => Promise.resolve());
+  }
+  /** Zooms, and lets the layers go: the redraw is 120ms after the wheel. */
+  function zoomAndLetGo(): void {
+    fireEvent.wheel(pane(), ZOOM_IN);
+    frame();
+    wait(103);
+    wait(1);
+    expect(pane().style.transform).toBe("");
+  }
+
+  it("marks its layers as stretched from the first stretched frame until two frames after they let go", async () => {
+    mountEditor();
+    fireEvent.wheel(pane(), ZOOM_IN);
+    frame();
+    expect(stretched()).toEqual([true, true]);
+
+    wait(103);
+    wait(1);
+    // They let go here, and the stretched pixels are still on the screen.
+    expect(pane().style.transform).toBe("");
+    expect(stretched()).toEqual([true, true]);
+    await presented();
+    expect(stretched()).toEqual([true, true]);
+    await presented();
+    expect(stretched()).toEqual([false, false]);
+  });
+
+  it("keeps the mark for a zoom that begins before the last stretch has left the screen", async () => {
+    mountEditor();
+    zoomAndLetGo();
+    await presented();
+
+    fireEvent.wheel(pane(), ZOOM_IN);
+    // Its first stretched frame, in which the wait for the last one ends.
+    await presented();
+
+    expect(stretched()).toEqual([true, true]);
+  });
+
+  it("marks no layer for a pan", () => {
+    mountEditor();
+    fireEvent.wheel(pane(), { deltaX: 40, deltaY: 20 });
+    frame();
+
+    expect(stretched()).toEqual([false, false]);
   });
 });
 

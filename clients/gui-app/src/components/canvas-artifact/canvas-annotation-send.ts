@@ -17,6 +17,7 @@ import {
   captureCanvasRegionWithoutChrome,
   type PhotographGuard,
 } from "./canvas-annotation-attach";
+import type { CanvasElementDrawing } from "./canvas-element-drawing";
 import type { CanvasSelection } from "./canvas-selection-store";
 
 /**
@@ -73,6 +74,8 @@ export interface CanvasAnnotationCapture {
   readonly guard: PhotographGuard | null;
   /** Resolves once the caller's picker has left the screen. */
   readonly awaitPickerClosed: () => Promise<void>;
+  /** Tried before a photograph that would not show the element well. */
+  readonly drawing: CanvasElementDrawing;
 }
 
 /**
@@ -80,21 +83,38 @@ export interface CanvasAnnotationCapture {
  * `null` where there is nothing to capture (no region, or no window bridge).
  * The picture is taken only once the caller's picker has left the screen and
  * with the selection chrome hidden, so neither ends up in the card.
+ *
+ * An element that would not show well is drawn meanwhile. A refused drawing
+ * changes nothing for the photograph but when it is taken. One that would show
+ * well is drawn only if no photograph comes of it, as when it has moved in its
+ * page since it was picked. A phone and a browser draw none either: they can show
+ * a page as no drawing is checked for, such as with larger text.
  */
 export async function captureCanvasAnnotationCrop(
   capture: CanvasAnnotationCapture,
 ): Promise<ImageBytes | null> {
   const bridge = canvasWindowCaptureBridge();
+  const drawing =
+    bridge === null || capture.drawing.showsWell()
+      ? null
+      : capture.drawing.draw();
   // Whether there is anything on screen to photograph is decided now; the
   // rectangle itself is measured again right before the capture.
-  if (bridge === null || capture.captureRect() === null) return null;
+  if (bridge === null || capture.captureRect() === null) return drawing;
   await capture.awaitPickerClosed();
+  // Not awaited where there is none: that gives up the turn too, and the board
+  // could move before its place is measured.
+  if (drawing !== null) {
+    const drawn = await drawing;
+    if (drawn !== null) return drawn;
+  }
   const crop = await captureCanvasRegionWithoutChrome(
     bridge,
     capture.captureRect,
     capture.guard,
   );
-  return crop === null ? null : new Uint8Array(crop);
+  if (crop !== null) return new Uint8Array(crop);
+  return drawing === null ? capture.drawing.draw() : null;
 }
 
 /**

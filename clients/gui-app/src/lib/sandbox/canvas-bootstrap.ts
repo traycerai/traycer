@@ -8,6 +8,7 @@ import {
 } from "@traycer/html-source";
 import {
   CANVAS_LIST_SELECTOR_MAX_CHARS,
+  CANVAS_PICTURE,
   CANVAS_SCROLLED_LISTS_MAX,
   CANVAS_SCROLLED_LISTS_MAX_BYTES,
   CANVAS_STYLE_PROPERTIES,
@@ -19,6 +20,7 @@ import type {
   CanvasPageError,
   CanvasTextSnapshot,
 } from "./canvas-bridge";
+import { drawElement, type DrawnElement } from "./draw-element";
 
 export interface CanvasBootstrapConfig {
   readonly nonce: string;
@@ -29,16 +31,25 @@ export interface CanvasBootstrapConfig {
   readonly canvasLinks?: "native";
   readonly pageTextRules: PageTextRules;
   readonly readPageMaxChars: number;
+  readonly picture: typeof CANVAS_PICTURE;
+  readonly artifactFiles: Readonly<Record<string, number>>;
+  /** Whether the page's own text makes a closed shadow: no script is told. */
+  readonly hasClosedShadow: boolean;
 }
+/** What the script takes from other modules, serialized along with it. */
+const GIVEN_FUNCTIONS = {
+  textPiecesIn,
+  joinText,
+  textDigest,
+  drawElement,
+};
 /**
- * Serialized into canvas documents only, with the three functions it is given.
+ * Serialized into canvas documents only, with the functions it is given.
  * Keep every other runtime helper inside.
  */
 export function canvasBootstrap(
   config: CanvasBootstrapConfig,
-  readText: typeof textPiecesIn,
-  join: typeof joinText,
-  digestOf: typeof textDigest,
+  given: typeof GIVEN_FUNCTIONS,
 ): void {
   document.currentScript?.remove();
   const host = window.parent;
@@ -57,6 +68,43 @@ export function canvasBootstrap(
   let hasTextTarget = false;
   const record = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
+  // What the page's scripts make that no script can ask for later. A drawing
+  // would miss it: a property of their own, and a closed shadow. The page gets
+  // what it called for, whatever it named its own things: all that is used here
+  // is the browser's, and is taken before a script of the page can change it.
+  let hasUnseen = config.hasClosedShadow;
+  const { apply } = Reflect;
+  const noteCalls = (
+    owner: object,
+    name: string,
+    isUnseen: (made: unknown) => boolean,
+  ): void => {
+    const call: unknown = Reflect.get(owner, name);
+    if (typeof call !== "function") return;
+    const noted = new Proxy(call, {
+      apply: (target, self, args: unknown[]): unknown => {
+        const made: unknown = apply(target, self, args);
+        try {
+          hasUnseen ||= isUnseen(made);
+        } catch {
+          // The page has its answer, whatever comes of looking at it.
+          hasUnseen = true;
+        }
+        return made;
+      },
+    });
+    Reflect.set(owner, name, noted);
+  };
+  noteCalls(CSS, "registerProperty", () => true);
+  const modeOf = Object.getOwnPropertyDescriptor(ShadowRoot.prototype, "mode");
+  const readMode: unknown = Reflect.get(modeOf ?? {}, "get");
+  noteCalls(
+    Element.prototype,
+    "attachShadow",
+    (shadow) =>
+      typeof readMode !== "function" ||
+      apply(readMode, shadow, []) === "closed",
+  );
   const notify = (method: string, params: Record<string, unknown>): void => {
     if (ready)
       host.postMessage(
@@ -272,6 +320,18 @@ export function canvasBootstrap(
     }
     return null;
   };
+  // An element by a name of its own, which starts with that of this document.
+  const documentName = `${crypto.getRandomValues(new Uint32Array(4)).join("-")}:`;
+  const nodeNames = new WeakMap<Element, string>();
+  const namedNodes = new Map<string, WeakRef<Element>>();
+  const nameOf = (element: Element): string => {
+    const known = nodeNames.get(element);
+    if (known !== undefined) return known;
+    const name = `${documentName}${String(namedNodes.size)}`;
+    nodeNames.set(element, name);
+    namedNodes.set(name, new WeakRef(element));
+    return name;
+  };
   const capture = (element: Element): CanvasElement => {
     const rawMarker = element.getAttribute("data-traycer-pos");
     const number =
@@ -289,6 +349,7 @@ export function canvasBootstrap(
       element.getAttribute("alt") ||
       element.getAttribute("title");
     return {
+      node: nameOf(element),
       marker,
       tid: element.getAttribute("data-tid")?.slice(0, 300) ?? null,
       tagName: element.tagName.toLowerCase().slice(0, 40),
@@ -331,6 +392,18 @@ export function canvasBootstrap(
       // A selector cut at its longest length can be no selector any more.
       return null;
     }
+  };
+  /**
+   * An element that was picked. In the document of the pick only the node itself
+   * counts: whatever names or describes it can fit another by now. In one loaded
+   * anew it goes by what names it in the file.
+   */
+  const locatePicked = (params: Record<string, unknown>): Element | null => {
+    const { node, marker, tid } = params;
+    if (typeof node !== "string" || !node.startsWith(documentName))
+      return locate({ marker, tid });
+    // One taken out of the page is not drawn, wherever it is now.
+    return namedNodes.get(node)?.deref() ?? null;
   };
   const textSnapshot = (element: Element): CanvasTextSnapshot | null => {
     const content = element.textContent;
@@ -476,8 +549,8 @@ export function canvasBootstrap(
       });
     }
     if (shownText !== null) return shownText;
-    const page = join(
-      readText(document, config.pageTextRules),
+    const page = given.joinText(
+      given.textPiecesIn(document, config.pageTextRules),
       config.readPageMaxChars,
     );
     const nodes = Array.from(page.starts.keys(), ({ node }) => node);
@@ -547,7 +620,8 @@ export function canvasBootstrap(
       return null;
     const key = `${String(textStart)}:${String(length)}`;
     const shownDigest =
-      digests.get(key) ?? digestOf(text.slice(textStart, textStart + length));
+      digests.get(key) ??
+      given.textDigest(text.slice(textStart, textStart + length));
     digests.set(key, shownDigest);
     if (shownDigest !== digest) return null;
     const placeAt = (offset: number): { node: Text; at: number } => {
@@ -1311,9 +1385,80 @@ export function canvasBootstrap(
     // Its scroll event can come after the next question.
     scrolledLists.add(list);
   };
+  const POLICY = 'meta[http-equiv="content-security-policy" i]';
+  const appPolicies = document.querySelectorAll(POLICY).length;
+  /** `null` for a file that is not the artifact's, or that the page can refuse. */
+  const sizeOfOwnFile = (address: string): number | null => {
+    if (document.querySelectorAll(POLICY).length > appPolicies) return null;
+    const { protocol, host, pathname } = new URL(address);
+    if (protocol !== location.protocol || host !== location.host) return null;
+    // Where the host does not name the mount, the path begins with it.
+    const mount = host.includes("--")
+      ? ""
+      : (/^\/m\/[a-z0-9]+(?=\/)/.exec(location.pathname)?.[0] ?? "");
+    const path = decodeURIComponent(pathname);
+    const file = path.slice(mount.length);
+    return path.startsWith(mount) && Object.hasOwn(config.artifactFiles, file)
+      ? config.artifactFiles[file]
+      : null;
+  };
+  const drawPicture = async (
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> => {
+    const { tagName, backdrop, colorScheme } = params;
+    const element = locatePicked(params);
+    if (
+      element === null ||
+      element.tagName.toLowerCase() !== tagName ||
+      typeof backdrop !== "string" ||
+      (colorScheme !== "light" && colorScheme !== "dark")
+    )
+      return { picture: null };
+    const { maxChars, timeoutMs, mostParts, margin, ...size } = config.picture;
+    if (hasUnseen || document.querySelectorAll("*").length > mostParts)
+      return { picture: null };
+    const timeLimit = AbortSignal.timeout(timeoutMs);
+    // One that is too heavy for a drawing is so for the next, and long to read.
+    const heavyCanvases = new Set<HTMLCanvasElement>();
+    const fileOfCanvas = (canvas: HTMLCanvasElement): string | null => {
+      if (heavyCanvases.has(canvas)) return null;
+      const file = canvas.toDataURL();
+      if (file.length > size.mostBytes) heavyCanvases.add(canvas);
+      return file;
+    };
+    const drawWithin = async (around: number): Promise<DrawnElement | null> => {
+      const attempt = new AbortController();
+      try {
+        const drawn = await given.drawElement(element, {
+          ...size,
+          isDrawn,
+          sizeOfOwnFile,
+          fileOfCanvas,
+          backdrop,
+          colorScheme,
+          signal: AbortSignal.any([timeLimit, attempt.signal]),
+          margin: around,
+        });
+        // The page can make such a thing while its files are read.
+        return hasUnseen ? null : drawn;
+      } catch {
+        return null;
+      } finally {
+        // Files still on their way would keep those of the next one waiting.
+        attempt.abort();
+      }
+    };
+    // What cannot be drawn can be beside the element, not in it.
+    const drawn = (await drawWithin(margin)) ?? (await drawWithin(0));
+    return drawn === null || drawn.picture.length > maxChars
+      ? { picture: null }
+      : { ...drawn };
+  };
   const handlers: Record<
     string,
-    (params: Record<string, unknown>) => Record<string, unknown> | null
+    (
+      params: Record<string, unknown>,
+    ) => Record<string, unknown> | Promise<Record<string, unknown>> | null
   > = {
     "traycer/canvas/hit-test": hitTest,
     "traycer/canvas/select-text-range": (params) => {
@@ -1331,6 +1476,7 @@ export function canvasBootstrap(
     "traycer/canvas/text-range-rect": textRangeRect,
     "traycer/canvas/passage-box": passageBox,
     "traycer/canvas/element-box": placeOf,
+    "traycer/canvas/draw-element": drawPicture,
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/keep-element-in-view": keepElementInView,
     "traycer/canvas/stamp-tid": stampTid,
@@ -1361,7 +1507,7 @@ export function canvasBootstrap(
   const answer = (
     method: unknown,
     params: Record<string, unknown>,
-  ): Record<string, unknown> | null =>
+  ): Record<string, unknown> | Promise<Record<string, unknown>> | null =>
     typeof method === "string" && Object.hasOwn(handlers, method)
       ? handlers[method](params)
       : null;
@@ -1378,8 +1524,7 @@ export function canvasBootstrap(
     // It wants no answer, and comes without an id for one.
     if (data.method === "traycer/canvas/stop-watching-sight") watchSight(null);
     if (typeof data.id !== "string" && typeof data.id !== "number") return;
-    const result = answer(data.method, data.params);
-    if (result !== null)
+    const post = (result: Record<string, unknown>): void =>
       host.postMessage(
         {
           jsonrpc: "2.0",
@@ -1388,6 +1533,9 @@ export function canvasBootstrap(
         },
         "*",
       );
+    const result = answer(data.method, data.params);
+    if (result instanceof Promise) void result.then(post);
+    else if (result !== null) post(result);
   });
   // The zoom script's scrollbar thumbs sit in their own root on a page; they
   // stay draggable, and are not part of the page, while the reader comments.
@@ -1939,20 +2087,33 @@ const PRELUDE_LIMITS = {
   listSelectorMaxChars: CANVAS_LIST_SELECTOR_MAX_CHARS,
   pageTextRules: PAGE_TEXT_RULES,
   readPageMaxChars: SEARCHED_PAGE_MAX_CHARS,
+  picture: CANVAS_PICTURE,
 } as const;
 
 /** Only the artifact composer imports this; the ordinary loader stays small. */
-export function buildCanvasPrelude(nonce: string): string {
+export function buildCanvasPrelude(
+  nonce: string,
+  artifactFiles: Readonly<Record<string, number>>,
+  hasClosedShadow: boolean,
+): string {
   return renderCanvasPrelude({
     nonce,
+    artifactFiles,
+    hasClosedShadow,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
   });
 }
 
-export function buildHtmlSelectionPrelude(nonce: string): string {
+export function buildHtmlSelectionPrelude(
+  nonce: string,
+  artifactFiles: Readonly<Record<string, number>>,
+  hasClosedShadow: boolean,
+): string {
   return renderCanvasPrelude({
     nonce,
+    artifactFiles,
+    hasClosedShadow,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
     canvasLinks: "native",
@@ -1964,6 +2125,8 @@ function renderCanvasPrelude(config: CanvasBootstrapConfig): string {
     .replace(/</g, "\\u003c")
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
-  const given = [textPiecesIn, joinText, textDigest].map(String).join(",");
-  return `<script>(${canvasBootstrap.toString()})(${json},${given});</script>`;
+  const given = Object.entries(GIVEN_FUNCTIONS)
+    .map(([name, source]) => `${name}:${source.toString()}`)
+    .join(",");
+  return `<script>(${canvasBootstrap.toString()})(${json},{${given}});</script>`;
 }

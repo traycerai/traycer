@@ -6,6 +6,8 @@ export interface CanvasBox {
   readonly height: number;
 }
 export interface CanvasElement {
+  /** The node itself, by a name that only its document knows. */
+  readonly node: string;
   readonly marker: number | null;
   readonly tid: string | null;
   readonly tagName: string;
@@ -47,6 +49,17 @@ export type CanvasElementName =
 export type CanvasElementLocator =
   | CanvasElementName
   | { readonly selector: string };
+/** What the app asks an element's page for it by, once it was picked. */
+export interface CanvasPick {
+  /** The only thing that counts in the document that it was picked in. */
+  readonly node: string;
+  /**
+   * What names it in its page's file, for the page loaded anew. `null` where
+   * that can be another element by now, as a selector always can.
+   */
+  readonly inFile: CanvasElementName | null;
+  readonly tagName: string;
+}
 export type CanvasMode = "edit" | "play";
 
 /**
@@ -112,6 +125,30 @@ export const CANVAS_STYLE_PROPERTIES = [
   "transform",
   "cursor",
 ] as const;
+
+/** How a page draws the picture of an element that a person sends to a bot. */
+export const CANVAS_PICTURE = {
+  /** The page around the element that is in its picture. */
+  margin: 20,
+  scale: 2,
+  /**
+   * The most a message's picture may be, across and in its base64: past either
+   * the app would have to make it anew (`PREPARED_IMAGE_POLICY`).
+   */
+  longestEdge: 2000,
+  maxChars: 5_000_000,
+  /** The page's text and files in it: more could not be drawn in time. */
+  mostBytes: 1_500_000,
+  /**
+   * In all of its canvases, whose files are made while the page waits. A chart
+   * of 1200 by 600 on a screen of two pixels to one has as many.
+   */
+  mostCanvasPixels: 2400 * 1200,
+  /** How long the page works on it, and the app waits for it. */
+  timeoutMs: 500,
+  /** A page of more elements could not be done in time, and is not begun. */
+  mostParts: 5_000,
+} as const;
 
 export function canvasRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -263,6 +300,7 @@ function parseCanvasMarkup(
 export function parseCanvasElement(value: unknown): CanvasElement | null {
   if (!canvasRecord(value)) return null;
   const {
+    node,
     marker,
     tid,
     tagName,
@@ -278,6 +316,7 @@ export function parseCanvasElement(value: unknown): CanvasElement | null {
   const box = parseCanvasBox(value.box);
   const styles = parseStyles(computedStyles);
   if (
+    !text(node, 100) ||
     (marker !== null && !offset(marker)) ||
     !nullableText(tid, 300) ||
     !text(tagName, 40) ||
@@ -293,6 +332,7 @@ export function parseCanvasElement(value: unknown): CanvasElement | null {
   )
     return null;
   return {
+    node,
     marker,
     tid,
     tagName,

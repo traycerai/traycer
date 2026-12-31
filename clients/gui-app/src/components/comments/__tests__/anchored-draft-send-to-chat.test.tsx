@@ -18,6 +18,7 @@ import {
   onTestFinished,
   vi,
   type Mock,
+  type MockInstance,
 } from "vitest";
 import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
@@ -55,15 +56,24 @@ import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-co
 import type { AnchoredDraftSendToChatSurface } from "@/components/comments/anchored-draft-send-to-chat";
 import { CanvasSelectionAction } from "@/components/canvas-artifact/canvas-annotation-action";
 import type { PhotographGuard } from "@/components/canvas-artifact/canvas-annotation-attach";
+import {
+  drawPickedElement,
+  NO_DRAWING,
+} from "@/components/canvas-artifact/canvas-element-drawing";
+import type { DrawnElement } from "@/lib/sandbox/draw-element";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import {
   BOARD_PATH,
+  besideTheSend,
   disposeBridges,
   pendingSaves,
   quotedSelection,
   realBridge,
+  registryServing,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
+import { pngBytesWithHeader } from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
 import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import {
@@ -102,6 +112,11 @@ vi.mock("@/components/canvas-artifact/use-artboard-edit", async () =>
   (
     await import("@/components/canvas-artifact/__tests__/canvas-edit-test-support")
   ).artboardEditModule(),
+);
+vi.mock("@/components/task-bots/use-send-to-menu-closed", async () =>
+  (
+    await import("@/components/canvas-artifact/__tests__/canvas-edit-test-support")
+  ).sendToMenuClosedModule(),
 );
 vi.mock("@/components/ui/agent-spinning-dots", () => ({
   AgentSpinningDots: () => <span data-testid="spinner" />,
@@ -162,9 +177,10 @@ const NOTHING_IN_THE_WAY: PhotographGuard = {
 /** A surface whose board is not on screen, so nothing is photographed. */
 const SURFACE = {
   scope: SCOPE,
-  frameFor: () => null,
+  frameFor: (path: string) => new CanvasFrameRegistry().get(path).frame,
   guardOf: () => NOTHING_IN_THE_WAY,
   authorityFor: () => null,
+  draw: () => Promise.resolve(null),
 };
 
 /** A board's frame that shows all of its page. */
@@ -435,6 +451,7 @@ beforeEach(() => {
     .mockImplementation((input) => Promise.resolve(input.record));
   reveal.mockReset();
   onClosed.mockReset();
+  besideTheSend.onPickerClosed = () => undefined;
   outside.captureBridge = null;
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useComposerDraftStore.setState({ drafts: {} });
@@ -457,6 +474,7 @@ afterEach(() => {
   useNewConversationModalOpenStore.setState({ request: null });
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   cleanup();
   disposeBridges();
   coolAllEpics();
@@ -961,6 +979,179 @@ describe("the comment draft box's Send to", () => {
   });
 });
 
+interface Desktop {
+  readonly captureRegion: Mock<() => Promise<ArrayBuffer>>;
+  readonly draw: MockInstance<SandboxBridgeHost["drawElement"]>;
+  readonly drawing: PromiseWithResolvers<DrawnElement | null>;
+  /** Where the board's left edge is in the window, and at what zoom. */
+  readonly showAt: (x: number, scale: number) => void;
+  readonly resize: (width: number) => void;
+  readonly laterBoard: HTMLElement;
+  readonly surface: AnchoredDraftSendToChatSurface;
+}
+
+/**
+ * A desktop with the draft's board mounted, a later board over part of it, and
+ * a page whose drawing a test settles. The element is at (40, 100), 200 by 24,
+ * on a board of 640 by 360.
+ */
+function desktop(): Desktop {
+  const canvas = document.createElement("div");
+  const [own, later] = [0, 1].map((order) => {
+    const node = document.createElement("div");
+    node.className = "react-flow__node-board";
+    node.style.zIndex = String(order);
+    canvas.append(node);
+    return node;
+  });
+  later.getBoundingClientRect = () => new DOMRect(0, 0, 320, 360);
+  const frame = document.createElement("iframe");
+  own.append(frame);
+  document.body.append(canvas);
+  onTestFinished(() => canvas.remove());
+  let shown = { x: 0, scale: 1 };
+  let width = 640;
+  Object.defineProperty(frame, "clientWidth", { get: () => width });
+  Object.defineProperty(frame, "clientHeight", { value: 360 });
+  frame.getBoundingClientRect = () =>
+    new DOMRect(shown.x, 0, width * shown.scale, 360 * shown.scale);
+  const captureRegion = vi.fn(() =>
+    Promise.resolve(pngBytesWithHeader(10, 10, 64).buffer),
+  );
+  outside.captureBridge = { captureRegion };
+  const bridge = realBridge();
+  const drawing = Promise.withResolvers<DrawnElement | null>();
+  const draw = vi.spyOn(bridge, "drawElement").mockReturnValue(drawing.promise);
+  const registry = registryServing(bridge, "sha-served");
+  registry.update(BOARD_PATH, { frame });
+  return {
+    captureRegion,
+    draw,
+    drawing,
+    showAt: (x, scale) => {
+      shown = { x, scale };
+    },
+    resize: (to) => {
+      width = to;
+    },
+    laterBoard: later,
+    surface: {
+      scope: SCOPE,
+      frameFor: (path) => registry.get(path).frame,
+      guardOf: () => NOTHING_IN_THE_WAY,
+      authorityFor: () => null,
+      draw: (selection) => drawPickedElement(registry, selection),
+    },
+  };
+}
+
+describe("the comment draft box's Send to, where the window can be photographed", () => {
+  /** Sends, moves the board while the drawing is pending, and has it refused. */
+  async function sendAndMove(desk: Desktop, move: () => void): Promise<void> {
+    storeDraft({});
+    renderPopover(desk.surface, null);
+    await userEvent.click(sendButton());
+    await waitFor(() => {
+      expect(desk.draw).toHaveBeenCalledOnce();
+    });
+    move();
+    desk.drawing.resolve(null);
+    await waitFor(() => {
+      expect(reveal).toHaveBeenCalledWith("chat-1");
+    });
+  }
+
+  it("photographs nothing of an element that was out of the pane at the press, though it is panned back behind another board while its drawing is pending", async () => {
+    const shown = desktop();
+    shown.showAt(-2000, 1);
+
+    await sendAndMove(shown, () => shown.showAt(0, 1));
+
+    expect(shown.captureRegion).not.toHaveBeenCalled();
+    expect(attach.mock.calls[0][0].crop).toBeNull();
+  });
+
+  it("photographs an element that was in the pane and did not show well, where it is at the capture, when its page draws nothing", async () => {
+    const shown = desktop();
+    shown.showAt(0, 0.5);
+
+    await sendAndMove(shown, () => shown.showAt(100, 0.5));
+
+    expect(shown.captureRegion).toHaveBeenCalledExactlyOnceWith({
+      x: 110,
+      y: 40,
+      width: 120,
+      height: 32,
+      edges: "inside",
+    });
+  });
+
+  it("measures the board before what else waited for the list's close can move it", async () => {
+    const desk = desktop();
+    // Nothing over the element, and the frame ends where it does.
+    desk.laterBoard.getBoundingClientRect = () => new DOMRect();
+    desk.resize(240);
+    storeDraft({});
+    renderPopover(desk.surface, null);
+    openList();
+    const row = await screen.findByRole("menuitem", { name: /Chat one/ });
+    // Asked for its own two frames once the send has asked for its.
+    const widened = vi.fn(() => desk.resize(640));
+    besideTheSend.onPickerClosed = () => {
+      requestAnimationFrame(() => requestAnimationFrame(widened));
+    };
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+
+    pickRow(row);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+
+    expect(desk.captureRegion).toHaveBeenCalledExactlyOnceWith({
+      x: 20,
+      y: 80,
+      width: 220,
+      height: 64,
+      edges: "inside",
+    });
+    expect(widened).toHaveBeenCalledOnce();
+  });
+});
+
+describe("the comment draft box's Send to, where no window can be photographed", () => {
+  it.each([
+    ["out of view", -2000, 1],
+    ["in view", 0, 0.5],
+  ])(
+    "sends the card without a picture at once, asking its page nothing, of an element %s",
+    async (_name, x, scale) => {
+      const desk = desktop();
+      desk.showAt(x, scale);
+      // As in a browser or on a phone.
+      outside.captureBridge = null;
+      const sent = Promise.withResolvers<void>();
+      attach.mockImplementation((input) => {
+        sent.resolve();
+        return Promise.resolve(input.record);
+      });
+      storeDraft({});
+      renderPopover(desk.surface, null);
+      // No time passes: a send that waited for anything would not arrive.
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+
+      fireEvent.click(sendButton());
+      await act(() => sent.promise);
+
+      expect(desk.draw).not.toHaveBeenCalled();
+      expect(attach.mock.calls[0][0].crop).toBeNull();
+    },
+  );
+});
+
 describe("the selection bar's Send to", () => {
   it("photographs nothing, and leaves the outline, when its element does not show at the press", async () => {
     const captureRegion = vi.fn();
@@ -990,6 +1181,7 @@ describe("the selection bar's Send to", () => {
               marker: 0,
             })}
             captureRect={captureRect}
+            drawing={NO_DRAWING}
             authority={() => null}
           />
         </QueryClientProvider>

@@ -31,6 +31,7 @@ import {
   CanvasCommentsControl,
 } from "./canvas-comments";
 import { useHtmlCommentedSurface } from "./canvas-commented-surface";
+import { drawPickedElement, NO_DRAWING } from "./canvas-element-drawing";
 import { commentedElementGuard } from "./commented-element-now";
 import { commentedOnPage, useCommentedInPage } from "./commented-in-page";
 import { CanvasCommentedSpotProvider } from "./canvas-commented-spot-provider";
@@ -748,6 +749,7 @@ export function CanvasSelectionProvider(
             guardOf: (draft) => commentedElementGuard(registry, draft),
             authorityFor: (path) =>
               canvasSourceAuthority(registry.get(path).source),
+            draw: (selection) => drawPickedElement(registry, selection),
           }}
         />
       ),
@@ -1127,6 +1129,7 @@ export function CanvasSelectionProvider(
                 key={`${errorAttachment.path}:${errorAttachment.error.message}:${errorAttachment.error.stack}`}
                 scope={scope}
                 captureRect={() => null}
+                drawing={NO_DRAWING}
                 record={() => ({
                   kind: "browser-annotation",
                   annotationId: crypto.randomUUID(),

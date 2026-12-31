@@ -191,6 +191,24 @@ export function arrowReach(ends: LineEnds, headLength: number): LineEnds {
   const share = headLength / length;
   return { ...ends, x1: x2 - (x2 - x1) * share, y1: y2 - (y2 - y1) * share };
 }
+/**
+ * An arrow's head, in widths of its line, and pointing right: how wide it is,
+ * and how far behind the arrow's end it starts. Its tip goes past that end.
+ */
+export const ARROW_HEAD = { path: "M0,0 L0,6 L9,3 z", width: 6, length: 8 };
+/** A frame's outline, in the drawing of its box. */
+export function rectOutline(
+  note: CanvasNote,
+): Record<"x" | "y" | "width" | "height" | "rx", number> {
+  const { width, height } = noteDimensions(note);
+  return {
+    x: 1,
+    y: 1,
+    width: Math.max(1, width - 2),
+    height: Math.max(1, height - 2),
+    rx: 4,
+  };
+}
 /** An oval's curve, in the drawing of its box. */
 export function ovalCurve(note: CanvasNote): {
   cx: number;

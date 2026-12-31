@@ -10,7 +10,11 @@ function htmlViewerBootstrap(): void {
   let fadeTimer = 0;
   let dragging = false;
   let hovering = false;
-  let overlay: HTMLElement | null = null;
+  // Made before a script of the page runs, or one of the app that notes who makes
+  // a closed shadow.
+  const overlay = document.createElement("div");
+  overlay.setAttribute("data-traycer-html-scrollbars", "");
+  const shadow = overlay.attachShadow({ mode: "closed" });
   let vertical: HTMLButtonElement | null = null;
   let horizontal: HTMLButtonElement | null = null;
 
@@ -27,11 +31,11 @@ function htmlViewerBootstrap(): void {
     );
   };
   const showScrollbars = (): void => {
-    overlay?.setAttribute("data-active", "");
+    overlay.setAttribute("data-active", "");
     window.clearTimeout(fadeTimer);
     fadeTimer = window.setTimeout(() => {
       if (dragging || hovering) return;
-      overlay?.removeAttribute("data-active");
+      overlay.removeAttribute("data-active");
     }, 1000);
   };
   // The vertical track starts below the space the page keeps for the app's
@@ -411,9 +415,6 @@ function htmlViewerBootstrap(): void {
         characterData: true,
         subtree: true,
       });
-      overlay = document.createElement("div");
-      overlay.setAttribute("data-traycer-html-scrollbars", "");
-      const shadow = overlay.attachShadow({ mode: "closed" });
       const sheet = document.createElement("style");
       sheet.textContent = `
       :host { position: fixed; inset: 0; z-index: 2147483647; pointer-events: none; }

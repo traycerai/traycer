@@ -16,6 +16,7 @@ import {
   canvasSelectionAnnotationRecord,
   captureAndAttachCanvasAnnotation,
 } from "./canvas-annotation-send";
+import type { CanvasElementDrawing } from "./canvas-element-drawing";
 import type { CanvasSelection } from "./canvas-selection-store";
 import { useCanvasAnnotationNewChat } from "./use-canvas-annotation-new-chat";
 
@@ -33,6 +34,7 @@ export function CanvasSelectionAction(props: {
   readonly scope: CanvasAnnotationScope;
   readonly selection: CanvasSelection;
   readonly captureRect: () => CanvasBox | null;
+  readonly drawing: CanvasElementDrawing;
   /** What the selection's board is read under now. */
   readonly authority: () => number | null;
 }) {
@@ -52,6 +54,7 @@ export function CanvasSelectionAction(props: {
         )
       }
       captureRect={props.captureRect}
+      drawing={props.drawing}
     />
   );
 }
@@ -60,6 +63,7 @@ export function CanvasAnnotationAction(props: {
   readonly scope: CanvasAnnotationScope;
   readonly record: () => CanvasAnnotationRecord;
   readonly captureRect: () => CanvasBox | null;
+  readonly drawing: CanvasElementDrawing;
 }) {
   // An artifact is on every computer serving the task, so any bot can read it.
   const recipients = useSendToRecipients({
@@ -83,6 +87,7 @@ export function CanvasAnnotationAction(props: {
         await newChat.send({
           record: annotation,
           captureRect: props.captureRect,
+          drawing: props.drawing,
           guard: null,
           awaitPickerClosed: menuClosed.awaitClosed,
         });
@@ -92,6 +97,7 @@ export function CanvasAnnotationAction(props: {
         address: { epicId: props.scope.epicId, chatId },
         record: annotation,
         captureRect: props.captureRect,
+        drawing: props.drawing,
         guard: null,
         awaitPickerClosed: menuClosed.awaitClosed,
       });

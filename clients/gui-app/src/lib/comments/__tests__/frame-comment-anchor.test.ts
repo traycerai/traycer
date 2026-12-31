@@ -55,6 +55,7 @@ describe("literalCommentSelection", () => {
       { start: 0, end: 5 },
       {
         tid: "generated-child",
+        node: "1",
         generated: true,
       },
     );
@@ -147,6 +148,7 @@ describe("commentAnchorForSelection", () => {
         tid,
         marker: 0,
         tagName: "div",
+        node: "1",
         generated: false,
       });
       const draft = commentAnchorForSelection(

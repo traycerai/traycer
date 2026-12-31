@@ -1215,6 +1215,14 @@ function CanvasEditorSurface({
     () => placeBoards(page, items.boards, interactions, remoteBoardDrags),
     [page, items.boards, interactions, remoteBoardDrags],
   );
+  // Kept where `placedOn` can read it without being made anew by every drag.
+  const placedOnShow = useRef<PlacedCanvasItems>({
+    notes: placedNotes,
+    boards: placedBoards,
+  });
+  useLayoutEffect(() => {
+    placedOnShow.current = { notes: placedNotes, boards: placedBoards };
+  }, [placedNotes, placedBoards]);
   const selectEnabled = canvasSelectionEnabled(readOnly, activeTool);
   const commentMode = canvasCommentMode(activeTool, frameEvents);
   // A canvas that is only viewed still takes comments.
@@ -1536,6 +1544,7 @@ function CanvasEditorSurface({
   }, [snapshot]);
   const placedOn = useCallback(
     (pageId: string): PlacedCanvasItems => {
+      if (pageId === page) return placedOnShow.current;
       const { drags } = store.presence.getSnapshot();
       const { notes, boards } = canvasPageItems(snapshot, pageId, null);
       const remote = remoteDragsOn(pageId, drags);
@@ -1544,7 +1553,7 @@ function CanvasEditorSurface({
         boards: placeBoards(pageId, boards, {}, remote.remoteBoardDrags),
       };
     },
-    [snapshot, store.presence],
+    [page, snapshot, store.presence],
   );
   const restingBoards = useMemo<ReadonlyMap<string, PlacedBoard>>(
     () =>

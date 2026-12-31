@@ -1,5 +1,6 @@
 import { act } from "@testing-library/react";
 import { useLayoutEffect, useState } from "react";
+import { vi, type MockInstance } from "vitest";
 import type { SandboxFrameProps } from "@/components/sandbox/sandbox-frame";
 import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
 import type { CanvasElementCapture } from "@traycer/protocol/persistence/epic/messages";
@@ -7,12 +8,15 @@ import { markMayHaveReachedHost } from "@traycer/protocol/host-transport/remote/
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import type { SendToMenuClosed } from "@/components/task-bots/use-send-to-menu-closed";
 import type { SandboxServedPages } from "@/lib/sandbox/bridge-host";
 import type {
   CanvasBox,
   CanvasElement,
   CanvasElementBox,
 } from "@/lib/sandbox/canvas-bridge";
+import type { DrawnElement } from "@/lib/sandbox/draw-element";
+import { pageView } from "../test-support/page-view";
 import {
   CanvasFrameRegistry,
   type CanvasCommentView,
@@ -141,6 +145,7 @@ export function canvasElement(
     accessibleName: null,
     box: { x: 40, y: 100, width: 200, height: 24 },
     computedStyles: [],
+    node: "1",
     generated: false,
     ...overrides,
   };
@@ -250,6 +255,22 @@ export function quotedSelection(
   };
 }
 
+/** An element that a script made: nothing in its file names it. */
+export const SCRIPT_MADE = quotedSelection("Hello", 0, 5, {
+  node: "1",
+  generated: true,
+  marker: null,
+  tid: null,
+});
+
+/** What a page answers with when it has drawn these bytes. */
+export function drawingOf(bytes: Uint8Array): DrawnElement {
+  return {
+    picture: `data:image/png;base64,${btoa(String.fromCharCode(...bytes))}`,
+    box: SCRIPT_MADE.element.box,
+  };
+}
+
 const bridges: SandboxBridgeHost[] = [];
 
 function createRealBridge(
@@ -312,6 +333,60 @@ export function realBridgeWithPages(
 
 export function disposeBridges(): void {
   for (const host of bridges.splice(0)) host.dispose();
+}
+
+export interface MountedTestBoard {
+  readonly registry: CanvasFrameRegistry;
+  readonly frame: HTMLIFrameElement;
+  readonly bridge: SandboxBridgeHost;
+  readonly draw: MockInstance<SandboxBridgeHost["drawElement"]>;
+}
+
+/**
+ * A board of 640 by 360 in the window's corner. Its page draws nothing until a
+ * test says what it draws.
+ */
+export function mountedTestBoard(bridge: SandboxBridgeHost): MountedTestBoard {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  Object.defineProperty(frame, "clientWidth", { value: 640 });
+  Object.defineProperty(frame, "clientHeight", { value: 360 });
+  frame.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
+  const registry = registryServing(bridge, SCRIPT_MADE.servedSha256);
+  registry.update(BOARD_PATH, { frame });
+  registry.setView(pageView({}));
+  return {
+    registry,
+    frame,
+    bridge,
+    draw: vi.spyOn(bridge, "drawElement").mockResolvedValue(null),
+  };
+}
+
+/** What a test has waiting on the close of the Send to list, beside the send. */
+export const besideTheSend = { onPickerClosed: (): void => undefined };
+
+/** The real wait for the list's close, with the test told of it after the send. */
+export async function sendToMenuClosedModule() {
+  const { useSendToMenuClosed } = await vi.importActual<
+    typeof import("@/components/task-bots/use-send-to-menu-closed")
+  >("@/components/task-bots/use-send-to-menu-closed");
+  return {
+    useSendToMenuClosed: (): SendToMenuClosed => {
+      const picker = useSendToMenuClosed();
+      return {
+        ...picker,
+        awaitClosed: () => {
+          const closed = picker.awaitClosed();
+          // Registered once the send waits on `closed` itself: told after it.
+          queueMicrotask(
+            () => void closed.then(() => besideTheSend.onPickerClosed()),
+          );
+          return closed;
+        },
+      };
+    },
+  };
 }
 
 /** A registry whose board is mounted, answering through `bridge`, serving `sha256`. */

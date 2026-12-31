@@ -111,7 +111,7 @@ export interface CanvasCommentView {
   readonly revealBoard: (path: string) => boolean;
   /** The page of each item drawn on the canvas, by the item's id. */
   readonly notePages: ReadonlyMap<string, string>;
-  /** A page's drawn items where they are now, someone else's drag included. */
+  /** A page's drawn items where they are now, in the middle of a drag too. */
   readonly placedOn: (page: string) => PlacedCanvasItems;
   /** Each drawn board by its path, where the canvas's layout has it. */
   readonly placedBoards: ReadonlyMap<string, PlacedBoard>;

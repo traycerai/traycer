@@ -14,11 +14,15 @@ import {
   captureAndAttachCanvasAnnotation,
 } from "@/components/canvas-artifact/canvas-annotation-send";
 import type { PhotographGuard } from "@/components/canvas-artifact/canvas-annotation-attach";
-import { canvasSelectionCaptureRect } from "@/components/canvas-artifact/canvas-selection-geometry";
+import {
+  canvasSelectionCaptureRect,
+  canvasSelectionShowsWell,
+} from "@/components/canvas-artifact/canvas-selection-geometry";
 import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import { useCanvasAnnotationNewChat } from "@/components/canvas-artifact/use-canvas-annotation-new-chat";
 import { useArtifactObjectTextQuery } from "@/hooks/files/use-artifact-object-text-query";
 import { canvasMutationKeys } from "@/lib/query-keys/canvas-mutation-keys";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 
@@ -31,6 +35,8 @@ export interface AnchoredDraftSendToChatSurface {
   readonly guardOf: (draft: AnchoredCommentDraft) => PhotographGuard;
   /** What the board is read under now (`canvasSourceAuthority`). */
   readonly authorityFor: (boardPath: string) => number | null;
+  /** The selected element's picture by its own page, if that can draw it. */
+  readonly draw: (selection: CanvasSelection) => Promise<ImageBytes | null>;
 }
 
 interface AnchoredDraftSendToChatProps {
@@ -115,6 +121,16 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
         guard: {
           ...guard,
           stillAllows: () => !wasLeft.current && guard.stillAllows(),
+        },
+        drawing: {
+          showsWell: (): boolean => {
+            const frame = frameFor(props.selection.boardPath);
+            return (
+              frame !== null &&
+              canvasSelectionShowsWell(frame, props.selection.element.box)
+            );
+          },
+          draw: () => props.surface.draw(props.selection),
         },
         awaitPickerClosed: menuClosed.awaitClosed,
       };

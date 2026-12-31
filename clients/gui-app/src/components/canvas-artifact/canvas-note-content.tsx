@@ -5,7 +5,14 @@ import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { focusCanvasAround } from "@/lib/canvas-page";
 import { cn } from "@/lib/utils";
 import { CanvasImage } from "./canvas-image";
-import { arrowReach, lineEnds, ovalCurve, penOutline } from "./canvas-geometry";
+import {
+  ARROW_HEAD,
+  arrowReach,
+  lineEnds,
+  ovalCurve,
+  penOutline,
+  rectOutline,
+} from "./canvas-geometry";
 import {
   NO_WORDS,
   noteDimensions,
@@ -86,10 +93,6 @@ function OvalGrab({
     </>
   );
 }
-// An arrow's head, in widths of its line: how wide it is, and how far behind
-// the arrow's end it starts.
-const ARROW_HEAD_WIDTH = 6;
-const ARROW_HEAD_LENGTH = 8;
 function CanvasLine({
   note,
   grabWidth,
@@ -105,8 +108,8 @@ function CanvasLine({
   const painted =
     note.type === "arrow"
       ? {
-          ends: arrowReach(ends, stroke * ARROW_HEAD_LENGTH),
-          width: stroke * ARROW_HEAD_WIDTH,
+          ends: arrowReach(ends, stroke * ARROW_HEAD.length),
+          width: stroke * ARROW_HEAD.width,
         }
       : { ends, width: stroke };
   return (
@@ -121,12 +124,12 @@ function CanvasLine({
           id={markerId}
           markerWidth="10"
           markerHeight="10"
-          refX={ARROW_HEAD_LENGTH}
-          refY="3"
+          refX={ARROW_HEAD.length}
+          refY={ARROW_HEAD.width / 2}
           orient="auto"
           markerUnits="strokeWidth"
         >
-          <path d="M0,0 L0,6 L9,3 z" fill={color} />
+          <path d={ARROW_HEAD.path} fill={color} />
         </marker>
       </defs>
       <line
@@ -173,13 +176,7 @@ function CanvasShape({
     );
   }
   const stroke = note.size ?? 2;
-  const box = {
-    x: 1,
-    y: 1,
-    width: Math.max(1, width - 2),
-    height: Math.max(1, height - 2),
-    rx: 4,
-  };
+  const box = rectOutline(note);
   const oval = ovalCurve(note);
   const band = grabWidth === null ? null : Math.max(grabWidth, stroke);
   return (

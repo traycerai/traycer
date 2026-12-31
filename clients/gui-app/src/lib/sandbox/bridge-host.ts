@@ -6,6 +6,7 @@ import {
   type CanvasZoomGesture,
 } from "./canvas-bridge";
 import {
+  CANVAS_PICTURE,
   canvasRecord,
   parseCanvasBox,
   parseCanvasElement,
@@ -23,6 +24,7 @@ import {
   type CanvasMode,
   type CanvasPageActivity,
   type CanvasPageError,
+  type CanvasPick,
   type CanvasScroll,
   type CanvasTextSelection,
 } from "./canvas-bridge";
@@ -366,6 +368,9 @@ interface InboundMessage {
   readonly isResponse: boolean;
 }
 
+/** What a canvas page is asked for: a small JSON answer, or one large picture. */
+type CanvasAnswer = "json" | "picture";
+
 type Phase = "awaiting-proxy" | "delivered" | "ready" | "disposed";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -588,6 +593,7 @@ export class SandboxBridgeHost {
     RequestId,
     {
       readonly timer: number;
+      readonly answer: CanvasAnswer;
       readonly settle: (result: Record<string, unknown> | null) => void;
     }
   >();
@@ -732,6 +738,42 @@ export class SandboxBridgeHost {
   }
 
   /**
+   * The element as its page shows it, a PNG as a data URL, wherever the page is
+   * on the screen, and its box in the page as it was drawn. `null` where a drawing
+   * cannot show all of it, or not in time.
+   */
+  drawElement(
+    { node, inFile, tagName }: CanvasPick,
+    behind: {
+      readonly backdrop: string;
+      readonly colorScheme: "light" | "dark";
+    },
+  ): Promise<{
+    readonly picture: string;
+    readonly box: CanvasBox;
+  } | null> {
+    return this.canvasRequestWithin(
+      "draw-element",
+      {
+        node,
+        ...inFile,
+        tagName,
+        ...behind,
+      },
+      CANVAS_PICTURE.timeoutMs,
+      "picture",
+    ).then((result) => {
+      const picture = result?.picture;
+      const box = parseCanvasBox(result?.box);
+      return typeof picture === "string" &&
+        picture.length <= CANVAS_PICTURE.maxChars &&
+        box !== null
+        ? { picture, box }
+        : null;
+    });
+  }
+
+  /**
    * As `elementPlace`, and the page watches from then on whether any of the
    * element is to be seen, and reports a change of that as `sight`. It does so of
    * one element, the last asked for, until `stopWatchingSight`.
@@ -772,6 +814,7 @@ export class SandboxBridgeHost {
       "keep-element-in-view",
       locator,
       KEEP_IN_VIEW_TIMEOUT_MS,
+      "json",
     ).then(parseElementPlace);
   }
 
@@ -902,6 +945,7 @@ export class SandboxBridgeHost {
       "scroll-position",
       {},
       SCROLL_POSITION_TIMEOUT_MS,
+      "json",
     ).then(parseCanvasScroll);
   }
 
@@ -969,13 +1013,14 @@ export class SandboxBridgeHost {
     method: string,
     params: object,
   ): Promise<Record<string, unknown> | null> {
-    return this.canvasRequestWithin(method, params, PING_TIMEOUT_MS);
+    return this.canvasRequestWithin(method, params, PING_TIMEOUT_MS, "json");
   }
 
   private canvasRequestWithin(
     method: string,
     params: object,
     timeoutMs: number,
+    answer: CanvasAnswer,
   ): Promise<Record<string, unknown> | null> {
     if (
       !this.canvasEnabled() ||
@@ -990,7 +1035,7 @@ export class SandboxBridgeHost {
         settle(null);
         this.sendImages();
       }, timeoutMs);
-      this.canvasResponses.set(id, { timer, settle });
+      this.canvasResponses.set(id, { timer, answer, settle });
       this.post({
         jsonrpc: "2.0",
         id,
@@ -1214,6 +1259,7 @@ export class SandboxBridgeHost {
     if (this.phase === "disposed") return;
     const posted = parseInbound(data);
     if (posted === null) return;
+    if (posted.isResponse && this.isSettledUnread(posted.id, data)) return;
     const maxBytes =
       this.options.appRequests !== null &&
       posted.method === "ui/download-file" &&
@@ -1243,6 +1289,16 @@ export class SandboxBridgeHost {
     }
     if (!this.canDispatch(message.method)) return;
     this.dispatch(message);
+  }
+
+  /** Answers that never become JSON text, which a large one would be costly as. */
+  private isSettledUnread(id: RequestId | null, data: unknown): boolean {
+    if (id === null) return true;
+    const awaited = this.canvasResponses.get(id);
+    // A late or a second answer.
+    if (awaited === undefined) return !this.pendingResponses.has(id);
+    // Its picture and its box are taken from it, and nothing else is looked at.
+    return awaited.answer === "picture" && this.receiveCanvasResponse(data, id);
   }
 
   private settleResponse(id: RequestId | null, value: unknown): void {
@@ -1298,9 +1354,14 @@ export class SandboxBridgeHost {
   documentSettled(): boolean {
     return (
       this.status === "ready" &&
-      this.canvasReload === null &&
+      !this.isBeingReplaced() &&
       this.loads >= this.documents
     );
+  }
+
+  /** Another page was asked for in this one's place, and has not said it is there. */
+  isBeingReplaced(): boolean {
+    return this.canvasReload !== null;
   }
 
   /** Stable for in-place edits, invalidated by a new page or teardown. */

@@ -8,8 +8,10 @@ import {
   type Mock,
 } from "vitest";
 import { removeUrlCanParse } from "@/__tests__/remove-url-can-parse";
+import type { DrawnElement } from "../draw-element";
 import {
   LOAD_TIMEOUT_MS,
+  MAX_INBOUND_MESSAGE_BYTES,
   PING_TIMEOUT_MS,
   SandboxBridgeHost,
   type SandboxArtifactLink,
@@ -17,11 +19,13 @@ import {
   type SandboxServedPages,
   type SandboxShortcutPress,
 } from "../bridge-host";
-import type {
-  CanvasElement,
-  CanvasPageActivity,
-  CanvasPageError,
-  CanvasTextSelection,
+import {
+  CANVAS_PICTURE,
+  type CanvasElement,
+  type CanvasPageActivity,
+  type CanvasPageError,
+  type CanvasPick,
+  type CanvasTextSelection,
 } from "../canvas-bridge";
 
 const NONCE = "canvas-nonce";
@@ -42,22 +46,27 @@ function isSent(value: unknown): value is Sent {
 
 const BOX = { x: 4, y: 5, width: 60, height: 20 };
 
+const PARAGRAPH: CanvasElement = {
+  marker: 7,
+  tid: null,
+  tagName: "p",
+  selector: "p",
+  elementId: null,
+  classNames: [],
+  textPreview: "hi",
+  ariaRole: null,
+  accessibleName: null,
+  box: BOX,
+  computedStyles: [],
+  node: "1",
+  generated: false,
+};
+
+/** What a send holds of the paragraph. */
+const PICK: CanvasPick = { node: "1", inFile: { marker: 7 }, tagName: "p" };
+
 function element(overrides: Record<string, unknown>): Record<string, unknown> {
-  return {
-    marker: 7,
-    tid: null,
-    tagName: "p",
-    selector: "p",
-    elementId: null,
-    classNames: [],
-    textPreview: "hi",
-    ariaRole: null,
-    accessibleName: null,
-    box: BOX,
-    computedStyles: [],
-    generated: false,
-    ...overrides,
-  };
+  return { ...PARAGRAPH, ...overrides };
 }
 
 interface Harness {
@@ -609,6 +618,216 @@ describe("canvas requests", () => {
     );
     await expect(harness.host.setMode("play")).resolves.toBe(false);
     expect(canvasRequests(harness)).toEqual([]);
+  });
+});
+
+describe("a query navigation", () => {
+  const PAGE = "https://board.test/boards/a.html";
+
+  function ready(harness: Harness, url: string): void {
+    harness.host.receive(
+      notification("traycer/notifications/document-ready", {
+        nonce: NONCE,
+        height: 120,
+        url,
+      }),
+    );
+  }
+
+  /** A board that is there, asked for itself under a query. */
+  function askForAnother(): {
+    readonly harness: Harness;
+    readonly asked: Promise<boolean>;
+  } {
+    const harness = createHarness({ canvas: true, ready: false });
+    ready(harness, PAGE);
+    harness.host.frameLoaded();
+    expect(harness.host.isBeingReplaced()).toBe(false);
+    const asked = harness.host.navigateCanvas({ search: "?tab=2", hash: "" });
+    return { harness, asked };
+  }
+
+  it("has the page replaced from the asking until the new one says it is ready", async () => {
+    const { harness, asked } = askForAnother();
+    expect(harness.host.isBeingReplaced()).toBe(true);
+
+    // A page answers before it goes.
+    harness.host.receive(
+      respond(harness.requestOf("traycer/canvas/navigate"), { nonce: NONCE }),
+    );
+    await expect(asked).resolves.toBe(true);
+    expect(harness.host.isBeingReplaced()).toBe(true);
+
+    // The frame has it, and it may be on screen, but it has not spoken.
+    harness.host.frameLoaded();
+    expect(harness.host.isBeingReplaced()).toBe(true);
+
+    ready(harness, `${PAGE}?tab=2`);
+    expect(harness.host.isBeingReplaced()).toBe(false);
+  });
+
+  it("leaves the page in place when the page declines it", async () => {
+    const { harness } = askForAnother();
+
+    // A page declines by not answering.
+    await vi.advanceTimersByTimeAsync(PING_TIMEOUT_MS);
+
+    expect(harness.host.isBeingReplaced()).toBe(false);
+  });
+});
+
+describe("an element's drawing", () => {
+  const BEHIND = { backdrop: "rgb(1, 2, 3)", colorScheme: "dark" } as const;
+
+  /** A drawing asked for, and the question the page got. */
+  function askToDraw(target: CanvasPick) {
+    const harness = createHarness({ canvas: true, ready: true });
+    const drawing = harness.host.drawElement(target, BEHIND);
+    const question = harness.requestOf("traycer/canvas/draw-element");
+    return { harness, drawing, question };
+  }
+
+  it("asks for the picked element by its node, and by what names it in the file where something does", () => {
+    expect(
+      askToDraw({ ...PICK, inFile: { tid: "hero" } }).question.params,
+    ).toEqual({
+      node: "1",
+      tid: "hero",
+      tagName: "p",
+      ...BEHIND,
+      nonce: NONCE,
+    });
+    expect(askToDraw({ ...PICK, inFile: null }).question.params).toEqual({
+      node: "1",
+      tagName: "p",
+      ...BEHIND,
+      nonce: NONCE,
+    });
+  });
+
+  /** An answer that counts how often it is written out as text. */
+  function counted(result: Record<string, unknown>) {
+    const written = vi.fn(() => "written");
+    return { written, result: { ...result, extra: { toJSON: written } } };
+  }
+
+  it("takes a picture up to its own limit, which is past what a page may otherwise say", async () => {
+    const picture = "A".repeat(CANVAS_PICTURE.maxChars);
+    const { harness, drawing, question } = askToDraw(PICK);
+    harness.host.receive(
+      respond(question, { picture, box: BOX, nonce: NONCE }),
+    );
+    await expect(drawing).resolves.toEqual({ picture, box: BOX });
+
+    const long = "A".repeat(MAX_INBOUND_MESSAGE_BYTES);
+    const box = harness.host.elementBox({ marker: 7 });
+    harness.host.receive(
+      respond(harness.requestOf("traycer/canvas/element-box"), {
+        box: BOX,
+        padding: long,
+        nonce: NONCE,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(PING_TIMEOUT_MS);
+    await expect(box).resolves.toBeNull();
+  });
+
+  it("gives none at once for a picture past its limit", async () => {
+    const picture = "A".repeat(CANVAS_PICTURE.maxChars + 1);
+    const { harness, drawing, question } = askToDraw(PICK);
+
+    harness.host.receive(
+      respond(question, { picture, box: BOX, nonce: NONCE }),
+    );
+
+    await expect(drawing).resolves.toBeNull();
+  });
+
+  it.each<readonly [string, unknown]>([
+    ["no box", undefined],
+    ["a box with no height", { x: BOX.x, y: BOX.y, width: BOX.width }],
+    ["a box with a number that is none", { ...BOX, x: Number.NaN }],
+    ["a box of negative width", { ...BOX, width: -1 }],
+    ["a box of negative height", { ...BOX, height: -1 }],
+  ])("gives none for a picture that comes with %s", async (_, box) => {
+    const { harness, drawing, question } = askToDraw(PICK);
+
+    harness.host.receive(
+      respond(question, { picture: "AAAA", box, nonce: NONCE }),
+    );
+
+    await expect(drawing).resolves.toBeNull();
+  });
+
+  it("never writes a picture's answer out as text, as it does every other answer", async () => {
+    const { harness, drawing, question } = askToDraw(PICK);
+    const picture = counted({ picture: "AAAA", box: BOX, nonce: NONCE });
+    harness.host.receive(respond(question, picture.result));
+    await expect(drawing).resolves.toEqual({ picture: "AAAA", box: BOX });
+
+    const box = harness.host.elementBox({ marker: 7 });
+    const other = counted({ box: BOX, nonce: NONCE });
+    harness.host.receive(
+      respond(harness.requestOf("traycer/canvas/element-box"), other.result),
+    );
+    await expect(box).resolves.toEqual(BOX);
+
+    expect(picture.written).not.toHaveBeenCalled();
+    expect(other.written).toHaveBeenCalled();
+  });
+
+  it("leaves its question open for an answer under another nonce", async () => {
+    const { harness, drawing, question } = askToDraw(PICK);
+
+    harness.host.receive(
+      respond(question, { picture: "forged", nonce: "not-the-nonce" }),
+    );
+    harness.host.receive(
+      respond(question, { picture: "AAAA", box: BOX, nonce: NONCE }),
+    );
+
+    await expect(drawing).resolves.toEqual({ picture: "AAAA", box: BOX });
+  });
+
+  it("drops a second answer and a late one unread, and answers the next question", async () => {
+    const first = askToDraw(PICK);
+    const { harness } = first;
+    harness.host.receive(
+      respond(first.question, { picture: "AAAA", box: BOX, nonce: NONCE }),
+    );
+    const second = counted({ picture: "BBBB", box: BOX, nonce: NONCE });
+    harness.host.receive(respond(first.question, second.result));
+    await expect(first.drawing).resolves.toEqual({ picture: "AAAA", box: BOX });
+
+    const unanswered = harness.host.drawElement(PICK, BEHIND);
+    const unansweredQuestion = harness.requestOf("traycer/canvas/draw-element");
+    await vi.advanceTimersByTimeAsync(CANVAS_PICTURE.timeoutMs);
+    await expect(unanswered).resolves.toBeNull();
+    const late = counted({ picture: "CCCC", box: BOX, nonce: NONCE });
+    harness.host.receive(respond(unansweredQuestion, late.result));
+
+    const next = harness.host.drawElement(PICK, BEHIND);
+    harness.host.receive(
+      respond(harness.requestOf("traycer/canvas/draw-element"), {
+        picture: "DDDD",
+        box: BOX,
+        nonce: NONCE,
+      }),
+    );
+    await expect(next).resolves.toEqual({ picture: "DDDD", box: BOX });
+    expect(second.written).not.toHaveBeenCalled();
+    expect(late.written).not.toHaveBeenCalled();
+  });
+
+  it("is given up on when it has not come in half a second", async () => {
+    const { drawing } = askToDraw(PICK);
+    const settled = vi.fn<(drawn: DrawnElement | null) => void>();
+    void drawing.then(settled);
+
+    await vi.advanceTimersByTimeAsync(499);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledExactlyOnceWith(null);
   });
 });
 

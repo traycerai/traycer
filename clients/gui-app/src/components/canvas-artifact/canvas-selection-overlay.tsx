@@ -21,7 +21,12 @@ import {
   COMMENT_OPENER_ATTRIBUTE,
 } from "@/lib/comments/comment-opener";
 import {
+  drawPickedElement,
+  type CanvasElementDrawing,
+} from "./canvas-element-drawing";
+import {
   canvasSelectionCaptureRect,
+  canvasSelectionShowsWell,
   clipCanvasBox,
 } from "./canvas-selection-geometry";
 import {
@@ -350,6 +355,8 @@ export function CanvasSelectionOverlay(props: {
     frame === null || box === null
       ? null
       : canvasSelectionCaptureRect(frame, box);
+  const showsWell = (): boolean =>
+    frame !== null && box !== null && canvasSelectionShowsWell(frame, box);
   const authority = (): number | null =>
     canvasSourceAuthority(props.registry.get(props.boardPath).source);
   return (
@@ -504,6 +511,10 @@ export function CanvasSelectionOverlay(props: {
         scope={props.scope}
         actionControls={props.actionControls}
         captureRect={captureRect}
+        drawingOf={(selected) => ({
+          showsWell,
+          draw: () => drawPickedElement(props.registry, selected),
+        })}
         authority={authority}
       />
       {capturing ? null : props.controls}
@@ -521,6 +532,7 @@ function CanvasSelectionPaint(props: {
   readonly scope: CanvasAnnotationScope;
   readonly actionControls: ReactNode;
   readonly captureRect: () => CanvasBox | null;
+  readonly drawingOf: (selection: CanvasSelection) => CanvasElementDrawing;
   readonly authority: () => number | null;
 }) {
   return props.selection !== null && props.box !== null ? (
@@ -552,6 +564,7 @@ function CanvasSelectionPaint(props: {
             scope={props.scope}
             selection={props.selection}
             captureRect={props.captureRect}
+            drawing={props.drawingOf(props.selection)}
             authority={props.authority}
           />
         </SelectionActionBar>
