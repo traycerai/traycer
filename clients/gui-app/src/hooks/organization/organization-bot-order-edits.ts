@@ -27,6 +27,12 @@ import type { OrganizationView } from "@traycer/protocol/host/organization/contr
  *     before its view shows the save, and the order served until then is the
  *     one from before the drop, which is never drawn in the drop's place.
  *   - The pool's, once that one read settles, served or not (`release`).
+ * - **sending, and no answer** (`unanswered`): the send ended without the
+ *   computer's word, which may still have the save. The lock ends and the
+ *   order the drop left goes, as for a refusal, and the save is remembered
+ *   until a view settles it: one that names its command waiting makes it a
+ *   save the host took, one that names it failed or serves the task at a
+ *   newer version ends it.
  *
  * Nothing waits after that: there are no timers and no second read. One thing
  * is kept, passively, for a save the host took: the order shown before the
@@ -43,8 +49,9 @@ import type { OrganizationView } from "@traycer/protocol/host/organization/contr
  * held, and while the view shows a save the host took. The chosen ordering
  * becomes Custom only once the save is kept (`onSortedDropKept`), so a save
  * that is refused or fails leaves the sort as it was, in the snapshot that
- * shows the earlier order again. Ordering the list again (`ordered`) ends
- * this for the task's saves, kept or not.
+ * shows the earlier order again. A save no answer came for is kept once a
+ * view serves its task past it with the order it left. Ordering the list
+ * again (`ordered`) ends this for the task's saves, kept or not.
  */
 export interface BotOrderSave {
   readonly taskId: string;
@@ -108,6 +115,12 @@ export interface BotOrderEdits {
    */
   readonly acknowledged: (save: BotOrderSave) => void;
   /**
+   * The send ended with no answer, and the computer may still have the save:
+   * released as a refused one is, unless the latest view already names it
+   * waiting, and remembered until a view settles it (`settle`).
+   */
+  readonly unanswered: (save: BotOrderSave) => void;
+  /**
    * The tasks the window shows now. A save of a task it does not show stops
    * showing the dropped order; the lock lasts until the save is released.
    */
@@ -116,7 +129,8 @@ export interface BotOrderEdits {
    * The latest view: releases a save the host took once the view shows it or
    * what came of it, tells `onFailed`'s listeners of one the host reports
    * failed, and forgets one whose task the view serves at a newer version or
-   * not at all.
+   * not at all. A save no answer came for becomes one the host took once the
+   * view names its command waiting.
    */
   readonly settle: (view: OrganizationView | undefined) => void;
   /** Hears each save the host took and could not save; returns the unsubscribe. */
@@ -124,9 +138,10 @@ export interface BotOrderEdits {
   /** The pool applied the save. Call before `release`. */
   readonly kept: (save: BotOrderSave) => void;
   /**
-   * Hears each drop on a sorted list whose save is kept, one the pool applied
-   * or one the host took that the view serves past, unless the person ordered
-   * the list since; returns the unsubscribe.
+   * Hears each drop on a sorted list whose save is kept, one the pool applied,
+   * one the host took that the view serves past, or one no answer came for
+   * that the view serves past with the order it left, unless the person
+   * ordered the list since; returns the unsubscribe.
    */
   readonly onSortedDropKept: (
     listener: (save: BotOrderSave) => void,
@@ -163,9 +178,9 @@ export interface BotOrderEdits {
    */
   readonly read: (taskId: string) => Promise<void>;
   /**
-   * Forgets the saves, the ones the host took and the unconfirmed tasks. The
-   * readers stay: each belongs to a mounted order request, which releases its
-   * own.
+   * Forgets the saves, the ones the host took, the ones no answer came for
+   * and the unconfirmed tasks. The readers stay: each belongs to a mounted
+   * order request, which releases its own.
    */
   readonly reset: () => void;
 }
@@ -191,6 +206,8 @@ export function createBotOrderEdits(): BotOrderEdits {
   // and the commands it reported failed.
   const taken = new Map<string, BotOrderSave>();
   const failedCommands = new Set<string>();
+  // The saves no answer came for, by command, until a view settles them.
+  const late = new Map<string, BotOrderSave>();
   let latestView: OrganizationView | undefined;
   // The drops made on a sorted list, by command, until their save ends or the
   // person orders the task's list again.
@@ -215,21 +232,22 @@ export function createBotOrderEdits(): BotOrderEdits {
     if (!sortedDrops.delete(save.commandId)) return;
     for (const listener of [...keptListeners]) listener(save);
   };
+  // The host reports `save` failed: the order shown before it is restored
+  // while `view` still shows what the host showed of it.
+  const failedSave = (save: BotOrderSave, view: OrganizationView): void => {
+    sortedDrops.delete(save.commandId);
+    failedCommands.add(save.commandId);
+    if (showsSave(view, save))
+      for (const listener of [...failedListeners]) listener(save);
+  };
   // What `view` says of a save the host took: failed (restored while the
   // view still shows it), or served at a newer version, or not served.
   // Whether it shows the save, waiting or ended, so its order need not be
   // held in the served order's place.
   const settleTaken = (save: BotOrderSave, view: OrganizationView): boolean => {
-    if (
-      view.failures.some((failure) =>
-        failure.commandIds.includes(save.commandId),
-      )
-    ) {
+    if (namesCommand(view.failures, save)) {
       taken.delete(save.commandId);
-      sortedDrops.delete(save.commandId);
-      failedCommands.add(save.commandId);
-      if (showsSave(view, save))
-        for (const listener of [...failedListeners]) listener(save);
+      failedSave(save, view);
       return true;
     }
     if (view.botOrders === undefined) return false;
@@ -245,6 +263,33 @@ export function createBotOrderEdits(): BotOrderEdits {
       return true;
     }
     return showsSave(view, save);
+  };
+  // What `view` says of a save no answer came for, which may never have
+  // arrived: its command named waiting makes it a save the host took, and a
+  // newer version ends it, kept only with the order it left. A view that
+  // does not serve its task says nothing of it.
+  const settleLate = (save: BotOrderSave, view: OrganizationView): void => {
+    if (namesCommand(view.failures, save)) {
+      late.delete(save.commandId);
+      failedSave(save, view);
+      return;
+    }
+    if (namesCommand(view.pending, save)) {
+      late.delete(save.commandId);
+      taken.set(save.commandId, save);
+      return;
+    }
+    const served = view.botOrders?.find(
+      (order) => order.taskId === save.taskId,
+    );
+    if (
+      served === undefined ||
+      !newerBotOrderVersion(served.version, save.version)
+    )
+      return;
+    late.delete(save.commandId);
+    if (sameEntries(served.entries, save.entries)) keptSortedDrop(save);
+    else sortedDrops.delete(save.commandId);
   };
   const notify = (): void => {
     for (const listener of [...listeners]) listener();
@@ -263,16 +308,22 @@ export function createBotOrderEdits(): BotOrderEdits {
     else saves.set(taskId, next);
     publish({ ...snapshot, saves });
   };
-  // Settles `saves` the host took against `view`, and releases, in one
-  // update, the ones it shows.
+  // Settles against `view` the saves no answer came for, then the ones the
+  // host took, and releases, in one update, the ones it shows and `ended`,
+  // unless `view` made that one a save the host took.
   const settleAll = (
-    saves: ReadonlyArray<BotOrderSave>,
-    view: OrganizationView,
+    view: OrganizationView | undefined,
+    ended: BotOrderSave | null,
   ): void => {
     const out = new Map(snapshot.saves);
-    for (const save of saves) {
-      if (settleTaken(save, view) && out.get(save.taskId)?.save === save)
-        out.delete(save.taskId);
+    if (view !== undefined)
+      for (const save of [...late.values()]) settleLate(save, view);
+    if (ended !== null && !taken.has(ended.commandId)) out.delete(ended.taskId);
+    if (view !== undefined) {
+      for (const save of [...taken.values()]) {
+        if (settleTaken(save, view) && out.get(save.taskId)?.save === save)
+          out.delete(save.taskId);
+      }
     }
     if (out.size === snapshot.saves.size) publishCustom();
     else publish({ ...snapshot, saves: out });
@@ -303,8 +354,14 @@ export function createBotOrderEdits(): BotOrderEdits {
       if (snapshot.saves.get(save.taskId)?.save !== save) return;
       taken.set(save.commandId, save);
       // The view may have shown the save before the answer came.
-      if (latestView === undefined) publishCustom();
-      else settleAll([save], latestView);
+      settleAll(latestView, null);
+    },
+    unanswered: (save) => {
+      if (snapshot.saves.get(save.taskId)?.save !== save) return;
+      late.set(save.commandId, save);
+      // The view may have shown the save, or what came of it, before the
+      // wait for its answer ended.
+      settleAll(latestView, save);
     },
     shown: (taskIds) => {
       shownTasks = new Set(taskIds);
@@ -316,7 +373,7 @@ export function createBotOrderEdits(): BotOrderEdits {
     settle: (view) => {
       latestView = view;
       if (view === undefined) return;
-      settleAll([...taken.values()], view);
+      settleAll(view, null);
     },
     onFailed: (listener) => {
       failedListeners.add(listener);
@@ -368,6 +425,7 @@ export function createBotOrderEdits(): BotOrderEdits {
     },
     reset: () => {
       taken.clear();
+      late.clear();
       sortedDrops.clear();
       failedCommands.clear();
       latestView = undefined;
@@ -384,9 +442,26 @@ function showsSave(view: OrganizationView, save: BotOrderSave): boolean {
   return (
     served !== undefined &&
     served.version === save.version &&
-    served.entries.length === save.entries.length &&
-    served.entries.every((entry, index) => entry === save.entries[index])
+    sameEntries(served.entries, save.entries)
   );
+}
+
+function sameEntries(
+  left: ReadonlyArray<string>,
+  right: ReadonlyArray<string>,
+): boolean {
+  return (
+    left.length === right.length &&
+    left.every((entry, index) => entry === right[index])
+  );
+}
+
+/** Whether one of a view's waiting or failed `items` is `save`'s command. */
+function namesCommand(
+  items: ReadonlyArray<{ readonly commandIds: ReadonlyArray<string> }>,
+  save: BotOrderSave,
+): boolean {
+  return items.some((item) => item.commandIds.includes(save.commandId));
 }
 
 function sameSet(

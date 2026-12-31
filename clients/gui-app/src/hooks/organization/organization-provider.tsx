@@ -36,6 +36,7 @@ import {
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { mayHaveReachedHost } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useAuthService, useHostClient } from "@/lib/host";
 import {
   readServingTierHostId,
@@ -757,7 +758,8 @@ function toastOrganizationFailure(
  * `viaPool` says whether the pool takes the command; read before the send and
  * again at the answer, either saying so is enough. A save the host took is
  * kept for its failure and released by the view that shows it; one it refused
- * is released here.
+ * is released here. A send that ended with no answer, where the computer may
+ * still have the save, is told apart from a refusal.
  */
 async function sendBotOrder(input: {
   readonly save: BotOrderSave;
@@ -767,7 +769,7 @@ async function sendBotOrder(input: {
 }): Promise<void> {
   const { save, edits } = input;
   const sentToPool = input.viaPool();
-  let taken = true;
+  let answer: "taken" | "refused" | "none" = "taken";
   try {
     await input.send({
       commandId: save.commandId,
@@ -778,8 +780,11 @@ async function sendBotOrder(input: {
         entries: [...save.entries],
       },
     });
-  } catch {
-    taken = false;
+  } catch (error) {
+    // `send` also throws for a save the computer took once the account or
+    // the computer changed. That reads as refused here, and forgets nothing:
+    // the same change resets the saves.
+    answer = mayHaveReachedHost(error) ? "none" : "refused";
   }
   if (sentToPool || input.viaPool()) {
     await edits.read(save.taskId).catch(() => undefined);
@@ -787,13 +792,13 @@ async function sendBotOrder(input: {
     // goes once it has, so the served order that takes its place is the
     // answer's, never the one from before the drop.
     await answersShown();
-    if (taken) edits.kept(save);
-    edits.release(save);
-  } else if (taken) {
+    if (answer === "taken") edits.kept(save);
+  } else if (answer === "taken") {
     edits.acknowledged(save);
-  } else {
-    edits.release(save);
+    return;
   }
+  if (answer === "none") edits.unanswered(save);
+  else edits.release(save);
 }
 
 /**
