@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -53,8 +54,7 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 function waitForFile(path: string): Promise<void> {
@@ -112,8 +112,7 @@ describe.skipIf(process.platform === "win32")(
         join(tmpdir(), "traycer-host-free-port-lock-test-"),
       );
       osHome.current = workHome;
-      process.env.HOME = workHome;
-      process.env.USERPROFILE = workHome;
+      restoreHome = useHome(workHome);
       // `store/paths` captures `homedir()` once at module load - drop the
       // module cache so the dynamic imports below see this test's own
       // tmp HOME (the mocked `node:os.homedir()` above, not the real one).
@@ -122,16 +121,7 @@ describe.skipIf(process.platform === "win32")(
     });
 
     afterEach(() => {
-      if (ORIGINAL_HOME === undefined) {
-        delete process.env.HOME;
-      } else {
-        process.env.HOME = ORIGINAL_HOME;
-      }
-      if (ORIGINAL_USERPROFILE === undefined) {
-        delete process.env.USERPROFILE;
-      } else {
-        process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-      }
+      restoreHome?.();
       rmSync(workHome, { recursive: true, force: true });
     });
 

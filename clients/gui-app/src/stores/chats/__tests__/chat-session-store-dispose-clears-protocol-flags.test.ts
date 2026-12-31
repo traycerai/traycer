@@ -62,6 +62,7 @@ function createHarness(): Harness {
         requestsProtocolSupported: () => true,
         deferredTriggerProtocolSupported: () => true,
         historyFactProtocolSupported: () => true,
+        spokenSendProtocolSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
         heldRecordsLine: () => null,
@@ -145,5 +146,36 @@ describe("chat session store - dispose clears every per-stream capability flag",
     expect(capabilityFlags(harness.handle.store.getState())).toEqual(
       afterRetry,
     );
+  });
+
+  it("remembers whether spoken messages were taken across a lost connection, not across a close for good", () => {
+    const harness = createHarness();
+    const { store } = harness.handle;
+    harness.callbacks().onConnectionStatus("open", null, null, null);
+
+    harness.callbacks().onConnectionStatus("reconnecting", null, null, null);
+    store.getState().retryKeepingTranscript();
+    expect(store.getState().spokenSendProtocolSupported).toBe(true);
+
+    harness.callbacks().onConnectionStatus(
+      "closed",
+      {
+        kind: "fatalError",
+        signInVerdict: null,
+        details: {
+          code: "UNAUTHORIZED",
+          retryable: false,
+          reason: "signed out",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        },
+      },
+      null,
+      null,
+    );
+    expect(store.getState().fatalClose).not.toBeNull();
+    store.getState().retryKeepingTranscript();
+    expect(store.getState().fatalClose).toBeNull();
+    expect(store.getState().spokenSendProtocolSupported).toBeNull();
   });
 });

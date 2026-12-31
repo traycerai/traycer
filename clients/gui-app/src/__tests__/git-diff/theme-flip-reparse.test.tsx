@@ -36,6 +36,7 @@ describe("theme-flip-reparse: theme toggle triggers re-parse with new cache key"
   let queryClient: QueryClient;
 
   beforeEach(() => {
+    mockResolvedTheme.resolvedTheme = "light";
     queryClient = new QueryClient();
     vi.clearAllMocks();
   });
@@ -84,7 +85,7 @@ describe("theme-flip-reparse: theme toggle triggers re-parse with new cache key"
     }
     const firstCall = mockParse.mock.calls[0];
     expect(firstCall[0]).toBe(diff.patch);
-    const firstCacheKey = firstCall[1];
+    const firstCacheKey = firstCall[1]?.cacheKeyPrefix;
     if (typeof firstCacheKey !== "string") {
       throw new Error("Expected cache key to be a string");
     }
@@ -122,7 +123,7 @@ describe("theme-flip-reparse: theme toggle triggers re-parse with new cache key"
     }
     const secondCall = mockParse.mock.calls[1];
     expect(secondCall[0]).toBe(diff.patch);
-    const secondCacheKey = secondCall[1];
+    const secondCacheKey = secondCall[1]?.cacheKeyPrefix;
     if (typeof secondCacheKey !== "string") {
       throw new Error("Expected cache key to be a string");
     }
@@ -172,7 +173,7 @@ describe("theme-flip-reparse: theme toggle triggers re-parse with new cache key"
 
     expect(mockParse).toHaveBeenCalled();
     const callArgs = mockParse.mock.calls[0];
-    const cacheKey = callArgs[1];
+    const cacheKey = callArgs[1]?.cacheKeyPrefix;
 
     // Cache key should include theme, filePath, and OIDs
     expect(cacheKey).toContain("src/foo.ts");

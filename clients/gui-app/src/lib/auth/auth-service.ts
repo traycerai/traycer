@@ -1,4 +1,5 @@
 import { listActivity } from "@/lib/list-reads";
+import type { DirectoryRead } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { ListRead } from "@traycer/protocol/common/list-read";
 import {
   BASE_COUNT,
@@ -1221,6 +1222,7 @@ export class AuthService
     readonly bearer: string;
     readonly era: AuthEra;
     readonly request: Promise<RegisteredHostList | null>;
+    readonly started: number | undefined;
   } | null = null;
   private currentProfile: AuthProfile | null = null;
   // The last confirmed owner survives a temporary withdrawal of the live
@@ -4087,11 +4089,10 @@ export class AuthService
       accountId === null
         ? this.tokenStore
             .delete(authnBaseUrl, expectedToken)
-            .then<AccountCredentialDeletion | { kind: "unscoped" }>(
-              (outcome) =>
-                outcome === "kept"
-                  ? { kind: "kept", credentials: null }
-                  : { kind: "unscoped" },
+            .then<AccountCredentialDeletion | { kind: "unscoped" }>((outcome) =>
+              outcome === "kept"
+                ? { kind: "kept", credentials: null }
+                : { kind: "unscoped" },
             )
         : this.tokenStore.deleteIfAccount(
             accountId,
@@ -4752,6 +4753,58 @@ export class AuthService
     throw new Error("Couldn't reach Traycer to load your subscription.");
   }
 
+  /** The native request dispatched or joined for this current era and bearer. */
+  pendingNativeRead(era: AuthEra): number | undefined {
+    if (!this.runnerHost.nativeHostListings || this.disposed) return undefined;
+    const bearer = this.cloudBearer();
+    const live = this.currentAuthEra();
+    const inFlight = this.registeredHostsInFlight;
+    if (
+      bearer === null ||
+      live.identity !== era.identity ||
+      live.credentialGeneration !== era.credentialGeneration ||
+      inFlight === null ||
+      inFlight.bearer !== bearer ||
+      inFlight.era.identity !== era.identity ||
+      inFlight.era.credentialGeneration !== era.credentialGeneration
+    ) {
+      return undefined;
+    }
+    return inFlight.started;
+  }
+
+  currentNativeListing() {
+    const bearer = this.cloudBearer();
+    const { identity } = this.currentAuthEra();
+    if (this.disposed || identity === null || bearer === null) return null;
+    return (
+      this.runnerHost.nativeHostListings?.current(identity, bearer) ?? null
+    );
+  }
+
+  private deliveredListing(
+    response: RegisteredHostList | null,
+    era: AuthEra,
+    started: number | undefined,
+  ): RegisteredHostList | null {
+    if (
+      !this.runnerHost.nativeHostListings ||
+      started === undefined ||
+      response === null
+    )
+      return response;
+    const live = this.currentAuthEra();
+    if (
+      this.disposed ||
+      era.identity !== live.identity ||
+      era.credentialGeneration !== live.credentialGeneration ||
+      this.cloudBearer() === null
+    )
+      throw new SupersededAuthEraError();
+    const current = this.currentNativeListing();
+    return current && current.read >= started ? current.response : response;
+  }
+
   /**
    * Fetches the signed-in user's host registry + live status via the runner
    * host (`GET /api/v3/hosts`, run in Electron main for CORS). Mirrors
@@ -4784,7 +4837,7 @@ export class AuthService
    */
   async fetchRegisteredHosts(
     era: AuthEra,
-    trigger: ListRead | void,
+    trigger: DirectoryRead | void,
   ): Promise<RegisteredHostList | null> {
     // THE ISSUE-TIME CREDENTIAL CHECK, and it lives here because this is where
     // the credential is read. Every previous attempt to fence this refresh put
@@ -4853,20 +4906,50 @@ export class AuthService
       inFlight.era.identity === era.identity &&
       inFlight.era.credentialGeneration === era.credentialGeneration
     ) {
-      listActivity.count(trigger ?? "registry-directory:reconcile", "join", 1);
-      return inFlight.request;
+      if (typeof trigger === "object") trigger.joined();
+      listActivity.count(
+        typeof trigger === "object"
+          ? "registry-directory:ring"
+          : (trigger ?? "registry-directory:reconcile"),
+        "join",
+        1,
+      );
+      return this.deliveredListing(
+        await inFlight.request,
+        era,
+        inFlight.started,
+      );
     }
+    const dispatched = this.dispatchRegisteredHosts(bearer, era, trigger);
+    this.registeredHostsInFlight = dispatched;
+    try {
+      return this.deliveredListing(
+        await dispatched.request,
+        era,
+        dispatched.started,
+      );
+    } finally {
+      this.releaseRegisteredHostsSlot(dispatched.request);
+    }
+  }
+
+  private dispatchRegisteredHosts(
+    bearer: string,
+    era: AuthEra,
+    trigger: DirectoryRead | void,
+  ) {
+    const before = this.runnerHost.nativeHostListings?.started();
     const request = this.performFetchRegisteredHosts(
       bearer,
       era,
       trigger ?? "registry-directory:reconcile",
     );
-    this.registeredHostsInFlight = { bearer, era, request };
-    try {
-      return await request;
-    } finally {
-      this.releaseRegisteredHostsSlot(request);
-    }
+    const after = this.runnerHost.nativeHostListings?.started();
+    const started =
+      before !== undefined && after !== undefined && after > before
+        ? before + 1
+        : undefined;
+    return { bearer, era, request, started };
   }
 
   /**
@@ -4897,16 +4980,13 @@ export class AuthService
   private async performFetchRegisteredHosts(
     bearer: string,
     era: AuthEra,
-    read: ListRead,
+    read: DirectoryRead,
   ): Promise<RegisteredHostList | null> {
     const result = await this.runnerHost.listRegisteredHosts(bearer, read);
     if (result.kind === "unauthorized") {
       return null;
     }
     if (result.kind === "network-error") {
-      // A newer fleet read can overtake this listing under the same bearer.
-      // Keep discovery pending as for a read superseded by token rotation.
-      if (result.discarded) throw new SupersededAuthEraError();
       throw new Error("Couldn't reach Traycer to load your hosts.");
     }
     const current = (): boolean => {
@@ -4917,6 +4997,7 @@ export class AuthService
       );
     };
     if (!current()) throw new SupersededAuthEraError();
+    if (this.runnerHost.nativeHostListings) return result.response;
     const pinned = await applyHostKeyPinsGuarded(
       result.response.hosts,
       current,

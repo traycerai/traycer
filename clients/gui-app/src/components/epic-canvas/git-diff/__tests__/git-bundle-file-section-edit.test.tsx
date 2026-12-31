@@ -1,3 +1,4 @@
+import type { DiffEditorOptions } from "@/components/diff/use-diff-click-to-edit";
 import "../../../../../__tests__/test-browser-apis";
 import { useEffect, useState, type ReactNode } from "react";
 import {
@@ -19,7 +20,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { FileContents } from "@pierre/diffs";
-import type { EditorOptions } from "@pierre/diffs/edit";
+
 import type { GitChangedFile, GitStage } from "@traycer/protocol/host";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { DEFAULT_DIFF_VIEWER_PREFERENCES } from "@/lib/diff/diff-viewer-preferences";
@@ -130,7 +131,7 @@ vi.mock("@/components/epic-canvas/git-diff/file-diff-content", () => ({
     readonly editAdapter?: DiffClickToEditAdapter;
     readonly isEmptyFile?: boolean;
     readonly editSession?: {
-      readonly editorOptions: EditorOptions<undefined>;
+      readonly editorOptions: DiffEditorOptions;
       readonly oldFile: FileContents | null;
       readonly newFile: FileContents;
     };
@@ -169,10 +170,7 @@ vi.mock("@/components/epic-canvas/git-diff/file-diff-content", () => ({
       setEditorDocument(content);
       setEditorCaret(caret);
       const changedFile = { name: "src/app.ts", contents: content };
-      props.editSession?.editorOptions.onChange?.(changedFile, undefined, {
-        changes: [],
-        file: changedFile,
-      });
+      props.editSession?.editorOptions.onChange?.({ file: changedFile });
       if (blur) props.editSession?.editorOptions.onBlur?.();
     };
 

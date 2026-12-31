@@ -12,7 +12,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import * as ts from "typescript";
 
-const repoRoot = process.cwd();
+const repoRoot = path.resolve(import.meta.dirname, "../..");
 const guardPath = path.resolve(repoRoot, "scripts/test-worker-environment.ts");
 const probeFixture = path.resolve(
   import.meta.dirname,
@@ -913,8 +913,9 @@ function sourceWithParallelSequenceOverride(filePath: string): string {
 
 function runVitest(
   args: string[],
-  home: string,
+  scratch: string,
 ): { status: number | null; output: string } {
+  const callerHome = mkdtempSync(path.join(scratch, "caller-"));
   const result = spawnSync(
     process.execPath,
     [path.resolve(repoRoot, "node_modules/vitest/vitest.mjs"), "run", ...args],
@@ -922,10 +923,11 @@ function runVitest(
       cwd: repoRoot,
       env: {
         PATH: "/usr/bin:/bin",
-        HOME: home,
-        TMPDIR: home,
-        TMP: home,
-        TEMP: home,
+        HOME: callerHome, // home-use HOME child Vitest guard probe
+        USERPROFILE: callerHome, // home-use USERPROFILE child Vitest guard probe
+        TMPDIR: scratch,
+        TMP: scratch,
+        TEMP: scratch,
         NODE_ENV: "development",
         CI: "false",
         TRAYCER_ENV_GUARD_PROBE: "fake",
@@ -935,6 +937,9 @@ function runVitest(
       windowsHide: true,
     },
   );
+  expect(
+    readdirSync(callerHome).filter((name) => name.endsWith("-temp")),
+  ).toEqual([]);
   return {
     status: result.status,
     output: `${result.stdout}\n${result.stderr}`,
@@ -956,8 +961,8 @@ function runGuardedEnvironmentProbe(home: string): EnvironmentProbeResult {
       cwd: repoRoot,
       env: {
         PATH: process.env.PATH ?? "",
-        HOME: home,
-        USERPROFILE: home,
+        HOME: home, // home-use HOME child environment filter probe
+        USERPROFILE: home, // home-use USERPROFILE child environment filter probe
         TMPDIR: home,
         TMP: home,
         TEMP: home,
@@ -1008,7 +1013,7 @@ describe("test worker environment guard", () => {
   });
 
   it("scrubs a synthetic probe before isolated and reused shared worker files", () => {
-    const syntheticHome = mkdtempSync(
+    const scratch = mkdtempSync(
       path.join(tmpdir(), "traycer-worker-env-proof-"),
     );
     const unguardedConfig = path.join(
@@ -1026,7 +1031,7 @@ describe("test worker environment guard", () => {
       createdUnguardedConfig = true;
       const unguarded = runVitest(
         ["--config", unguardedConfig, "--maxWorkers=2"],
-        syntheticHome,
+        scratch,
       );
       expect(unguarded.status).not.toBe(0);
       expect(unguarded.output).toContain(
@@ -1034,7 +1039,7 @@ describe("test worker environment guard", () => {
       );
       const guarded = runVitest(
         ["--config", fixtureConfig, "--maxWorkers=2"],
-        syntheticHome,
+        scratch,
       );
       expect(guarded.status, guarded.output).toBe(0);
       const firstShared = guarded.output.indexOf("probe-shared-first.probe.ts");
@@ -1045,15 +1050,15 @@ describe("test worker environment guard", () => {
       expect(secondShared).toBeGreaterThan(firstShared);
       expect(guarded.output).toContain("probe-isolated.probe.ts");
       const isolatedTemp = readFileSync(
-        path.join(syntheticHome, "isolated-temp"),
+        path.join(scratch, "isolated-temp"),
         "utf8",
       );
       const sharedTemp = readFileSync(
-        path.join(syntheticHome, "shared-temp"),
+        path.join(scratch, "shared-temp"),
         "utf8",
       );
-      expect(path.dirname(isolatedTemp)).toBe(syntheticHome);
-      expect(path.dirname(sharedTemp)).toBe(syntheticHome);
+      expect(path.dirname(isolatedTemp)).toBe(scratch);
+      expect(path.dirname(sharedTemp)).toBe(scratch);
       expect(isolatedTemp).not.toBe(sharedTemp);
       expect(existsSync(isolatedTemp)).toBe(false);
       expect(existsSync(sharedTemp)).toBe(false);
@@ -1061,7 +1066,7 @@ describe("test worker environment guard", () => {
       if (createdUnguardedConfig) {
         rmSync(unguardedConfig, { force: true });
       }
-      rmSync(syntheticHome, { recursive: true, force: true });
+      rmSync(scratch, { recursive: true, force: true });
     }
   }, 250_000);
 
@@ -1133,8 +1138,8 @@ describe("test worker environment guard", () => {
             cwd: repoRoot,
             env: {
               PATH: process.env.PATH ?? "",
-              HOME: home,
-              USERPROFILE: home,
+              HOME: home, // home-use HOME child environment filter probe
+              USERPROFILE: home, // home-use USERPROFILE child environment filter probe
               TMPDIR: home,
               TMP: home,
               TEMP: home,

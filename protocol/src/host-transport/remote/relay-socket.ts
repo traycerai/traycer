@@ -198,6 +198,9 @@ type RelayOperation =
   | "reauth";
 
 interface RelayLegOptions {
+  // permit and dialCurrent are synchronous state reads that neither close the relay nor throw.
+  /** The opening generation or the particular claim that owns this dial. */
+  readonly dialCurrent?: () => boolean;
   readonly permit?: (operation: {
     readonly kind: RelayOperation;
     readonly leg: object;
@@ -360,11 +363,14 @@ export class RelaySocket {
       "resumeClaim" in options && options.resumeClaim !== null
         ? "claim"
         : "dial";
-    const admitted = (): boolean => this.permits(kind, null);
+    const dialCurrent =
+      "dialCurrent" in options ? options.dialCurrent : undefined;
+    const current = (): boolean => !this.closed && dialCurrent?.() !== false;
+    const admitted = (): boolean => this.permits(kind, null) && current();
     if (!admitted()) throw new Error("Relay dial withheld");
     const socket = options.webSocketFactory.create(dialUrl, priority);
     // The gate defers even an immediately available slot until after wiring.
-    if (this.permit) socket.setDialAdmission?.(admitted);
+    if (this.permit || dialCurrent) socket.setDialAdmission?.(admitted);
     this.socket = socket;
     this.wireSocket(socket);
     // Time queued for a dial slot says nothing about the relay.
@@ -379,6 +385,11 @@ export class RelaySocket {
         }
       }, RELAY_DIAL_TIMEOUT_MS);
     });
+    // A factory can also retire its caller before the session owns the leg.
+    if (!current()) {
+      this.close(1000, "dial-retired");
+      throw new Error("Relay dial retired");
+    }
   }
 
   get dialTiming(): StreamWebSocketLike["dialTiming"] {
@@ -463,11 +474,13 @@ export class RelaySocket {
   }
 
   /** Re-presents a fresh attach grant in-band on the live socket (§4b). */
-  sendReauth(grantJws: string): RelayWrite {
-    return this.sendOperation(
-      JSON.stringify({ type: "reauth", grant: grantJws }),
-      "reauth",
-      null,
+  sendReauth(grantJws: string): boolean {
+    return (
+      this.sendOperation(
+        JSON.stringify({ type: "reauth", grant: grantJws }),
+        "reauth",
+        null,
+      ) === "sent"
     );
   }
 

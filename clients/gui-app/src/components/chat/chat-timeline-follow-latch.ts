@@ -542,8 +542,8 @@ export interface ChatTimelineFollowLatch {
    * lift went to the holding surface rather than the transcript.
    */
   readonly holdContact: () => () => void;
-  /** A handled toward-end key moved nothing at the physical end. */
-  readonly noteReaderKeyAtEnd: () => void;
+  /** A handled toward-end key moved nothing at its scroll limit. */
+  readonly noteReaderKeyAtEnd: (keyEndScrollTop: number | undefined) => void;
   /** Owns an explicit animated/non-animated "go live" operation. */
   readonly beginOwnedEndNavigation: () => void;
   /** Arms an explicit programmatic navigation to publish free-scrolling only
@@ -691,6 +691,8 @@ export type ChatTimelineReaderScrollDirection =
 export interface ChatTimelineReaderGestureIntent {
   /** Distance requested by a keyboard step, before the browser clamps it. */
   readonly stepPx?: number;
+  /** Instant downward keys stop at the content end, before temporary list padding. */
+  readonly keyEndScrollTop?: number | undefined;
   readonly direction: ChatTimelineReaderScrollDirection;
   readonly freezeInFlightScroll: boolean;
   readonly publishesReaderPosition: boolean;
@@ -794,6 +796,7 @@ interface ReaderEndTracking {
 }
 
 interface ReaderEndCandidate {
+  readonly keyStep: boolean;
   /** A remeasurement invalidated the old target before the step landed. */
   readonly lostRow?: true;
   readonly shorterBottom?: number;
@@ -1028,6 +1031,18 @@ function readScrollGeometry(node: HTMLElement): ChatTimelineScrollGeometry {
   return {
     scrollTop: node.scrollTop,
     scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+  };
+}
+
+function readerInputGeometry(
+  node: HTMLElement,
+  keyEndScrollTop: number | undefined,
+): ChatTimelineScrollGeometry {
+  if (keyEndScrollTop === undefined) return readScrollGeometry(node);
+  return {
+    scrollTop: node.scrollTop,
+    scrollHeight: keyEndScrollTop + node.clientHeight,
     clientHeight: node.clientHeight,
   };
 }
@@ -1873,13 +1888,22 @@ function readerEndOffset(
   end: ReaderEndTracking,
   geometry: ChatTimelineScrollGeometry,
   shift: number,
+  keyStep: boolean,
 ): number {
   const landed = end.wheelEnds?.find(
     (height) =>
       Math.abs(geometry.scrollTop - endScrollTopOf(height, geometry, shift)) <=
       CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
   );
-  return endScrollTopOf(landed ?? end.targetContentEnd, geometry, shift);
+  const offset = endScrollTopOf(
+    landed ?? end.targetContentEnd,
+    geometry,
+    shift,
+  );
+  // Subtracting DOM rects can move the measured end by a fraction of a
+  // pixel even when only scrollTop changed. Compare an instant key's target
+  // in the same whole pixels as its step and the scroll range.
+  return keyStep ? Math.round(offset) : offset;
 }
 
 /** The end a toward-end gesture may reattach at by reaching it. None under a
@@ -1888,6 +1912,7 @@ function readerEndOffset(
  *  end would reattach and start a correction under the finger. A contact
  *  reattaches only at the live strict end (`reconcileStrictBottom`). */
 function readerEndCandidateFor(input: {
+  readonly keyStep?: boolean;
   readonly stepPx?: number | undefined;
   readonly direction: ChatTimelineReaderScrollDirection;
   readonly geometry: ChatTimelineScrollGeometry | null;
@@ -1910,6 +1935,7 @@ function readerEndCandidateFor(input: {
   return {
     readerGestureGeneration: input.readerGestureGeneration,
     viewportAtGesture: geometry.clientHeight,
+    keyStep: input.keyStep === true,
     stepPx: input.stepPx,
     scrollTopAtGesture: input.accountedOrigin ?? geometry.scrollTop,
     end: input.tailOutside
@@ -2014,7 +2040,7 @@ function readerTravelReachedEnd(
     Math.min(Math.abs(shift), Math.max(0, Math.sign(shift) * accountedShift));
   const requiredTravel = Math.max(
     0,
-    readerEndOffset(candidate.end, geometry, shift) -
+    readerEndOffset(candidate.end, geometry, shift, candidate.keyStep) -
       candidate.scrollTopAtGesture -
       sharedShift,
   );
@@ -2072,7 +2098,7 @@ function readerEndCandidateMet(
   const shift = readerEndShift(list, candidate.end);
   if (shift === null) return "unreadable";
   return geometry.scrollTop >=
-    readerEndOffset(candidate.end, geometry, shift) -
+    readerEndOffset(candidate.end, geometry, shift, candidate.keyStep) -
       CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
     ? "met"
     : "short";
@@ -3776,17 +3802,20 @@ export function useChatTimelineFollowLatch(
     ],
   );
 
-  const noteReaderKeyAtEnd = useCallback((): void => {
-    const node = listRef.current?.getScrollableNode();
-    if (!node) return;
-    const geometry = readScrollGeometry(node);
-    if (
-      isChatTimelineGeometryMeasurable(geometry) &&
-      isChatTimelineAtStrictBottom(geometry)
-    ) {
-      grantFollow("reader-key-at-end");
-    }
-  }, [grantFollow, listRef]);
+  const noteReaderKeyAtEnd = useCallback(
+    (keyEndScrollTop: number | undefined): void => {
+      const node = listRef.current?.getScrollableNode();
+      if (!node) return;
+      const geometry = readerInputGeometry(node, keyEndScrollTop);
+      if (
+        isChatTimelineGeometryMeasurable(geometry) &&
+        isChatTimelineAtStrictBottom(geometry)
+      ) {
+        grantFollow("reader-key-at-end");
+      }
+    },
+    [grantFollow, listRef],
+  );
 
   const requestPassiveReplay = useCallback(
     (
@@ -3909,7 +3938,9 @@ export function useChatTimelineFollowLatch(
     ): void => {
       const accountedBeforeInput = expectedScrollTopRef.current;
       const node = listRef.current?.getScrollableNode();
-      const liveGeometry = node ? readScrollGeometry(node) : null;
+      const liveGeometry = node
+        ? readerInputGeometry(node, intent.keyEndScrollTop)
+        : null;
       const geometry =
         liveGeometry !== null && isChatTimelineGeometryMeasurable(liveGeometry)
           ? liveGeometry
@@ -3974,6 +4005,7 @@ export function useChatTimelineFollowLatch(
       // gesture's travel, but only the live chat bottom can finish it.
       const origin = gestureAccountedOrigin(readerAnchorTravelRef.current);
       readerEndCandidateRef.current = readerEndCandidateFor({
+        keyStep: intent.keyEndScrollTop !== undefined,
         stepPx,
         direction: intent.direction,
         geometry,

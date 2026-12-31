@@ -1,5 +1,6 @@
+import { stubHome } from "../../../../scripts/test-home";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir fixture path for redaction
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -94,7 +95,7 @@ describe("writeHostUpdateLastAttempt", () => {
   it.each([
     [
       "this account's home",
-      `EACCES: open '${join(homedir(), ".traycer", "lock")}'`,
+      `EACCES: open '${join(homedir(), ".traycer", "lock")}'`, // home-use homedir fixture path for redaction
       `EACCES: open '${join("~", ".traycer", "lock")}'`,
     ],
     [
@@ -190,11 +191,6 @@ describe("writeHostUpdateLastAttempt", () => {
       vi.unstubAllEnvs();
     });
 
-    function homeIs(path: string): void {
-      vi.stubEnv("HOME", path);
-      vi.stubEnv("USERPROFILE", path);
-    }
-
     it.each([
       ["outside the usual roots", "/var/lib/ali", "/var/lib/ali/x", "~/x"],
       ["named by one letter", "/data/a", "open /data/a/lock", "open ~/lock"],
@@ -256,7 +252,7 @@ describe("writeHostUpdateLastAttempt", () => {
         "run 'traycer host install' first",
       ],
     ])("%s", async (_name, path, message, expected) => {
-      homeIs(path);
+      stubHome(path, vi);
       expect(await recorded(message)).toBe(expected);
     });
 
@@ -264,14 +260,14 @@ describe("writeHostUpdateLastAttempt", () => {
       ["an empty", ""],
       ["the root", "/"],
     ])("%s home leaves the other rules working", async (_name, path) => {
-      homeIs(path);
+      stubHome(path, vi);
       expect(await recorded("sent Bearer abc at /Users/bob/x")).toBe(
         "sent Bearer <redacted> at /Users/<redacted>/x",
       );
     });
 
     it("a root home does not read a bare root as a home", async () => {
-      homeIs("/");
+      stubHome("/", vi);
       expect(await recorded("cannot write to / now")).toBe(
         "cannot write to / now",
       );
@@ -297,8 +293,7 @@ describe("writeHostUpdateLastAttempt", () => {
 
   it("keeps a home out of the log when the write itself fails", async () => {
     await mkdir(join(home, "update-last-attempt.json"));
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
+    stubHome(home, vi);
     const info = vi.fn();
     try {
       await writeHostUpdateLastAttempt(home, attempt, { info });

@@ -3,13 +3,16 @@ import type { Editor } from "@pierre/diffs/edit";
 export interface DiffEditCaret {
   readonly lineNumber: number;
   readonly character: number;
+  readonly lineText?: string;
 }
 
-const attachedEditors = new Map<string, Editor<undefined>>();
+export type AttachedEditor = Editor<"file"> | Editor<"file-diff">;
+
+const attachedEditors = new Map<string, AttachedEditor>();
 
 export function registerDiffEditor(
   surfaceId: string,
-  editor: Editor<undefined>,
+  editor: AttachedEditor,
 ): () => void {
   attachedEditors.set(surfaceId, editor);
   return () => {
@@ -21,26 +24,28 @@ export function registerDiffEditor(
 
 export function getRegisteredDiffEditor(
   surfaceId: string,
-): Editor<undefined> | undefined {
+): AttachedEditor | undefined {
   return attachedEditors.get(surfaceId);
 }
 
-export function focusRegisteredDiffEditor(
-  surfaceId: string,
-  caret: DiffEditCaret | null,
-): boolean {
-  const editor = attachedEditors.get(surfaceId);
-  if (editor === undefined) return false;
-  editor.focus(
-    caret === null
-      ? { lineNumber: "first-visible", preventScroll: true }
-      : {
-          lineNumber: caret.lineNumber,
-          character: caret.character,
-          preventScroll: true,
-        },
-  );
-  return true;
+export function focusDiffEditor(
+  editor: AttachedEditor,
+  caret: DiffEditCaret,
+): void {
+  let { lineNumber } = caret;
+  const { lineText, character } = caret;
+  // The diff's file read can finish after a rewrite. Follow the clicked
+  // text only when it identifies one row. For an in-place replacement or
+  // duplicate text, keep the clicked coordinates rather than guessing a move.
+  if (lineText !== undefined && lineText.trim() !== "") {
+    const lines = editor.getText().split(/\r?\n/);
+    if (lines[lineNumber - 1] !== lineText) {
+      const match = lines.indexOf(lineText);
+      if (match !== -1 && match === lines.lastIndexOf(lineText))
+        lineNumber = match + 1;
+    }
+  }
+  editor.focus({ lineNumber, character, preventScroll: true });
 }
 
 export function isDiffEditActivationGesture(

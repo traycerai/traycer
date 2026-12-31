@@ -226,7 +226,7 @@ predicates; it never imports the assembled index or the search consumer.
 - `search` is exactly one of `{ anchor: string | null }` — its own entry;
   `null` is a bespoke region with nothing stable to point at (Providers' seven
   concept groups), landing at the top of the page — or `{ contributesTo: key |
-"page" }` — no entry; its label and keywords fold into the target's keywords
+  "page" }` — no entry; its label and keywords fold into the target's keywords
   (case-insensitive duplicates dropped, own keywords first, then contributors
   in input order). A target is an entry-owning member of the same collection
   or the page: `contributesTo` is typed to exactly those keys, so a dangling
@@ -2416,7 +2416,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     choice made for it. Turning it off closes her open tab in every window
     (`TracyTabCloser`).
   - **Danger Zone** (`DangerZoneSection`, `SettingsGroup` with `tone:
-"danger"`, `data-testid="settings-danger-zone"`, kept last): **Local app state
+    "danger"`, `data-testid="settings-danger-zone"`, kept last): **Local app state
     only** (reset tabs/layout/drafts/settings/view prefs + reload) - the one
     destructive action here that is genuinely about this APP rather than about
     a host. File Edit Snapshots and Remove Traycer both moved to the scoped
@@ -2822,7 +2822,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     so the two rows stay aligned.
   - **Terminal size input (`controls/nullable-font-size-input.tsx`).**
     `SettingsNumberInput`-alike but nullable: displays `terminalFontSize ??
-codeFontSize` in muted styling while `null`; any tick/type pins an
+    codeFontSize` in muted styling while `null`; any tick/type pins an
     explicit value starting from what was displayed; a ghost reset button
     clears back to `null`. Kept as a separate component because its reset target
     is `null` (follow code) rather than a fixed default.
@@ -3107,7 +3107,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     (`aria-pressed`), and the strip draws **one segment per checked account**
     for the host it is watching, with its own limits, mini bars and countdowns.
     Store: `arrangement.shownProfiles[hostId][providerId] = [profileId | null,
-…]` (`null` is the ambient login), keyed by host because a profile id names a
+    …]` (`null` is the ambient login), keyed by host because a profile id names a
     credential on ONE machine. The background poll refreshes every eligible
     account regardless of this selection. A checked id whose profile has since gone is
     skipped at read time, never pruned. It lives in the arrangement but is not
@@ -5323,7 +5323,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     situation the constants describe has its own sentence, because one sentence
     is false for most of them:
     - **did not run** (`auto: no judge configured`, `auto: judge unavailable
-(…)`, `auto: judge failed`): `judgeCouldNotRunSentence` says "The judge
+      (…)`, `auto: judge failed`): `judgeCouldNotRunSentence` says "The judge
       couldn't run." or, when the machine string carries a cause in its
       parentheses, "The judge couldn't run: {cause}.", followed by the "Fix in
       Permissions ▸ Judge" link.
@@ -5331,9 +5331,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       `auto: unparseable verdict`): "The judge reviewed this but didn't reach a
       verdict, so it's asking you instead."
     - **ran out of time** (`auto: judge timed out`, `auto: judge exceeded <n>
-min`): "The judge didn't finish in time, so it's asking you instead."
+      min`): "The judge didn't finish in time, so it's asking you instead."
     - **blocked under a team's policy** (`auto: blocked under the team's
-policy`, on a team's computer): "Blocked under the team's policy, so it's
+      policy`, on a team's computer): "Blocked under the team's policy, so it's
       asking you instead."
 
     The second family is the one a single sentence got wrong: the judge's own
@@ -5602,7 +5602,7 @@ policy`, on a team's computer): "Blocked under the team's policy, so it's
     Windows environment are expected behavior, so those selections (and all
     non-Windows hosts) render nothing, and the picker row top-aligns only
     while the caption is shown. There is also a **`"Host environment ·
-After restart"`** card with the shared inline `EnvOverrideEditor`
+    After restart"`** card with the shared inline `EnvOverrideEditor`
     (host-process scope only - set/unset mode, value edit, key rename, and
     staged add/remove; per-harness env lives in Settings → Providers). Existing
     env rows **auto-save on commit** (env blur/Enter); new env rows apply only
@@ -5612,7 +5612,7 @@ After restart"`** card with the shared inline `EnvOverrideEditor`
     replaced by the same transient icon-only spinner/flash-check pattern as
     Worktrees' branch-prefix strip (`TransientSaveLiveStatus` /
     `TransientSaveIndicator`, ~1.6s flash, `sr-only role="status"
-aria-live="polite"` carrying the equivalent text for
+    aria-live="polite"` carrying the equivalent text for
     assistive tech) - three independent instances (shell program, flags, env),
     each sitting inline in its own row/block rather than one shared card
     footer, since the old single shared footer is gone along with the in-card
@@ -5898,7 +5898,7 @@ aria-live="polite"` carrying the equivalent text for
       its popover (Radix's mount autofocus then puts the caret on the switch,
       the first tabbable inside), and clears it immediately after. The open is
       applied during RENDER rather than in an effect — `react-hooks/
-set-state-in-effect` forbids the effect form, and an effect would also
+      set-state-in-effect` forbids the effect form, and an effect would also
       arrive a commit too late for the mount autofocus — while the store clear
       stays in an effect, where an external write belongs. `openHistory` drops
       the request because a chip-focus request is stale the moment the panel
@@ -7368,7 +7368,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   The split is about REPETITION, not about per-row honesty. The single page was
   deliberately mixed-scope and said so per row: `App log level`, the heap
   capture and this window's own log tail described the app, while `CLI log
-level`, `Host log level` and the host's log tails described the selected host.
+  level`, `Host log level` and the host's log tails described the selected host.
   Each row was accurate. But the app half does not vary by host, so an account
   with four hosts drew four copies of it - four `App log level` selects and four
   `Capture heap snapshot` buttons writing the same single value, under four

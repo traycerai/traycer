@@ -70,7 +70,7 @@ vi.mock("../../service/home-binding", async (importOriginal) => {
   const os = await import("node:os");
   return {
     ...actual,
-    OS_HOME_PROBE: { ...actual.OS_HOME_PROBE, accountHome: () => os.homedir() },
+    OS_HOME_PROBE: { ...actual.OS_HOME_PROBE, accountHome: () => os.homedir() }, // home-use homedir fixture service account probe
   };
 });
 

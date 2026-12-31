@@ -425,6 +425,7 @@ export interface ChatComposerProps {
    */
   readonly queueEditFoldersBlocked?: boolean;
   readonly hasPendingApprovals: boolean;
+  readonly stopsOpening?: boolean;
   readonly stopDisabled: boolean;
   readonly onStopTurn: (() => void) | null;
   /**

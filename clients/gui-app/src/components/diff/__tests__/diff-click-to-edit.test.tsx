@@ -8,7 +8,6 @@ import {
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@pierre/diffs/edit";
-import { File } from "@pierre/diffs";
 import {
   isDiffEditActivationGesture,
   registerDiffEditor,
@@ -252,7 +251,7 @@ describe("click-to-edit adapter", () => {
   });
 
   it("focuses the existing owner when a duplicate surface cannot take ownership", async () => {
-    const editor = new Editor<undefined>({});
+    const editor = new Editor("file", {});
     const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
     const unregister = registerDiffEditor("owner-surface", editor);
     const activate = vi.fn<Activate>(() =>
@@ -273,6 +272,52 @@ describe("click-to-edit adapter", () => {
     unregister();
   });
 
+  it("follows a uniquely moved diff line when the file changes before attach", async () => {
+    const { result } = renderHook(() =>
+      useDiffClickToEdit({
+        surfaceId: "shifted",
+        enabled: true,
+        active: true,
+        onActivate: () => Promise.resolve({ kind: "activated" }),
+        onActivationError: vi.fn(),
+        onChange: vi.fn(),
+        onBlur: vi.fn(),
+        onSaveShortcut: vi.fn(),
+      }),
+    );
+    const editor = new Editor("file-diff", {});
+    vi.spyOn(editor, "getText").mockReturnValue(
+      "inserted\r\nbefore\r\nclicked row\r\n",
+    );
+    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
+    const row = document.createElement("div");
+    row.dataset.line = "2";
+    const token = document.createElement("span");
+    token.textContent = "row";
+    row.append("clicked ", token);
+    act(() => {
+      result.current.diffOptions.onTokenClick?.(
+        {
+          type: "token",
+          side: "additions",
+          lineNumber: 2,
+          lineCharStart: 8,
+          lineCharEnd: 11,
+          tokenText: "row",
+          tokenElement: token,
+        },
+        new PointerEvent("click", { button: 0 }),
+      );
+      result.current.editorOptions.onAttach?.(editor);
+    });
+    await act(async () => Promise.resolve());
+    expect(focus).toHaveBeenCalledWith({
+      lineNumber: 3,
+      character: 8,
+      preventScroll: true,
+    });
+  });
+
   it("focuses the latest serial click without scrolling once attach completes", async () => {
     const activate = vi.fn<Activate>(() =>
       Promise.resolve({ kind: "activated" }),
@@ -289,14 +334,13 @@ describe("click-to-edit adapter", () => {
         onSaveShortcut: vi.fn(),
       }),
     );
-    const editor = new Editor<undefined>({});
+    const editor = new Editor("file", {});
     const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
-    const fileInstance = new File({}, undefined, true);
 
     act(() => {
       result.current.fileOptions.onLineClick?.(fileLine(3));
       result.current.fileOptions.onLineClick?.(fileLine(9));
-      result.current.editorOptions.onAttach?.(editor, fileInstance);
+      result.current.editorOptions.onAttach?.(editor);
     });
     await act(async () => Promise.resolve());
 
@@ -324,13 +368,12 @@ describe("click-to-edit adapter", () => {
         }),
       { initialProps: true },
     );
-    const editor = new Editor<undefined>({});
+    const editor = new Editor("file", {});
     const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
-    const fileInstance = new File({}, undefined, true);
 
     act(() => {
       result.current.fileOptions.onLineClick?.(fileLine(4));
-      result.current.editorOptions.onAttach?.(editor, fileInstance);
+      result.current.editorOptions.onAttach?.(editor);
       rerender(false);
     });
     await act(async () => Promise.resolve());
@@ -351,14 +394,11 @@ describe("click-to-edit adapter", () => {
         onSaveShortcut: vi.fn(),
       }),
     );
-    const editor = new Editor<undefined>({});
+    const editor = new Editor("file", {});
     const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
 
     act(() => {
-      result.current.editorOptions.onAttach?.(
-        editor,
-        new File({}, undefined, true),
-      );
+      result.current.editorOptions.onAttach?.(editor);
     });
     await act(async () => Promise.resolve());
 
@@ -673,10 +713,9 @@ describe("click-to-edit adapter", () => {
 
     expect(result.current.attached).toBe(false);
 
-    const editor = new Editor<undefined>({});
-    const fileInstance = new File({}, undefined, true);
+    const editor = new Editor("file", {});
     act(() => {
-      result.current.editorOptions.onAttach?.(editor, fileInstance);
+      result.current.editorOptions.onAttach?.(editor);
     });
     expect(result.current.attached).toBe(true);
 

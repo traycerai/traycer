@@ -1453,6 +1453,9 @@ describe("ArtifactServer.serve — HTML documents", () => {
       readSpan,
       document: DOCUMENT_OPTIONS,
     });
+    expect(await server.prepareDocument("index.html", signal())).toBe(
+      "unreachable",
+    );
 
     const result = await server.serve({
       path: "index.html",

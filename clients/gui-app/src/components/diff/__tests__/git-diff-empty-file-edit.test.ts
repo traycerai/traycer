@@ -7,26 +7,8 @@ import {
 } from "@pierre/diffs";
 import { Editor } from "@pierre/diffs/edit";
 
-/**
- * Real, unmocked `@pierre/diffs@1.3.1` proof for the empty-origin activation
- * affordance's Git-diff generalization.
- *
- * An empty untracked file's diff has zero hunks (nothing to show for an
- * empty new file), so `<FileDiff>` in read mode paints no clickable
- * line/token, matching the same `splitFileContents`-driven gap
- * `workspace-empty-file-edit.test.ts` proves for the workspace-file source
- * surface. Unlike the workspace case, `<FileDiff>`/`Editor` also never
- * *attaches* for this input (proven below) - the library's render-sync
- * completion logic looks for a `codeElement`/`contentEl` in the DOM and
- * silently gives up when a zero-hunk diff renders neither, permanently
- * stranding the editor. `DiffContentPrimitive` therefore renders a plain
- * `<File>` instead of `<FileDiff>` once editing starts for a confirmed-empty
- * file (see `emptyFileEditSession` in `diff-content-primitive.tsx`) - there
- * is genuinely nothing to diff for a brand-new empty file anyway. This suite
- * proves both halves: `FileDiff` cannot attach for this input, and `File`
- * can, using the exact `FileContents` shape `DiffContentPrimitive` passes as
- * `emptyFileEditSession.newFile`.
- */
+// Empty untracked files have no clickable hunk. Exercise both editor surfaces
+// directly to distinguish the entry point from the first keystroke.
 // Both patches are restored in `afterAll`: an unrestored `window.postMessage`
 // override leaks into every other test file Vitest schedules onto the same
 // worker for the rest of the run (React's scheduler falls back to
@@ -51,8 +33,7 @@ beforeAll(() => {
   });
   originalPostMessage = window.postMessage.bind(window);
   const realPostMessage = originalPostMessage;
-  window.postMessage = ((message: unknown) =>
-    realPostMessage(message, "*")) as typeof window.postMessage;
+  window.postMessage = (message: unknown) => realPostMessage(message, "*");
 });
 
 afterAll(() => {
@@ -79,7 +60,7 @@ describe("empty untracked Git-diff editor attach (real @pierre/diffs library)", 
 new file mode 100644
 index 000000000..e69de29bb
 `,
-      "empty-untracked-host-patch",
+      { cacheKeyPrefix: "empty-untracked-host-patch" },
     );
     const fileDiff = parsed[0]?.files[0];
 
@@ -98,17 +79,21 @@ index 000000000..e69de29bb
     expect(fileDiff.type).toBe("new");
   });
 
-  it("does NOT attach an editor via FileDiff for an empty new-file diff - the reason DiffContentPrimitive renders File instead", async () => {
+  it("accepts the first edit via FileDiff on an empty new file", async () => {
     const fileDiff = parseDiffFromFile(null, {
       name: "empty-filediff-attach.txt",
       contents: "",
     });
-    const instance = new FileDiff({}, undefined, true);
+    const instance = new FileDiff({ useTokenTransformer: true });
     instance.hydrate({ fileDiff, fileContainer: makeContainer() });
 
-    const editor = new Editor<undefined>({});
+    const attached = Promise.withResolvers<void>();
+    const editor = new Editor("file-diff", {
+      onAttach: () => attached.resolve(),
+    });
+    await instance.prepareForEditing();
     const detach = editor.edit(instance);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await attached.promise;
 
     expect(() => {
       editor.applyEdits([
@@ -120,21 +105,23 @@ index 000000000..e69de29bb
           newText: "X",
         },
       ]);
-    }).toThrow("Editor is not attached");
+    }).not.toThrow();
+    expect(editor.getText()).toBe("X");
 
     detach();
   });
 
   it("attaches a real, edit-accepting editor via File for an empty new-file diff", async () => {
-    const instance = new File({}, undefined, true);
+    const instance = new File({ useTokenTransformer: true });
     instance.hydrate({
       file: { name: "empty-file-attach.txt", contents: "" },
       fileContainer: makeContainer(),
     });
 
-    const editor = new Editor<undefined>({});
+    const attached = Promise.withResolvers<void>();
+    const editor = new Editor("file", { onAttach: () => attached.resolve() });
     const detach = editor.edit(instance);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await attached.promise;
 
     expect(() => {
       editor.applyEdits([
@@ -153,19 +140,21 @@ index 000000000..e69de29bb
 
   it("typing the first character into a previously-empty untracked file reports the new content through onChange", async () => {
     const changes: string[] = [];
-    const instance = new File({}, undefined, true);
+    const instance = new File({ useTokenTransformer: true });
     instance.hydrate({
       file: { name: "empty-file-typing.txt", contents: "" },
       fileContainer: makeContainer(),
     });
 
-    const editor = new Editor<undefined>({
-      onChange: (changedFile) => {
-        changes.push(changedFile.contents);
+    const attached = Promise.withResolvers<void>();
+    const editor = new Editor("file", {
+      onAttach: () => attached.resolve(),
+      onChange: ({ file }) => {
+        changes.push(file.contents);
       },
     });
     const detach = editor.edit(instance);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await attached.promise;
 
     editor.applyEdits([
       {

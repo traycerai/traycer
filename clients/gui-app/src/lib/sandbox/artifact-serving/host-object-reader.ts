@@ -40,7 +40,7 @@ export function createHostObjectReader(options: {
           error instanceof HostRpcError &&
           error.code === "E_HOST_UNSUPPORTED"
         ) {
-          return { unavailable: "missing" };
+          return { unavailable: "missing", final: true };
         }
         throw error;
       }

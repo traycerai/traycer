@@ -1269,6 +1269,56 @@ const fenced: Observation = {
 };
 export const hostDirectoryRuleCases: readonly Schedule[] = [
   ...lossCases,
+  {
+    name: "removed before an independent answer with a superseded poll",
+    events: [
+      ...seedBoth,
+      startA,
+      { ...startB, request: "P1" },
+      { ...startB, request: "P2", supersedes: "P1" },
+      {
+        op: "answer",
+        request: "P2",
+        rows: [y7],
+        expect: {
+          x: "absent",
+          y: "present",
+          yFrom: "P2",
+          corrections: 0,
+          calls: 4,
+        },
+        publication: { x: "absent" },
+      },
+      receipt("seed", lostAccess),
+      {
+        op: "answer",
+        request: "P1",
+        rows: [x7, y7],
+        expect: { outcome: "discarded" },
+      },
+      {
+        op: "answer",
+        request: "A",
+        rows: [x19, y11],
+        expect: { x: "unusable", y: "present", yFrom: "A" },
+      },
+      cache({ x: "absent", n: "7", m: "7", corrections: 0, calls: 4 }),
+      { ...refreshA, request: "return" },
+      {
+        op: "answer",
+        request: "return",
+        rows: [x10, y11],
+        expect: {
+          x: "present",
+          xFrom: "return",
+          n: "10",
+          corrections: 0,
+          calls: 5,
+        },
+        publication: { x: "present", xFrom: "return" },
+      },
+    ],
+  },
   ...partitionCases,
   {
     name: "a higher independent Y fences D but never replaces D's display",

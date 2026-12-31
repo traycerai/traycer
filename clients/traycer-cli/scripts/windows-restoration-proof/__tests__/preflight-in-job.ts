@@ -220,6 +220,11 @@ printf '%s' '${startedAt}'
         ? ["prepare", "in-job"]
         : ["in-job"]) {
         native.execFileSync(bun, [self, "driver", root, id, mode, phase], {
+          env: {
+            HOME: root, // home-use HOME child restoration driver startup
+            USERPROFILE: root, // home-use USERPROFILE child restoration driver startup
+            TMPDIR: os.tmpdir(),
+          },
           stdio: "inherit",
           timeout: 20_000,
         });

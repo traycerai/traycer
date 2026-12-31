@@ -6,6 +6,12 @@ import {
 } from "@traycer-clients/shared/host-update";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const mocks = vi.hoisted(() => ({
   downloadAndStageHostMock: vi.fn(),
 }));

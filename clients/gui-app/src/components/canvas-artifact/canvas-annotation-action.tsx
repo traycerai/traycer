@@ -83,6 +83,7 @@ export function CanvasAnnotationAction(props: {
         await newChat.send({
           record: annotation,
           captureRect: props.captureRect,
+          guard: null,
           awaitPickerClosed: menuClosed.awaitClosed,
         });
         return null;
@@ -91,6 +92,7 @@ export function CanvasAnnotationAction(props: {
         address: { epicId: props.scope.epicId, chatId },
         record: annotation,
         captureRect: props.captureRect,
+        guard: null,
         awaitPickerClosed: menuClosed.awaitClosed,
       });
       if (record === null) return null;

@@ -36,6 +36,10 @@ import { isSandboxFrozenInEffect } from "./sandbox-control";
 import type { HostDirectoryEntry } from "./host-directory";
 import type { HostFleetRoute } from "../host-selection/selection-authority-contract";
 
+/** An arrival joined to older work still needs a fresh listing on a miss.
+ * The callback stays in the renderer and never travels over IPC. */
+export type DirectoryRead = ListRead | { readonly joined: () => void };
+
 /**
  * Remote-host discovery for Remote Host Support S1 (Architecture §7, §9).
  *
@@ -78,13 +82,11 @@ export type RegisteredHostList = HostListResponse & {
  *                      whether to revalidate. Never destructive here.
  *  - `network-error` — transient transport/timeout/5xx or a malformed body; the
  *                      query layer surfaces it as retriable, not "no hosts".
- *                      A discarded read was overtaken and says nothing about
- *                      registry availability.
  */
 export type HostListFetchResult =
   | { readonly kind: "ok"; readonly response: RegisteredHostList }
   | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
-  | { readonly kind: "network-error"; readonly discarded?: boolean };
+  | { readonly kind: "network-error" };
 
 /**
  * Every OSS reader of the registry opts into `include=sandboxState`: without
@@ -994,7 +996,7 @@ export function hostListItemToDirectoryEntry(
  */
 export type RemoteHostFetcher = (
   era: AuthEra,
-  read: ListRead | void,
+  read: DirectoryRead | void,
 ) => Promise<RemoteHostFetchOutcome>;
 
 /**
@@ -1003,7 +1005,7 @@ export type RemoteHostFetcher = (
  * (possibly empty) hosts result apart from a legitimate sign-out clear and a
  * transient failure instead of collapsing all three into an empty list:
  *  - `hosts`      — a genuine registry result; replaces `remoteEntries`.
- *  - `hosts-in-fleet` — the same, for a listing the runner host acknowledged
+ *  - `hosts-in-fleet` — the same as `hosts`, for a listing the runner host acknowledged
  *                   its selection fleet already stands on
  *                   (`IRunnerHost.fleetHoldsListing`): the directory concludes
  *                   on it without asking the fleet to read the registry
@@ -1014,6 +1016,7 @@ export type RemoteHostFetcher = (
  *  - `failed`     — transport/timeout/non-ok/parse failure; the directory
  *                   must retain its last-known `remoteEntries` instead of
  *                   wiping them and unbinding an active remote selection.
+ *  - `published` — the native runner delivered this list directly to the directory.
  *  - `not-asked`  — the fetcher sent nothing: the credential the refresh was
  *                   issued for may not be spent yet (its verdict is still
  *                   being projected) or is no longer the live one. Not an
@@ -1029,6 +1032,7 @@ export type RemoteHostFetchOutcome =
     }
   | { readonly kind: "signed-out" }
   | { readonly kind: "failed" }
+  | { readonly kind: "published" }
   | { readonly kind: "not-asked" };
 
 export const fetchRemoteHosts: RemoteHostFetcher = async () => {

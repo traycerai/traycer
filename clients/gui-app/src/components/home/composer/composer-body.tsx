@@ -1,3 +1,4 @@
+import { OpeningStopPressContext } from "@/components/chat/opening-stop-context";
 import { useStore } from "zustand";
 import { useCallback, useRef, useLayoutEffect } from "react";
 import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
@@ -66,11 +67,12 @@ export interface ComposerBodyProps {
   readonly workspaceDisabledHint: string | null;
   /** The editor's prompt in place of the composer's own; `null` for its own. */
   readonly placeholder: ComposerPlaceholder | null;
-  /**
-   * Whether the first message is on its way: the toolbar draws Stop, inert, as
-   * its chat's will, and the box takes the next message.
-   */
+  /** The first message this draft sent, while its chat takes over. */
   readonly turnStarting: boolean;
+  readonly openingStop?: {
+    readonly stopping: boolean;
+    readonly request: () => void;
+  } | null;
   /** Whether the message already has the settings it goes with. */
   readonly settingsLocked: boolean;
   readonly header: ReactNode;
@@ -151,6 +153,7 @@ export function ComposerBody({
   workspaceDisabledHint,
   placeholder,
   turnStarting,
+  openingStop,
   settingsLocked,
   header,
   topBanner,
@@ -257,9 +260,7 @@ export function ComposerBody({
     canSubmit,
     attachmentPending,
     onSubmit,
-    activeTurnStatus: turnStarting ? "running" : null,
-    stopDisabled: !turnStarting,
-    onStopTurn: null,
+    ...openingControls(openingStop),
     composerDisabledHint: workspaceDisabledHint,
     dictation: dictationControl,
     dictationPreparing,
@@ -319,20 +320,24 @@ export function ComposerBody({
           </FileUploadResumeContext>
         }
         toolbar={
-          <ComposerTileIdProvider tileId="landing">
-            <div
-              className={cn(
-                "contents",
-                turnStarting && STARTING_CONTROLS_CLASS,
-              )}
+          <OpeningStopPressContext value={openingStop?.request ?? null}>
+            <ComposerTileIdProvider
+              tileId={openingStop && draftId ? draftId : "landing"}
             >
-              {toolbarLayout === "collapsed" ? (
-                <ComposerMobileToolbar {...sharedToolbarProps} />
-              ) : (
-                <ComposerToolbar {...sharedToolbarProps} />
-              )}
-            </div>
-          </ComposerTileIdProvider>
+              <div
+                className={cn(
+                  "contents",
+                  turnStarting && STARTING_CONTROLS_CLASS,
+                )}
+              >
+                {toolbarLayout === "collapsed" ? (
+                  <ComposerMobileToolbar {...sharedToolbarProps} />
+                ) : (
+                  <ComposerToolbar {...sharedToolbarProps} />
+                )}
+              </div>
+            </ComposerTileIdProvider>
+          </OpeningStopPressContext>
         }
       />
       <ComposerWorkspaceRow workspaceControls={workspaceControls} />
@@ -357,3 +362,13 @@ function ComposerBodyEditor(
 }
 
 const NOOP = (): void => undefined;
+
+function openingControls(stop: ComposerBodyProps["openingStop"]) {
+  if (!stop)
+    return { activeTurnStatus: null, stopDisabled: true, onStopTurn: null };
+  return {
+    activeTurnStatus: stop.stopping ? "stopping" : "running",
+    stopDisabled: stop.stopping,
+    onStopTurn: stop.request,
+  } as const;
+}

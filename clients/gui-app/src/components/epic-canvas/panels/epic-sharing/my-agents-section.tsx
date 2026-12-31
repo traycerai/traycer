@@ -304,8 +304,7 @@ function shareConfirmDescription(privateCount: number): string {
   if (privateCount === 0) {
     return "Collaborators will be able to view and clone future agents you create on this task, but never act in them.";
   }
-  const noun = privateCount === 1 ? "agent" : "agents";
-  return `Collaborators will be able to view and clone ${String(privateCount)} of your ${noun}, but never act in them.`;
+  return `Collaborators will be able to view and clone ${String(privateCount)} of your agents, but never act in them.`;
 }
 
 function SharingDefaultConfirmDialog(props: {

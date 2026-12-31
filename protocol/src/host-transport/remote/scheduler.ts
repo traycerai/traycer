@@ -54,7 +54,7 @@ interface QueuedSource {
 export interface PrioritySchedulerOptions {
   /** The local carrier has no relay pacer and shares bulk fairly by stream. */
   readonly localCarrier?: true;
-  /** The relay writer commits first frames only after sealing. */
+  /** Defer the first REQUEST or SUBSCRIBE debit until commitment. */
   readonly reserveStart?: (frame: EncodeMuxFrameInput) => boolean;
   /**
    * Serialized wire write (encode → Noise-encrypt → socket.send). It reports
@@ -231,8 +231,8 @@ export class PriorityScheduler {
    * cannot overtake it, and `write` is the serialized seal-and-send without
    * the ledger append. Each frame spends pacing budget, because the relay
    * kills a session over its frame rate whatever the frames are, and no bulk
-   * credit for a counted frame. The writer charges an unattempted start
-   * at the tail only when it commits.
+   * credit for a counted frame. REQUEST and SUBSCRIBE pay at commitment.
+   * An established stream has already paid at pull, even for a held send.
    *
    * `onDrained` runs once the last resent frame's write has settled, before
    * anything queued goes out, and never for a resend that {@link pause} or

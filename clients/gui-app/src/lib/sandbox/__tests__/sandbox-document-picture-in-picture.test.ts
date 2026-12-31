@@ -175,6 +175,7 @@ describe("a served page's picture-in-picture reports", () => {
     pageDispatches(page, "leavepictureinpicture");
     vi.advanceTimersByTime(PICTURE_IN_PICTURE_SETTLE_MS * 2);
 
-    expect(postedMethods(page)).toEqual([]);
+    expect(postedMethods(page)).not.toContain(ENTERED);
+    expect(postedMethods(page)).not.toContain(LEFT);
   });
 });

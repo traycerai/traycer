@@ -75,6 +75,7 @@ declare global {
         | { index: number; viewPosition: number; viewOffset: number },
     ) => Promise<void>;
     __commandInFlight?: () => boolean;
+    __plainListLayout?: () => void;
     __contentCommit?: () => void;
     __edgeNode?: () => Element | null;
     __armLockedWiden?: (layoutFirst: boolean, discardLock: boolean) => void;
@@ -1549,11 +1550,17 @@ test.describe("reports the lock's release reads", () => {
       top: 300,
     },
   ]) {
-    for (const twoPasses of [false, true]) {
+    for (const [twoPasses, layoutFirst] of [
+      [false, false],
+      [true, false],
+      [false, true],
+      [true, true],
+    ] as const) {
       const change = twoPasses
         ? "the lock moves back while its target stays put"
         : "growth moves only its target";
-      test(`an aligned command holds row-${String(target.index)} when ${change}`, async ({
+      const order = layoutFirst ? " with plain layout first" : "";
+      test(`an aligned command holds row-${String(target.index)} when ${change}${order}`, async ({
         page,
       }) => {
         await open(page);
@@ -1583,13 +1590,17 @@ test.describe("reports the lock's release reads", () => {
             const first = node.scrollTop;
             if (params.twoPasses) measure(29, 50);
             measure(params.resized, 150);
+            if (params.layoutFirst) {
+              if (!window.__plainListLayout) throw new Error("missing layout");
+              window.__plainListLayout();
+            }
             if (params.twoPasses) append();
             const second = node.scrollTop;
             const held = active();
             await done;
             return { issued, first, second, held };
           },
-          { target, resized, twoPasses },
+          { target, resized, twoPasses, layoutFirst },
         );
         expect(seen.issued).toEqual({
           active: true,
@@ -1611,36 +1622,57 @@ test.describe("reports the lock's release reads", () => {
   test("an end command keeps its landing when the next append follows growth below the lock", async ({
     page,
   }) => {
+    await checkEndLanding(page, false);
+  });
+
+  test("an end command keeps its landing when plain layout runs before the size pass", async ({
+    page,
+  }) => {
+    await checkEndLanding(page, true);
+  });
+
+  async function checkEndLanding(
+    page: Page,
+    layoutFirst: boolean,
+  ): Promise<void> {
     await open(page);
     await writeScrollTop(page, "end");
     await viewSettled(page);
     expect(await scrollTop(page)).toBe(5600);
-    const issued = await page.locator(SCROLLER).evaluate(async (node) => {
-      const {
-        __structuralPrepend: prepend,
-        __structural: append,
-        __scrollToIndex: scroll,
-        __measureRowNow: measure,
-      } = window;
-      if (!prepend || !append || !scroll || !measure)
-        throw new Error("missing end fixture");
-      prepend();
-      const done = scroll(60);
-      const before = {
-        active: window.__commandInFlight?.(),
-        lock: window.__listView?.()?.lock?.id,
-        scroll: node.scrollTop,
-      };
-      measure(58, 150);
-      await done;
-      append();
-      return before;
-    });
+    const issued = await page
+      .locator(SCROLLER)
+      .evaluate(async (node, plain) => {
+        const {
+          __structuralPrepend: prepend,
+          __structural: append,
+          __scrollToIndex: scroll,
+          __measureRowNow: measure,
+        } = window;
+        if (!prepend || !append || !scroll || !measure)
+          throw new Error("missing end fixture");
+        prepend();
+        const done = scroll(60);
+        const before = {
+          active: window.__commandInFlight?.(),
+          lock: window.__listView?.()?.lock?.id,
+          scroll: node.scrollTop,
+        };
+        measure(58, 150);
+        // The setup scroll's projection timer can lay out the taller row
+        // before the frame that compensates for it.
+        if (plain) {
+          if (!window.__plainListLayout) throw new Error("missing layout");
+          window.__plainListLayout();
+        }
+        await done;
+        append();
+        return before;
+      }, layoutFirst);
     expect(issued).toEqual({ active: true, lock: "row-56", scroll: 5700 });
     await viewSettled(page);
     await expectRowTopAt(page, "row-59", 300);
     expect(await scrollTop(page)).toBe(5750);
-  });
+  }
 
   test("a replacement command for the same row after a prepend keeps the first correction", async ({
     page,
