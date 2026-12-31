@@ -6,8 +6,8 @@ import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 
 /**
- * With no transcript underneath, replace the body and give the remedy
- * specific to the host version, connection or access failure.
+ * Replace the empty transcript with the reason it cannot be shown
+ * and a remedy when one is available.
  */
 export interface PublishedChatNoticeProps {
   readonly state: CloudChatTranscriptState;

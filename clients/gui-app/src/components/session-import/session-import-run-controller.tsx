@@ -91,9 +91,9 @@ function importPermissionModeFor(input: {
  * `useSessionImportScan` opens a `sessionImport.scan` subscription on this
  * same binding's client while the user is still picking sessions, and that
  * handshake's manifest covers `sessionImport.run` too. So the line is warm by
- * the time the Import button exists, on a remote host as much as a local one.
- * Any stream can populate the connection's manifest. A new handshake replaces
- * it even if the host reconnects on an older build.
+ * the time a scan supplies rows if the peer advertises a compatible run
+ * method. Check the current binding at import because a reconnect can
+ * change the version or leave it unknown.
  *
  * The unary manifest excludes stream methods. A cached harness catalog says
  * nothing about which `sessionImport.run` version accepts `auto`.

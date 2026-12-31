@@ -149,8 +149,8 @@ export interface BuildHostScopeOptionsInput {
   readonly hasLiveSession: (hostId: string) => boolean;
   /**
    * Every lease the selection authority has published, as the store holds
-   * them. Look up each lease by host ID. Test with two different verdicts
-   * so a lookup that takes the first lease cannot pass.
+   * them. Look up leases by host ID. In tests, give two hosts different
+   * verdicts and check both to catch a lookup that takes the first lease.
    */
   readonly leases: readonly HostLeaseSnapshot[];
   /**

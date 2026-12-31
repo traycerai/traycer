@@ -426,7 +426,8 @@ describe("the bridge Doctor card's restart fixes during a foreground run", () =>
 
 // ---------------------------------------------------------------------------
 // The bridge Doctor card's "Free port and restart?" prompt
-// The prompt is already open when the foreground run starts.
+// must disable Confirm if a foreground run starts after the dialog opens.
+// Disabling the original fix button would be too late.
 // ---------------------------------------------------------------------------
 
 describe("the bridge Doctor card's free-port-and-restart prompt during a foreground run", () => {

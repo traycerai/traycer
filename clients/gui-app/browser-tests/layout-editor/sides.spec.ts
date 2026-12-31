@@ -671,13 +671,9 @@ function tileIsActive(monogram: string): string {
 }
 
 /**
- * How much lighter or darker the active tile's fill has to be than the ground
- * beside it, as a WCAG contrast ratio, to read as a fill at all.
- *
- * Measured on the tile's straight edge, the joined fill is 1.21:1 over the
- * light ground and 1.17:1 over the dark one; 1.10 leaves the design clear of
- * the floor by about 6%, and is the lowest ratio at which two flat greys are
- * told apart on a screen. A 1.05 floor admits the 1.07:1 corner rim.
+ * Require enough contrast to reject the 1.07:1 corner rim while allowing
+ * the joined fill measured on the straight edge (1.21:1 on light ground,
+ * 1.17:1 on dark).
  */
 const ACTIVE_FILL_FLOOR = 1.1;
 

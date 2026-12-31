@@ -356,8 +356,8 @@ function pluralizeSessions(count: number): string {
  * Derives the update affordances from two sources with
  * deliberately different reliability, and the split is the whole point.
  *
- * The update state indicates whether to check for work. Only a live
- * count can tell us how much work the update would end.
+ * Show the drain notice only for a pending update with a positive
+ * live count. The registry state alone cannot say how much work ends.
  *
  * The drain affordances are not registry-backed. "Waiting for N sessions" and,
  * far more
@@ -372,8 +372,8 @@ function pluralizeSessions(count: number): string {
  *   - and if the force button were shown anyway, it would offer to end "0
  *     sessions" while ending however many are actually open.
  *
- * Use `host.status@1.2` or room awareness for the live count. A cloud
- * report could be a lease interval stale. A
+ * Use the live host.status count. A cloud report could be a lease
+ * interval stale. A
  * present `liveBusyBreakdown` names kinds; a null one keeps the count copy
  * for old hosts. Copy must never say "sessions" when the breakdown is known.
  */

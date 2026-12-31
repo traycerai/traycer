@@ -50,12 +50,12 @@ interface CanvasMovingLayerProps {
  * page beneath the app, they align with a transparent hole. Controls
  * stay above them in the app.
  *
- * The installed app must remain view-only here. Keyboard, press and
- * paste checks use the app's Element constructor and miss fields from
- * another document. Expand also needs work first. A canvas behind a
- * dialog claims its stage for the app and could intercept touches meant
- * for a raised canvas. Ancestors of holes lose their background fill,
- * including a raised panel's header.
+ * This layer assumes view-only canvases in the installed app. Key,
+ * press and paste checks use the app's Element constructor and miss
+ * fields from another document. Expand also needs work first. A canvas
+ * behind a dialog claims its stage for the app and could intercept
+ * touches meant for a raised canvas. Ancestors of holes lose their
+ * background fill, including a raised panel's header.
  */
 export function CanvasMovingLayer({
   className,
@@ -296,7 +296,8 @@ function placeInCanvasPage(
   const watch = (): (() => void) => {
     const clock = window.setInterval(schedule, MAP_CLOCK_MS);
     // Schedule a frame for resizes and DOM changes so new controls can take
-    // the next touch. Changes marked ON_CLOCK_ATTRIBUTE wait for the clock.
+    // the next touch. Mutations under ON_CLOCK_ATTRIBUTE alone need no
+    // extra frame. The periodic refresh will pick them up.
     const resized = new ResizeObserver(schedule);
     resized.observe(hole);
     resized.observe(stage);

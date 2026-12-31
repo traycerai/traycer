@@ -292,8 +292,8 @@ export const NotificationRow = memo(function NotificationRow(
   const leaving = !useIsPresent();
   const rowRef = useRef<HTMLLIElement | null>(null);
   useHeadingFocusOnRemoval(rowRef);
-  // The cache is pull-only. A readiness flip changes neither row nor
-  // directory, so subscribe here. An empty id means no ready session.
+  // Readiness can change without a row or directory update. Subscribe
+  // separately. An empty id matches no ready session.
   const originHasReadySession = useRemoteSessionPollReadiness(originHostId);
   const virtual = props.virtual;
   const virtualMeasure = virtual?.measure;

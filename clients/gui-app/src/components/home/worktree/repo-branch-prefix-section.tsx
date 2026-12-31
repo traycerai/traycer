@@ -198,8 +198,8 @@ export function RepoBranchPrefixSection(props: {
     setSaveFailedNote(null);
   }, [saveMutation.isPending]);
 
-  // Register cancellation for the dialog's Escape handler. Depend on the
-  // callback identity so unrelated prop changes do not trigger registration.
+  // Register cancelEditing for the dialog's Escape handler while editing. Track
+  // the callback directly in the effect dependencies.
   const { onEditingCancelAvailable } = props;
   useEffect(() => {
     onEditingCancelAvailable(mode === "editing" ? cancelEditing : null);

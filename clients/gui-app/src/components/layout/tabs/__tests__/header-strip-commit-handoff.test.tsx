@@ -441,8 +441,8 @@ describe("header strip commit handoff", () => {
   });
 
   it("keeps correcting an item whose DOM node is replaced in place", () => {
-    // A detached node reads offsetLeft as zero forever. The registry must
-    // follow the replacement node without a remount.
+    // Swap the element type to replace the DOM node without remounting
+    // the component. The registry must follow the new node.
     const mk = (
       order: readonly string[],
       offsets: Record<string, number>,

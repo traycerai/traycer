@@ -11,10 +11,9 @@ import { SETTINGS_ROW_STACK } from "@/components/settings/settings-row-layout";
 import { cn } from "@/lib/utils";
 
 /**
- * Keep RPC hooks in Overview's host.service.* adapter. Recovery shares
- * this section through the local CLI bridge, which works even offline.
- * Confirm deregistration as destructive. It stops a supervised host,
- * leaving no UI route back on a remote machine. Foreground runs survive.
+ * Keep RPC hooks in Overview's host.service.* adapter. Confirm
+ * deregistration because stopping a supervised remote host can cut off
+ * access from the app. A foreground run is left alone.
  */
 export interface OsServiceSectionProps {
   readonly hostName: string;
@@ -148,8 +147,8 @@ export function OsServiceRegisterButton(props: {
         disabled={confirms.anyPending || blocked !== null}
         aria-describedby={blocked === null ? undefined : reasonId}
         data-testid="host-overview-service-register"
-        // Always confirm. macOS replaces the job via bootout/bootstrap
-        // without refusing busy sessions. Warn about open work here.
+        // Always confirm. Re-registering on macOS can replace the running
+        // job without a busy check. Warn about open work here.
         onClick={confirms.askRegister}
       >
         {section.registerPending ? (

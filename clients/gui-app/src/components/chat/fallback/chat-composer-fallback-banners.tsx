@@ -106,9 +106,8 @@ function FallbackPendingBanner({
   readonly hostId: string;
   readonly canAct: boolean;
 }) {
-  // Live chat.subscribe@1.10 frames keep the key and clear its value with
-  // undefined. Checking key presence would leave the card open. There is
-  // no separate hide control.
+  // An undefined pending value clears the card even if the key remains
+  // present. There is no separate hide control.
   if (!visible || pending === undefined) return null;
   if (fallbackWaitingCardVisible(pending)) {
     return (

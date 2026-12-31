@@ -24,9 +24,9 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
  * The words a tile shows while it is waiting on its host, and the words it
  * shows when that wait ends without content (invariant 6).
  *
- * Name the host and bound the wait. The dead-tile banner uses directory
- * reachability. This view uses the lease to track content delivery, so it
- * can show a dead host before the directory catches up.
+ * Name the host and bound the wait. The caller supplies pending state.
+ * A dead lease can trigger this view before the directory reports the
+ * host unreachable to the dead-tile banner.
  */
 
 export interface TileHostLoadStateProps {

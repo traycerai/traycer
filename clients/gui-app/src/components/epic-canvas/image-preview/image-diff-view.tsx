@@ -670,7 +670,7 @@ function ImageDiffSide(props: {
       <BinaryPlaceholder
         fileName={props.effectivePath}
         sizeBytes={null}
-        // A document side cannot offer the workspace tile preview, so
+        // Diffs omit the workspace tile's document preview by design, so
         // its copy must read as a limit, not as "unsupported format" next to
         // a file the app previews elsewhere. It promises no action: the only
         // Open Externally here opens the CURRENT path, which for a cross-type
@@ -704,7 +704,7 @@ function ImageDiffSide(props: {
       fileName={props.effectivePath}
       compact
       gesturesEnabled={!props.compact}
-      // Keep both sides in sync. Double-click is intercepted by
+      // With gestures enabled, keep both sides in sync. Double-click goes to
       // `doubleClickOverride` - it drives the shared toolbar's own
       // dual-dispatch instead of this instance's internal
       // fit/actual handler, so both sides move together and each computes

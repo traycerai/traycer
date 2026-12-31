@@ -1193,9 +1193,9 @@ describe("<ProvidersSettingsPanel />", () => {
   });
 
   it("mounts NO global control - and no RPC - until the scope is ready", () => {
-    // `headerAction` has no gate of its own. Wait for the scoped client to
-    // wrap the shell in `HostRuntimeContext.Provider`, or `useHostClient()`
-    // falls back to the ambient host and Refresh can rewrite its list.
+    // The header sits outside HostScopeGate. Gate Refresh on a usable
+    // scope so an unresolved selection cannot refresh the ambient host.
+    // The ambient binding suffices when it already names the scoped host.
     hostScopeMocks.status = "unreachable";
 
     render(
@@ -1620,8 +1620,8 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(providerMocks.setEnabledMutate).not.toHaveBeenCalled();
   });
 
-  // A background probe must never silently undo the user's choice. Keep
-  // the switch binary and send setEnabled without a mode.
+  // Send the switch's boolean without a mode. An automatic mode could
+  // let a later probe reverse the user's choice.
   it("clicking the enable switch calls setEnabled with no mode field", () => {
     // Two enabled providers so the one-enabled floor doesn't block the click.
     providerMocks.listResult.data = {

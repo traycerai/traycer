@@ -449,9 +449,9 @@ function ProviderProfileSignInDialog({
     renameError: renameProfile.error,
   });
 
-  // Same-email sign-ins to distinct organizations need distinguishable
-  // names. Once committed, the name must survive a recolor retry without
-  // prompting again.
+  // Prompt when a new profile shares another profile's email, as can happen
+  // across organizations. Keep the committed name through a recolor retry
+  // to avoid prompting again.
   const naming = resolveNamingStep(
     flow.state,
     namingCommittedProfile?.profileId ?? null,

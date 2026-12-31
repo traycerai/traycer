@@ -284,9 +284,9 @@ describe("<AddHostDialog /> arrival", () => {
 });
 
 /**
- * Setup instructions must omit unsupported `curl`/`install.ps1` URLs and end
- * on `traycer host ensure`, since `traycer login` authenticates without
- * provisioning a host (`commands/login.ts`).
+ * Omit unsupported curl and install.ps1 URLs. End with traycer host
+ * ensure because traycer login can give a running host credentials
+ * but does not install or start one.
  */
 describe("<AddHostDialog /> setup instructions", () => {
   beforeEach(() => {

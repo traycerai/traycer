@@ -22,8 +22,8 @@ import type { HostRpcRegistry } from "@/lib/host";
  *
  * `rpc` is the ordinary path for every reachable host, local or remote: the
  * host shells its OWN CLI, so the report describes the machine the page names.
- * Reserve `bridge` for a stopped local host that cannot answer RPCs. It runs
- * here and could misattribute this computer's report to a remote host.
+ * Use the bridge for an unreachable local host. It runs here and could
+ * misattribute this computer's report to a remote host.
  */
 export type DoctorSheetSource =
   | {

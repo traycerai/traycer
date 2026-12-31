@@ -937,8 +937,8 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     return () => reportCloneListing(null);
   }, [reportCloneListing, replicaMismatch, cloneListing]);
 
-  // A missing tab client disables queries and leaves them pending. Bound
-  // the wait against the serving host, which may differ from the owner.
+  // Without a tab client an uncached read can stay pending. Bound the
+  // wait against the serving host, which may differ from the owner.
   //
   // Only BEFORE the first applied copy. A `ready` state whose effect has not
   // yet applied it counts as pending too, so the frame between the read

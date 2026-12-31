@@ -1070,7 +1070,7 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
       expect(screen.getByTestId("flow-busy").textContent).toBe("false");
     });
 
-    // A fresh attempt must not strand the first holder on the host.
+    // Retry the first holder's failed release before starting a new login.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "start" }));
       await Promise.resolve();

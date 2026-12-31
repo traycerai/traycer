@@ -417,8 +417,8 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
           layout="bare"
           className="max-h-[min(70dvh,var(--radix-popover-content-available-height))] w-[calc(100vw-2rem)] max-w-lg overflow-hidden"
           onOpenAutoFocus={(event) => event.preventDefault()}
-          // The editor keeps focus while the list is open. Sonner restores
-          // focus there after keyboard Undo. Keep the restored draft visible.
+          // Keep the restored draft visible if focus returns to the editor
+          // after a keyboard Undo on a toast.
           onFocusOutside={(event) => {
             if (editorRef.current?.hasFocus() === true) event.preventDefault();
           }}

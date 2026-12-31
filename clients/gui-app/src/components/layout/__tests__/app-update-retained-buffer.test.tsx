@@ -241,7 +241,8 @@ async function expectPromptedInsteadOfInstalling(
   bridge: FakeAppUpdatesBridge,
   epicId: string,
 ): Promise<void> {
-  // Restart affects all windows, so wait for main's asynchronous check.
+  // Restart affects all windows. Wait for the asynchronous check,
+  // which falls back to local work if main cannot answer.
   await waitFor(() => {
     expect(useDesktopDialogStore.getState().activeDialog).toBe(
       "update-unsynced-confirm",

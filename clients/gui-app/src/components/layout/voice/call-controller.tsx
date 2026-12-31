@@ -223,9 +223,9 @@ function signInLossReason(callAccount: string | null): VoiceEndReason {
  * once, app-wide; a message box's Call and call bar reach it through the
  * store's `driver`.
  *
- * For a chat call, each voice acknowledgement closes a verbatim message.
- * Read replies addressed to the person and any cards aloud. A pending card
- * gets the person's words before the chat does.
+ * In a chat call, use the voice's acknowledgement to group spoken words
+ * into a verbatim message. Read replies addressed to the person and
+ * supported cards aloud. Offer eligible answers to the active card first.
  *
  * Ending is a terminal latch, whatever the reason: the microphone stops
  * first, then the vendor's close and the end route, asynchronously; the
@@ -1425,8 +1425,9 @@ export function CallController(): ReactNode {
   );
 
   /**
-   * Refresh the caller's cache and use the device choice or default.
-   * When selection is unavailable, warn that the voice may change.
+   * A failed read or changed account blocks the dial. A valid reply
+   * refreshes the cache and may disable calls. Otherwise use the device
+   * choice or default, or warn if the service offers no choice.
    */
   const callVoiceRefusal = useCallback(
     (
@@ -1474,7 +1475,8 @@ export function CallController(): ReactNode {
   );
 
   /**
-   * Ignore answers for superseded dials. Refuse before minting.
+   * Ignore replies for ended or replaced dials. A refusal stops the
+   * current dial before it requests a session.
    */
   const beginCallVoice = useCallback(
     (

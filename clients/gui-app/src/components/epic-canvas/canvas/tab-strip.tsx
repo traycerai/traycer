@@ -857,9 +857,9 @@ function tabHostId(tab: EpicCanvasTileRef): string | null {
   return "hostId" in tab ? tab.hostId : null;
 }
 
-// Chat costs belong in the tab's context menu and must stay out of the
-// header. Hide the item for non-chat tabs and hosts without
-// host.usage.summary to avoid opening a dialog just to show a notice.
+// Hide Usage for non-chat tabs and hosts without host.usage.summary to
+// avoid opening a dialog just to show a notice. Keep this logic here
+// to limit branching in TabItem.
 function useChatUsageMenuHandler(
   epicId: string,
   tab: EpicCanvasTileRef,

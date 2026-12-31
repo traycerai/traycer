@@ -7,8 +7,9 @@
  * that point finds nothing. `applyComposerHostDocument` later bumps
  * `resetEpoch` and `useChatComposerDraft`'s own reset bridge installs the
  * document via `syncContent`, which deliberately emits no document-change
- * callback. The production hook must detect replacements by editor instance
- * and reset epoch so a late inline image still gets a rewrite job.
+ * callback. Use the production hook so the test catches a missing
+ * effect or a key that omits the editor instance or reset epoch.
+ * Otherwise a late inline image can miss its rewrite job.
  *
  * What is still a stand-in, and deliberately: the surrounding component. The
  * hook is mounted beside the REAL `useChatComposerDraft` (so the real reset

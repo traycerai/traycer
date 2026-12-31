@@ -58,7 +58,7 @@ const harness = vi.hoisted(() => {
   // are part of the slice for the same reason the two publishers are: the
   // component reaches them through `handle.store`, so a slice that omitted
   // them would answer `undefined` and silently disable every affordance in
-  // this file. Default to the owner with an open stream unless overridden.
+  // this file. Default to permission to act and an open stream.
   type Slice = {
     lastFailedAttempt: LastFailedAttempt | undefined;
     access: { readonly canAct: boolean } | null;
@@ -1139,8 +1139,7 @@ describe("FallbackManualRungActions", () => {
     act(() => {
       harness.pendingResponses[0]({ outcome: "applied", detail: null });
     });
-    // Delivery leaves the callback in the recorder. Clear it so a later
-    // press cannot be mistaken for this one.
+    // Delivery leaves the callback in the recorder. Clear it after use.
     harness.pendingResponses.length = 0;
     expect(retry.querySelector('[aria-hidden="true"]')).toBeNull();
   });

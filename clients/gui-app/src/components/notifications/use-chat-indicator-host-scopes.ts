@@ -32,9 +32,9 @@ export interface ChatIndicatorHostScopesProps {
   readonly chatEpicIds?: Readonly<Record<string, string>>;
 }
 
-// Local chats need their own hosts. Cloud rows cover all hosts, with a
-// fallback to the serving host when the feed is stale and no copy delta
-// covers that host.
+// In local mode use each chat's own host. In cloud mode merge rows by
+// origin and ask only the serving host, once settled, if the feed is
+// stale and no copy delta covers that host.
 export function useChatIndicatorHostScopes(
   props: ChatIndicatorHostScopesProps,
 ) {
@@ -231,7 +231,8 @@ function hostAnswerFresh(
   feedModeSettling: boolean,
 ): boolean {
   if (feedModeSettling) return false;
-  // Cloud rows cover unasked hosts regardless of their reachability.
+  // An unasked host has no pending reply. Its reachability doesn't
+  // gate any cloud rows already present.
   if (!host.asked) return true;
   if (host.dead || !host.reachable) return false;
   return host.hasAnswer && !host.isPending && host.error === null;

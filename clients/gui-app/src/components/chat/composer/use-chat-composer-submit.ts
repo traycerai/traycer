@@ -1859,8 +1859,9 @@ export function useChatComposerSubmit(
             ) {
               return;
             }
-            // Read blocks live. A workspace block or read-only draft during
-            // the byte read changes neither staged identity nor `resetEpoch`.
+            // Recheck workspace and read-only blocks after the byte read.
+            // They can change without invalidating the staged identity
+            // or resetEpoch.
             if (submitBlockedRef.current(null)) {
               noteRefusedSubmit("after-confirmation");
               setPendingConflict(null);

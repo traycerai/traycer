@@ -566,8 +566,8 @@ describe("<LayoutClusterContextMenu />", () => {
 });
 
 /**
- * Let selections, links and editables keep their native menus, including
- * Copy. Pressing frame padding must leave the app menu available too.
+ * Leave selections, links and editables to their own menus, including
+ * native Copy. A press on frame padding should reach the app menu.
  *
  * The presses below are NATIVE bubbling `contextmenu` events, because what is
  * being measured is `defaultPrevented` at the end of the dispatch - which is

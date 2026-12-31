@@ -49,9 +49,8 @@ export interface LandingBrowserOpenHold {
  * in one React batch can see the same stale state or separate refs and
  * both claim the last stream. The selector reads this same set.
  *
- * Release by hold identity. A mutation's onSettled can run after unmount
- * cleanup and a remount on the same device. Releasing by host or count
- * would then remove a newer request's hold.
+ * Release by hold identity so a late or repeated settlement cannot remove a
+ * newer request's hold on the same device.
  *
  * Several holds per device are ordinary - a page raising popups faster than the
  * device answers, or the chooser opening on a device a page is also raising on.

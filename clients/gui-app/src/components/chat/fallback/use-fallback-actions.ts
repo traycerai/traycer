@@ -320,8 +320,8 @@ export function useFallbackRunManualRung(
   /**
    * Which channel answers a refusal - the same contract the pick verb takes.
    *
-   * Keep the chooser's rungs on one mutation so `isPending` disables
-   * all their buttons together.
+   * The chooser sends Switch here. Retry and Wait share a separate
+   * mutation, and the card tracks both through their mutation key.
    */
   reporting: FallbackOutcomeReporting,
 ): FallbackActionResult<"chat.fallback.runManualRung"> {
@@ -414,7 +414,8 @@ function useManualRungMutation(
       // it, so the announcer does not say it twice.
       const record = recordRefusalRef.current;
       if (record !== null && record(data, variables)) return;
-      // An open inline surface handles its own refusal for every rung.
+      // An open chooser handles Switch per call. The card records Retry
+      // and Wait above. Suppress announcements while the surface is open.
       if (reportingRef.current.inlineMenuOpen) return;
       // The surface is gone, so the announcer speaks the answer - in the same
       // words the card would have used, host reason included. No host label

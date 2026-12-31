@@ -296,7 +296,7 @@ describe("PrDetailFilesTab", () => {
   });
 
   it("routes the GitHub footer link through the link seam as a `github` open", () => {
-    // All shells must honour the same GitHub link setting.
+    // The footer delegates to openLink with the GitHub setting in any shell.
     const viewTabId = openRealTab();
     renderTab({ core: core({}), hostId: "host-1", viewTabId });
 

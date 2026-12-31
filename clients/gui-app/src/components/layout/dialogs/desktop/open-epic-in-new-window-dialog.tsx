@@ -132,9 +132,8 @@ type OpenEpicPickerBodyState =
   | { readonly kind: "error" }
   | { readonly kind: "loading" }
   /**
-   * An unverified session needs local-first listing. Without it, the query
-   * stays disabled and idle. Retry would only return the synthetic empty
-   * page, which says nothing about whether the user has tasks.
+   * An unverified session needs local-first listing. Without it the query
+   * stays idle and retry skips the request. Task availability is unknown.
    */
   | { readonly kind: "refused" }
   | { readonly kind: "empty" }

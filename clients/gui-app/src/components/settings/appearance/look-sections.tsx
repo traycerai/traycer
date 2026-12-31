@@ -48,9 +48,9 @@ import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 /** Until the desktop has listed this machine's fonts. */
 const NO_FONTS: readonly InstalledFont[] = [];
 
-// Show the latest pointer or keyboard move until it saves. Ignore earlier
-// completions so a drag cannot undo a later reset. The theme uses the saved
-// contrast, which also restores the slider after a failed save.
+// Show the latest slider move or reset until its save settles. Earlier
+// completions must leave that preview alone. The theme and the settled
+// slider use the saved contrast even when the latest write fails.
 export function ContrastRow(): ReactNode {
   const contrast = useThemeLibraryStore((state) => state.contrast);
   const setAppearancePreference = useThemeLibraryStore(
@@ -94,8 +94,8 @@ export function ContrastRow(): ReactNode {
   );
 }
 
-// Mount zoom hooks only after checking availability. They call
-// useRunnerHost(), which throws without a provider.
+// Gate the zoom row before useDesktopZoomBridge calls useRunnerHost(),
+// which throws without a provider.
 export function ZoomRow() {
   const availability = useSettingsAvailabilityContext();
   if (!APPEARANCE.definitions.zoom.availableWhen(availability)) return null;

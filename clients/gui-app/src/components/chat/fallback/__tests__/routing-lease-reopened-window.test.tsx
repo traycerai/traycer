@@ -262,8 +262,8 @@ function emitSnapshot(
   });
 }
 
-// Deliver the new plan without emitSnapshot's open notification, which
-// could restore a connection before a hold attempt observes its state.
+// Deliver a new plan without changing the connection status, unlike
+// emitSnapshot, which announces an open connection.
 function emitTurnState(
   callbacks: ChatStreamCallbacks,
   pending: PendingFallback | undefined,

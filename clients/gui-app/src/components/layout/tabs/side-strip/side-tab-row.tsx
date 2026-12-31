@@ -210,7 +210,7 @@ export const JOIN_ON_REVEAL_CLASS =
 
 /**
  * The row's accent colours: the tab's own, ignored while the title is still
- * generating so the tile stays neutral. Never substitute an auto-tint hash.
+ * generating so the tile stays neutral. No automatic tint is added here.
  */
 function tabAccentOf(
   colors: readonly string[],
@@ -447,7 +447,8 @@ function collapsedFill(props: SideTabRowProps): string {
 /**
  * The layout session marker paints the inline-start edge at rest.
  * Keep it mounted when filled for the dim exemption's
- * `:has([data-layout-session-tab])`. Forced colours show it in both states.
+ * `:has([data-layout-session-tab])`. Forced colours set both backgrounds
+ * to Highlight.
  */
 export function SideSessionMark(props: {
   readonly session: "active" | "rest";
@@ -470,8 +471,8 @@ export function SideSessionMark(props: {
 
 /**
  * The per-tab colour accent (owner ruling, fix/layout-regression-and-improvements):
- * Keep the accent mounted at the same edge even when colourless. Never
- * substitute a hash. Expanded, split the bar into one piece per colour up to
+ * The accent stays mounted without a fallback tint when colourless.
+ * Expanded, split the bar into one piece per colour up to
  * three; with more, the first two and three dots. Collapsed, a ring in the
  * first colour, since the tile has no edge to split. Skipped on the session
  * tab, which already carries its own edge mark (`SideSessionMark`).

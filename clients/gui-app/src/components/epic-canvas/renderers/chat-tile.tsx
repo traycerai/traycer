@@ -7419,8 +7419,8 @@ function useChatTileSessionViewModel(
       // background event's card holds back its ending while the host still
       // counts the chat as working.
       chatWorking: state.runStatus !== "idle",
-      // The setup card uses epic and chat identity for retry and terminal
-      // liveness. viewTabId targets the pane when focusing the terminal.
+      // The epic scopes terminal liveness. Retry also needs the chat owner.
+      // Use viewTabId to focus the terminal in the right tab.
       epicId: currentEpicId,
       ownerId: node.id,
       ownerKind: "chat",
@@ -9038,7 +9038,7 @@ function useChatTileSessionViewModel(
         if (!canAct || editSessionId === null || messageId === null) {
           return false;
         }
-        // Cmd+Enter in edit mode saves and steers. The steer
+        // For `after_safe_point`, save the edit and steer. The steer
         // carries the settings and the host picks safe-point vs interrupt-restart
         // (any drift was already confirmed by the composer's steer dialog).
         // Plain Enter just saves the edit with its restamped settings.
@@ -9728,9 +9728,10 @@ function useChatTileSessionViewModel(
   // pinned strip. Per-folder Environment config lives inside the selected
   // Workspace panel.
   //
-  // Keep shell controls out of the composer. Start cards link to output,
-  // Background lists running shells, and the output window manages them.
-  // Memoize this node so unrelated dock count changes don't rebuild it.
+  // Avoid a second shell menu. Start cards link to output, Background
+  // lists running shells, and the output window manages them. Keep the
+  // host and workspace selectors first so changing chips do not shift
+  // them. Memoize this node across unrelated dock count changes.
   const workspaceControls = useMemo(
     () =>
       overCopy ? (

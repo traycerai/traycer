@@ -7,11 +7,11 @@ import {
 } from "./support/electron-app.ts";
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
-// Only visible rows resize during a divider drag. Offscreen rows must
-// keep their width and stay drawn. Chromium 156 in Electron 45.8.1 can
-// freeze when a size container inside a content-visibility: hidden row
-// changes content. Each assistant row has one. Playwright Chrome does
-// not reproduce the freeze, so this check runs in Electron.
+// Rows offscreen at drag start must keep their width and stay drawn until
+// release. Chromium 156 in Electron 45.8.1 can freeze when content changes
+// in a row with content-visibility: hidden and a nested size container.
+// Assistant rows have one. Playwright Chrome does not reproduce the freeze,
+// so the test for it runs in Electron.
 
 const ROW = "[data-message-id][data-row-key]";
 

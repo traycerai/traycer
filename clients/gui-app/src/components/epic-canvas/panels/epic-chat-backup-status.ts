@@ -291,9 +291,9 @@ function isHaltCause(
  * vocabulary - a chat the client classified as stale says "behind", because
  * behind is all the host claimed.
  *
- * The publisher can send a fitting prefix and report the rest as behind.
- * A `too-large` halt means no prefix yielded the owner. Nothing can be
- * published, so waiting for another upload attempt cannot help.
+ * A fitting prefix can leave backup behind. A `too-large` halt can also
+ * mean the host hit an encoding limit. Retrying the same oversized input
+ * will not fix that.
  */
 function labelForHaltCauses(causes: readonly ChatBackupHaltCause[]): string {
   if (causes.some((cause) => cause === "conflict" || cause === "escalation")) {

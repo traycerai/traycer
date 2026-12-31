@@ -144,7 +144,8 @@ function BotWebhookCard(
     running: props.running,
     allowing: answer.sending === "allow",
   });
-  // A live webhook may still be waiting for its answer on the bot host.
+  // If the webhook is live or resumed but the host still shows a waiting
+  // or failed request, try telling the host again.
   useWebhookSettledAgain({
     blockId,
     tell: answer.tellSettled,

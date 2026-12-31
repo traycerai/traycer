@@ -4,8 +4,8 @@ import { hostSettingsCardState } from "@/components/settings/panels/host-overvie
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 
-// While the computer is away, disable live reads so Overview can keep the last
-// known progress instead of offering another move.
+// The Local page turns off live reads while away. Keep showing cached
+// progress when a client and status are still available.
 export function useMoveProgress(
   hostId: string,
   hostName: string,

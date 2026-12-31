@@ -68,8 +68,8 @@ const parseUrl = (href: string, base: string | URL | undefined): URL | null => {
   }
 };
 
-// Desktop mounts share an origin. Strip the page's exact mount prefix
-// (e.g. /m/m1) when present. Otherwise the path starts at the tree root.
+// Desktop mounts of one artifact share an origin. Strip the page's exact mount
+// prefix when present. Otherwise the path starts at the tree root.
 const fromTreeRoot = (urlPath: string, pageUrl: string): string => {
   const mountPath = artifactMountPath(pageUrl);
   return mountPath !== "" &&
@@ -109,8 +109,8 @@ const decodeName = (segment: string): string | null => {
   }
 };
 
-// Resolve as the frame does, requiring the same protocol and host. Decode
-// each segment once. The server refuses invalid encoding or hidden separators.
+// Require the frame's protocol and host. Decode each path segment once and
+// reject invalid encoding or a decoded separator.
 function framePathFor(link: SandboxArtifactLink): string | null {
   const page = parseUrl(link.pageUrl, undefined);
   const target = page === null ? null : parseUrl(link.href, page);
@@ -172,7 +172,8 @@ function treeLinkFor(
 }
 
 // Resolve relative links from the page's folder and rooted or same-origin
-// absolute links from the tree root. Exclude nonfiles and disk paths.
+// absolute links from the tree root. Exclude nonfiles and paths recognized as
+// on-disk artifact locations.
 function authoredTreeLinkFor(link: SandboxArtifactLink): {
   readonly path: string;
   readonly folderChain: readonly string[];

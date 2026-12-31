@@ -29,9 +29,9 @@ export interface HostStoreFormatOffer {
    * (`host.status@1.5`), or `null` for a peer that reported none: an older
    * host, or one with no install record at all.
    *
-   * Mirror the CLI's provenance check. Desktop bundles are local archives
-   * labeled with the CLI version, so even upgrades require evaluation.
-   * Treat a missing record as a registry install.
+   * A bundled archive's recorded version can be a build label, so
+   * evaluate upgrades over local files too. Without an install record
+   * use the running version for the registry comparison.
    */
   readonly install: HostStatusInstall | null;
   /**
@@ -242,11 +242,11 @@ export function describeHostTaskStoreFloorRefusal(
 export function hostStoreFormatRestriction(
   input: HostStoreFormatOffer,
 ): HostStoreFormatRestriction | null {
-  // A missing survey cannot exempt a host from the consent requirement.
+  // A downgrade needs consent support even when the survey is missing.
   const { applies, versionDowngrade } = storeFloorReach(input);
-  // Withhold downgrades when the host cannot honor consent. Gate on version
-  // because local archives also evaluate upgrades. An unknown negotiated
-  // minor alone must not block those upgrades.
+  // Gate consent support on the version check alone. It also covers
+  // unknown installed versions. Applying the wider archive rule here
+  // would block upgrades while the negotiated minor is unknown.
   if (versionDowngrade && !input.installSupportsStoreFloor) {
     return unsupportedFloorRestriction(input.version);
   }
@@ -310,8 +310,9 @@ export function hostStoreFormatRestriction(
  * versions without a declaration. Published formats describe the target,
  * while an archive's own version.json forces evaluation.
  *
- * Local installs use the CLI's label, so evaluate even forward moves.
- * Use formats to clear the move when possible, otherwise consult the survey.
+ * A local archive's recorded version may not identify its contents.
+ * Evaluate forward moves too. Use formats to clear the move when
+ * possible, otherwise consult the survey.
  */
 function storeFloorReach(input: HostStoreFormatOffer): {
   readonly applies: boolean;
@@ -393,8 +394,8 @@ export function hostStoreFormatRestrictionFromRpc(
     : unreadableStoresRestriction(refusal.targetVersion);
 }
 
-// A null confirmation disables Install anyway for this row because the host
-// cannot honor consent. A missing method would retire the entire region.
+// Withhold Install anyway for this row because the host cannot honor
+// consent. Missing update check or install support blocks the whole region.
 function unsupportedFloorRestriction(
   version: string,
 ): HostStoreFormatRestriction {
@@ -463,8 +464,8 @@ function newerStoresRestriction(
     unreadable === null || unreadable.count === 0
       ? ""
       : ` ${describeEpicGroup(unreadable.count, unreadable.epicIds)} couldn't be read, so Traycer can't verify v${version} can open them.`;
-  // Name the required format. A local install can trigger this restriction
-  // even on an upgrade to the newest version.
+  // Name the required format when known. Even the newest version may
+  // be blocked over a local archive, so suggesting an upgrade can fail.
   const remedy = restoringBuild(onDiskMax);
   return {
     kind: "blocked",

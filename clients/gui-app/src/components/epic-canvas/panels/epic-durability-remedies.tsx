@@ -14,15 +14,15 @@ import { exportIsTheRemedy } from "@/lib/epic-export-remedy";
 import { viewStatus } from "./epic-durability-plane";
 
 /**
- * Offer export in the task hover card and menu. The connection pill
- * describes durability, but its tooltip cannot offer an action.
+ * For pauses that call for export, offer it in the task hover card and
+ * menu. The connection pill's tooltip has no clickable remedy.
  *
  * Renders nothing for every status but `paused`, and nothing for the paused
  * reasons that have no remedy.
  */
 export function EpicDurabilityRemedies() {
-  // Every task hover card may render this. Gate the child before it reads
-  // the export mutation, which requires the app shell provider.
+  // A shown task can offer export in its hover card. Check the pause reason
+  // before mounting the child that reads the provider-bound mutation.
   if (!useExportIsTheRemedy()) return null;
   return <PausedRemedies />;
 }

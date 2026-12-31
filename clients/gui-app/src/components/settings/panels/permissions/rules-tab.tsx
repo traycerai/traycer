@@ -368,8 +368,8 @@ function RulesEditor(props: {
     () => parseShippedAutoPolicy(data?.shippedDefaults ?? ""),
     [data?.shippedDefaults],
   );
-  // Resume the account's edit locally, but check Save against this
-  // machine's own opening read.
+  // Resume the account's edit locally. Check Save against this mount's
+  // opening read, which can go to the pool.
   const [editorState, setEditorState] = useState<RulesEditorState | null>(
     props.snapshot,
   );

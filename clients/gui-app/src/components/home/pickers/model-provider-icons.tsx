@@ -83,8 +83,8 @@ export type ModelProviderIcon = (
  * have no logo for" from OpenCode, and matching that visual language is worth
  * more than picking a different neutral glyph for its own sake.
  *
- * Synthetic uses sparkles as its logo. Reserve our app's sparkles for
- * rows without a mapped brand so they cannot be mistaken for Synthetic.
+ * Synthetic also uses sparkles. Our glyph signals a missing brand mark
+ * and is never assigned to a provider in the map.
  *
  * INVARIANT: nothing in {@link MODEL_PROVIDER_ICONS} may resolve to sparkles or
  * a lookalike. The moment a real provider is MAPPED to this glyph, "no mark"

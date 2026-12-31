@@ -39,8 +39,8 @@ interface LiveActivityWindowProps {
  * now. Rows scroll up out of it instead of growing the turn, so the run
  * indicator below stays put while tools and reasoning stream.
  *
- * Manual scrolling suspends tail following. Measure overflow before
- * fading the top so short content stays readable.
+ * Scrolling away from the tail suspends following until the reader returns
+ * near it. Measure overflow before fading the top to keep short text legible.
  *
  * Two constraints apply inside the transcript.
  *

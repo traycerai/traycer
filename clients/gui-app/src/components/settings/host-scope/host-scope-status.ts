@@ -143,8 +143,8 @@ export interface HostListReadiness {
 /**
  * Whether the two host lists have settled, and whether either failed doing it.
  *
- * Errors count as settled so a missing selection cannot wait forever.
- * Preserve failure separately to offer retry instead of claiming no hosts.
+ * Count errors as answers, but flag failures for retry to avoid claiming
+ * the list is empty. Keep this rule testable outside the mocked hook.
  */
 export function hostListReadiness(
   directory: HostListOutcome,

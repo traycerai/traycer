@@ -138,9 +138,9 @@ export type VersionUseEligibility =
 /**
  * Use is disabled for the current version, for rows not installed yet, and
  * for the signed positive refusals (`below-security-floor` /
- * `host-ineligible`). Nothing else gates it — a below-baseline version that
- * certifies eligible is selectable, as are installed copies marked
- * yanked or uncertified.
+ * `host-ineligible`). Installed yanked or uncertified copies and eligible
+ * versions below baseline pass this check. The caller checks macOS
+ * separately and uses different rules for environment pins.
  */
 export function versionUseEligibility(
   version: ProviderPackVersion,
@@ -672,10 +672,8 @@ export type ProviderManagedVersionsUnavailableCause =
 /**
  * Why the managed install failed, for the CLI row's warning affordance.
  *
- * DELIBERATELY NOT the row's headline. When this fires the provider is still
- * runnable - the resolver fell through to the bundled or PATH binary and the
- * row's Active chip names it - so the failure is a footnote to a working
- * state. A headline would make a working provider look broken.
+ * When the host reports a fallback, lead with what runs so a working
+ * provider still looks usable. Otherwise show the failure detail alone.
  *
  * Names the version because "Install failed" alone cannot be acted on: the
  * common cause is a pinned version the registry has no artifact for, and

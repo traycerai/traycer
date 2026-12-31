@@ -227,11 +227,9 @@ function isEnvMode(value: string): value is EnvMode {
 }
 
 /**
- * Warn about edge whitespace. Values pass to the spawned CLI byte for byte.
- * Most providers treat `"   "` as set (a literal spaces path), while
- * `claude-code`, `hermes` and Reasonix (for `REASONIX_HOME`) treat it as
- * unset. Probes follow each CLI. Preserve intentional padding and warn about
- * accidental leading or trailing spaces.
+ * Warn before trimming a set value. Spaces can be intentional, and
+ * providers interpret them differently. The host preserves spaces in
+ * CLAUDE_CONFIG_DIR but trims HERMES_HOME. Leave the choice to the user.
  */
 function hasEdgeWhitespace(value: string): boolean {
   return value !== value.trim();
@@ -858,7 +856,7 @@ function EnvOverrideAddRow(props: {
     (props.service === undefined
       ? draft.key.trim().length > 0
       : ENV_KEY_PATTERN.test(draft.key.trim()));
-  // Consume Enter before validating the add so no parent handles the press.
+  // Off phones, consume plain Enter when Add is enabled so it won't bubble.
   const addOnEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (props.phone || !canAdd || !isPlainEnter(event)) return;
     event.preventDefault();

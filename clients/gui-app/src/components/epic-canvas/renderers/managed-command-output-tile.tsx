@@ -198,7 +198,8 @@ export interface ManagedCommandOutputTileProps {
 export function ManagedCommandOutputTile(props: ManagedCommandOutputTileProps) {
   const { epicId, node } = props;
   const reachability = useHostReachability(node.hostId);
-  // Use the terminal tiles' host label and deadline for pending hosts.
+  // Compute the terminal-style deadline, though the availability notice
+  // below handles both pending states first.
   const hostLoad = useBoundedHostLoad({
     hostId: node.hostId,
     hostLabel: resolvedHostLabel(reachability),
@@ -600,8 +601,9 @@ function ManagedCommandOutputBody(props: {
   if (newOutputAvailable) jumpLiveLabel = "New output available";
   if (resyncPending) jumpLiveLabel = "Loading live output…";
 
-  // Replace the entire log when the host withdraws or cannot serve it.
-  // Cached lines would suggest the shell's history was still available.
+  // Replace the log for panel states like a withdrawn shell, where cached
+  // lines would suggest its history was still available. Stream errors
+  // and stale data can keep the log visible.
   if (isShellOutputPanelReplacement(availability)) {
     return (
       <ShellOutputAvailabilityNotice
@@ -889,9 +891,9 @@ function ManagedCommandOutputControls(props: {
 }
 
 /**
- * Details describe the current run. The log spans restarts that can change
- * both command and directory. The transcript's start card preserves the
- * original request.
+ * Details show the shell's current settings, even when stopped. The log
+ * can span restarts with different commands and directories. The start
+ * card in the transcript preserves the original request.
  */
 function ManagedCommandOutputDetails(props: {
   readonly command: ManagedCommand;
@@ -1125,9 +1127,9 @@ function managedCommandOutputFindAvailability(
 }
 
 /**
- * Include seconds to correlate logs. The window supplies the date and a
- * 24-hour clock avoids AM/PM labels to target an eight-character gutter.
- * A partial record after a crash can leave the host without a timestamp.
+ * Include seconds to correlate logs. A 24-hour clock avoids AM/PM labels
+ * to target an eight-character gutter. A partial record after a crash
+ * can leave the host without a timestamp.
  */
 function formatLineTime(atMs: number | null): string {
   if (atMs === null) return "--:--:--";

@@ -17,8 +17,8 @@ import {
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { useSummonHotkey } from "@/hooks/runner/use-summon-hotkey";
 
-// Only actions whose platform default specifies Control distinguish it from
-// Command. Other macOS actions map Control to mod so Command still works.
+// On macOS, only actions with Control in their default chord capture
+// Control separately. Ordinary capture uses Command for mod.
 function isControlAwareAction(actionId: ActionId): boolean {
   const def = resolveActionDefaultChord(ACTION_META[actionId]);
   return def !== null && parseChordString(def)?.ctrl === true;

@@ -1327,7 +1327,7 @@ describe("chat find: an older index hit is a candidate until confirmed (F14)", (
     expect(adapter.getSnapshot()).toMatchObject({ current: 1, total: 1 });
     requestIndexRead.mockClear();
 
-    // A late timeout names the same message after its read has ended.
+    // Ignore a timeout for the same ID once its pending read has ended.
     act(() => {
       find.getController().onIndexReadFailed("a-cancel");
     });

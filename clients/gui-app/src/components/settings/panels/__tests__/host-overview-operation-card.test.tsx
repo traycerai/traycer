@@ -1730,8 +1730,8 @@ describe("HostOverviewOperationCard — installation query keyed by running vers
 
   it("a failed installation read withdraws the staged-wait park and Force update…, not merely the debt row", async () => {
     // Activation debt and staged waits both need a live installation read.
-    // With networkMode "always" the outage surfaces as isError. The
-    // canonical status tests cover paused and stale reads separately.
+    // Here the second read throws with retries off. The canonical status
+    // tests cover paused and stale reads separately.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let installationCalls = 0;
     const fixture = buildOverviewHostFixture({
@@ -1795,9 +1795,9 @@ describe("HostOverviewOperationCard — installation query keyed by running vers
   });
 
   it("an OPEN force-update offer stays open while the installation read is merely unobserved - only an OBSERVED record leg that drops the stage closes it", async () => {
-    // Changing the running version starts a fresh installation read with
-    // no cached data. While it is pending we cannot tell whether the
-    // stage is gone. Close the offer once a live read proves it is gone.
+    // The new version in this test has no cached installation data. Keep
+    // the offer while its read is pending. A live read can confirm that
+    // the stage is gone.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let statusCalls = 0;
     let installationCalls = 0;
@@ -2009,8 +2009,8 @@ describe("HostOverviewOperationCard — onForceRestart (attempt park)", () => {
 
 describe("HostOverviewOperationCard — capability gates", () => {
   it("Restart is withheld when host.restart is not negotiated, and an OPEN confirm closes the moment it drops out", async () => {
-    // The card shares the header's restart gate. Losing the method must
-    // also close an existing confirmation.
+    // Losing host.restart closes an idle cooperative confirmation. The
+    // bridge route needs no such method.
     const fixture = buildOverviewHostFixture({
       hostId: "host-a",
       isLocalMachine: true,

@@ -763,7 +763,7 @@ function AppFigure(props: {
 }
 
 /**
- * Who made the app, or that its session is waking. A
+ * Show the server alongside the tool or the waking status. A
  * long server name truncates rather than push the tool out of the row; the
  * whole `server · tool` is the tooltip.
  */

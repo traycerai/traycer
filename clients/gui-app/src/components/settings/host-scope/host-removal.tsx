@@ -132,10 +132,10 @@ function TraycerRemovalNotice(props: HostRemovalProps): ReactNode {
 }
 
 /**
- * Deregistration clears presence without revoking credentials or changing
- * the machine. The service requires a later sign-in to rejoin with the same
- * id, name and settings. On success, follow the active host so a deliberate
- * removal doesn't leave Settings pinned to a vanished host.
+ * Deregistration marks the host absent and tries to clear its lease.
+ * It leaves credentials and local settings intact. Rejoining with the same
+ * ID requires a later sign-in. On success, follow the active host to avoid
+ * leaving Settings pinned to the removed one.
  */
 function AccountRemovalDialog(props: HostRemovalProps): ReactNode {
   const { host, hostName, canEdit, onOpenChange } = props;

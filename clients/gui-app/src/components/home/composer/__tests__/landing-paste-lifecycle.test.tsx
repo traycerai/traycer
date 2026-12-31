@@ -791,10 +791,10 @@ describe("landing paste lifecycle (real draft-runtime registry + keyed LandingCo
     );
     await waitForEditorReady();
 
-    // On migration the inline bytes may be the only copy. Toast the refusal
-    // and keep the draft editable and sendable. Inline images exclude it from
-    // `collectDirtyWrites`, so sync waits for successful migration. Each mount
-    // retries.
+    // The inline bytes may be the only copy. Toast the refusal and keep the
+    // inline bytes so the draft stays editable and sendable. A pending
+    // host-storable image blocks sync until migrated or removed. A new
+    // mount retries migration.
     await waitFor(() => {
       expect(mocks.reportableErrorToast).toHaveBeenCalledWith(
         "Couldn't add the image.",

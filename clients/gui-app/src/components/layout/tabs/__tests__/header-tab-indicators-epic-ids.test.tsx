@@ -1,6 +1,7 @@
 /**
- * Every row’s pin and retry handlers depend on the epic ids. Preserve array
- * identity across unrelated tab changes unless ids or order change.
+ * The strip uses the epic ids for pin readings and menu retries.
+ * Reuse the array when unrelated tabs change and the same epic ids
+ * remain in order.
  */
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";

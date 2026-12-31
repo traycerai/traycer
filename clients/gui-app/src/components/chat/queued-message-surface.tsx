@@ -709,9 +709,9 @@ const QueuedMessageRow = memo(function QueuedMessageRow(props: {
         CHAT_DOCK_PANEL_ROW,
         // muted-fill-ok: row inside the canvas-surface panel above; --canvas never equals --muted
         "hover:bg-muted/40",
-        // Draw the 1px divider in the gap so rows match the other panels'
-        // height. Without it, wrapped messages separated by 1.875px look like
-        // one paragraph against a 15px line height.
+        // Draw the 1px divider in the gap to match the other panels' row
+        // heights. Without it, the narrow gap can make adjacent wrapped
+        // messages look like one paragraph.
         "before:pointer-events-none before:absolute before:inset-x-2 before:-top-px before:h-px before:bg-border/40 first:before:hidden",
         editing ? "bg-primary/5" : null,
         actionState.isTransient ? "opacity-80" : null,
@@ -1081,8 +1081,8 @@ function QueuedMessageFallbackReason(props: {
 }
 
 /**
- * The provenance chip shares the message line so switching from Background
- * to Queue does not shift the composer by an extra line.
+ * Float the provenance chip so it does not reserve an extra line and
+ * shift the composer when switching from Background to Queue.
  *
  * A float rather than an inline span, and the mirror of the toolbar floating
  * into the same scroll box from the other side: the message is a block
@@ -1094,7 +1094,7 @@ function QueuedMessageFallbackReason(props: {
  * one thing in the dock they may need to READ before deciding to edit or
  * cancel it, so the answer to "one line or two" is neither: metadata gives up
  * its line, content keeps its three. A received agent message is the
- * exception: the user can only reorder it, so it is one line until
+ * exception. It has no Edit action, so it stays on one line until
  * clicked, and the chip is what that one line leads with.
  *
  * Returns the row's provenance badge, or `null` for none.

@@ -291,7 +291,7 @@ export function judgeBilledAccount(
   return resolvedProfileRow(profiles, NO_REMOVED_PROFILES, selection.profileId);
 }
 
-// Explain a broken last pick on the dimmed face before it is clicked.
+// Explain a broken last pick on the face before the user clicks.
 export function judgeCauseShortLabel(cause: JudgeWarningCause): string {
   switch (cause.kind) {
     case "provider":

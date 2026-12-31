@@ -9,7 +9,7 @@ import type { RegionId, ToolbarRegionId } from "@/lib/layout/region-id";
 
 /**
  * Share list instructions and rules across the inspector and Settings
- * so each host shows them once per group, above the rows they govern.
+ * so each group can introduce its rows without repeating instructions.
  */
 
 export interface OrderGroupFacts {

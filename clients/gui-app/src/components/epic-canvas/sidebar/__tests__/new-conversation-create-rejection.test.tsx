@@ -30,12 +30,10 @@ import { NewConversationTransientContext } from "../new-conversation-transient-c
 /**
  * The in-Epic new-agent modal's CREATE-REJECTED path.
  *
- * The modal closes synchronously on submit. TanStack Query v5 drops
- * per-call callbacks once the observer loses its listeners, so a host
- * refusal must reach the terminal failed handoff independently. This
- * releases pendingCreateArtifactIds for the record sweep to close the
- * tile without waiting for the 60-second orphan deadline. The host
- * answered, even if it refused the request.
+ * Submitting can unmount the modal before the host answers, so per-call
+ * mutation callbacks can be lost. Handle the promise to fail the handoff
+ * and close the eager tab on a confirmed refusal. An unknown outcome
+ * leaves the tab open.
  *
  * So the assertions here are about the handoff reaching `failed` DESPITE the
  * unmount. The harness reproduces the unmount exactly as the real dialog does

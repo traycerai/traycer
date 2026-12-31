@@ -451,7 +451,7 @@ function PrReviewThreadCard(props: {
 /**
  * The lines a finding points at, through the app's own diff renderer.
  *
- * Match the file's diff colors, syntax highlighting and line numbers.
+ * Use the file diff renderer. Show line numbers only with a hunk header.
  */
 function PrReviewThreadHunk(props: {
   readonly thread: PrReviewThread;

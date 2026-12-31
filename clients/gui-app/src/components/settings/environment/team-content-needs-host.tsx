@@ -28,9 +28,10 @@ const NEED_OPENING: Readonly<Record<TeamHostNeed, string>> = {
  * A card that only a host running the picked configuration can fill, with no
  * such host picked.
  *
- * For Personal on Traycer cloud, if the inventory shows no reachable host
- * and no sandbox, offer "Start a sandbox" and "Connect a computer".
- * A listed sandbox has its own Resume action.
+ * For Personal on Traycer cloud, offer to connect a computer after a
+ * successful read finds no selectable host and no sandbox. A host
+ * binding also lets the card offer to start a sandbox. Keep the usual
+ * status line for listed sandboxes that may need resuming.
  *
  * `Pick one.` is offered on `canSwitchViewingHost` — the same answer the
  * switch itself is drawn on — so the verb is never drawn where the picker

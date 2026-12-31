@@ -11,8 +11,9 @@ interface LiveRevisions {
 }
 
 /**
- * Keep a board mounted through revisions its live bridge adopted in place.
- * A replacement bridge must reload even a reverted and redone revision.
+ * Keep the board mounted through revisions adopted by its live document.
+ * A replacement document cannot use the old one's record to skip a reload
+ * after a revert and redo.
  */
 export class LiveBoardRevisions {
   private readonly byPath = new Map<string, LiveRevisions>();

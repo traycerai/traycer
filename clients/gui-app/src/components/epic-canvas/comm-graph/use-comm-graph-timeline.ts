@@ -25,7 +25,8 @@
  * the per-host initialization boundaries that define it
  * and expiry while the row is held.
  *
- * The timeline and playback use the same unfiltered A2A array.
+ * Playback and the timeline share the held feed. The graph draws a window
+ * up to the current position and can place agents from later events.
  */
 import { useMemo } from "react";
 import { useStableItems } from "@/hooks/ui/use-stable-items";

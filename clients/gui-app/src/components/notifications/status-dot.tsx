@@ -5,7 +5,7 @@ import type { StatusGlyphStatus } from "@/components/notifications/status-glyph"
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 
-/** Match the bell and strip inbox dots at 8px. */
+/** Match the bell's 8px unread dot. */
 const STATUS_DOT_SIZE_CLASS = "size-2 shrink-0 rounded-full";
 
 /** The fill of each tone's dot: the sidebar meter's pips, and the unread tone. */

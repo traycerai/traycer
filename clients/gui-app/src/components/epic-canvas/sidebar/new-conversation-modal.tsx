@@ -394,8 +394,8 @@ const NO_CONFIRMED_HASHES: ReadonlySet<string> = new Set<string>();
  *
  * ## Why a failed upload is not a refusal
  *
- * Missing confirmations, including a failed upload or no target host,
- * leave local bytes for inlining so the upload alone cannot block creation.
+ * Unconfirmed hashes fall back to inlining when bytes are available,
+ * so a failed blob upload need not block creation.
  *
  * ## What this does NOT decide
  *
@@ -2338,7 +2338,7 @@ function ComputerNewConversationModalBody(
       press: WritePress,
     ) => {
       if (!canSubmit) return;
-      // Capture and cleanupAfterSubmit still need the editor handle.
+      // Capture needs the editor. Cleanup clears it if still mounted.
       const submittedEditor = editorRef.current;
       if (submittedEditor === null) return;
       const toolbar = toolbarStore.getState();
@@ -2485,10 +2485,10 @@ function ComputerNewConversationModalBody(
           messageId,
           queryClient,
         });
-        // Submit closes the modal synchronously. TanStack Query v5 skips
-        // per-call callbacks after the observer loses its listeners, so
-        // the promise must own completion and tear down the eager tab
-        // on a definitive refusal without waiting for the 60s orphan timeout.
+        // Submitting can close this modal before the response arrives. TanStack
+        // Query v5 skips per-call callbacks after its observer loses listeners.
+        // Handle completion on the promise so a definitive refusal tears down
+        // the eager tab without waiting for the 60s orphan timeout.
         const created = createChat.mutateAsync({
           modalDraft: modalDraftIdentity(userId, submittedDraft),
           epicId,
@@ -2518,8 +2518,8 @@ function ComputerNewConversationModalBody(
             // A REFUSAL RESOLVES. `epic.createChat@1.2` answers it as an optional
             // key on the ordinary response, so this arm runs for a create that
             // did not happen - and its `chatId` names a chat the host never made.
-            // Tear down the eager tab as for a definitive rejection.
-            // The mutation shows the host's refusal toast.
+            // Handle refusal like rejection so the eager tab doesn't spin.
+            // The mutation handles reporting.
             if (response.refusal !== undefined) {
               refuseModalCreate(
                 draftScope,
@@ -3108,8 +3108,8 @@ function ComputerNewConversationModalBody(
           draftImagePrepFlight.current = false;
           setPreparingSend(false);
           if (!submitReentryRequested.current) {
-            // The queued retry owns its count until the layout effect runs.
-            // Don't reset that bound while waiting for the next render.
+            // Keep a queued retry's count here in case another chain settles
+            // before the layout effect consumes it.
             if (queuedSubmitReentry.current === null)
               submitReentryAttempt.current = 0;
             return;

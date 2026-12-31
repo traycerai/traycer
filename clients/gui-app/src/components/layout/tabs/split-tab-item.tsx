@@ -46,7 +46,7 @@ export interface SplitTabItemProps {
   readonly leftMemberIndex: number;
   readonly rightMemberIndex: number;
   readonly isActive: boolean;
-  /** Optional right hairline. The divider between halves always shows. */
+  /** Right hairline only. The inner divider depends on selection. */
   readonly showSeparatorAfter: boolean;
   readonly showDropIndicatorBefore: boolean;
   readonly showDropIndicatorAfter: boolean;

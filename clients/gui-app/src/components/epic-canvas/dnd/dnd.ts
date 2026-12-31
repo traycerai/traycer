@@ -401,8 +401,8 @@ export interface TaskBotOrderDropTargetData {
 
 /**
  * On a rail icon, `before` and `after` reorder. The middle band (`combine`)
- * adds the carried panel to the target's stack or creates a stack of two
- * sharing the sidebar body.
+ * joins the carried panel or stack to the target unless they already share
+ * a stack.
  */
 export type LeftPanelRailDropPosition = "before" | "after" | "combine";
 

@@ -154,9 +154,9 @@ function describePackageManagerRemedy(
   // here; this is the one route that interpolates the value into a shell
   // command, so that hoisted check is load-bearing for it.
   const requiredVersion = input.requiredCliVersion;
-  // Only npm can pin a prerelease (latest is stable). Other managers roll
-  // forward on stable. Even Homebrew needs a manual dispatch and merged tap
-  // PR for a prerelease. Show help and keep rechecking for a manual install.
+  // Of the commands we offer, only npm pins the exact prerelease. A
+  // rolling upgrade might miss it, so show help for other managers and
+  // keep rechecking for a manual install.
   if (
     requiredVersion !== null &&
     isPreReleaseVersion(requiredVersion) &&

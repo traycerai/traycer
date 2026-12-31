@@ -545,8 +545,8 @@ describe("<ClientUpdateRequiredAction /> does not re-ask an updater holding a bu
    * and nothing pretends the updater could have been coaxed into helping.
    */
   it("does NOT ask when the updater is holding an INSUFFICIENT build either", async () => {
-    // Main would return the same cached build without checking the feed.
-    // Fall back to releases when its epoch is too low.
+    // The mount check skips an available build. Its epoch falls short
+    // here, so the action still offers the releases page.
     const bridge = new FakeAppUpdatesBridge({
       ...IDLE_SNAPSHOT,
       status: "available",

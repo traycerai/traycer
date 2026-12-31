@@ -139,8 +139,8 @@ const TASKS_SELECTORS = {
  * route advances and closing it without picking returns to step 1. Opening a
  * task from the drawer is what ends the guide.
  *
- * The count comes from the drawer's own query, not a second one: the same key,
- * so this is a cache read wherever the drawer has already asked.
+ * The guide can reuse the drawer's cached history when both use the
+ * default search.
  */
 function MobileTasksGuide(props: { readonly fallback: ReactNode }) {
   const history = useHistoryQuery({

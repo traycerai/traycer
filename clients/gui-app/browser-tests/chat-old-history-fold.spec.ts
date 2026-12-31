@@ -3,9 +3,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { installFrameReader } from "./support/painted-frames.ts";
 
-// In the real ChatMessages list, legacy bot history stays open until the
-// first new send. Check the fold's animation, toggle and scroll position
-// in a browser because they depend on layout and input.
+// In ChatMessages, legacy bot history folds when the host records the
+// cut after a new send. Check the divider animation, toggle and scroll
+// position in a browser because they depend on layout and input.
 
 declare global {
   interface Window {
@@ -429,8 +429,8 @@ interface FrameReading {
   readonly fromEnd: number;
 }
 
-/** Remount in the same tab to restore the saved position. Sample from the
- * first painted frame to catch a flash of the end. */
+/** Remount in the same tab and sample as soon as the scroller appears
+ * to catch a flash of the end while restoring the saved position. */
 async function reopenFolded(page: Page): Promise<readonly FrameReading[]> {
   return page.evaluate(async (selector) => {
     const readings: FrameReading[] = [];

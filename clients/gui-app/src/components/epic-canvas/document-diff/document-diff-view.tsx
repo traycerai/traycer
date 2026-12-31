@@ -1,7 +1,7 @@
 /**
  * Document (PDF, Word) change summary for the git diff surfaces
- * (single-file tile and bundle rows). Use a compact centred block
- * with the icon, path, status and size,
+ * (single-file tile and bundle rows). Use a compact centered block
+ * with the icon, path, status and current size when known,
  * never a full-height fake two-column diff (two multi-page viewers would
  * look like a diff while carrying none of a diff's meaning), never a modal.
  * The one action is Open: the CURRENT version in the app's own viewer (the

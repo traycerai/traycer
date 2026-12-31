@@ -347,8 +347,8 @@ describe("<HostSettingsPanel /> Overview rename — a labeled host's untouched d
     expect(fixture.identity().customName).toBe("Studio Two");
     expect(fixture.identity().effectiveName).toBe("Studio Two");
 
-    // Unlike the CLI bridge, a labeled host needs an explicit override
-    // to display its system name.
+    // Typing the system name must save that exact override. Only a blank
+    // draft clears it.
     fireEvent.click(await waitForButton("Edit name"));
     const reopened = await screen.findByTestId<HTMLInputElement>(
       "host-overview-name-input",
@@ -443,8 +443,8 @@ describe("<HostSettingsPanel /> Overview arm-time capture — the remaining RPCs
     expect(otherHostCalls).toBe(0);
   });
 
-  // Each host checks on mount. Give them distinct versions and release
-  // host-a last to catch its answer appearing under host-b's name.
+  // Both fixtures check automatically. Give them distinct versions and
+  // release host-a last to catch its answer appearing under host-b's name.
   it("host.update.check: a late answer never lands on the host the page moved to", async () => {
     let releaseCheck: (() => void) | null = null;
     const gate = new Promise<void>((resolve) => {

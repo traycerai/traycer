@@ -24,13 +24,13 @@ import { cn } from "@/lib/utils";
 export const BACKGROUND_ACTIVITY_TITLE = "Background activity — agent idle";
 
 /**
- * An unserved host may be busy. Describe the gap in this device's view.
+ * The agent may still be busy. Describe the gap in this device's view.
  */
 export const UNKNOWN_ACTIVITY_TITLE =
   "Agent status unknown. This device isn't receiving activity for its computer.";
 
 /**
- * Partial coverage confirms visible work but may miss other hosts.
+ * Visible work can be incomplete or missing when hosts fail to answer.
  * Current tasks offers a retry.
  */
 export const PARTIAL_ACTIVITY_NOTICE = "Couldn't check running tasks.";
@@ -105,8 +105,9 @@ export function NotificationIndicatorIcon(
   if (terminalTone !== null) {
     return <IndicatorToneStatus tone={terminalTone} indicatorProps={props} />;
   }
-  // Only unserved coverage invalidates the idle glyph. Indeterminate
-  // coverage and non-glyph presentations fall through to the default.
+  // An unserved host cannot establish idleness. Show unknown in the
+  // glyph slot only after checking reported states. Other presentations
+  // and indeterminate coverage keep the default here.
   if (props.activityCoverage === "unserved" && props.presentation === "glyph") {
     return (
       <IndicatorSpan indicatorProps={props} tooltip={UNKNOWN_ACTIVITY_TITLE}>

@@ -407,8 +407,8 @@ function activitySummaryStepsOf(
 }
 
 /**
- * Only a lone reasoning block has the same label as its group. A mixed
- * group needs the block's own header and collapse control. Keep the group
+ * A lone reasoning block can omit its duplicate header. A mixed group
+ * needs the block's own header and collapse control. Keep the group
  * summary and reasoningSummaryLabel in sync.
  *
  * Promotion or suppression can remove other members without changing the
@@ -636,9 +636,9 @@ function shouldPromoteToolSegment(
   );
 }
 
-// Promote running and settled commands using the durable background marker
-// or the host's live set. Command stdout is never persisted, so only the
-// marker survives reload.
+// Promote running and settled commands by their background marker or the
+// host's live set. Command segments have no background output to fall back
+// on, so the marker keeps the card separate after reload.
 function shouldPromoteCommandSegment(
   segment: CommandSegment,
   promotedToolBlockIds: ReadonlySet<string>,

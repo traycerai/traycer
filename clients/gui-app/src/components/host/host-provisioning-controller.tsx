@@ -443,9 +443,9 @@ function useHostProvisioning(args: {
   // so the readiness context value churned and re-ran all its consumers.
   return useMemo(
     () => ({
-      // `canProvision` gates removal reads and goes false when a busy host
-      // becomes ready. Keep showing manual Retry and forced update progress
-      // and errors while management is available.
+      // Removal reads stop once ready. Keep showing manual Retry and
+      // forced update progress and errors while management is available,
+      // even when the busy host is ready.
       isProvisioning: hasManagement && convergeReady.isPending,
       error: hasManagement ? convergeReady.error : null,
       ensureFailure: hasManagement

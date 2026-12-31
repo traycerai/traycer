@@ -100,8 +100,8 @@ function runVitest(configPath: string, filePath: string | undefined): number {
     throw result.error;
   }
 
-  // Report known signals as 128 + signal number, following the shell.
-  // Return so later configs still run even if this suite was killed.
+  // Use the configured shell-style exit code for known signals. Return
+  // so later configs still run even if this suite was killed.
   if (result.signal !== null) {
     const signalExit = SIGNAL_EXIT_CODES[result.signal] ?? 1;
     console.error(

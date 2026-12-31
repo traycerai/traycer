@@ -240,8 +240,8 @@ function LocalStoreRepair(props: { readonly error: SnapshotFetchError }) {
   // `LOCAL_STORE_UNAVAILABLE` through `epic.subscribe` and still not carry the
   // repair RPC. The registry's own note on the method says the button is to
   // be absent for such a host, so the affordance is gated on the negotiated
-  // manifest. Treat null as unsupported until the directory poll picks up
-  // the handshake.
+  // manifest. Hide the action while support is unknown and recheck when
+  // the negotiated manifest changes.
   const rebindSupported = useHostSupportsMethod(
     sessionHostId,
     "host.rebindLocalStore",

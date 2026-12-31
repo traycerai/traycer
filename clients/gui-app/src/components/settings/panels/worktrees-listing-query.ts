@@ -408,8 +408,8 @@ export function useWorktreeListing(
     },
     [],
   );
-  // Measure the base listing without waiting for enrichment. Keep both
-  // telemetry calls gated and non-throwing.
+  // Measure the base listing without waiting for enrichment. Both hooks
+  // use the gated, non-throwing logPerfEvent.
   useWorktreeListQueryPerf({
     includeActivity: false,
     fetchStatus,

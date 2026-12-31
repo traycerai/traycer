@@ -2,8 +2,9 @@
  * Regression pin for the debounced-rename race in `flushPersist`
  * (`use-artifact-doc-title-follow.ts`).
  *
- * Recheck the title when the debounce fires so a stale RPC cannot overwrite
- * a sidebar or remote rename. The pure reducer cannot exercise this race.
+ * Recheck the title at flush time. A rename observed during the debounce
+ * can make the queued heading stale. The pure reducer cannot test this
+ * race.
  *
  * This file renders the HOOK (not the reducer) over a REAL Tiptap `Editor`,
  * with `vi.useFakeTimers()` driving the 800ms window, and mocks only the
@@ -349,7 +350,8 @@ describe("useArtifactDocTitleFollow - flushPersist re-validates before sending",
     await act(() => vi.advanceTimersByTimeAsync(800));
 
     expect(mocks.mutateAsync).toHaveBeenCalledTimes(1);
-    // The hook must leave the store at its default without an optimistic write.
+    // The mocked mutation leaves the title at its initial value after
+    // rejection. The next edit should still be able to follow the heading.
     expect(mocks.artifactsState.byId[ARTIFACT_ID].title).toBe(DEFAULT_TITLE);
 
     mocks.mutateAsync.mockResolvedValue({ updated: true });

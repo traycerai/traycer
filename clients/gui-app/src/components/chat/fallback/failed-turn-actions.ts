@@ -26,9 +26,9 @@ export interface FailedTurnRefusal {
 }
 
 /**
- * Bare Retry and Wait store one refusal per chat in memory until the next press
- * or the last card leaves. Switch answers in the picker footer without
- * withdrawing card actions.
+ * Retry and Wait share a refusal per chat until the next Retry or Wait
+ * press or the last card for that turn leaves. Switch answers in the
+ * picker footer without withdrawing card actions.
  *
  * ## Whose it is
  *
@@ -86,8 +86,8 @@ function writeRefusal(
 }
 
 /**
- * A false result means no card holds this turn. The caller must announce any
- * refusal through the chat instead.
+ * False means no card holds the turn. The caller can then announce
+ * the refusal through the chat if there is a message.
  */
 export function recordFailedTurnRefusal(
   chat: FailedTurnChat,

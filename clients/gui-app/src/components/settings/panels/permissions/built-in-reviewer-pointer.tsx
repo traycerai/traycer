@@ -95,8 +95,8 @@ function reviewerOwner(row: GuiHarnessOption): string {
 }
 
 /**
- * Providers consumes both focus fields once on mount and opens Permissions only
- * when the provider supports that tab.
+ * On mount, Providers uses the requested provider and tab. The host's
+ * catalog version determines whether Permissions is offered.
  */
 function useOpenProviderPermissions(): (row: GuiHarnessOption) => void {
   const { openSettings } = useSystemTabModalActions();

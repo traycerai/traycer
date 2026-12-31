@@ -45,8 +45,8 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import type { HostRpcRegistry } from "@/lib/host";
 
 /**
- * Match the host's FALLBACK_PROFILE_ID_PREFIX_LENGTH so the same account looks
- * identical in transcript notices and cards.
+ * Match the host's FALLBACK_PROFILE_ID_PREFIX_LENGTH so unresolved
+ * profile IDs have the same prefix in notices and cards.
  */
 const PROFILE_ID_PREFIX_LENGTH = 8;
 
@@ -326,12 +326,12 @@ export function pendingFallbackHarnessSubjects(
  *
  * ## Why this exists
  *
- * Chat and Settings must show the same catalogue name when users choose a
- * destination.
+ * Share catalogue names across Chat and Settings so a model is recognisable
+ * even when its slug differs from its display name.
  *
  * ## Shape
  *
- * One resolver serves every chip on the surface.
+ * Resolve multiple labels from one set of reads instead of querying per chip.
  *
  * ## Cost
  *
@@ -617,8 +617,8 @@ export function useFallbackModelLabels(
 }
 
 /**
- * Menus, cards and announcements must name the launch model. A family or
- * account label alone cannot identify it.
+ * Share the destination model across menus, cards and announcements.
+ * The family or account alone cannot identify what a switch would run.
  */
 export interface FallbackDestinationDescription {
   /** "Claude Code" - `PROVIDER_DISPLAY_NAMES`, never a harness id. */
@@ -640,7 +640,7 @@ function normalizedEffort(reasoningEffort: string | null): string | null {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-/** A committed tuple already names the model the engine will launch. */
+/** Resolve labels for the model named by a planned or committed tuple. */
 export function fallbackDestinationOfTuple(
   tuple: Pick<
     ChatRunSettings,
@@ -666,8 +666,9 @@ export function fallbackDestinationOfTuple(
 }
 
 /**
- * The caller knows the source harness, so it decides whether the card and
- * announcement need the provider name for a cross-provider move.
+ * The caller decides whether to include the provider. A route can omit
+ * it when the harness stays the same. Manual switch announcements include
+ * it even without a comparison.
  */
 export function fallbackDestinationSentence(
   destination: FallbackDestinationDescription,
@@ -684,16 +685,17 @@ export function fallbackDestinationSentence(
 }
 
 /**
- * Both directions use the same naming rule. A return reverses the source
- * and destination, naming the preferred tuple.
+ * Use one naming rule in both directions. A return goes from the fallback
+ * to the preferred tuple. Include the provider when the harness changes.
  */
 export type FallbackIdentitySubject =
   | { readonly kind: "fallback"; readonly pending: PendingFallback }
   | { readonly kind: "return"; readonly pending: PendingReturn };
 
 /**
- * Share the card's wording with the announcer. A pending walk or notify rung
- * can lack a destination and yield null. Returns have a preferred tuple.
+ * Use the card's destination labels in the announcement. A pending walk
+ * or notify rung can lack a destination and yield null. A return names
+ * the preferred tuple.
  */
 export function fallbackResolvedIdentitySentence(
   subject: FallbackIdentitySubject,

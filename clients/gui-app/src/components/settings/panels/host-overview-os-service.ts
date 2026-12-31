@@ -35,7 +35,8 @@ const REGISTER_RESTART_LATCH_MS =
 const DEREGISTER_ACCEPTED_LATCH_MS = 60_000;
 
 /**
- * RPC adapter for the section shared with recovery's offline CLI bridge.
+ * Adapt host.service.* responses and mutations for Overview's service
+ * controls so the buttons can stay independent of RPC hooks.
  */
 export function useOverviewOsService(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -121,9 +122,8 @@ export function useOverviewOsService(input: {
           }
           toast.error(describeServiceRegisterFailure(response, hostName));
         },
-        // macOS bootout/bootstrap can replace the answering process on success.
-        // Handle ambiguous disconnects before toastFromHostError reports a
-        // transport failure and sends a host-error notification.
+        // Registration can replace the answering process on macOS. A lost
+        // reply may mean success, so explain the likely restart here.
         onError: (error) => {
           if (isDispatchOutcomeUnknown(error)) {
             // Keep the latch until route usability changes or it expires.
@@ -223,8 +223,8 @@ function useServiceWriteLatchLifecycle(
   useEffect(() => {
     refetchRef.current = refetchStatus;
   });
-  // A disconnect exposes the restart or shutdown. Reconnecting can bring
-  // a reconfigured host. Either transition invalidates the latches.
+  // Release this host's latches when scope usability changes. The
+  // restart may now be visible or a new process may be answering.
   const prevUsableRef = useRef(scopeUsable);
   useEffect(() => {
     if (prevUsableRef.current === scopeUsable) return;

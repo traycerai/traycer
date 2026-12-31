@@ -16,7 +16,7 @@ const FILE_TREE_RETRY_TIMEOUT_MS = 10_000;
  * the "No folder linked." empty state.
  *
  * A failed read cannot establish that no folders are linked. Offer a
- * manual retry because host-scoped queries disable automatic retries.
+ * manual retry because reconnecting alone may not repeat the read.
  *
  * It mirrors the git-diff panel's pair of failure states rather than sharing
  * them, because the copy and the test ids belong to this panel; what the two

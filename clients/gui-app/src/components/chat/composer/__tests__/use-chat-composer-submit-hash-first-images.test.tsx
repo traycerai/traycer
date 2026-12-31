@@ -252,8 +252,9 @@ afterEach(() => {
 });
 
 describe("useChatComposerSubmit: hash-first image inline-at-submit", () => {
-  // `resolve-draft-image-bytes.ts` is the sole byte source (consulting the
-  // session cache inside `getImageBytes`), so submit never branches on cache.
+  // Use `resolveDraftImageBytes` for a warm hash as after reload. A
+  // separate cache path could hide failures in the async path.
+  // `annotationPrepFlight` guards against repeat submits.
   it("(a) a session-warm hash resolves through the ONE byte source, not a reader beside it", async () => {
     // Warm means `getImageBytes` answers without an IndexedDB trip - a fact
     // about the store, not about the composer, which is exactly why the

@@ -1,7 +1,7 @@
 /**
  * The canvas-wide, transaction-aware set of chat
- * `instanceId`s a stable tile surface host must retain. Only presented
- * records should paint.
+ * `instanceId`s a stable tile surface host must retain. The host decides
+ * which records to show, hide or keep at rest.
  *
  * 1. Canvas-wide RETAINED identity - the chat tiles each pane, across every
  *    open top-level tab's canvas, keeps alive: the one it currently shows,

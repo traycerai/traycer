@@ -7,7 +7,8 @@ interface TerminalCursorStylePickerProps {
   onChange: (next: TerminalCursorStyle) => void;
 }
 
-// Glyphs avoid translation. Centre the block between the two thin shapes.
+// Show the block between the bar and underline. Tooltips and accessible
+// labels name each shape.
 const STYLES: ReadonlyArray<{ id: TerminalCursorStyle; label: string }> = [
   { id: "bar", label: "Bar" },
   { id: "block", label: "Block" },

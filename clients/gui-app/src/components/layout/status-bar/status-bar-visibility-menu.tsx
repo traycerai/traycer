@@ -65,7 +65,7 @@ export function StatusBarVisibilityMenu(
   const doorTarget: BarRegionId | null = regions.length > 0 ? regions[0] : null;
   const setArrangement = useLayoutStore((state) => state.setArrangement);
   // Below `md` the footer takes both regions regardless of desktop placement.
-  // The mobile header hides its copies while the footer is visible, so a
+  // The mobile header hides its copies when the footer is enabled, so a
   // move would only affect a later desktop view.
   const narrowViewport = useIsMobileViewport();
   const anyAbove =

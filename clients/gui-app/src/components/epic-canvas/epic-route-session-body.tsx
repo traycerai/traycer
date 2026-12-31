@@ -28,8 +28,8 @@ export interface EpicRouteSessionBodyProps {
 
 export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
   useInitialChatHandoff(props.epicId, props.tabId);
-  // `EpicAccessCoordinator` watches all live sessions to close inaccessible
-  // tabs and redirect the active one to landing.
+  // `EpicAccessCoordinator` watches the mounted session of each open task
+  // to close inaccessible tabs and redirect the active one to landing.
   return (
     <FirstLanding {...props}>
       <EpicShell epicId={props.epicId} tabId={props.tabId} />

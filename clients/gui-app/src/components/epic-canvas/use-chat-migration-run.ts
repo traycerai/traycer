@@ -109,8 +109,9 @@ export function chatMigrationResultKey(
 }
 
 /**
- * Show the task's progress for {@link CHAT_MIGRATION_RESULT_SHOWN_MS}
- * from the first display of a qualifying result.
+ * For a run this window saw advance, show its finished progress for
+ * {@link CHAT_MIGRATION_RESULT_SHOWN_MS} from the first lookup of the
+ * qualifying result. Return `null` otherwise.
  */
 export function useChatMigrationResultShown(): ChatMigrationProgress | null {
   const slice = useChatMigrationState();

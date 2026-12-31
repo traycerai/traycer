@@ -143,7 +143,8 @@ export function useDiffClickToEdit(props: {
     if (propsRef.current.enabled) preloadDiffEditProviderSilently();
   }, []);
 
-  // Empty files and line clicks must share one edit session and save state.
+  // Route empty-file activation and line clicks through the same handler
+  // so empty files need no separate session or save state.
   const activateWithCaret = useCallback((caret: DiffEditCaret): void => {
     const generation = generationRef.current + 1;
     generationRef.current = generation;

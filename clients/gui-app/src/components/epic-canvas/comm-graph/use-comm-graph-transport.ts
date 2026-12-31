@@ -37,8 +37,8 @@ import {
  * gaps would sit still for the minutes an agent spent thinking. One step per
  * tick, scaled by speed, keeps a long session watchable.
  *
- * The scrubber counts these same steps. Share the duration with renderers
- * so each animated envelope finishes within its row's playback step.
+ * The scrubber caps gaps at the base step. Fit envelope flights to the
+ * playback tick, which can span several rows at high speed.
  */
 export { BASE_STEP_MS } from "@/lib/comm-graph/comm-graph-transport";
 

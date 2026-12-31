@@ -133,8 +133,9 @@ const TONE_CLASSES: Record<
 };
 
 /**
- * Show the available version with an arrow from the running version when
- * known. Keep the availability sentence for screen readers.
+ * Show an arrow from the reported version, falling back to the host
+ * row's version when available. Keep the availability sentence for
+ * screen readers.
  *
  * ONE STANDING LIVE REGION. The check runs on its own, so the answer changes
  * with no user action to anchor it, and a live region is the only way a

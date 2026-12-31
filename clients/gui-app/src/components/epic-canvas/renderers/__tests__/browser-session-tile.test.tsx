@@ -1542,7 +1542,8 @@ describe("BrowserSessionTile lifecycle projection", () => {
   });
 });
 
-// Drive the adapter through the stub surface callback without a native bridge.
+// Drive the stub surface callback. The adapter requests a tab in sess-1
+// but places it using the returned session ID, session-1.
 describe("BrowserSessionTile open-link routing", () => {
   beforeEach(() => {
     harness.binding = binding();

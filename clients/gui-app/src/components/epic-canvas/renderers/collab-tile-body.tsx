@@ -1522,14 +1522,13 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
 }
 
 /**
- * The editor stays live while the host syncs its local copy or reconnects.
- * Use a separately subscribed overlay without pointer events so the editor
- * stays mounted and usable. Stop animation after LINK_DOWN_ESCALATION_MS
- * because a paused sync can wait indefinitely for credentials.
+ * Keep the editor live during sync or reconnect while a replica is held.
+ * Subscribe in the overlay and let pointer events pass through.
  *
- * Keep sync text screen-reader-only because the history button occupies
- * the corner. A bar cannot explain unsaved edits, so replace the sync
- * label with a visible warning below the bar in that case.
+ * Stop the sweep after LINK_DOWN_ESCALATION_MS so a paused sync cannot
+ * animate indefinitely. Keep sync text screen-reader-only because the
+ * history button occupies the corner. For unsaved edits, replace it with
+ * a visible warning below the bar because motion alone cannot convey risk.
  */
 function CollabTileBodySyncStrip(props: {
   readonly artifactId: string;

@@ -80,8 +80,8 @@ export interface MobileHistoryListProps {
 /**
  * The task list as it renders on a phone.
  *
- * Desktop hover affordances have no touch equivalent, so mobile rows strip
- * back to two lines and put actions behind a swipe.
+ * Keep a separate mobile row so it needn't render desktop hover controls.
+ * A swipe reveals actions, and the overflow button also opens the menu.
  *
  * This body owns the scroll container - the desktop one is handed a scroller by
  * the panel - because pull-to-refresh has to attach a non-passive listener to

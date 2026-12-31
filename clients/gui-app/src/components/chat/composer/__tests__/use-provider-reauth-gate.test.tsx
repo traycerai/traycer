@@ -457,9 +457,8 @@ describe("useProviderReauthGate", () => {
 
   describe("authoritative gates ONLY profile_missing, never profile_unauthenticated", () => {
     it("a non-authoritative selection whose pin EXISTS but is itself unauthenticated still shows the banner and blocks send", () => {
-      // Seed validation clears nonexistent pins. An existing signed-out
-      // fallback must block dispatch and show the banner before the host
-      // rejects the turn.
+      // An existing signed-out fallback must block dispatch. Otherwise
+      // the user would learn about the account only after a failed send.
       mocks.providers = [
         claudeStateWithProfiles([
           profile("ambient", "ambient", "Terminal account", "authenticated"),

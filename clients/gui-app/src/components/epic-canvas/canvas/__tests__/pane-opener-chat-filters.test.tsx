@@ -2,9 +2,9 @@
  * Enter or Escape on Back returns to the root without opening a result.
  * Fine pointers refocus search on Back and category clicks. Coarse pointers
  * skip category autofocus. A late inactive split must never steal focus.
- * The active descendant must name the selected option’s DOM id, including
- * the first enabled match after filtering. Legacy agent queries still
- * reach Bots and Threads without exposing an Agents label.
+ * The active descendant names the selected option's DOM id. The first
+ * filter on Bots or Threads selects the first visible enabled match, even
+ * if archived. Legacy agent queries reach both without an Agents label.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";

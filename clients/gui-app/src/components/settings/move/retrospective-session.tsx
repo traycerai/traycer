@@ -43,8 +43,9 @@ interface RetrospectiveSessionProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
-// Keep Stop mounted separately. Stopping changes the planes and hides the
-// retrospective sheet.
+// Show the retrospective only for shared_unrecorded planes. Keep Stop
+// mounted separately because it can change those planes and remove the
+// retrospective while Stop is still open.
 export function RetrospectiveSession(
   props: RetrospectiveSessionProps,
 ): ReactNode {

@@ -91,8 +91,9 @@ async function readRetypeText(
 }
 
 /**
- * Keep typed fields across selections and board replacements until
- * the board shows the text or the user closes the field.
+ * Keep typed fields across selections and board replacements. A confirmed
+ * save can retire its field on a version change. Without a reply, look for
+ * the sent text on the same element in a later version.
  */
 export function CanvasRetypeFields({
   opened,

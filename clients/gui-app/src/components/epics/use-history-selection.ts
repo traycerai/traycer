@@ -623,9 +623,9 @@ export function useHistorySelection(
     surfaceWorktreesUnsettled,
     sweepEpicIds,
   ]);
-  // Exclude in-flight deletes (`epic.batchDelete` is not deduplicated on the
-  // wire) and moving tasks here so row actions, bulk selection, and confirm
-  // re-filtering share one eligibility set.
+  // Exclude pending deletes and moving tasks from row and bulk actions. The
+  // dialog closes before deletion finishes, and a second epic.batchDelete could
+  // repeat the work. Confirm checks eligibility again.
   const pendingDeleteEpicIds = usePendingDeleteEpicIds();
   const movingTasks = useTaskMoveDialogStore((state) => state.frozenTasks);
   const queryClient = useQueryClient();
@@ -865,8 +865,9 @@ export function useHistorySelection(
     [visibleSelectedIds],
   );
   const selectedCount = visibleSelectedIds.length;
-  // A mixed selection can sweep if any task has local worktrees or
-  // names another host where it might have worktrees.
+  // Enable Sweep if any visible selected task has worktrees on the surface
+  // host or names another host that might hold some. Delete eligibility
+  // alone could open an empty dialog.
   //
   // "Owns worktrees" is asked of THIS host - the only reliable per-host
   // worktree oracle - so the second clause is what keeps the affordance live
@@ -1142,8 +1143,8 @@ export function useHistorySelection(
     },
     sweepFlow: {
       epicIds: sweepEpicIds,
-      // Pair the app-wide following client (`useHostClientForHostId(null)`)
-      // with the list's `hostId`, which addresses the same effective host.
+      // Sweep uses the app-wide client by default. The host picker starts from
+      // the list's host ID unless a usable preferred host takes precedence.
       surfaceHostClient: sweepHostClient,
       surfaceHostId: hostId,
       preferredHostId: sweepPreferredHostId,

@@ -86,12 +86,10 @@ import { nextFrames } from "../support/fixtures.ts";
 //
 // What each claim is, and which of them only a browser can decide:
 //
-//   flip.    A chat body is not inside the content
-//            sheet - the `StableTileSurfaceHost` plane paints it at the rect
-//            its slot reports, and the geometry coordinator only re-reads
-//            that rect on a SIZE change - so the body sits on its slot on
-//            load, after a live flip and after flipping back, under every tab
-//            placement. A real ResizeObserver is what re-reads it.
+//   flip.    StableTileSurfaceHost paints the chat body over its slot.
+//            Flipping the sidebar can move the slot without resizing it,
+//            so the layout effect remeasures it before paint. Check alignment
+//            on load and after flipping both ways under each tab placement.
 //   sheets.  The panel and the content frame touch with nothing between them,
 //            the surface frame is flush to the window on every edge that has
 //            no strip, and each width handle is the hit at the boundary it

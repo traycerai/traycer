@@ -103,8 +103,9 @@ const MOVE_DONE_LAST_REREAD_MS = DONE_CLOSE_DELAY_MS - MOVE_DONE_REREAD_MS;
 const LATER_TEAM_BINDING_RETRY_MS = 2000;
 
 /**
- * Read progress from the computer's `environment.status` as Overview and
- * the Local row do. Closing the dialog leaves the move running.
+ * Use fresh environment.status for progress. For a tracked attempt,
+ * match the activity before using the status and wait for verified
+ * placement before declaring success. Closing leaves the move running.
  */
 export function MoveProgressDialog(): ReactNode {
   const target = useMoveProgressDialogStore((state) => state.target);
@@ -996,8 +997,8 @@ function moveAway(input: {
 }
 
 /**
- * Keep progress visible during a committed move's connection loss. Only
- * the next answer can distinguish an expected restart from a missing host.
+ * Connection loss alone leaves committed progress visible. A vanished
+ * host or explicit refusal can still replace it.
  */
 function cantReachLine(input: {
   readonly scope: HostScope;

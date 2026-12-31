@@ -129,8 +129,8 @@ const ARROW_KEYS: ReadonlySet<string> = new Set([
   "ArrowRight",
 ]);
 
-// Choose the Auto mode judge here. Each provider's own review switch
-// lives under its Permissions settings.
+// Choose the Auto mode judge here. Look under a provider's Permissions
+// for its own review switch, where supported.
 export function JudgeTab(): ReactNode {
   return (
     <AutoModeHostGate
@@ -170,9 +170,9 @@ interface JudgePick {
   readonly request: (selection: AutoJudgeSelection | null) => void;
 }
 
-// The host queue orders picks without disabling the tiles. Show the latest
-// draft until its own write settles. On refusal the host record takes
-// over again and the mutation reports the failure.
+// The client's per-host mutation queue orders picks without disabling tiles.
+// Show the latest draft until its write settles. On refusal, show the host
+// record again and let the mutation report the failure.
 function useJudgePick(
   stored: AutoJudgeSelection | null,
   canWrite: boolean,
@@ -187,8 +187,8 @@ function useJudgePick(
       if (selection !== null && selection.model.length === 0) return;
       lastDraftId.current += 1;
       const id = lastDraftId.current;
-      // Keep the cleared pick dimmed until lastSelection catches up, even
-      // when the pick itself is still saving.
+      // Remember the visible pick while switching to Automatic. It may
+      // still be saving, so the cached lastSelection can be older.
       setDraft((current) => ({
         id,
         selection,
@@ -394,8 +394,9 @@ function JudgeTiles(props: JudgeTilesProps): ReactNode {
         className="@lg:grid-cols-2"
         value={radioValue(state)}
         disabled={inert}
-        // An arrow onto the model tile restores a runnable pick or just
-        // moves focus. Only Space or Enter can open it from the keyboard.
+        // On the model radio an arrow can restore a runnable pick.
+        // Otherwise it moves focus. Space or Enter opens the picker
+        // when there is no runnable last pick to restore.
         onValueChange={(next) => {
           if (next === AUTOMATIC) chooseAutomatic();
           else if (next === PICK && state.row === "last-runs") choosePick();
@@ -626,8 +627,9 @@ function PickTileContent(
   );
 }
 
-// This tile owns pending and dropped provider switches even when Automatic
-// is selected. Otherwise show saving, then a current warning or account.
+// Show pending switches here even on Automatic. A dropped-switch
+// notice can sit alongside the picked model's status. Show saving
+// until the draft settles, then wait for the current verdict.
 function PickFoot(
   props: JudgeTilesProps & { readonly toolbar: JudgeToolbarStore },
 ): ReactNode {

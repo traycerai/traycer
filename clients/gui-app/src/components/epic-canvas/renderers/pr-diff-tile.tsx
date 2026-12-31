@@ -103,9 +103,8 @@ interface PrLocalDiffTileData {
 }
 
 /**
- * The negotiated manifest isn't available in render on a fresh tile.
- * Try the summary first and pay for the whole PR only on
- * `E_HOST_UNSUPPORTED`.
+ * A fresh tile may have no negotiated manifest yet. Try the summary
+ * first and request the whole PR only on `E_HOST_UNSUPPORTED`.
  */
 function usePrLocalDiffTileData(args: {
   readonly target: PrLocalDiffTarget | null;
@@ -267,8 +266,8 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
     });
   }, [queryClient, tabHostId, target]);
 
-  // Map toolbar paths back to canonical `collapsedFileKeys`, never the
-  // legacy bare-path field.
+  // The toolbar's path field already holds canonical keys. Write them
+  // back to `collapsedFileKeys`, never the legacy bare-path field.
   const toolbarView = useMemo<DiffTabToolbarView>(
     () => ({
       ...preferences,
@@ -316,11 +315,11 @@ function PrDiffTileLive(props: PrDiffTileProps): ReactNode {
   // Success with unchanged OIDs needs invalidation because cached
   // `unavailable` answers won't get a new key.
   const recoveredRangeRef = useRef<string | null>(null);
-  // Allow one recovery per continuous range. A force-push from A to B and
-  // back can reuse cached A answers and must get a fresh chance to recover.
-  // Child effects report drift before the parent effect, so the handler
-  // opens a new episode lazily. The effect also tracks changes with no
-  // reports so even a silent trip to B ends A's episode.
+  // Allow one successful recovery per continuous range. A force-push from
+  // A to B and back can reuse cached A answers and needs a fresh attempt.
+  // Child effects can report drift before the parent effect, so the handler
+  // starts the episode lazily. The effect also records silent changes to B
+  // so they end A's episode.
   const episodeRangeRef = useRef<string | null>(null);
   const rangeKey = summaryRangeKey(summaryData);
   const handleRangeDrift = useCallback((): void => {

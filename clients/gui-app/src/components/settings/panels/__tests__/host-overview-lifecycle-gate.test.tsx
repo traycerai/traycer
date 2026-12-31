@@ -891,8 +891,8 @@ describe("HostOverviewPanel — probed local liveness on the record leg (Ticket 
         ).toContain("Restarting host");
       });
 
-      // staleTime: Infinity keeps the record unchanged until publication.
-      // Advance the clock past the five-second liveness proof window.
+      // Keep the published timestamp fixed so only the clock can expire
+      // the five-second liveness proof.
       await vi.advanceTimersByTimeAsync(LOCAL_LIVENESS_PROOF_MS + 1_100);
 
       await waitFor(() => {
@@ -999,8 +999,8 @@ describe("HostOverviewPanel — the 1s tick runs only while time can change the 
   );
 });
 
-// The wire clock uses statusQuery.dataUpdatedAt. The record clock ticks
-// only while time can change the observation.
+// Use statusQuery.dataUpdatedAt for the wire clock. Aging it on the
+// local record's tick could demote a healthy read during a slow poll.
 describe("HostOverviewPanel — the WIRE leg's freshness is its own read's instant (C-H3)", () => {
   it("a slow host.status round trip inside the poll window neither demotes the live attempt nor drops the lifecycle gate", async () => {
     // At a 2 s poll interval the freshness window is 5 s (2.5 intervals).
@@ -1046,7 +1046,7 @@ describe("HostOverviewPanel — the WIRE leg's freshness is its own read's insta
       await waitFor(() => expect(statusCalls).toBeGreaterThan(1));
       await vi.advanceTimersByTimeAsync(8_000);
 
-      // With no failure or newer frame, the last observation remains live.
+      // A slow poll alone must not demote the last healthy wire reading.
       expect(
         screen.getByTestId("host-overview-operation-phase").textContent,
       ).toContain("Downloading");

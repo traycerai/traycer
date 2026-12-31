@@ -27,9 +27,9 @@ import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 
 /**
- * Both targets have the same type. Only a host change between awaits exposes a
- * submit wired to the mutable read target, so check the frozen target
- * directly.
+ * Both targets have the same type. A host change between awaits can
+ * expose a submit wired to the mutable read target. Check the frozen
+ * target directly.
  */
 
 const DIRTY_CONTENT: JsonContent = {
@@ -242,7 +242,8 @@ vi.mock("@/stores/composer/composer-run-settings-store", () => {
   const state = {
     globalLastRunSettings: null,
     setGlobalRunSettings: vi.fn(),
-    // Draft creation reads settings directly from `getState()`.
+    // Off desktop, draft creation can read the store snapshot through
+    // selectHostRunSettings when no current pick supplies settings.
     getGlobalRunSettings: () => null,
   };
   const selectGlobalLastRunSettings = () => null;

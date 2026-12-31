@@ -286,8 +286,8 @@ function disablingLastEnabledFor(
 /**
  * The card's one status line: a dot and a sentence.
  *
- * Show the install label until the CLI is detected and account state is
- * available. Then the account line takes precedence.
+ * Once the CLI is detected and provider state is available, show the
+ * account line even while checking auth. Otherwise show the install label.
  */
 function providerStatusLine(
   state: ProviderCliState | undefined,

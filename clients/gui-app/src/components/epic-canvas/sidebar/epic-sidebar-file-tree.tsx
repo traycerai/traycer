@@ -519,8 +519,7 @@ function FileTreeBodyForResolvedHost(
     paths: treePaths,
     initialExpansion: "closed",
     // Keep compact rows on desktop and phone. The mobile hit-area CSS
-    // cannot reach the shadow root. Use --trees-item-padding for larger
-    // targets without changing row pitch.
+    // cannot reach the shadow root, so both use the tree's own pitch.
     density: "compact",
     itemHeight: undefined,
     icons: "complete",

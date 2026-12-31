@@ -11,11 +11,10 @@ import {
 import { useHeadingFocusOnRemoval } from "./use-heading-focus-on-removal";
 
 /**
- * A line contains changes since the person's last read in this environment.
- * Its tick advances the shared seen time through the newest change on the
- * line, so the line disappears unless newer changes arrive. Open a single
- * available skill directly, or History for several or one no longer shared.
- * Move focus to the center heading if the focused line disappears.
+ * A line summarizes unseen skill changes without approval in one environment.
+ * Its tick marks through the newest change on the line. Open a single
+ * available skill or its version, otherwise open the environment's History.
+ * If removing the line leaves focus on the body, focus the center heading.
  */
 export function SkillChangeLineItem(props: {
   readonly line: SkillChangeLine;

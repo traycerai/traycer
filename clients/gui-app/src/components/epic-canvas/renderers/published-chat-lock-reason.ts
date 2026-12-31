@@ -32,9 +32,9 @@ export type PublishedCopyRefresh =
 export function publishedChatLockReason(input: {
   /** Whether something answers to the owning host id at all. */
   readonly ownerIsReachable: boolean;
-  /** HOST_OLDER_THAN_DATA matters only after the host is reachable. */
+  /** Check HOST_OLDER_THAN_DATA after reachability to prefer offline advice. */
   readonly ownerRefusesStore: boolean;
-  /** Whether this device's host owns the chat. */
+  /** Whether the chat's owner host is also serving this copy. */
   readonly ownerIsThisHost: boolean;
   readonly ownerRead?: CopyOwnerRead;
   /**
@@ -54,7 +54,7 @@ export function publishedChatLockReason(input: {
    */
   readonly ownerName: string | null;
   readonly ownerLabel: string;
-  /** The cloud list omits the kind until the chat's computer labels it. */
+  /** A listed chat with neither a kind nor a thread parent. */
   readonly unlabelled: boolean;
   /**
    * Whether the host directory says the owning computer runs a current
@@ -169,9 +169,10 @@ function sameHostCopySentence(
 }
 
 /**
- * Reachability can change while the copy stays open. Never present this
- * device as a different machine. Its host may reconnect before the chat
- * stream answers, and only CHAT_NOT_VISIBLE confirms missing history.
+ * Reachability can change while the copy stays open. Check it before
+ * suggesting a host update. A same-host read can still be pending after
+ * reconnection. CHAT_NOT_VISIBLE means the host cannot show the history,
+ * without distinguishing absence from a refusal.
  */
 function publishedCopySentence(input: {
   readonly ownerIsReachable: boolean;

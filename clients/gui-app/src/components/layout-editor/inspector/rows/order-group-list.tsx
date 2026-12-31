@@ -96,7 +96,8 @@ export function OrderGroupList(props: {
             variant="muted-outline"
             size="xs"
             onClick={() => {
-              // Insert before the last panel. A trailing divider adds no gap.
+              // Insert before the last panel or its whole stack.
+              // A trailing divider adds no gap.
               writeArrangement(
                 insertRailDivider(
                   arrangement,

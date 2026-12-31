@@ -46,11 +46,10 @@ export function HostOverviewOperationCard(props: {
    */
   readonly onForceRestart: (() => void) | null;
   /**
-   * Open the activation dialog for a supported attempt, even remotely.
-   * Force there dispatches host.update.activate.
-   * Otherwise use the header's cooperative restart confirmation and busy
-   * flow for activation debt. A retained failure can outrank the debt in
-   * view.kind without removing the need to restart.
+   * A live route can activate a supported attempt even remotely. An
+   * idle automatic update can proceed without a dialog. Force requires
+   * confirmation. For activation debt use the header's restart flow even
+   * if a retained failure takes priority in the displayed message.
    */
   readonly onRestart: (() => void) | null;
   /**
@@ -253,7 +252,8 @@ function operationCardTone(view: FleetUpdateView): string {
 
 /**
  * Prefer Force update when available. A staged wait may have no attempt
- * to force-restart. Both actions end work and need destructive styling.
+ * to restart. Both buttons open confirmations because forcing the
+ * operation can end work. Use destructive styling.
  */
 function ForceControl(props: {
   readonly onForceUpdate: (() => void) | null;

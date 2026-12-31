@@ -164,8 +164,8 @@ export function useLandingBrowserOpenTab(args: {
 }): LandingBrowserOpenTab {
   const { hostId, browserSessions, onOpened } = args;
   const sessions = hostId === null ? null : (browserSessions[hostId] ?? null);
-  // Opens on different devices can overlap after a target change. Each
-  // settlement must release only its own device.
+  // Opens on different devices can overlap after a target change. Clear
+  // only the settling device's latch to prevent duplicate opens elsewhere.
   const pendingHostsRef = useRef<Set<string | null>>(new Set());
   // The shared mutation scope can delay an open behind a popup that fills
   // the last slot. Read the latest inventory at execution for the dispatched

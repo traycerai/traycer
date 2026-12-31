@@ -145,7 +145,9 @@ export const CommGraphEdgeView = memo(function CommGraphEdgeView(
       : commGraphEdgeEndpoints(sourceBox, targetBox);
   const [path, labelX, labelY] = getBezierPath(endpoints);
   if (data === undefined) return <BaseEdge id={props.id} path={path} />;
-  // Keyboard focus can recolor the stroke through `index.css`.
+  // Use dashes for an open thread and the moving dot for activity. A
+  // second activity cue on the stroke would duplicate the dot. Keyboard
+  // focus can still recolor the stroke through `index.css`.
   const style = data.hasOpenThread ? { strokeDasharray: "4 3" } : props.style;
   return (
     <>

@@ -344,7 +344,8 @@ describe("which slot the dragged member claims", () => {
 
   /**
    * Use resting slots so sibling reflow cannot change the claim under a
-   * stationary pointer. Uneven sizes put the boundaries farthest apart.
+   * stationary pointer. Check that a sweep across uneven slots never
+   * doubles back.
    */
   it("walks the slots monotonically as the pointer sweeps", () => {
     const claims: number[] = [];

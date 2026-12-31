@@ -132,7 +132,7 @@ export function isSleepingSandboxPick(host: HostScopeOption): boolean {
  * The row's status word — the SAME vocabulary the Overview card speaks, in the
  * terse form a single-line row can carry.
  *
- * Use lease-derived health for status and isHostOptionSelectable for
+ * Use host health for status and isHostOptionSelectable for
  * interactivity. A missing route does not make a reported host offline.
  * Setup takes precedence over the table because installation is a local
  * mutation that an offline label would hide.
@@ -154,8 +154,8 @@ const STATUS_WORD: Record<HostHealthState, string | null> = {
   "reported-reachable": null,
   // A blind cloud read is not something a person acts on from a picker.
   unknown: null,
-  // Leave client connectivity to the window narrator (windowNarratorOwns)
-  // so the same warning does not repeat down the list.
+  // Client connectivity affects the whole window. Avoid repeating the
+  // same warning on every host.
   "viewer-offline": null,
   restarting: "restarting",
   offline: "offline",
@@ -402,8 +402,7 @@ function retainedBadgeWord(kind: FleetUpdateViewKind): string | null {
 }
 
 /**
- * Pair the aria-hidden glyph with sr-only text so screen readers get the
- * host kind.
+ * Name the host kind in the identity card's visible tag.
  */
 export function hostOptionKindLabel(host: HostScopeOption): string {
   return host.kind === null ? "Host" : HOST_KIND_WORDS[host.kind];

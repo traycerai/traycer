@@ -179,7 +179,8 @@ export interface ChatTranscriptRowHeightMemory {
    *
    * ## Width is not the only thing a height was measured under
    *
-   * Report width and font size together so simultaneous changes clear once.
+   * A font change can reflow rows at the same width. Report both together
+   * so simultaneous changes clear measurements only once.
    */
   observeLayoutBasis(basis: RowHeightLayoutBasis): void;
   /**

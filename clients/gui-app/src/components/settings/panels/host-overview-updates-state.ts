@@ -95,7 +95,8 @@ export const CLI_FLOOR_RECHECK_MS = 30_000;
 
 /**
  * The version the catalog is compared against: the install record's under
- * activation debt, the process's otherwise.
+ * activation debt, the process's otherwise. Keep this helper separate
+ * to limit the hook's complexity.
  */
 function comparisonBaseline(
   activationDebt: { readonly installedVersion: string } | null,
@@ -1508,7 +1509,7 @@ function targetCandidates(input: {
  * mechanism that does not apply to it. Those RC rows stay manually
  * installable either way; only the sentence changes.
  *
- * Only show this guidance when the installed version is up to date.
+ * Show this only when the update policy finds no target for this RC.
  */
 function strandedLineTarget(input: {
   readonly upToDate: boolean;

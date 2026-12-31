@@ -1688,12 +1688,9 @@ function ComputerLandingComposer(
   const setDraftSettings = useLandingDraftStore(
     (state) => state.setDraftSettings,
   );
-  // Every control that mutates the persisted draft - the editor, the
-  // run-settings toolbar - notes its edit, and the first edit
-  // of a draft this host does not own FORKS it underneath: the content moves
-  // into a fresh draft of the placement host's own, the tab re-keys onto it
-  // and the composer remounts under the new id with the same content and
-  // caret. Nothing is held; the user never meets the ownership mechanism.
+  // Keep noteEdit available to the editor and run-settings toolbar. A
+  // substantive edit to a foreign draft forks it onto the placement host,
+  // preserving the content and caret across the remount.
   // Foreignness is read at the edit (`landingRowIsForeign` against the
   // placement), never from a render.
   const isForeignDraft = useCallback((): boolean => {
@@ -2020,8 +2017,8 @@ function ComputerLandingComposer(
     hostId: resolvedHostId,
     client: hostClient,
   });
-  // Refresh rate limits after matching turns on the resolved host.
-  // A pinned composer may never read the default host's cache.
+  // Invalidate the resolved host's providers.list on matching turns, subject to
+  // the cooldown. A pinned composer may never read the default host's cache.
   useRefreshProvidersListOnTurn(harnessId, resolvedHostId);
   const onSwitchRateLimitedProfile = useCallback(
     (nextProfileId: string | null) => {

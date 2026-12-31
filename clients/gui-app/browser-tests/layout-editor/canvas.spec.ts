@@ -297,8 +297,8 @@ test.describe("the canvas at the top placement", () => {
   // --- A5 -------------------------------------------------------------------
 
   test("a real drag of a toolbar member leftwards past the cluster's leading member is one history step", async () => {
-    // The clamp keeps the wide access control’s centre to the right of the
-    // narrower neighbour’s centre. Its leading edge can cross within 32px.
+    // A wide control can reach the clamp before its centre crosses a
+    // narrower neighbour's centre. Its leading edge can still cross.
     const page = getPage();
     await probe(page, "reset()");
     const arrangement = await arrangementOf(page);

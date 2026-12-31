@@ -8,8 +8,8 @@ import { parseLeadingSlashCommand } from "@/lib/composer/tiptap-json-content";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 
 /**
- * Derive used steps by reply block id from the transcript so they survive
- * reloads and remain consistent across views and devices.
+ * Track used steps by the reply's segment key. Read the transcript and
+ * pending sends so remounting the buttons does not reset them.
  */
 export type UsedReplyNextSteps = ReadonlyMap<string, ReadonlySet<string>>;
 

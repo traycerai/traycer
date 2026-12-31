@@ -115,9 +115,9 @@ import {
  * order the page lists them, each as a write through the SAME function the
  * product's own control calls.
  *
- * Each operation picks an unchecked radio, toggles a switch or checkbox,
- * moves a list row, or uses a stack, divider, provider visibility, preset
- * or Reset control. The plan comes
+ * The sweep covers controls such as radios, switches, checkboxes, list
+ * moves, rail edits, provider visibility, presets and Reset. Some entries
+ * write arrangement fields directly. The plan comes
  * from the same registries the page draws from (`LAYOUT_REGIONS`, the settings
  * definitions, the arrangement), never a list of names typed out beside them.
  */
@@ -1219,10 +1219,8 @@ function orderedLists(input: SweepPlanInput): ReadonlyArray<OrderedList> {
 }
 
 /**
- * For each ordered list, move the first movable row
- * down one and the second up one, so the two drawn rows trade places
- * whatever the list's length and one of them can meet a boundary the list
- * refuses without hiding the setting.
+ * Try moving the first movable row down and the second up past fixed
+ * rows. Skip a move if it has no destination.
  */
 function orderEntries(input: SweepPlanInput): ReadonlyArray<SweepEntry> {
   const entries: SweepEntry[] = [];

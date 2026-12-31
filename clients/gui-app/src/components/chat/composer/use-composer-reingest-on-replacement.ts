@@ -24,7 +24,7 @@ import {
  * commit. Idempotent regardless: `LandingImageWrite.put` is content-addressed and
  * single-flight, and the rewrite is by node id.
  *
- * Test the hook itself so a copied effect cannot hide a missing dependency.
+ * A separate hook lets tests exercise the actual effect dependencies.
  */
 export function useComposerReingestOnReplacement(args: {
   readonly address: ChatDraftAddress;

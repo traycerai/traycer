@@ -1,7 +1,7 @@
 /**
- * Check desktop overlay parity for mobile artifact and chat renames.
- * A real session backs the handle so stamps and retirement run against
- * a served task.
+ * Use a real session for mobile chat and artifact rename overlays.
+ * Control when the RPC settles to check the pending title first and
+ * then distinguish a landed rename from a failed one.
  */
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";

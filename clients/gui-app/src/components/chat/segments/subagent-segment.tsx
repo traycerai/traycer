@@ -940,7 +940,8 @@ interface WorkflowCardSegmentProps extends Omit<
   readonly variant: "card" | "row";
 }
 
-// A workflow is a subagent block and shares its open state.
+// A workflow is a subagent block. Use the same open store, but show intent,
+// activity and result totals for the workflow.
 function WorkflowCardSegment(props: WorkflowCardSegmentProps) {
   const {
     id,
@@ -983,7 +984,8 @@ function WorkflowCardSegment(props: WorkflowCardSegmentProps) {
 
   const displayName = cleanSubagentNotificationText(name) ?? "Workflow";
   const liveLine = workflowLiveLine(workflowMeta);
-  // Workflows have no raw progress line. Use fleet activity until a result.
+  // Workflows have no raw progress line. Fall back to fleet activity when
+  // the result is hidden or absent.
   const summary =
     shownSubagentResult(result, nested) ??
     liveLine ??

@@ -4,8 +4,8 @@ import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transc
  * The OPENING guess at an unhydrated row's rendered height, in px.
  *
  * Use the skeleton's byteLength until row measurements can calibrate or
- * replace the estimate. LegendList remeasures on hydration and the follow
- * latch keeps the tail pinned through the correction.
+ * replace the estimate. When LegendList remeasures on hydration, the
+ * latch keeps the tail pinned if the reader is following it.
  *
  * ## Why bytes alone are capped so hard
  *
@@ -21,7 +21,7 @@ import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transc
  * A long user message is clamped to a bubble; an assistant turn of the same
  * size draws every line of it. So the linear byte model cannot be trusted far
  * from the floor without measured calibration. A higher uncalibrated cap
- * would overestimate user rows.
+ * can overestimate long user rows.
  *
  * Keep these exports separate so the row component supports Fast Refresh.
  */

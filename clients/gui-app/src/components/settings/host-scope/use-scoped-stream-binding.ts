@@ -23,7 +23,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  * reading host B's RPCs beside host A's live stream. Anything stream-backed
  * (the resource monitor) needs THIS one.
  *
- * Stream bindings have two status guards.
+ * Only a ready scope can supply a transient target.
  *
  *   - `status === "ready"` and nothing else. Under `connecting`, `unreachable`
  *     or `vanished` there is no client to dial, and falling back to the ambient

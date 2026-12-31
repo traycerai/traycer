@@ -1446,7 +1446,7 @@ export function browserTabMentionSourcesFrom(
  * Pure projection of every open host's live browser-sessions state into
  * @-mention tab suggestions.
  *
- * Each known host with an open browser surface in
+ * With the picker active and chat host known, hosts with open tabs in
  * this epic contributes rows, and the ones that are not the chat's host come
  * back marked `contextOnly`. Those attach a snapshot (url, title, screenshot)
  * instead of a `browser-tab:` drive token, because a session is host-local for

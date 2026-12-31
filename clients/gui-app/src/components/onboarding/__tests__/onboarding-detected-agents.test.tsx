@@ -1860,8 +1860,8 @@ describe("SignInToEnableButton mount survival", () => {
   });
 });
 
-// A working account needs only enablement. Sign-in availability must not
-// hide that action or mislabel the account.
+// For an authenticated but disabled provider, unavailable sign-in
+// must not hide Enable or mislabel the account.
 describe("SignInToEnableButton already-authenticated with sign-in unavailable", () => {
   afterEach(resetFixtures);
 
@@ -1947,8 +1947,8 @@ describe("OnboardingDetectedAgents terminal-login rows", () => {
     expect(
       screen.queryByRole("button", { name: /sign in & enable/i }),
     ).toBeNull();
-    // The setup hint replaces the account line. Checking for the absence
-    // of “Disabled” would pass on every row.
+    // The setup hint replaces “Not signed in” on this row. Checking for
+    // “Disabled” would pass even without the hint.
     expect(screen.queryByText("Not signed in")).toBeNull();
     // The card toggles enablement. Its pressed state proves it is off.
     expect(

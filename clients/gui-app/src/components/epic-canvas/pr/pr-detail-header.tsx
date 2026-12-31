@@ -72,7 +72,7 @@ function prDisplayState(core: PrDetailCore): PrDisplayState {
 
 /**
  * Show merge direction as head → base. Keep state and number in one
- * inline badge using the palette shared by the PR panel and chat hover card.
+ * inline badge. Use the shared PR palette except for drafts.
  */
 export function PrDetailHeader(props: {
   readonly core: PrDetailCore;

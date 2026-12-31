@@ -161,9 +161,9 @@ function useWitnessedOfficeViewMove(
 }
 
 /**
- * The keyed canvas reads x, y and zoom once. Project a neutral camera on
- * the first render or the next wheel event can save out-of-bounds
- * coordinates under the new view.
+ * The keyed canvas seeds its runtime once. If the camera belongs to
+ * another view, project a neutral one before mount. A later reset can
+ * leave the next wheel event saving out-of-bounds coordinates.
  *
  * A mismatched stamp catches a default change while closed. A witnessed
  * move matters independently, even when the stamp is absent or already

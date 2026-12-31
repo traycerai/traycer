@@ -33,9 +33,9 @@ const BADGE_PRESENT = { opacity: 1, scale: 1 } as const;
 const BADGE_TRANSITION = { duration: 0.14, ease: "easeOut" } as const;
 
 /**
- * `useNotificationCenter` shares popover behavior with the strip's drawer.
- * Keep toasts and chimes in `NotificationEmissionController` so all sources
- * share hold, coalescing and focus policy.
+ * `useNotificationCenter` handles the bell's popover. Toasts and chimes
+ * go through `NotificationEmissionController` for shared handling of
+ * holds, coalescing and focus.
  *
  * In the side strip it sits in the top controls, so its center opens toward
  * the content from its top edge.

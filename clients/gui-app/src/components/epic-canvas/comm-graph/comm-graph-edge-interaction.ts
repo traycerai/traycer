@@ -1,8 +1,8 @@
 /**
  * What makes a comm-graph edge an interactive control, in ONE place.
  *
- * Keep both halves together. React Flow needs settings on both objects
- * for the edge to respond.
+ * Keep the canvas click handler and the edge's keyboard handler together
+ * so both pointer and keyboard users can open the messages.
  *
  * WHY EACH KNOB EXISTS - all of it is React Flow behavior, none of it visible
  * from the canvas:

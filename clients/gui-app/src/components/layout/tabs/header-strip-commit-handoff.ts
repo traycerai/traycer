@@ -86,7 +86,10 @@ export function registerHeaderStripItem(
   };
 }
 
-/** Publish each render since React can replace the node. */
+/**
+ * Publish every render. React can replace the node, and jumping cancels
+ * the spring, so restarting it needs the current target.
+ */
 export function syncHeaderStripItem(input: {
   readonly value: MotionValue<number>;
   readonly node: HTMLElement | null;

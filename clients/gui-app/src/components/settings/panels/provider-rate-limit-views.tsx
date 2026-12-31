@@ -520,8 +520,8 @@ function CodexRateLimitViewContent({
   readonly variant: RateLimitViewVariant;
   readonly resetAction: CodexResetCreditActionRenderer | null;
 }): ReactNode {
-  // The header popover already shows the plan beside the provider name
-  // via `resolveProviderPlanLabel`.
+  // Overview shows just the global windows. The popover can show a plan
+  // label in its header when available.
   const overview = isOverviewVariant(variant);
 
   const globalLimits: ReactNode = (
@@ -1694,7 +1694,8 @@ export function ProviderRateLimitBody(
       codexResetAction={props.codexResetAction}
     />
   );
-  // The header already shows when provider status was checked.
+  // On the Providers page the header can show the last status check,
+  // so a fresh reading needs no second timestamp.
   if (!state.degraded) return detail;
   // Degraded: a retained last-known-good reading is being shown after the
   // latest poll failed. Surface the ORIGINAL update time plus a failed-refresh
@@ -1816,7 +1817,7 @@ export function ProviderRateLimitDetail({
     // Cursor needs usage and a positive included limit for its spend bar.
     case "cursor":
       return <CursorRateLimitView data={data} variant={variant} />;
-    // Google can report five-hour, weekly or no windows for each group.
+    // Each Google group can have zero or more windows of varying lengths.
     case "antigravity":
       return <AntigravityRateLimitView data={data} variant={variant} />;
     case "kimi":

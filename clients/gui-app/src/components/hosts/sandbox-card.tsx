@@ -993,8 +993,8 @@ function SandboxCostLedger(props: {
   readonly sandboxId: string;
   readonly frozen: boolean;
 }): ReactNode {
-  // SandboxPersonalCostSummary also subscribes. The hook elects one
-  // owner so each change invalidates costs once.
+  // Subscribe even on phones without the host-list banner. The hook
+  // elects one owner to avoid duplicate refreshes.
   useRefreshSandboxCosts();
   const costs = useSandboxCosts();
   const now = useSampledNow();

@@ -487,9 +487,9 @@ function foldEnrichedWorktrees(
 
 /**
  * The enrichment overlay, read from the TanStack Query CACHE rather than the live
- * results of the current window. While a query stays cached under gcTime,
- * its row keeps its tier when filtered out. Otherwise it would revert to
- * pending, re-enter the window and repeat. Remounts reuse warm data too.
+ * results of the current window. A cached row keeps its tier when it
+ * leaves the window, so filtering can still use its classification.
+ * Remounts also reuse warm data.
  *
  * Subscribes to the QueryCache via `useSyncExternalStore` (compiler-clean external
  * store). `getSnapshot` returns a cached fold and only recomputes when a cache

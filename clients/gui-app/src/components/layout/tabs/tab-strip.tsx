@@ -333,7 +333,7 @@ const HeaderStripItemRenderer = memo(function HeaderStripItemRenderer(
     showDropIndicatorAfter,
   } = props;
   if (item === null) return null;
-  // Both tabs and split groups need separators to avoid gaps between them.
+  // Share the separator check to avoid gaps where a split precedes a tab.
   const isSplitGroupBoundary = item.kind === "split" && nextIsSplit;
   const showSeparatorAfter =
     !isLastItem && (isSplitGroupBoundary || (!isActive && !isNextActive));

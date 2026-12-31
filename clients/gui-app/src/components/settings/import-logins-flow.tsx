@@ -74,7 +74,7 @@ export function ImportLoginsFlow(props: {
   /** Whether the Pick step may list sources yet (a closed dialog may not). */
   readonly enabled: boolean;
   readonly frame: ImportLoginsFrame;
-  /** Called after resetting to Pick. Pass null to omit the Close action. */
+  /** Queue a reset to Pick before calling this. Null omits Close. */
   readonly onFinished: (() => void) | null;
 }): ReactNode {
   const [step, setStep] = useState<ImportStep>({ kind: "pick" });
@@ -670,7 +670,7 @@ function untickedFor(
   );
 }
 
-/** Only selected sites can trigger a prompt, even if others need a key. */
+/** Predict the keystore prompt from selected sites alone. */
 function unlockForSelection(
   selected: readonly { readonly unlock: LoginImportUnlock | null }[],
 ): LoginImportUnlock | null {
@@ -792,8 +792,8 @@ function describeImported(
 }
 
 /**
- * Counts hosts that ACKed the opportunistic jar push; zero is normal when no
- * host has a live browser stream (hosts pick it up on next capture).
+ * Count hosts that acknowledged a jar. A missing stream or a failed
+ * push can leave the count at zero. A later capture can send it again.
  */
 function describePush(notifiedHosts: number): string {
   if (notifiedHosts === 0) {
@@ -804,9 +804,8 @@ function describePush(notifiedHosts: number): string {
 }
 
 /**
- * Actionable explainer per failure reason. Full Disk Access uses a dedicated
- * `RunnerHost` method (generic external links only open http/https), after
- * the denied scan causes macOS to list Traycer in the pane.
+ * A denied Safari read can require Full Disk Access. Use the dedicated
+ * settings action because the web link opener cannot open this pane.
  */
 function BlockedExplainer(props: {
   readonly reason:

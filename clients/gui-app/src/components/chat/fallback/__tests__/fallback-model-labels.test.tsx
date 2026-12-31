@@ -13,7 +13,7 @@ import {
 } from "@/components/chat/fallback/fallback-identity";
 import { ChatOpencodeLineContext } from "@/hooks/harnesses/chat-opencode-line-context";
 
-// Isolate the label mapping shared by all routing surfaces. Mock both RPC
+// Isolate label mapping for the retry row and settled card. Mock both RPC
 // hooks to avoid live transport and a QueryClientProvider.
 /** Catalogue fields used to decide whether a harness has settled. */
 interface HarnessSettledRow {
@@ -197,7 +197,7 @@ describe("useFallbackModelLabels", () => {
     harnessesQueryState.isPending = false;
     harnessesQueryState.isError = false;
     modelsSettled.value = true;
-    // A frozen host left over from another test would suppress every read.
+    // Reset readiness so a frozen host cannot mask a pending catalogue.
     hostCanExecute.value = true;
     harnessesData.value = {
       harnesses: [
@@ -531,7 +531,7 @@ describe("useFallbackModelCatalogues.settledFor", () => {
   });
 
   it("still waits on a pending MODEL read while the harness read is erroring - they are separate reads", () => {
-    // Availability and catalogue requests settle independently.
+    // An errored harness read can still leave a model read pending.
     harnessesData.value = {
       harnesses: [settledRow("claude", true, SETTLED_TRUE)],
     };

@@ -3,14 +3,13 @@ import type { EpicArtifactRoomAvailability } from "@/stores/epics/open-epic/type
 /**
  * What a collab tile says before its editor exists.
  *
- * Keep the placeholder (`null`) during the wait budget unless the host
- * confirms a refusal or a reconnect. An unanswered subscription can also
- * read as `unavailable` during the measured 100–1400 ms before the first
- * body frame on a cold open.
+ * An unanswered subscription can read as `unavailable` before the first
+ * body frame (100–1400 ms measured on cold opens). During the wait budget,
+ * show a refusal or reconnect notice only after an answer, which the tile
+ * remembers across resets.
  *
- * `retrying` includes the first open. Only a tile that already bound the
- * body is reconnecting. Leaving `ready` discards the local replica, so
- * that tile returns here and needs to explain why its editor disappeared.
+ * `retrying` includes first opens. If a previously bound body falls back
+ * to this placeholder, explain that it is reconnecting.
  *
  * A pure function in its own module so the copy can be asserted without a
  * Y.Doc, and so `collab-tile-body.tsx` keeps Fast Refresh (its neighbour

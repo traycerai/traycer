@@ -695,9 +695,9 @@ export interface ProviderProfileLoginFlow {
 
 /**
  * Share OAuth start, early cancellation, code paste, keepalive and bounded
- * restarts across profile setup and reauthentication. Ambient reauth has
- * no profile row. It checks the re-probed auth status and returns to start
- * so the banner can react to the live result. See `settleAttempt`.
+ * restarts across profile setup and reauthentication. Ambient reauth checks
+ * the re-probed top-level auth status instead of a profile row. On success
+ * it returns to start so the banner can react (see `settleAttempt`).
  *
  * Callers render their own UI per `state.kind`; profile naming/coloring stays
  * outside this machine. Callers remain conditionally mounted so closing
@@ -1232,7 +1232,7 @@ export function useProviderDestinationLoginFlow(
         return;
       }
       if (outcome.kind === "failed") {
-        // Release only the saved answer for this failed sign-in.
+        // On failure, release this attempt's holder if it has one.
         fail(
           outcome.message ?? failureMessages.notFinished,
           "authentication",

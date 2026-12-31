@@ -3,7 +3,8 @@ import type { LandingBrowserTabRef } from "@/stores/home/landing-panel-store";
 import { LANDING_BROWSER_WATCHED_HOST_CAP } from "./landing-browser-open-reservations";
 import { defaultLandingBrowserTitle } from "./use-landing-browser-reconciliation";
 
-// The reservation set owns the cap so its React-only module stays independent.
+// Keep the cap in the React-only reservation module so jsdom setup can
+// reset holds without importing the selector's dependencies.
 export { LANDING_BROWSER_WATCHED_HOST_CAP };
 
 /**

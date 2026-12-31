@@ -7403,8 +7403,8 @@ describe("ChatMessages scroll policy", () => {
         );
         expect(staleRestore.mode).toBe("following-end");
 
-        // Structural changes must flush synchronously before `set()`,
-        // simulated here by the parent type swap.
+        // Flush synchronously before a canvas change can remount the
+        // chat. The parent type swap stands in for the store update.
         flushChatTabViewportHandoff([instanceId]);
         const freshRestore = restoreChatTabState(
           identity,
@@ -13450,11 +13450,9 @@ describe("ChatMessages scroll policy", () => {
     });
 
     it("a scroll immediately followed by hide publishes the new position, not the previous mirror", async () => {
-      // LegendList needs one frame after a raw `scrollTop` write to
-      // report the scroll and reconcile positions with the rendered
-      // window. An earlier read can pick the wrong row. Capture the
-      // mirror synchronously in `handleScroll` because a hide can
-      // arrive before a second, app-scheduled frame.
+      // In this harness, give LegendList one frame to report the scroll and
+      // reconcile positions. An earlier read can pick the wrong row. Capture
+      // the mirror in `handleScroll` because a hide can beat a second frame.
       const messages = makeCompletedTranscript(200);
       const initialIndex = 20;
       const initialOffset = 24;

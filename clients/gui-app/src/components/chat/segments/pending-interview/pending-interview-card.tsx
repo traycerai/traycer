@@ -150,9 +150,9 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
           modeHint={null}
         />
       ) : (
-        // Tall questions and inline previews grow upward past the top of this
-        // bottom-anchored overlay. Scroll the body independently so the pager
-        // and action buttons stay put.
+        // Without a height limit, a tall question or preview could push the
+        // top of this bottom-anchored card out of view. Scroll the body
+        // separately so the pager and action buttons stay put.
         <div
           ref={questionScrollRef}
           data-interview-scroll=""

@@ -27,9 +27,8 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { toast } from "sonner";
 
-// CLI ships via npm and Homebrew (`clients/traycer-cli/README.md`).
-// `traycer login` only authenticates (`commands/login.ts`), so `host ensure`
-// is required to actually provision and start the host.
+// `traycer login` can authorize a running host. Follow it with
+// `traycer host ensure` to install and start the host if needed.
 //
 // `host ensure` rather than `host install`: it resolves the archive packaged
 // beside the CLI before the registry, so the host matches the CLI just

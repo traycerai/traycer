@@ -731,8 +731,8 @@ describe("<SwitcherTerminalsList /> states", () => {
   });
 
   it("waits, rather than reporting no terminals, while the Epic session's host client is still null", () => {
-    // Until the Y.Doc session handle is established, a null host client
-    // disables the query. This startup state must not look like an empty list.
+    // A null session client disables the list query. Pending with no rows
+    // here means loading, even with a complete durable catalog.
     hostClient.value = null;
     // A settled catalog, so the ONLY thing that can decide loading here is the
     // list query's pending state. A disabled query is `isPending` but NOT

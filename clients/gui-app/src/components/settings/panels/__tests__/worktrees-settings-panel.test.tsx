@@ -1520,8 +1520,8 @@ describe("WorktreesList delete flow", () => {
 
     const selectAll = screen.getByTestId("worktrees-select-all");
     expect(selectAll.hasAttribute("disabled")).toBe(false);
-    // `outline` supplies full foreground. The Button contract forbids
-    // restyling it, so check that the enabled control isn't muted.
+    // The outline button inherits its resting text color. Check that the
+    // enabled control does not add a muted foreground class.
     expect(selectAll.classList.contains("text-muted-foreground")).toBe(false);
   });
 

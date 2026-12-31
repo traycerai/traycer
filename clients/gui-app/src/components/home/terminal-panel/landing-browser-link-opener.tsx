@@ -81,10 +81,10 @@ export function LandingBrowserLinkOpener(props: {
             name: pending.url,
             titleSource: "default",
           };
-          // Use the revision captured when the page raised the popup. Sampling
-          // at the queue head would miss intervening choices. Both dispositions
-          // require an unchanged revision and no chooser. Background popups can
-          // take only an empty selection. addTab always activates.
+          // Sample the revision when the popup is raised, before queueing can
+          // hide intervening choices. To select, both dispositions require
+          // an unchanged revision and no chooser. A background popup may take
+          // only an empty selection. addTab always activates.
           const selected = store.addPageOpenedTab(tab, {
             foreground: pending.disposition === "foreground",
             selectionRevision: pending.selectionRevision,

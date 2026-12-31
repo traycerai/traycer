@@ -24,8 +24,8 @@ import {
 /**
  * Mirrors what `useProvidersMcpList` really returns — in particular `data` is
  * genuinely `undefined` before the first response, and returns there whenever a
- * scope/workspace switch swaps the query key. A loaded literal alone
- * cannot represent that window.
+ * scope or workspace switch selects an uncached key. A loaded literal
+ * alone cannot represent that window.
  *
  * Declared as a return type rather than an `as` on the literal so `lint --fix`
  * cannot quietly narrow it back.

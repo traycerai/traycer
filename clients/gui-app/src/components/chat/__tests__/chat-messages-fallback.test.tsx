@@ -221,8 +221,8 @@ const TARGET_PROFILE_LABEL = "acct-sou"; // "acct-south".slice(0, 8)
 // above), so a test matching on the bare label alone would be fooled by it.
 const PREFERRED_PROFILE_LABEL = FAILED_PROFILE_LABEL;
 
-// Always name the failed provider to identify the source. Omit the
-// destination provider only for a same-provider switch.
+// In traversal announcements, name the failed provider to identify the
+// source. Omit the destination provider for same-provider switches.
 const FAILED_IDENTITY = `Codex · gpt-6-astra · high on ${FAILED_PROFILE_LABEL}`;
 const TARGET_IDENTITY = `gpt-6-astra-mini · high on ${TARGET_PROFILE_LABEL}`;
 // Cross-provider (codex -> claude) return-offer text always includes it.
@@ -1283,7 +1283,7 @@ async function captureLiveRegionCommits(
 ): Promise<readonly string[]> {
   const region = liveRegion();
   const commits: string[] = [];
-  // The callback and takeRecords() flush must process records identically.
+  // Share the collector so the final flush handles records the same way.
   const collect = (records: readonly MutationRecord[]): void => {
     for (const record of records) {
       for (const node of Array.from(record.addedNodes)) {
@@ -1581,8 +1581,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
     expect(returnText).toContain("Switching back moves 1 queued message back.");
     expect(returnText).not.toContain(FRESH_SESSION_HELPER);
 
-    // From the hold naming impendingAction.target through the return offer,
-    // announcements must leave focus alone.
+    // When targetTuple is null, the hold must name impendingAction.target.
+    // Check focus again after the return offer.
     expect(document.activeElement).toBe(focusProbe);
     document.body.removeChild(focusProbe);
   });
@@ -1996,7 +1996,7 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       vi.advanceTimersByTime(5_000);
     });
     await flushAnnouncer();
-    // Wall-clock ticks must not change traversal identity.
+    // Deduplicate by semantic key so clock ticks do not repeat speech.
     expect(liveRegionSpan()).toBe(spokenNode);
     expect(liveRegionText()).toBe(spoken);
 
@@ -2291,8 +2291,8 @@ describe("ChatMessages fallback announcer (real store, real observer, real ident
       await secondDeferred.promise;
     });
     await flushAnnouncer();
-    // Identical text must still remount the span for a new sequence.
-    // A call count cannot detect deduplication by text.
+    // Identical text must still remount the span for a higher sequence.
+    // A call count alone cannot show that the span changed.
     expect(liveRegionText()).toBe(
       `Switched this agent to ${MANUAL_SWITCH_TARGET_IDENTITY}.`,
     );

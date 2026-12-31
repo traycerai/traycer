@@ -371,7 +371,8 @@ describe("Host Overview · Import & migration", () => {
     ).toBeTruthy();
   });
 
-  // A submitted run is active even before its total is known.
+  // Show a submitted run as starting. Wait for the host's total before
+  // displaying counts.
   it("says the import is starting until the host confirms a total, then counts", () => {
     useSessionImportRunStore.getState().markStarting(PICKED_HOST, new Map());
 

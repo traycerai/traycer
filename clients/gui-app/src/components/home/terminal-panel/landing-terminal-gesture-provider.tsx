@@ -45,9 +45,9 @@ export function LandingTerminalGestureProvider(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { draftId } = props;
-  // Use the composer's placement, including a draft's named host and the
-  // window's surface pin. List and create through the same submit client so
-  // a new terminal stays bound to the host shown on the chip.
+  // Default to the composer's placement, including a draft's named host
+  // and the window pin. A gesture pins its client to the captured host
+  // so a later switch cannot redirect the terminal.
   const placement = useComposerPlacement(
     useLandingDraftNamedHostId(draftId),
     draftId,

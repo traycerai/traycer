@@ -70,8 +70,8 @@ const ROW_GRID =
 
 function AllowedList(props: { readonly hostId: string | null }): ReactNode {
   const query = usePermissionAllowsQuery();
-  // Mounting requires confirmed list support, so a manifest is available
-  // for the boolean check on the separate optional remove method.
+  // List support does not imply removal support. Until each method is
+  // confirmed, disable Remove for allows and hide it for rules.
   const canRemove = useHostSupportsMethod(
     props.hostId,
     "permissionAllows.remove",

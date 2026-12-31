@@ -7,7 +7,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 /**
- * Only Settings may show fleet updates in a host picker.
+ * Only Settings may wire fleet updates into the shared picker.
  * Every other host picker on the shared
  * `<HostSwitcher>` row passes `updateViewForHost: null` on purpose (see
  * `HostOptionRow`'s doc comment — "opt-in by data, not a flag"). Neither the

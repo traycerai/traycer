@@ -271,7 +271,7 @@ export const SHOWN_HIDDEN_OPTIONS: ReadonlyArray<SegmentOption> = [
   { value: "hidden", label: "Hidden" },
 ];
 
-/** Pull requests and Comments only. */
+/** Options for rail panels with automatic visibility. */
 export const AUTO_SHOWN_HIDDEN_OPTIONS: ReadonlyArray<SegmentOption> = [
   { value: "auto", label: "Auto" },
   ...SHOWN_HIDDEN_OPTIONS,

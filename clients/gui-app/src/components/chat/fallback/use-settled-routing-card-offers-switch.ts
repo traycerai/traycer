@@ -43,8 +43,9 @@ const emptySlice = create<SettledCardSlice>()(() => ({
 }));
 
 /**
- * Whether a settled transcript card shows “Switch to…” for the banner's
- * account. Those cards sit outside the composer's banner priority rules.
+ * Whether the failed turn carries a routing receipt and offers a switch
+ * for the banner's account. Transcript actions sit outside the composer's
+ * banner priority rules.
  *
  * The SWITCH, not any button: the banner's one action is a switch, and a card
  * left with only Retry or a wait does not offer it - so the banner returns
@@ -74,8 +75,8 @@ const emptySlice = create<SettledCardSlice>()(() => ({
  *   row is the plain failed-turn card, and the banner stays: it is the one
  *   surface for a limit routing did not handle. A user's own refusal writes
  *   no receipt either (a host that writes its notice writes `receipt: null`,
- *   and the transcript hides it). Keep the banner after refusal because
- *   the account is still limited.
+ *   and the transcript hides it). A refusal alone should not suppress
+ *   a warning about an account that is still limited.
  *
  * Asked of the TURN, where the card's pairing is asked of one rendered row. A
  * steer that splits the notice from the error leaves a divider above and the

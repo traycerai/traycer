@@ -117,8 +117,9 @@ export interface DiffContentFrameProps {
    * Stable file identity for cross-surface find/navigation and exact-host
    * resolution (parity with `DiffBundleFileSectionFrame`, which stamps the
    * same attributes on its own outer wrapper for the aggregate view). `null`
-   * while the file is unresolved. A generic data-diffs-host marker alone
-   * leaves ownership ambiguous for automation and find/focus.
+   * while unresolved or for surfaces without file identity. Supply the
+   * identity for workspace and single-file Git hosts so automation and
+   * find/focus can distinguish them.
    */
   readonly fileIdentity: DiffContentFrameFileIdentity | null;
   readonly children: ReactNode;

@@ -469,7 +469,7 @@ function panelNaming(
  * handle on its top edge and whichever pill is open inside it (L-142).
  *
  * Keep one slot mounted across switches so its height can ease between
- * contents without collapsing. This preserves one drag state, region and
+ * contents without collapsing. Both panels share one drag state and one
  * aria-controls target during the crossfade.
  *
  * `height` is the one non-compositor property in the file and it is confined

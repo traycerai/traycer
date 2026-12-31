@@ -18,7 +18,7 @@ export interface MobileEpicTilesApi {
 
 /**
  * Use the same {@link selectMobileTile} rule as MobileEpicTileView so the
- * open-tabs menu highlights the tile on screen.
+ * open-tabs menu highlights the primary tile even in a split view.
  */
 export function useMobileEpicTiles(tabId: string): MobileEpicTilesApi {
   const canvas = useEpicCanvas(tabId);

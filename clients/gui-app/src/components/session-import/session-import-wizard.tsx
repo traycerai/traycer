@@ -118,9 +118,9 @@ export function SessionImportWizard(props: {
   const hostId = streamBinding?.hostId ?? null;
   const runStatus = useSessionImportRun(hostId).status;
   const runIdle = runStatus === "idle";
-  // Before Import is available, the scan handshake on this binding
-  // advertises sessionImport.run support. A harness catalog read cannot
-  // establish which version of that method accepts `auto`.
+  // The scan can supply the negotiated sessionImport.run version on
+  // this binding. A harness catalog read cannot tell us whether the
+  // run method accepts `auto`.
   const statusQuery = useSessionImportCheckStatus(streamBinding, runIdle);
   const activeRun = statusQuery.isSuccess ? statusQuery.data.active : null;
   const canSubmit = sessionImportHostIsIdle(statusQuery);
@@ -1347,8 +1347,8 @@ function SessionImportOnboardingToolbar(
             placeholder="Search sessions or folders"
             data-testid="session-import-search"
             onChange={(event) => props.onQueryChange(event.target.value)}
-            // The default size keeps mobile text at 16px to prevent iOS
-            // zoom on focus and resolves to 14px here.
+            // The default size uses 1rem to prevent iOS zoom on focus
+            // and switches to 0.875rem from md up.
             className="h-11 pl-10"
           />
         </div>

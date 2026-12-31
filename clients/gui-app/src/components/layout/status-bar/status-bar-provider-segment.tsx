@@ -46,7 +46,7 @@ const READING_PRESENT = { opacity: 1, scale: 1 } as const;
 const READING_TRANSITION = { duration: 0.14, ease: "easeOut" } as const;
 
 /**
- * A 140ms colour fade flickers. 200ms stays within the UI response budget.
+ * Fade severity over 200ms so it feels less abrupt than the 140ms arrival.
  */
 const SEVERITY_TRANSITION_CLASS_NAME =
   "transition-colors duration-200 ease-out";
@@ -61,14 +61,14 @@ export interface StatusBarProviderSegmentProps {
  * after phone labels reach their minimum. Account dots and expanded labels
  * distinguish multiple profiles.
  *
- * Let the enclosing PopoverTrigger handle clicks via data-provider-id and
- * data-profile-id so the panel opens on the clicked account. A nested button
- * would be invalid and add a second opener. A click can also retry a read.
+ * In the live strip, the trigger reads data-provider-id and data-profile-id
+ * to open the clicked account and retry eligible reads. A nested button
+ * would be invalid and add a second opener.
  *
- * An empty track reserves space before the first reading without implying
- * loading. For degraded readings, keep the last good numbers and explain the
- * warning in the tooltip. Dim only the icon. Ancestor opacity would drop
- * severity text below the 4.5:1 contrast target, even with amber 700.
+ * A cold track reserves space without implying loading. For degraded
+ * readings, keep the last good numbers and explain the warning in the
+ * tooltip. Dim only the icon so the severity text retains its contrast
+ * against the canvas.
  */
 export function StatusBarProviderSegment(
   props: StatusBarProviderSegmentProps,
@@ -122,10 +122,9 @@ export function StatusBarProviderSegment(
       data-profile-id={segment.profileId ?? ""}
       data-state={segment.state}
     >
-      {/* Keep the tooltip mounted across states so a first reading animates
-          in place and bar-only profiles still expose their numbers. The
-          trigger lists the providers in its aria-label, which overrides
-          hidden names inside it. */}
+      {/* Keep the tooltip mounted so a first reading can animate in
+          place and bar-only profiles still expose their numbers. The
+          live trigger's aria-label overrides names inside it. */}
       <TooltipWrapper
         label={
           hasNumbers
@@ -149,9 +148,9 @@ export function StatusBarProviderSegment(
 }
 
 /**
- * Show a dash when usage is unavailable, including transient failures with
- * no way to retry. For a transient state without a reading, show words and
- * use retryOffered for both the underline and the tooltip.
+ * Unavailable usage gets a dash. A transient state gets words even when
+ * retry is temporarily blocked. Use retryOffered for the underline and
+ * the tooltip's retry hint.
  */
 function NoReading(props: {
   readonly segment: StatusBarProviderSegmentModel;
@@ -335,7 +334,7 @@ function StatusBarCalmWindow(props: {
 }
 
 /**
- * Fade the severity tint when crossing a threshold without rolling the digits.
+ * With motion enabled, fade the severity tint without rolling the digits.
  */
 function StatusBarWindowPercent(props: {
   readonly window: StatusBarRateLimitWindow;

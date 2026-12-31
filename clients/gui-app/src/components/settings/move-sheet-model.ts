@@ -104,7 +104,7 @@ export function moveItemChoiceKey(row: MoveRow): string {
   return environmentMoveItemChoiceKey(row.kind, row.key);
 }
 
-/** Only variables, overrides and provider keys can stay on this computer. */
+/** In Moves, only variables, overrides and provider keys offer this choice. */
 export function moveRowChoices(row: MoveRow): { readonly stays: boolean } {
   return {
     stays:
@@ -229,8 +229,8 @@ export function planMovesASecret(
 
 /**
  * Sections follow Moves in display order. Omit empty sections without an
- * `empty` message. A null separator shows only the detail because it
- * already names the item.
+ * `empty` message. When a detail already names the item, a null separator
+ * hides the redundant label.
  */
 export const MOVE_SECTIONS = [
   {

@@ -67,7 +67,8 @@ export function startSessionImportRun(
 ): void {
   const handle = ref.current;
   if (handle === null) {
-    // The controller should be mounted app-wide. We can't replay this click.
+    // Both app shells share the controller. Report a missing handle
+    // because there's no way to replay the click.
     appLogger.error(
       "[session-import] import requested with no run controller mounted",
       { selection_count: request.selections.length },

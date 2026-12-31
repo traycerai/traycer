@@ -114,7 +114,8 @@ function retryRowText(
   labelFor: FallbackProfileLabelResolver,
   modelLabelFor: FallbackModelLabelResolver,
 ): { readonly retryingOn: string; readonly attemptCount: string } {
-  // Retries never commit settings or restamp. `targetTuple` is null.
+  // A transient retry reuses the failed tuple. Read it directly because
+  // there is no switch target to label.
   const identity = fallbackTupleIdentity(
     pending.failedTuple,
     labelFor,

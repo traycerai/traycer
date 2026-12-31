@@ -333,22 +333,11 @@ function ProfileScopedSectionMessages(props: {
 }
 
 /**
- * Combine profile controls and limits. Any provider-reported profile
- * count above zero is headed by the same `ProfileDropdown` the picker uses,
- * even when there is only the terminal/default profile, so the page does not
- * switch visual languages after the first managed profile is added.
- * Everything below the header - the selected profile's details, usage limits,
- * and actions - is scoped to `selectedProfileId`. With zero profiles there
- * is no section; the caller keeps the plain unscoped
- * `ProviderRateLimitForProvider` mounted for that case.
- *
- * The selected profile, including the terminal login, is the released summary
- * row under the picker: identity, a status chip and a plan chip, then Sign in
- * when it is signed out and Manage profile. Details is not on this row.
- *
- * The page header's Refresh re-probes every
- * profile's sign-in, and the embedded Rate limits section carries its own
- * Refresh control for the selected profile's usage limits.
+ * Use ProfileDropdown even for a lone terminal login so adding the first
+ * managed profile keeps the same picker. The summary, actions and limits
+ * follow the selected profile. With no profiles the caller shows unscoped
+ * limits, but an open editor can stay attached while removal settles.
+ * The page header owns Refresh. The embedded card omits its own button.
  */
 export function ProviderProfileScopedSection(
   props: ProviderProfileScopedSectionProps,

@@ -443,7 +443,7 @@ export function CanvasNoteContent({
   onGrow,
 }: {
   readonly note: CanvasNote;
-  /** Hit width in canvas pixels. Null lets the pointer pass through. */
+  /** Minimum ink hit width in canvas pixels. Null disables the hit band. */
   readonly inkGrabWidth: number | null;
   readonly viewOnly?: boolean;
   readonly editing?: boolean;

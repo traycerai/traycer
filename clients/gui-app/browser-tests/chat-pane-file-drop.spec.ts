@@ -14,10 +14,10 @@ import {
   type Point,
 } from "./support/fixtures.ts";
 
-// Chrome hit-tests trusted Input.dispatchDragEvent coordinates across
-// the real transcript, composer and a neighbouring drop handler. jsdom
-// cannot exercise outside dragover or a hidden pane returning. One image
-// path covers browser delivery only. OS drag visuals and file manager
+// Chrome hit-tests trusted Input.dispatchDragEvent coordinates over the
+// transcript, composer and neighbour. jsdom cannot verify browser targeting
+// when a pane hides, the drag moves outside and the pane returns. A single
+// image path tests browser delivery only. OS drag visuals and file manager
 // payloads are outside this fixture.
 
 test.use({ viewport: { width: 900, height: 700 }, colorScheme: "light" });

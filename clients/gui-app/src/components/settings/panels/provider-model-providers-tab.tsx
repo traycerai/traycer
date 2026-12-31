@@ -282,7 +282,7 @@ function disabledCustomIds(
  * `configDeclaredCustom`. A plain config row - one whose key lives in
  * `provider.x.options.apiKey` rather than the auth store - has nothing for
  * `auth.remove` to remove, so the host suppresses it through
- * `disabled_providers` too. Both writes need the same file lock.
+ * `disabled_providers` too. Serialize these writes in this tab.
  *
  * `api` and `custom` rows stay OUT. Those are auth-store removals that touch no
  * file, and serializing them against the form would be over-serializing two

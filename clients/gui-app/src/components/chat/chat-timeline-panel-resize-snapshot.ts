@@ -29,7 +29,7 @@ function messageRows(scrollableNode: HTMLElement): HTMLElement[] {
  * the edge counts, so a reader never sees a row at an old width). Rows are
  * always full-width within the scroller, so only the vertical axis matters.
  *
- * Clear stale widths, then batch reads before writes to avoid relayout.
+ * Clear stale widths, then read all row geometry before writing widths.
  *
  * Self-healing: widths an earlier drag left behind are taken off first. The
  * registry isolates a participant's `clear` failure rather than letting it

@@ -44,8 +44,8 @@ interface SidebarRowMenuItemEntry {
  * Attaches an entry's disabled-reason tooltip DIRECTLY to the item, with no
  * element in between.
  *
- * Items with a reason use {@link softDisabledProps}. They keep receiving
- * hover because Radix does not set data-disabled. Radix Tooltip
+ * Disabled items with a reason use {@link softDisabledProps}. They keep
+ * receiving hover because Radix doesn't set data-disabled. Radix Tooltip
  * puts `aria-describedby` on its trigger while open, and per ARIA a
  * `role="presentation"`/`none` is IGNORED on an element carrying any global
  * ARIA property. So a presentational wrapper stopped being presentational at

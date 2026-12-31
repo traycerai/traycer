@@ -2524,18 +2524,16 @@ export function ChatMessages(props: ChatMessagesProps) {
           },
     [props.hostId, props.payerHostId, props.taskId],
   );
-  // Mount signals regained access. Clear both the chat key (usually fresh
-  // after recreation) and the epic prefix set on access loss. Keep store
-  // writes out of render.
+  // Clear the chat key and epic prefix on mount so a past access loss
+  // does not block saves after access returns. Keep writes out of render.
   useLayoutEffect(() => {
     clearChatKeyTombstone(chatTabPersistenceChatKey(identity));
     clearEpicPrefixTombstone(identity.epicId);
     clearReadingPositionTombstones(readingPositionIdentityForChat(identity));
   }, [identity]);
-  // Keep expanded A2A cards across remounts of this tile instance, including
-  // eviction and hosted eligibility changes. Reopening creates a new instance.
-  // The canvas close sweep in store.ts commits before eviction so it covers
-  // both active and never-mounted views.
+  // Keep expanded A2A cards across remounts of this tile view. On close,
+  // the canvas promotes state before eviction if it can resolve the chat
+  // identity, even for a view that never mounted.
   const a2aOpenStore = useMemo(
     () => getOrCreateA2AOpenStore(identity),
     [identity],
@@ -2732,8 +2730,8 @@ interface ManualFallbackAnnouncementObservation {
 }
 
 /**
- * Keep the identity resolvers with their readiness check so a one-shot
- * consumer cannot treat a missing catalogue as a resolved label.
+ * Pair the label resolvers with their readiness check so a one-shot
+ * announcement can wait for a pending catalogue before using a slug.
  */
 interface ManualAnnouncementResolvers extends FallbackIdentityResolvers {
   /**
@@ -2745,11 +2743,11 @@ interface ManualAnnouncementResolvers extends FallbackIdentityResolvers {
 }
 
 /**
- * Allow one harnesses.pending poll (800ms to 5s, including both error
- * lanes) to notice probe completion, then another 5s for the unpolled
- * listModels fetch. A slow host probe can exceed 10s, a failed poll can
- * retry forever and a stuck probe can leave availabilityPending set. Fall
- * back to the slug if no label is ready so the switch still gets announced.
+ * Hold a manual switch label for up to 10s in total. That allows for a
+ * harness poll (800ms to 5s on pending and error lanes) and a model lookup.
+ * A stalled probe or repeated poll failures could otherwise silence the
+ * announcement indefinitely. Use the slug if no label is ready when
+ * the wait ends.
  *
  * Delivery itself has no deadline. Once the label wait ends, keep news without
  * a timer while unready so a hidden tab can announce on return.
@@ -2852,8 +2850,7 @@ function observeManualFallbackAction({
     hold.held = null;
     return { sequence, announcement: null };
   }
-  // Capture the narrowed target because TypeScript cannot preserve the
-  // parameter field's narrowing inside the closure.
+  // Capture the target here so the closure uses the same non-null value.
   const target = manual.target;
   // Clear the hold as the sequence advances to stop the deadline rearming for
   // a consumed event.
@@ -2886,9 +2883,9 @@ function observeManualFallbackAction({
     // lastManualSequence resets to zero. Consume history on the first
     // absorbing observation or a hold will replay an old switch as news.
     if (!hold.canSpeak) return consume();
-    // Keep the old sequence so catalogue subscription and settlement each
-    // re-observe the switch as new. Wait for settled, not loaded. A read that
-    // cannot run settles with the slug so the user still hears the switch.
+    // Keep the old sequence to announce the switch on a later observation.
+    // Wait for settlement or timeout. The slug lets the user hear the
+    // switch even if the catalogue cannot supply a label.
     if (!modelCatalogueSettledFor(target.harnessId)) {
       hold.held = { sequence: manual.sequence, startedAt: hold.now };
       return { sequence: lastSequence, announcement: null };
@@ -2967,7 +2964,7 @@ function observeUnattendedFallbackOutcome(
 }
 
 /**
- * Streaming rebuilds messages on every token. Reuse the notice array while
+ * Streaming can rebuild messages frequently. Reuse the notice array while
  * every observed field matches so the effect skips identical announcements.
  * React can discard renders without rolling back ref writes, so the compiler
  * rejects render-time ref access. State lets React retry without publishing a
@@ -3346,8 +3343,8 @@ function ChatFallbackAnnouncementSource(
     props.coldRewrittenMessageIds,
     props.visible,
     labelFor,
-    // Re-observe when a cold catalogue resolves to correct a live slug. The
-    // stable resolver from useFallbackModelCatalogues avoids triggering this
+    // Re-observe when a cold catalogue resolves so new announcements can
+    // use its labels. Memoizing the catalogue resolvers avoids triggering this
     // effect on every render.
     modelLabelFor,
     effortLabelFor,
@@ -3495,8 +3492,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (cutKind === "whole") return { kind: "whole" };
     return cutBefore === null ? null : { kind: "fold", before: cutBefore };
   }, [cutBefore, cutKind]);
-  // Like a2aOpenStore, expanded activity groups survive remounts of this tile
-  // instance. The canvas commits and evicts them on permanent close.
+  // Like a2aOpenStore, expanded activity groups survive remounts of this
+  // tile view. On close the canvas promotes state before eviction if it
+  // can resolve the chat identity.
   const activityGroupOpenStore = useMemo(
     () => getOrCreateActivityGroupOpenStore(identity),
     [identity],
@@ -5263,15 +5261,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // visible event in readIntactConcealedGeometry to detect that reset.
   const lastVisibleScrollTopRef = useRef<number | null>(null);
   const wasSurfaceVisibleRef = useRef(visible);
-  // A retained in-pane chat keeps measuring while hidden and can preserve
-  // scrollTop. Record geometry at concealment (null on collapse) and skip
-  // replay if unchanged on show. LegendList reestimates unmeasured rows during
-  // replay, causing a visible jump before convergence.
+  // A retained in-pane chat can keep measuring while hidden. Record its
+  // geometry at concealment (null on collapse). If the list is unchanged
+  // and no restore is pending, skip replay on show. Reestimating rows
+  // during replay can make the viewport jump.
   const concealedScrollGeometryRef = useRef<ConcealedScrollGeometry | null>(
     null,
   );
-  // Render the pill and data-scroll-mode from this mirror. Imperative
-  // callbacks read and write timelineScrollModeRef synchronously.
+  // Render data-scroll-mode from this mirror. Imperative callbacks read
+  // and write timelineScrollModeRef synchronously.
   const [scrollMode, setScrollMode] =
     useState<ChatTimelineScrollMode>(initialScrollMode);
   useLayoutEffect(() => {
@@ -5497,10 +5495,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           forgetPendingHydrationRestore(identity);
           restorePersistencePendingRef.current = false;
         }
-        // Cancel even at a clamped edge. A held command could land after
-        // reader input or loop completion, and a converging loop can issue its
-        // next command. Bump the generation first so cancellation cannot
-        // settle the promise and reissue into a loop about to abort.
+        // Cancel held commands even at a clamped edge so they cannot land
+        // after the loop ends. An active loop can issue its next command.
+        // When retiring the restore, bump its generation before cancellation
+        // settles the promise and triggers another attempt.
         if (
           !listCommandAlreadyCancelled &&
           inFlightNavigationSettleRef.current !== null

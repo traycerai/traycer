@@ -194,7 +194,7 @@ const testFileGlobs = [
 ];
 
 // ── The bracket forms `shadcn/no-arbitrary-values` sanctions ────────────────
-// Other values belong on the theme scale named in the rule's diagnostic.
+// Use theme values outside these forms and the file-specific exceptions.
 const sanctionedArbitraryValues = [
   // 1. The value IS a custom property, or is computed from one, so the theme
   // is still where it comes from: `bg-[var(--term-ansi-red)]` is the terminal
@@ -704,8 +704,8 @@ const popoverContracts = [
 
 // ── Tabs ───────────────────────────────────────────────────────────────────
 //
-// The line variant owns the underline. Set size on the list so all
-// triggers inherit the same density through group-data-[size=sm].
+// The line variant owns the bottom rule. Set size on the list so
+// default triggers share compact sizing via group-data-[size=sm].
 //
 // `Tabs` and `TabsContent` allow `spacing` outright, for the reason
 // `CollapsibleContent` does: they are pure containers with no box of their
@@ -2049,8 +2049,8 @@ export default tseslint.config(
       // ── React: correctness ──────────────────────────────────────────────────
       "react/no-array-index-key": "error",
       "react/jsx-no-leaked-render": "error",
-      // Duplicate props are last-wins. Identical copies leave the render
-      // unchanged, so lint catches what render tests miss before type-checking.
+      // Repeating a prop with the same value can leave rendering unchanged.
+      // Lint catches duplicates that render tests can miss.
       //
       // ENFORCED FROM `.oxlintrc.json`, not from here. The
       // `oxlint.buildFromOxlintConfigFile` spread at the end of this file
@@ -2390,9 +2390,8 @@ export default tseslint.config(
       // and a mock forwarding `title` to a DOM node so a test can observe it is
       // instrumenting a tooltip, not shipping one.
       //
-      // Tests read the titles forwarded by their mocks. Keep this exemption
-      // at file scope because the selector cannot isolate vi.mock callbacks
-      // and identical per-line waivers would hide meaningful exceptions.
+      // Some tests assert the title their mock forwards. Keep the file
+      // exemption so identical waivers don't obscure meaningful exceptions.
       //
       // `tileOpen` / `linkEgressBridge`: DELIBERATE, and the same shape as
       // `selectById` above. A canvas test stubs the store it drives
@@ -2406,8 +2405,8 @@ export default tseslint.config(
       // are shipped-surface bans with no test-double reading, and a test that
       // opens one is asserting the app has a door it is not allowed to have.
       //
-      // Product code must not import components defined in test files,
-      // where these exemptions would let them bypass production checks.
+      // A component defined in a test file would escape both bans even
+      // if product code imported it.
       "no-restricted-syntax": testSyntaxRestrictions,
     },
   },
@@ -2594,7 +2593,7 @@ export default tseslint.config(
 
   // ── Nested-focus-opener boundary allowlist ──────────────────────────────────
   // See eslint/traycer-nested-focus-boundary-rules.mjs for the contract this
-  // enforces. Verify both banned AST shapes in the source before adding
+  // enforces. Check the source for a banned access pattern before adding
   // an exception. A boundary-backed call needs none.
   {
     // Route -> store sync direction: applies an already-resolved/committed

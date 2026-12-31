@@ -488,10 +488,9 @@ function restsWithNothing(state: HostSandboxState): boolean {
 }
 
 /**
- * What the Destroy dialog may say runs on the sandbox. A pod runs when its
- * row or the host registry says awake, and runs nothing only when both say
- * it rests: a registry that is starting or resuming it, or has no answer,
- * makes no claim that nothing runs.
+ * For automation pods, either source can report work. Say nothing runs only
+ * when both the summary and registry report a resting state. Other sandboxes
+ * use the summary alone.
  */
 function destroyRunState(
   sandbox: SandboxSummary,

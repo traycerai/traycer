@@ -2339,8 +2339,8 @@ export function useLandingComposerActions(
             // a cloud NOT_FOUND until the create host's background connect lands.
             markEpicCreatedThisSession(epicId, activeHostId);
 
-            // Only defer provisioning when the UI can show the queued row,
-            // setup card and retry action.
+            // The queued row, setup card and retry action let the user track
+            // and retry provisioning after the response.
             const deferWorktreeProvisioning = shouldDeferWorktreeProvisioning({
               hostId: activeHostId,
               method: "epic.create",
@@ -4736,9 +4736,9 @@ function continueWithOwner({
 }
 
 /**
- * Read the abort flag afresh after each await. TypeScript carries property
- * narrowing across awaits, so lint could flag the second check as redundant
- * even though an abort during a byte read must prevent finalization.
+ * Use a function so TypeScript doesn't carry property narrowing across
+ * an await and flag a fresh check as redundant. An abort during the byte
+ * read must still prevent finalization.
  */
 function attemptAborted(attempt: DraftSubmissionAttempt): boolean {
   return attempt.abortController.signal.aborted;

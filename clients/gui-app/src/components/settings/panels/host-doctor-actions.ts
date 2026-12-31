@@ -110,18 +110,18 @@ export async function runFixAction(
   management: IHostManagement,
   issue: HostDoctorIssue,
   /**
-   * Pass the local host id on every repair so a long-lived console cannot
-   * affect a replacement host. Down-host recovery queues behind a busy lane.
-   * The watched sheet uses `*IfIdle` to refuse on contention where available.
+   * Pass the local host ID to keep repairs from reaching a replacement.
+   * The bridge Doctor queues repairs. The RPC Doctor uses `*IfIdle` for
+   * installation, service registration and port repair.
    */
   expectedHostId: string,
 ): Promise<FixActionResult> {
   switch (issue.fixAction) {
     case "host-install":
     case "host-install-latest":
-      // Version-seeking `converge-latest`, not `converge-ready` (which keeps
-      // whatever is installed to protect deliberate downgrades, and would
-      // report "applied" on a too-old host having changed nothing).
+      // Use `converge-latest` for a host too old to serve this client.
+      // To protect deliberate downgrades, `converge-ready` keeps a non-yanked
+      // install and could report success without updating it.
       return management.runDoctorRepairQueued({
         repair: "converge-latest",
         expectedHostId,
@@ -137,8 +137,8 @@ export async function runFixAction(
         repair: "restart",
         expectedHostId,
       });
-    // Both surfaces can queue refresh because it reads the definition at
-    // execution time and rewrites it without starting or stopping anything.
+    // Both surfaces can queue refresh. It reads the definition when it
+    // runs and rewrites it only if stale, without cycling the service.
     case "service-refresh":
       return management.runDoctorRepairQueued({
         repair: "refresh-service",

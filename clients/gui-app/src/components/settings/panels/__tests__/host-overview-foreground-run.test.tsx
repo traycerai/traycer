@@ -347,8 +347,8 @@ describe("the answer card's Update now during a foreground run", () => {
   });
 
   it("GREEN control: foreground with nothing to install — the card draws, but no reason and no Update now", async () => {
-    // A yanked version leaves a visible card with no installable target.
-    // A current host hides the card before reaching this guard.
+    // Yank the only newer version to leave a visible card without an
+    // installable target. A current host hides the card before this guard.
     const { queryClient } = renderOverview({
       hostId: "host-local",
       isLocalMachine: true,
@@ -1574,7 +1574,7 @@ function activationAttemptStatusHandler(): MockHandlerMap<HostRpcRegistry> {
   };
 }
 
-/** This page dispatched a1 and observed it on the host. */
+/** Seed the latch as if this page dispatched a1 and saw it published. */
 function armOwnedActivationAttempt(hostId: string, incarnation: string): void {
   useHostServiceWriteLatchStore.getState().armUpdateDispatch(hostId, {
     attemptId: "a1",

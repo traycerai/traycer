@@ -225,7 +225,8 @@ export function rowSecondControlClass(revealed: boolean): string {
 export const ARCHIVED_ROW_CLASS = "opacity-55";
 
 /**
- * Keep these state modifiers out of the row button's complexity budget.
+ * Build the sample chat row's classes here to keep its state modifiers
+ * out of the caller.
  *
  * `min-h-7` is a FLOOR, not a height: the row is a horizontal flex - chevron,
  * leading icon, then the text column - and `items-center` centers the short

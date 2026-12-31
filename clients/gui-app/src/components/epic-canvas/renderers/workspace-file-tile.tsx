@@ -183,8 +183,8 @@ export function WorkspaceFileTile(props: {
 }
 
 /**
- * Route by extension before any RPC. SVG defaults to image mode.
- * The switch to editable source is local to the tile and is not saved.
+ * Choose the preview by extension before requesting file contents. SVG
+ * defaults to image mode. The editable source toggle is local to the tile.
  */
 function WorkspaceFileTileRouter(props: {
   readonly node: WorkspaceFileRef;

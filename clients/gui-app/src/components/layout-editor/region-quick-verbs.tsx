@@ -371,9 +371,9 @@ export function LayoutRegionContextMenuWithItems(props: {
  * uses the container itself. Resolve the region under the pointer, leaving OS
  * menus and presses outside regions alone.
  *
- * Nested triggers win because Radix skips its opener when the inner trigger
- * has already prevented default. Transcript links use
- * `NESTED_CONTEXT_MENU_PROPS` so the OS menu check lets them through.
+ * Nested menus prevent the outer Radix opener on contextmenu. For touch
+ * and pen, suppress its long-press timer on pointerdown too. Transcript
+ * links mark their own menu so the OS menu check lets them through.
  */
 export function LayoutClusterContextMenu(props: {
   readonly children: ReactNode;

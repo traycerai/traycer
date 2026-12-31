@@ -224,8 +224,8 @@ export function draftFromStoredAnswer(
     return matching.length === 0 ? [] : [matching[0]];
   });
   const selected = exactIndices ?? [...new Set(legacyIndices)];
-  // A block's localStorage draft can outlive withdrawal of Other. Restoring
-  // it would submit a hidden choice the channel can no longer deliver.
+  // A saved draft can outlive the Other option. Drop its hidden selection
+  // even though submission also checks the channel.
   const allowsOther = questionAllowsCustomAnswer(question);
   const restoredOtherSelected = allowsOther && stored.otherSelected;
   // A malformed single-select draft can contain both choices. Give Other

@@ -913,8 +913,8 @@ describe("PendingInterviewCard keyboard navigation", () => {
     }
   });
 
-  // On phones, autofocus would cover the unread question with the software
-  // keyboard. Wait for a tap.
+  // On the mobile app, wait for a tap before starting text entry so
+  // the software keyboard does not cover the unread question.
   it("focuses a free-text answer field on mount off the mobile app", () => {
     vi.useFakeTimers();
     try {
@@ -1662,9 +1662,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
   });
 
   it("does not submit when the free-text channel is withdrawn before the timer fires", () => {
-    // A repeated interview.requested updates questions without remounting
-    // the card. Even if busy never changes, the timer needs the current
-    // submitDrafts to catch a question that lost its only answer channel.
+    // A repeated request for the same block can change questions in place.
+    // Even if busy never changes, the timer needs the current submitDrafts
+    // to catch a question that lost its only answer channel.
     vi.useFakeTimers();
     try {
       const onSubmit = vi.fn(() => "action-1");
@@ -2748,7 +2748,8 @@ describe("PendingInterviewCard keyboard navigation", () => {
     return screen.getByRole("button", { name: "Beta details" });
   }
 
-  // Replay the touch sequence in order so onClick must work independently.
+  // Replay the finger gestures so the click must reveal details without
+  // relying on the tooltip's hover or focus handlers.
   function tapWithFinger(element: HTMLElement) {
     fireEvent.pointerMove(element, { pointerType: "touch" });
     fireEvent.pointerDown(element, { pointerType: "touch" });

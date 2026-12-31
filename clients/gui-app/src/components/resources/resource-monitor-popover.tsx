@@ -1025,8 +1025,8 @@ function ResourceMonitorContent(props: {
 }
 
 /**
- * Check reachability first. An unreachable host has no negotiated stream
- * from which to judge compatibility.
+ * Check the selected host's scope first. Until its stream is bound,
+ * the compatibility check may describe the ambient host.
  */
 function ResourceMonitorBody(props: {
   readonly searchQuery: string;

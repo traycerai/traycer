@@ -186,10 +186,9 @@ function asksForSomething(
 }
 
 /**
- * Use the sole asking message present when the running turn's approval
- * was recorded, including steered messages. An earlier helper may ask
- * inside this turn, so return null while one runs. Judged calls have no
- * approval record until handed to the person.
+ * Use the sole asking message present when the host recorded the approval
+ * for the running turn, including steered messages. Return null without a
+ * matching record or while a helper from an earlier turn still runs.
  */
 export function useRunningTurnMessage(approvalId: string): string | null {
   const store = useCardSession();

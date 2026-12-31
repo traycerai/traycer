@@ -750,8 +750,8 @@ export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
  *
  * ## Why this is not `useMemo(..., [rows])`
  *
- * Streaming replaces `rows` per token. Rescanning cold history on every
- * token would make streaming cost grow with the entire transcript.
+ * Streaming can replace `rows` frequently. Rescanning cold history on
+ * each update would make streaming cost grow with the whole transcript.
  *
  * ## What the answer actually depends on
  *

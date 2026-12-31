@@ -2824,8 +2824,8 @@ function resolveActiveProviderId(input: {
   }
   // Last resort - neither the active nor the selected provider can be landed
   // on, so prefer a ready provider to showing reauth on a fresh boot.
-  // A late verdict must never move a row, so canonical order cannot
-  // guarantee a ready provider comes first.
+  // Auth verdicts don't set the sort order, so the first provider
+  // might still need sign-in.
   //
   // A degraded provider is still the fallback when every selectable one is
   // degraded: it is browseable and fixable, and the alternative is landing on

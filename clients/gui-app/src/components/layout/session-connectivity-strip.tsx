@@ -21,8 +21,8 @@ import { cn } from "@/lib/utils";
  *
  * It speaks for the SESSION plane only: the latched verdict from
  * `useHostSessionConnectivity`, which reads the exact stream client's
- * readiness. The window narrator owns switching, missing selections and
- * host failures through the selection authority's leases.
+ * readiness. Leave selection changes and missing hosts to the window
+ * narrator so the strip does not repeat them.
  *
  * The session plane is the one fact the narrator CANNOT own: a session that
  * is not carrying frames is only observable from the client that holds it,

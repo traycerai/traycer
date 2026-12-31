@@ -95,9 +95,9 @@ export interface ProviderTabInputs {
  * EMPTY, plus what must stay reachable.
  *
  * - Show `general` whenever advertised. Cursor and Amp use the selected
- *   CLI binary for MCP writes, and the candidate table lets users choose
- *   one even when PATH has none. Each provider has a binary name to look
- *   up and the table handles an empty result.
+ *   CLI for MCP writes. Each provider has a binary name to search for.
+ *   When PATH finds none, show the empty state and allow a custom path
+ *   if the host supports it and the user can edit.
  * - `account` is client-derived and shows exactly when the provider takes an
  *   API key — the key field is the only way to authenticate those providers,
  *   so its visibility must not depend on a host advertisement that (for amp)

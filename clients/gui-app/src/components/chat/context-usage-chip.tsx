@@ -58,9 +58,8 @@ type ContextUsageMeterStyle = CSSProperties & {
 };
 
 /**
- * The ring needs more frames than a rolling digit. 240ms is the longest
- * UI response timing before decay cues. Gate it on Panel animations as
- * well as OS preferences because `motion-reduce:` sees only the latter.
+ * Allow 240 ms to follow the arc around the ring. Use the motion hook
+ * because motion-reduce alone misses Panel animations and pane visibility.
  */
 const RING_ARC_TRANSITION_CLASS_NAME =
   "transition-[stroke-dashoffset] duration-240 ease-spring";
@@ -211,9 +210,8 @@ export function ContextUsageChipView({
       />
     );
 
-  // Use SDK context tokens and window size without hardcoded fallbacks.
-  // Raw counts mislead without a denominator. Cursor lacks a public window.
-  // `effective` is null for null usage. Check both so TypeScript narrows it.
+  // Use the reported window size. Raw token counts alone can mislead.
+  // Null usage implies a null result. Check both to narrow usage below.
   if (effective === null || usage === null) {
     if (!contextUsageChipDraws(usage, contextEditing)) {
       return awaitingFirstUsage &&

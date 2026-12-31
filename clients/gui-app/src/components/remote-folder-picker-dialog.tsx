@@ -694,8 +694,9 @@ function PathGroupHeader(props: {
 /**
  * One folder row: the name, and nothing else.
  *
- * The directory heading already gives the common prefix. Repeating paths
- * on every row would truncate each at a different point.
+ * A shared heading saves repeating the directory on each row. Recents
+ * without a common base show their own paths. Hover or long-press for
+ * the full path.
  */
 function PickerRow(props: {
   readonly name: string;

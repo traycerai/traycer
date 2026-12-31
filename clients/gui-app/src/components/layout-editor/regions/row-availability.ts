@@ -8,10 +8,9 @@ import {
 } from "@/lib/settings/settings-availability";
 
 /**
- * A {@link RowDependency} sets nesting and order. Its rule computes
- * {@link RowAvailability} from one form context. Both form hosts draw
- * every row kind through the same shell in
- * `inspector/rows/row-availability-line.tsx`.
+ * A {@link RowDependency} names the parent row and computes
+ * {@link RowAvailability} from one form context. Both form hosts use
+ * inspector/rows/row-availability-line.tsx for reasons and notes.
  *
  * The answer is closed on purpose:
  *

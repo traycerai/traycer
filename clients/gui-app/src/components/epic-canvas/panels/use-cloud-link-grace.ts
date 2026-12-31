@@ -5,9 +5,9 @@ import type { EpicSyncPillState } from "@/lib/epic-sync-pill-state";
 /**
  * How long the host↔cloud link may be down before the pill says so.
  *
- * The provider retries after 1 s. A production probe measured about 7 s
- * from open to synced while the backend authenticated and synchronized.
- * Avoid flashing an outage while the host can replay saved work.
+ * Give the provider time to reconnect and sync before showing an outage.
+ * One production probe took about 7 s from open to synced. During a
+ * brief drop the host can replay saved work.
  *
  * The window is a delay on NAMING an outage, never on warning about work at
  * risk; {@link CLOUD_LINK_DOWN_STATES} is where that distinction is drawn and

@@ -410,8 +410,8 @@ describe("useWorktreeActivityEnrichment (live fetch → cache → overlay)", () 
     // Guards the "second open never enriches" bug. With a WARM base list the
     // panel body and list mount in the same commit, so the list's first
     // visible-paths report fires INSIDE StrictMode's setup→cleanup→setup mount
-    // cycle. Re-arm the debounce on each report so a timer ID left by
-    // cleanup cannot block enrichment.
+    // cycle. Clear the timer ref during cleanup and rearm on each report
+    // so the second setup can still schedule enrichment.
     //
     // HARNESS LIMITATION: this vitest/jsdom setup does not run StrictMode's
     // double-invoked effect cycle (verified empirically - a mount effect under

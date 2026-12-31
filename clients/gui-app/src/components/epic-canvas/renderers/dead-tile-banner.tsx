@@ -442,8 +442,8 @@ export function ChatCatchingUpBanner(
 
 /**
  * An offline host may return. CHAT_NOT_VISIBLE means a reachable host
- * answered without the history. Distinguish this device from a remote host
- * because a local clone stays here and naming this machine suggests another.
+ * answered without the history. On the serving host, naming the machine
+ * can imply a connection failure when it is the history that's missing.
  *
  * A revoked share removes read access, so moving and copying are unavailable.
  * Owners can move offline chats using saved messages. When a host is gone,

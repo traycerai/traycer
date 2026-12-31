@@ -118,10 +118,10 @@ function keepUnchanged(
 
 /**
  * The task peer serves canvas.subscribe and owns records and task presence.
- * Overlay unanswered edits on snapshots, carry them to the next peer and
- * keep local undo history for numbered edits. A `@1.0` peer does not
- * acknowledge edits, so disconnecting clears pending edits and makes the
- * canvas read-only. The peer handles undo in that version.
+ * Overlay pending edits on snapshots. Numbered edits can carry over to a
+ * new peer and use local undo. A `@1.0` peer handles undo and cannot
+ * acknowledge edits. For that version, disable editing while disconnected
+ * and clear pending edits when the peer no longer holds the session open.
  */
 export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
   private client: CanvasStreamClient | null = null;

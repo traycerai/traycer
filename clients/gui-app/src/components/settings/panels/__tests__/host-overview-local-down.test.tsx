@@ -583,7 +583,7 @@ describe("Overview — this machine's own host, down (LocalHostDownActions)", ()
   });
 
   it("a second reinstall attempt keeps the button mounted while it is in flight", async () => {
-    // Only a retry starts with the sentinel already false. Going pending
+    // The refetch clears the sentinel before this retry. Going pending
     // clears isError, so isPending must keep the button mounted.
     const getRemovalState =
       vi.fn<() => Promise<{ readonly removedByUser: boolean }>>();

@@ -228,8 +228,8 @@ describe("empty workspace file: real activation, multi-line insert, then blur ba
         await new Promise((resolve) => setTimeout(resolve, 50));
       });
 
-      // Reverting to empty must render without an attached editor to
-      // reconcile the library's cached rows.
+      // Blur discards the draft and detaches the editor. The empty render
+      // now has to handle cached rows without the editor's reconciliation.
       fireEvent.click(rendered.getByRole("button", { name: "Blur" }));
       await act(async () => {
         // Give any of the library's own scheduled/deferred render or

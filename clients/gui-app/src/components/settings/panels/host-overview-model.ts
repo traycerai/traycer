@@ -3,8 +3,8 @@ import { HOST_FOREGROUND_RESTART_REASON } from "@/lib/host/host-lifecycle-copy";
 
 /**
  * Shared Overview helpers isolate host differences for testing.
- * Only an empty RPC draft clears the override. Unlike the bridge, keep
- * an explicit machine name because Reset may select TRAYCER_HOST_LABEL
+ * An RPC draft clears the override when empty after trimming. Keep
+ * an explicit machine name because Reset may use TRAYCER_HOST_LABEL
  * ahead of the hostname.
  */
 export function customNameFromIdentityDraft(draft: string): string | null {
@@ -13,9 +13,9 @@ export function customNameFromIdentityDraft(draft: string): string | null {
 }
 
 /**
- * Keep remedies distinct. A missing method needs a host update. A missing
- * CLI needs installation even on a current host. External update management
- * bypasses the reconciler. A foreground host must restart in its terminal.
+ * Keep remedies distinct. A missing method needs a host update and a
+ * missing CLI needs installation. External management skips reconciliation.
+ * Leave restarting a local foreground host to the person who started it.
  */
 export type OverviewDegradeReason =
   | "unsupported"
@@ -65,8 +65,8 @@ export function describeOverviewDegrade(
 }
 
 /**
- * The RPC succeeded. Report CLI failures separately from transport errors
- * (500) to avoid suggesting a broken connection.
+ * The RPC succeeded. Report the CLI outcome separately so it does not
+ * look like a broken connection.
  */
 export type CliShellFailure =
   | "cli-unavailable"

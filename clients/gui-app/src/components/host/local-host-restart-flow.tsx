@@ -374,21 +374,11 @@ function CooperativeFirstRestartFlow(
 ): ReactNode {
   const binding = useHostBinding();
   const directoryQuery = useHostDirectoryList();
-  // A missing local entry in both sources is settled, not "still
-  // loading" - which is what makes falling back to force legitimate. The
-  // ordering that guarantees it: `IRunnerHost.onLocalHostChange` fires
-  // synchronously on subscribe with the current snapshot (or `null`),
-  // `HostDirectoryService` assigns `localEntry` in that callback while
-  // installing the subscription inside `startSeeded()`, and the runtime
-  // provider awaits `directory.startSeeded()` before publishing the binding
-  // this component renders under. So a real snapshot is in hand by the first
-  // render. If that contract ever turns async, this read silently becomes
-  // "unknown" and the force path turns back into the silent kill this flow
-  // exists to remove - gate it then.
-  //
-  // startSeeded awaits the local snapshot. The pending registry listing
-  // contributes only remote rows. The directory fallback's only local
-  // row comes from getLocalEntry(), so waiting for it adds no evidence.
+  // The live local snapshot is available before the binding is published, even
+  // when that snapshot is null. The directory query may still be loading. Use
+  // its local row as a fallback when available. If subscription ever stops
+  // delivering the snapshot synchronously, wait for it before allowing a force
+  // restart.
   const localEntry = resolveLocalEntry(
     binding === null ? null : binding.directory.getLocalEntry(),
     directoryQuery.data,

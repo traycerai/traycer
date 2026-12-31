@@ -2611,8 +2611,8 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     ],
   );
 
-  // Only use these closures in event handlers. Including them in memo
-  // dependencies would rebuild the items array on every render.
+  // This render-local function serves the picker and the effect event.
+  // Using it as a memo dependency would rebuild the items on every render.
   const addFoldersToOwnerBinding = async (): Promise<boolean> => {
     const lifetime = captureAccountWriteLifetime();
     const result = await folderActions.pickAndPrepareFolders(false);

@@ -815,7 +815,8 @@ describe("coldJumpOrdinal: a `message` target", () => {
   const window = windowNaming(["m-1", "assistant:turn-1", "m-2"]);
 
   it("falls through to the host's answer when the skeleton does not name the id", () => {
-    // Waiting longer cannot put an assistant record ID in a turn-keyed row.
+    // The skeleton keys this row by turn, so waiting for the record ID
+    // there cannot replace the host lookup.
     expect(
       coldJumpOrdinal(window, { kind: "message", messageId: "m-turn" }, 1),
     ).toBe(1);

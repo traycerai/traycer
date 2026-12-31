@@ -16,10 +16,10 @@ import { selectHostFocusedRef } from "@/stores/tabs/selectors";
  * the start page for an epic tab (or any non-draft surface) is not a move. A
  * second ANCHORED start page taking focus is - the panel follows it.
  *
- * Changing the portal container remounts the subtree and PTY attachment.
- * A draft survives a detour through a non-draft tab. Switching between
- * anchored drafts still remounts the panel. Preserving it across that
- * switch would require a stable container moved by layout.
+ * Changing the portal container remounts the panel and PTY attachment.
+ * A non-draft detour preserves the panel while its anchor remains.
+ * Switching between anchored drafts changes containers. Keeping the
+ * attachment would need a stable container across that switch.
  */
 export function resolveHostedLandingDraftId(args: {
   readonly focusedDraftId: string | null;

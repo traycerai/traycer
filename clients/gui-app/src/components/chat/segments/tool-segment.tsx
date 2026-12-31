@@ -565,7 +565,8 @@ function GenericToolSegment(props: ToolSegmentProps) {
     />
   );
 
-  // Raw input is not stored. Omit details already covered by the summary.
+  // Use the precomputed detail. Hide a command or single value that
+  // duplicates the summary.
   const expandDetail = resolveToolInputDetail(inputDetail, summary);
   const expandable =
     expandDetail !== null || hasError || hasBackgroundOutput(backgroundOutput);
@@ -732,7 +733,7 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
   );
 }
 
-// Skip ephemeral elapsed text in Find so highlights agree with the index.
+// Skip live and settled elapsed times in Find so highlights match the index.
 function ToolHeaderElapsedLabel(props: {
   readonly elapsed: ToolHeaderElapsed;
 }) {

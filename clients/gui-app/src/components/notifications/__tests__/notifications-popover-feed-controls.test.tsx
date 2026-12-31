@@ -69,8 +69,7 @@ import {
 const hostRequestMock = vi.hoisted(() => vi.fn());
 
 /**
- * Production uses the id-pinned requester on first render. Each fixture
- * has one host, so `createRequesterForHostId` can return the client itself.
+ * With one host, the client can serve as its own id-pinned requester.
  */
 interface StubHostClient {
   readonly request: typeof hostRequestMock;

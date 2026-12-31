@@ -1,7 +1,7 @@
 /**
- * When a pending interview has no answer card (settled or missing block),
- * the host rejects sends with DETACHED_INTERVIEW_PENDING. Dismiss must
- * request a local interviewSkip so the chat can make progress.
+ * A detached interview can block sends with DETACHED_INTERVIEW_PENDING
+ * even when its answer card is missing or settled. Dismiss requests
+ * interviewSkip so the chat can make progress.
  */
 import {
   cleanup,

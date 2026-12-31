@@ -1833,11 +1833,10 @@ describe("NotificationsPopover", () => {
           .beforeUpdatedAt,
       ).toBeTypeOf("number");
     });
-    // A 1.0 peer would strip `home: local` and delete the whole origin.
-    // Both methods forward to hostRequestMock, but only versioned calls
-    // record a floor. Match a full @1.1 floor per actual dispatch, since
-    // @2.1 shares its minor. This compares counts, not call identities.
-    // To check identity, capture method, params and requirement in both.
+    // A 1.0 peer ignores home: local and would clear both partitions
+    // up to the cutoff. Both methods log dispatches, but only versioned
+    // calls record a floor. Compare counts and the full @1.1 requirement
+    // since @2.1 shares the minor. This does not check call identity.
     const clearAllDispatches = hostRequestMock.mock.calls.filter(
       (entry) => entry[0] === "host.notifications.clearAll",
     );

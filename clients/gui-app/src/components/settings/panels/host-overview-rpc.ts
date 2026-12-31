@@ -811,7 +811,7 @@ export interface BoundDispatchVariables {
   readonly expected: HostUpdateBoundDispatchExpectedIdentity | null;
 }
 
-/** Both methods must omit absent identity. An empty object means otherwise. */
+/** Both methods omit a missing identity. An empty expected is invalid. */
 function expectedIdentityPayload(
   expected: HostUpdateBoundDispatchExpectedIdentity | null,
 ): { readonly expected?: HostUpdateBoundDispatchExpectedIdentity } {

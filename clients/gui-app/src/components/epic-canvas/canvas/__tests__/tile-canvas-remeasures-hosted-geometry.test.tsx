@@ -285,7 +285,8 @@ describe("TileCanvas re-measures hosted geometry on a position-only placement ch
       PANE_DIFF,
     );
 
-    // The tree change alone must remeasure without a ResizeObserver callback.
+    // Without a ResizeObserver callback, the drop must deliver exactly
+    // one rect at the new position.
     expect(rects).toEqual([{ left: 500, top: 0, width: 500, height: 600 }]);
 
     // Direct sanity check on the coordinator itself: an explicit remeasure

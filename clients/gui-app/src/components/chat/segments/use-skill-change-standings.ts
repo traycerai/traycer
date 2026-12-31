@@ -196,20 +196,23 @@ function tellsDecision(
 }
 
 /**
- * Remember fresh answers per query client so scrolling back preserves them.
+ * Remember which changes were covered by a list request sent after first
+ * display so scrolling back need not wait for another read.
  */
 const answeredChanges = new WeakMap<QueryClient, ReadonlySet<string>>();
 const NONE_ANSWERED: ReadonlySet<string> = new Set();
 
 /**
- * Remember retries across remounts so scrolling back need not wait again.
+ * Remember which versions finished a second history read so a remount
+ * can show the result while another request runs.
  */
 const toldNoMore = new WeakMap<QueryClient, ReadonlySet<string>>();
 
 /**
- * Require a list request sent after first display. Cached data and local
- * edits cannot confirm the change. After joining an older request, share
- * a fresh one with other waiters. Return null while access is denied.
+ * For each change, wait for a list request sent after first display.
+ * An earlier read may miss it. Share a fresh request after joining an
+ * older one. Local edits don't count as replies. Reuse confirmed answers
+ * on remount and return null when access is denied.
  */
 function useListAnsweredSinceShown(
   environmentId: string | null,

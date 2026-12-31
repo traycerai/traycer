@@ -464,7 +464,8 @@ describe("B1: the routing chooser over the real lease, five ticket cases", () =>
       emitSnapshot(callbacks, CHOOSING);
     });
 
-    // A snapshot must preserve an already acknowledged token.
+    // A choosing snapshot for the same traversal on this connection
+    // must preserve the acknowledged token.
     expectPaused();
     expect(holdFrames(harness.sent)).toHaveLength(1);
   });
@@ -605,9 +606,9 @@ describe("B1: the routing chooser over the real lease, five ticket cases", () =>
   });
 });
 
-// Failed sends leave the lease null. A fresh pendingFallback object must
-// trigger a retry even with unchanged state and traversal id. Spy on the
-// store to count attempts without mocking the hook.
+// A failed hold leaves the lease unchanged. With the chooser open and
+// no lease, a fresh hold frame must retry even with the same traversal
+// id. Spy on the store to count attempts without mocking the hook.
 describe("B-RECONNECT: the reacquire effect re-asks per frame, not per lease-null render", () => {
   function spyOnHold(handle: ChatSessionStoreHandle): {
     readonly calls: () => number;

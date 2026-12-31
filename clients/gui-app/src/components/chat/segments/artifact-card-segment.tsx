@@ -242,7 +242,7 @@ const ARTIFACT_KIND_HOVER_CLASSES: Readonly<
 };
 
 /**
- * A fixed 20px badge is an inherently-sized chrome element,
+ * The operation badge has its own intrinsic size (`size-5`),
  * so the literal `size-*` is intentional (not a layout surface).
  */
 function ArtifactOperationBadge(props: {

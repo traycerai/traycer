@@ -238,7 +238,7 @@ function buildTestHostClient(hostId: string): HostClient<HostRpcRegistry> {
 
 // A fixed non-null client lets the mocked catalog hooks return data.
 const DEFAULT_TEST_HOST_CLIENT = buildTestHostClient("default-host");
-// Use one host id for selections and per-host memory writes.
+// Default host id for selections and per-host memory writes in catalogScope.
 const TEST_HOST_ID = "host-a";
 
 function catalogScope(): ComposerToolbarCatalogScope {

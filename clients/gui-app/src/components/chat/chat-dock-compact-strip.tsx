@@ -1290,8 +1290,8 @@ export function ChatDockCompactStrip(props: {
   const hasChips = value !== null && value.chips.length > 0;
   // Arm arrival pulses only after committing both a loaded snapshot and
   // at least one chip. The strip can mount empty, and background chips can
-  // arrive before the snapshot. Neither should make the first batch pulse.
-  // Each chip reads this flag once on mount.
+  // arrive before the snapshot. Keep that first batch quiet on mount.
+  // Later pulse token changes are independent of this flag.
   //
   // "Has committed once" is the one fact a render cannot compute, which is why
   // `react-hooks/set-state-in-effect` is turned off for this file in

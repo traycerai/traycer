@@ -1584,7 +1584,7 @@ function TaskListSectionsLayout(props: {
   );
 }
 
-/** Unpinned rows share a drag lane under RootDndProvider. */
+/** Each section's unpinned rows share a drag lane under RootDndProvider. */
 function TaskListSectionBlock(props: {
   readonly section: DrawnSection;
   readonly first: boolean;
@@ -1789,7 +1789,7 @@ function TaskListSectionMenuContent(props: {
   );
 }
 
-/** Match LeftPanelSectionHeader for headed sections. */
+/** Like LeftPanelSectionHeader, this header lets users fold a section. */
 function TaskListSectionHeader(props: {
   readonly section: SectionHeaderModel;
   readonly context: RowContext;

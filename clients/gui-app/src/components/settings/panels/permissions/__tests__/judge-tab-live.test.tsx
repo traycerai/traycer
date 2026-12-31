@@ -1,8 +1,8 @@
 /**
- * Use the real JudgeTab hooks and picker. The mutation writes the cache before
- * settlement, and TanStack calls per-call handlers only for the latest mutate.
- * Hold each autoJudge.set independently and control when the model catalog
- * answers.
+ * Use the real JudgeTab hooks and picker. A successful save for a known
+ * host updates the cache before the per-call callback. Only the latest
+ * mutate gets that callback while mounted. Hold each autoJudge.set
+ * independently and control when the model catalog answers.
  */
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import {

@@ -7,8 +7,8 @@ import type { RegionId } from "@/lib/layout/region-id";
  * One, not the registry's whole list: the menu is a shortcut for the obvious
  * move and the editor is where the rest live. A hidden region can only be
  * shown; a shown one is hidden where it can be, else offered its other size.
- * The toast can undo menu changes. Moving a region requires a canvas drag,
- * so "Customize Layout" opens the editor on that region.
+ * The toast can undo quick changes. For moves, open the editor on that
+ * region when it fits. Narrow windows use Layout settings.
  */
 export function offeredQuickVerbs(
   verbs: ReadonlyArray<QuickVerbId>,

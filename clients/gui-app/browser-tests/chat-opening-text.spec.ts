@@ -19,8 +19,9 @@ import {
   WATCHED_FRAMES,
 } from "./support/opening-frames";
 
-// The real chat tile receives paged rows before the host's access answer.
-// The answer must preserve what is drawn and honor earlier presses.
+// The tile can show paged rows while the host checks access. Granting
+// access should preserve the view and honor held presses. Refusal drops
+// the chat and its held press.
 
 const CHATS = [
   { chat: "in Detailed", query: "&detailed&history=unfolded" },

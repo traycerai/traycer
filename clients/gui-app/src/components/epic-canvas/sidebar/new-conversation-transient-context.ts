@@ -9,10 +9,10 @@ export interface NewConversationTransientState {
 }
 
 /**
- * Keep the picker on `NewConversationModalDialog`. Losing pane focus unmounts
- * the body to avoid hiding and scroll-locking the focused partner. The draft
- * store holds the caret separately. Outside the dialog, a null context makes
- * the hook use a component-local store.
+ * NewConversationModalHost creates a picker for each opening and provides
+ * it to the body through the portal. A handoff can keep the body mounted
+ * after the dialog closes. The draft store holds the caret separately.
+ * Without a provider, the hook uses a local store.
  */
 export const NewConversationTransientContext =
   createContext<NewConversationTransientState | null>(null);

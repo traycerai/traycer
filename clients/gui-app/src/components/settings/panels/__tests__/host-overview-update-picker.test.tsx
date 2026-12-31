@@ -152,8 +152,8 @@ describe("<HostSettingsPanel /> Overview updates — version picker", () => {
     scopeOverrides.current = scopeFrom("host-a", fixture);
     renderPanel();
 
-    // A click could join the mount request or start another default
-    // request depending on timing. Wait for the initial list instead.
+    // A click could join the mount request or start another one. Check
+    // that the first request has no override before toggling the filter.
     await selectHostOverviewTab("updates");
     // ABSENT, not `false`. The first load states no override at all, which is
     // what lets the host derive inclusion from its own installed version; a

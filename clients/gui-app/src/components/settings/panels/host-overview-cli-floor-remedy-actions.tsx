@@ -120,10 +120,10 @@ function DesktopRemedyCheck(props: {
   readonly checkOnMount: boolean;
 }): ReactNode {
   const { bridge, label, checkOnMount } = props;
-  // The first render can show an unchecked idle placeholder. Consult the
-  // bridge at most once per mount. Check automatically only if idle,
-  // never checked and no install is in flight.
-  // Reserve manual intent for the button since it triggers app-wide toasts.
+  // The first render can show an idle placeholder. Read the bridge snapshot
+  // at most once per mount. Check automatically only when idle with no
+  // recorded check and no install in progress. Reserve manual intent for
+  // the button because it triggers app-wide toasts.
   useUpdateCheckOnBlockingMount(checkOnMount ? bridge : null);
   if (label === null) return null;
   return (

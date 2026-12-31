@@ -72,9 +72,8 @@ export function continueOnTerminalOffered(gate: ProviderReauthGate): boolean {
 
 /**
  * Auth belongs to the host and provider across turns. A transient
- * `unknown` is inconclusive. On credential failure the host marks the
- * provider unauthenticated immediately. The auth stream frame invalidates
- * `providers.list` so the refetch sees that verdict.
+ * `unknown` is inconclusive. An auth error can invalidate `providers.list`
+ * so the refetch picks up a sign-out recorded by the host.
  *
  * The gate intentionally does NOT auto-force-refresh on activate: a bare
  * force-refresh bypasses the host poison and re-runs the flaky standalone
@@ -84,9 +83,8 @@ export function continueOnTerminalOffered(gate: ProviderReauthGate): boolean {
  * run's poison. An external `claude /logout` while the composer was unmounted
  * therefore surfaces on the next send (which re-poisons) or a manual Refresh.
  */
-// Wait for `providers.list` to settle before judging a profile ID. Capable
-// hosts with profiles enabled synthesize an ambient row, so a settled
-// empty list and a missing provider both mean no match.
+// Wait for providers.list to settle before judging a profile ID. A missing
+// provider or an empty profile list then leaves the ID unmatched.
 //
 // `authoritative` gates only `profile_missing`. Picker defaults can carry
 // IDs from another host, so wait for the chat's pin before claiming it
@@ -278,8 +276,8 @@ export function useProviderReauthGate(
   // Scoped to `provider_unauthenticated` only (the ambient case this toast copy
   // was written for). Profile-specific reasons appear in the banner.
   const providerUnauthenticated = reason === "provider_unauthenticated";
-  // The ambient row can recover before the summary. Check both sources
-  // so the latch clears on recovery and survives an inconclusive reprobe.
+  // Use local sign-in when available. Otherwise the ambient row may
+  // recover before the summary. Keep the latch until recovery is confirmed.
   const providerAuthenticated =
     state !== null && isProviderAmbientAuthenticated(state);
   const signedOutProviderRef = useRef<ProviderId | null>(null);

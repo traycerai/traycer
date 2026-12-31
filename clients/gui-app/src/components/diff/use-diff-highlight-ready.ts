@@ -26,7 +26,7 @@ import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body
  * Acquire in an effect so discarded renders never build the lazy pool.
  * Hidden phone surfaces and back tabs can stay mounted. Release their
  * leases when useTileBodyVisible() turns false, keeping the mounted body.
- * The last release starts the idle timer to reclaim workers while preserving
+ * The last release allows idle workers to be reclaimed without replacing
  * the manager each body captured.
  *
  * The gates stay closed until the pool is in CONTEXT (`useWorkerPool()`), not

@@ -71,11 +71,10 @@ export interface ResolvedTranscriptRowSlice {
 /**
  * How much the list may hold, from the browser's measured height cap.
  *
- * Trim at half the measured cap to leave room for underestimated heights.
+ * Trim above half the measured cap to leave room for underestimated heights.
  * Aim for half that limit so measured rows can double before trimming.
- * Recenter within a quarter span of an interior edge. At 100% zoom this
- * leaves about a million pixels between slides, longer than a fling, so
- * sliding can wait for scrolling to stop.
+ * Recenter a detached reader near an interior edge. The quarter-span margin
+ * leaves room to wait for scrolling to stop.
  */
 export interface TranscriptRowSliceBudget {
   readonly limit: number;

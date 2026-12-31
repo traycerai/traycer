@@ -129,7 +129,8 @@ describe("AppHeader mobile/desktop switch", () => {
   it("keeps the desktop header for the host-loading variant even below md", () => {
     mobileState.value = true;
     render(<AppHeader variant="host-loading" />);
-    // Host loading omits the tab strip even on desktop.
+    // Host loading uses the desktop header even below md. It omits the
+    // tab strip, so check that the mobile menu is absent.
     expect(screen.queryByRole("button", { name: "Open menu" })).toBeNull();
   });
 

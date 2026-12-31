@@ -3,7 +3,8 @@
  * part in, interleaved chronologically - messages it sent AND received, and
  * notices about its threads.
  *
- * Select sender or receiver matches in merged order, without folding pairs.
+ * Show events for this agent's local sender or receiver endpoint in merged
+ * order, without folding pairs.
  *
  * "ACTIVITY", NOT "everything it did". The log holds communications only - not
  * tool calls, not file edits, not reasoning, not shell commands.

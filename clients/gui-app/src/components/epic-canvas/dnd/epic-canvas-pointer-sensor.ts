@@ -1,10 +1,10 @@
 /**
- * The root DndContext accepts primary mouse and pen presses, with no
- * keyboard sensor. For Pierre's shadow DOM, look up the registered host by
- * draggable ID before activation. A missing host or null payload vetoes
- * the drag so Pierre keeps click and select gestures. Store the payload
- * on the host and anchor measurement to the row when available so the
- * overlay and collision rect track the row instead of the whole tree.
+ * This sensor handles primary mouse and pen presses. The root registers
+ * separate touch and keyboard sensors. For Pierre's shadow DOM, look up
+ * the host by draggable ID before activation. A missing host or null
+ * payload vetoes the drag so Pierre keeps click and select gestures.
+ * Store the payload on the host and anchor measurement to the row when
+ * available so the overlay and collision rect track the row.
  */
 import type { PointerEvent as ReactPointerEvent } from "react";
 import {

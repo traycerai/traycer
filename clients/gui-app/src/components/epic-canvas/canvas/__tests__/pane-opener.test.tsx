@@ -328,7 +328,7 @@ describe("PaneOpener", () => {
     vi.useFakeTimers();
     requestPaneOpenerFocus("tab-delayed", "pane-delayed");
 
-    // Wait beyond ten frames so a short retry loop cannot pass this test.
+    // Mount after a ten-frame retry window would have expired.
     await vi.advanceTimersByTimeAsync(1000);
     vi.useRealTimers();
     rendered.rerender(

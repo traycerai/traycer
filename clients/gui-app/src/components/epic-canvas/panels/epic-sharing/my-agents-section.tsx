@@ -244,8 +244,8 @@ function SharingDefaultOverrideRow(props: {
 }
 
 /**
- * A separate action applies the current default to agents that differ.
- * The switch can only change the default.
+ * Changing the default also updates existing agents. Offer a separate
+ * action to apply the current value without toggling the switch.
  */
 function sharingDefaultOverride(
   sharingDefault: CloudChatVisibility | undefined,

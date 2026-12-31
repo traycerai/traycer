@@ -547,9 +547,8 @@ function settleTerminalReveal(args: {
 }): void {
   const state = useLandingPanelStore.getState();
   const terminals = landingTerminalTabs(state.tabs);
-  // The empty-panel chooser doesn't cover browser-only strips. Revealing
-  // one must not spawn a shell unless a terminal was explicitly requested
-  // and had to wait for the host's launch context.
+  // The empty-panel chooser doesn't cover browser-only strips. Only
+  // an explicit deferred create may spawn a shell when revealing one.
   if (terminals.length === 0 && args.deferredCreate === null) {
     args.clearIfPending();
     return;
@@ -565,8 +564,8 @@ function settleTerminalReveal(args: {
     // generation's reconciliation and its settlement), so the focus hand-off is
     // conditional on a tab actually existing.
     //
-    // A deferred create owns its original row. A reveal owns none and
-    // appends without consuming a chooser opened while the host answered.
+    // A deferred create keeps any row it claimed. A reveal claims none,
+    // so it leaves a chooser opened during the wait alone.
     const created = args.addTerminalTab(
       args.context.hostId,
       args.launchCwd,
@@ -692,14 +691,13 @@ export function LandingTerminalPanel(): ReactNode {
   // terminals beside it keep their PTYs - so "mounted" says nothing about
   // whether anything of it is being looked at.
   const paneVisible = usePaneVisible();
-  // Desktop refuses the last stream at MAX_STREAMS_PER_WINDOW, so avoid
-  // spending slots on background pages. Pending opens retain their streams
-  // first. The visible pane needs the target even when collapsed for
-  // app.browser.new and the chooser count. Only an open, visible panel
-  // needs tab inventories for strip titles, addresses and dormancy.
-  // landingBrowserWatchedHostIds gives remaining slots to the active host,
-  // then recent hosts. Pass all browser tabs for the strip-order fallback.
-  // Rows outside the budget show stored data and report “not watched”.
+  // Desktop refuses additional streams once MAX_STREAMS_PER_WINDOW is
+  // reached. Save slots by skipping background pages. Pending opens have
+  // priority. Even collapsed, a visible pane needs the target for
+  // app.browser.new and the chooser count. An open, visible panel needs
+  // inventories for strip titles, addresses and dormancy. Allocate spare
+  // slots to the active host, then recent hosts, then all tabs in strip
+  // order. Unwatched rows use stored data and report “not watched”.
   const [browserHostRecency] = useState(createLandingBrowserHostRecency);
   const recentlyActivatedHostIds = useSyncExternalStore(
     browserHostRecency.subscribe,
@@ -1571,14 +1569,15 @@ export function LandingTerminalPanel(): ReactNode {
   const browserOpenTab = useLandingBrowserOpenTab({
     hostId: target.hostId,
     browserSessions,
-    // Devices can answer concurrently. Each reply replaces its own row
-    // in place or appends if that row is gone.
+    // Devices can answer concurrently. Use each request's own chooser ID.
+    // New tabs append if the row is gone. Equivalent tabs can be reused.
     onOpened: (tab, request) => {
       fulfillPlaceholder(tab, request.placeholderInstanceId);
     },
   });
   const openBrowserTab = browserOpenTab.open;
-  // The browser chord claims the placeholder before dispatch.
+  // Reveal the panel directly because this chord already chose Browser. Claim
+  // an existing placeholder or create one on an empty panel before dispatch.
   const revealAndOpenBrowserTab = useCallback(() => {
     if (hostStarting || readPoolComputerUnavailable(target.hostId)) return;
     if (!panelOpen) setPanelOpen(true);
@@ -2176,9 +2175,10 @@ function LandingTerminalMobileKeyBar(
 }
 
 /**
- * The Terminal card and target-host tiles share the create gate. Require
- * the pinned client and the same authority as addTerminalTab, never the
- * default client. A workspace supplies the cwd without a reconciled home.
+ * The Terminal card and target-host tiles share the create gate. Use the
+ * target client and the same authority as addTerminalTab. A pending gesture
+ * cannot fall back to the default client if pinning fails. A workspace
+ * supplies the cwd without a reconciled home.
  */
 function landingTerminalCreateDisabledReason(args: {
   readonly availability: LandingTerminalAvailability;
@@ -2631,8 +2631,8 @@ function LandingTerminalHeaderToggle(props: {
 }
 
 /**
- * Keep the entry registered while the panel stays mounted in the background
- * to keep PTYs warm. The header decides when the page is visible.
+ * The panel stays mounted in the background to keep PTYs warm. Keep the toggle
+ * registered so the mobile header can show it when this page has focus.
  */
 function MobileLandingTerminalActionBinder(props: {
   readonly landingPageId: string;

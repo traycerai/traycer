@@ -534,9 +534,9 @@ interface AlwaysAllow {
   } | null;
 }
 
-// Once a Traycer notification trigger is added, try to grant permission
-// for later ones too. Other services offer a separate grant while awaiting
-// approval if no matching grant exists. PagerDuty grants are per account.
+// On approval, try to grant permission for later Traycer notifications once
+// the trigger exists. For other services held for approval, offer a separate
+// grant only when the list loads and lacks a match. Match PagerDuty by account.
 function useAlwaysAllow(
   bot: ConnectorBotKey,
   proposal: TriggerProposalStamp,

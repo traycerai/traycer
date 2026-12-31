@@ -12,7 +12,7 @@ import { itemLabel } from "@/components/settings/personal/personal-page-status";
 
 // ── Setup ────────────────────────────────────────────────────────────────────
 
-/** First-start stages in display order. */
+/** First-start stages and their labels. */
 export const SETUP_STEPS: ReadonlyArray<{
   readonly stage: string;
   readonly label: string;

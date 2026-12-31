@@ -198,9 +198,9 @@ export function chatForkCrossHostExplanations(input: {
  */
 export type ChatForkPublicationState =
   /**
-   * A pending read, an unreachable host or `E_HOST_UNSUPPORTED` leaves
-   * publication unknown. Allow submission and let the host decide. Never
-   * treat missing evidence as proof the chat is unpublished.
+   * A pending read, unreachable host or `E_HOST_UNSUPPORTED` alone cannot
+   * block a fork. A host checking only message presence may accept a
+   * partial turn, so block known gaps here.
    */
   | { readonly kind: "unknown" }
   /** Never published — no remote host can pull this transcript at all. */
@@ -248,10 +248,10 @@ export type ChatForkTargetVerdict =
    */
   | { readonly kind: "chatUnavailable"; readonly notice: string }
   /**
-   * Block submission until the published head covers the turn. Presence
-   * alone can mean a partial mid-stream copy, which could truncate the
-   * fork on a host that checks only the message ID. Avoid a round trip
-   * even to hosts that reject partial turns.
+   * Block submission while the published head is known to fall short.
+   * Presence alone can mean a partial mid-stream copy, which could
+   * truncate the fork on a host that checks only the message ID. Avoid
+   * a round trip even to hosts that reject partial turns.
    *
    * Keep rows selectable so the user can configure the fork meanwhile.
    * `CHAT_PUBLICATION_WAIT_POLL_LANE` rechecks transient answers, so the
@@ -337,9 +337,9 @@ export function chatForkRemoteClassState(
 }
 
 /**
- * Disable selection until publication or on a definitive refusal. While
- * only the boundary is syncing, block submission but let the user keep
- * configuring the fork as the publication query polls.
+ * Disable remote selection for unpublished or unavailable answers.
+ * While the boundary is syncing, block submission but let the user
+ * keep configuring the fork as the publication query polls.
  */
 export function remoteClassIsUnreachable(
   state: ChatForkRemoteClassState,

@@ -303,7 +303,7 @@ export function UnreachableNotice(props: {
     <HostScopeNotice
       tone="warn"
       title={unreachableNoticeTitle(host)}
-      // Retrying cannot fix a missing route.
+      // Explain when the account lists a host without a live route.
       detail={
         host.registered && !host.connectable
           ? "This host is in your account, but this app has no connection to it right now. Its status above is from your account, not a live link."

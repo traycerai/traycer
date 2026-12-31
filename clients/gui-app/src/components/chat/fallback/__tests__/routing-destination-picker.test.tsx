@@ -112,7 +112,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async () => {
 vi.mock("@/hooks/drafts/use-tab-draft-mirror", () => ({
   TabDraftMirrorMount: () => null,
 }));
-// This suite never opens the sandbox refusal that queries cloud models.
+// Stub the cloud model query used when the picker targets a sandbox.
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   useSandboxTraycerModels: () => ({
     data: undefined,
@@ -194,8 +194,8 @@ vi.mock("sonner", async () => ({
   toast: (await import("./routing-picker-kit")).kit.toast,
 }));
 
-// Only the wrapper creates stores here. Track setOnSettingsChange to
-// catch any writer installed by the chooser.
+// Track setOnSettingsChange on each store to catch the chooser
+// installing a settings writer.
 const created = vi.hoisted(
   () =>
     [] as Array<{
@@ -1021,8 +1021,8 @@ describe("RoutingDestinationPicker", () => {
 
   describe("what a confirm sends", () => {
     it("a pick that is one of the listing's model destinations sends its host-built target unchanged, over the countdown, with the lease token", async () => {
-      // Rebuilding this target would keep the failed permission mode and
-      // drop Fast because the kit's GPT-5 has no service tiers.
+      // The listed target keeps the host's permission mode. Both paths
+      // clear Fast because this GPT-5 fixture advertises no tiers.
       const hostTarget: ChatRunSettings = {
         ...TARGET,
         profileId: null,

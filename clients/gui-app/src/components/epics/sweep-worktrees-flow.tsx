@@ -11,8 +11,8 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
  * or carrying a choice.
  *
  * Keep the host picker beside the census so people can see what each host
- * owns. When there is a choice, a reachable preferred host can override
- * the surface's initial host.
+ * owns. When there is a choice, a preferred host with a dialable route can
+ * override the surface's initial host.
  *
  * The arms are separate rather than one arm with flags, because they answer to
  * different authorities and only the union makes that unmistakable. `pending`

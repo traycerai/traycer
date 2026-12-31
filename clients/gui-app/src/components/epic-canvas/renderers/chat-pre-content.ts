@@ -32,7 +32,7 @@ import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import { chatNoun } from "@/lib/display-title";
 
 /**
- * Keep this classifier separate from the rendering components for Fast Refresh.
+ * For Fast Refresh, keep the shared pre- and post-handle wait logic here.
  *
  * - Say only what is true, and name the host once a load is slow, waiting on
  *   the host, offline, or stalled.
@@ -795,8 +795,8 @@ interface ChatTileFatalCopy {
 /**
  * Use the host verdict for updates. HOST_OLDER_THAN_DATA means a newer build
  * wrote the store, so even a host newer than the app may need updating.
- * CHAT_STORE_UNUSABLE indicates a bad stamp, schema mismatch or integrity
- * failure and needs repair or a report. Task verdicts use taskVerdictCopy.
+ * CHAT_STORE_UNUSABLE calls for repair or a report, including for corrupt
+ * files or failed migrations. Task verdicts use taskVerdictCopy.
  */
 function describeFatalCopy(
   details: ChatTileFatalDetails,

@@ -150,8 +150,8 @@ function managedCommandFailed(status: ManagedCommandStatus): boolean {
  * Which dock rows are folded into a chip, what those chips say, and how the
  * user gets a row back.
  *
- * Keep expansion local to the tile. Revealing a row must not change
- * how other chats open under the compact setting.
+ * Keep expansion per chat across tile remounts. Revealing a row must
+ * not change the compact setting for other chats.
  */
 export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   const courierLine = useCourierLine();

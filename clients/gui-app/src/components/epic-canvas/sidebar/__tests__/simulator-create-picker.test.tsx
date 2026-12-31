@@ -789,8 +789,8 @@ describe("SimulatorCreatePicker", () => {
   });
 
   // Opening a device can refresh the list between instance polls. Use
-  // the newer answer, falling back to the device flag without instance
-  // data, so a running device stays visible and cannot be booted twice.
+  // the newer answer or the device flag while awaiting instance data.
+  // Show a running device under Running without offering Boot on it.
   it("offers no Boot for a device the instance read shows running, however the device list still calls it", async () => {
     // A boot this client did not send - an agent's, another window's. The
     // host-wide instance read polls and picks it up; `simulator.list` is

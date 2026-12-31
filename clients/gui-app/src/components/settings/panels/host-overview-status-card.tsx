@@ -238,10 +238,10 @@ export function HostOverviewNotice(props: {
 }
 
 /**
- * Show each action's reason for being unavailable beneath its label.
- * Tooltips are unreliable because hard-disabled items get no pointer
- * events and the menu owns focus.
- * A missing method must never disable another action.
+ * Show each degraded action's reason beneath its label. Tooltips are
+ * unreliable because hard-disabled items get no pointer events and the
+ * menu owns focus. Check each action's method independently so a missing
+ * method does not disable unrelated actions.
  */
 function HostOverviewMenuAction(props: {
   readonly label: string;

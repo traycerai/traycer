@@ -3,9 +3,8 @@ import { Badge } from "@/components/ui/badge";
 import { formatUnreadCount } from "@/lib/notifications/unread-count";
 
 /**
- * Counts are informational. Inline badges announce the count and noun.
- * A corner badge is hidden from assistive technology because the parent
- * control includes the count in its label.
+ * Inline badges announce the count and noun. A corner badge is hidden
+ * from assistive technology, so its control needs to name the count.
  */
 export function UnreadCountBadge(props: {
   readonly count: number;

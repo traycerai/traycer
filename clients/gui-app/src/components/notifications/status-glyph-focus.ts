@@ -7,9 +7,9 @@ import {
 } from "react";
 
 /**
- * Rows have one tab stop. A description alone cannot open the glyph's
- * tooltip, so hold it open on keyboard focus. Pointer clicks also focus
- * the row and must not start a hold.
+ * The glyph has no tab stop of its own. A description alone cannot open
+ * its tooltip, so hold it open on keyboard focus of the row target.
+ * Pointer clicks also focus the row and must not start a hold.
  * Keep dismissal on the slot so a replacement glyph stays dismissed until
  * focus leaves and returns. Outside a row the hold defaults to null.
  */

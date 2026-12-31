@@ -239,9 +239,9 @@ type ScopedCheckNotice = {
 
 /**
  * The anchor identifies the pack visually. Keep the section's aria-label
- * for screen readers. Pack-wide storage totals would be misleading beside
- * individual versions. Keep the persistent auto-download preference in
- * the footer, separate from version actions and the pin banner.
+ * for screen readers. Pack-wide storage totals would mislead beside
+ * individual versions. Where offered, keep auto-download in the footer
+ * apart from version actions and the pin banner.
  *
  * Mutations go through the v7.0 pack RPCs; the footer's update check is a read
  * on a separate optional method, gated separately.

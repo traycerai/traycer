@@ -144,9 +144,8 @@ export function FirstTaskCoachmark(props: {
   // chose. And it is the one step whose action does not settle it - opening a
   // task is what acknowledges it, through the click listener above.
   //
-  // Touch users cannot rely on a focus ring or keyboard to activate the
-  // tasks-pick row. Open the first task instead. It belongs to the user,
-  // and Back returns them to the list.
+  // Touch users may see no effect from focus alone. For tasks-pick,
+  // activate the first matching task row in the drawer.
   const interact =
     writing || props.step === "imported"
       ? focusGuideTarget

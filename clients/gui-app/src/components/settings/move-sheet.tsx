@@ -99,10 +99,10 @@ import {
 const MOVE_START_FAILED = "Couldn't start the move.";
 
 /**
- * Show the computer's plan before anything leaves it. Accept stages it,
- * records consent with authn under the person's sign-in, then runs the
- * move. Even an empty plan needs consent. Not now records nothing.
- * Mount once app-wide and show which computers run Personal while open.
+ * Show the computer's plan before starting a move. Accept stages it,
+ * records consent with authn under the person's sign-in and starts the
+ * move, even for an empty plan. Not now closes without giving consent.
+ * Mount once app-wide and name the other computers running Personal.
  */
 export function MoveSheet(): ReactNode {
   const target = useMoveSheetStore((state) => state.target);
@@ -255,9 +255,10 @@ function MoveSheetBody(props: {
       },
     );
   };
-  // Retry a missing Personal read first. New rows trigger a new plan
-  // query. If the read fails again, retry the same plan.
-  // Ignore cached answers from earlier openings while this read runs.
+  // Retry a missing Personal read first unless a stopped move needs a
+  // rerun. A new comparison triggers a new plan query. If the read
+  // fails again, retry the same plan. Ignore cached answers until
+  // this opening's read finishes.
   const planAnswered = answeredThisOpening(plan);
   const { movedOn, refusal } = planRefusal(
     plan,
@@ -456,7 +457,7 @@ function disclosureDiffers(plan: MovePlan | null): boolean {
   return plan !== null && plan.disclosureVersion !== MOVE_DISCLOSURE_VERSION;
 }
 
-/** Hide Accept if this app cannot display the plan's disclosure. */
+/** Hide Accept for incompatible disclosures. Disable it until a plan loads. */
 function MoveAcceptButton(props: {
   readonly plan: MovePlan | null;
   readonly environmentId: string | null;

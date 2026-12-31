@@ -625,9 +625,9 @@ function highestSeverityIndicator(signals: PillSignals): SelectedIndicator {
 /**
  * Input (v), and the ambiguous arm of input (iv), as copy.
  *
- * Label edits at risk so users need no hover to discover them. Refusal is
- * terminal even after reconnect, so it merits danger. Superseded writes
- * can be retried and uncertain outcomes may settle, so both use warnings.
+ * Label edits at risk. A refusal is final even after reconnect, so use
+ * danger. Warn for superseded writes that can be retried and for unknown
+ * outcomes, including those whose confirmation window has expired.
  */
 const WRITE_COMMAND_ALERT_COPY: Record<
   EpicWriteCommandAlert,

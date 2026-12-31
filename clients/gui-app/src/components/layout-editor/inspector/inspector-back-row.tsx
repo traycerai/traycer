@@ -11,9 +11,8 @@ interface InspectorBackRowProps {
  * The way back out of every level below the index (L-89): `.backrow` in the
  * prototype, drawn above whatever the level renders.
  *
- * Share the back button so each level has a way out. Focus it on mount
- * because selecting a region unmounts the focused index row and would
- * otherwise send the next key press to the document body.
+ * Focus the shared back button on mount. Opening a section can unmount
+ * the focused index row and leave focus on the document body.
  */
 export function InspectorBackRow(props: InspectorBackRowProps): ReactNode {
   const ref = useRef<HTMLButtonElement | null>(null);

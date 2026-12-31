@@ -44,8 +44,8 @@ export function useStripScroller(input: {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   // The strip may not cut the tab that holds the selection in half.
   //
-  // Reveal clipped tabs on any activation, including a keyboard walk,
-  // leader chord, palette jump or close. This applies to every selection
+  // Reveal a clipped selection on activation, unless dragging. This also
+  // covers keyboard navigation, palette jumps and closing a tab,
   // regardless of the editing indicator (L-146).
   //
   // Instant, never smooth: activation is frequent and often held down on a

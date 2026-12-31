@@ -8,8 +8,9 @@ import type { LandingTerminalAvailability } from "./landing-terminal-availabilit
  * Read routing through the provider. A pending gesture captures draft,
  * host, client and initial availability. Availability can change while
  * the captured host stays selected. Folder metadata stays live for that
- * draft and host while the panel stays open. Generation zero uses the current
- * composer placement unless a terminal request targets another host.
+ * draft and host while the panel stays open. Generation zero follows
+ * composer placement unless a request for this page or an unscoped
+ * request targets another host.
  */
 export interface LandingTerminalTarget {
   readonly draftId: string | null;

@@ -47,8 +47,8 @@ const HOST_OPTION_LABEL_TICK_MS = 60_000;
 /**
  * THE answer to "what hosts does this account have, and can I reach them".
  *
- * Share the merged list across pickers so an owned but unreachable host
- * stays visible. Each surface chooses what to allow via `HostPickIntent`.
+ * Share the merged list so owned but unreachable hosts stay visible.
+ * Host pickers can use `HostPickIntent` to decide what to allow.
  */
 export interface HostOptions {
   /** Every host this account owns or this client can dial, merged and sorted. */

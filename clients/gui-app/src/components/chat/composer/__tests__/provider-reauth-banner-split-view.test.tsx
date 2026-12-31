@@ -116,8 +116,8 @@ function copilotState() {
   };
 }
 
-// Each split pane passes its own `viewTabId`; reading an app-wide active view
-// instead would open the login terminal in the other pane's tab.
+// Pass each pane's `viewTabId` so a login click targets that pane
+// even when another tab is active.
 describe("<ProviderReauthBanner /> in a split view", () => {
   beforeEach(() => {
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);

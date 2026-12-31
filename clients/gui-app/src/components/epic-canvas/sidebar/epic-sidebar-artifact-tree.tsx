@@ -349,8 +349,8 @@ function sortPanelRoots(
 function usePanelRootIds(
   comparator: NodeComparator | null,
 ): ReadonlyArray<string> {
-  // Filter by tree node type as for children. Projected artifact records
-  // change identity on every chat token.
+  // Filter by tree node type as for children so unrelated changes to
+  // projected chat records needn't invalidate the root selection.
   //
   // ## Subscribed to the ANSWER
   //
@@ -1147,9 +1147,9 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
   const iconStyle =
     artifactIconColorMode === "byType" ? { color: iconColor } : undefined;
 
-  // Use the Epic session host even during an app-wide host change. Tile
-  // refs keep that host for life and new children use it as a fallback.
-  // This row renders inside a session, where the host id is available.
+  // Use the Epic session host for tile refs and as the fallback for
+  // new children during an app-wide host change. Task record tiles
+  // follow the session if it moves.
   const activeHostId = useEpicSessionHostId() ?? "unknown-host";
 
   const openProjectedChildInTab = useCallback(

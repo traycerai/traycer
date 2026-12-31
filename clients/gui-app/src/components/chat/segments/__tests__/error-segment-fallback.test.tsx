@@ -419,7 +419,8 @@ describe("ErrorSegment failed-turn card", () => {
     const root = screen
       .getByText("Something went wrong.")
       .closest("[data-failure-presentation]");
-    // This unrecognized legacy code gives no cause to justify a warning.
+    // With no known cause, keep this legacy row an error. There is no
+    // evidence of an interruption.
     expect(root?.getAttribute("data-failure-presentation")).toBe("error");
     expect(screen.getByText("Error")).toBeDefined();
     expect(screen.getByText("LEGACY")).toBeDefined();

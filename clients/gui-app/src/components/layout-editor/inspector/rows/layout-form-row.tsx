@@ -118,7 +118,7 @@ export function LayoutFormRow(props: {
   );
 }
 
-/** Keep name and revert, description, then dependencies in one type size. */
+/** Name and optional revert, then the description and dependencies. */
 function RowLabelColumn(props: {
   readonly labelId: string;
   readonly lineId: string;

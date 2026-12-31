@@ -17,9 +17,9 @@ import type {
  * across windows. A silent automatic failure can leave `lastCheckedAt` null,
  * allowing a later mount to retry.
  *
- * Manual intent publishes checking and results to every update surface. Keep
- * this request automatic and fall back to the releases link if either bridge
- * call fails.
+ * Manual checks can announce progress and results throughout the app. Check
+ * automatically and leave the caller's fallback in place if either bridge call
+ * fails.
  */
 export function useUpdateCheckOnBlockingMount(
   bridge: DesktopAppUpdatesBridge | null,

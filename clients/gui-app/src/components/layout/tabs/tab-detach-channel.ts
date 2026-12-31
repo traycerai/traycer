@@ -2,9 +2,8 @@
  * The channel between `RootDndProvider` (which ends the tear-off drag) and the
  * route-tree component that owns the "open in new window" flow.
  *
- * Keep the detach hook under the route outlet. Without a router,
- * useRouterState throws where useNavigate only warns. RootDndProvider
- * must still work outside a router.
+ * Mount the detach owner in the route tree. Its hooks need the router,
+ * while RootDndProvider must also work without one.
  *
  * WHY `null` IS NOT `{ isAvailable: false }`. The two states mean different
  * things and collapsing them would hide a production failure:

@@ -6,7 +6,8 @@ import { cn } from "@/lib/utils";
 /**
  * `+12 −4`, in the one pair of tones this app gives added and removed lines.
  *
- * Use the same colors and counts in the header, rows and folded chip.
+ * Keep count formatting and colors consistent across the header, file rows
+ * and folded chip.
  *
  * A zero side is omitted, never printed: `+12` alone says "nothing was
  * removed" more plainly than `+12 −0` does, and the count beside it is what

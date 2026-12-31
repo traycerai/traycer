@@ -544,7 +544,7 @@ interface HistoryListBodyProps extends EpicsListBodyProps {
   readonly className: string | undefined;
   readonly searchBox: HistorySearchBoxProps;
   readonly controls: HistoryTaskControlsProps;
-  /** Desktop scroll container; mobile owns its own pull-to-refresh scroller. */
+  /** Enclose both desktop lists for arrow navigation. Mobile scrolls itself. */
   readonly rowsScopeRef: React.RefObject<HTMLDivElement | null>;
   /**
    * The message-hit section's inputs, or `null` when this History must not

@@ -164,9 +164,9 @@ export function statusBarSegmentTooltip(
 }
 
 /**
- * Screen readers read the entire trigger name. Include just the tightest
- * reading per segment to help decide whether to open the panel. Include
- * offscreen readings too so scrolling cannot change the name.
+ * Keep the trigger name short with each segment's tightest reading.
+ * Include transient and sign-in hints where applicable. Build the name
+ * from the whole cluster so scrolling cannot change it.
  */
 export function statusBarUsageTriggerName(
   cluster: StatusBarRateLimitCluster,

@@ -148,7 +148,8 @@ export function providerHostBlockLabel(
  * Whether this provider can actually be signed in from a real terminal, rather
  * than through a headless browser-OAuth child.
  *
- * Share the terminal check so every surface offers a login the host supports.
+ * Share the host's terminal capability check so callers can distinguish
+ * terminal login from headless OAuth.
  *
  * It reads `terminalLogin` ALONE. The command the terminal runs is host-owned
  * (the host's `CliProfile.terminalLaunchArgs`), not `oauthArgs`: `oauthArgs`

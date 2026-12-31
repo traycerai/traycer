@@ -11,13 +11,11 @@ import { cn } from "@/lib/utils";
 
 /**
  * Keep all selected readings reachable. A 6px scrollbar takes too much of a
- * 24px row, so fade only edges with hidden content. Touch and trackpads scroll
- * natively. Route vertical wheel input horizontally on this single line.
+ * 24px row, so fade edges with hidden content. Touch scrolls natively.
+ * Apply the dominant wheel delta horizontally on this single line.
  *
- * The outer span takes the remaining space and clips the natural-width row.
- * Observe the row for width changes such as countdown ticks that move the
- * fade. Radix can replace the trigger button after its first commit, leaving a
- * ref to that button stale.
+ * The outer span clips the row. Observe the row itself so changes in
+ * reading width update the fades without depending on the trigger node.
  *
  * Reset the DOM scroll position on host or segment changes. Hosts can share
  * segment IDs. Preserve the user's position across frequent reading updates.

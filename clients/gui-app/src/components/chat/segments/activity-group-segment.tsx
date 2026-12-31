@@ -154,7 +154,7 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   const liveWindowMounted = useLiveActivityWindowMounted(liveWindowShown);
   const childrenShown = open || liveWindowMounted;
   // ...and a nested reasoning header only exists when there is reasoning to
-  // head. Command-only groups must not populate the latch.
+  // head. Command-only groups have no reasoning header to remember.
   //
   // EVERY reasoning segment is marked, not just one, because which of them ends
   // up alone is decided later: any other member can be the one that leaves, so
@@ -183,7 +183,8 @@ export function ActivityGroupSegment(props: ActivityGroupSegmentProps) {
   // shape, so it is constant for as long as a child is mounted and cannot flip
   // under a growing run.
   //
-  // `headerlessReasoning` can change with the shape under two conditions.
+  // `headerlessReasoning` can change as the group changes shape. Two
+  // safeguards keep that transition predictable.
   //
   // For a header the reader has SEEN it only ever goes true -> false, which is
   // the safe direction because it ADDS a header. Runs do NOT only grow, so that

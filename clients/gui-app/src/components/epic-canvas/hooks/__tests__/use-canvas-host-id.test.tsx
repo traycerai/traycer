@@ -4,7 +4,9 @@ import { renderHook } from "@testing-library/react";
 /**
  * THE CANVAS FOLLOWS ITS EPIC, NOT ITS WINDOW.
  *
- * Check host selection at the hook shared by canvas consumers.
+ * Check the shared hook because a host switch can leave the previous
+ * session on screen. Using the window host then sends canvas operations
+ * to a different host from the one serving the data.
  */
 interface CanvasHostFixture {
   session: string | null;

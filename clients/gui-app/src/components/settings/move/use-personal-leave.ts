@@ -246,8 +246,8 @@ export function usePersonalLeaveAccounts(
       }
       held.current.clear();
     },
-    // A lost reply leaves ownership with the host. Releasing a claim could end
-    // an install.
+    // When fresh status confirms Stop after a lost reply, leave the claims
+    // with the host. Releasing one could end an install.
     committed: (): void => {
       held.current.clear();
     },

@@ -429,8 +429,8 @@ describe("<QueuedMessagePanel />", () => {
 
     const firstRow = screen.getAllByTestId("queued-message-row")[0];
     const rowButtons = within(firstRow).getAllByRole("button");
-    // The drag handle stays out of the accessibility tree and tab order.
-    // `PointerSensor` cannot implement the advertised space-bar gesture.
+    // Keep the drag handle out of the accessibility tree and tab order.
+    // The sole sensor here, `PointerSensor`, ignores the advertised Space key.
     expect(
       rowButtons.map((button) => button.getAttribute("aria-label")),
     ).toEqual([

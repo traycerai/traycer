@@ -34,8 +34,8 @@ vi.mock("sonner", () => ({
   },
 }));
 
-// A null binding would make HostQuitDialog return UNBOUND_STATUS before
-// consulting the mocked status hook.
+// Without a binding HostQuitDialog passes UNBOUND_STATUS to the prompt
+// and skips the mocked status hook.
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {

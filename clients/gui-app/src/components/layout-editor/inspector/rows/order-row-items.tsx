@@ -124,7 +124,7 @@ export function regionRowItem<Id extends RegionId>(
 
 /**
  * Offer a join only from a standalone panel or the end of a stack to an
- * adjacent panel below, within the combined stack cap. Preserve panel order.
+ * adjacent panel below. Preserve panel order.
  */
 export function railPanelOrderItem(
   regionId: RailRegionId,
@@ -153,8 +153,8 @@ export function railPanelOrderItem(
 
 /**
  * Unstack one member or remove the whole stack in one undo step per action.
- * Only the panels move, so the stack has no drag gesture. Dim it when fewer
- * than two members show because the rail then draws no stack.
+ * Only the panels move, so the stack has no drag gesture. Dim the row when
+ * fewer than two members are non-hidden. Auto counts here.
  */
 export function stackOrderItem(
   entryId: string,

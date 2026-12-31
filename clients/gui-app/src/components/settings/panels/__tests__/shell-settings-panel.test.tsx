@@ -1038,9 +1038,9 @@ describe("<ShellSettingsPanel /> capability-probe self-heal", () => {
 });
 
 describe("<ShellSettingsPanel /> env rename survives unmount", () => {
-  // Hold the set across unmount. TanStack drops per-mutate callbacks when
-  // the observer goes away, so both writes must run in one mutationFn.
-  // Holding the delete would miss a rename that never sent it.
+  // Hold the set across unmount. Both writes run in the mutation because
+  // unmount drops per-call callbacks. Holding the delete would miss a
+  // rename that never sent it.
   it("drops the old key when the set is still in flight as the panel unmounts", async () => {
     const cli = new MockTraycerCli();
     cli.shellConfig = {

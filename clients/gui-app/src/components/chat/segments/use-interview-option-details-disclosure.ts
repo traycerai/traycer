@@ -7,9 +7,9 @@ export interface InterviewOptionDetailsDisclosure {
 }
 
 /**
- * Radix tooltips cannot open on touch. Let clicks and taps pin details
- * inline on every device and keep hover for previews. The hook lives here
- * to satisfy `react-refresh/only-export-components`.
+ * Radix skips hover previews for touch pointers. Use the same click
+ * handler to pin details inline for clicks and taps. The hook lives
+ * here to satisfy `react-refresh/only-export-components`.
  */
 export function useInterviewOptionDetailsDisclosure(): InterviewOptionDetailsDisclosure {
   const regionId = useId();

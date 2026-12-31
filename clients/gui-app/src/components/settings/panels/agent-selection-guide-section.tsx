@@ -393,7 +393,7 @@ function AgentsGuideEditor(props: {
 
   const isAtDefault = state.value === generatedDefaultContent;
   const isDirty = state.value !== state.savedContent;
-  // A failed save can leave edits dirty indefinitely. Stop the spinner.
+  // Show an error if edits stay dirty after a failed save or reset.
   const hasError = state.saveError && isDirty;
   const isSaving =
     !hasError && (state.saveInFlight || state.resetInFlight || isDirty);

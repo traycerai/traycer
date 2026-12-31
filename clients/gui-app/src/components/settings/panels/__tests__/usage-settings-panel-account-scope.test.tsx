@@ -211,8 +211,8 @@ describe("<UsageSettingsPanel /> account-group scoping", () => {
   });
 
   it("reads account usage from the serving computer even when the sidebar pick is offline", async () => {
-    // Account usage defaults to all computers. A stale sidebar selection
-    // must not block the dashboard.
+    // Cloud usage defaults to all computers. A stale sidebar selection
+    // must not block the account dashboard.
     recordNegotiatedHostMethods(ACTIVE_HOST_ID, ["host.usage.summary"]);
     renderPanel();
 

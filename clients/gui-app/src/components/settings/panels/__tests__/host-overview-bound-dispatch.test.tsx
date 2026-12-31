@@ -360,7 +360,7 @@ describe("HostOverviewPanel — a RECOVERABLE region retirement does not spend t
     vi.spyOn(latchStoreModule, "newOverviewIncarnation").mockReturnValue(
       FIXED_INCARNATION,
     );
-    // This page dispatched a1 and observed the host publish it.
+    // Seed the latch as if this page dispatched a1 and saw it published.
     useHostServiceWriteLatchStore.getState().armUpdateDispatch("host-a", {
       attemptId: "a1",
       incarnation: FIXED_INCARNATION,

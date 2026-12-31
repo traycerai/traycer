@@ -6,7 +6,7 @@ interface AccentDotProps {
   readonly profileId: string;
   readonly accentColor: string | null;
   readonly label: string | null;
-  /** The corner variant needs a relatively positioned parent icon. */
+  /** The corner variant sits at the bottom right of the icon wrapper. */
   readonly variant: "corner" | "inline";
   readonly size: "compact" | "default";
   readonly className: string | undefined;

@@ -304,7 +304,7 @@ export interface ChatLowerInteractionSurfacesProps {
   /** A Codex chat's goal (`chat.subscribe@1.67`), `null` when it has none. */
   readonly codexGoal: CodexGoal | null;
   readonly restoreContext: ChatRestoreContextValue;
-  /** Frame fallback state for composer banners; matches the retry row's. */
+  /** The composer shares the pending fallback with the retry row. */
   readonly providerFallback: ChatProviderFallbackState;
   readonly backgroundItems: ReadonlyArray<BackgroundItem> | undefined;
   readonly backgroundStopPendingTaskIds: ReadonlySet<string>;
@@ -437,7 +437,7 @@ export interface ChatLowerTurnState {
    * can steer at all, keeping a new renderer from steering a <=1.4 host.
    */
   readonly steerProtocolSupported: boolean;
-  /** Offer Auto with chat.subscribe@1.12+ (`null` until negotiated). */
+  /** Auto support on chat.subscribe (1.13 or later in v1), null if unknown. */
   readonly autoPermissionModeProtocolSupported: boolean | null;
   readonly ultracodeProtocolSupported: boolean;
   /** Own live stream's draft-blob bridge capability. */
@@ -856,8 +856,9 @@ const ChatLowerInteractionSurfacesBody = memo(
       hostId: sessionHostId,
     });
     const heldManagedCommandCount = heldManagedCommands.length;
-    // The folded Background pill must signal failures even when the
-    // failed shell has left the running list.
+    // Read all commands for the folded Background pill. Once no shell is
+    // active, the running list can't show if the latest known status was
+    // a failure.
     const managedCommands = useManagedCommandsForChat(
       props.epicId,
       props.chatId,

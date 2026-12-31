@@ -5,10 +5,10 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
  * The host currently serving the canvas: the Epic SESSION's host, falling back
  * to the window's effective host where there is no session.
  *
- * EpicSessionProvider keeps the previous handle rendered while a window
- * switches hosts and after a failed switch. Only the tile subtree goes
- * inert. Using the window host could send subscriptions to the wrong
- * machine or bind a tile to it for life.
+ * The session can keep showing the previous host during a switch or
+ * after a failure. Even when the tiles are read-only, other surfaces
+ * can send subscriptions to the wrong machine or bind a tile to the
+ * wrong host for life if they use the window host.
  *
  * The fallback is NOT a fail-open. `useEpicSessionHostId()` reads a context, so
  * `null` means "no surrounding Epic session" - a Markdown reference rendered

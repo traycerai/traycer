@@ -36,9 +36,9 @@ import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
  * other "nothing to show for this host" case - a normal host-capability
  * gap, not an error.
  *
- * Usage belongs under Account. The dashboard defaults to all hosts for
- * the selected owner. Keep its filter separate from the sidebar picker
- * so the two never compete.
+ * Usage belongs under Account. Cloud usage defaults to all hosts for the
+ * selected owner. Keep its filter separate from the sidebar picker so
+ * the two never compete.
  *
  * Account reads use the serving peer independently of the sidebar picker.
  * A team computer can read an attached task, but its credential cannot

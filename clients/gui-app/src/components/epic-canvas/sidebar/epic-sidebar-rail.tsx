@@ -396,8 +396,8 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
       ? railPanelDropPreview.position
       : null;
 
-  // A hidden active panel lights its fallback. Clicking the lit icon must
-  // toggle the column even when activePanelId names a different panel.
+  // Compare with the displayed panel so clicking its icon toggles the
+  // column even when the active panel is hidden and a fallback is shown.
   const handleClick = useCallback(
     (panelId: RailPanelId) => {
       if (panelId === displayedPanelId) {
@@ -409,9 +409,9 @@ function EpicLeftPanelRailContent(props: EpicLeftPanelRailContentProps) {
     [displayedPanelId, setActivePanelIdAndExpand, tabId, toggleMainCollapsed],
   );
 
-  // Any displayed member lights the stack. Toggle the column without
-  // changing section expansion. Prefer an open member when switching to
-  // the stack, falling back to the first if all are collapsed.
+  // Clicking a stack with the displayed member toggles the column without
+  // changing section expansion. For another stack, prefer an open member
+  // or use the first if all are collapsed.
   const handleGroupClick = useCallback(
     (members: ReadonlyArray<RailPanelId>) => {
       if (members.some((member) => member === displayedPanelId)) {

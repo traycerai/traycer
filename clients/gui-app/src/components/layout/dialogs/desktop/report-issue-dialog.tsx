@@ -488,8 +488,8 @@ export function ReportIssueDialog(
   const [previewDraft, setPreviewDraft] =
     useState<DesktopSupportBuildPublicDraftResult | null>(null);
   const [previewTitle, setPreviewTitle] = useState("");
-  // Back must return to the originating screen. A preview from capture
-  // can follow a failed, queued or unconfirmed private submission.
+  // Return to the screen that opened the preview. Going straight to
+  // confirmation could imply a private send that never happened.
   const [previewOrigin, setPreviewOrigin] = useState<"capture" | "confirmed">(
     "capture",
   );
@@ -673,7 +673,8 @@ export function ReportIssueDialog(
     submitErrorRef.current?.focus();
   }, [showsHonestBanner]);
 
-  // Every GitHub handoff requires a preview for consent to public exposure.
+  // Preview this report before opening a public draft on GitHub so
+  // the user can check what would be shared.
   const buildDraftMutation = useMutation({
     mutationKey: runnerMutationKeys.supportBuildPublicDraft(),
     mutationFn: async (): Promise<DesktopSupportBuildPublicDraftResult> => {

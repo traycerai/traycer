@@ -2081,7 +2081,8 @@ describe("<TabStrip />", () => {
 
   it("separates a split group from the next strip item like any other tab", async () => {
     // A split group is one strip item, so the separator rule ("hairline unless
-    // this item or the next one is active") also applies at group boundaries.
+    // this item or the next one is active") applies between this group and
+    // the plain tab after it. Adjacent split groups always keep the line.
     const tabD = epicFixture(4);
     const tabE = epicFixture(5);
     for (const epic of [EPIC_A, EPIC_B, EPIC_C, tabD, tabE]) {

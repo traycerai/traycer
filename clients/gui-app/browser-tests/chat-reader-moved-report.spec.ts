@@ -154,7 +154,8 @@ async function pointAtTranscript(page: Page): Promise<void> {
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
 }
 
-// Wait until the host records the covering request, still unanswered.
+// Hold new ranges before requesting the ordinal, then wait for a logged
+// request whose bounds bracket it. The log also contains earlier requests.
 async function holdRangeAt(page: Page, ordinal: number): Promise<void> {
   await callProbe(page, "holdRanges", []);
   await callProbe(page, "holdOrdinal", [ordinal]);

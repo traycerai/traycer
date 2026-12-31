@@ -124,8 +124,8 @@ function useHtmlScrollRestore(options: {
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
   const onScreen = paneVisible && tabSelected;
-  // Restore a background reload on show. For the same document, restore
-  // only if Chromium reset the scroll to zero.
+  // Restore a background reload on show. For the same document, restore only at
+  // zero scroll in case Chromium lost the position while hidden.
   const restoredPageRef = useRef<ProvenPage | null>(null);
   const wasOnScreenRef = useRef(onScreen);
   const restoreScroll = useEffectEvent((onlyIfAtTop: boolean) => {
@@ -437,8 +437,8 @@ interface ReadingPlace {
   readonly scale: number;
 }
 
-// Keep reading positions across version changes and phone tab switches.
-// Phones mount only the visible tile.
+// Remember the reading position across phone tab switches and version changes
+// when the entry still matches and the page still exists.
 const placesByArtifact = new Map<string, () => ReadingPlace>();
 
 function openingPlace(

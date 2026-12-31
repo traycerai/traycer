@@ -288,8 +288,8 @@ export function useRenameCanvasTabCommit(
       ) {
         return false;
       }
-      // The overlay gives immediate feedback even for registry-backed
-      // chats without a doc row.
+      // When the projection matches, show the rename through its overlay.
+      // That also works for registry-backed chats without a doc row.
       // AWAITED: the overlay stamp is minted by the worker's queue now, so the
       // id comes back over the bridge. Everything below reads `requestId`, so
       // it has to be the value rather than the promise - a `Promise<string>`

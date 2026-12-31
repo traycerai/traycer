@@ -84,7 +84,7 @@ export function useChatCloneOffer(props: ChatOfferSource) {
   // The facts the banner's copy varies on (shared-chat support). Ownership:
   // only a POSITIVE mismatch against the signed-in user flips the
   // foreign-owner copy. An unknown owner or identity keeps the own-chat
-  // wording. Team sandbox chats name the sandbox.
+  // wording. Team ownership alone doesn't identify a sandbox.
   const { ownedByViewer, environmentOwned } = useChatOwnerCopyFacts(
     sourceOwnerUserId,
     props.sourceHostId,

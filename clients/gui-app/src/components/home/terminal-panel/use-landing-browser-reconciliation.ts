@@ -24,8 +24,8 @@ export const INDEPENDENT_BROWSER_SCOPE: HostResourceScope = {
 };
 
 // The coordinator already streams browser inventory for this device.
-// Wait for inventoryReady or a reconnect's temporary empty list would
-// drop every browser tab. Honor pending kills and preserve manual titles.
+// Wait for inventoryReady or a reconnect's empty list could drop this
+// host's browser tabs. Honor pending kills and preserve manual titles.
 export function useLandingBrowserReconciliation(args: {
   readonly hostId: string;
   readonly sessions: BrowserSessionsState;

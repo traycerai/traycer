@@ -7,7 +7,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  * The runtime binding a host-scoped panel re-provides so every hook beneath it
  * targets the host the page is SHOWING rather than a spine that names none.
  *
- * Two surfaces handle binding separately.
+ * Examples of surfaces that bind separately include the following.
  *
  *   - `agent-selection-guide-section.tsx` re-provides on `ready` ONLY, with no
  *     `following` arm. A deliberate narrowing, not an oversight: its gate holds

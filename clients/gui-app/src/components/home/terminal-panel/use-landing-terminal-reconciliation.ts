@@ -118,7 +118,7 @@ interface LandingTerminalReconciliationArgs {
     variables: LandingTerminalKillVariables,
   ) => Promise<unknown>;
   readonly onReconciled: (context: LandingTerminalHostContext) => void;
-  /** Reports list failures on any host and rejected capable-host passes. */
+  /** Reports current list failures and rejected capable-host passes. */
   readonly onError: () => void;
   /**
    * Runs after a reconciliation generation has fully applied (store updated,

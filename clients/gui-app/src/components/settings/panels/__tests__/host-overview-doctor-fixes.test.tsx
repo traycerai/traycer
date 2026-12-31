@@ -182,7 +182,7 @@ const SERVICE_NOT_REGISTERED: HostDoctorIssue = {
   details: null,
 };
 
-// HostRestartSessions needs a directory even when there are no entries.
+// Give the bound session list an empty directory with an inert subscription.
 function bindingWith(hostClient: unknown): HostBindingMock {
   return {
     hostClient,

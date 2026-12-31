@@ -1,7 +1,7 @@
 /**
- * Reconcile attempted hashes with the live draft before sending. An image added
- * while another resolves also needs its bytes. See draft-image-inlining.test.ts
- * for synchronous commit.
+ * Recheck required hashes against those already attempted before sending.
+ * A hash added during another read might still need resolution. See
+ * draft-image-inlining.test.ts for synchronous commit.
  */
 import "../../../../../__tests__/test-browser-apis";
 import { act, renderHook, waitFor } from "@testing-library/react";

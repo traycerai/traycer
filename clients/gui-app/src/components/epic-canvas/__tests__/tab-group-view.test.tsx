@@ -2602,7 +2602,8 @@ describe("<TabGroupView />", () => {
   });
 
   it("falls back to the first tab when pane.activeTabId is null (resolveActivePaneTab wiring)", async () => {
-    // Keep-alive leaves unvisited tabs unmounted.
+    // The first spec tab becomes active. The unvisited second spec stays
+    // unmounted.
     const tabs = [specTab(1), specTab(2)];
     seedCanvas(tabs, null);
     const { container } = render(groupView(tabs, null, true));
@@ -2841,8 +2842,8 @@ describe("<TabGroupView /> stable tile surface host routing", () => {
     });
 
     expect(snapshots.length).toBeGreaterThan(0);
-    // Only the first post-trigger layout snapshot distinguishes the
-    // synchronous report from a passive effect that has yet to run.
+    // The probe runs after TabGroupView's layout effect in the same commit.
+    // Check its first snapshot before a passive report could catch up.
     expect(snapshots[0].deleted).toBe(true);
     expect(snapshots[0].member).toBe(false);
     expect(snapshots[0].inline).toBe(true);

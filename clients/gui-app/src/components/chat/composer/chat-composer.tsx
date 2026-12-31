@@ -1283,9 +1283,9 @@ function ChatComposerImpl(
       sendDisabled,
       sendDisabledHint,
     });
-  // The return banner outranks the advisory and includes its wording.
-  // Suppress both copies of the advisory when a settled routing card
-  // already offers this account's switch outside the live banner chain.
+  // The return banner outranks the advisory and includes its wording for
+  // the same provider and profile. Suppress both copies of the advisory
+  // when a settled routing card already offers this account's switch.
   const rateLimitAdvisory = useComposerRateLimitAdvisory({
     epicId: currentEpicId,
     chatId: taskId,

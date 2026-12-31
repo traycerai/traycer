@@ -2914,8 +2914,7 @@ function readerGestureMayMove(
  * without reaching the end, so checking movement against an old offset
  * cannot establish follow. Check fresh edge geometry instead.
  *
- * Keep `useSyncExternalStore` snapshots pure. Ref writes could survive
- * an abandoned render.
+ * The app owns bottom-follow through the latch below.
  *
  * - `permissionRef` is the single live follow authority. Native and LegendList
  *   scroll delivery both route through the same fresh DOM geometry observer.

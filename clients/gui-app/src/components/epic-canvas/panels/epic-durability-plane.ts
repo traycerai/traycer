@@ -35,9 +35,9 @@ import type {
  *
  * ## A plane, not a badge
  *
- * The sync dot summarizes severity. Keep the full reading in its status
- * line and announcement so a long outage does not become a permanent
- * banner. Other degraded signals share the same indicator.
+ * The sync dot summarizes severity. Share it with other degraded signals
+ * to avoid a permanent banner. Keep the full reading in the status line
+ * and include it when a warning is announced.
  *
  * What a person has to DO stays an action: the paused-only remedies
  * (Upgrade, Export artifacts) are things to click, and a tooltip is not a

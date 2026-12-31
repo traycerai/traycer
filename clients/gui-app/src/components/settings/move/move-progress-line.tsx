@@ -36,7 +36,7 @@ export type MoveProgress =
       readonly left: number;
     };
 
-/** Omit unknown destinations and counts before the first registered item. */
+/** Omit unknown destinations. Hide the running count while total is zero. */
 export function MoveProgressLine(
   props: OverviewCardLineProps & { readonly progress: MoveProgress },
 ): ReactNode {
@@ -91,7 +91,7 @@ function MoveStoppedLine(
   );
 }
 
-/** Offer `environment.setup.retry` when supported. It applies nothing twice. */
+/** Offer a stopped move another setup attempt if the host supports Retry. */
 export function MoveRetryButton(props: {
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostId: string;

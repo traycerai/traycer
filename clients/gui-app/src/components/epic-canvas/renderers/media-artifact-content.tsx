@@ -79,13 +79,12 @@ const PROBE_DEADLINE_MS = 1_000;
 
 /**
  * Choose once so publication mid-playback doesn't remount the player.
- * Without a bridge the source is cloud. With a bridge, unpublished
- * objects can only play from their host. For published objects,
- * use the cloud remotely to avoid relaying base64 spans under the 30 s
- * unary deadline. Only probe local disk. One byte confirms the mirror is
- * ready. Use the cloud for any other answer, a failed probe, or after
- * {@link PROBE_DEADLINE_MS} because a missing sha can hold the reply
- * for 3 s while the host fetches it.
+ * Without a bridge choose cloud. With a bridge use the host for an
+ * unpublished object. For published objects prefer cloud remotely to
+ * avoid relaying base64 spans under the 30 s unary deadline. Probe only
+ * local disk for one byte. Once access allows the probe, fall back to
+ * cloud on a non-byte answer, failure or {@link PROBE_DEADLINE_MS}.
+ * A missing sha can hold the reply for 3 s during the host fetch.
  */
 function useMediaSource(
   props: {

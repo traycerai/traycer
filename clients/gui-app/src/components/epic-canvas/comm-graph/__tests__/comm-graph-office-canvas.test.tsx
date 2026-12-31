@@ -231,11 +231,10 @@ beforeEach(() => {
 });
 
 /**
- * Use real selectors so a canvas that stops reading the store fails here. Agent
- * nodes carry no status. Events supply awaiting senders and the host indicator
- * can supply attention. For failure, seed an unread notification addressed to
- * the agent on its own host. Avoid terminal.* kinds because the office maps
- * terminal failures to attention.
+ * Use real selectors so a canvas that stops reading the store fails here.
+ * Agent nodes carry no status. Events supply awaiting senders and the host
+ * indicator can supply attention. Seed an unread failure for the agent on
+ * its own host. A terminal failure alone produces no office flag.
  */
 function seedFailure(agentId: string, hostId: string | null): void {
   // Type the row so a bad field reports here instead of against the entire
@@ -1695,10 +1694,9 @@ describe("CommGraphOfficeCanvas", () => {
     });
 
     it("flushes the shifted MANUAL BASELINE on a mode-switch, not the live playback camera, while a baseline write is pending (Finding 28)", () => {
-      // Baseline and live writes share a 150ms timer. Flush synchronously
-      // during that window, as a mode switch would. A pending baseline must
-      // yield the shifted manual framing even while playback owns the live
-      // camera.
+      // Manual gestures and shifts share a 150ms timer. Flush during the
+      // debounce as a mode switch would. Even during playback, the flush
+      // must return the shifted manual framing.
       const onCameraChange = vi.fn();
       const registered: {
         current: (() => CommGraphTileCamera | null) | null;
@@ -2024,8 +2022,8 @@ describe("CommGraphOfficeCanvas", () => {
     });
 
     it("rebases an in-flight drag's origin when a growth shift lands mid-drag (Finding 29)", () => {
-      // Each pointer move recomputes the camera from the drag origin plus the
-      // pointer delta. An unshifted origin would undo compensation on the next
+      // During a drag the matching pointer moves the camera relative to the
+      // drag origin. An unshifted origin would undo compensation on the next
       // move. Calibrate the world shift first.
       const calibrateShift = (): { readonly x: number; readonly y: number } => {
         const { step: calibrateStep } = installCanvas();
@@ -3530,9 +3528,8 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("flushes an in-flight persistOnArrival pan's DESTINATION when leaving Office mid-pan, not the pre-pan framing", async () => {
-    // A Find pan persists only on arrival. Until then there is no debounce to
-    // flush, so a mode switch must read the destination directly from the
-    // active pan.
+    // Find schedules its save on arrival. A mode switch mid-pan must flush
+    // the destination directly because no timer yet represents this aim.
     const { step } = installCanvas();
     const locateSpy = vi.spyOn(OfficeScene.prototype, "locate");
     const registered: {
@@ -4335,9 +4332,9 @@ const OFFICE_SPRITE_READER: CallGeometryReader = (call) => {
 };
 
 /**
- * Classify every renderer method here, in {@link COORDINATE_FREE_METHODS} or in
- * {@link TRANSFORM_AFFECTING_METHODS}. Reject unknown methods so unmodeled
- * positions cannot pass as calls with no geometry.
+ * Classify recorded methods here, in {@link COORDINATE_FREE_METHODS} or
+ * in {@link TRANSFORM_AFFECTING_METHODS}. Reject unknown methods so
+ * unmodeled positions cannot pass as calls with no geometry.
  */
 const CALL_GEOMETRY_READERS: ReadonlyMap<string, CallGeometryReader> = new Map([
   ["clearRect", RECT_READER],
@@ -5537,9 +5534,9 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     calls.length = 0;
     flushRaf(2);
 
-    // LOD 2 names everyone, isolating fit. The 32px seat fits Alpha but neither
-    // the 72px full name nor a six-character prefix plus ellipsis. The walker
-    // has no seat limit.
+    // LOD 2 removes the selection guard, isolating fit. The 32px seat fits
+    // Alpha but neither the 72px full name nor six characters plus an
+    // ellipsis. The walker has no seat limit.
     const painted = paintedText();
     expect(painted).toContain("Alpha Walker");
     expect(painted).toContain("Alpha");
@@ -5552,9 +5549,9 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
   };
 
   it("fixup 8: a name that cannot clear the six-character clip floor lands on initials, not a shorter clip", () => {
-    // At zoom 2.5 everyone is named (LOD 2) and one tile allows 40px. Each
-    // untracked glyph costs 6px. The 114px name and 66px first word miss. Six
-    // kept characters plus an ellipsis cost 42px. Five would fit but violate
+    // At zoom 2.5 the seat allows 40px. At 6px per glyph the scene's
+    // 14-character label costs 84px and its first word costs 66px. Six
+    // characters plus an ellipsis cost 42px. Five would fit but violate
     // the minimum, leaving BQ at 12px.
     const seat = seatAt({ seatId: "h/0/floor-seat", col: 2, row: 2, width: 1 });
     const layout: OfficeLayout = {
@@ -5722,8 +5719,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
       .map((call) => call.args[0])
       .filter((text): text is string => typeof text === "string");
     expect(plateTexts).toHaveLength(2);
-    // HQ ranks the five hottest agents. Ordinary boards report activity
-    // buckets.
+    // At this width HQ can name the five hottest agents while the ordinary
+    // board reports activity counts. Narrower boards can both show counts.
     expect(plateTexts[0]).not.toBe(plateTexts[1]);
   });
 
@@ -6849,8 +6846,8 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     });
 
     /**
-     * Modified wheel zoom mutates the camera synchronously. Cross both LOD
-     * thresholds to check for restarts without waiting for a debounce.
+     * Ctrl-wheel changes zoom synchronously. Cross both LOD thresholds to
+     * check for restarts without waiting for a debounce.
      */
     it("a zoom does not restart the loop", () => {
       renderLoop({});
@@ -7069,12 +7066,10 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     });
 
     /**
-     * Contrast changes the real theme revision while resolvedTheme stays light.
-     * The static layer key changes inside the existing loop. On the next draw,
-     * sync privately releases chunks and hold bakes a replacement. The public
-     * release spy only sees cleanup. Expect one extra getContext on a detached
-     * canvas and no new connected context to distinguish a rebuild from a loop
-     * restart.
+     * Contrast changes the theme revision while resolvedTheme stays light.
+     * The next draw replaces the static layer's chunks inside the same loop.
+     * The release spy sees cleanup or lost eligibility, not chunk replacement.
+     * Expect one extra detached canvas context and no new connected context.
      */
     it("a custom-theme change rebuilds the layer exactly once and leaves the loop alone", () => {
       renderLoop({});
@@ -7334,8 +7329,8 @@ describe("CommGraphOfficeCanvas fixup 2 - real Towers semantic zoom", () => {
     setIntersecting(true);
     flushRaf(4);
     const names = new Set(realAgentNameCalls().map((call) => call.args[0]));
-    // Only Orchestrator exceeds the 64px desk. Its 72px name clips to
-    // Orchestra… before the 14-character cap.
+    // Orchestrator fits under the 14-character scene cap. Only its 72px
+    // name exceeds the 64px desk here, so seat fitting clips it to Orchestra…
     expect(names.has(REVIEWER.name)).toBe(true);
     expect(names.has(HOST_B_LEAD.name)).toBe(true);
     expect(names.has(HOST_B_MEMBER.name)).toBe(true);
@@ -7922,10 +7917,10 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
   }
 
   /**
-   * Clear calls before sampling one frame. Pair each MEDBAY plate only with
-   * subsequent blits until the next plate, using each call’s own transform.
-   * Picking the last of each independently could mix drawings. Assign in the
-   * loop so TypeScript sees the writes when narrowing after the null check.
+   * A sample can span several frames. Pair the last MEDBAY plate with
+   * its following siren blit using each call's transform. Taking the last
+   * of each independently could mix drawings. Assign in the loop so
+   * TypeScript can narrow the result after the null check.
    */
   function captureChromeSiren(frame: ReadonlyArray<RecordedCall>): SirenPair {
     let lastRect: PlacedPlate | null = null;
@@ -8248,11 +8243,11 @@ describe("CommGraphOfficeCanvas - Mission control ward beacon", () => {
 });
 
 /**
- * Compare all painted text together, including outlines. Separate checks miss
- * collisions between channels, such as a tag crossing a board or a civic plate
- * covering a floor sign. Reading the frame also catches future labels that
- * bypass {@link OfficeLabelSpace}. Keep the whole grid even when only some view
- * and zoom combinations force a collision.
+ * Check the last fillText in each block, including padding or halo.
+ * Comparing channels together covers the census's seven collision pairs,
+ * including tags crossing boards and civic plates covering floor signs.
+ * Keep the whole grid even when only some views and zooms force collisions.
+ * This also checks new labels drawn the same way outside OfficeLabelSpace.
  */
 describe("CommGraphOfficeCanvas - one occupancy set for every label on the floor", () => {
   let rafQueue: Array<{
@@ -8412,9 +8407,9 @@ describe("CommGraphOfficeCanvas - one occupancy set for every label on the floor
         flushRaf(4);
 
         const boxes = everyReadingFrom(replayFillText(calls));
-        // Require enough readings and at least one bold plate so empty or
-        // tag-only frames cannot pass. Building has one fewer civic plate
-        // because it lacks the waiting room.
+        // Require enough readings and a bold plate so empty or tag-only frames
+        // cannot pass. Allow one fewer reading for Building because its plaza
+        // has no waiting room.
         const minimumReadings = viewName === "building" ? 2 : 3;
         expect(boxes.length).toBeGreaterThan(minimumReadings);
         expect(

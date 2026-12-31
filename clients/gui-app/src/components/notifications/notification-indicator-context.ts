@@ -202,8 +202,8 @@ const NO_LOCAL_FAILURES: UnreadLocalFailures = {
 };
 
 /**
- * Select only the host's unreadDone flag under originHostId. App-local
- * notices cannot establish an unread bot reply.
+ * Check unread replies under originHostId using the highlighting preference.
+ * App-local notices cannot establish an unread bot reply.
  */
 export function useUnreadReply(
   entity: HostNotificationsEntityRef,
@@ -225,7 +225,8 @@ export function useUnreadReply(
 }
 
 /**
- * Select host-only unreadDone by chatFailureKey and reuse equal maps.
+ * Map chatFailureKey to highlighted unread replies from the host.
+ * Reuse the previous map when the results match.
  */
 export function useChatUnreadReplies(
   entities: ReadonlyArray<ChatFailureEntity>,

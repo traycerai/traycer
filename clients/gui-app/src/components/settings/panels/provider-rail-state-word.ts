@@ -5,14 +5,15 @@ import {
 } from "@/lib/providers/provider-ambient-auth";
 
 /**
- * Use the first matching providers.list state.
+ * The first match wins. `off`, managed profile count, `key` and `signed out`
+ * take precedence in that order over these terminal login states.
  * - `local sign-in`: the terminal login is signed in, which works on this
  *   computer only. A login the tool reports as `configured` (Codex's saved
  *   login, which it does not check until a run) counts, as the Profiles
  *   card's local sign-in row reads it. Not for Traycer, whose sign-in is the
  *   person's account.
  * - `not checked`: a terminal login probe settled without a verdict.
- *   The Profiles card offers Retry. With no answer yet, keep the rail blank.
+ *   Leave the subtitle blank while it runs if no earlier state applies.
  */
 export function providerRailStateWord(state: ProviderCliState): string | null {
   if (!state.enabled) return "off";

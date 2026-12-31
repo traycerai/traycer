@@ -475,9 +475,9 @@ function setOfficeCanvasSize(size: { width: number; height: number }): void {
   fireEvent(window, new Event("resize"));
 }
 
-// Allow room at Floor zoom (0.7) for three agents on A and one on B.
-// Recheck the margin if the floor plan grows. Keep both hosts for the
-// readiness checks and partial snapshots.
+// Leave room at zoom 0.7 for three agents on A and one on B. Recheck
+// the margin if the floor plan grows. The readiness checks expect both
+// host entries from the same relay.
 const OFFICE_CANVAS = { width: 1040, height: 1000 };
 
 // Office uses officeCamera. Top-level x/y/zoom belong to Graph.
@@ -812,8 +812,8 @@ function installCanvas(): { readonly step: () => void } {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
     () => context,
   );
-  // A frame may run before resize. Give it the same box as the later
-  // setOfficeCanvasSize call so timing cannot change the initial framing.
+  // Before setOfficeCanvasSize fires resize, a frame can read this box.
+  // Match the later dimensions so both measurements agree.
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     () => new DOMRect(0, 0, OFFICE_CANVAS.width, OFFICE_CANVAS.height),
   );

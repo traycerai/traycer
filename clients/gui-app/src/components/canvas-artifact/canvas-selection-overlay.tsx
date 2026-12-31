@@ -484,8 +484,8 @@ export function CanvasSelectionOverlay(props: {
         selection={selection}
         box={box}
         frame={frame}
-        // Presses on the replacement surface must preserve the hidden bar’s
-        // state.
+        // Keep the concealed bar mounted during draft presses so it
+        // remembers which chat received the annotation.
         hideAction={
           Boolean(props.hideAction) || (pointerDown && !props.concealAction)
         }

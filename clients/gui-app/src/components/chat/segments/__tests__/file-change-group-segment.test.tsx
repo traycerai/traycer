@@ -57,7 +57,8 @@ vi.mock("@/components/diff/diff-content-primitive", () => ({
 
 // The inline diff lazy-fetches before/after by hash; stub the query so the
 // expanded diff renders synchronously without a HostRuntimeProvider.
-// Snapshot blobs live on the tab's host. The mocked query needs no client.
+// The diff query uses the tab's host client. A stub suffices here
+// because the query itself is mocked.
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));

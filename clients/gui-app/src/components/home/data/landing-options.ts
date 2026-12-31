@@ -453,8 +453,8 @@ export function catalogSupportedPermissionModes(
  * What the `auto` row says when the user is mid-turn and about to switch INTO
  * it.
  *
- * `handleComposerSettingsChange` forwards `activePermissionModeUpdate`
- * immediately during a run. The host updates the active mode on arrival.
+ * During a run, `handleComposerSettingsChange` forwards a permission mode
+ * change immediately so the host can apply it to the active execution.
  *
  * **The fact it is pinned to is `handleActivePermissionModeUpdate` in the
  * host's `chat-session-manager.ts`:** a flip into `auto` mid-turn binds

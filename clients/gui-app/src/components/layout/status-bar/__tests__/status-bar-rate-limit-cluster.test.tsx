@@ -999,9 +999,9 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
       window.localStorage.clear();
       renderCluster({});
 
-      // Until settlement there is no stamp. Ephemeral reads coalesce, but a
-      // second HTTP refetch cancels and restarts the first, so reserve the
-      // account throughout the request.
+      // Until settlement there is no stamp. Two forced ephemeral reads for
+      // the same account can coalesce. Reserve the account so a second HTTP
+      // refetch cannot cancel and restart the first.
       const segment = screen.getByTestId(
         "status-bar-provider-segment-openrouter",
       );

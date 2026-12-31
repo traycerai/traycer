@@ -365,8 +365,8 @@ function notificationsSubtitle(
 }
 
 /**
- * The caller controls sizing via `shellRef` and `shellStyle` so content
- * changes cannot disturb the frozen dimensions of an open popover.
+ * Let the caller size the shell via `shellRef` and `shellStyle` so a
+ * content update won't resize the open notification center.
  */
 export function NotificationsPopover(
   props: NotificationsPopoverProps,

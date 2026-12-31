@@ -222,7 +222,7 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
   //   write labels. Fresh drafts against a stale question list mislabels the
   //   stored row exactly as the submit path would.
   //
-  // The timer deliberately captures two values. `safeIndex` and
+  // Read all four through the ref at fire time. `safeIndex` and
   // `optionIndex` are the page and option this timer was ARMED on, and the
   // guards below exist to compare them against canonical state.
   const latestFireTimeRef = useRef<InterviewAdvanceInputs | null>(null);

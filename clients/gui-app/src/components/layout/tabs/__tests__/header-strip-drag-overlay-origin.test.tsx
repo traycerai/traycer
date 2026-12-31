@@ -340,8 +340,8 @@ describe("strip drag overlay origin: split frame vs grabbed member", () => {
     });
     moveTo(drag, 120, 306); // +10px down
     expect(renderedOverlayPosition()).toEqual({ top: 252, left: 8 });
-    // Repeat the target to detect remeasurement. dnd-kit updates
-    // active.rect.current.initial on each layout effect.
+    // Repeat the target to catch drift if the modifier uses the moving
+    // source rect instead of the origin captured at drag start.
     moveTo(drag, 120, 306);
     expect(renderedOverlayPosition()).toEqual({ top: 252, left: 8 });
     releaseAt(drag, 120, 306);

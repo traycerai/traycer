@@ -180,9 +180,9 @@ export function HeaderTabVisual(props: HeaderTabVisualProps) {
 
 /**
  * The sample workspace tab marks layout editing. layout-editor.css uses
- * :has([data-layout-session-tab]) to exempt it from strip dimming, even
- * when the marker itself has display: none. It draws a bottom cap at rest.
- * TabChrome fills the active tab instead.
+ * :has([data-layout-session-tab]) to exempt it from strip dimming even
+ * when the mark is hidden. TabChrome normally fills the active tab.
+ * Forced colours keep a visible mark on the active tab too.
  */
 function SessionTabMark(props: {
   readonly color: string;

@@ -211,7 +211,7 @@ function TerminalPreview() {
   );
 }
 
-// Use the theme foreground for the cursor preview.
+// Preview shape and blink in the theme foreground without starting xterm.
 const PREVIEW_CURSOR_SHAPE_CLASS: Record<TerminalCursorStyle, string> = {
   block: "inset-0",
   bar: "top-0 bottom-0 left-0 w-[2px]",

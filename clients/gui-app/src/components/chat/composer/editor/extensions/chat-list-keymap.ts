@@ -60,11 +60,9 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
         }
         if (handlePickerEnter(pickerStore)) return true;
         if (handleOpeningCodeFence(editor)) return true;
-        // On a phone the return key is the only way to break a line — there
-        // is no Shift to chord with — so Enter writes a newline and only the
-        // send button submits. Check the layout on every keypress since the
-        // keymap is built once at editor creation and must not go stale
-        // across resizes.
+        // On a phone, plain Enter breaks the line so the soft keyboard
+        // needs no Shift key. Check the layout here so the keymap built
+        // at editor creation still works after a resize.
         if (enterInsertsNewline()) {
           return insertSoftNewline(editor);
         }

@@ -7,9 +7,8 @@ import { fixture } from "./support/fixtures.ts";
 // The viewers render into shadow roots, fit their pages to the tile's width,
 // scroll to a page by pixel arithmetic, and paint find-in-document matches
 // through the CSS Custom Highlight registry - a single page-wide namespace two
-// viewers can collide in. Fit-to-width, a 16px page gutter, where a select-all
-// range is allowed to reach and whose highlights survive whose search are all
-// layout, selection and painting behaviours jsdom has none of.
+// viewers can collide in. Use Chrome to check fit, the 16px page gutter,
+// selection within a shadow root and highlights across both viewers.
 
 type TileId = "alpha" | "beta";
 

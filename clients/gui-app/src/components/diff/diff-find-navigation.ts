@@ -121,7 +121,7 @@ function findDiffUnitElements(
 ): ReadonlyArray<HTMLElement> {
   if (unit.kind === "file") {
     // querySelectorAll excludes the root. Without a matching descendant,
-    // the caller can still scroll to the file without painting a highlight.
+    // a file match can still scroll to the top without a highlight.
     return queryElementsByDataAttribute({
       root: scrollContainer,
       attributeName: "data-diff-find-file",

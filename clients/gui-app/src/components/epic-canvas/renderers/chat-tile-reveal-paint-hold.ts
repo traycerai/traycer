@@ -5,8 +5,8 @@ import { appLogger } from "@/lib/logger";
 import type { SurfaceReveal } from "@/stores/chats/surface-view-store";
 
 /**
- * Paint even mid-layout at the first frame past the cap to avoid a blank
- * tile. Reaching the cap indicates a missing whenLaidOut signal.
+ * Release the hold on the first frame at or past the cap to avoid a blank
+ * tile if whenLaidOut has not yet answered.
  */
 export const REVEAL_PAINT_HOLD_CAP_MS = 250;
 

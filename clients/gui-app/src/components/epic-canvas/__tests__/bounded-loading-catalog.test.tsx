@@ -17,10 +17,9 @@ import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/s
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
 /**
- * At the host startup deadline, replace the starting banner with an
- * unreachable banner offering editors Change host. The body can keep waiting.
- * A disabled query can remain pending without fetching, so pending alone
- * cannot justify keeping a spinner on screen.
+ * At the host startup deadline, the banner here offers Change host
+ * while the body keeps waiting. A disabled query can remain pending
+ * without fetching, so pending alone cannot justify a spinner.
  */
 
 vi.mock(

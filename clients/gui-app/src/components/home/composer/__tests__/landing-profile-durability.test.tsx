@@ -31,7 +31,8 @@ import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/pro
 /**
  * Landing-surface durability for the rate-limit switch banner.
  *
- * Exercise the banner with a null host and no affected chats.
+ * The landing banner has a null runTargetHostId and zero affected chats.
+ * The chat fixture uses one affected chat.
  *
  * Fakes only the host providers-list transport and usage presentation
  * (external boundary / nondeterministic gauges). Does not mock the prompt

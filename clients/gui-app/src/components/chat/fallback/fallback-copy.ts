@@ -24,8 +24,9 @@ import { chatNoun } from "@/lib/display-title";
  * the error and leaves the queue paused, so "Cancel" would read as a no-op
  * undo of something that has not happened yet.
  *
- * Use real buttons with one filled primary per card and outlined alternatives.
- * No links or ghost captions. Routing settings open from the gear.
+ * Use real buttons. Fill the primary action when present and outline the
+ * alternatives. Keep actions out of links and ghost captions. Use the
+ * gear for routing settings.
  */
 
 /**
@@ -58,8 +59,8 @@ export const SWITCH_NOW_LABEL = "Switch now";
  */
 export const CHOOSE_ANOTHER_MODEL_LABEL = "Choose another model…";
 /**
- * A failed turn has no action in progress, so the picker trigger names
- * an action without "instead" or "another".
+ * The failed-turn picker offers a switch directly, so its label needs
+ * neither "instead" nor "another".
  */
 export const SWITCH_LABEL = "Switch to…";
 export const SIGN_IN_INSTEAD_LABEL = "Sign in instead";
@@ -196,12 +197,11 @@ const NO_VERIFIED_RESET_TEXT =
   "The provider hasn't said when this limit resets, so there's nothing to wait for.";
 
 /**
- * Only `beyond_cap` warrants a standing explanation because the user can
- * raise the cap. A standing no-reset claim could contradict a wait receipt.
- * Trust the host disposition. `failure.resetsAt` alone cannot establish
- * the cap, which the client never receives. Name the setting and show a
- * verified time when available. Keep the switch exhaustive so new cases
- * fail compilation.
+ * Explain only beyond_cap here because the user can raise the cap.
+ * A standing no-reset claim could contradict a wait receipt. Trust the
+ * host disposition since the reset time alone cannot establish the cap.
+ * Show a verified time when available. Keep the switch exhaustive so new
+ * cases fail compilation.
  */
 export function describeWaitDisposition(
   disposition: FallbackWaitDisposition,
@@ -212,18 +212,18 @@ export function describeWaitDisposition(
       // The Wait button explains availability.
       return null;
     case "checking":
-      // There is no action to take while the host checks.
+      // There is no Wait action to explain while the host checks.
       return null;
     case "no_verified_reset":
       return null;
     case "beyond_cap":
-      // Name the setting so the user can find the cap in Model routing.
+      // Explain that the reset exceeds the configured wait.
       return resetsAtLabel === null
         ? "This limit resets later than Traycer is set to wait."
         : `This limit resets at ${resetsAtLabel} — longer than Traycer is set to wait.`;
     case "attempt_unavailable":
-      // The host withheld the replay envelope. We know no cause or remedy
-      // and the user saw no Wait control here.
+      // An owed answer can also block waiting. The disposition gives no
+      // specific cause or remedy to show here.
       return null;
   }
 }
@@ -278,8 +278,8 @@ export function describeFallbackOutcome(
 }
 
 /**
- * `none` leaves just the sentence. Named subsets exclude a refused wait.
- * Keep `all` when pressing again can work.
+ * `none` hides the actions and can leave a sentence. Named subsets exclude
+ * a refused wait. Keep `all` when pressing again can work.
  */
 export type RefusalRemainingActions =
   | "none"

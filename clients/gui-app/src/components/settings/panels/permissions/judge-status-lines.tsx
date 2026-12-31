@@ -255,8 +255,8 @@ export function PendingSwitchLine(props: {
 }
 
 /**
- * After dropping a switch, keep the reason nothing was saved until the picker
- * reopens or the user chooses a tile.
+ * Keep the empty or failed model read visible after dropping the
+ * switch, until the picker reopens or a tile is chosen.
  */
 export function DroppedSwitchLine(props: {
   readonly dropped: JudgeDroppedSwitch;
@@ -276,8 +276,9 @@ export function DroppedSwitchLine(props: {
 }
 
 /**
- * Explain the first blocker. When a provider cannot run, offer a fix in
- * Providers or a different pick and say that Auto mode asks in the meantime.
+ * Explain the first blocker. For provider and provider-disabled
+ * warnings, suggest a fix or another pick and say that Auto mode
+ * asks in the meantime.
  */
 export function JudgeWarning(props: {
   readonly cause: JudgeWarningCause;

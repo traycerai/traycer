@@ -117,9 +117,9 @@ export function buildAutomationHostScopeOptionFixture(input: {
 }
 
 /**
- * Panels mock their host hooks, so this fixture defaults to `following`
- * with a null client. Production needs the ambient client in that state.
- * `__tests__/use-host-scope-status.test.ts` covers the real pairing.
+ * Panel tests mock host hooks, so this fixture can pair `following`
+ * with a null client. The status tests check when to follow. Production
+ * selects the ambient client in `use-host-scope.ts`.
  */
 export function hostScopeFixture(overrides: Partial<HostScope>): HostScope {
   const host =

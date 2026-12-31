@@ -4,8 +4,8 @@ import { computeInitials } from "@/lib/auth/compute-initials";
 import { resolveProfileAccentColor } from "@/lib/providers/profile-accent-color";
 
 /**
- * Callers show or label the name, so the image is decorative. The smallest
- * size fits one initial.
+ * The image is decorative. Callers supply the surrounding label.
+ * The smallest size shows one initial.
  */
 export function PersonAvatar(props: {
   readonly userId: string | null;

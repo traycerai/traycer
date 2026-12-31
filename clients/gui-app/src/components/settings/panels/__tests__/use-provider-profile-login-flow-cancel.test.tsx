@@ -33,9 +33,9 @@ import {
   type TouchLoginMutation,
 } from "@/components/settings/panels/use-provider-profile-login-flow";
 
-// Cancel and unmount must release the host login without treating a
-// newer answer as stale. Control mutation settlement on the real hook
-// to reproduce each race without relying on timing.
+// Cancel and unmount request release if the host still holds a login.
+// Keep newer answers valid. Control when the real hook's mutations
+// settle to reproduce each race without relying on timing.
 
 type StartLoginRequest = RequestOfMethod<
   HostRpcRegistry,

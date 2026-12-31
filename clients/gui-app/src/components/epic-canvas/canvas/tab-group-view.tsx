@@ -1290,19 +1290,19 @@ const noopBannerAction = (): void => undefined;
  *
  * ## Extended AGAIN for a SAME-host chat with no local record
  *
- * A published chat can lack a local projection. A matching cloud row
- * supplies copy and owner evidence. Reuse the sidebar's list. When the
- * local registry is available, the host filters tombstones by owner
- * because chat IDs can collide across accounts. For opens by address
- * a reconfirmed owner can stand in if neither source names the owner.
+ * A published chat can lack a local projection. Reuse the sidebar's cloud
+ * list for copy and owner evidence. The host scopes local tombstones by
+ * owner because chat IDs can collide. For an address open, a reconfirmed
+ * owner can supply copy evidence when the cloud row is missing.
  *
  * ## NARROWED for a REACHABLE same-host owner
  *
- * A published row alone must not displace a live owner. The absence path
- * requires an eligible unreachable host or the subscription's refusal.
- * Same-host fallback also needs copy evidence. Without it, leave the usual
- * error and deletion checks in place. Cross-host tabs can use the owner
- * from their ref or projection.
+ * A healthy chat can lack a local record after publication, so a published
+ * row alone cannot establish absence. The absence path requires an eligible
+ * unreachable host or the subscription's refusal. Same-host fallback also
+ * needs copy evidence. Without it, leave the usual error and deletion
+ * checks in place. Cross-host tabs can use the owner from their ref or
+ * projection.
  *
  * A pool copy and an owner refusing the store are separate fallback paths.
  * A held pool read prevents the store refusal from taking over.
@@ -3141,12 +3141,11 @@ function usePublishedFallbackTileRef(args: {
       copyChecksOpen: args.copyChecksOpen,
     },
   );
-  // Default to the host at mount so an app-wide switch cannot rebind an
-  // open copy. Keep activeHostId reactive for the record gate. A null
-  // snapshot leaves no default reader until remount. Filling it later via
-  // render-time ref writes or effect state updates is unsafe in concurrent
-  // rendering. A pool read or a different serving host for an unreachable
-  // owner can override the snapshot, even when it is null.
+  // Default to the host at mount so an app-wide switch alone doesn't move
+  // the copy's reads. Keep activeHostId reactive for the record gate.
+  // Leave a null default until remount to avoid writing refs during render
+  // or setting state in an effect. Pool reads and a different serving host
+  // for an unreachable owner can override even a null default.
   const [mountReadingHostId] = useState<string | null>(() => activeHostId);
   let readingHostId = mountReadingHostId;
   if (readsFromPool) {
@@ -3399,10 +3398,10 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     isMarkdownArtifactKind(activeTab.type) &&
       (pinsDecide || liveArtifact === null),
   );
-  // EpicSessionProvider retains the previous handle during a host switch
-  // and after a failed switch. Check against the canvas session that serves
-  // the projection. Using the app-wide or tab host could exempt the wrong
-  // chats and mark live cross-host tabs as deleted.
+  // During a host switch or after a failed one, the canvas may still
+  // show the previous session's projection. Check against its host.
+  // Using the app-wide or tab host could exempt the wrong chats and
+  // mark live cross-host tabs as deleted.
   const activeHostIdForRecordGate = useCanvasHostId();
   const tabRetraction = useTabRetraction(activeTab, epicId);
   const isRetractedAsRevoked = tabRetraction === "revoked";
@@ -3516,10 +3515,9 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   // tab's entry never lingers.
   //
   // Report in layout so the hosted chat cannot paint over its inline
-  // replacement. Registry notification and membership updates run
-  // synchronously. The external store update removes the hosted record
-  // in a later synchronous commit before paint. A sibling layout effect
-  // in this commit would observe the old record.
+  // replacement. The registry notifies membership synchronously, but the
+  // hosted record disappears in a later commit before paint. A sibling
+  // layout effect in this commit can still see the old record.
   useLayoutEffect(() => {
     if (activeTab.type !== "chat") return undefined;
     // The published-copy fallback is folded in because the registry's real

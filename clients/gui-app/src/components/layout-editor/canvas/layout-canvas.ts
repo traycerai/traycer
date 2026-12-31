@@ -321,7 +321,7 @@ function chipPlacement(regionId: RegionId): HoverChipPlacement {
  * What the chip says: the region's name AND the state it is in right now -
  * "Browsers · Shown", "Minimap · Right".
  *
- * Use the inspector’s regionStateWord so the chip and index agree.
+ * Use the same state word as the inspector's region search.
  *
  * Off the store rather than out of a render: the chip is a DOM element this
  * module owns, and a hover must not re-render a chat tile. Takes the snapshot

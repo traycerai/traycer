@@ -136,7 +136,7 @@ export function RegionDisplayControl(props: {
   );
 }
 
-/** On phones, hidden panels move to More. Locked panels stay shown. */
+/** On phones label hidden rail panels In More. Locks allow only Shown. */
 function railOptions(
   options: ReadonlyArray<SegmentOption>,
   inMore: boolean,
