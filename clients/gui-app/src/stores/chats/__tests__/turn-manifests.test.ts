@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
-import type { RecordRef } from "@traycer/protocol/host/agent/gui/subscribe-records";
+import type {
+  RecordRef,
+  TurnManifest,
+} from "@traycer/protocol/host/agent/gui/subscribe-records";
 import { createTurnReducer } from "../turn-manifests";
 import type { TurnReduction } from "../turn-records";
 import { turnMessage } from "./range-record-fixtures";
@@ -524,6 +527,53 @@ describe("turn renames", () => {
     expect(drawn(reducer.apply(turn([manifest("a", x)], x)))).toEqual([
       ["b", y.tag],
     ]);
+  });
+
+  describe("a finished owner the roster still named", () => {
+    const finished = (id: string, ordinal: number | null) => {
+      const t = { ...manifest(id, x), terminal: true };
+      t.placement.rows.push({
+        rowId: "row-x",
+        ordinal,
+        hidden: false,
+        context: {},
+      });
+      return t;
+    };
+    const next = (
+      id: string,
+      ordinal: number | null,
+      turns: TurnManifest[],
+    ) => {
+      const reducer = createTurnReducer();
+      reducer.apply({
+        kind: "snapshot",
+        turns: [finished(id, ordinal)],
+        liveTurnIds: [id],
+        bodies: bodies(x),
+      });
+      return reducer.apply({
+        kind: "snapshot",
+        turns,
+        position: { epoch: 1, indexRevision: 4 },
+        liveTurnIds: [],
+        bodies: bodies(),
+      });
+    };
+
+    it.each(["t/x", "m/x"])("keeps %s when the next one omits it", (id) => {
+      const state = next(id, 0, []);
+      expect(drawn(state)).toEqual([[id, x.tag]]);
+      expect(state.publication.frozen.size).toBe(0);
+    });
+
+    it("drops it at once when the next one says it was removed", () => {
+      expect(drawn(next("m/x", 0, [manifest("m/x")]))).toEqual([]);
+    });
+
+    it("drops an omitted message that never had a place in the index", () => {
+      expect(drawn(next("m/x", null, []))).toEqual([]);
+    });
   });
 
   it("retains one picture through randomized repeated renames, delays and superseding moves", () => {

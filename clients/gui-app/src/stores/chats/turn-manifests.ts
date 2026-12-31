@@ -468,12 +468,17 @@ export function createTurnReducer(): TurnReducer {
     turns: TurnManifest[],
     roster: readonly string[] | undefined,
   ) {
-    // A snapshot names every live owner, including an explicit manifest
-    // for a turn that just settled. Omitted settled history stays proven
-    // across epoch changes on this subscription. Reconnect clears the roster.
+    // A snapshot names every owner with a record not yet stored. The next one
+    // can omit an owner that finished in between, so only an unfinished or
+    // unplaced owner depends on staying named. Omitted settled history stays
+    // proven across epoch changes on this subscription. Reconnect clears the
+    // roster.
     if (roster) {
       live.clear();
       for (const id of roster) live.add(id);
+      for (const t of turns)
+        if (t.terminal && t.placement.rows.some((row) => row.ordinal !== null))
+          live.delete(t.turnId);
     } else {
       for (const t of turns) {
         if (t.terminal || t.state === "removed") live.delete(t.turnId);

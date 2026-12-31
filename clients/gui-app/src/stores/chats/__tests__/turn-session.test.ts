@@ -5,7 +5,9 @@ import type {
   TurnFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import { createTurnSession } from "../turn-session";
+import { publishedRowGaps, transcriptListRows } from "../transcript-list-rows";
 import { servedWhole } from "./range-record-fixtures";
+import { model, skeletonEntry } from "./transcript-list-rows-fixtures";
 import {
   applyWindowedSnapshot,
   emptyTranscriptWindow,
@@ -395,5 +397,42 @@ it("keeps the screen ahead of the page the list is reading towards", () => {
   expect(h.requests.map(({ request }) => request.turnId)).toEqual([
     "t/y",
     "t/x",
+  ]);
+});
+
+it("shows no loading row for a finished turn that the next snapshot omits", () => {
+  const adapter = createTurnSession(scope, () => true);
+  const finished = { ...left(x), terminal: true };
+  const first = adapter.snapshot(
+    {
+      ...emptyTranscriptWindow(),
+      rowCount: 1,
+      epoch: 1,
+      indexRevision: 4,
+      skeleton: [skeletonEntry("assistant:x")],
+      skeletonComplete: true,
+    },
+    {
+      turns: [finished],
+      liveTurnIds: [finished.turnId],
+      tail: { ...bodies(x), fromOrdinal: 0 },
+    },
+  );
+  const window = adapter.snapshot(first, {
+    turns: [],
+    liveTurnIds: [],
+    tail: { ...bodies(), fromOrdinal: 1 },
+  });
+  const rows = transcriptListRows({
+    window,
+    rendered: [...window.records.messages.keys()].map((id) =>
+      model("assistant:" + id),
+    ),
+    gaps: publishedRowGaps(window, publishedRowGaps(first, null)),
+    splitLongTurns: true,
+    oldHistory: null,
+  });
+  expect(rows.map((row) => [row.kind, row.key])).toEqual([
+    ["hydrated", "assistant:x"],
   ]);
 });
