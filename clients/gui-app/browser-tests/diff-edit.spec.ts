@@ -209,6 +209,7 @@ interface EditorSnapshot {
   readonly lineText: string;
   readonly editableText: string;
   readonly caretOffset: number;
+  readonly insertedEnd: number | null;
   readonly caretLeft: number;
   readonly caretVisible: boolean;
   readonly scrollTop: number;
@@ -260,11 +261,36 @@ async function snapshot(
       const lineRect = line.getBoundingClientRect();
       const caretRect = caret.getBoundingClientRect();
       const viewportRect = viewport.getBoundingClientRect();
+      // The insertion can wrap onto a second visual row in a narrow split pane.
+      // Compare the glyph's position to the first glyph to exclude font leading.
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      let firstTop: number | undefined;
+      let inserted: DOMRect | undefined;
+      for (
+        let node = walker.nextNode();
+        node !== null;
+        node = walker.nextNode()
+      ) {
+        if (!(node instanceof Text) || node.length === 0) continue;
+        range.selectNodeContents(node);
+        firstTop ??= range.getBoundingClientRect().top;
+        const index = node.data.indexOf("x");
+        if (index === -1) continue;
+        range.setStart(node, index);
+        range.setEnd(node, index + 1);
+        inserted = range.getBoundingClientRect();
+        break;
+      }
+      const wrappedOffset = inserted
+        ? inserted.top - need(firstTop, "the first glyph")
+        : 0;
       return {
         lineText: line.textContent,
         editableText:
           root.querySelector('[contenteditable="true"]')?.textContent ?? "",
-        caretOffset: caretRect.top - lineRect.top,
+        caretOffset: caretRect.top - lineRect.top - wrappedOffset,
+        insertedEnd: inserted?.right ?? null,
         caretLeft: caretRect.left,
         caretVisible:
           caretRect.top >= viewportRect.top - 1 &&
@@ -591,6 +617,14 @@ test("keystrokes land, and focus and caret survive autosave and a resize", async
     .soft(
       Math.abs(afterResize.caretOffset),
       `caret is offset from its line by ${String(afterResize.caretOffset)}px after width resize`,
+    )
+    .toBeLessThanOrEqual(1);
+  if (afterResize.insertedEnd === null)
+    throw new Error("Missing inserted x after resize");
+  expect
+    .soft(
+      Math.abs(afterResize.caretLeft + 1 - afterResize.insertedEnd),
+      "the caret should follow the inserted x in the resized pane",
     )
     .toBeLessThanOrEqual(1);
   expect

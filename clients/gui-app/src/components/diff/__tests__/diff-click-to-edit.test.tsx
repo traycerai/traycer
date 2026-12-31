@@ -8,7 +8,6 @@ import {
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@pierre/diffs/edit";
-import { File } from "@pierre/diffs";
 import {
   isDiffEditActivationGesture,
   registerDiffEditor,
@@ -171,7 +170,7 @@ describe("click-to-edit adapter", () => {
   });
 
   it("focuses the existing owner when a duplicate surface cannot take ownership", async () => {
-    const editor = new Editor<undefined>({});
+    const editor = new Editor("file", {});
     const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
     const unregister = registerDiffEditor("owner-surface", editor);
     const activate = vi.fn<Activate>(() =>
@@ -208,14 +207,13 @@ describe("click-to-edit adapter", () => {
         onSaveShortcut: vi.fn(),
       }),
     );
-    const editor = new Editor<undefined>({});
+    const editor = new Editor("file", {});
     const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
-    const fileInstance = new File({}, undefined, true);
 
     act(() => {
       result.current.fileOptions.onLineClick?.(fileLine(3));
       result.current.fileOptions.onLineClick?.(fileLine(9));
-      result.current.editorOptions.onAttach?.(editor, fileInstance);
+      result.current.editorOptions.onAttach?.(editor);
     });
     await act(async () => Promise.resolve());
 
@@ -243,13 +241,12 @@ describe("click-to-edit adapter", () => {
         }),
       { initialProps: true },
     );
-    const editor = new Editor<undefined>({});
+    const editor = new Editor("file", {});
     const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
-    const fileInstance = new File({}, undefined, true);
 
     act(() => {
       result.current.fileOptions.onLineClick?.(fileLine(4));
-      result.current.editorOptions.onAttach?.(editor, fileInstance);
+      result.current.editorOptions.onAttach?.(editor);
       rerender(false);
     });
     await act(async () => Promise.resolve());
@@ -270,14 +267,11 @@ describe("click-to-edit adapter", () => {
         onSaveShortcut: vi.fn(),
       }),
     );
-    const editor = new Editor<undefined>({});
+    const editor = new Editor("file", {});
     const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
 
     act(() => {
-      result.current.editorOptions.onAttach?.(
-        editor,
-        new File({}, undefined, true),
-      );
+      result.current.editorOptions.onAttach?.(editor);
     });
     await act(async () => Promise.resolve());
 
@@ -591,10 +585,9 @@ describe("click-to-edit adapter", () => {
 
     expect(result.current.attached).toBe(false);
 
-    const editor = new Editor<undefined>({});
-    const fileInstance = new File({}, undefined, true);
+    const editor = new Editor("file", {});
     act(() => {
-      result.current.editorOptions.onAttach?.(editor, fileInstance);
+      result.current.editorOptions.onAttach?.(editor);
     });
     expect(result.current.attached).toBe(true);
 

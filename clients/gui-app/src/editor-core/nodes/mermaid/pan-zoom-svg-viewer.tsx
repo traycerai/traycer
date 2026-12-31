@@ -4,7 +4,10 @@ import {
   TransformWrapper,
   type ReactZoomPanPinchRef,
 } from "react-zoom-pan-pinch";
-import { zoomInstanceTo } from "@/components/epic-canvas/image-preview/zoom-instance-to";
+import {
+  zoomInstanceByStep,
+  zoomInstanceTo,
+} from "@/components/epic-canvas/image-preview/zoom-instance-to";
 import { ZoomControls } from "@/components/epic-canvas/zoom-controls/zoom-controls";
 import { trustedMarkupToReactNodes } from "@/lib/trusted-markup";
 import { cn } from "@/lib/utils";
@@ -131,11 +134,11 @@ export function PanZoomSvgViewer(props: PanZoomSvgViewerProps) {
   const scale = transform?.scale ?? 1;
 
   const handleZoomIn = useCallback((): void => {
-    transformRef.current?.zoomIn(ZOOM_STEP, ANIMATION_MS);
+    zoomInstanceByStep(transformRef.current, "in", ANIMATION_MS);
   }, []);
 
   const handleZoomOut = useCallback((): void => {
-    transformRef.current?.zoomOut(ZOOM_STEP, ANIMATION_MS);
+    zoomInstanceByStep(transformRef.current, "out", ANIMATION_MS);
   }, []);
 
   const handleZoomTo = useCallback((percent: number): void => {
@@ -162,7 +165,7 @@ export function PanZoomSvgViewer(props: PanZoomSvgViewerProps) {
             intrinsic.height,
           )
         : fit;
-      ref.setTransform(
+      void ref.setTransform(
         next.positionX,
         next.positionY,
         next.scale,

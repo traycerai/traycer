@@ -264,14 +264,7 @@ describe("useGitDiffEditing editableFiles stability", () => {
       contents: "const value = 12;\n",
     };
     await act(async () => {
-      result.current.editAdapter.editorOptions.onChange?.(
-        draftOnce,
-        undefined,
-        {
-          changes: [],
-          file: draftOnce,
-        },
-      );
+      result.current.editAdapter.editorOptions.onChange?.({ file: draftOnce });
       await Promise.resolve();
     });
     expect(result.current.editableFiles).toBe(initial);
@@ -283,14 +276,7 @@ describe("useGitDiffEditing editableFiles stability", () => {
       contents: "const value = 123;\n",
     };
     await act(async () => {
-      result.current.editAdapter.editorOptions.onChange?.(
-        draftTwice,
-        undefined,
-        {
-          changes: [],
-          file: draftTwice,
-        },
-      );
+      result.current.editAdapter.editorOptions.onChange?.({ file: draftTwice });
       await Promise.resolve();
     });
     expect(result.current.editableFiles).toBe(initial);
@@ -612,10 +598,7 @@ describe("useGitDiffEditing editableFiles stability", () => {
 
     const draft = { name: "src/app.ts", contents: "const value = 12;\n" };
     await act(async () => {
-      result.current.editAdapter.editorOptions.onChange?.(draft, undefined, {
-        changes: [],
-        file: draft,
-      });
+      result.current.editAdapter.editorOptions.onChange?.({ file: draft });
       await Promise.resolve();
     });
 
