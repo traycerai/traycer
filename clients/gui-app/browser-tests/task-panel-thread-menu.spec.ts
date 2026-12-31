@@ -346,12 +346,21 @@ test.describe("a worker's row in the phone drawer, 390 wide", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toBeHidden();
 
+    const botOpened = (): Promise<boolean | undefined> =>
+      page.evaluate(() =>
+        window.__taskColumnProbe
+          ?.openedTiles()
+          .includes("chat:task-column-bot"),
+      );
+    expect(await botOpened()).toBe(false);
+
     await longPress(
       drawer.getByTestId("task-panel-worker-menu-host-task-column-agent"),
     );
     await page.getByRole("menuitem", { name: "Message Release helper" }).tap();
 
     await expect(drawer).toHaveCount(0);
+    await expect.poll(botOpened).toBe(true);
   });
 });
 
