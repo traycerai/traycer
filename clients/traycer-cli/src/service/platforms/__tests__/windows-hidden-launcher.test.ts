@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 import { startsSupervisor } from "../../../__tests__/support/cli-sea-choice";
 import { buildWindowsHiddenHostLauncher } from "../windows";
 import type { ServiceLabel } from "../../label";

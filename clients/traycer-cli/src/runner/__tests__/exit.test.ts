@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // int#4840. `finishAndExit` replaced the `process.exit(...)` call sites: the
 // win32 SEA aborted inside libuv teardown (`uv_async_send` on an already
 // closing handle, src\win\async.c:76) AFTER the command had succeeded, so a

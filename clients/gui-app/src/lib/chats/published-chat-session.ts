@@ -395,6 +395,7 @@ export function publishedChatSessionState(
     queuePauseReasonProtocolSupported: false,
     managedCommandsOpenOnly: null,
     historyFactProtocolSupported: null,
+    spokenSendProtocolSupported: null,
     draftBlobBridgeSupported: false,
     interviewDeliveryRetryProtocolSupported: false,
     turnInProgress: false,

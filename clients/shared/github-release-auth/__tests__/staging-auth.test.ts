@@ -258,7 +258,7 @@ describe("staging GitHub release credentials", () => {
   });
 
   it("returns the same object reference when nothing in it matches (identity fast path)", () => {
-    const input = { PATH: "/bin", HOME: "/home/user" };
+    const input = { PATH: "/bin", HOME: "/home/user" }; // home-use HOME fixture sample registry environment
     expect(
       stripGitHubReleaseCredentialsFromEnv(
         input,

@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../scripts/test-home";
 import {
   existsSync,
   mkdirSync,
@@ -63,8 +64,7 @@ beforeEach(() => {
   );
   workHome = mkdtempSync(join(tmpdir(), "traycer-runner-disc-test-"));
   osHome.current = workHome;
-  vi.stubEnv("HOME", workHome);
-  vi.stubEnv("USERPROFILE", workHome);
+  stubHome(workHome, vi);
   stdoutChunks = [];
   stderrChunks = [];
   const testStdoutChunks = stdoutChunks;

@@ -105,29 +105,19 @@ describe("laneBusyRestartMessage", () => {
   });
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 function beginSandbox(): void {
   workHome = mkdtempSync(join(tmpdir(), "traycer-maintenance-ipc-"));
-  sandboxHome(workHome);
+  restoreHome = sandboxHome(workHome);
   testUserData.current = join(workHome, "userData");
   mkdirSync(testUserData.current, { recursive: true });
   vi.resetModules();
 }
 
 function endSandbox(): void {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../cli/traycer-cli");

@@ -1687,8 +1687,8 @@ describe("launcher adoption-nonce racing a live restart writer", () => {
       ].join("\n");
       await writeFile(preloadPath, preloadSource, "utf8");
       const childEnvironment: NodeJS.ProcessEnv = {
-        HOME: userHome,
-        USERPROFILE: userHome,
+        HOME: userHome, // home-use HOME child host adoption subprocess
+        USERPROFILE: userHome, // home-use USERPROFILE child host adoption subprocess
         PATH: process.env.PATH,
       };
       if (process.platform === "win32") {
@@ -2403,8 +2403,8 @@ describe("host start (real child process)", () => {
     );
 
     const childEnvironment: NodeJS.ProcessEnv = {
-      HOME: userHome,
-      USERPROFILE: userHome,
+      HOME: userHome, // home-use HOME child host adoption subprocess
+      USERPROFILE: userHome, // home-use USERPROFILE child host adoption subprocess
       PATH: process.env.PATH,
     };
     if (process.platform === "win32") {
