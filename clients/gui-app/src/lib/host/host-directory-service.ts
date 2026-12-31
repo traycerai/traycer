@@ -1,5 +1,5 @@
-import { listActivity } from "@/lib/list-reads";
 import type { ListRead } from "@traycer/protocol/common/list-read";
+import { listActivity } from "@/lib/list-reads";
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import { clearHostDoorStateOfKind } from "@/stores/host/host-door-state-store";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
@@ -25,6 +25,7 @@ import {
   isRemoteHostDirectoryEntry,
   type RemoteHostDirectoryEntry,
   type RemoteHostFetchOutcome,
+  type DirectoryRead,
   type RemoteHostFetcher,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { isSandboxFrozenInEffect } from "@traycer-clients/shared/host-client/sandbox-control";
@@ -715,18 +716,48 @@ export class HostDirectoryService implements IHostDirectoryService {
    * memo asked one source, the commit asked another, and the fetch asked a
    * third. They now all take the era from one place, `refreshForEra`.
    */
-  refresh(trigger: ListRead | void): Promise<readonly HostDirectoryEntry[]> {
+  refresh(
+    trigger: ListRead | void | { readonly missing: () => boolean },
+  ): Promise<readonly HostDirectoryEntry[]> {
     // An AMBIENT caller — the poll, a focus refetch, picker-open, a local-host
     // transition. Nothing is mid-transition, so reading both halves of the era
     // here reads one settled state. A caller reacting to a TRANSITION must not
     // come through here; see `refreshForEra`.
-    return this.refreshForEra(
-      {
-        identity: this.authContextId(),
-        credentialGeneration: this.credentialGeneration(),
+    const era = {
+      identity: this.authContextId(),
+      credentialGeneration: this.credentialGeneration(),
+    };
+    if (typeof trigger === "object")
+      return this.refreshForArrival(era, trigger.missing);
+    return this.refreshForEra(era, trigger ?? "registry-directory:user-action");
+  }
+
+  /** Charge the shared opportunity only to a read dispatched for this arrival.
+   * The renderer, auth service and main may each have joined an older read. */
+  private async refreshForArrival(
+    era: AuthEra,
+    missing: () => boolean,
+  ): Promise<readonly HostDirectoryEntry[]> {
+    const receipt = {
+      stale: false,
+      joined() {
+        this.stale = true;
       },
-      trigger ?? "registry-directory:user-action",
-    );
+    };
+    const first = this.refreshForEra(era, receipt);
+    const order = this.order;
+    const result = await first;
+    if (
+      receipt.stale &&
+      this.started &&
+      this.isCurrentEra(era) &&
+      this.order === order &&
+      !this.refreshInFlight &&
+      missing()
+    ) {
+      return this.refreshForEra(era, receipt);
+    }
+    return result;
   }
 
   /**
@@ -769,7 +800,7 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   refreshForEra(
     era: AuthEra,
-    trigger: ListRead | void,
+    trigger: DirectoryRead | void,
   ): Promise<readonly HostDirectoryEntry[]> {
     this.noteEra();
     // Remembered rows were never listed for anyone but their own account, so
@@ -789,7 +820,14 @@ export class HostDirectoryService implements IHostDirectoryService {
       inFlight.era.identity === era.identity &&
       inFlight.era.credentialGeneration === era.credentialGeneration
     ) {
-      listActivity.count(trigger ?? "registry-directory:mutation", "join", 1);
+      if (typeof trigger === "object") trigger.joined();
+      listActivity.count(
+        typeof trigger === "object"
+          ? "registry-directory:ring"
+          : (trigger ?? "registry-directory:mutation"),
+        "join",
+        1,
+      );
       return inFlight.request;
     }
     this.order += 1;
@@ -978,7 +1016,9 @@ export class HostDirectoryService implements IHostDirectoryService {
   private endpointAt: number | undefined;
 
   private localAvailability:
-    LocalHostSnapshot["availability"] | "missing" | "unknown" = "unknown";
+    | LocalHostSnapshot["availability"]
+    | "missing"
+    | "unknown" = "unknown";
 
   private recordLocalEntry(snapshot: LocalHostSnapshot | null) {
     const local = this.localEntry;
@@ -1452,7 +1492,7 @@ export class HostDirectoryService implements IHostDirectoryService {
   private async performRefresh(
     era: AuthEra,
     startedAt: number,
-    read: ListRead,
+    read: DirectoryRead,
   ): Promise<readonly HostDirectoryEntry[]> {
     // The era goes DOWN to the fetcher, not just into the guards below. A
     // guard can only decide whether to keep an answer; the fetcher is the
@@ -1462,7 +1502,11 @@ export class HostDirectoryService implements IHostDirectoryService {
     // else.
     const outcome = await this.fetchRemoteOutcome(era, read);
     if (this.discardsOutcome(era, outcome)) {
-      listActivity.count(read, "discard", 1);
+      listActivity.count(
+        typeof read === "object" ? "registry-directory:ring" : read,
+        "discard",
+        1,
+      );
       return this.snapshot();
     }
     // After the ordering fence, so a FAILED read from an older credential
@@ -1918,7 +1962,7 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   private async fetchRemoteOutcome(
     era: AuthEra,
-    read: ListRead,
+    read: DirectoryRead,
   ): Promise<RemoteHostFetchOutcome> {
     try {
       return await this.remoteFetcher(era, read);

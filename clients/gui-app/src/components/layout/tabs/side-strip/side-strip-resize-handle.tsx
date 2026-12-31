@@ -72,7 +72,8 @@ export function SideStripResizeHandle(props: {
 }): ReactNode {
   const { edge, widthPx, stripRef, easeWidth, stopWidthEasing } = props;
   const collapsed = useSideStripCollapsed();
-  const drawnWidthPx = useDrawnWidthPx(widthPx);
+  const maxWidthPx = useMaxWidthPx();
+  const drawnWidthPx = Math.min(widthPx, maxWidthPx);
   const dragRef = useRef<StripDragState | null>(null);
   const sign = edge === "right" ? -1 : 1;
 
@@ -139,7 +140,7 @@ export function SideStripResizeHandle(props: {
       state.setCollapsed(false);
     },
     onKeyNudge: (direction) => {
-      nudgeWidth(widthPx, drawnWidthPx, direction === sign ? 1 : -1);
+      nudgeWidth(drawnWidthPx, maxWidthPx, direction === sign ? 1 : -1);
     },
   });
 
@@ -148,7 +149,7 @@ export function SideStripResizeHandle(props: {
       {...sliderProps}
       aria-valuenow={collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : drawnWidthPx}
       aria-valuemin={SIDE_STRIP_RAIL_WIDTH_PX}
-      aria-valuemax={SIDE_STRIP_MAX_WIDTH_PX}
+      aria-valuemax={maxWidthPx}
       aria-valuetext={collapsed ? "Collapsed" : undefined}
       aria-label="Resize tabs"
       data-testid="side-tab-strip-resize-handle"
@@ -221,11 +222,10 @@ function subscribeToWindowResize(onChange: () => void): () => void {
   };
 }
 
-/** What the expanded strip draws of `widthPx` under its share of the window. */
-function useDrawnWidthPx(widthPx: number): number {
+function useMaxWidthPx(): number {
   return useSyncExternalStore(subscribeToWindowResize, () =>
     Math.min(
-      widthPx,
+      SIDE_STRIP_MAX_WIDTH_PX,
       Math.round(window.innerWidth * SIDE_STRIP_MAX_WINDOW_SHARE),
     ),
   );
@@ -236,17 +236,21 @@ function useDrawnWidthPx(widthPx: number): number {
  * expands; expanded, the width steps from the one drawn, and a step below the
  * minimum collapses. A grow the window's cap would hide keeps the width.
  */
-function nudgeWidth(widthPx: number, drawnWidthPx: number, grow: 1 | -1): void {
+function nudgeWidth(
+  drawnWidthPx: number,
+  maxWidthPx: number,
+  grow: 1 | -1,
+): void {
   const state = useSideTabStripStore.getState();
   if (state.collapsed) {
     if (grow === 1) state.setCollapsed(false);
     return;
   }
-  if (grow === 1 && drawnWidthPx < widthPx) return;
+  if (grow === 1 && drawnWidthPx === maxWidthPx) return;
   const next = drawnWidthPx + grow * KEYBOARD_RESIZE_STEP_PX;
   if (next < SIDE_STRIP_MIN_WIDTH_PX) {
     state.setCollapsed(true);
     return;
   }
-  state.setWidthPx(next);
+  state.setWidthPx(Math.min(next, maxWidthPx));
 }

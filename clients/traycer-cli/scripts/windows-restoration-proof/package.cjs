@@ -14,7 +14,11 @@ function checkProofCommands(preflight, builtCli) {
   try {
     execFileSync("bun", [preflight, home, ...(builtCli ? [builtCli] : [])], {
       stdio: "inherit",
-      env: { ...process.env, HOME: home, USERPROFILE: home },
+      env: {
+        ...process.env,
+        HOME: home, // home-use HOME child proof command preflight
+        USERPROFILE: home, // home-use USERPROFILE child proof command preflight
+      },
     });
   } finally {
     rmSync(home, { recursive: true, force: true });

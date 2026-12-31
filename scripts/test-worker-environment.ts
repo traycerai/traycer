@@ -5,8 +5,8 @@ import process from "node:process";
 // Setup runs again for each file, including files sharing an unisolated worker.
 const allowed = new Set([
   "PATH", // locate Bun/Node/Git and the executable fixtures used by subprocess tests.
-  "HOME", // seed existing private-home setup and POSIX path tests.
-  "USERPROFILE", // Windows equivalent for home resolution and its sandbox setup.
+  "HOME", // home-use HOME read retain the launcher's POSIX home for test setup
+  "USERPROFILE", // home-use USERPROFILE read retain the launcher's Windows home for test setup
   "TMPDIR", // POSIX test scratch and the host run's private temp root.
   "TMP", // Windows OS scratch directory fallback.
   "TEMP", // Windows primary OS scratch directory.

@@ -155,7 +155,11 @@ async function spawnCompetingClaimWorker(
   `;
   const worker = spawn("bun", ["-e", script], {
     cwd: fileURLToPath(new URL("../../..", import.meta.url)),
-    env: { HOME: homeRoot, USERPROFILE: homeRoot, PATH: process.env.PATH },
+    env: {
+      HOME: homeRoot, // home-use HOME child supervisor lock contender
+      USERPROFILE: homeRoot, // home-use USERPROFILE child supervisor lock contender
+      PATH: process.env.PATH,
+    },
     stdio: ["ignore", "pipe", "pipe"],
   });
   children.push(worker);

@@ -5,7 +5,7 @@ import { isStartedHostEntry } from "@/lib/chats/chat-owner-pool-state";
 
 interface LocalEditor<T> {
   readonly handle: T;
-  readonly teamId: string;
+  readonly teamId: string | null;
 }
 
 export interface EditorWait<T> {
@@ -21,8 +21,11 @@ function localEditor<T>(
   if (handle === null) return null;
   const same = previous?.handle === handle;
   if (entry === null) return same ? previous : null;
-  if (entry.owner?.kind !== "team" || isStartedHostEntry(entry)) return null;
-  const teamId = entry.owner.id;
+  if (isStartedHostEntry(entry)) return null;
+  // A personal computer can also lose its directory row before its open
+  // stream goes away. Only a known team can follow a change to relay.
+  const teamId = entry.owner?.kind === "team" ? entry.owner.id : null;
+  if (teamId === null && entry.kind !== "local") return null;
   if (same && previous.teamId === teamId) return previous;
   return entry.kind === "local" ? { handle, teamId } : null;
 }

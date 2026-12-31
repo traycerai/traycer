@@ -127,16 +127,16 @@ const dataRootMock = vi.hoisted(() => ({ movedRoot: null as string | null }));
 vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@traycer/protocol/config/data-root")>();
-  const { homedir } = await import("node:os");
+  const { homedir } = await import("node:os"); // home-use homedir fixture mocked install root
   return {
     ...actual,
     currentDataRootResolution: (): DataRootResolution => {
-      const bootstrapDir = actual.dataBootstrapDir(homedir());
+      const bootstrapDir = actual.dataBootstrapDir(homedir()); // home-use homedir fixture mocked bootstrap directory
       const movedRoot = dataRootMock.movedRoot;
       if (movedRoot === null) {
         return {
           kind: "default",
-          root: actual.defaultDataRoot(homedir()),
+          root: actual.defaultDataRoot(homedir()), // home-use homedir fixture mocked install root
           bootstrapDir,
         };
       }

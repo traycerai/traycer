@@ -1,3 +1,4 @@
+import { landingReturnSchema } from "@traycer-clients/shared/landing-send-operations";
 import type { PerWindowLandingDraft } from "../../ipc-contracts/window-types";
 import { parseJsonValue } from "../../ipc-contracts/window-state-parsers";
 import { pendingLandingIntroAdmitted } from "@/lib/sandboxes/pending-landing-marker";
@@ -9,6 +10,38 @@ import {
 } from "./pending-landing-row-match";
 import { pendingLandingRunExpectation } from "./pending-landing-run-match";
 import type { PendingLandingReturnRecord } from "@/lib/sandboxes/pending-landing-return-record";
+
+// Keep the proof on the returned row, so retiring that row also retires
+// the proof. An unacknowledged write has no claim to a competing revision.
+function returnedMirror(record: PendingLandingReturnRecord) {
+  const source = record.landingSource;
+  const sent = source?.sentLanding;
+  if (
+    !source ||
+    !sent ||
+    sent.accountId !== record.accountId ||
+    sent.hostId !== record.raw.sourceMirrorHostId
+  )
+    return undefined;
+  const { storeId, expectedRevision, baseRevision, outstandingDigest, route } =
+    sent.landing;
+  if (!storeId || !expectedRevision || route === "foreign") return undefined;
+  // Only the acknowledged base can hide rows by number. The schema checks
+  // the attempted write's digest and its adjacency to any known base.
+  if (outstandingDigest === undefined && baseRevision !== expectedRevision)
+    return undefined;
+  const marker = landingReturnSchema.safeParse({
+    kind: "landing-return-v1",
+    draftId: source.draftId,
+    hostId: sent.hostId,
+    storeId,
+    revision: baseRevision ?? 0,
+    ...(outstandingDigest !== undefined
+      ? { attempt: { revision: expectedRevision, digest: outstandingDigest } }
+      : {}),
+  });
+  return marker.success ? marker.data : undefined;
+}
 
 /** A main-owned proposal whose full projected value is derived from the pending row. */
 export function pendingLandingReturnProposal(
@@ -62,7 +95,9 @@ export function pendingLandingReturnProposal(
     : undefined;
   if (Object.hasOwn(record.raw, "intro") && deviceOnly === undefined)
     return null;
+  const mirror = returnedMirror(record);
   const draft: PerWindowLandingDraft = {
+    ...(mirror ? { returnedMirror: mirror } : {}),
     id: draftId,
     content: deviceOnly === undefined ? content : null,
     selection: null,

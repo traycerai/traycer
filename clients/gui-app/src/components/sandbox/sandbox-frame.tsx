@@ -601,15 +601,22 @@ export function SandboxFrame(props: SandboxFrameProps) {
       advanceReload(reload, advanced, props.retainWhileReloading !== undefined),
     );
 
-  const beginReload = useCallback((pageOnScreen: boolean) => {
-    const release = pageOnScreen ? claimReloadOverlap() : null;
-    setReload((current) =>
-      release === null
-        ? reloadInPlace(current, current.latest)
-        : { ...current, overlapping: true },
-    );
-    return release;
-  }, []);
+  const { latest, presented, leaving } = reload;
+  const beginReload = useCallback(
+    (pageOnScreen: boolean) => {
+      const release = pageOnScreen ? claimReloadOverlap() : null;
+      // `latest` as it was drawn. `current.latest` can still be the page before
+      // it: when an update of less priority is waiting, React does not keep what
+      // was set while drawing, and the reload would never begin.
+      setReload((current) =>
+        release === null
+          ? reloadInPlace(current, latest)
+          : { ...current, overlapping: true },
+      );
+      return release;
+    },
+    [latest],
+  );
   const present = useCallback((generation: number): void => {
     setReload((current) =>
       current.latest.generation === generation &&
@@ -629,7 +636,6 @@ export function SandboxFrame(props: SandboxFrameProps) {
     );
   }, []);
 
-  const { latest, presented, leaving } = reload;
   useEffect(() => {
     if (leaving === null) return;
     const limit = window.setTimeout(dropLeaving, LEAVING_LIMIT_MS);

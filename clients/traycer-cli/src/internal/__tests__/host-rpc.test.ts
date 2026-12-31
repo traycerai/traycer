@@ -238,7 +238,7 @@ vi.mock("../cli-host-tokens", async (importOriginal) => {
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => testHome.path ?? actual.homedir() };
+  return { ...actual, homedir: () => testHome.path ?? actual.homedir() }; // home-use homedir read fallback before the mock home is set
 });
 
 const loggerMock = vi.hoisted(() => ({

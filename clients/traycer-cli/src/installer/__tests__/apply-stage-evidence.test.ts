@@ -114,13 +114,13 @@ vi.mock("../../service/home-binding", async (importOriginal) => {
 vi.mock("@traycer/protocol/config/data-root", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@traycer/protocol/config/data-root")>();
-  const { homedir } = await import("node:os");
+  const { homedir } = await import("node:os"); // home-use homedir fixture mocked install root
   return {
     ...actual,
     currentDataRootResolution: (): DataRootResolution => ({
       kind: "default",
-      root: actual.defaultDataRoot(homedir()),
-      bootstrapDir: actual.dataBootstrapDir(homedir()),
+      root: actual.defaultDataRoot(homedir()), // home-use homedir fixture mocked install root
+      bootstrapDir: actual.dataBootstrapDir(homedir()), // home-use homedir fixture mocked bootstrap directory
     }),
   };
 });

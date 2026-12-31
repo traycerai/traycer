@@ -31,6 +31,12 @@ import {
 } from "../host-token-sign-out";
 import { createReleasedHostMemory } from "../../host-transport/released-sign-on";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const USER_A = "user-a";
 
 function deferred<T>(): {

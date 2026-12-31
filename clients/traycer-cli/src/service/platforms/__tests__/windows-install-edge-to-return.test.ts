@@ -29,6 +29,12 @@ import { runWithLeaseAtServiceSpawnEdge } from "../../spawn-edge";
 import { serviceLabelFor } from "../../label";
 import type { SpawnEvidenceBaseline } from "../../../host/spawn-evidence";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // The documented bound (spawn-edge-bounds.ts): a Windows install's edge ->
 // controller-return is the install bound (75s: /Create + verified /Run) plus
 // one verify poll plus the failed start's /Last Run Result/ /Query. All three
