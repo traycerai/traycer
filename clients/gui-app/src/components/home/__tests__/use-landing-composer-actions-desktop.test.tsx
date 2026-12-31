@@ -1,3 +1,6 @@
+import { createJSONStorage } from "zustand/middleware";
+import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
+import { UndeliveredSendsTestMain } from "@/lib/persist/__tests__/undelivered-sends-test-main";
 import {
   setupLandingComposerActions,
   landingMocks,
@@ -473,8 +476,33 @@ describe("useLandingComposerActions", () => {
       }
     });
 
+    // This file imports the store before the window binds its desktop bridge.
+    // Use main for both the opening write and its synchronous read-back.
+    async function bindDesktopHandoffs() {
+      const sends = await UndeliveredSendsTestMain.startDefault();
+      const { persist } = useInitialChatHandoffStore;
+      const previous = persist.getOptions();
+      onTestFinished(async () => {
+        persist.setOptions(previous);
+        resetUndeliveredSendsForTests();
+        await sends.remove();
+      });
+      installDesktopUndeliveredSends(sends.bridgeFor("w1"));
+      persist.setOptions({
+        storage: createJSONStorage(() =>
+          createDesktopRecordMapStorage(
+            "handoffs",
+            () => [],
+            () => true,
+          ),
+        ),
+      });
+      await persist.rehydrate();
+    }
+
     it("keeps the opening Stop when a desktop create reaches its deadline without an answer", async () => {
       await openDesktopWindow("user-landing", null);
+      await bindDesktopHandoffs();
       recordNegotiatedHostManifest(TEST_HOST_ID, {
         "epic.create": { major: 1, minor: 7 },
       });
@@ -501,6 +529,7 @@ describe("useLandingComposerActions", () => {
           Promise.race([started.promise, finished.promise]),
           testSignal,
         );
+        expect(createCalls()).toHaveLength(1);
         const reservation = taskReservationsSnapshot().get(draftId);
         if (!reservation?.userId) throw new Error("Expected the reserved task");
         const held = stopOpening({
@@ -512,6 +541,15 @@ describe("useLandingComposerActions", () => {
           await vi.advanceTimersByTimeAsync(HELD_LANDING_SEND_DEADLINE_MS);
         });
         await untilAborted(finished.promise, testSignal);
+        expect(toast.error).not.toHaveBeenCalled();
+        expect(
+          draftRuntimeRegistry
+            .getOrHydrate(draftId)
+            ?.pendingTask.view.getState(),
+        ).toMatchObject({
+          failed: true,
+          deliveryError: "Couldn’t confirm task creation. Retry to check.",
+        });
         expect(handoffOf(epicId)?.opening?.committed).toBe(false);
         expect(taskReservationsSnapshot().has(draftId)).toBe(false);
         expect(
