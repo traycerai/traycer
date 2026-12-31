@@ -16,5 +16,6 @@ export const Route = createFileRoute("/")({
   },
   // The tabs draw this page: see `defaultPendingMs` in `router.tsx`.
   codeSplitGroupings: [],
+  pendingMs: Infinity,
   component: RootLandingPage,
 });
