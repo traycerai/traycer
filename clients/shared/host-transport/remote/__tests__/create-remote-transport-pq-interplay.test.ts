@@ -51,9 +51,12 @@ import { memoryRegistrations } from "../../../host-client/host-registration";
 import { hostRegistryUrl } from "../../../host-client/remote-fetcher";
 import {
   type RemoteRegistration,
+  hasReadyRemoteSession,
+  subscribeRemoteSessionReadiness,
   tryAcquireReadyRemoteSession,
   retireAllRemoteSessions,
   retireRemoteSessionsExcept,
+  wakeHeldRemoteSessions,
 } from "../active-remote-sessions";
 import type { StreamAuthRevalidator } from "../../../auth/bearer-revalidator";
 import type { IStreamWebSocketFactory } from "../../ws-stream-factory";
@@ -75,6 +78,7 @@ import * as hostKeyPins from "../../../host-client/host-key-pin";
 import { advanceFeedingHost } from "./reauth-test-support";
 import { SESSION_CAPABILITY_CREDENTIAL_UPDATE } from "@traycer/protocol/host-transport/mux";
 import { FakeRelayHost } from "./fake-relay-host";
+import { unsignedJwt } from "../../../test-fixtures/unsigned-jwt";
 
 /**
  * What the opener dials, by what the directory entry gives it and what build
@@ -125,6 +129,7 @@ interface TransportInput {
   readonly bearerSource: OpenFrameBearerSource;
   readonly auth: StreamAuthRevalidator | null;
   readonly hostTokens: HostTokenSource;
+  readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
 }
 
 function transportInput(
@@ -169,6 +174,7 @@ function buildTransport(input: TransportInput) {
     relayAttachUrl: input.relayAttachUrl,
     authnBaseUrl: "https://authn.invalid",
     registration: input.registration,
+    beforeGrant: input.beforeGrant,
     hostPublicKey: toHex(relay.hostStaticPublicKey),
     hostPqPublicKey,
     bearer: () => input.bearerSource,
@@ -199,14 +205,17 @@ function openTransport(input: TransportInput) {
   return built;
 }
 
-function grantResponse(): Response {
+function grantResponse(
+  sessionGrant: string,
+  sessionGrantExpiresIn: number,
+): Response {
   return new Response(
     JSON.stringify({
       grant: "jws-pq-interplay",
       role: "client",
       expires_in: 120,
-      session_grant: "host-token-pq-interplay",
-      session_grant_expires_in: 120,
+      session_grant: sessionGrant,
+      session_grant_expires_in: sessionGrantExpiresIn,
     }),
     { status: 200, headers: { "Content-Type": "application/json" } },
   );
@@ -230,10 +239,16 @@ function resetSharedState(): void {
 describe("createRemoteHostTransport old and new handshakes", () => {
   beforeEach(() => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    stubGrantMint(() => Promise.resolve(grantResponse()));
+    stubGrantMint(() =>
+      Promise.resolve(grantResponse("host-token-pq-interplay", 120)),
+    );
   });
 
-  afterEach(resetSharedState);
+  afterEach(() => {
+    resetSharedState();
+    for (const native of FakeNativeWebSocket.instances.splice(0))
+      native.fireClose(1006, "test-cleanup");
+  });
 
   it(
     "retires displaced and borrowed sessions even when a newer registration repeats both keys",
@@ -312,6 +327,932 @@ describe("createRemoteHostTransport old and new handshakes", () => {
     },
     TEST_BUDGET_MS,
   );
+
+  it.each(["before-grant", "grant-mint"] as const)(
+    "does not resume a $pause attempt after its captured registration is replaced",
+    async (pause) => {
+      const relay = new FakeRelayHost();
+      const hostId = `host-registration-${pause}`;
+      const registry = hostRegistryUrl("https://authn.invalid");
+      const owner = {
+        kind: "user",
+        id: BEARER_SOURCE.identity.userId,
+      } as const;
+      const authority = {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      };
+      const info = vi.fn();
+      const observe = (registrationRevision: string) =>
+        applyDirectoryRegistrations(
+          registry,
+          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
+          { authority, current: () => true, info },
+        );
+      await observe("7");
+
+      const paused = Promise.withResolvers<void>();
+      const mintStarted = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const completed = Promise.withResolvers<void>();
+      const mint = vi.fn(async () => {
+        mintStarted.resolve();
+        await release.promise;
+        completed.resolve();
+        return grantResponse("host-token-pq-interplay", 120);
+      });
+      const fetchMock = stubGrantMint(mint);
+      const sockets: string[] = [];
+      const input: TransportInput = {
+        ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+        registration: {
+          store: memoryRegistrations,
+          registry,
+          authority,
+          owner,
+          registrationRevision: "7",
+        },
+        ...(pause === "before-grant"
+          ? {
+              beforeGrant: async () => {
+                paused.resolve();
+                await release.promise;
+                completed.resolve();
+                return true;
+              },
+            }
+          : {}),
+        webSocketFactory: {
+          create: (url, priority) => {
+            sockets.push(url);
+            return relay.factory.create(url, priority);
+          },
+        },
+      };
+      const held = openTransport(input);
+      held.session.start();
+      if (pause === "before-grant") await paused.promise;
+      else await mintStarted.promise;
+
+      await observe("12");
+      expect(held.session.isClosed()).toBe(true);
+      release.resolve();
+      await completed.promise;
+      if (pause === "grant-mint")
+        await expect(fetchMock.mock.results[0]?.value).resolves.toBeInstanceOf(
+          Response,
+        );
+      else expect(fetchMock).not.toHaveBeenCalled();
+
+      expect(sockets).toEqual([]);
+      expect(relay.attachGrants).toEqual([]);
+      expect(relay.openBearers).toEqual([]);
+      expect(buildTransport(input)).toBeNull();
+    },
+  );
+
+  it.each(["terminal", "revalidate"] as const)(
+    "retires a ready $policy session and publishes the readiness loss at a higher revision with unchanged keys",
+    async (policy) => {
+      const relay = new FakeRelayHost();
+      relay.streamManifest = buildStreamManifest(
+        cursorStreamRegistry,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      const hostId = `host-registration-ready-${policy}`;
+      const registry = hostRegistryUrl("https://authn.invalid");
+      const owner = {
+        kind: "user",
+        id: BEARER_SOURCE.identity.userId,
+      } as const;
+      const authority = {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      };
+      const info = vi.fn();
+      const observe = (registrationRevision: string) =>
+        applyDirectoryRegistrations(
+          registry,
+          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
+          { authority, current: () => true, info },
+        );
+      await observe("7");
+      const input: TransportInput = {
+        ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+        streamRegistry: cursorStreamRegistry,
+        registration: {
+          store: memoryRegistrations,
+          registry,
+          authority,
+          owner,
+          registrationRevision: "7",
+        },
+        auth:
+          policy === "revalidate"
+            ? { revalidateForReconnect: () => Promise.resolve("rejected") }
+            : null,
+      };
+      const held = openTransport(input);
+      held.session.start();
+      await vi.waitFor(() => expect(held.session.isReady()).toBe(true), WAIT);
+      const streamStatuses: string[] = [];
+      const stream = held.session.subscribe("cursor.subscribe", {
+        cursor: null,
+      });
+      stream.onStatusChange((status) => streamStatuses.push(status));
+      stream.onServerFrame(() => undefined);
+      await vi.waitFor(
+        () => expect(relay.subscribeStreamIds).toHaveLength(1),
+        WAIT,
+      );
+      expect(hasReadyRemoteSession(hostId)).toBe(true);
+      const readyChanges: number[] = [];
+      const unsubscribe = subscribeRemoteSessionReadiness(() => {
+        readyChanges.push(1);
+      });
+      try {
+        await observe("12");
+        await vi.waitFor(
+          () => expect(readyChanges.length).toBeGreaterThan(0),
+          WAIT,
+        );
+        wakeHeldRemoteSessions("test-resume", {
+          probeFirst: false,
+          wakeProbe: null,
+        });
+
+        expect(held.session.isClosed()).toBe(true);
+        expect(streamStatuses.at(-1)).toBe("closed");
+        expect(hasReadyRemoteSession(hostId)).toBe(false);
+        expect(relay.attachGrants).toHaveLength(1);
+        expect(info).not.toHaveBeenCalled();
+        await expect(
+          held.session.sendUnary(
+            "host.status",
+            {},
+            null,
+            null,
+            null,
+            undefined,
+            false,
+            null,
+          ),
+        ).rejects.toThrow();
+        expect(buildTransport(input)).toBeNull();
+      } finally {
+        unsubscribe();
+      }
+    },
+  );
+
+  it.each([
+    { policy: "terminal", phase: "pending" },
+    { policy: "terminal", phase: "lingering" },
+    { policy: "revalidate", phase: "pending" },
+    { policy: "revalidate", phase: "lingering" },
+  ] as const)(
+    "retires a $phase $policy session at a higher registration revision",
+    async ({ policy, phase }) => {
+      const relay = new FakeRelayHost();
+      const hostId = `host-registration-${phase}-${policy}`;
+      const registry = hostRegistryUrl("https://authn.invalid");
+      const owner = {
+        kind: "user",
+        id: BEARER_SOURCE.identity.userId,
+      } as const;
+      const authority = {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      };
+      const observe = (registrationRevision: string) =>
+        applyDirectoryRegistrations(
+          registry,
+          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
+          { authority, current: () => true, info: vi.fn() },
+        );
+      await observe("7");
+      const input: TransportInput = {
+        ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+        registration: {
+          store: memoryRegistrations,
+          registry,
+          authority,
+          owner,
+          registrationRevision: "7",
+        },
+        auth:
+          policy === "revalidate"
+            ? { revalidateForReconnect: () => Promise.resolve("rejected") }
+            : null,
+      };
+      const mint = Promise.withResolvers<Response>();
+      const mintStarted = Promise.withResolvers<void>();
+      const fetchMock = stubGrantMint(() => {
+        mintStarted.resolve();
+        return mint.promise;
+      });
+      const sockets: string[] = [];
+      const view = openTransport({
+        ...input,
+        webSocketFactory: {
+          create: (url, priority) => {
+            sockets.push(url);
+            return relay.factory.create(url, priority);
+          },
+        },
+      });
+      view.session.start();
+      if (phase === "pending") {
+        await mintStarted.promise;
+      } else {
+        mint.resolve(grantResponse("host-token-pq-interplay", 120));
+        await vi.waitFor(() => expect(view.session.isReady()).toBe(true), WAIT);
+        view.session.close();
+        expect(view.session.isClosed()).toBe(false);
+      }
+
+      await observe("12");
+      expect(view.session.isClosed()).toBe(true);
+      expect(hasReadyRemoteSession(hostId)).toBe(false);
+      expect(buildTransport(input)).toBeNull();
+      if (phase === "pending") {
+        mint.resolve(grantResponse("host-token-pq-interplay", 120));
+        await expect(fetchMock.mock.results[0]?.value).resolves.toBeInstanceOf(
+          Response,
+        );
+        expect(sockets).toEqual([]);
+        expect(relay.attachGrants).toEqual([]);
+      }
+    },
+  );
+
+  it.each([
+    { change: "S-only with the accepted K supplied", kind: "s" },
+    { change: "K-only", kind: "k" },
+    { change: "pending floor with K omitted", kind: "pending" },
+  ] as const)(
+    "retires a held session for an authorized $change registration",
+    async ({ kind }) => {
+      const relay = new FakeRelayHost();
+      const nextRelay = new FakeRelayHost();
+      const hostId = `host-registration-change-${kind}`;
+      const registry = hostRegistryUrl("https://authn.invalid");
+      const owner = {
+        kind: "user",
+        id: BEARER_SOURCE.identity.userId,
+      } as const;
+      const authority = {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      };
+      const initial = {
+        ...keyedRow(relay, hostId),
+        owner,
+        registrationRevision: "7",
+      };
+      await applyDirectoryRegistrations(registry, [initial], {
+        authority,
+        current: () => true,
+        info: vi.fn(),
+      });
+      const input: TransportInput = {
+        ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+        registration: {
+          store: memoryRegistrations,
+          registry,
+          authority,
+          owner,
+          registrationRevision: "7",
+        },
+      };
+      const held = openTransport(input);
+      held.session.start();
+      await vi.waitFor(() => expect(held.session.isReady()).toBe(true), WAIT);
+
+      const next = {
+        ...keyedRow(kind === "k" ? relay : nextRelay, hostId),
+        owner,
+        registrationRevision: "12",
+        pqPublicKey:
+          kind === "s"
+            ? relay.hostPqPublicKeyWire
+            : kind === "pending"
+              ? null
+              : pqKeyWire("registration-k-replacement"),
+      };
+      const observed = await applyDirectoryRegistrations(registry, [next], {
+        authority,
+        current: () => true,
+        info: vi.fn(),
+      });
+
+      expect(held.session.isClosed()).toBe(true);
+      expect(observed.hosts).toHaveLength(kind === "pending" ? 0 : 1);
+      expect(hasReadyRemoteSession(hostId)).toBe(false);
+      expect(buildTransport(input)).toBeNull();
+    },
+  );
+
+  it(
+    "withholds a paused grant when its registration authority is withdrawn without a key change",
+    async () => {
+      const relay = new FakeRelayHost();
+      const hostId = "host-registration-withdrawn";
+      const registry = hostRegistryUrl("https://authn.invalid");
+      const owner = {
+        kind: "user",
+        id: BEARER_SOURCE.identity.userId,
+      } as const;
+      let allowed = true;
+      const authority = {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => allowed,
+      };
+      await applyDirectoryRegistrations(
+        registry,
+        [{ ...keyedRow(relay, hostId), owner, registrationRevision: "7" }],
+        { authority, current: () => true, info: vi.fn() },
+      );
+      const mint = Promise.withResolvers<Response>();
+      const mintStarted = Promise.withResolvers<void>();
+      const fetchMock = stubGrantMint(() => {
+        mintStarted.resolve();
+        return mint.promise;
+      });
+      const sockets: string[] = [];
+      const input: TransportInput = {
+        ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+        registration: {
+          store: memoryRegistrations,
+          registry,
+          authority,
+          owner,
+          registrationRevision: "7",
+        },
+        webSocketFactory: {
+          create: (url, priority) => {
+            sockets.push(url);
+            return relay.factory.create(url, priority);
+          },
+        },
+      };
+      const view = openTransport(input);
+      view.session.start();
+      await mintStarted.promise;
+      allowed = false;
+      mint.resolve(grantResponse("host-token-pq-interplay", 120));
+      await vi.waitFor(() => expect(view.session.isClosed()).toBe(true), WAIT);
+
+      expect(hasReadyRemoteSession(hostId)).toBe(false);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(sockets).toEqual([]);
+      expect(relay.attachGrants).toEqual([]);
+      expect(relay.openBearers).toEqual([]);
+      expect(input.hostTokens.current(owner.id, hostId)).toBeNull();
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it("keeps a healthy first-K attachment and requires hybrid on the next dial", async () => {
+    const relay = new FakeRelayHost();
+    const hostId = "host-registration-first-k";
+    const registry = hostRegistryUrl("https://authn.invalid");
+    const owner = { kind: "user", id: BEARER_SOURCE.identity.userId } as const;
+    const authority = {
+      userId: owner.id,
+      signal: new AbortController().signal,
+      canAccess: () => true,
+    };
+    const observe = (pqPublicKey: string | null) =>
+      applyDirectoryRegistrations(
+        registry,
+        [
+          {
+            ...keyedRow(relay, hostId),
+            owner,
+            registrationRevision: "7",
+            pqPublicKey,
+          },
+        ],
+        { authority, current: () => true, info: vi.fn() },
+      );
+    await observe(null);
+    const input = (hostPqPublicKey: string | null): TransportInput => ({
+      ...transportInput(relay, hostId, hostPqPublicKey),
+      registration: {
+        store: memoryRegistrations,
+        registry,
+        authority,
+        owner,
+        registrationRevision: "7",
+      },
+    });
+    const keyless = openTransport(input(null));
+    keyless.session.start();
+    await vi.waitFor(() => expect(keyless.session.isReady()).toBe(true), WAIT);
+
+    expect((await observe(relay.hostPqPublicKeyWire)).hosts).toHaveLength(1);
+    expect(keyless.session.isReady()).toBe(true);
+    expect(keyless.session.noiseSuite()).toBe(NOISE_SUITE_V1);
+
+    const hybrid = openTransport(input(relay.hostPqPublicKeyWire));
+    hybrid.session.start();
+    await vi.waitFor(() => expect(hybrid.session.isReady()).toBe(true), WAIT);
+    expect(hybrid.session.noiseSuite()).toBe(NOISE_SUITE_V2);
+    expect(keyless.session.isReady()).toBe(true);
+  });
+
+  it("keeps an equivalent S encoding at the same revision with its ready session", async () => {
+    const relay = new FakeRelayHost();
+    const hostId = "host-registration-equivalent-s-control";
+    const registry = hostRegistryUrl("https://authn.invalid");
+    const owner = { kind: "user", id: BEARER_SOURCE.identity.userId } as const;
+    const authority = {
+      userId: owner.id,
+      signal: new AbortController().signal,
+      canAccess: () => true,
+    };
+    const row = {
+      ...keyedRow(relay, hostId),
+      owner,
+      registrationRevision: "7",
+    };
+    await applyDirectoryRegistrations(registry, [row], {
+      authority,
+      current: () => true,
+      info: vi.fn(),
+    });
+    const input: TransportInput = {
+      ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+      registration: {
+        store: memoryRegistrations,
+        registry,
+        authority,
+        owner,
+        registrationRevision: "7",
+      },
+    };
+    const held = openTransport(input);
+    held.session.start();
+    await vi.waitFor(() => expect(held.session.isReady()).toBe(true), WAIT);
+
+    const equivalent = await applyDirectoryRegistrations(
+      registry,
+      [{ ...row, publicKey: row.publicKey.toUpperCase() }],
+      { authority, current: () => true, info: vi.fn() },
+    );
+
+    expect(equivalent.hosts).toHaveLength(1);
+    expect(held.session.isReady()).toBe(true);
+    expect(held.session.isClosed()).toBe(false);
+  });
+
+  it(
+    "does not send the sign-in retry after registration replacement during refresh",
+    async () => {
+      const relay = new FakeRelayHost();
+      const hostId = "host-registration-sign-in-retry";
+      const registry = hostRegistryUrl("https://authn.invalid");
+      const owner = {
+        kind: "user",
+        id: BEARER_SOURCE.identity.userId,
+      } as const;
+      const authority = {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      };
+      const observe = (registrationRevision: string) =>
+        applyDirectoryRegistrations(
+          registry,
+          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
+          { authority, current: () => true, info: vi.fn() },
+        );
+      await observe("7");
+      const refreshing = Promise.withResolvers<void>();
+      const releaseRefresh = Promise.withResolvers<"rotated">();
+      const refreshed = Promise.withResolvers<void>();
+      const fetchMock = stubGrantMint(() =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: "sign-in rejected" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          }),
+        ),
+      );
+      const input: TransportInput = {
+        ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+        registration: {
+          store: memoryRegistrations,
+          registry,
+          authority,
+          owner,
+          registrationRevision: "7",
+        },
+        auth: {
+          revalidateForReconnect: () => {
+            refreshing.resolve();
+            return releaseRefresh.promise.finally(() => refreshed.resolve());
+          },
+        },
+      };
+      const view = openTransport(input);
+      view.session.start();
+      await refreshing.promise;
+
+      await observe("12");
+      expect(view.session.isClosed()).toBe(true);
+      releaseRefresh.resolve("rotated");
+      await refreshed.promise;
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(relay.attachGrants).toEqual([]);
+      expect(relay.openBearers).toEqual([]);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "does not resume a shorter-grant retry after registration replacement",
+    async () => {
+      const relay = new FakeRelayHost();
+      const hostId = "host-registration-shorter-grant";
+      const registry = hostRegistryUrl("https://authn.invalid");
+      const owner = {
+        kind: "user",
+        id: BEARER_SOURCE.identity.userId,
+      } as const;
+      const authority = {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      };
+      const observe = (registrationRevision: string) =>
+        applyDirectoryRegistrations(
+          registry,
+          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
+          { authority, current: () => true, info: vi.fn() },
+        );
+      await observe("7");
+      const sockets: string[] = [];
+      const input: TransportInput = {
+        ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+        registration: {
+          store: memoryRegistrations,
+          registry,
+          authority,
+          owner,
+          registrationRevision: "7",
+        },
+        webSocketFactory: {
+          create: (url, priority) => {
+            sockets.push(url);
+            return relay.factory.create(url, priority);
+          },
+        },
+      };
+      const nowSeconds = Math.floor(Date.now() / 1_000);
+      const heldToken = {
+        token: unsignedJwt({
+          iat: nowSeconds,
+          exp: nowSeconds + 3_600,
+          tokenVersion: 1,
+          sharingGeneration: 1,
+        }),
+        expiresAtMs: (nowSeconds + 3_600) * 1_000,
+      };
+      expect(
+        await input.hostTokens.adopt(
+          owner.id,
+          hostId,
+          heldToken,
+          input.hostTokens.era(owner.id),
+          () => true,
+        ),
+      ).toBe(true);
+
+      const retryStarted = Promise.withResolvers<void>();
+      const releaseRetry = Promise.withResolvers<Response>();
+      let mints = 0;
+      const shortToken = unsignedJwt({
+        iat: nowSeconds,
+        exp: nowSeconds + 60,
+        tokenVersion: 1,
+        sharingGeneration: 1,
+      });
+      const fetchMock = stubGrantMint(() => {
+        mints += 1;
+        if (mints === 1) return Promise.resolve(grantResponse(shortToken, 60));
+        retryStarted.resolve();
+        return releaseRetry.promise;
+      });
+      const view = openTransport(input);
+      view.session.start();
+      await retryStarted.promise;
+
+      await observe("12");
+      expect(view.session.isClosed()).toBe(true);
+      releaseRetry.resolve(grantResponse("host-token-pq-interplay", 120));
+      await expect(fetchMock.mock.results[1]?.value).resolves.toBeInstanceOf(
+        Response,
+      );
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(sockets).toEqual([]);
+      expect(relay.attachGrants).toEqual([]);
+      expect(relay.openBearers).toEqual([]);
+      expect(input.hostTokens.current(owner.id, hostId)).toEqual(heldToken);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "does not send OPEN when registration changes while OPEN encryption is paused",
+    async () => {
+      const relay = new FakeRelayHost();
+      const hostId = "host-registration-open";
+      const registry = hostRegistryUrl("https://authn.invalid");
+      const owner = {
+        kind: "user",
+        id: BEARER_SOURCE.identity.userId,
+      } as const;
+      const authority = {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      };
+      const observe = (registrationRevision: string) =>
+        applyDirectoryRegistrations(
+          registry,
+          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
+          { authority, current: () => true, info: vi.fn() },
+        );
+      await observe("7");
+
+      const reached = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const sealed = Promise.withResolvers<void>();
+      const encrypt = NoiseChannel.prototype.encrypt;
+      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
+        async function (this: NoiseChannel, frame: Uint8Array) {
+          if (frame[1] === MuxFrameType.OPEN) {
+            reached.resolve();
+            await release.promise;
+          }
+          try {
+            return await encrypt.call(this, frame);
+          } finally {
+            if (frame[1] === MuxFrameType.OPEN) sealed.resolve();
+          }
+        },
+      );
+      const input: TransportInput = {
+        ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+        registration: {
+          store: memoryRegistrations,
+          registry,
+          authority,
+          owner,
+          registrationRevision: "7",
+        },
+      };
+      const view = openTransport(input);
+      view.session.start();
+      await reached.promise;
+      await observe("12");
+      expect(view.session.isClosed()).toBe(true);
+      release.resolve();
+      await sealed.promise;
+
+      expect(relay.openBearers).toEqual([]);
+      expect(relay.clientFrames).toEqual([]);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "does not adopt or send a credential whose renewal save outlives its registration",
+    async () => {
+      vi.useFakeTimers();
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_CREDENTIAL_UPDATE];
+      const hostId = "host-registration-credential-renewal";
+      const registry = hostRegistryUrl("https://authn.invalid");
+      const owner = {
+        kind: "user",
+        id: BEARER_SOURCE.identity.userId,
+      } as const;
+      const authority = {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      };
+      const observe = (registrationRevision: string) =>
+        applyDirectoryRegistrations(
+          registry,
+          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
+          { authority, current: () => true, info: vi.fn() },
+        );
+      await observe("7");
+      const input: TransportInput = {
+        ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+        registration: {
+          store: memoryRegistrations,
+          registry,
+          authority,
+          owner,
+          registrationRevision: "7",
+        },
+      };
+      const saving = Promise.withResolvers<void>();
+      const releaseSave = Promise.withResolvers<void>();
+      const saveFinished = Promise.withResolvers<void>();
+      let saves = 0;
+      let mints = 0;
+      stubGrantMint(() => {
+        mints += 1;
+        return Promise.resolve(
+          grantResponse(
+            mints === 1 ? "initial-host-token" : "renewed-host-token",
+            120,
+          ),
+        );
+      });
+      const adopt = input.hostTokens.adoptWithSignal;
+      if (adopt === undefined) throw new Error("expected a signalled save");
+      const persist = adopt.bind(input.hostTokens);
+      vi.spyOn(input.hostTokens, "adoptWithSignal").mockImplementation(
+        async (...args) => {
+          saves += 1;
+          if (saves === 2) {
+            saving.resolve();
+            await releaseSave.promise;
+            try {
+              return await persist(...args);
+            } finally {
+              saveFinished.resolve();
+            }
+          }
+          return persist(...args);
+        },
+      );
+      const held = openTransport(input);
+      const attached = Promise.withResolvers<void>();
+      let hasAttached = false;
+      const unsubscribeAttached = held.session.subscribeHostAttached(() => {
+        hasAttached = true;
+        attached.resolve();
+      });
+      held.session.start();
+      while (!hasAttached) {
+        await vi.advanceTimersByTimeAsync(100);
+        await settleNoise();
+      }
+      await attached.promise;
+      unsubscribeAttached();
+      const initialToken = input.hostTokens.current(owner.id, hostId);
+      expect(initialToken?.token).toBe("initial-host-token");
+      await advanceFeedingHost(
+        () => saves === 2,
+        () => relay.sendSignOfLife(),
+      );
+      await saving.promise;
+
+      await observe("12");
+      expect(held.session.isClosed()).toBe(true);
+      releaseSave.resolve();
+      await saveFinished.promise;
+      expect(held.session.isClosed()).toBe(true);
+      expect(relay.credentialUpdates).toEqual([]);
+      expect(input.hostTokens.current(owner.id, hostId)).toEqual(initialToken);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it("does not build a queued socket after its captured registration is replaced", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeNativeWebSocket);
+    const holders = await holdEveryGateSlot();
+    const relay = new FakeRelayHost();
+    const hostId = "host-registration-queued";
+    const registry = hostRegistryUrl("https://authn.invalid");
+    const owner = { kind: "user", id: BEARER_SOURCE.identity.userId } as const;
+    const authority = {
+      userId: owner.id,
+      signal: new AbortController().signal,
+      canAccess: () => true,
+    };
+    const observe = (registrationRevision: string) =>
+      applyDirectoryRegistrations(
+        registry,
+        [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
+        { authority, current: () => true, info: vi.fn() },
+      );
+    await observe("7");
+    const built: string[] = [];
+    const input: TransportInput = {
+      ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+      registration: {
+        store: memoryRegistrations,
+        registry,
+        authority,
+        owner,
+        registrationRevision: "7",
+      },
+      webSocketFactory: createWhatwgStreamWebSocketFactoryWith((url) => {
+        built.push(url);
+        return new WebSocket(url);
+      }),
+    };
+    const view = openTransport(input);
+    view.session.start();
+    await vi.waitFor(() => expect(hostDialGate.stats().queued).toBe(1), WAIT);
+
+    await observe("12");
+    holders[0]?.fireOpen();
+    await vi.waitFor(() => expect(view.session.isClosed()).toBe(true), WAIT);
+    expect(built).toEqual([]);
+    expect(buildTransport(input)).toBeNull();
+  });
+
+  it("keeps the pending K floor through a delayed null and completes only at its revision", async () => {
+    const relay = new FakeRelayHost();
+    const nextRelay = new FakeRelayHost();
+    const hostId = "host-registration-pending-completion";
+    const registry = hostRegistryUrl("https://authn.invalid");
+    const owner = { kind: "user", id: BEARER_SOURCE.identity.userId } as const;
+    const authority = {
+      userId: owner.id,
+      signal: new AbortController().signal,
+      canAccess: () => true,
+    };
+    const observe = (
+      rowRelay: FakeRelayHost,
+      registrationRevision: string,
+      pqPublicKey: string | null,
+    ) =>
+      applyDirectoryRegistrations(
+        registry,
+        [
+          {
+            ...keyedRow(rowRelay, hostId),
+            owner,
+            registrationRevision,
+            pqPublicKey,
+          },
+        ],
+        { authority, current: () => true, info: vi.fn() },
+      );
+    const input = (
+      rowRelay: FakeRelayHost,
+      registrationRevision: string,
+      pqPublicKey: string | null,
+    ): TransportInput => ({
+      ...transportInput(rowRelay, hostId, pqPublicKey),
+      registration: {
+        store: memoryRegistrations,
+        registry,
+        authority,
+        owner,
+        registrationRevision,
+      },
+    });
+    await observe(relay, "7", relay.hostPqPublicKeyWire);
+    const old = openTransport(input(relay, "7", relay.hostPqPublicKeyWire));
+    old.session.start();
+    await vi.waitFor(() => expect(old.session.isReady()).toBe(true), WAIT);
+
+    const pending = await observe(nextRelay, "15", null);
+    expect(pending.hosts).toEqual([]);
+    expect(old.session.isClosed()).toBe(true);
+    expect(
+      buildTransport(input(relay, "7", relay.hostPqPublicKeyWire)),
+    ).toBeNull();
+
+    const delayed = await observe(relay, "11", relay.hostPqPublicKeyWire);
+    expect(delayed.hosts).toEqual([]);
+    expect(
+      buildTransport(input(relay, "11", relay.hostPqPublicKeyWire)),
+    ).toBeNull();
+
+    const completed = await observe(
+      nextRelay,
+      "15",
+      nextRelay.hostPqPublicKeyWire,
+    );
+    expect(completed.hosts).toHaveLength(1);
+    const current = openTransport(
+      input(nextRelay, "15", nextRelay.hostPqPublicKeyWire),
+    );
+    current.session.start();
+    await vi.waitFor(() => expect(current.session.isReady()).toBe(true), WAIT);
+    expect(current.session.noiseSuite()).toBe(NOISE_SUITE_V2);
+    expect(old.session.isClosed()).toBe(true);
+  });
 
   it.each([
     {
@@ -477,7 +1418,9 @@ describe("a local K check that ends an attempt before it dials", () => {
     "mints nothing, dials nothing and reports no outcome when the first stored-K read ends in %s",
     async (outcome) => {
       const relay = new FakeRelayHost();
-      const fetchMock = stubGrantMint(() => Promise.resolve(grantResponse()));
+      const fetchMock = stubGrantMint(() =>
+        Promise.resolve(grantResponse("host-token-pq-interplay", 120)),
+      );
       const stored = Promise.withResolvers<string | null>();
       const readStarted = Promise.withResolvers<void>();
       const onMismatch = installStore(relay, {
@@ -557,7 +1500,7 @@ describe("a local K check that ends an attempt before it dials", () => {
       [],
     );
     expect(session.isClosed()).toBe(false);
-    mint.resolve(grantResponse());
+    mint.resolve(grantResponse("host-token-pq-interplay", 120));
 
     await vi.waitFor(() => {
       expect(warnings.join("\n")).toContain("host identity unavailable");
@@ -594,7 +1537,9 @@ describe("a first K write that loses to another stored K", () => {
 
   it("closes a ready session and refuses to build another", async () => {
     const relay = new FakeRelayHost();
-    stubGrantMint(() => Promise.resolve(grantResponse()));
+    stubGrantMint(() =>
+      Promise.resolve(grantResponse("host-token-pq-interplay", 120)),
+    );
     const hostId = "host-write-lost-ready";
     const loseWrite = await admitWithPendingWrite(relay, hostId);
     const input = transportInput(relay, hostId, relay.hostPqPublicKeyWire);
@@ -631,7 +1576,7 @@ describe("a first K write that loses to another stored K", () => {
     await vi.waitFor(() => {
       expect(session.isClosed()).toBe(true);
     }, WAIT);
-    const answer = grantResponse();
+    const answer = grantResponse("host-token-pq-interplay", 120);
     const read = vi.spyOn(answer, "json");
     mint.resolve(answer);
     await vi.waitFor(() => {
@@ -647,7 +1592,9 @@ describe("a first K write that loses to another stored K", () => {
 describe("retiring a session whose key can no longer be dialed", () => {
   beforeEach(() => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    stubGrantMint(() => Promise.resolve(grantResponse()));
+    stubGrantMint(() =>
+      Promise.resolve(grantResponse("host-token-pq-interplay", 120)),
+    );
     countWebCrypto();
   });
 
@@ -870,7 +1817,9 @@ describe("retiring a session whose key can no longer be dialed", () => {
 describe("a released sign-in attach during the first stored-K read", () => {
   beforeEach(() => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    stubGrantMint(() => Promise.resolve(grantResponse()));
+    stubGrantMint(() =>
+      Promise.resolve(grantResponse("host-token-pq-interplay", 120)),
+    );
     countWebCrypto();
   });
 
@@ -964,7 +1913,9 @@ describe("a leg already under way when its session is superseded", () => {
     vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
       warnings.push(args.map(String).join(" "));
     });
-    stubGrantMint(() => Promise.resolve(grantResponse()));
+    stubGrantMint(() =>
+      Promise.resolve(grantResponse("host-token-pq-interplay", 120)),
+    );
     countWebCrypto();
   });
 
@@ -1438,7 +2389,7 @@ describe("a leg already under way when its session is superseded", () => {
     stubGrantMint(() => {
       mints += 1;
       if (mints === 2) checksSinceMint = 0;
-      return Promise.resolve(grantResponse());
+      return Promise.resolve(grantResponse("host-token-pq-interplay", 120));
     });
     const check = hostKeyPins.acceptHostPqKeyForDial;
     vi.spyOn(hostKeyPins, "acceptHostPqKeyForDial").mockImplementation(
@@ -1529,7 +2480,7 @@ describe("a leg already under way when its session is superseded", () => {
     await advanceUntilSettled(() => vi.mocked(fetch).mock.calls.length === 1);
 
     await refuse();
-    mint.resolve(grantResponse());
+    mint.resolve(grantResponse("host-token-pq-interplay", 120));
     await advanceSettling(5);
 
     expect(session.isClosed()).toBe(false);
@@ -1548,7 +2499,9 @@ describe("a leg already under way when its session is superseded", () => {
       cursorStreamRegistry,
       SERVES_EVERY_INSTALLED_MAJOR,
     );
-    const mint = stubGrantMint(() => Promise.resolve(grantResponse()));
+    const mint = stubGrantMint(() =>
+      Promise.resolve(grantResponse("host-token-pq-interplay", 120)),
+    );
     const input: TransportInput = {
       ...transportInput(
         relay,
@@ -1721,7 +2674,9 @@ describe("a leg already under way when its session is superseded", () => {
 describe("a first stored-K read that stays pending", () => {
   beforeEach(() => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    stubGrantMint(() => Promise.resolve(grantResponse()));
+    stubGrantMint(() =>
+      Promise.resolve(grantResponse("host-token-pq-interplay", 120)),
+    );
     countWebCrypto();
   });
 
@@ -1735,7 +2690,9 @@ describe("a first stored-K read that stays pending", () => {
     async ({ settle }) => {
       vi.useFakeTimers();
       const relay = new FakeRelayHost();
-      const fetchMock = stubGrantMint(() => Promise.resolve(grantResponse()));
+      const fetchMock = stubGrantMint(() =>
+        Promise.resolve(grantResponse("host-token-pq-interplay", 120)),
+      );
       const stored = Promise.withResolvers<string | null>();
       const readStarted = Promise.withResolvers<void>();
       installStore(relay, {
@@ -1829,7 +2786,9 @@ describe("withheld attaches and the reconnect schedule", () => {
       countWebCrypto();
       const relay = new FakeRelayHost();
       relay.releasedResponder = true;
-      const mint = stubGrantMint(() => Promise.resolve(grantResponse()));
+      const mint = stubGrantMint(() =>
+        Promise.resolve(grantResponse("host-token-pq-interplay", 120)),
+      );
       const stored = Promise.withResolvers<string | null>();
       const readStarted = Promise.withResolvers<void>();
       installStore(relay, {
