@@ -1,3 +1,8 @@
+import {
+  persistKey,
+  recordMapStorageKey,
+  STORE_KEYS,
+} from "@/lib/persist/keys";
 import { renderHook } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
@@ -282,6 +287,88 @@ describe("a terminal request while another window's run is live", () => {
 });
 
 describe("a terminal press on the Start Page window surface", () => {
+  it("declines a terminal press without overwriting an unreadable draft request", async () => {
+    signIn();
+    installLocks();
+    const surface = composerSurfaceKey("broken-window");
+    const drafts = useLandingDraftStore.getState();
+    const anchor = "draft-broken";
+    drafts.createDraftWithId(anchor, null);
+    useLandingDraftStore.setState({ activeDraftId: anchor });
+    const key = recordMapStorageKey(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+      `terminal-request:user-a:${anchor}`,
+    );
+    const raw = JSON.stringify({
+      userId: "user-a",
+      clientRequestId: "saved",
+      target: PERSONAL_NEW,
+      createAccount: { type: "TEAM", teamId: "" },
+    });
+    localStorage.setItem(key, raw);
+    const { auth, deps, directory } = harness(
+      { createSandbox: () => LOST },
+      true,
+      1_000_000,
+    );
+    onTestFinished(() => {
+      directory.dispose();
+      useStagedSandboxStore.getState().clear(surface);
+      localStorage.removeItem(key);
+      useLandingDraftStore.setState({
+        drafts: drafts.drafts,
+        activeDraftId: drafts.activeDraftId,
+      });
+    });
+    useStagedSandboxStore.getState().stage(surface, PERSONAL_NEW);
+    const runs: Promise<void>[] = [];
+    openLandingStagedTerminal(
+      surface,
+      WINDOW_SURFACE_KEY,
+      (id, fresh, request) => {
+        runs.push(
+          runStagedSandbox(id, fresh, request, { ...deps, userId: "user-a" }),
+        );
+      },
+    );
+    await Promise.all(runs);
+    expect(readStagedSandbox(surface)?.failure?.kind).toBe("refused");
+    expect(auth.requests).toEqual([]);
+    expect(localStorage.getItem(key)).toBe(raw);
+  });
+
+  it("declines a terminal press when the stored key now names another payer", async () => {
+    signIn();
+    installLocks();
+    const tab = tabSurfaceKey("new-terminal", "changed-payer");
+    const { auth, deps, directory } = harness(
+      { createSandbox: () => LOST },
+      true,
+      1_000_000,
+    );
+    const stored = {
+      userId: "user-a",
+      target: { ...PERSONAL_NEW, name: "kept-box" },
+      clientRequestId: "same-key",
+      createAccount: { type: "TEAM", teamId: "acme" },
+    } as const;
+    expect(await swapTerminalRequest("user-a", tab, null, stored)).toBe(true);
+    const store = useStagedSandboxStore.getState();
+    store.stage(tab, stored.target);
+    store.report(tab, {
+      clientRequestId: stored.clientRequestId,
+      createAccount: { type: "PERSONAL" },
+    });
+    onTestFinished(async () => {
+      directory.dispose();
+      store.clear(tab);
+      await swapTerminalRequest("user-a", tab, stored, null);
+    });
+    await press(tab, "task", deps, THIS_WINDOW);
+    expect.soft(auth.requests).toEqual([]);
+    expect(readTerminalRequest("user-a", tab)).toEqual(stored);
+  });
+
   it("saves its request under the draft shown when the press is repeated", async () => {
     signIn();
     installLocks();
@@ -460,6 +547,62 @@ describe("a repeated press that waits for its request while the cancelled run en
 
 describe("a press superseded while waiting on its terminal request locks", () => {
   const target = { ...PERSONAL_NEW, name: "wait-target" };
+
+  it("does not replace a saved create if only its payer changes while a fresh press waits to write", async () => {
+    signIn();
+    const tools = installLocks();
+    const tab = tabSurfaceKey("new-terminal", "payer-during-write");
+    const saved = {
+      userId: "user-a",
+      target,
+      clientRequestId: "previous",
+      createAccount: { type: "PERSONAL" },
+    } as const;
+    const changed = {
+      ...saved,
+      createAccount: { type: "TEAM", teamId: "acme" },
+    } as const;
+    const storageKey = recordMapStorageKey(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+      `terminal-request:user-a:${tab}`,
+    );
+    expect(await swapTerminalRequest("user-a", tab, null, saved)).toBe(true);
+    const { auth, deps, directory } = harness(
+      { createSandbox: () => LOST },
+      true,
+      1_000_000,
+    );
+    const store = useStagedSandboxStore.getState();
+    store.stage(tab, target);
+    store.report(tab, {
+      sendTaken: true,
+      clientRequestId: saved.clientRequestId,
+      createAccount: saved.createAccount,
+    });
+    onTestFinished(() => {
+      directory.dispose();
+      store.clear(tab);
+      localStorage.removeItem(storageKey);
+    });
+    const write = tools.pauseNext((name) => name === `traycer:${storageKey}`);
+    const pending = runStagedSandbox(
+      tab,
+      true,
+      { taskId: "task", resume: false },
+      { ...deps, userId: "user-a" },
+    );
+    await Promise.race([
+      write.requested,
+      pending.then(() => {
+        throw new Error("Press ended before saving");
+      }),
+    ]);
+    localStorage.setItem(storageKey, JSON.stringify(changed));
+    write.release();
+    await pending;
+    expect(auth.requests).toEqual([]);
+    expect(readTerminalRequest("user-a", tab)).toEqual(changed);
+  });
 
   it("writes no orphaned request and stamps no refusal when pick replaces the stage during swapTerminalRequest", async () => {
     signIn();

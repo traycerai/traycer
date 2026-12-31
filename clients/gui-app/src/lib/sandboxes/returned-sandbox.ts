@@ -172,13 +172,20 @@ export function sameReturnedSandbox(
   return (
     a.clientRequestId === b.clientRequestId &&
     a.createTaskId === b.createTaskId &&
-    payingTeamId(a) === payingTeamId(b) &&
+    sameCreatePayer(a, b) &&
     JSON.stringify(a.target) === JSON.stringify(b.target)
   );
 }
 
 /** A key kept with no account is from before the field, when Personal paid. */
-function payingTeamId({ createAccount }: ReturnedSandbox): string | null {
+export function sameCreatePayer(
+  a: StagedCreateOrigin,
+  b: StagedCreateOrigin,
+): boolean {
+  return payingTeamId(a) === payingTeamId(b);
+}
+
+function payingTeamId({ createAccount }: StagedCreateOrigin): string | null {
   return createAccount?.type === "TEAM" ? createAccount.teamId : null;
 }
 

@@ -1,5 +1,8 @@
 import { jsonValuesEqual, storedJsonEquals } from "@/lib/json-values-equal";
-import type { StoredReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
+import {
+  sameCreatePayer,
+  type StoredReturnedSandbox,
+} from "@/lib/sandboxes/returned-sandbox";
 import type { StagedCreateOrigin } from "@/lib/sandboxes/returned-sandbox-target";
 import { readSandboxCreateAccount } from "@/lib/sandboxes/sandbox-create-account";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
@@ -1743,8 +1746,8 @@ export interface TerminalPress {
 /**
  * Before a terminal press keys its run. A pick with no key takes up the
  * request saved for its exact target, whichever window or session saved it.
- * A saved request this stage did not make is not this press's to replace,
- * and the press makes nothing.
+ * A saved request this stage did not make, or whose key another account pays
+ * under, is not this press's to replace, and the press makes nothing.
  */
 export function admitTerminalPress(
   press: TerminalPress,
@@ -1752,8 +1755,9 @@ export function admitTerminalPress(
 ): "admitted" | "adopted" | "declined" {
   if (press.userId === null) return "declined";
   const saved = readTerminalRequest(press.userId, press.anchor);
-  if (saved === null || saved.clientRequestId === stage.clientRequestId)
-    return "admitted";
+  if (saved === null) return "admitted";
+  if (saved.clientRequestId === stage.clientRequestId)
+    return sameCreatePayer(saved, stage) ? "admitted" : "declined";
   if (
     stage.clientRequestId !== null ||
     saved.clientRequestId === null ||
@@ -1814,13 +1818,14 @@ export async function saveTerminalRequest(input: {
   if (!isCurrent()) return "stale";
   if (userId === null) return "refused";
   const saved = readTerminalRequest(userId, anchor);
+  const createAccount = readStagedSandbox(surfaceKey)?.createAccount;
   if (saved?.clientRequestId === clientRequestId) {
+    if (!sameCreatePayer(saved, { createAccount })) return "conflict";
     rememberTerminalRequestAnchor(surfaceKey, clientRequestId, anchor);
     return "saved";
   }
   if (saved !== null && saved.clientRequestId !== before.clientRequestId)
     return "conflict";
-  const createAccount = readStagedSandbox(surfaceKey)?.createAccount;
   const request: StoredReturnedSandbox = {
     target: before.target,
     clientRequestId,
