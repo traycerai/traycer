@@ -93,7 +93,7 @@ export function isSortModeActive(mode: SortMode): boolean {
   return !isDefaultSort(mode);
 }
 
-function flipDirection(direction: SortDirection): SortDirection {
+export function flipDirection(direction: SortDirection): SortDirection {
   return direction === SORT_DIRECTION.Asc
     ? SORT_DIRECTION.Desc
     : SORT_DIRECTION.Asc;

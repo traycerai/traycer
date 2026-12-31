@@ -261,6 +261,7 @@ describe("useLeftPanelStore", () => {
         chatArchiveVisibilityByEpicId: {},
         chatSortByEpicId: {},
         artifactSortByEpicId: {},
+        botsOrderingByEpicId: {},
       },
       version: 4,
     });
