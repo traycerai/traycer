@@ -433,7 +433,11 @@ function SettledServer(
   };
   const { switching, shown, toolsServer, setServerEnabled } =
     useServerSwitch(writes);
-  const { removing, removeServer } = useServerRemoval(writes);
+  const {
+    removing,
+    disconnecting: removingConnection,
+    removeServer,
+  } = useServerRemoval(writes);
   const savingTools = useSavingConnectorTools(toolsServer);
 
   const effectiveServer = serverWithEnabled(toolsServer, shown);
@@ -444,10 +448,9 @@ function SettledServer(
     readonly bots: readonly ConnectorUsageBot[] | null;
     readonly opener: HTMLElement;
   } | null>(null);
-  // Disconnect for a pasted token removes the server through its own dialog.
-  const disconnecting = removing
-    ? removal?.disconnects === true
-    : page.disconnectingKey === listing.key;
+  // The question can close before the server list finishes refreshing.
+  const disconnecting =
+    removingConnection || page.disconnectingKey === listing.key;
   const rowBusy = switching || removing || disconnecting;
   const can = serverAbilities(
     effectiveListing,
@@ -847,6 +850,7 @@ function RowFrame(
               held={held}
             />
             <ConnectButton
+              disconnecting={props.disconnecting}
               listing={listing}
               page={page}
               held={held}
@@ -1269,13 +1273,14 @@ function TurnOnButton(props: {
   );
 }
 
-/** Whether a press can finish the connection, repair it, or sign in to it. */
-function offersConnect(listing: ConnectorListing): boolean {
+/** A refresh can show a signed-out server before Disconnect finishes. */
+function offersConnect(
+  listing: ConnectorListing,
+  disconnecting: boolean,
+): boolean {
+  if (disconnecting) return false;
   const { standing } = listing;
   return (
-    standing === "unfinished" ||
-    standing === "lost" ||
-    standing === "ended" ||
     standing === "absent" ||
     (standing === "signed-out" && serverActionOffered(listing))
   );
@@ -1338,6 +1343,7 @@ function ConnectButton(
   props: ListingProps & {
     readonly variant: "default" | "outline";
     readonly held: boolean;
+    readonly disconnecting: boolean;
     /** Slack's wait for its admins, where this person may end it. */
     readonly wait: SlackRowBots["wait"];
   },
@@ -1357,11 +1363,14 @@ function ConnectButton(
     standing !== "unsure" &&
     (slack.connectAgain || connectorApprovalEnded(service));
   const shared = onlySharedTeams(page.teams, listing);
-  // Only a Linear admin can give what is missing.
-  if (need?.kind === "admin" || (!live && !shared && !offersConnect(listing)))
-    return null;
   const reconnects =
     ["unfinished", "lost", "ended"].includes(standing) || live || shared;
+  // Only a Linear admin can give what is missing.
+  if (
+    need?.kind === "admin" ||
+    (!reconnects && !offersConnect(listing, props.disconnecting))
+  )
+    return null;
   return (
     <Button
       type="button"
