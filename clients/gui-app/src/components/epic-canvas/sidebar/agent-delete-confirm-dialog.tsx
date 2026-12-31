@@ -87,11 +87,12 @@ function useThreadDeletePlan(
   const canChoose = mode === "choice";
   const includeNestedAgents = mode === "workers" || (canChoose && checked);
   const blockedReason = useAgentSubtreeDeleteBlocker(ids);
+  const rootKind = useEpicStore((state) => rootWithWorkers(state, nodeId));
   const description = useEpicStore((state) =>
     open && mode !== "loading"
       ? describeTreeDeleteDisclosure({
           tree: state.tree,
-          kind: mode === "workers" ? rootWithWorkers(state, nodeId) : "agent",
+          kind: mode === "workers" ? rootKind : "agent",
           nodeIds: [nodeId],
           nestedAgentsKnown: true,
           includeNestedAgents,
@@ -112,6 +113,7 @@ function useThreadDeletePlan(
     includeNestedAgents,
     blockedReason,
     description,
+    rootKind,
   };
 }
 
@@ -129,6 +131,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
     includeNestedAgents,
     blockedReason,
     description,
+    rootKind,
   } = useThreadDeletePlan(props, checked);
   const deletedIds = includeNestedAgents ? ids : [props.nodeId];
   const returning = useRulesReturningToBot(
@@ -178,7 +181,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
       blockedReason={shown.actionBlock}
       onConfirm={() => {
         setPressed(question);
-        const recheck = recheckThreadDelete(props.nodeId, confirmed);
+        const recheck = recheckThreadDelete(props.nodeId, confirmed, rootKind);
         if (!includeNestedAgents) {
           const now = handle.store.getState();
           if (
