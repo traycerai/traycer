@@ -2856,9 +2856,9 @@ describe("<TabStrip />", () => {
   });
 
   it("refuses the cloud-only pin action on a local-home epic tab", async () => {
-    // `home: "local"` reaches the tab strip through
-    // `epic.getTaskContexts@1.2`’s `localHomedTaskIds`. An unpinned cloud epic
-    // also has `pinned: false`, so that flag alone cannot gate the mutation.
+    // The strip can learn local ownership from epic.getTaskContexts
+    // (localHomedTaskIds) or a live session. An unpinned cloud epic also
+    // has `pinned: false`, so that flag alone cannot gate the mutation.
     pinTestState.pinnedByEpicId.set(EPIC_A.id, {
       pinned: false,
       home: "local",

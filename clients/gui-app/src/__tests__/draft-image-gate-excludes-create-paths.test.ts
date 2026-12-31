@@ -7,12 +7,11 @@
  *
  * ## The rationale this file used to give, and why it no longer holds
  *
- * The absence of a chat stream does not imply unconditional inlining.
- * Both create methods negotiate their own unary capability at 1.2. Below
- * that version the create paths inline images unconditionally.
- * With that capability enabled, the modal skips images the host confirms
- * it holds. See the modal tests in
- * `new-conversation-modal-attachments-by-hash.test.tsx`.
+ * Each create method checks its own unary version for by-hash uploads
+ * starting at 1.2. Below that version both paths try to inline images.
+ * The modal can leave a copied image as a hash if the bytes are missing.
+ * With by-hash support, it skips hashes the host confirms it holds.
+ * See `new-conversation-modal-attachments-by-hash.test.tsx`.
  *
  * A source-level pin rather than a rendered one: both surfaces are large
  * components whose render harness would dwarf what this test needs to prove,

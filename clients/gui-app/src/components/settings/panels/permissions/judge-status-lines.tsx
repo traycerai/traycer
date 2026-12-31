@@ -92,8 +92,9 @@ export function JudgeSavingLine(): ReactNode {
 }
 
 /**
- * Show only a current verdict. Older hosts can omit effective. An explicit null
- * means no judge can run and Auto mode asks the user.
+ * Show only a current verdict. Omit the line if effective is missing.
+ * Render null as a warning that Auto mode asks the user. The 1.0
+ * projection can also encode a working fallback as null.
  */
 export function AutomaticStatus(props: {
   readonly record: AutoJudgeGetResponse;

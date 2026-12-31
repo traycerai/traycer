@@ -12728,14 +12728,11 @@ describe("ChatMessages scroll policy", () => {
   });
 
   describe("fix-top-level-task-tab-scroll-restoration: visibility handoff", () => {
-    // A background top-level pane uses `display:none`. The geometry
-    // coordinator can copy the placeholder's zero rect to the hosted
-    // chat even though the host uses `visibility:hidden`. An in-pane
-    // tab switch can leave the box intact instead.
-    // jsdom has no layout, the mock ResizeObserver never fires, and
-    // the metrics shim ignores CSS. Force the collapse directly to
-    // model a browser resetting `scrollTop` in the hide commit before
-    // an effect can read the old position.
+    // A background top-level pane uses `display:none`, so its placeholder
+    // can report a zero rect. The hosted tile keeps its last usable rect
+    // while hidden. jsdom has no layout and the mock ResizeObserver never
+    // fires. Force zero height and scrollTop directly to check that a
+    // collapse before the hide effect cannot erase the saved position.
     it("hidden permanent close does not overwrite the published handoff with zero geometry; new-instance reopen restores it", async () => {
       // Reading the collapsed box on unmount would overwrite the durable
       // hide-time handoff with a clamped row-zero position.

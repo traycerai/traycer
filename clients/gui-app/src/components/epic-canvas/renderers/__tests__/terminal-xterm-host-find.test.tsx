@@ -1124,9 +1124,9 @@ describe("<TerminalXtermHost /> terminal find", () => {
   });
 
   it("never forwards xterm's OSC 10/11 colour reports as user input", async () => {
-    // With terminal.create@2.1+, the host answers OSC 10/11 from the
-    // spawn-time themeHint. Suppress only those live color replies so
-    // viewers cannot race it with their own themes.
+    // When the manifest shows terminal.create@2.1+, suppress live OSC
+    // 10/11 replies so viewers cannot race the host. It answers with
+    // the spawn-time themeHint or a dark fallback if none was supplied.
     recordNegotiatedHostManifest("host-1", {
       "terminal.create": { major: 2, minor: 1 },
     });

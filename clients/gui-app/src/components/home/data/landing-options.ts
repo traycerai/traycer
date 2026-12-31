@@ -490,8 +490,10 @@ export const AUTO_JUDGE_UNAVAILABLE_DESCRIPTION =
  * disagree about it - the sheet's own doc already commits to reading the
  * desktop picker's registries rather than restating them.
  *
- * Keep the provider message while the catalog is unknown. Only suggest a
- * host update if the negotiated line rules out Auto and no row offers it.
+ * Keep the provider message while the catalog is unknown. Suggest a host
+ * update only for Auto when no catalog row offers it and hostKnowsAutoMode
+ * is false. That check can fail for a missing catalog version or a chat
+ * that cannot carry Auto.
  *
  * The host accusation is restricted to `auto`, and the restriction is
  * load-bearing rather than defensive. `catalogSupportedModes` is a UNION over

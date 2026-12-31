@@ -8,7 +8,7 @@ import {
 } from "@/lib/settings/settings-availability";
 
 /**
- * A {@link RowDependency} names the parent row and computes
+ * A {@link RowDependency} can name a parent row and computes
  * {@link RowAvailability} from one form context. Both form hosts use
  * inspector/rows/row-availability-line.tsx for reasons and notes.
  *

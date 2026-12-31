@@ -144,8 +144,8 @@ describe("normalizePermissionMode", () => {
     );
   });
 
-  // Check host support first. A null row means no harness is in scope
-  // and would accept even a mode an older host cannot send.
+  // Check host support first. With no harness in scope, a null row
+  // alone would accept Auto even when the client cannot send it.
   it("demotes sticky auto to auto_accept_edits when hostKnowsAutoMode is false, even with a null (unconstrained) row", () => {
     expect(normalizePermissionMode("auto", null, false)).toBe(
       "auto_accept_edits",

@@ -13,7 +13,7 @@ import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 
-/** Each tab probes its own independently negotiated read method. */
+/** Each tab checks its own read method. The probe calls host.status. */
 type AutoModeTabMethod =
   | "autoJudge.get"
   | "autoPolicy.get"

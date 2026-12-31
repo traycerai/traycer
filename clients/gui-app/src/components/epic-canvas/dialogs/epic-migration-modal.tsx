@@ -169,8 +169,8 @@ interface MigrationProps {
 /**
  * The small window, for a migration that is not allowed, and for any other only
  * while the first-launch window is open. Its lifecycle is driven by
- * `epic.subscribe@1.0` migration frames. Hide Retry for unauthorized
- * viewers and final failures such as oversized tasks.
+ * `epic.status.subscribe` snapshots and migration events. Hide Retry
+ * for unauthorized viewers and final failures such as oversized tasks.
  */
 function SmallMigration(props: MigrationProps): ReactNode {
   const { migration } = props;

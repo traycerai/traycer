@@ -118,9 +118,9 @@ export function SessionImportWizard(props: {
   const hostId = streamBinding?.hostId ?? null;
   const runStatus = useSessionImportRun(hostId).status;
   const runIdle = runStatus === "idle";
-  // The scan can supply the negotiated sessionImport.run version on
-  // this binding. A harness catalog read cannot tell us whether the
-  // run method accepts `auto`.
+  // The scan handshake can predict which version this binding would use
+  // for sessionImport.run. A harness catalog read cannot tell us whether
+  // the run method accepts `auto`.
   const statusQuery = useSessionImportCheckStatus(streamBinding, runIdle);
   const activeRun = statusQuery.isSuccess ? statusQuery.data.active : null;
   const canSubmit = sessionImportHostIsIdle(statusQuery);

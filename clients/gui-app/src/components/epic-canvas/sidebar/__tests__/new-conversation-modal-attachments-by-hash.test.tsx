@@ -142,10 +142,9 @@ vi.mock("sonner", () => ({
 }));
 
 /**
- * Testing the by-hash submit gate requires a negotiated `epic.createChat@1.2`
- * manifest and a placement client whose `requestWithOptions` actually answers
- * `drafts.putBlob`. A fixture that skips either of those silently falls
- * through to the inline arm and proves nothing about this one.
+ * Exercise the upload path with `epic.createChat` major 1 and minor >= 2.
+ * Have the placement client answer `drafts.putBlob` through
+ * `requestWithOptions` so the test can confirm the upload.
  */
 
 const DIRTY_CONTENT: JsonContent = {

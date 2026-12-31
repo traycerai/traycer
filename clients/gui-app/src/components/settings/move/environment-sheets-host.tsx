@@ -30,10 +30,10 @@ export function EnvironmentSheetsHost(): ReactNode {
 }
 
 /**
- * Decide once per computer per window using environment.status@1.1+
- * planes and the environment.review@1.1+ record. A shared_unrecorded
- * plane prompts review when shownAt is null. Rendering records `shown`
- * so subsequent launches can skip it.
+ * Decide once per computer per window. With environment.status@1.1+
+ * planes, prompt for a shared_unrecorded plane if the review response
+ * has the record fields and shownAt is null. An open sheet requests
+ * `shown` once its inventory is ready so later launches can skip it.
  */
 function RetrospectiveShowOnce(): ReactNode {
   const computer = useThisComputer();

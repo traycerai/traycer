@@ -631,8 +631,8 @@ export function useHostUpdateInstall(
    * mount that asked is still on screen — see {@link settleUpdateDispatch}.
    */
   incarnation: string,
-  // Use the negotiated response type. Extra fields like attemptId can
-  // fit the old type, but the dispatch-indeterminate variant cannot.
+  // Use the client's latest response type, even for older wire versions.
+  // Extra fields like attemptId fit 1.0, but dispatch-indeterminate cannot.
 ): UseMutationResult<
   HostUpdateInstallResponseV13,
   HostRpcError,

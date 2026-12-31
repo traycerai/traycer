@@ -159,11 +159,10 @@ function strongestSeverity(
  *
  * ## The two silent arms, and why they are not the same silence
  *
- * `unknown` is silent because the host omits `freshness` for the cases where
- * the question does not apply - a local-homed epic has no cloud copy to be
- * behind, and a cloud row this host has no record of has no evidence either
- * way. Rendering "freshness unknown" for those would be a warning about
- * nothing. A @1.6 host sends freshness wherever it applies.
+ * `unknown` is silent because there is no usable freshness report.
+ * The field is optional on `epic.subscribe@1.6` and on the status lane
+ * from `epic.status.subscribe@1.1`. The selector also ignores a local
+ * copy's freshness while this window retains unsynced edits.
  *
  * `current` is silent because it is the reassuring answer and the plane's
  * whole design is that it speaks only when there is something to say.

@@ -35,12 +35,10 @@ export interface HostStoreFormatOffer {
    */
   readonly install: HostStatusInstall | null;
   /**
-   * Whether the NEGOTIATED `host.update.install` carries the store-format
-   * floor - the `@1.3` contract that added per-dispatch loss consent and the
-   * typed refusal.
-   *
-   * @1.2 supports downgrades but skips the survey and strips
-   * `acceptStoreFormatLoss` from requests.
+   * Whether the negotiated host.update.install supports store-loss consent
+   * and typed refusal details. Version 1.2 supports downgrades but drops
+   * acceptStoreFormatLoss. A host upgrading the request to 1.3 defaults
+   * consent to false and can still survey stores.
    */
   readonly installSupportsStoreFloor: boolean;
 }
@@ -244,9 +242,10 @@ export function hostStoreFormatRestriction(
 ): HostStoreFormatRestriction | null {
   // A downgrade needs consent support even when the survey is missing.
   const { applies, versionDowngrade } = storeFloorReach(input);
-  // Gate consent support on the version check alone. It also covers
-  // unknown installed versions. Applying the wider archive rule here
-  // would block upgrades while the negotiated minor is unknown.
+  // Require consent support when the version check calls for a floor,
+  // including a release target with an unknown installed version. Using
+  // the local archive rule here could block upgrades while support is
+  // unknown, even though this refusal describes a downgrade.
   if (versionDowngrade && !input.installSupportsStoreFloor) {
     return unsupportedFloorRestriction(input.version);
   }
