@@ -352,6 +352,58 @@ describe("a team Switch account whose destination is not listed yet", () => {
 });
 
 describe("the team's Add a profile dialog", () => {
+  it("keeps one dialog and its form from the press until the account is confirmed", async () => {
+    const harness = await mountTeamProviders({
+      records: [EXISTING],
+      revision: () => "10",
+      answerAfterRequest: () =>
+        teamAwaitLoginOutcomeAnswer({
+          kind: "signed-in",
+          profileId: SWITCHED.profileId,
+        }),
+    });
+    const preflight = deferTeamProfileRecordAnswer();
+    const add = await screen.findByRole("button", { name: "Add a profile" });
+    teamProfileRecordHttpBoundary.nextListAnswer = preflight;
+    await userEvent.click(add);
+
+    const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
+    const name = within(dialog).getByRole("textbox", { name: "Profile name" });
+    const signIn = within(dialog).getByRole("button", { name: "Sign in" });
+    await userEvent.clear(name);
+    await userEvent.type(name, "Research");
+    expect(signIn).toHaveProperty("disabled", true);
+
+    preflight.resolve({
+      status: 200,
+      body: teamProfileRecordsBody([EXISTING]),
+    });
+    await waitFor(() => expect(signIn).toHaveProperty("disabled", false));
+    const confirmation = deferTeamProfileRecordAnswer();
+    teamProfileRecordHttpBoundary.nextListAnswer = confirmation;
+    await userEvent.click(signIn);
+
+    expect(
+      await within(dialog).findByText("Finishing profile setup"),
+    ).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Add a profile" })).toBe(dialog);
+    expect(name.isConnected).toBe(true);
+    expect(name).toHaveProperty("value", "Research");
+    expect(harness.paramsOf("providers.startLogin")).toMatchObject([
+      { createProfile: { label: "Research" } },
+    ]);
+
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: teamProfileRecordsBody([EXISTING, SWITCHED]),
+    };
+    confirmation.resolve({
+      status: 200,
+      body: teamProfileRecordsBody([EXISTING, SWITCHED]),
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("previews the first color the team's profiles leave free", async () => {
     const [first, second] = PROVIDER_PROFILE_ACCENT_COLORS;
     // The computer it signs in on lists none of the team's profiles.

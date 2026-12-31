@@ -945,7 +945,7 @@ function OAuthWaitingDetails(props: {
             key={codePaste.attemptId}
             codePaste={codePaste}
             disabled={false}
-            visibleLabel={false}
+            intro={null}
           />
         </div>
       ) : null}
