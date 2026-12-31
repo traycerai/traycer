@@ -63,7 +63,12 @@ export function useStopOnlyDock(
 ): void {
   useLayoutEffect(() => {
     if (!enabled || !dock) return;
-    const undo = inertExcept([dock], "[data-stop-turn]", ["data-stop-turn"], true);
+    const undo = inertExcept(
+      [dock],
+      "[data-stop-turn]",
+      ["data-stop-turn"],
+      true,
+    );
     const refuseDrop = (event: Event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -71,7 +76,8 @@ export function useStopOnlyDock(
     const events = ["dragenter", "dragover", "dragleave", "drop"];
     for (const event of events) dock.addEventListener(event, refuseDrop, true);
     return () => {
-      for (const event of events) dock.removeEventListener(event, refuseDrop, true);
+      for (const event of events)
+        dock.removeEventListener(event, refuseDrop, true);
       undo();
     };
   }, [dock, enabled]);
@@ -88,7 +94,8 @@ function inertExcept(
     const next = new Set<Element>();
     for (const root of roots) {
       if (rootOwnedByReact) {
-        for (const child of root.children) collectInert(child, inert, next, selector);
+        for (const child of root.children)
+          collectInert(child, inert, next, selector);
       } else collectInert(root, inert, next, selector);
     }
     for (const element of inert)

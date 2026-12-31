@@ -3,6 +3,7 @@ import type { ChatSessionState } from "./chat-session-store";
 import type { TaskOpening } from "../epics/initial-chat-handoff-store";
 
 export interface OpeningTarget {
+  readonly sentDraftId?: string;
   readonly hostId: string;
   readonly userId: string;
   readonly epicId: string;
@@ -29,6 +30,10 @@ export class OpeningStop {
   readonly refused = new Set<string>();
   finished = false;
   reserved = false;
+  confirming = false;
+  queueCancelled = false;
+  // The draft's chat can be only a proposal until createChat answers.
+  waitingForPrompt = false;
   confirmed = false;
   // An interrupted local upload can be handed back before an older host
   // names the turn created from initialMessage. Watch only this message
@@ -36,6 +41,13 @@ export class OpeningStop {
   interrupted = false;
   parked = false;
   returned = false;
+
+  cancelQueuedDraft(): void {
+    this.detach?.();
+    this.queueCancelled = true;
+    this.parked = true;
+    this.settle(true);
+  }
 
   resume(session: ChatSessionState): void {
     this.detach?.();
@@ -67,7 +79,7 @@ export class OpeningStop {
   }
 
   constructor(
-    readonly target: OpeningTarget,
+    public target: OpeningTarget,
     readonly readyForIdle: () => boolean,
     readonly settle: (retireFallback: boolean) => void,
   ) {}

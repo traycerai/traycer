@@ -13,7 +13,10 @@ import {
   stopOpening,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
-import { accessRefusesSend, connectionChatAccessVerdict } from "@/stores/chats/chat-session-store";
+import {
+  accessRefusesSend,
+  connectionChatAccessVerdict,
+} from "@/stores/chats/chat-session-store";
 import type { OpeningTarget } from "@/stores/chats/opening-stop";
 /**
  * A hosted chat record drawn before its task opens: a new task's first chat,
@@ -161,7 +164,10 @@ function currentTarget(target: OpeningTarget): boolean {
     return false;
   const live = handle.store.getState();
   const verdict = connectionChatAccessVerdict(live);
-  if (accessRefusesSend(verdict) || (verdict.kind === "allowed" && live.access?.canAct === false))
+  if (
+    accessRefusesSend(verdict) ||
+    (verdict.kind === "allowed" && live.access?.canAct === false)
+  )
     return false;
   if (live.activeTurn)
     return live.activeTurn.userMessageId === target.messageId;
@@ -171,6 +177,33 @@ function currentTarget(target: OpeningTarget): boolean {
       delivery.state.phase === "pending" || delivery.state.phase === "preparing"
     );
   return row !== null;
+}
+
+function sameTarget(
+  target: OpeningTarget | null,
+  pressed: OpeningTarget,
+): boolean {
+  return (
+    target !== null &&
+    target.clientActionId === pressed.clientActionId &&
+    target.messageId === pressed.messageId &&
+    target.userId === pressed.userId &&
+    target.epicId === pressed.epicId &&
+    target.hostId === pressed.hostId &&
+    target.chatId === pressed.chatId
+  );
+}
+
+function presentsSender(props: OpeningChatRecordDockProps): boolean {
+  const {
+    environment,
+    opening: { chat, tile },
+  } = props;
+  return (
+    props.presented &&
+    namesOpeningTile(environment, tile) &&
+    (!environment || environment.identity.hostId === chat.hostId)
+  );
 }
 
 function OpeningChatDockOwner(
@@ -196,15 +229,17 @@ function OpeningChatDockOwner(
   const establishing = environment?.presentation.establishing === true;
   const available =
     owner &&
-    props.presented &&
-    namesOpeningTile(environment, tile) &&
-    (!environment || environment.identity.hostId === chat.hostId) &&
+    presentsSender(props) &&
     (!environment?.presentation.readOnly || establishing);
   const eligible = useSyncExternalStore(
     handle?.store.subscribe ?? subscribeToNothing,
-    () => available && target !== null &&
-      chat.chatId === target.chatId && chat.hostId === target.hostId &&
-      chat.epicId === target.epicId && currentTarget(target),
+    () =>
+      available &&
+      target !== null &&
+      chat.chatId === target.chatId &&
+      chat.hostId === target.hostId &&
+      chat.epicId === target.epicId &&
+      currentTarget(target),
     () => false,
   );
   const request = useMemo(() => {
@@ -327,12 +362,8 @@ function OpeningChatDockOwner(
             confirm(null);
             if (
               !eligible ||
-              confirmation.clientActionId !== target?.clientActionId ||
-              confirmation.messageId !== target.messageId ||
-              !currentTarget(confirmation) ||
-              confirmation.chatId !== chat.chatId ||
-              confirmation.hostId !== chat.hostId ||
-              confirmation.epicId !== chat.epicId
+              !sameTarget(target, confirmation) ||
+              !currentTarget(confirmation)
             )
               return;
             const live = handle?.store.getState();

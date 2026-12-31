@@ -265,25 +265,29 @@ export function OpeningChatComposerOwner(props: {
   const { openingStop, stopping } = props;
   const establishingStop = props.establishing ? openingStop : null;
   const stopOnly = liveInert && !!establishingStop;
+  const dockInert = liveInert && !stopOnly;
   const input = useMemo<ChatComposerProps | null>(() => {
     if (!live) return preLiveInput;
-    if (!stopOnly || !establishingStop) return live.input;
+    if (!stopOnly) return live.input;
     return {
       ...live.input,
       activeTurnStatus: stopping ? "stopping" : "running",
       stopDisabled: !!stopping,
       onStopTurn: establishingStop,
+      stopsOpening: true,
     };
   }, [live, preLiveInput, stopOnly, establishingStop, stopping]);
   useStopOnlyDock(dock, stopOnly);
   return (
     <OpeningComposerContext value={owner}>
       {props.children}
-      <OpeningStopPressContext value={preLiveInput?.onStopTurn ?? (stopOnly || live?.input.stopsOpening ? openingStop ?? null : null)}>
+      <OpeningStopPressContext
+        value={pressTarget(preLiveInput, input, openingStop)}
+      >
         <ComposerDockPane
           binding={binding}
           hidden={!props.presented}
-          dockInert={liveInert && !stopOnly}
+          dockInert={dockInert}
           rowsInert={liveInert}
           onDock={setDock}
           onDockRows={setDockRows}
@@ -293,6 +297,15 @@ export function OpeningChatComposerOwner(props: {
       </OpeningStopPressContext>
     </OpeningComposerContext>
   );
+}
+
+function pressTarget(
+  preview: ChatComposerProps | null,
+  input: ChatComposerProps | null,
+  opening: (() => void) | null | undefined,
+): (() => void) | null {
+  if (preview) return preview.onStopTurn;
+  return input?.stopsOpening ? (opening ?? null) : null;
 }
 
 function sameLiveSlot(

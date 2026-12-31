@@ -68,6 +68,10 @@ import {
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import {
+  showSentDraft,
+  markSentDraftDelivered,
+  sentDraftScope,
+  saveSentDraftQueue,
   stopOpening,
   useInitialChatHandoffStore,
   registerInitialChatHandoff,
@@ -2861,6 +2865,95 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     });
     return chat;
   }
+
+  it("returns a cancelled draft append together with its queue once, before later typing", async () => {
+    const { queuedPrompt } =
+      await import("@/stores/chats/__tests__/reaction-store-harness");
+    const draftId = "appended-thread";
+    const target = { ...firstMessage, sentDraftId: draftId };
+    const content = textDoc("appended message");
+    showSentDraft({
+      ...firstMessage,
+      draftId,
+      content,
+      settings: SETTINGS,
+      worktreeIntent: null,
+    });
+    markSentDraftDelivered(draftId);
+    const preview = useInitialChatHandoffStore
+      .getState()
+      .sentDrafts.get(draftId);
+    if (!preview) throw new Error("Missing preview");
+    const row = sentDraftScope(preview);
+    if (!row) throw new Error("Missing draft scope");
+    expect(
+      saveSentDraftQueue({
+        ...row,
+        followUps: [
+          {
+            text: "queued after",
+            messageId: "next",
+            clientActionId: "send-next",
+          },
+        ],
+      }),
+    ).toBe(true);
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(ADDRESS, textDoc("later typing"), null);
+    const chat = openChat();
+    const stop = stopOpening(target);
+    stop.follow(chat.handle.store.getState(), true);
+    const callbacks = chat.callbacks();
+    callbacks.onQueueChanged({
+      kind: "queueChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      queue: {
+        status: "paused",
+        items: [
+          queuedPrompt({
+            messageId: target.messageId,
+            content,
+            userId: USER_ID,
+            status: "pending",
+          }),
+        ],
+      },
+    });
+    const cancel = chat.sent[0];
+    if (cancel?.kind !== "queueCancel")
+      throw new Error("Expected a queue cancellation");
+    callbacks.onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      clientActionId: cancel.clientActionId,
+      action: "queueCancel",
+      status: "accepted",
+      reason: null,
+      code: null,
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+    const mount = () => mountSending(chat.handle, CHAT_ID, vi.fn());
+    const view = mount();
+    await act(() => locks.idle());
+    expect(draftText()).toMatch(
+      /appended message.*queued after.*later typing/s,
+    );
+    const returned = draftText();
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), target),
+    ).toBeNull();
+    view.unmount();
+    mount();
+    await act(() => locks.idle());
+    expect(draftText()).toEqual(returned);
+    expect(chat.sent).toEqual([cancel]);
+  });
 
   async function interruptUpload(withQueue: boolean) {
     const file = await deviceFile("opening.csv");

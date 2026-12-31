@@ -66,11 +66,12 @@ export interface ComposerBodyProps {
   readonly workspaceDisabledHint: string | null;
   /** The editor's prompt in place of the composer's own; `null` for its own. */
   readonly placeholder: ComposerPlaceholder | null;
-  /**
-   * Whether the first message is on its way: the toolbar draws Stop, inert, as
-   * its chat's will, and the box takes the next message.
-   */
+  /** The first message this draft sent, while its chat takes over. */
   readonly turnStarting: boolean;
+  readonly openingStop?: {
+    readonly stopping: boolean;
+    readonly request: () => void;
+  } | null;
   /** Whether the message already has the settings it goes with. */
   readonly settingsLocked: boolean;
   readonly header: ReactNode;
@@ -151,6 +152,7 @@ export function ComposerBody({
   workspaceDisabledHint,
   placeholder,
   turnStarting,
+  openingStop,
   settingsLocked,
   header,
   topBanner,
@@ -257,9 +259,9 @@ export function ComposerBody({
     canSubmit,
     attachmentPending,
     onSubmit,
-    activeTurnStatus: turnStarting ? "running" : null,
-    stopDisabled: !turnStarting,
-    onStopTurn: null,
+    activeTurnStatus: openingStop ? openingStatus(openingStop.stopping) : null,
+    stopDisabled: openingStop?.stopping ?? false,
+    onStopTurn: openingStop?.request ?? null,
     composerDisabledHint: workspaceDisabledHint,
     dictation: dictationControl,
     dictationPreparing,
@@ -319,7 +321,9 @@ export function ComposerBody({
           </FileUploadResumeContext>
         }
         toolbar={
-          <ComposerTileIdProvider tileId="landing">
+          <ComposerTileIdProvider
+            tileId={openingStop && draftId ? draftId : "landing"}
+          >
             <div
               className={cn(
                 "contents",
@@ -357,3 +361,7 @@ function ComposerBodyEditor(
 }
 
 const NOOP = (): void => undefined;
+
+function openingStatus(stopping: boolean) {
+  return stopping ? ("stopping" as const) : ("running" as const);
+}

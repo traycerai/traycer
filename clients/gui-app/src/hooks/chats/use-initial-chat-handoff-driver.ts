@@ -1092,6 +1092,13 @@ function needsStorageTurn(
   );
 }
 
+function returningCancelledDraft(row: InitialChatHandoff): boolean {
+  return (
+    interruptedOpening(useInitialChatHandoffStore.getState(), row)
+      ?.queueCancelled === true
+  );
+}
+
 function consumeBrowserOpening(
   input: ApplyInitialChatHandoffStepInput,
   handoff: InitialChatHandoff,
@@ -1111,7 +1118,8 @@ function consumeBrowserOpening(
       !active ||
       !draftOwnerLifetimeCurrent(lifetime) ||
       !sendsAsQueueOwner(input.sender, handoff.userId) ||
-      refreshInitialHandoff(input.scope, false) !== handoff ||
+      (!returningCancelledDraft(handoff) &&
+        refreshInitialHandoff(input.scope, false) !== handoff) ||
       !draftOwnerLifetimeCurrent(lifetime)
     )
       return;
@@ -1236,7 +1244,7 @@ function writableUploadSession(live: ChatSessionState): boolean {
 
 /** A stopped local upload has never sent this fallback. Its prompt and
  * unsent queue belong to one draft write, even when the composer remounts. */
-function returnInterruptedUpload(
+function returnUnsentOpening(
   input: ApplyInitialChatHandoffStepInput,
   handoff: InitialChatHandoff,
   items: readonly TaskFollowUp[],
@@ -1248,7 +1256,7 @@ function returnInterruptedUpload(
   );
   if (!stop) return false;
   const live = input.readState();
-  if (stop.hasHostWork(live)) {
+  if (!stop.queueCancelled && stop.hasHostWork(live)) {
     stop.resume(live);
     return true;
   }
@@ -1256,7 +1264,7 @@ function returnInterruptedUpload(
   if (
     !draftAddress ||
     input.isQueueEditOpen() ||
-    handoff.status !== "waitingChat" ||
+    (!stop.queueCancelled && handoff.status !== "waitingChat") ||
     profileUserId === null ||
     profileUserId !== handoff.userId ||
     input.scope.hostId !== handoff.hostId ||
@@ -1283,7 +1291,8 @@ function returnInterruptedUpload(
   );
   if (result === "refused") return true;
   stop.returned = true;
-  live.adoptOpeningStop?.(stop);
+  if (stop.queueCancelled) stop.finish(false);
+  else live.adoptOpeningStop?.(stop);
   releaseRestoredFollowUps(handoff, items);
   useInitialChatHandoffStore.getState().markFollowUpsSettled(
     handoff,
@@ -1313,7 +1322,7 @@ function consumeOpening(
   if (input.holdOpeningConsume && followUps === null) return;
   const unsettled =
     followUps === null ? [] : selectUnsettledFollowUps(store, handoff);
-  if (returnInterruptedUpload(input, handoff, unsettled, actionId)) return;
+  if (returnUnsentOpening(input, handoff, unsettled, actionId)) return;
   if (unsettled.length > 0 && !settleFollowUps(input, handoff, unsettled))
     return;
   const claim =

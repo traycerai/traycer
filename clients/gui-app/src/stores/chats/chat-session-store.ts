@@ -6788,12 +6788,17 @@ function buildChatSessionStore(
     // when that fails, leaving the row exactly where it was. Restoring
     // optimistically would flash the prompt into a composer that still has
     // its row in the dock, then have to take it back.
-    const cancelRestore = setupFailedQueueRowRestore(
-      get(),
-      options.epicId,
-      options.chatId,
-      queueItemId,
-    );
+    // A stopped draft returns its opening and queued follow-ups together.
+    const cancelRestore =
+      input.source === "stopButton" &&
+      get().heldStop?.opening?.target.sentDraftId
+        ? null
+        : setupFailedQueueRowRestore(
+            get(),
+            options.epicId,
+            options.chatId,
+            queueItemId,
+          );
     const sent = sendAction({
       set,
       get,
@@ -7293,8 +7298,12 @@ function buildChatSessionStore(
       if (withdrawnMessageDeliveryId(state.messageDelivery) === id)
         return endOpening(stop, false);
       const active = state.activeTurn;
-      if (active?.userMessageId !== id)
+      if (active?.userMessageId !== id) {
+        if (stop.waitingForPrompt && !stop.seen) {
+          return waitForDraftPrompt(stop, state);
+        }
         return settleInactiveOpening(stop, state);
+      }
       stop.seen = true;
       if (active.status === "stopping") return;
       if (active.status !== "starting" && active.status !== "running")
@@ -7305,6 +7314,34 @@ function buildChatSessionStore(
         state.accessVerdictEpoch === state.connectionEpoch
       )
         sendOpeningStop(stop, active.turnId);
+    }
+
+    // An already open destination can still show the turn ahead of this
+    // append. Its baseline is not an answer about the new prompt.
+    function waitForDraftPrompt(
+      stop: OpeningStop,
+      state: ChatSessionState,
+    ): void {
+      const held = state.heldStop;
+      if (held?.opening !== stop) return;
+      const id = stop.target.messageId;
+      if (
+        state.queue.items.some(
+          (item) => item.kind === "prompt" && item.messageId === id,
+        )
+      ) {
+        if (canSendAction(get)) cancelHeldQueuedPrompt(held, state);
+        return;
+      }
+      if (
+        state.messages.some(
+          (message) => message.role === "user" && message.messageId === id,
+        ) &&
+        !state.activeTurn &&
+        state.runStatus === "idle" &&
+        state.messageDelivery?.messageId !== id
+      )
+        endOpening(stop, true);
     }
 
     function sendOpeningStop(stop: OpeningStop, turnId: string): void {
@@ -19802,7 +19839,7 @@ function buildChatSessionStore(
         });
         // Release the matching press after the rejection has published its
         // restoration, never inside the state reduction or on a silent retry.
-        finishReleasedOpening(beforeAck, nextHeldStop);
+        finishReleasedOpening(beforeAck, nextHeldStop, frame);
         // `queue` is one of the six, and this handler removes an optimistic
         // item from it. The direction is the OPPOSITE of the growth cases
         // above, and it is a defect for the same reason: the accountant keeps
@@ -22340,6 +22377,8 @@ function buildChatSessionStore(
         if (
           disposed ||
           stop.reserved ||
+          stop.confirming ||
+          stop.queueCancelled ||
           stop.finished ||
           stop.target.chatId !== options.chatId ||
           stop.target.epicId !== options.epicId ||
@@ -22348,7 +22387,10 @@ function buildChatSessionStore(
         )
           return;
         const existing = get().heldStop;
-        if (existing && existing.opening !== stop) return;
+        if (existing) {
+          if (existing.opening === stop) flushHeldStop();
+          return;
+        }
         if (stop.owner !== get) stop.detach?.();
         stop.owner = get;
         stop.detach = () => detachOpening(stop);
@@ -24786,8 +24828,19 @@ function refusedInterruptsAfterRejection(
 function finishReleasedOpening(
   before: ChatSessionState,
   remaining: ChatSessionState["heldStop"],
+  frame: ChatActionAckFrame,
 ): void {
-  if (!remaining) before.heldStop?.opening?.finish(false);
+  const held = before.heldStop;
+  if (remaining || !held?.opening) return;
+  if (
+    held.opening.target.sentDraftId &&
+    frame.status === "accepted" &&
+    held.queueCancellation?.clientActionId === frame.clientActionId
+  ) {
+    held.opening.cancelQueuedDraft();
+    return;
+  }
+  held.opening.finish(false);
 }
 
 /** Cancel success or a terminal send refusal discharges only its own Stop. */

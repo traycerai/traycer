@@ -7,6 +7,7 @@ import {
   HOST,
   locks,
   mountDraftTile,
+  mountDraftTileRig,
   startDraftTileCase,
   USER,
   type MountedTileRig,
@@ -371,7 +372,7 @@ async function refusedThenEditedElsewhere() {
 
 beforeEach(() => {
   startDraftTileCase();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 });
 afterEach(() => {
   endDraftTileCase();
@@ -380,6 +381,111 @@ afterEach(() => {
 });
 
 describe("ChatDraftTile after Send", () => {
+  it.each(["bot", "thread", "refused", "appended"] as const)(
+    "holds the first Stop in a sent draft until the %s answer",
+    async (answer) => {
+      bodySeam.realBody = true;
+      const creates = heldCreates();
+      const { draft } = await mountDraftTileRig({
+        thread:
+          answer === "bot"
+            ? null
+            : {
+                botChatId: BOT,
+                anchorMessageId: answer === "appended" ? "prior" : null,
+                anchorAt: null,
+              },
+        remoteHosts: [],
+        rows:
+          answer === "bot"
+            ? []
+            : [
+                chatProjection(BOT, {
+                  hostId: HOST,
+                  userId: USER,
+                  ownedByViewer: true,
+                  chatKind: "bot",
+                  title: "Builder",
+                }),
+              ],
+        handlers: creates.handlers,
+        prepareDraft: (created) =>
+          editChatDraft(created, { content: doc("sent words") }),
+      });
+      await untilClockless(() => bodySeam.latestProps?.canSubmit === true);
+      const send = screen.getByRole("button", { name: "Send" });
+      fireEvent.pointerDown(send);
+      fireEvent.click(send, { detail: 1 });
+      vi.advanceTimersByTime(266);
+      const button = screen.getByRole("button", { name: "Stop" });
+      expect(button.closest("[inert]")).toBeNull();
+      fireEvent.pointerDown(button);
+      fireEvent.click(button, { detail: 1 });
+      expect(screen.getByRole("button", { name: "Stopping" })).toBe(button);
+      await untilClockless(() => creates.requests.length === 1);
+      const stops = () => useInitialChatHandoffStore.getState().openingStops;
+      const initial = creates.requests[0].initialMessage;
+      expect(stops()).toMatchObject([
+        {
+          stop: {
+            reserved: true,
+            target: {
+              messageId: draft.messageId,
+              clientActionId: draft.clientActionId,
+            },
+          },
+        },
+      ]);
+      expect(initial?.messageId).toBe(draft.messageId);
+      if (answer === "refused") {
+        await answerRefused(creates.answers[0], draft.chatId);
+        expect(stops()).toEqual([]);
+        expect(screen.getByRole("textbox").textContent).toContain("sent words");
+        return;
+      }
+      const chatId = answer === "appended" ? "existing-thread" : draft.chatId;
+      await act(async () => {
+        creates.answers[0].resolve({
+          chatId,
+          resolution: answer === "appended" ? "appended" : "created",
+        });
+        await untilClockless(() => (locks?.heldNames().length ?? 0) === 0);
+      });
+      const stop = stops()[0]?.stop;
+      if (!stop) throw new Error("Expected the opening Stop");
+      expect(stop.reserved).toBe(false);
+      expect(stop.target.chatId).toBe(chatId);
+      const {
+        createLegacyChatSessionHarness,
+        emitLegacySnapshot,
+        emitOpeningTurn,
+      } = await import("@/stores/chats/__tests__/chat-session-test-support");
+      const address = {
+        userId: USER,
+        epicId: EPIC,
+        chatId,
+        hostId: HOST,
+        snapshotHostId: HOST,
+      };
+      const chat = createLegacyChatSessionHarness(address);
+      try {
+        const callbacks = chat.callbacks();
+        stop.follow(chat.handle.store.getState(), true);
+        emitLegacySnapshot(callbacks, address, {
+          pendingFallback: undefined,
+          pendingReturn: undefined,
+        });
+        expect(chat.sent).toEqual([]);
+        emitOpeningTurn(callbacks, address, draft.messageId, "draft-turn");
+        expect(chat.sent).toMatchObject([
+          { kind: "stop", chatId, turnId: "draft-turn" },
+        ]);
+      } finally {
+        chat.handle.dispose();
+      }
+    },
+  );
+
   it("draws the message as sent at the press and gives text typed after it to the new chat's box", async () => {
     const creates = heldCreates();
     const { draft, tabId } = await mountDraftTile(

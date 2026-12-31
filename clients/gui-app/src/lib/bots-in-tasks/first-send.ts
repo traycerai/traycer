@@ -1,5 +1,9 @@
 import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
 import { rememberSentPictures } from "@/lib/attachments/sent-chat-pictures";
+import {
+  confirmDraftDestination,
+  releaseDraftStop,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { bindDraftFollowUps, returnDraftFollowUps } from "./draft-follow-ups";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
@@ -460,7 +464,9 @@ async function dispatchDraft(
     if (!signedIn()) return null;
     const result = await input.dispatch(pending.submission.request);
     outcome = settle(pending, result);
+    if (result.refusal && signedIn()) releaseDraftStop(pending);
     if (outcome.destination !== null && signedIn()) {
+      confirmDraftDestination(pending, outcome.destination);
       const initial = pending.submission.request.initialMessage;
       if (initial && imageGeneration === imageBlobCache.generation)
         rememberSentPictures(

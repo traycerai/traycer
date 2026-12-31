@@ -1,3 +1,5 @@
+import { carryStopHold } from "@/lib/composer/phone-stop-hold";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { deferRetryStop } from "../home/pending-task";
 import {
   OpeningStop,
@@ -1661,10 +1663,17 @@ export function showSentDraft(input: Omit<SentDraftInput, "createdAt">) {
 
 export function openSentDraft(input: SentDraftInput): void {
   const { draftId, ...fields } = input;
+  const previous = useInitialChatHandoffStore
+    .getState()
+    .sentDrafts.get(draftId);
+  const delivered =
+    previous?.status === "sending" &&
+    previous.clientActionId === fields.clientActionId &&
+    previous.chatId === fields.chatId;
   putSentDraft(draftId, {
     ...fields,
     key: draftId,
-    status: "pending",
+    status: delivered ? "sending" : "pending",
     placement: null,
     opensNewTask: false,
     failureReason: null,
@@ -1731,10 +1740,103 @@ export function saveSentDraftQueue(row: InitialChatHandoff): boolean {
   return false;
 }
 
+type DraftSend = Pick<
+  OpeningTarget,
+  "userId" | "epicId" | "hostId" | "messageId" | "clientActionId"
+> & { readonly id: string };
+
+function draftStopFor(draft: DraftSend) {
+  return useInitialChatHandoffStore
+    .getState()
+    .openingStops.find(
+      ({ stop: { target } }) =>
+        target.sentDraftId === draft.id &&
+        target.messageId === draft.messageId &&
+        target.clientActionId === draft.clientActionId &&
+        target.hostId === draft.hostId &&
+        target.userId === draft.userId &&
+        target.epicId === draft.epicId,
+    )?.stop;
+}
+
+export function releaseDraftStop(draft: DraftSend): void {
+  const stop = draftStopFor(draft);
+  if (stop?.reserved) stop.finish(false);
+}
+
+/** Only the create receipt can redirect a press. Saving the editor or its queue may still fail. */
+export function confirmDraftDestination(
+  draft: DraftSend,
+  chatId: string,
+): void {
+  const state = useInitialChatHandoffStore.getState();
+  const sent = state.sentDrafts.get(draft.id);
+  const stop = draftStopFor(draft);
+  if (stop?.reserved) {
+    stop.target = { ...stop.target, chatId };
+    stop.reserved = false;
+    stop.confirmed = true;
+  }
+  carryStopHold(draft.id, chatId);
+  if (sent && matchesOpeningSeed({ ...draft, chatId: sent.chatId ?? "" }, sent))
+    putSentDraft(draft.id, { ...sent, chatId, status: "sending" });
+  if (stop) publishDraftStop(stop);
+}
+
+function publishDraftStop(stop: OpeningStop) {
+  setHandoffMemory((state) => ({
+    openingStops: state.openingStops.map((entry) =>
+      entry.stop === stop ? { ...entry, committed: stop.confirmed } : entry,
+    ),
+  }));
+}
+
+export function confirmDraftStop(stop: OpeningStop): void {
+  if (!stop.confirming || stop.finished) return;
+  if (stop.target.userId !== useAuthStore.getState().profile?.userId) return;
+  stop.confirming = false;
+  publishDraftStop(stop);
+}
+
+export function requestDraftStop(draft: DraftSend, phone: boolean): void {
+  if (draft.userId !== useAuthStore.getState().profile?.userId) return;
+  const row = useInitialChatHandoffStore.getState().sentDrafts.get(draft.id);
+  if (!row?.chatId) return;
+  const target: OpeningTarget = {
+    userId: draft.userId,
+    hostId: draft.hostId,
+    epicId: draft.epicId,
+    chatId: row.chatId,
+    messageId: draft.messageId,
+    clientActionId: draft.clientActionId,
+    sentDraftId: draft.id,
+  };
+  if (!matchesOpeningSeed(target, row) || draftStopFor(draft)) return;
+  captureOpeningStop(target, phone, row.status !== "sending");
+}
+
 /** The host has created the chat with its first message. */
 export function markSentDraftDelivered(draftId: string): void {
   const sent = useInitialChatHandoffStore.getState().sentDrafts.get(draftId);
-  if (sent !== undefined) putSentDraft(draftId, { ...sent, status: "sending" });
+  if (
+    sent &&
+    sent.chatId &&
+    sent.messageId &&
+    sent.clientActionId &&
+    sent.userId &&
+    sent.hostId
+  )
+    confirmDraftDestination(
+      {
+        id: draftId,
+        messageId: sent.messageId,
+        clientActionId: sent.clientActionId,
+        userId: sent.userId,
+        hostId: sent.hostId,
+        epicId: sent.epicId,
+      },
+      sent.chatId,
+    );
 }
 
 function putSentDraft(draftId: string, sent: InitialChatHandoff): void {
@@ -2131,8 +2233,12 @@ export function openingStopFor(
   chat: InitialChatHandoffScope & { readonly chatId: string | null },
 ): OpeningStop | undefined {
   return state.openingStops.find(
-    ({ stop: { target, parked } }) =>
+    ({ stop: { target, parked, confirming, reserved } }) =>
       !parked &&
+      !confirming &&
+      (chat.sentDraftId === undefined
+        ? !target.sentDraftId || !reserved
+        : target.sentDraftId === chat.sentDraftId) &&
       target.userId === chat.userId &&
       target.epicId === chat.epicId &&
       target.hostId === chat.hostId &&
@@ -2176,11 +2282,67 @@ export function interruptedOpening(
   )?.stop;
 }
 
+/** A queue cancellation has no message delivery. Let the same handoff
+ * driver that returns interrupted uploads restore the draft, including
+ * when its editor is away or a queue edit still owns it. */
+function holdCancelledDraft(
+  stop: OpeningStop,
+  preview: InitialChatHandoff,
+): void {
+  const target = stop.target;
+  const state = useInitialChatHandoffStore.getState();
+  const saved = selectInitialChatHandoff(state, target);
+  const base = saved ?? preview;
+  if (
+    base.messageId !== target.messageId ||
+    base.clientActionId !== target.clientActionId ||
+    base.hostId !== target.hostId ||
+    base.userId !== target.userId
+  ) {
+    stop.finish(false);
+    return;
+  }
+  const handoff: InitialChatHandoff = {
+    ...base,
+    ...target,
+    key: initialChatHandoffKey(target),
+    status: "sending",
+  };
+  const sentDrafts = new Map(state.sentDrafts);
+  if (target.sentDraftId) sentDrafts.delete(target.sentDraftId);
+  setHandoffMemory({
+    sentDrafts,
+    handoffs: { ...state.handoffs, [handoff.key]: handoff },
+    openingStops: [...state.openingStops],
+    pendingConsumeKeys: withPendingConsumeKey(
+      state.pendingConsumeKeys,
+      handoff,
+    ),
+  });
+}
+
 export function stopOpening(target: OpeningTarget): OpeningStop {
+  return captureOpeningStop(target, false, false);
+}
+
+export function confirmLiveDraftStop(target: OpeningTarget): void {
+  captureOpeningStop(target, true, false);
+}
+
+function captureOpeningStop(
+  target: OpeningTarget,
+  confirming: boolean,
+  reserved: boolean,
+): OpeningStop {
   const state = useInitialChatHandoffStore.getState();
   const row = selectInitialChatHandoff(state, target);
   const seed = matchesOpeningSeed(target, row) ? row : null;
-  const previous = openingStopFor(state, target);
+  const preview = target.sentDraftId
+    ? state.sentDrafts.get(target.sentDraftId)
+    : undefined;
+  const previous = target.sentDraftId
+    ? draftStopFor({ ...target, id: target.sentDraftId })
+    : openingStopFor(state, target);
   if (
     previous &&
     previous.target.messageId === target.messageId &&
@@ -2203,14 +2365,18 @@ export function stopOpening(target: OpeningTarget): OpeningStop {
       );
     },
     (retireFallback) => {
+      if (stop.queueCancelled && !stop.finished && preview) {
+        holdCancelledDraft(stop, preview);
+        return;
+      }
       setHandoffMemory((current) => {
-        const latest = selectInitialChatHandoff(current, target);
+        const latest = selectInitialChatHandoff(current, stop.target);
         return {
           openingStops: current.openingStops.filter(
             (entry) => entry.stop !== stop || !stop.finished,
           ),
           ...(retireFallback &&
-          matchesOpeningSeed(target, latest) &&
+          matchesOpeningSeed(stop.target, latest) &&
           !latest.opening
             ? {
                 pendingConsumeKeys: withPendingConsumeKey(
@@ -2229,25 +2395,31 @@ export function stopOpening(target: OpeningTarget): OpeningStop {
     !seed.opening &&
     !isOpeningPendingConsume(state, seed) &&
     [...supplying].some((upload) => upload.actionId === target.clientActionId);
-  stop.reserved = deferRetryStop(target.clientActionId, (ids) => {
-    if (stop.finished) return;
-    if (ids?.clientActionId === target.clientActionId) {
-      stop.reserved = false;
-      setHandoffMemory((current) => ({
-        openingStops: [...current.openingStops],
-      }));
-      return;
-    }
-    stop.finish(false);
-    if (ids) stopOpening({ ...target, ...ids });
-  });
+  stop.confirming = confirming;
+  if (target.sentDraftId) {
+    stop.reserved = reserved;
+    stop.confirmed = !reserved;
+    stop.waitingForPrompt = true;
+  } else
+    stop.reserved = deferRetryStop(target.clientActionId, (ids) => {
+      if (stop.finished) return;
+      if (ids?.clientActionId === target.clientActionId) {
+        stop.reserved = false;
+        setHandoffMemory((current) => ({
+          openingStops: [...current.openingStops],
+        }));
+        return;
+      }
+      stop.finish(false);
+      if (ids) stopOpening({ ...target, ...ids });
+    });
   setHandoffMemory({
     openingStops: [
       ...state.openingStops,
       {
         stop,
         intent: seed?.opening?.intent ?? null,
-        committed: seed?.opening?.committed === true,
+        committed: stop.confirmed || seed?.opening?.committed === true,
       },
     ],
   });

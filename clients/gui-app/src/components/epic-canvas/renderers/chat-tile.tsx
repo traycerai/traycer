@@ -6477,20 +6477,42 @@ function useChatTileSessionViewModel(
   const heldOpening = useInitialChatHandoffStore((state) =>
     openingStopFor(state, openingChat),
   );
-  const handoffSeed = useInitialChatHandoffStore((state) => {
-    const row = selectNewTaskHandoff(state, openingChat.epicId, openingChat.userId);
-    return row?.chatId === openingChat.chatId && row.hostId === openingChat.hostId ? row : null;
+  const draftSeed = useInitialChatHandoffStore((state) => {
+    const row = selectOpeningHandoff(state, openingChat);
+    if (!row) return null;
+    const preview = state.sentDrafts.get(row.sentDraftId ?? row.key);
+    return preview?.status === "sending" &&
+      preview.chatId === openingChat.chatId &&
+      preview.hostId === openingChat.hostId &&
+      preview.userId === openingChat.userId &&
+      preview.messageId === row.messageId &&
+      preview.clientActionId === row.clientActionId
+      ? preview
+      : null;
   });
+  const taskSeed = useInitialChatHandoffStore((state) => {
+    const row = selectNewTaskHandoff(
+      state,
+      openingChat.epicId,
+      openingChat.userId,
+    );
+    return row?.chatId === openingChat.chatId &&
+      row.hostId === openingChat.hostId
+      ? row
+      : null;
+  });
+  const handoffSeed = draftSeed ?? taskSeed;
   // The handoff can be consumed by a preparing delivery before the host
   // publishes the turn ID. Retain only the address of this tile's first Send.
   const [firstSeed] = useState(() =>
-    handoffSeed?.opensNewTask
+    handoffSeed
       ? {
           userId: handoffSeed.userId,
           chatId: handoffSeed.chatId,
           hostId: handoffSeed.hostId,
           epicId: handoffSeed.epicId,
-          opensNewTask: true,
+          opensNewTask: handoffSeed.opensNewTask,
+          key: handoffSeed.key,
           messageId: handoffSeed.messageId,
           clientActionId: handoffSeed.clientActionId,
         }
@@ -7588,15 +7610,24 @@ function useChatTileSessionViewModel(
     !servedByPool && ownerAnswer === true,
     profile !== null,
   );
+  const stoppingOtherDraft =
+    !!heldOpening?.target.sentDraftId &&
+    !!state.activeTurn &&
+    state.activeTurn.userMessageId !== heldOpening.target.messageId;
   const stopAction = useMemo(
     () =>
       composerStopAction({
         pendingActions: state.pendingActions,
-        heldStop: state.heldStop,
+        heldStop:
+          stoppingOtherDraft && state.heldStop?.opening === heldOpening
+            ? null
+            : state.heldStop,
         lastAcceptedStopId: state.lastAcceptedStopId,
         connectionEpoch: state.connectionEpoch,
       }),
     [
+      stoppingOtherDraft,
+      heldOpening,
       state.pendingActions,
       state.heldStop,
       state.lastAcceptedStopId,
@@ -7604,7 +7635,8 @@ function useChatTileSessionViewModel(
     ],
   );
   const stopPending =
-    stopAction.pendingId !== undefined || heldOpening !== undefined;
+    stopAction.pendingId !== undefined ||
+    (heldOpening !== undefined && !stoppingOtherDraft);
   const approvalDecisionPending = Object.values(state.pendingActions).some(
     (action) => action.action === "approvalDecision",
   );
@@ -7613,7 +7645,7 @@ function useChatTileSessionViewModel(
   // for its bot record. A painted Working row alone has no turn to stop.
   const stopUnavailable = !canAct || connectionAccessVerdict.kind === "pending";
   const stoppingSeed =
-    seed?.opensNewTask &&
+    seed &&
     !isCopy &&
     !servedByPool &&
     seed.messageId &&
@@ -7629,11 +7661,14 @@ function useChatTileSessionViewModel(
           state.messageDelivery.state.phase === "preparing")));
   const readOpeningTarget = useCallback(() => {
     if (
-      !seed?.messageId || !seed.clientActionId || !openingChat.userId ||
-      openingChat.userId !== useAuthStore.getState().profile?.userId ||
+      !seed?.messageId ||
+      !seed.clientActionId ||
+      !openingChat.userId ||
+      openingChat.userId !== signedInUserId(useAuthStore.getState()) ||
       handle.userId !== openingChat.userId ||
       handle.servingHostId !== openingChat.hostId
-    ) return null;
+    )
+      return null;
     const current = selectOpeningHandoff(
       useInitialChatHandoffStore.getState(),
       openingChat,
@@ -7653,6 +7688,7 @@ function useChatTileSessionViewModel(
     return {
       ...openingChat,
       userId: openingChat.userId,
+      ...(seed.opensNewTask ? {} : { sentDraftId: seed.key }),
       messageId: seed.messageId,
       clientActionId: seed.clientActionId,
     };

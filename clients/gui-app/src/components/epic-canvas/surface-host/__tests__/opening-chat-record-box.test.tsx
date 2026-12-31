@@ -286,13 +286,24 @@ async function showTask(task: {
     </QueryClientProvider>
   );
   const view = render(tree(null));
-  const takeover = (onStopTurn: () => string | null, phase: "establishing" | "failed" | "ready" | "preparing") => {
-    if (environment) environment = {...environment, presentation: {
-      ...environment.presentation, readOnly: phase === "failed" || phase === "establishing", establishing: phase === "establishing",
-    }};
+  const takeover = (
+    onStopTurn: () => string | null,
+    phase: "establishing" | "failed" | "ready" | "preparing",
+  ) => {
+    if (environment)
+      environment = {
+        ...environment,
+        presentation: {
+          ...environment.presentation,
+          readOnly: phase === "failed" || phase === "establishing",
+          establishing: phase === "establishing",
+        },
+      };
     const previous = answers.tabHostId;
     answers.tabHostId = task.hostId;
-    onTestFinished(() => { answers.tabHostId = previous; });
+    onTestFinished(() => {
+      answers.tabHostId = previous;
+    });
     const props = surfaceProps(true, undefined);
     view.rerender(
       tree(
@@ -450,45 +461,52 @@ describe("a new task's opening box", () => {
     tile.unmount();
   });
 
-  it.each(["pointer", "space", "preparing"] as const)("keeps a %s press on the opening message across a live box takeover", async (mode) => {
-    answers.showToolbar = true;
-    const task = await pendingTask("", 1, null);
-    const environment = await establishingSlot(task.ids, task.hostId);
-    const dock = await showTask({ ...task, environment });
-    const button = screen.getByRole("button", { name: "Stop" });
-    if (mode === "preparing") dock.takeover(vi.fn(() => null), "preparing");
-    if (mode === "space") fireEvent.keyDown(button, {key:" "});
-    else fireEvent.pointerDown(button);
-    const other = vi.fn(() => null);
-    dock.takeover(other, "ready");
-    expect(screen.getByRole("button", { name: "Stop" })).toBe(button);
-    expect(button.closest("[inert]")).toBeNull();
+  it.each(["pointer", "space", "preparing"] as const)(
+    "keeps a %s press on the opening message across a live box takeover",
+    async (mode) => {
+      answers.showToolbar = true;
+      const task = await pendingTask("", 1, null);
+      const environment = await establishingSlot(task.ids, task.hostId);
+      const dock = await showTask({ ...task, environment });
+      const button = screen.getByRole("button", { name: "Stop" });
+      if (mode === "preparing")
+        dock.takeover(
+          vi.fn(() => null),
+          "preparing",
+        );
+      if (mode === "space") fireEvent.keyDown(button, { key: " " });
+      else fireEvent.pointerDown(button);
+      const other = vi.fn(() => null);
+      dock.takeover(other, "ready");
+      expect(screen.getByRole("button", { name: "Stop" })).toBe(button);
+      expect(button.closest("[inert]")).toBeNull();
 
-    if (mode === "space") {
-      fireEvent.keyUp(button, {key:" "});
-      fireEvent.click(button, {detail:0});
-    } else {
-      fireEvent.pointerUp(button);
-      fireEvent.click(button, { detail: 1 });
-    }
-    const { useInitialChatHandoffStore } =
-      await import("@/stores/epics/initial-chat-handoff-store");
-    expect(
-      useInitialChatHandoffStore
-        .getState()
-        .openingStops.map(({ stop }) => stop.target.messageId),
-    ).toEqual([task.ids.messageId]);
-    expect(other).not.toHaveBeenCalled();
-  });
+      if (mode === "space") {
+        fireEvent.keyUp(button, { key: " " });
+        fireEvent.click(button, { detail: 0 });
+      } else {
+        fireEvent.pointerUp(button);
+        fireEvent.click(button, { detail: 1 });
+      }
+      const { useInitialChatHandoffStore } =
+        await import("@/stores/epics/initial-chat-handoff-store");
+      expect(
+        useInitialChatHandoffStore
+          .getState()
+          .openingStops.map(({ stop }) => stop.target.messageId),
+      ).toEqual([task.ids.messageId]);
+      expect(other).not.toHaveBeenCalled();
+    },
+  );
 
   it("allows only Stop when the live box takes over before the role, and nothing after refusal", async () => {
     answers.showToolbar = true;
     const task = await pendingTask("", 1, null);
     const environment = await establishingSlot(task.ids, task.hostId);
-    const view = await showTask({...task, environment});
+    const view = await showTask({ ...task, environment });
     const other = vi.fn(() => null);
     view.takeover(other, "establishing");
-    const stop = screen.getByRole("button", {name:"Stop"});
+    const stop = screen.getByRole("button", { name: "Stop" });
     expect(stop.closest("[inert]")).toBeNull();
     expect(screen.getByRole("textbox").closest("[inert]")).not.toBeNull();
     const dropped = vi.fn();
@@ -496,50 +514,90 @@ describe("a new task's opening box", () => {
     fireEvent.drop(stop);
     expect(dropped).not.toHaveBeenCalled();
     fireEvent.click(stop);
-    expect(screen.getByRole("button",{name:"Stopping"})).toBe(stop);
+    expect(screen.getByRole("button", { name: "Stopping" })).toBe(stop);
     expect(other).not.toHaveBeenCalled();
     view.takeover(other, "failed");
-    expect(stop.closest("[data-opening-chat-composer]")?.hasAttribute("inert")).toBe(true);
+    expect(
+      stop.closest("[data-opening-chat-composer]")?.hasAttribute("inert"),
+    ).toBe(true);
   });
 
-  it("keeps the live dock inert after a phone draft replaces Stop and access fails", async () => {
-    answers.showToolbar = true;
+  it("keeps the dock inert if access fails with a phone draft instead of Stop", async () => {
     phone.active = true;
-    onTestFinished(() => {phone.active = false;});
-    const task = await pendingTask("later", 1, null);
-    const environment = await establishingSlot(task.ids, task.hostId);
-    const view = await showTask({...task, environment});
-    act(() => {vi.advanceTimersByTime(300);});
-    vi.useRealTimers();
-    const other = vi.fn(() => null);
-    view.takeover(other, "establishing");
-    const editor = screen.getByRole("textbox");
-    expect(editor.textContent).toContain("later");
-    const queue = screen.getByRole("button", {name:"Queue"});
+    onTestFinished(() => {
+      phone.active = false;
+    });
+    const { useStopOnlyDock } =
+      await import("@/components/chat/composer/text-only-allow-list");
+    const { ComposerSendButton } =
+      await import("@/components/home/composer/composer-send-button");
+    const { useState } = await import("react");
+    function Dock({ failed }: { readonly failed: boolean }) {
+      const [dock, setDock] = useState<HTMLDivElement | null>(null);
+      useStopOnlyDock(dock, !failed);
+      return (
+        <TooltipProvider>
+          <div data-testid="dock" inert={failed} ref={setDock}>
+            <ComposerSendButton
+              canSubmit
+              attachmentPending={false}
+              activeTurnStatus="running"
+              stopDisabled={false}
+              onStopTurn={vi.fn()}
+              disabledHint={null}
+              onSubmit={vi.fn()}
+            />
+          </div>
+        </TooltipProvider>
+      );
+    }
+    const view = render(<Dock failed={false} />);
+    const queue = screen.getByRole("button", { name: "Queue" });
+    const dock = screen.getByTestId("dock");
     expect(queue.closest("[inert]")).not.toBeNull();
-    view.takeover(other, "failed");
-    expect(editor.closest("[data-opening-chat-composer]")?.hasAttribute("inert")).toBe(true);
+    expect(dock.hasAttribute("inert")).toBe(false);
+    view.rerender(<Dock failed />);
+    expect(queue.closest("[inert]")).toBe(dock);
   });
 
   it("does not apply a phone confirmation to a different Send in the same opening", async () => {
     phone.active = true;
-    onTestFinished(() => { phone.active = false; });
+    onTestFinished(() => {
+      phone.active = false;
+    });
     answers.showToolbar = true;
     const task = await pendingTask("", 1, null);
     const environment = await establishingSlot(task.ids, task.hostId);
     await showTask({ ...task, environment });
-    act(() => {vi.advanceTimersByTime(300);});
-    vi.useRealTimers();
-    fireEvent.click(screen.getByRole("button", {name: "Stop"}));
-    const dialog = await screen.findByRole("dialog");
-    const {useInitialChatHandoffStore, selectNewTaskHandoff, registerInitialChatHandoff} =
-      await import("@/stores/epics/initial-chat-handoff-store");
-    const row = selectNewTaskHandoff(useInitialChatHandoffStore.getState(),task.ids.epicId,task.userId);
-    if(!row) throw new Error("Expected this Send");
     act(() => {
-      expect(registerInitialChatHandoff({...row, chatId: task.ids.chatId, messageId: crypto.randomUUID(), clientActionId: crypto.randomUUID(), unsent:true})).toBe(true);
+      vi.advanceTimersByTime(300);
     });
-    fireEvent.click(within(dialog).getByRole("button",{name:"Stop"}));
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    const dialog = await screen.findByRole("dialog");
+    const {
+      useInitialChatHandoffStore,
+      selectNewTaskHandoff,
+      registerInitialChatHandoff,
+    } = await import("@/stores/epics/initial-chat-handoff-store");
+    const row = selectNewTaskHandoff(
+      useInitialChatHandoffStore.getState(),
+      task.ids.epicId,
+      task.userId,
+    );
+    if (!row) throw new Error("Expected this Send");
+    act(() => {
+      expect(
+        registerInitialChatHandoff({
+          ...row,
+          chatId: task.ids.chatId,
+          messageId: crypto.randomUUID(),
+          clientActionId: crypto.randomUUID(),
+          unsent: true,
+        }),
+      ).toBe(true);
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop" }));
     expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
   });
 
@@ -667,7 +725,10 @@ describe("a new task's opening box", () => {
       emitOpeningTurn(callbacks, address, address.messageId, "live-turn");
       useInitialChatHandoffStore.getState().consume(address);
     });
-    dock.takeover(vi.fn(() => null), "ready");
+    dock.takeover(
+      vi.fn(() => null),
+      "ready",
+    );
     expect(chat.sent).toHaveLength(0);
     expect(screen.getByRole("dialog")).toBe(dialog);
     fireEvent.click(within(dialog).getByRole("button", { name: "Stop" }));

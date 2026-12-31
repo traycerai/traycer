@@ -1,9 +1,12 @@
 /** Real session and pending action fold, with the transport held at dispatch. */
 import { expect, it, onTestFinished } from "vitest";
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { queuedPrompt, CONTENT, SETTINGS } from "./reaction-store-harness";
 import { composerStopAction } from "@/components/chat/queued-message-stages";
 import {
   stopOpening,
+  showSentDraft,
+  markSentDraftDelivered,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
@@ -177,4 +180,120 @@ it("retires the first pending Stop before the second is accepted, even when the 
   live.ack(successor.clientActionId, true);
   live.ack(old.clientActionId, true);
   expect(live.current().accepted(successor.clientActionId)).toBe(true);
+});
+
+function sentThread() {
+  const draftId = "thread-draft";
+  const target = { ...seed, sentDraftId: draftId };
+  showSentDraft({
+    ...target,
+    draftId,
+    content: CONTENT,
+    settings: SETTINGS,
+    worktreeIntent: null,
+  });
+  markSentDraftDelivered(draftId);
+  const stop = stopOpening(target);
+  onTestFinished(() => {
+    stop.finish(false);
+    useInitialChatHandoffStore.getState().resetForTests();
+  });
+  const live = session();
+  const callbacks = live.chat.callbacks();
+  const queue = (present: boolean) => {
+    callbacks.onQueueChanged({
+      kind: "queueChanged",
+      hasBinaryPayload: false,
+      epicId: address.epicId,
+      chatId: address.chatId,
+      queue: {
+        status: "paused",
+        items: present
+          ? [
+              queuedPrompt({
+                messageId: seed.messageId,
+                content: CONTENT,
+                userId: address.userId,
+                status: "pending",
+              }),
+            ]
+          : [],
+      },
+    });
+  };
+  const receive = () => stop.follow(live.state(), true);
+  const answer = (status: "accepted" | "rejected") => {
+    const cancel = live.chat.sent[0];
+    if (cancel?.kind !== "queueCancel")
+      throw new Error("Expected a cancellation");
+    callbacks.onActionAck({
+      kind: "actionAck",
+      hasBinaryPayload: false,
+      epicId: address.epicId,
+      chatId: address.chatId,
+      clientActionId: cancel.clientActionId,
+      action: "queueCancel",
+      status,
+      reason: status === "rejected" ? "Already claimed" : null,
+      code: null,
+      backgroundStopTaskIds: [],
+      token: null,
+    });
+  };
+  return { ...live, queue, receive, answer, stop };
+}
+
+it.each(["receipt", "queue"] as const)(
+  "cancels only the appended thread prompt when %s arrives first",
+  (first) => {
+    const live = sentThread();
+    live.snapshot("previous", "turn-a", true);
+    if (first === "queue") live.queue(true);
+    live.receive();
+    if (first === "receipt") live.queue(true);
+    live.receive();
+    expect(live.chat.sent).toMatchObject([
+      { kind: "queueCancel", queueItemId: "queue-first" },
+    ]);
+    expect(live.state().activeTurn?.turnId).toBe("turn-a");
+    live.queue(false);
+    live.answer("rejected");
+    live.snapshot("first", "turn-b", true);
+    expect(live.chat.sent).toMatchObject([
+      { kind: "queueCancel" },
+      { kind: "stop", turnId: "turn-b" },
+    ]);
+  },
+);
+
+it("cancels the matching paused prompt on an idle destination and never the next message", () => {
+  const live = sentThread();
+  live.snapshot(null, "unused", true);
+  live.receive();
+  live.queue(true);
+  live.answer("accepted");
+  live.snapshot("other", "turn-next", true);
+  expect(live.chat.sent).toMatchObject([
+    { kind: "queueCancel", queueItemId: "queue-first" },
+  ]);
+  expect(live.state().heldStop).toBeNull();
+  expect(live.stop.queueCancelled).toBe(true);
+});
+
+it("rechecks the append after reconnect and ignores an earlier cancel answer", () => {
+  const live = sentThread();
+  live.snapshot("other", "other-turn", true);
+  live.receive();
+  live.queue(true);
+  live.chat.callbacks().onConnectionStatus("reconnecting", null, null, null);
+  live.snapshot("other", "other-turn", true);
+  live.queue(true);
+  live.answer("accepted");
+  live.queue(false);
+  live.snapshot("first", "own-turn", true);
+  expect(live.chat.sent).toMatchObject([
+    { kind: "queueCancel", queueItemId: "queue-first" },
+    { kind: "queueCancel", queueItemId: "queue-first" },
+    { kind: "stop", turnId: "own-turn" },
+  ]);
 });
