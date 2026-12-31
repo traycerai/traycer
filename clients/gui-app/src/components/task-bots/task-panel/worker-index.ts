@@ -15,6 +15,13 @@ import {
   classifyTaskChat,
   isSettledBot,
 } from "@/lib/bots-in-tasks/classify-task-chat";
+import {
+  inBotsOrdering,
+  type BotsOrdering,
+  type OrderingKeys,
+} from "@/lib/bots-in-tasks/bots-ordering";
+import { displayTitle } from "@/lib/display-title";
+import type { SortMode } from "@/lib/epic-sort";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import { archivedBotWasUsed, type TaskChatRow } from "./task-bots-model";
 
@@ -229,18 +236,93 @@ export function keptRoot(order: WorkerOrder, id: string) {
   return order.keptBots.has(id) || workerCounts(order, id) !== undefined;
 }
 
+/**
+ * The workers directly under `id`, in the order to draw them, and how many
+ * of them are listed: the first `total`. Custom (`null`) puts those that
+ * need the person first; a sort orders by its field alone.
+ */
 export function workerChildren(
   order: WorkerOrder,
   id: string,
   showArchived: boolean,
+  ordering: BotsOrdering,
 ) {
   const branch = branchAt(order, id);
-  const ids = branch?.ordered ?? order.index.children.get(id);
-  if (!ids) return null;
-  const total = showArchived
-    ? ids.length
-    : (branch?.listed ?? order.index.liveCount.get(id) ?? 0);
-  return { ids, total };
+  const custom = branch?.ordered ?? order.index.children.get(id);
+  if (!custom) return null;
+  const listed = branch?.listed ?? order.index.liveCount.get(id) ?? 0;
+  const ids =
+    ordering === null
+      ? custom
+      : sortedSiblings(order, { custom, listed }, ordering);
+  return { ids, total: showArchived ? ids.length : listed };
+}
+
+/** A worker as a sort reads it: its time label shows when it was archived. */
+function workerOrderingKeys(worker: PanelWorker | undefined): OrderingKeys {
+  if (!worker) return { title: "", createdAt: 0, updatedAt: 0 };
+  const { chat } = worker;
+  return {
+    title: displayTitle(chat.title, "agent"),
+    createdAt: chat.createdAt,
+    updatedAt: chat.archivedAt ?? chat.updatedAt,
+  };
+}
+
+/** Each run of siblings as last sorted, kept while what the sort read holds. */
+const sortedRuns = new WeakMap<
+  readonly string[],
+  {
+    readonly index: WorkerIndex;
+    readonly states: WorkerStates;
+    readonly ordering: SortMode;
+    readonly listed: number;
+    readonly ids: readonly string[];
+  }
+>();
+
+/**
+ * `run.custom` sorted, keeping what a sort does not move: its first
+ * `run.listed` stay first, and among those the ones drawn as archived come
+ * after the ones drawn live. Ties keep Custom's order.
+ */
+function sortedSiblings(
+  order: WorkerOrder,
+  run: { readonly custom: readonly string[]; readonly listed: number },
+  ordering: SortMode,
+): readonly string[] {
+  const { custom, listed } = run;
+  const { index, states } = order;
+  const kept = sortedRuns.get(custom);
+  if (
+    kept?.index === index &&
+    kept.states === states &&
+    kept.ordering === ordering &&
+    kept.listed === listed
+  )
+    return kept.ids;
+  const dimmed = (id: string) => {
+    const worker = index.workers.get(id);
+    return (
+      worker !== undefined &&
+      worker.archived &&
+      workerUrgency(worker, states) === undefined
+    );
+  };
+  const sorted = (ids: readonly string[]) =>
+    inBotsOrdering(
+      ids,
+      (id) => workerOrderingKeys(index.workers.get(id)),
+      ordering,
+    );
+  const head = custom.slice(0, listed);
+  const ids = [
+    ...sorted(head.filter((id) => !dimmed(id))),
+    ...sorted(head.filter(dimmed)),
+    ...sorted(custom.slice(listed)),
+  ];
+  sortedRuns.set(custom, { index, states, ordering, listed, ids });
+  return ids;
 }
 
 export function workerListed(order: WorkerOrder, worker: PanelWorker) {

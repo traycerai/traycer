@@ -95,7 +95,10 @@ export function depthRows(bots: ReadonlyArray<TaskBotSummary>): DepthRows {
     // The row a thread at each level was last drawn under, and the last row
     // drawn at each level under the same parent.
     const open: DepthRow[] = [botRow];
-    for (const line of threadDisplayRows(newestStartedFirst(bot.threads))) {
+    for (const line of threadDisplayRows(
+      newestStartedFirst(bot.threads),
+      null,
+    )) {
       const parent = open[line.depth - 1];
       const above = line.startsAtParent ? null : open[line.depth];
       const row: DepthRow = {
