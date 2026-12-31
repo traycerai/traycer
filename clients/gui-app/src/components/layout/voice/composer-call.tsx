@@ -121,6 +121,8 @@ function TargetCallButton(props: { readonly target: CallTarget }): ReactNode {
         }
       />
     );
+  if (target !== null && availability === "reconnecting")
+    return <CallButton botName={botName} press={null} />;
   return opening !== null && availability !== "hidden" ? (
     <CallButton botName={null} press={null} />
   ) : null;

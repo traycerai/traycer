@@ -62,6 +62,7 @@ function createHarness(): Harness {
         requestsProtocolSupported: () => true,
         deferredTriggerProtocolSupported: () => true,
         historyFactProtocolSupported: () => true,
+        spokenSendProtocolSupported: () => true,
         requestTranscriptRange: () => undefined,
         requestResnapshot: () => undefined,
         heldRecordsLine: () => null,

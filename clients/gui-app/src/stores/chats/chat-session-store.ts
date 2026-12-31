@@ -2260,6 +2260,12 @@ export interface ChatSessionState extends ChatEventFacts {
    * nothing about it.
    */
   readonly takesSpokenMessages: () => boolean;
+  /**
+   * What {@link takesSpokenMessages} last answered on an open connection, or
+   * `null` while none has. Kept across reconnects like
+   * {@link queuePauseReasonProtocolSupported}, so Call can hold its place.
+   */
+  readonly spokenSendProtocolSupported: boolean | null;
   /** `chat.subscribe@1.7` support for detached interview delivery retries. */
   readonly interviewDeliveryRetryProtocolSupported: boolean;
   /**
@@ -20566,6 +20572,12 @@ function buildChatSessionStore(
             }
             return streamClient?.historyFactProtocolSupported?.() ?? null;
           };
+          const resolveSpokenSendProtocolSupported = () => {
+            if (status !== "open") {
+              return state.spokenSendProtocolSupported;
+            }
+            return streamClient?.spokenSendProtocolSupported?.() ?? null;
+          };
           // One attempt that failed before delivering a snapshot, counted for
           // the tile's bounded loading gate (see `PreSnapshotRetryEvidence`).
           //
@@ -20635,6 +20647,7 @@ function buildChatSessionStore(
               resolveQueuePauseReasonProtocolSupported(),
             managedCommandsOpenOnly: resolveManagedCommandsOpenOnly(),
             historyFactProtocolSupported: resolveHistoryFactProtocolSupported(),
+            spokenSendProtocolSupported: resolveSpokenSendProtocolSupported(),
             fatalClose,
             poolStreamHandshake: poolHandshake ?? state.poolStreamHandshake,
             poolCopyRefusal: keepsPoolCopyRefusal
@@ -21107,6 +21120,9 @@ function buildChatSessionStore(
         historyFactProtocolSupported: keepTranscript
           ? prior.historyFactProtocolSupported
           : null,
+        spokenSendProtocolSupported: keepTranscript
+          ? prior.spokenSendProtocolSupported
+          : null,
         fatalClose: null,
         poolCopyRefusal: null,
         poolStreamHandshake: handshake ?? null,
@@ -21154,6 +21170,7 @@ function buildChatSessionStore(
             prior.queuePauseReasonProtocolSupported,
           managedCommandsOpenOnly: prior.managedCommandsOpenOnly,
           historyFactProtocolSupported: prior.historyFactProtocolSupported,
+          spokenSendProtocolSupported: prior.spokenSendProtocolSupported,
           poolChatIdentityMismatch: prior.poolChatIdentityMismatch,
           // No attempt began, so no later wait did either.
           preSnapshotReloadStartedAt: prior.preSnapshotReloadStartedAt,
@@ -21315,6 +21332,7 @@ function buildChatSessionStore(
       queuePauseReasonProtocolSupported: null,
       managedCommandsOpenOnly: null,
       historyFactProtocolSupported: null,
+      spokenSendProtocolSupported: null,
       turnInProgress: undefined,
       sendWouldQueue: undefined,
       sendHostFrameRevision: 0,
@@ -23521,6 +23539,7 @@ function buildChatSessionStore(
           queuePauseReasonProtocolSupported: null,
           managedCommandsOpenOnly: null,
           historyFactProtocolSupported: null,
+          spokenSendProtocolSupported: null,
           openingTranscript: null,
           openingTaskChats: null,
         });

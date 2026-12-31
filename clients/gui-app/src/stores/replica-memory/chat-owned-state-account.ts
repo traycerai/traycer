@@ -175,6 +175,8 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   managedCommandsOpenOnly: "small scalar included in the fixed store charge",
   historyFactProtocolSupported:
     "small scalar included in the fixed store charge",
+  spokenSendProtocolSupported:
+    "small scalar included in the fixed store charge",
   turnInProgress: "boolean included in the fixed store charge",
   pendingApprovals: "charged by chatWholeSetSliceBytes",
   pendingFileEditApprovals: "charged by chatWholeSetSliceBytes",
