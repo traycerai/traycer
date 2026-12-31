@@ -1,4 +1,4 @@
-import { use, useCallback, useRef, useSyncExternalStore } from "react";
+import { use, useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -12,12 +12,18 @@ import {
   NO_TASK_TITLES,
   unnamedTaskIds,
 } from "@/components/chat/segments/answer-mention-doc";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTaskTitles } from "@/components/settings/panels/use-worktree-task-titles";
 import { subscribeToMentionNames } from "@/hooks/composer/use-mention-names-in-text";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { subscribeToBrowserSessionsCoordinators } from "@/lib/browser-view/sessions/browser-sessions-coordinator";
 import { subscribeToCloudTaskListCaches } from "@/lib/cloud-epic-tasks-query/cache";
-import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
+import {
+  useHostBinding,
+  useOptionalHostClient,
+  type HostRpcRegistry,
+} from "@/lib/host";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { queryClient } from "@/lib/query-client";
 import {
   authorizesCloudCapability,
@@ -33,31 +39,52 @@ interface AnswerContentProps {
   readonly plain: ReactNode;
 }
 
+/** The tile's computer in a tile, and the app's own outside one. */
+function useSurfaceHostClient(): HostClient<HostRpcRegistry> | null {
+  const tileHostId = use(TabHostContext);
+  const binding = useHostBinding();
+  const appClient = useOptionalHostClient();
+  return useMemo(
+    () =>
+      tileHostId === null
+        ? appClient
+        : resolveNamedHostClient(binding, tileHostId),
+    [appClient, binding, tileHostId],
+  );
+}
+
 /** A sent answer, with each mention in it as its chip. */
 export function AnswerContent(props: AnswerContentProps): ReactNode {
   const doc = useAnswerMentionDoc(props.text, NO_TASK_TITLES);
   const hasQueryClient = use(QueryClientContext) !== undefined;
-  const hostClient = useTaskRecordRequester(useOptionalHostClient());
   if (doc === null) return props.plain;
   const taskIds = unnamedTaskIds(doc);
-  // A sample transcript has no query client or host behind it to ask.
-  if (taskIds.length > 0 && hasQueryClient && hostClient !== null) {
-    return (
-      <LookedUpAnswerContent
-        {...props}
-        hostClient={hostClient}
-        taskIds={taskIds}
-      />
-    );
-  }
-  return <AnswerDoc {...props} doc={doc} />;
+  // A sample transcript has no query client to look a title up through.
+  return taskIds.length > 0 && hasQueryClient ? (
+    <UnnamedAnswerContent {...props} doc={doc} taskIds={taskIds} />
+  ) : (
+    <AnswerDoc {...props} doc={doc} />
+  );
+}
+
+interface UnnamedAnswerContentProps extends AnswerContentProps {
+  readonly doc: JsonContent;
+  readonly taskIds: ReadonlyArray<string>;
 }
 
 /** An answer that mentions a task this window holds no title for. */
+function UnnamedAnswerContent(props: UnnamedAnswerContentProps): ReactNode {
+  const hostClient = useTaskRecordRequester(useSurfaceHostClient());
+  return hostClient === null ? (
+    <AnswerDoc {...props} />
+  ) : (
+    <LookedUpAnswerContent {...props} hostClient={hostClient} />
+  );
+}
+
 function LookedUpAnswerContent(
-  props: AnswerContentProps & {
+  props: UnnamedAnswerContentProps & {
     readonly hostClient: HostClient<HostRpcRegistry>;
-    readonly taskIds: ReadonlyArray<string>;
   },
 ): ReactNode {
   const cloudAuthorized = useAuthStore((state) =>
@@ -69,7 +96,7 @@ function LookedUpAnswerContent(
     cloudAuthorized,
   );
   const doc = useAnswerMentionDoc(props.text, titles);
-  return doc === null ? props.plain : <AnswerDoc {...props} doc={doc} />;
+  return <AnswerDoc {...props} doc={doc ?? props.doc} />;
 }
 
 function AnswerDoc(
