@@ -237,6 +237,38 @@ function chooseTheme(
   return { ...library, selected: { ...library.selected, [appearance]: id } };
 }
 
+/** At most 100 characters, as every theme's name. */
+function nameOnThisDevice(name: string): string {
+  const suffix = " (this device)";
+  return `${name.slice(0, 100 - suffix.length)}${suffix}`;
+}
+
+/** The saved themes that `themes` write over and `keep` keeps, renamed. */
+function keptThemes(
+  library: ThemeLibrary,
+  themes: readonly ThemeDefinition[],
+  keep: Extract<ThemeOperation, { kind: "theme-install" }>["keep"],
+): ThemeDefinition[] {
+  if (keep === undefined) return [];
+  return library.themes.flatMap((theme) => {
+    const next = themes.find(({ id }) => id === theme.id);
+    if (
+      next === undefined ||
+      !Object.hasOwn(keep.ids, theme.id) ||
+      [next, ...keep.agreed].some((known) => jsonValuesEqual(known, theme))
+    )
+      return [];
+    const { collection: _pack, ...own } = theme;
+    return [
+      {
+        ...own,
+        id: keep.ids[theme.id],
+        name: nameOnThisDevice(theme.name),
+      },
+    ];
+  });
+}
+
 function installThemes(
   library: ThemeLibrary,
   operation: Extract<ThemeOperation, { kind: "theme-install" }>,
@@ -270,6 +302,7 @@ function installThemes(
         !ids.has(theme.id) &&
         !(theme.collection && collections.has(theme.collection.id)),
     ),
+    ...keptThemes(library, themes, operation.keep),
     ...themes,
   ];
   const selected = { ...library.selected };

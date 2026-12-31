@@ -22,6 +22,11 @@ interface AccountSettingsRecord {
   /** A setting that differs from its value here is changed and not sent. */
   readonly known: Readonly<Record<string, unknown>>;
   /**
+   * The settings whose value in `known` this account has had. The others were
+   * so on the device when the person signed in after somebody else.
+   */
+  readonly agreed: Readonly<Record<string, true>>;
+  /**
    * What the settings `known` does not have yet were when the account signed
    * in: a difference from it is this person's change, also after a restart.
    */
@@ -36,6 +41,7 @@ const NOBODY: AccountSettingsRecord = {
   accountId: null,
   revision: 0,
   known: {},
+  agreed: {},
   baseline: {},
 };
 

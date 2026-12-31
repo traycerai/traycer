@@ -43,9 +43,10 @@ export interface ParsedSetting {
   /**
    * Puts the value on this device. Answers what the device and the cloud now
    * agree on, or `null` when it was not saved. `isCurrent` turns false once
-   * the person it is for is gone, and nothing more may be written.
+   * the person it is for is gone, and nothing more may be written. `agreed` is
+   * the account's value before this one, or `null` when there is none.
    */
-  readonly put: (isCurrent: () => boolean) => Promise<unknown>;
+  readonly put: (isCurrent: () => boolean, agreed: unknown) => Promise<unknown>;
 }
 
 function accountSetting<T>(setting: {
@@ -54,7 +55,11 @@ function accountSetting<T>(setting: {
   readonly initial: T | null;
   readonly inMemory: boolean;
   readonly read: () => T | null;
-  readonly put: (value: T, isCurrent: () => boolean) => Promise<T | null>;
+  readonly put: (
+    value: T,
+    isCurrent: () => boolean,
+    agreed: T | null,
+  ) => Promise<T | null>;
 }): AccountSetting {
   return {
     name: setting.name,
@@ -65,7 +70,15 @@ function accountSetting<T>(setting: {
       const parsed = setting.schema.safeParse(raw);
       if (!parsed.success) return null;
       const value = parsed.data;
-      return { value, put: (isCurrent) => setting.put(value, isCurrent) };
+      return {
+        value,
+        put: (isCurrent, agreed) =>
+          setting.put(
+            value,
+            isCurrent,
+            setting.schema.safeParse(agreed).data ?? null,
+          ),
+      };
     },
   };
 }
@@ -135,27 +148,34 @@ function sideId(side: LookSide): string | null {
   return typeof side === "object" ? (side?.id ?? null) : side;
 }
 
+function ownThemes(look: ThemeLook | null): ThemeDefinition[] {
+  return [look?.light, look?.dark].filter(
+    (side): side is ThemeDefinition =>
+      typeof side === "object" && side !== null,
+  );
+}
+
 /**
  * One save of the library, then the preset. The person can pick another look
  * while the save is away: theirs stays, and the answer is `look`, so that
- * theirs counts as a change to it.
+ * theirs counts as a change to it. An own theme saved here under the id of one
+ * in `look` stays too, unless it is the version of the `agreed` look.
  */
 async function putLook(
   look: ThemeLook,
   isCurrent: () => boolean,
+  agreed: ThemeLook | null,
 ): Promise<ThemeLook | null> {
   const library = () => useThemeLibraryStore.getState();
   const from = library().selected;
   const to = { light: sideId(look.light), dark: sideId(look.dark) };
   const presetBefore = useSettingsStore.getState().themePreset;
-  const missing = [look.light, look.dark].filter(
-    (side): side is ThemeDefinition =>
-      typeof side === "object" &&
-      side !== null &&
-      !library().themes.some((theme) => jsonValuesEqual(theme, side)),
+  const missing = ownThemes(look).filter(
+    (side) => !library().themes.some((theme) => jsonValuesEqual(theme, side)),
   );
   if (missing.length > 0 || !jsonValuesEqual(from, to)) {
-    if (!(await library().adoptThemes(missing, from, to))) return null;
+    if (!(await library().adoptThemes(missing, from, to, ownThemes(agreed))))
+      return null;
     if (!isCurrent()) return null;
     if (
       useSettingsStore.getState().themePreset !== presetBefore ||

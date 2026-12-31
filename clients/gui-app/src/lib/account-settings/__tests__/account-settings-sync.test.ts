@@ -632,6 +632,66 @@ describe("account settings: shortcuts", () => {
   });
 });
 
+describe("account settings: a saved theme under the id of the account's", () => {
+  const recoloured = (name: string): ThemeDefinition => ({
+    ...OWN_LOOK.light,
+    name,
+    colors: { primary: "#abcdefff" },
+  });
+  const names = () => library().themes.map(({ name }) => name);
+
+  it("stays beside it when another person made it here", async () => {
+    const own = recoloured("my paper");
+    cloud.offline = true;
+    await start("a", cloud);
+    await library().saveThemes([own]);
+    await library().clearSelection();
+    running.splice(0)[0]?.stop();
+
+    const theirs = new StandInCloud();
+    theirs.seed({ "theme.look": OWN_LOOK });
+    await start("b", theirs);
+    await afterSendWait();
+
+    expect(library().selected).toEqual({ light: "paper", dark: "ink" });
+    expect(library().themes).toContainEqual(OWN_LOOK.light);
+    const [kept] = library().themes.filter(({ id }) => id !== "paper");
+    expect(kept).toEqual({
+      ...own,
+      id: kept.id,
+      name: "my paper (this device)",
+    });
+    expect(theirs.merges).toEqual([]);
+  });
+
+  it("stays when that person left it chosen", async () => {
+    cloud.offline = true;
+    await start("a", cloud);
+    await library().saveThemes([recoloured("my paper")]);
+    running.splice(0)[0]?.stop();
+
+    const theirs = new StandInCloud();
+    // The first answer has no look, the next one has.
+    const sync = await start("b", theirs);
+    theirs.seed({ "theme.look": OWN_LOOK });
+    await readAgain(sync);
+
+    expect(library().selected).toEqual({ light: "paper", dark: "ink" });
+    expect(names()).toContain("my paper (this device)");
+  });
+
+  it("gives way to its own next version from another device", async () => {
+    cloud.seed({ "theme.look": OWN_LOOK });
+    const sync = await start("a", cloud);
+    cloud.seed({
+      "theme.look": { ...OWN_LOOK, light: recoloured("paper 2") },
+    });
+    await readAgain(sync);
+
+    expect(names().toSorted()).toEqual(["ink", "paper 2"]);
+  });
+});
+
 const PICK = {
   harnessId: "codex",
   model: "gpt-own",

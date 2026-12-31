@@ -28,12 +28,15 @@ interface ThemeLibraryState extends ThemeLibrary {
   ) => Promise<boolean>;
   /**
    * Installs `themes` and chooses `to` in one save, unless something else than
-   * `from` is chosen by then. The theme open in the editor stays open.
+   * `from` is chosen by then. The theme open in the editor stays open. A saved
+   * theme that one of `themes` would write over stays as a copy, unless it is
+   * in `agreed`.
    */
   adoptThemes: (
     themes: ThemeDefinition[],
     from: ThemeLibrary["selected"],
     to: ThemeLibrary["selected"],
+    agreed: readonly ThemeDefinition[],
   ) => Promise<boolean>;
   deleteTheme: (id: string) => Promise<boolean>;
   selectTheme: (
@@ -158,7 +161,7 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
         },
         SAVE_FAILED,
       ),
-    adoptThemes: (themes, from, to) =>
+    adoptThemes: (themes, from, to, agreed) =>
       save(
         {
           kind: "theme-install",
@@ -166,6 +169,12 @@ export const useThemeLibraryStore = create<ThemeLibraryState>((set, get) => {
           replaceCollectionIds: [],
           expectedBaseline: null,
           select: { from, to },
+          keep: {
+            agreed: [...agreed],
+            ids: Object.fromEntries(
+              themes.map(({ id }) => [id, crypto.randomUUID()]),
+            ),
+          },
         },
         SAVE_FAILED,
       ),

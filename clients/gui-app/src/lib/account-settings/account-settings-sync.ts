@@ -72,6 +72,7 @@ function claimRecord(accountId: string): void {
     accountId,
     revision: 0,
     known: owner === null ? {} : here,
+    agreed: {},
     baseline: owner === null ? here : {},
   });
 }
@@ -96,7 +97,12 @@ interface Held {
 
 type Step =
   /** Note the value: from here on, a difference from it is a new change. */
-  | { readonly kind: "agree"; readonly value: unknown }
+  | {
+      readonly kind: "agree";
+      readonly value: unknown;
+      /** It is the account's value, not only what this device had. */
+      readonly account: boolean;
+    }
   | { readonly kind: "put"; readonly setting: ParsedSetting }
   /** The account has none, and this device made a choice: offer it. */
   | { readonly kind: "seed" }
@@ -116,7 +122,7 @@ function stepFor(
   const local = setting.read();
   const parsed = at.cloud === null ? null : setting.parse(at.cloud.value);
   if (parsed !== null && jsonValuesEqual(parsed.value, local)) {
-    return { kind: "agree", value: local };
+    return { kind: "agree", value: local, account: true };
   }
   const agreed = at.known === null ? at.atStart : at.known.value;
   const before = at.sent === null ? agreed : at.sent.value;
@@ -125,17 +131,18 @@ function stepFor(
     return {
       kind: "agree",
       value: at.cloud === null ? agreed : at.cloud.value,
+      account: at.cloud !== null,
     };
   }
   if (at.cloud !== null) {
     // A value this app does not understand is neither put nor sent over.
     return parsed === null
-      ? { kind: "agree", value: local }
+      ? { kind: "agree", value: local, account: false }
       : { kind: "put", setting: parsed };
   }
   if (at.known !== null) return { kind: "leave" };
   return local === null || jsonValuesEqual(local, setting.initial)
-    ? { kind: "agree", value: local }
+    ? { kind: "agree", value: local, account: false }
     : { kind: "seed" };
 }
 
@@ -202,7 +209,7 @@ export function startAccountSettingsSync(options: {
       if (!inMemory || !Object.hasOwn(known, name)) continue;
       const local = read();
       if (local !== null && !jsonValuesEqual(local, before[name])) continue;
-      void parse(known[name])?.put(isCurrent);
+      void parse(known[name])?.put(isCurrent, null);
     }
   };
 
@@ -237,7 +244,7 @@ export function startAccountSettingsSync(options: {
     const known = () => record.getState().known[name];
     const newer = known();
     if (newer === undefined || !jsonValuesEqual(read(), value)) return;
-    const shown = await parse(newer)?.put(isCurrent);
+    const shown = await parse(newer)?.put(isCurrent, value);
     // And again when an even newer answer was used during this save.
     if (isCurrent() && !jsonValuesEqual(known(), newer))
       await giveWay(setting, shown);
@@ -252,6 +259,13 @@ export function startAccountSettingsSync(options: {
     // The device was cleared since: what that leaves behind is nobody's change.
     ownRecord();
     const known: Record<string, unknown> = { ...record.getState().known };
+    const agreed: Record<string, true> = { ...record.getState().agreed };
+    const note = (name: string, value: unknown, account: boolean): void => {
+      known[name] = value;
+      if (account) agreed[name] = true;
+    };
+    const accountValue = (name: string): unknown =>
+      Object.hasOwn(agreed, name) ? known[name] : null;
     const nextSeeds = new Set<string>();
     for (const setting of settings) {
       // Another window may have used a newer answer while a put was away.
@@ -265,17 +279,17 @@ export function startAccountSettingsSync(options: {
         atStart: atStart.get(name),
         sent: sent.has(name) ? { value: sent.get(name) } : null,
       });
-      if (next.kind === "agree") known[name] = next.value;
+      if (next.kind === "agree") note(name, next.value, next.account);
       if (next.kind === "seed") nextSeeds.add(name);
       if (next.kind !== "put") continue;
-      const agreed = await next.setting.put(isCurrent);
+      const shown = await next.setting.put(isCurrent, accountValue(name));
       if (!isCurrent()) return false;
       if (isOld(answer)) {
         await giveWay(setting, next.setting.value);
         return false;
       }
       // Not saved: nothing is noted, and the next answer tries again.
-      if (agreed !== null) known[name] = agreed;
+      if (shown !== null) note(name, shown, true);
     }
     seeds = nextSeeds;
     const baseline = Object.fromEntries(
@@ -283,7 +297,13 @@ export function startAccountSettingsSync(options: {
         ([name]) => !Object.hasOwn(known, name),
       ),
     );
-    writeRecord({ accountId, revision: answer.revision ?? 0, known, baseline });
+    writeRecord({
+      accountId,
+      revision: answer.revision ?? 0,
+      known,
+      agreed,
+      baseline,
+    });
     return true;
   };
 

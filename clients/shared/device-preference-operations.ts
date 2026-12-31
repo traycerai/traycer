@@ -132,6 +132,17 @@ export const devicePreferenceOperationSchema = z.discriminatedUnion("kind", [
     select: z
       .strictObject({ from: themeSelectionSchema, to: themeSelectionSchema })
       .optional(),
+    /**
+     * Keeps each saved theme the install would write over as a theme of its
+     * own, under the id `ids` gives for its old one. Not one of `agreed`,
+     * versions that `themes` are the next ones of.
+     */
+    keep: z
+      .strictObject({
+        agreed: z.array(z.unknown()).readonly(),
+        ids: z.record(z.string(), z.string()),
+      })
+      .optional(),
   }),
   z.strictObject({ kind: z.literal("theme-delete"), id: z.string() }),
   z.strictObject({
