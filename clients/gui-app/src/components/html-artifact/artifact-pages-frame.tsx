@@ -24,15 +24,15 @@ import {
   ActualSizeGlyph,
   ZoomLevelField,
 } from "@/components/epic-canvas/zoom-controls/zoom-controls";
-import { useOnScreen } from "@/hooks/ui/use-on-screen";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import {
   SandboxFrame,
   type SandboxPageNavigation,
+  type DocumentRead,
   type SandboxSource,
 } from "@/components/sandbox/sandbox-frame";
 import { Button } from "@/components/ui/button";
+import { AwaitedPage, PageStandIn } from "./awaited-page";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -426,7 +426,7 @@ interface PageHistory {
   readonly currentPath: string;
   /** Pages to go back to, the most recent last. There is no Forward. */
   readonly backStack: readonly string[];
-  readonly status: "page" | "missing" | "unreachable" | "waiting" | "retrying";
+  readonly status: "page" | "missing" | DocumentRead;
   /** Retire a waiting frame when asking again or leaving it. */
   readonly frame: number;
   /** Counts Back, Home and retry, see {@link SandboxPageNavigation.visit}. */
@@ -445,10 +445,7 @@ function freshHistory(entryPath: string): PageHistory {
 }
 
 function nextVisit(previous: PageHistory): PageHistory {
-  // A retry that loses a race with Back or Home must lose its bridge too.
-  // Normal navigation keeps the same frame, including after recovery.
-  const retire =
-    previous.status === "waiting" || previous.status === "retrying";
+  const retire = previous.status !== "page" && previous.status !== "missing";
   return {
     ...previous,
     status: "page",
@@ -800,15 +797,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     }));
   };
   const readAgain = (): void => {
-    setHistory(nextVisit);
-  };
-  const retryWaiting = (): void => {
-    setHistory((previous) =>
-      previous === current &&
-      (previous.status === "waiting" || previous.status === "retrying")
-        ? { ...nextVisit(previous), status: "retrying" }
-        : previous,
-    );
+    setHistory((previous) => ({ ...nextVisit(previous), status: "reading" }));
   };
   useImperativeHandle(
     ref,
@@ -822,12 +811,22 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     [],
   );
 
-  const standIn = pageStandIn(current, source.manifest, {
-    goHome,
-    readAgain,
-    retryWaiting,
-  });
   const openingNotice = wasReady ? null : props.openingNotice;
+  const sha = resolveManifestPath(source.manifest, currentPath)?.sha256;
+  const standIn = pageStandIn(
+    current.status,
+    <>
+      <AwaitedPage
+        page={JSON.stringify([currentPath, sha])}
+        reader={source.readSpan}
+        failed={current.status === "failing"}
+        final={current.status === "unreachable"}
+        onRetry={readAgain}
+      />
+      {openingNotice}
+    </>,
+    goHome,
+  );
   // An expanded surface fills its panel whatever sizing the inline row asked
   // for - the same substitution the detached copy used to make for itself by
   // passing `height={null}` and `h-full w-full`. It carries the zoom controls
@@ -894,9 +893,11 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
       if (path !== currentPath) countTurn();
       props.onPageWaiting?.();
       setProvenPage(null);
+      const listed = resolveManifestPath(source.manifest, path) !== null;
       setHistory((previous) => ({
         ...pageAt(previous, path),
-        status: "waiting",
+        status: listed ? "failing" : "missing",
+        frame: listed ? previous.frame + 1 : previous.frame,
       }));
     },
     // One load has one answer, so each of these displaces the other rather
@@ -907,7 +908,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
         resolveManifestPath(source.manifest, current.entryPath) !== null;
       setHistory((previous) => ({
         ...previous,
-        status: arrived ? "missing" : "unreachable",
+        status: arrived ? "missing" : "reading",
       }));
     },
     onPageUnreachable: () => {
@@ -941,7 +942,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
         versionItem={props.versionItem}
         menuItems={props.menuItems}
       />
-      <div className={cn("relative w-full", fills && "min-h-0 flex-1")}>
+      <div className={cn("relative w-full", pageRoom(fills, standIn !== null))}>
         <CutPage onPress={props.onCutPress} standIn={standIn !== null}>
           <SandboxFrame
             key={current.frame}
@@ -962,20 +963,19 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
               if (status === "ready") setWasReady(true);
               onStatus(status);
             }}
+            onDocumentRead={(read) => {
+              if (read === "failing") props.onPageWaiting?.();
+              setHistory((previous) =>
+                previous.status === read
+                  ? previous
+                  : { ...previous, status: read },
+              );
+            }}
             onRequestTeardown={noop}
             displayMode={expanded ? "fullscreen" : "inline"}
             onBridge={(bridge) => {
               bridgeRef.current = bridge;
-              if (bridge === null) {
-                setReady(false);
-                // A replacement can open the same path with new bytes. Its
-                // read is already underway, so retire the old bridge's timer.
-                setHistory((previous) =>
-                  previous.status === "waiting"
-                    ? { ...previous, status: "retrying" }
-                    : previous,
-                );
-              }
+              if (bridge === null) setReady(false);
               onBridge?.(bridge);
             }}
             onHtmlZoom={(next) => {
@@ -998,8 +998,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
           (commenting && uncommentable ? (
             <PageStandIn
               sentence="Comments can't be added on this page."
-              action="Go home"
-              onAct={goHome}
+              action={{ label: "Go home", onAct: goHome }}
             />
           ) : (
             openingNotice
@@ -1007,6 +1006,16 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
       </div>
     </div>
   );
+}
+
+/**
+ * The least room for what is on show. A stand-in takes all that a phone's card
+ * keeps for its page (`--room-kept`), clear of the control in its corner. The
+ * page itself doesn't: one as tall as its frame would then measure that room.
+ */
+function pageRoom(fills: boolean, standingIn: boolean): string | null {
+  if (fills) return "min-h-0 flex-1";
+  return standingIn ? "min-h-(--room-kept)" : null;
 }
 
 /**
@@ -1019,102 +1028,19 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
  * the very document that failed.
  */
 function pageStandIn(
-  history: PageHistory,
-  manifest: ArtifactManifest,
-  actions: {
-    readonly goHome: () => void;
-    readonly readAgain: () => void;
-    readonly retryWaiting: () => void;
-  },
+  status: PageHistory["status"],
+  pending: ReactNode,
+  goHome: () => void,
 ): ReactNode {
-  if (history.status === "waiting" || history.status === "retrying") {
-    if (resolveManifestPath(manifest, history.currentPath) !== null)
-      return (
-        <WaitingPage
-          key={history.currentPath}
-          pending={history.status === "retrying"}
-          onRetry={actions.retryWaiting}
-        />
-      );
-  }
-  if (history.status === "unreachable") {
-    return <UnreachablePageStandIn onRetry={actions.readAgain} />;
-  }
-  if (history.status !== "page") {
+  if (status === "page" || status === "arrived") return null;
+  if (status === "missing")
     return (
       <PageStandIn
         sentence="This page is not in the artifact."
-        action="Go home"
-        onAct={actions.goHome}
+        action={{ label: "Go home", onAct: goHome }}
       />
     );
-  }
-  return null;
-}
-
-/** Only an unanswered, listed page waits. The next delay starts after the
- * next answer, so a slow read is never overtaken by another one. */
-function WaitingPage(props: {
-  readonly pending: boolean;
-  readonly onRetry: () => void;
-}) {
-  const selected = useTabBodySelected();
-  const visible = useOnScreen();
-  const connection = useMaybeEpicStore(
-    (state) => state.hostTransportStatus,
-    null,
-  );
-  const delay = useRef(1000);
-  const connected = connection === null || connection === "open";
-  const canRetry = connected && visible && selected && !props.pending;
-  const retry = useEffectEvent(() => {
-    if (canRetry) props.onRetry();
-  });
-  useEffect(() => {
-    if (!connected) {
-      delay.current = 0;
-      return;
-    }
-    if (!canRetry) return;
-    const timer = window.setTimeout(() => {
-      delay.current = Math.min(15_000, Math.max(1000, delay.current * 2));
-      retry();
-    }, delay.current);
-    return () => window.clearTimeout(timer);
-  }, [connected, canRetry]);
-  return <UnreachablePageStandIn onRetry={props.onRetry} />;
-}
-
-/** Stands in for a page whose bytes did not arrive, and offers the read again. */
-export function UnreachablePageStandIn(props: {
-  readonly onRetry: () => void;
-}) {
-  return (
-    <PageStandIn
-      sentence="Couldn't load this page from its host."
-      action="Retry"
-      onAct={props.onRetry}
-    />
-  );
-}
-
-/** A stand-in replaces the page and is announced where the page is read. */
-function PageStandIn(props: {
-  readonly sentence: string;
-  readonly action: string;
-  readonly onAct: () => void;
-}) {
-  return (
-    <div
-      role="status"
-      className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-background p-4 text-ui-sm text-muted-foreground"
-    >
-      <span>{props.sentence}</span>
-      <Button type="button" variant="outline" size="sm" onClick={props.onAct}>
-        {props.action}
-      </Button>
-    </div>
-  );
+  return pending;
 }
 
 function HtmlPageZoomControls(props: {

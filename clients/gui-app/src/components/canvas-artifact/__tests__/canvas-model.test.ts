@@ -49,7 +49,7 @@ function liveBoards(
     recentBoards: [],
     slotBudget: 8,
     ...overrides,
-  });
+  }).desired;
 }
 
 const NEAR = "boards/near.html";

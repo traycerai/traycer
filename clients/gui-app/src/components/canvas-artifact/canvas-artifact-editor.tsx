@@ -843,6 +843,7 @@ function buildBoardFlowNode(input: {
   readonly editingDisabled: boolean;
   readonly hidden: boolean;
   readonly live: boolean;
+  readonly pauseReads: boolean;
   readonly play: boolean;
 }): CanvasFlowNode {
   const frame = boardFrame(input.board);
@@ -865,6 +866,7 @@ function buildBoardFlowNode(input: {
       board: input.board,
       note: null,
       live: input.live,
+      pauseReads: input.pauseReads,
       play: input.play,
     },
   };
@@ -1137,6 +1139,7 @@ function CanvasEditorSurface({
     setSizing,
     rememberBoard,
     liveBoards,
+    activeBoards,
     onBoardStatus,
     renderedBoards,
     shownViewport,
@@ -1236,6 +1239,7 @@ function CanvasEditorSurface({
             editingDisabled,
             hidden: isBoardNodeHidden(path, activeFullscreen, items.boards),
             live: liveBoards.has(path),
+            pauseReads: !activeBoards.has(path),
             play: playingBoard === path,
           },
           buildBoardFlowNode,
@@ -1268,6 +1272,7 @@ function CanvasEditorSurface({
       remoteBoardDrags,
       placedNotes,
       liveBoards,
+      activeBoards,
       editingDisabled,
       playingBoard,
       activeFullscreen,

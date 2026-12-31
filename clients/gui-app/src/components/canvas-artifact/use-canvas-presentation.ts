@@ -140,7 +140,7 @@ export function useCanvasPresentation({
     closeFullscreen,
     stepFullscreen,
   );
-  const desiredBoards = useMemo(
+  const { desired, visible } = useMemo(
     () =>
       selectLiveBoards({
         boards: snapshot.boards,
@@ -169,8 +169,9 @@ export function useCanvasPresentation({
       liveSlotBudget,
     ],
   );
-  const { liveBoards, onBoardStatus } = useCanvasBoardMounts(
-    desiredBoards,
+  const { liveBoards, activeBoards, onBoardStatus } = useCanvasBoardMounts(
+    desired,
+    visible,
     paneVisible && tabSelected,
   );
   const framedBoards = useMemo(() => {
@@ -237,6 +238,7 @@ export function useCanvasPresentation({
     setSurface,
     rememberBoard,
     liveBoards,
+    activeBoards,
     onBoardStatus,
     renderedBoards,
     shownViewport,

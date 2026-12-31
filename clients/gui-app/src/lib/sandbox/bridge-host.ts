@@ -39,6 +39,7 @@ import type {
 import type { SandboxPermission } from "@/lib/sandbox/sandbox-url";
 import type { SandboxTheme } from "@/lib/sandbox/theme-map";
 import { MAX_EMBEDDED_DOWNLOAD_BYTES } from "@/lib/sandbox/download-limits";
+import { MAX_DOCUMENT_LOAD_MS } from "./document-load-limit";
 import { parseArtifactAddress } from "./artifact-serving/artifact-address";
 
 /**
@@ -334,6 +335,7 @@ const APP_METHODS: ReadonlySet<string> = new Set([
 
 const BEFORE_DOCUMENT_PROOF: ReadonlySet<string> = new Set([
   "traycer/notifications/document-ready",
+  "traycer/notifications/document-loading",
   "traycer/notifications/early-error",
   "ping",
 ]);
@@ -573,6 +575,7 @@ export class SandboxBridgeHost {
   private linkDeclinedAt: number | null = null;
   /** This frame's claim on {@link linkConfirmOwner}. */
   private readonly linkConfirmKey = {};
+  private loadDeadline = Date.now() + MAX_DOCUMENT_LOAD_MS;
   private loadWatchdog: number | null = null;
   private waitingOffScreen = false;
   private connectionAway = false;
@@ -1093,11 +1096,16 @@ export class SandboxBridgeHost {
   private armLoadWatchdog(): void {
     this.clearTimer(this.loadWatchdog);
     if (this.waitingOffScreen || this.connectionAway) return;
-    const timer = window.setTimeout(() => {
-      this.timers.delete(timer);
-      this.loadWatchdog = null;
-      this.markCrashed();
-    }, LOAD_TIMEOUT_MS);
+    const timer = window.setTimeout(
+      () => {
+        this.timers.delete(timer);
+        this.loadWatchdog = null;
+        this.markCrashed();
+      },
+      this.options.document.kind === "served"
+        ? Math.min(LOAD_TIMEOUT_MS, this.loadDeadline - Date.now())
+        : LOAD_TIMEOUT_MS,
+    );
     this.loadWatchdog = timer;
     this.timers.add(timer);
   }
@@ -1121,6 +1129,7 @@ export class SandboxBridgeHost {
    * for it.
    */
   private beginPage(): void {
+    this.loadDeadline = Date.now() + MAX_DOCUMENT_LOAD_MS;
     this.documents += 1;
     this.phase = "delivered";
     this.cancelArtifactLinkReads();
@@ -1604,9 +1613,32 @@ export class SandboxBridgeHost {
     }
   }
 
+  private onDocumentLoading(params: unknown): void {
+    const { document } = this.options;
+    if (
+      document.kind === "served" &&
+      this.status === "loading" &&
+      isRecord(params) &&
+      params.nonce === document.nonce
+    )
+      this.armLoadWatchdog();
+  }
+
+  private relaySize(params: unknown): void {
+    if (isRecord(params)) {
+      this.options.events.onSize({
+        width: finiteSize(params.width),
+        height: finiteSize(params.height),
+      });
+    }
+  }
+
   private dispatch(message: InboundMessage): void {
     const { method, id, params } = message;
     switch (method) {
+      case "traycer/notifications/document-loading":
+        this.onDocumentLoading(params);
+        return;
       case "traycer/notifications/document-ready":
         this.onDocumentReady(params);
         return;
@@ -1626,12 +1658,7 @@ export class SandboxBridgeHost {
         this.relayShortcut(params);
         return;
       case "ui/notifications/size-changed":
-        if (isRecord(params)) {
-          this.options.events.onSize({
-            width: finiteSize(params.width),
-            height: finiteSize(params.height),
-          });
-        }
+        this.relaySize(params);
         return;
       case "traycer/notifications/html-view":
         this.relayHtmlView(params);

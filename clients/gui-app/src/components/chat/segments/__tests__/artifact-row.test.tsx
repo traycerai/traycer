@@ -149,7 +149,8 @@ const storeMocks = vi.hoisted(() => {
   return state;
 });
 
-vi.mock("@/hooks/use-epic-store", () => ({
+vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-epic-store")>()),
   useEpicStore: (selector: (state: FakeEpicRowState) => unknown) =>
     selector(storeMocks.current),
 }));
@@ -625,9 +626,30 @@ describe("<ArtifactRow />", () => {
 
     expect(screen.queryByText("Showing latest")).toBeNull();
     const frame = latestArtifactFrame();
-    expect(frame.source.manifest).toBe(STAMP.manifest);
+    expect(frame.source.manifest.files).toEqual(STAMP.manifest.files);
     expect(frame.source.treePath).toBe("my-artifact");
     expect(frame.source.entryPath).toBe("index.html");
+  });
+
+  it("keeps the mounted capture and learns its identical bytes have been published", () => {
+    storeMocks.current = {
+      artifacts: { byId: { [ARTIFACT_ID]: PROJECTION }, allIds: [ARTIFACT_ID] },
+      deletedArtifacts: EMPTY_DELETED,
+    };
+    const scope = scopeWithClient(makeEvictionClient());
+    const { rerender } = renderRow(scope, STAMP);
+    const manifest = latestArtifactFrame().source.manifest;
+    expect(manifest.isPublished?.("index.html")).toBeFalsy();
+    storeMocks.current = {
+      artifacts: {
+        byId: { [ARTIFACT_ID]: PROJECTION_STAMP_IS_HEAD },
+        allIds: [ARTIFACT_ID],
+      },
+      deletedArtifacts: EMPTY_DELETED,
+    };
+    rerenderRow(rerender, scope, STAMP);
+    expect(latestArtifactFrame().source.manifest).toBe(manifest);
+    expect(manifest.isPublished?.("index.html")).toBe(true);
   });
 
   it("serves the live head and shows 'Showing latest' once the stamped object is confirmed evicted (own-SHA eviction), and reads real head bytes while rejecting an unexpected sha", async () => {
@@ -652,7 +674,12 @@ describe("<ArtifactRow />", () => {
 
     expect(screen.getByText("Showing latest")).toBeTruthy();
     const afterEviction = latestArtifactFrame();
-    expect(afterEviction.source.manifest).toEqual(PROJECTION_WITH_HEAD.head);
+    expect(afterEviction.source.manifest.files).toEqual(
+      PROJECTION_WITH_HEAD.head?.files,
+    );
+    expect(afterEviction.source.manifest.isPublished?.("index.html")).toBe(
+      true,
+    );
 
     // The new source actually serves the head's own bytes, not just a
     // state label - and a sha the test never authorized must reject rather
@@ -751,7 +778,7 @@ describe("<ArtifactRow />", () => {
 
     expect(screen.queryByText("Showing latest")).toBeNull();
     const after = latestArtifactFrame();
-    expect(after.source.manifest).toBe(STAMP.manifest);
+    expect(after.source).toBe(mounted.source);
   });
 
   it("passes a downloading-then-ready response through without marking the object missing", async () => {

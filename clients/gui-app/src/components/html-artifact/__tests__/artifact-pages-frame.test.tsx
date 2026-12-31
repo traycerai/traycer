@@ -217,11 +217,7 @@ describe("a served page the host would not hand over", () => {
     expect(screen.getByText(UNREACHABLE)).toBeTruthy();
   });
 
-  /**
-   * Retry has to ask for the page the reader wanted, not send them home: the
-   * page that failed is usually the entry page, so Home is the same broken
-   * document. `visit` is what carries the ask, because `path` has not changed.
-   */
+  // Retry opens a fresh frame at the failed path, preserving Back history.
   it("asks for the same page again on Retry, and clears the overlay", async () => {
     const user = userEvent.setup();
     const { navigation, report } = renderPages({});
@@ -256,19 +252,6 @@ describe("a served page the host would not hand over", () => {
     expect(screen.getByText(UNREACHABLE)).toBeTruthy();
     expect(screen.queryByText(MISSING)).toBeNull();
     expect(screen.queryByRole("button", { name: "Go home" })).toBeNull();
-  });
-
-  it("says the page could not be loaded while the artifact's entry page has not arrived", () => {
-    const { report } = renderPages({
-      pages: ["report.html"],
-      entryPath: "index.html",
-    });
-
-    report((page) => page.onPageMissing());
-
-    expect(screen.getByText(UNREACHABLE)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(screen.queryByText(MISSING)).toBeNull();
   });
 
   it("clears the overlay once a page does load", () => {

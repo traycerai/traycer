@@ -1,8 +1,13 @@
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
+import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentType, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NodeProps } from "@xyflow/react";
 import {
+  advance,
+  boardPageIn,
   flush,
   installServedPageHooks,
   onScreen,
@@ -78,16 +83,20 @@ afterEach(() => {
 const BOARD = "boards/home.html";
 const TITLE = "Home";
 
-function boardSource(sha256: string): SandboxSource {
+function boardSource(
+  path: string,
+  sha256: string,
+  reader: ArtifactReadSpan,
+): SandboxSource {
   return {
     kind: "artifact",
     canvas: true,
     artifactId: ARTIFACT_ID,
     treePath: "",
-    entryPath: BOARD,
+    entryPath: path,
     manifest: {
       files: {
-        [BOARD]: {
+        [path]: {
           sha256,
           byteLength: 0,
           mediaType: "text/html",
@@ -95,7 +104,7 @@ function boardSource(sha256: string): SandboxSource {
         },
       },
     },
-    readSpan,
+    readSpan: reader,
     resolveOutsideReference: () => null,
   };
 }
@@ -125,16 +134,161 @@ async function mountEditor() {
       </TooltipProvider>
     </RunnerHostContext.Provider>
   );
-  const view = render(tree(boardSource("entry-1")));
+  const view = render(tree(boardSource(BOARD, "entry-1", readSpan)));
   await flush();
   const first = pageIn(onScreen(TITLE));
   await first.serve();
   return {
     store,
     first,
-    changeFile: (): void => view.rerender(tree(boardSource("entry-2"))),
+    changeFile: (): void =>
+      view.rerender(tree(boardSource(BOARD, "entry-2", readSpan))),
   };
 }
+
+const OTHER = "boards/detail.html";
+async function twoBoards(host: IRunnerHost, reader: ArtifactReadSpan) {
+  const store = storeFromFixture({
+    pages: [{ id: "page-1", name: "Flow" }],
+    boards: {
+      [BOARD]: { x: 0, y: 0, w: 100, h: 100, title: TITLE },
+      [OTHER]: { x: 110, y: 0, w: 100, h: 100, title: "Detail" },
+    },
+    notes: {},
+    order: [BOARD, OTHER],
+  });
+  const bridges = new Map<string, SandboxBridgeHost | null>();
+  const status = vi.fn();
+  render(
+    <RunnerHostContext value={host}>
+      <TooltipProvider>
+        <CanvasArtifactEditor
+          artifactId={ARTIFACT_ID}
+          store={store}
+          user={{ name: "Reader", color: "#112233" }}
+          sourceForBoard={(path) =>
+            boardSource(path, path, path === OTHER ? reader : readSpan)
+          }
+          boardFiles={null}
+          frameEvents={{
+            onBridge: (path, bridge) => bridges.set(path, bridge),
+            onEditPointer: () => undefined,
+            onStatus: status,
+            renderOverlay: (path) =>
+              path === OTHER ? <input aria-label="Comment draft" /> : null,
+          }}
+          liveSlotBudget={2}
+          boardByteLengths={null}
+        />
+      </TooltipProvider>
+    </RunnerHostContext>,
+  );
+  await flush();
+  await boardPageIn(onScreen(TITLE), BOARD).serve();
+  return {
+    bridges,
+    status,
+    hide: () =>
+      fireEvent.click(
+        screen.getByRole("button", { name: "Play Home fullscreen" }),
+      ),
+    show: () =>
+      fireEvent.click(screen.getByRole("button", { name: "Back to canvas" })),
+  };
+}
+
+it("pauses a hidden board’s retries and notice in full view and releases its pending server", async () => {
+  const reader = vi
+    .fn<ArtifactReadSpan>()
+    .mockResolvedValue({ unavailable: "failed" });
+  const { hide, show, status } = await twoBoards(runnerHost(), reader);
+  await advance(500);
+  hide();
+  await advance(16000);
+  expect(reader).toHaveBeenCalledTimes(1);
+  expect(reader.mock.calls[0][3].aborted).toBe(true);
+  expect(status).not.toHaveBeenCalledWith(OTHER, "unavailable");
+  show();
+  await flush();
+  expect(reader).toHaveBeenCalledTimes(2);
+  await advance(14499);
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  await advance(1);
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+});
+
+it("replaces an unanswered registration when a board returns after 16 s hidden", async () => {
+  const host = runnerHost();
+  const shell = host.sandboxArtifacts;
+  if (!shell) throw new Error("missing serving bridge");
+  const retired = Promise.withResolvers<void>();
+  const register = vi
+    .spyOn(shell, "register")
+    .mockResolvedValueOnce(undefined)
+    .mockReturnValueOnce(retired.promise);
+  const unregister = vi.spyOn(shell, "unregister");
+  const reader = vi.fn(readSpan);
+  const { bridges, hide, show } = await twoBoards(host, reader);
+  await advance(500);
+  hide();
+  await advance(16000);
+  expect(register).toHaveBeenCalledTimes(2);
+  expect(reader).not.toHaveBeenCalled();
+  show();
+  await flush();
+  expect(register).toHaveBeenCalledTimes(3);
+  const frame = onScreen("Detail");
+  await boardPageIn(frame, OTHER).serve();
+  const bridge = bridges.get(OTHER);
+  expect(bridge?.status).toBe("ready");
+  retired.resolve();
+  await flush();
+  expect(unregister.mock.calls).toEqual([register.mock.calls[1]]);
+  expect(reader).toHaveBeenCalledTimes(1);
+  expect(onScreen("Detail")).toBe(frame);
+  expect(bridges.get(OTHER)).toBe(bridge);
+});
+
+it("keeps the frame, scroll and comment draft when another board leaves full view", async () => {
+  const { bridges, hide, show } = await twoBoards(runnerHost(), readSpan);
+  const page = boardPageIn(onScreen("Detail"), OTHER);
+  await page.serve();
+  const position = { x: 0, y: 275, lists: [] };
+  page.scrolledTo(position);
+  const draft = screen.getByLabelText("Comment draft");
+  fireEvent.change(draft, { target: { value: "Draft" } });
+  hide();
+  await advance(16000);
+  show();
+  await flush();
+  expect(onScreen("Detail")).toBe(page.iframe);
+  expect(screen.getByLabelText("Comment draft")).toBe(draft);
+  expect(draft).toHaveProperty("value", "Draft");
+  expect(
+    page.requests.some(({ method }) => method === "traycer/canvas/scroll-to"),
+  ).toBe(false);
+  const scroll = bridges.get(OTHER)?.scrollPosition();
+  await flush();
+  expect(await scroll).toEqual(position);
+});
+
+it("leaves a ready board on its original bridge without a new read through a long full view", async () => {
+  const reader = vi.fn(readSpan);
+  const { bridges, hide, show, status } = await twoBoards(runnerHost(), reader);
+  const page = boardPageIn(onScreen("Detail"), OTHER);
+  await page.serve();
+  const bridge = bridges.get(OTHER);
+  expect(bridge?.status).toBe("ready");
+  status.mockClear();
+  hide();
+  await advance(180000);
+  expect(bridges.get(OTHER)).toBe(bridge);
+  show();
+  await flush();
+  expect(reader).toHaveBeenCalledTimes(1);
+  expect(bridges.get(OTHER)).toBe(bridge);
+  expect(status.mock.calls.filter(([path]) => path === OTHER)).toEqual([]);
+});
 
 function play(): void {
   fireEvent.click(
