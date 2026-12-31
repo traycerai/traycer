@@ -97,6 +97,8 @@ import {
   CLIENT_REAUTH_JITTER_MS,
   NOISE_HANDSHAKE_TIMEOUT_MS,
   RELAY_DIAL_TIMEOUT_MS,
+  RELAY_PING_INTERVAL_MS,
+  RELAY_PING_TICK_MS,
   RESUME_HOLD_MS,
   RESUME_MASK_MS,
   RECONNECT_INITIAL_BACKOFF_MS,
@@ -230,6 +232,11 @@ class Leg implements StreamWebSocketLike {
   /** Binary frames the client put on this leg. */
   binarySends = 0;
   failSends = false;
+  started = false;
+  admission: (() => boolean) | undefined;
+  setDialAdmission(read: () => boolean): void {
+    this.admission = read;
+  }
   session: HostSession | null = null;
 
   constructor(
@@ -424,7 +431,11 @@ class FakeRelay {
       this.legs.push(leg);
       this.dialTimes.push(Date.now());
       const behavior = this.plan.shift() ?? "ack";
-      queueMicrotask(() => this.openLeg(leg, behavior));
+      queueMicrotask(() => {
+        if (leg.admission?.() === false) return;
+        leg.started = true;
+        this.openLeg(leg, behavior);
+      });
       return leg;
     },
   };
@@ -1020,6 +1031,8 @@ interface FixtureConfig {
   readonly permit?: (operation: {
     readonly kind: string;
     readonly attached: boolean;
+    readonly leg: object;
+    readonly streamId: number | null;
   }) => boolean;
   readonly probe?: boolean;
   readonly dialDemand?: RemoteDialInterest;
@@ -1031,7 +1044,14 @@ interface FixtureConfig {
   readonly identityAdmitted: () => boolean;
 }
 
-async function readyFixture(config: FixtureConfig): Promise<Fixture> {
+function readyFixture(config: FixtureConfig): Promise<Fixture> {
+  return openFixture(config, true);
+}
+
+async function openFixture(
+  config: FixtureConfig,
+  waitForReady: boolean,
+): Promise<Fixture> {
   const relay = new FakeRelay();
   relay.issueKeys = config.issueKeys;
   relay.advertiseCredentialUpdate = config.advertiseCredentialUpdate ?? false;
@@ -1080,8 +1100,10 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
   stream.onServerFrame((envelope) => {
     ticks.push(typeof envelope.n === "number" ? envelope.n : -1);
   });
-  await until(() => session.isReady());
-  await until(() => ticks.length === 1);
+  if (waitForReady) {
+    await until(() => session.isReady());
+    await until(() => ticks.length === 1);
+  }
   stream.onStatusChange((status, _reason, retryCause, continuity) => {
     statuses.push({ status, continuity });
     retryCauses.push(retryCause);
@@ -3484,6 +3506,207 @@ describe("RemoteSession relink on an own-leg loss", () => {
     );
   });
 
+  function trackedStatus(
+    session: Session,
+    params: Record<string, unknown>,
+    signal: AbortSignal | null,
+  ): CallOutcome {
+    return track(
+      session.sendUnary(
+        STATUS_METHOD,
+        params,
+        null,
+        signal,
+        null,
+        undefined,
+        false,
+        null,
+      ),
+    );
+  }
+
+  describe("relay permission", () => {
+    for (const kind of ["dial", "claim"] as const) {
+      it("withholds the " + kind + " factory after mint", async () => {
+        const fixture = await openFixture(
+          { ...LIVE, permit: (operation) => operation.kind !== kind },
+          kind === "claim",
+        );
+        const { relay, grants } = fixture;
+        if (kind === "claim") relay.dropLeg(1006, "net");
+        await step(kind === "claim" ? RECONNECT_INITIAL_BACKOFF_MS : 0);
+        expect(grants.mock.calls.length).toBeGreaterThanOrEqual(
+          kind === "claim" ? 2 : 1,
+        );
+        expect(relay.legs).toHaveLength(kind === "claim" ? 1 : 0);
+      });
+
+      it(
+        "rechecks a queued " + kind + " after the factory returns",
+        async () => {
+          let allowed = true;
+          const fixture = await openFixture(
+            {
+              ...LIVE,
+              permit: (operation) => operation.kind !== kind || allowed,
+            },
+            kind === "claim",
+          );
+          const { relay } = fixture;
+          const before = relay.legs.length;
+          const gate = vi
+            .spyOn(Leg.prototype, "setDialAdmission")
+            .mockImplementationOnce(function (this: Leg, read) {
+              this.admission = read;
+              allowed = false;
+            });
+          if (kind === "claim") relay.dropLeg(1006, "net");
+          await step(kind === "claim" ? RECONNECT_INITIAL_BACKOFF_MS : 0);
+          expect(relay.legs).toHaveLength(before + 1);
+          expect(relay.legs[before].started).toBe(false);
+          expect(gate).toHaveBeenCalledTimes(1);
+        },
+      );
+    }
+
+    it.each(["handshake", "open"])(
+      "withholds %s on the opening socket",
+      async (kind) => {
+        const { relay } = await openFixture(
+          { ...LIVE, permit: (operation) => operation.kind !== kind },
+          false,
+        );
+        await step(0);
+        expect(relay.legs[0].binarySends).toBe(kind === "handshake" ? 0 : 1);
+        expect(relay.openPayloads).toEqual([]);
+      },
+    );
+
+    it.each([
+      "request",
+      "subscribe",
+      "stream",
+      "chunk",
+      "credential",
+      "resume",
+      "replay",
+    ] as const)(
+      "withholds the %s at the socket after sealing",
+      async (operation) => {
+        const kind =
+          operation === "stream" || operation === "chunk"
+            ? "continuation"
+            : operation === "credential"
+              ? "reauth"
+              : operation;
+        let blocked = false;
+        const denied: (number | null)[] = [];
+        const fixture = await readyFixture({
+          ...LIVE,
+          advertiseCredentialUpdate: true,
+          permit: (effect) => {
+            if (!blocked || effect.kind !== kind) return true;
+            denied.push(effect.streamId);
+            return false;
+          },
+        });
+        const { relay, session, stream } = fixture;
+        const socket = relay.currentLeg();
+        const before = socket.binarySends;
+        const send = relaySocketModule.RelaySocket.prototype.sendOperation;
+        vi.spyOn(
+          relaySocketModule.RelaySocket.prototype,
+          "sendOperation",
+        ).mockImplementation(
+          function (this: relaySocketModule.RelaySocket, frame, action, id) {
+            if (action === kind) blocked = true;
+            return send.call(this, frame, action, id);
+          },
+        );
+        switch (operation) {
+          case "request":
+            track(callStatus(session));
+            break;
+          case "subscribe":
+            session.subscribe(STREAM_METHOD, { cursor: null });
+            break;
+          case "stream":
+            stream.sendClientFrame(
+              { kind: "noop", hasBinaryPayload: false },
+              null,
+            );
+            break;
+          case "chunk":
+            trackedStatus(
+              session,
+              { padding: "x".repeat(2 * BULK_CHUNK_SIZE_BYTES) },
+              null,
+            );
+            break;
+          case "credential":
+            fixture.setOpenBearer("rotated");
+            session.notifyBearerRotated();
+            break;
+          case "replay":
+            relay.host().hostAway = true;
+            track(callStatus(session));
+            await settleNoise();
+            relay.hostDetach();
+            relay.hostAttach();
+            break;
+          case "resume":
+            relay.hostDetach();
+            relay.hostAttach();
+            break;
+        }
+        await settleNoise();
+        const sentBeforeVeto =
+          operation === "replay" ? 2 : operation === "chunk" ? 1 : 0;
+        expect(socket.binarySends - before).toBe(sentBeforeVeto);
+        expect(denied).toHaveLength(1);
+        if (operation === "stream")
+          expect(denied[0]).toBe(relay.subscribedStreams[0]);
+      },
+    );
+
+    it.each(["ping", "pong", "grant"])(
+      "withholds the %s control on an attached leg",
+      async (operation) => {
+        let blocked = false;
+        let attachedLeg: object | undefined;
+        const denied: object[] = [];
+        const fixture = await readyFixture({
+          ...LIVE,
+          permit: ({ kind, leg, attached }) => {
+            if (kind === "open") attachedLeg = leg;
+            if (
+              blocked &&
+              kind === (operation === "grant" ? "reauth" : "maintenance") &&
+              attached
+            ) {
+              denied.push(leg);
+              return false;
+            }
+            return true;
+          },
+        });
+        const socket = fixture.relay.currentLeg();
+        const mint =
+          operation === "grant" ? await holdReauthMint(fixture) : null;
+        const sent = vi.spyOn(socket, "send");
+        blocked = true;
+        if (mint) mint.resolve(OK_GRANT);
+        else if (operation === "pong")
+          socket.onmessage?.({ type: "text", data: "relay-ping" });
+        else await step(RELAY_PING_INTERVAL_MS + RELAY_PING_TICK_MS);
+        await settleNoise();
+        expect(sent).not.toHaveBeenCalled();
+        expect(denied).toHaveLength(1);
+        expect(denied[0]).toBe(attachedLeg);
+      },
+    );
+  });
+
   describe("pulled starts", () => {
     function holdSeal() {
       const gate = deferred<void>();
@@ -3506,18 +3729,7 @@ describe("RemoteSession relink on an own-leg loss", () => {
     function request(session: Session, handoff: () => void) {
       const original = onHostHandoff(new AbortController().signal, handoff);
       const signal = carryHostDispatch(new AbortController().signal, original);
-      return track(
-        session.sendUnary(
-          STATUS_METHOD,
-          {},
-          null,
-          signal,
-          null,
-          undefined,
-          false,
-          null,
-        ),
-      );
+      return trackedStatus(session, {}, signal);
     }
 
     for (const kind of ["request", "subscribe"] as const) {
@@ -3728,6 +3940,199 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(handed).toHaveBeenCalledTimes(1);
       expect(leg.binarySends).toBe(before);
       expect(mayHaveReachedHost(call.error)).toBe(true);
+    });
+
+    it.each(["release", "fail"] as const)(
+      "discards the chunked upload and tail on veto at seal %s",
+      async (outcome) => {
+        let allowed = true;
+        const fixture = await readyFixture({
+          ...LIVE,
+          permit: ({ kind }) => kind !== "request" || allowed,
+        });
+        const { session, relay } = fixture;
+        const seal = holdSeal();
+        const handed = vi.fn();
+        const signal = onHostHandoff(new AbortController().signal, handed);
+        const call = trackedStatus(
+          session,
+          { padding: "u".repeat(2 * BULK_CHUNK_SIZE_BYTES) },
+          signal,
+        );
+        await seal.entered;
+        allowed = false;
+        seal[outcome]();
+        await settleNoise();
+        expect(handed).not.toHaveBeenCalled();
+        expect(call.settled).toBe(true);
+        expect(mayHaveReachedHost(call.error)).toBe(false);
+        expect(session.isHostAttached()).toBe(true);
+        allowed = true;
+        relay.hostDetach();
+        relay.hostAttach();
+        await untilResumed(fixture, 1);
+        const survivor = track(callStatus(session));
+        await settleNoise();
+        expect(survivor.value).toEqual({ ready: true });
+        expect(relay.clientFrames.slice(2).map((f) => f.type)).toEqual([
+          MuxFrameType.RESUME,
+          MuxFrameType.REQUEST,
+        ]);
+      },
+    );
+
+    for (const action of ["abort", "close"] as const) {
+      it.each(["seal", "detached", "gap"] as const)(
+        "drops a start on " + action + " during %s and preserves later work",
+        async (when) => {
+          const fixture = await readyFixture(LIVE);
+          const { relay, session } = fixture;
+          const encrypt = NoiseChannel.prototype.encrypt;
+          if (when === "gap") {
+            relay.host().hostAway = true;
+            fixture.stream.sendClientFrame(
+              { kind: "noop", hasBinaryPayload: false },
+              null,
+            );
+            await settleNoise();
+            relay.host().hostAway = false;
+          }
+          const seal = holdSeal();
+          const controller = new AbortController();
+          const handed = vi.fn();
+          const pending =
+            action === "abort"
+              ? trackedStatus(
+                  session,
+                  {},
+                  onHostHandoff(controller.signal, handed),
+                )
+              : null;
+          const stream =
+            action === "close"
+              ? session.subscribe(STREAM_METHOD, { cursor: null })
+              : null;
+          await seal.entered;
+          const next = track(callStatus(session));
+          const cancel = () => {
+            controller.abort();
+            stream?.close();
+          };
+          if (when === "seal") cancel();
+          else relay.hostDetach();
+          seal.release();
+          await settleNoise();
+          if (when === "detached") {
+            cancel();
+            relay.hostAttach();
+          }
+          if (when === "gap") {
+            vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementationOnce(
+              encrypt,
+            );
+            const gap = holdSeal();
+            relay.hostAttach();
+            await gap.entered;
+            cancel();
+            gap.release();
+          }
+          await settleNoise();
+          expect(handed).not.toHaveBeenCalled();
+          if (pending) expect(pending.error).toBeInstanceOf(Error);
+          if (stream) expect(stream.hasSentOpenRequest()).toBe(false);
+          expect(relay.clientFrames.slice(2).map((f) => f.type)).toEqual([
+            ...(when === "seal" ? [] : [MuxFrameType.RESUME]),
+            ...(when === "gap" ? [MuxFrameType.STREAM_FRAME] : []),
+            MuxFrameType.REQUEST,
+          ]);
+          expect(next.value).toEqual({ ready: true });
+        },
+      );
+    }
+
+    it("withdraws a provisional request after detach before its replay seal", async () => {
+      let allowed = true;
+      const fixture = await readyFixture({
+        ...LIVE,
+        permit: ({ kind }) => kind !== "request" || allowed,
+      });
+      const { relay, session } = fixture;
+      const seal = holdSeal();
+      const handed = vi.fn();
+      const call = request(session, handed);
+      await seal.entered;
+      relay.hostDetach();
+      seal.release();
+      await settleNoise();
+      const seals = vi.mocked(NoiseChannel.prototype.encrypt).mock.calls;
+      const attempted = seals.length;
+      allowed = false;
+      relay.hostAttach();
+      await untilResumed(fixture, 1);
+      expect(seals.slice(attempted).map(([bytes]) => bytes[1])).toEqual([
+        MuxFrameType.RESUME,
+      ]);
+      expect(call.error).toBeInstanceOf(RetryableTransportError);
+      expect(handed).not.toHaveBeenCalled();
+      expect(relay.requestStreamIds).toEqual([]);
+    });
+
+    it("charges a provisional bulk subscription once across two lost legs", async () => {
+      const enqueue = vi.spyOn(PriorityScheduler.prototype, "enqueue");
+      const fixture = await readyFixture(LIVE);
+      const { session, relay } = fixture;
+      const scheduler = enqueue.mock.contexts[0];
+      if (!(scheduler instanceof PriorityScheduler))
+        throw new Error("Expected the active writer");
+      scheduler.adoptNegotiatedCreditWindow(1);
+      scheduler.paceBulk();
+      const charges = vi.spyOn(BulkSendWindow.prototype, "noteSent");
+      const seal = holdSeal();
+      const tunnel = new ClientTunnel(session);
+      await seal.entered;
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => relay.legs.length === 2, 30_000);
+      relay.dropLeg(1006, "second loss");
+      expect(charges).not.toHaveBeenCalled();
+      seal.release();
+      await untilResumed(fixture, 1);
+      expect(scheduler.availableCredits()).toBe(0);
+      expect(charges).toHaveBeenCalledTimes(1);
+      expect(tunnel.opens).toBe(1);
+    });
+
+    it("does not transplant a held request when a second claim opens a fresh session", async () => {
+      const { relay, session } = await readyFixture(LIVE);
+      const seal = holdSeal();
+      const handed = vi.fn();
+      const call = request(session, handed);
+      await seal.entered;
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => relay.legs.length === 2, 30_000);
+      relay.expireRows = true;
+      relay.dropLeg(1006, "second loss");
+      await advanceUntil(() => relay.handshakes === 2, 30_000);
+      seal.release();
+      await settleNoise();
+      expect(call.error).toBeInstanceOf(HostTransportFailureError);
+      expect(mayHaveReachedHost(call.error)).toBe(true);
+      expect(handed).not.toHaveBeenCalled();
+      expect(relay.requestStreamIds).toEqual([]);
+      expect(relay.resumes).toEqual([]);
+    });
+
+    it("keeps a live seal failure on the connection failure path", async () => {
+      const { session, relay } = await readyFixture(LIVE);
+      const seal = holdSeal();
+      const handed = vi.fn();
+      const call = request(session, handed);
+      await seal.entered;
+      seal.fail();
+      await settleNoise();
+      expect(call.error).toBeInstanceOf(HostTransportFailureError);
+      expect(mayHaveReachedHost(call.error)).toBe(true);
+      expect(handed).not.toHaveBeenCalled();
+      expect(relay.legs[0].closed).toBe(true);
     });
 
     it("keeps timeout uncertainty only for the active seal and never sends either ended request", async () => {
