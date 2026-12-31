@@ -691,8 +691,6 @@ for (const row of rows) {
         "oldKey",
         "newKey",
       ]),
-      expectedWriteCount: row.expectedWriteCalls,
-      expectedDeleteCount: row.expectedDeleteCalls,
       retainedStateContainsValue: mutationStateContainsSyntheticInput(
         harness.queryClient,
         observers,
@@ -717,8 +715,6 @@ for (const row of rows) {
       setVariablesMatch: true,
       deleteVariablesMatch: true,
       outerVariablesMatch: true,
-      expectedWriteCount: row.expectedWriteCalls,
-      expectedDeleteCount: row.expectedDeleteCalls,
       retainedStateContainsValue: false,
       logsContainValue: false,
       replayUnavailable: true,
@@ -772,8 +768,6 @@ for (const row of rows) {
       unmountDeleteCalls: deletes.callCount - deletesBeforeUnmount,
       writesBeforeUnmount,
       deletesBeforeUnmount,
-      expectedUnmountWriteCalls: row.unmountWriteCalls,
-      expectedUnmountDeleteCalls: row.unmountDeleteCalls,
       replaySentNoWrite: replay.sentNoWrite,
       unmountRequestMethods: {
         set: harness.messenger.calls.filter(
@@ -788,8 +782,6 @@ for (const row of rows) {
       unmountDeleteCalls: row.unmountDeleteCalls,
       writesBeforeUnmount: row.expectedWriteCalls,
       deletesBeforeUnmount: row.expectedDeleteCalls,
-      expectedUnmountWriteCalls: row.unmountWriteCalls,
-      expectedUnmountDeleteCalls: row.unmountDeleteCalls,
       replaySentNoWrite: true,
       unmountRequestMethods: {
         set: setRequestsBeforeUnmount + row.unmountWriteCalls,

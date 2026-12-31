@@ -85,7 +85,7 @@ function createWorkerSide(
   // Counted, because "a re-acquire inside the window pays nothing" is a claim
   // about work NOT done - and the only honest way to assert that is a count.
   const materializes: string[] = [];
-  const unsubscribe = pair.worker.subscribe((message) => {
+  pair.worker.subscribe((message) => {
     if (!isMainToWorkerFrame(message) || message.frame !== "call") return;
     const { callId, call } = message;
     const respond = (value: unknown): void => {
@@ -112,8 +112,6 @@ function createWorkerSide(
         respond({
           docKey,
           update: Uint8Array.from([1, 2, 3]),
-          // A granted materialize always names its document. The bridge refuses
-          // a guidless grant rather than installing a doc it could never demote.
           docGuid: `guid-${call.request.artifactId}`,
           seedMode: "full",
           hostStateVector: null,
@@ -166,7 +164,6 @@ function createWorkerSide(
     demotes,
     materializes,
     heldDocKeys,
-    unsubscribe,
     deferNextMaterializeReply(): void {
       holdNextMaterializeReply = true;
     },
@@ -181,18 +178,13 @@ function createWorkerSide(
 function createDocs(): MainThreadBodyDocs & {
   readonly installed: string[];
   readonly dropped: string[];
-  readonly presence: string[];
 } {
   const live = new Set<string>();
   const installed: string[] = [];
   const dropped: string[] = [];
-  // Recorded so the materialize's presence hand-off is observable: the frames
-  // ride the RESPONSE, so "did they arrive" is a fact about this object.
-  const presence: string[] = [];
   return {
     installed,
     dropped,
-    presence,
     install(input): void {
       live.add(input.docKey);
       installed.push(input.docKey);
@@ -204,9 +196,7 @@ function createDocs(): MainThreadBodyDocs & {
       live.delete(docKey);
       dropped.push(docKey);
     },
-    applyRemoteAwareness(docKey, frame): void {
-      presence.push(`${docKey}:${String(frame.length)}`);
-    },
+    applyRemoteAwareness(): void {},
     has(docKey): boolean {
       return live.has(docKey);
     },
@@ -430,8 +420,6 @@ describe("constraint 1 — the doc stays hot until the ack", () => {
 
     if (grant.kind !== "granted") throw new Error("expected a grant");
     grant.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
     scheduler.advance(LINGER_MS);
     worker.demotes[0]?.settle({ accepted: true, settledBytes: 4_096 });
     await Promise.resolve();
@@ -456,29 +444,19 @@ describe("constraint 1 — the doc stays hot until the ack", () => {
       throw new Error("expected two grants");
     }
     first.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
     scheduler.advance(LINGER_MS);
     // One holder left, so nothing should have been posted yet.
     expect(worker.demotes).toHaveLength(0);
     second.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
     scheduler.advance(LINGER_MS);
     // A caller's `finally` backstop running after its own early release.
     second.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
     scheduler.advance(LINGER_MS);
     first.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
     scheduler.advance(LINGER_MS);
 
     expect(worker.demotes).toHaveLength(1);
-    expect(
-      budget.calls.filter((call) => call.startsWith("markDemoting")),
-    ).toEqual([]);
+    expect(budget.calls).toEqual(["chargeHot:artifact-1:3"]);
   });
 
   it("keeps the doc when the worker declines the generation", async () => {
@@ -487,8 +465,6 @@ describe("constraint 1 — the doc stays hot until the ack", () => {
 
     if (grant.kind !== "granted") throw new Error("expected a grant");
     grant.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
     scheduler.advance(LINGER_MS);
     worker.demotes[0]?.settle({ accepted: false, settledBytes: 0 });
     await Promise.resolve();
@@ -509,8 +485,6 @@ describe("constraint 2 — a worker that dies mid-demote", () => {
 
     if (grant.kind !== "granted") throw new Error("expected a grant");
     grant.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
     scheduler.advance(LINGER_MS);
     const posted = worker.demotes[0];
     expect(posted).toBeDefined();
@@ -559,8 +533,6 @@ describe("constraint 2 — a worker that dies mid-demote", () => {
 
     if (grant.kind !== "granted") throw new Error("expected a grant");
     grant.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
     scheduler.advance(LINGER_MS);
     const firstGeneration = worker.demotes[0]?.generation;
 
@@ -590,8 +562,6 @@ describe("re-acquire after worker acceptance but before the demote reply", () =>
 
       if (first.kind !== "granted") throw new Error("expected a grant");
       first.release();
-      // The linger sits between the release and the post now; a release is
-      // no longer the demote. See `BodyEntry.lingerTimer`.
       scheduler.advance(LINGER_MS);
       expect(worker.demotes).toHaveLength(1);
 
@@ -643,16 +613,12 @@ describe("re-acquire after worker acceptance but before the demote reply", () =>
     const first = await leases.acquire("artifact-1", "linger");
     if (first.kind !== "granted") throw new Error("expected a grant");
     first.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
     scheduler.advance(LINGER_MS);
     const staleGeneration = worker.demotes[0]?.generation;
 
     const second = await leases.acquire("artifact-1", "linger");
     if (second.kind !== "granted") throw new Error("expected a grant");
     second.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
     scheduler.advance(LINGER_MS);
 
     expect(worker.demotes).toHaveLength(2);
@@ -672,8 +638,6 @@ describe("constraint 4 — the encoded state is transferred, not copied by refer
     if (grant.kind !== "granted") throw new Error("expected a grant");
 
     grant.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
     scheduler.advance(LINGER_MS);
 
     const post = pair.fromMain.at(-1);
@@ -708,8 +672,6 @@ describe("constraint 3 (legacy @1 arm) — a room-keyed re-acquire revives the s
     expect(grantedKey(first)).toBe("room-1");
     if (first.kind !== "granted") throw new Error("expected a grant");
     first.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
     scheduler.advance(LINGER_MS);
     expect(worker.demotes).toHaveLength(1);
     const staleGeneration = worker.demotes[0]?.generation;
@@ -736,8 +698,6 @@ describe("constraint 3 (legacy @1 arm) — a room-keyed re-acquire revives the s
     // the generation that was ignored.
     if (second.kind !== "granted") throw new Error("expected a grant");
     second.release();
-    // The linger sits between the release and the post now; a release is
-    // no longer the demote. See `BodyEntry.lingerTimer`.
     scheduler.advance(LINGER_MS);
     expect(worker.demotes).toHaveLength(2);
     expect(worker.demotes[1]?.generation).toBeGreaterThan(staleGeneration);
@@ -747,10 +707,8 @@ describe("constraint 3 (legacy @1 arm) — a room-keyed re-acquire revives the s
 /**
  * The LINGER — the hot doc's own reclaim window, relocated with the hot doc.
  *
- * Pre-flip the tier ran this timer because the tier owned the hot doc. That
- * ownership moved to main, and the linger is part of the object's lifetime, so
- * it moved too; the tier's remaining cooldown governs its cold copy. One
- * linger per object, each at its owner.
+ * Main runs the linger timer for its hot doc. The tier’s cooldown governs its
+ * cold copy.
  *
  * The property it protects is stated in `artifact-body-tier.ts`: the cap is "a
  * backstop ceiling, NOT the reclaim mechanism; the linger timer is." In UX
@@ -834,11 +792,8 @@ describe("the linger window", () => {
 
 describe("the linger window — re-arming", () => {
   it("restarts the window on each release rather than firing on the first one's clock", async () => {
-    // Written after ablating `cancelLinger` in `reviveAndHold` left the pins
-    // above GREEN. They pass either way, because the callback's `leases > 0`
-    // guard already suppresses the post for a doc that was re-acquired - so
-    // "a re-acquire costs nothing" does not, on its own, pin the cancel.
-    //
+    // The `leases > 0` guard can mask a missed `cancelLinger` while the doc is
+    // held again. Check the clock after the next release.
     // This is what the cancel actually prevents. Without it the first timer
     // stays armed; the second release then finds `lingerTimer !== null`,
     // declines to arm a new one, and the doc is demoted on the FIRST
@@ -1338,18 +1293,10 @@ describe("an awaiting body reassigned to another byteless room", () => {
  * `forget` when a body's room drops out from under a lease that is still
  * held, still releasing, or already lingering.
  *
- * Before the fix, `forget` deleted the `entries` record for a docKey and
- * posted NOTHING on either side - it neither retained the still-held demand
- * nor released an unheld one. A still-held body was invisible to
- * `retryAwaitingBodies` (which only ever walks `awaiting`) and invisible to
- * every later release (which found no entry and did nothing), so the
- * worker's demand - the body-lane SUBSCRIPTION on that arm - stayed retained
- * for the rest of the session no matter what the main thread did next.
- *
- * The fix moves a still-held body into `awaiting` with its lease count
- * intact (the same shape a cold open is in) and, for an unheld or already-
- * lingering one, posts the release immediately rather than leaving it to a
- * lifecycle nothing will ever complete.
+ * Keep held bodies in `awaiting` with their lease counts so retries and later
+ * releases can find them. To avoid leaking the worker subscription, release
+ * unheld demand without waiting for linger. Pending acquires must settle
+ * first in case they share that demand.
  */
 describe("forget — a still-held, still-releasing, or lingering body", () => {
   function forgetSetup() {
@@ -1432,9 +1379,7 @@ describe("forget — a still-held, still-releasing, or lingering body", () => {
     expect(materializes).toHaveLength(1);
 
     leases.forget("artifact-1");
-    // THE REDDENING ASSERTION pre-fix: the old `forget` deleted the entry and
-    // posted nothing, so this held demand was invisible to `body/release`
-    // AND to the retry below.
+    // Keep held demand visible to the retry below.
     expect(releases).toEqual([]);
 
     leases.retryAwaitingBodies((_docKey, preferred) => preferred);
@@ -1458,9 +1403,7 @@ describe("forget — a still-held, still-releasing, or lingering body", () => {
     expect(releases).toEqual([]);
 
     first.release();
-    // THE REDDENING ASSERTION: an under-count here would post at the FIRST
-    // release rather than the second, dropping the worker's demand while the
-    // other holder still believes it owns a lease.
+    // The second holder still needs the worker’s demand.
     expect(releases).toEqual([]);
 
     second.release();
@@ -1482,12 +1425,7 @@ describe("forget — a still-held, still-releasing, or lingering body", () => {
   });
 
   it("bytes answering a key already awaiting (from a forget that found it still held) join the earlier holders, and only the LAST release ends the merged lifecycle", async () => {
-    // The production change this pins: `resolveAcquire`'s granted-with-bytes
-    // branch used to install straight over an `awaiting` record with only
-    // ITS OWN holder count, discarding the holders already waiting there.
-    // Their releases then found no accounting for their share, so an entry
-    // three holders were bound to could be demoted by the first one of them
-    // to let go.
+    // A new grant must inherit both waiting holders.
     const { leases, docs, materializes, demotes } = forgetSetup();
     const first = await leases.acquire("artifact-1", "immediate");
     const second = await leases.acquire("artifact-1", "immediate");
@@ -1508,10 +1446,7 @@ describe("forget — a still-held, still-releasing, or lingering body", () => {
     expect(materializes).toHaveLength(2);
     expect(docs.installed).toEqual(["artifact-1", "artifact-1"]);
 
-    // THE REDDENING ASSERTION pre-fix: installing over the awaiting record
-    // with only the third holder's own count would let releasing this ONE
-    // holder alone reach zero and post a demote, while the first two
-    // holders' releases were still outstanding.
+    // Releasing the third holder still leaves two.
     third.release();
     expect(demotes).toHaveLength(0);
     first.release();
@@ -1528,14 +1463,9 @@ describe("forget — a still-held, still-releasing, or lingering body", () => {
  * The worker keeps ONE demand per doc key, and every later `body/materialize`
  * for an already-demanded key folds its own lease into it
  * (`hasBodyDemand`/`holdAwaitingDemand`/`holdResidentLease` in
- * `epic-runtime-core-ports.ts`). Before this fix, a release that found the
- * doc key unheld posted `body/release` (or the awaiting equivalent) the
- * INSTANT its own count reached zero, with no regard for an acquire ALREADY
- * IN FLIGHT for the same key: that acquire is answered as sharing the
- * existing demand, and the release - arriving second - drops that demand out
- * from under it. The fix is `releaseDemandOnceAcquiresSettle`: it waits for
- * every in-flight acquire to settle, then re-checks whether the key is held
- * again before posting anything.
+ * `epic-runtime-core-ports.ts`). A pending acquire may share that demand, so
+ * `releaseDemandOnceAcquiresSettle` waits for outstanding replies and rechecks
+ * whether the key is held before posting a release.
  *
  * A controllable worker is required here rather than the file's usual
  * scripted ones, because the defect is about ORDER: the release has to run
@@ -1629,9 +1559,7 @@ describe("a last release must not drop demand while an acquire is still in fligh
     expect(worker.materializes).toHaveLength(2);
 
     firstGrant.release();
-    // THE REDDENING ASSERTION pre-fix: the old code posted `body/release` the
-    // moment this release's count reached zero, before the second acquire
-    // had any chance to be told it shared the demand.
+    // The second acquire may still share the demand.
     expect(worker.releases).toEqual([]);
 
     // Answer the held-back materialize as AWAITING - same doc key, no bytes -
@@ -1694,11 +1622,9 @@ describe("a last release must not drop demand while an acquire is still in fligh
  * On `@1`, a doc key is a ROOM hosting several artifacts. A body `forget`
  * sends back to `awaiting` carries whichever artifact installed it - but that
  * artifact can leave the room before the room comes back, while another
- * artifact that still names it keeps the lease alive. Before this fix, the
- * retry always re-asked with the installer's own artifact id, which could by
- * then name no room at all, and the retry silently stalled. The fix threads
- * the caller's per-retry answer through `held.artifactId` before
- * `startAwaitingRetry` fires.
+ * artifact that still names it keeps the lease alive. Before
+ * `startAwaitingRetry`, update `held.artifactId` with the caller’s current
+ * choice or the retry may stall.
  */
 describe("retryAwaitingBodies re-materializes with the artifact the caller names", () => {
   function sharedRoomSetup() {
@@ -1762,9 +1688,7 @@ describe("retryAwaitingBodies re-materializes with the artifact the caller names
     leases.retryAwaitingBodies((docKey) => (docKey === "room-1" ? "a2" : null));
     await settle();
 
-    // THE REDDENING ASSERTION pre-fix: the retry always re-asked with the
-    // installer's own artifact id, so this would read `["a1", "a1"]` and
-    // stall for good once "a1" no longer named any room.
+    // Only `a2` still names the room.
     expect(materializeArtifactIds).toEqual(["a1", "a2"]);
   });
 

@@ -50,14 +50,6 @@ vi.mock("@/lib/host/runtime", () => ({
   }),
 }));
 
-/**
- * `startSideChat` (`/btw`): forks the current chat and asks the remainder of
- * the prompt there. Modeled on
- * `clone-chat-on-host-switch`/`profile-durability-clone-host-switch-edges.test.ts`
- * for the recoverable-fork-refusal retry shape, and `new-chat.test.ts` for the
- * canvas-store seeding conventions.
- */
-
 const EPIC_ID = "epic-side-chat";
 const TAB_ID = "tab-side-chat";
 const HOST_ID = "host-1";
@@ -225,7 +217,6 @@ describe("startSideChat", () => {
         sourceOwnerUserId: null,
       });
       expect(request.title.startsWith("Side - ")).toBe(true);
-      expect(request.initialMessage).not.toBeNull();
       expect(request.initialMessage?.sender).toEqual({
         type: "user",
         userId: USER_ID,
@@ -237,7 +228,6 @@ describe("startSideChat", () => {
         useInitialChatHandoffStore.getState(),
         scope,
       );
-      expect(handoff).not.toBeNull();
       expect(handoff?.status).toBe("pending");
       expect(handoff?.placement).toEqual({
         kind: "beside",
@@ -320,8 +310,6 @@ describe("startSideChat", () => {
       expect(request.initialMessage?.sentFromHostId).toBe("host-local-typing");
     });
 
-    // The null path stays pinned: a shell with no local host sends no sender
-    // host, rather than falling back to the target host.
     it("sends a null sentFromHostId when the directory has no local host", () => {
       hostRuntimeMocks.getLocalHostId.mockReturnValue(null);
       const recorder = createChatRecorder();
@@ -406,8 +394,6 @@ describe("startSideChat", () => {
         recorder.calls[0].request.chatId,
       );
 
-      // A second failure on the settings-only retry marks the handoff
-      // failed and does not attempt a third create.
       recorder.calls[1].onError(unrelatedError());
       expect(recorder.calls).toHaveLength(2);
       const handoff = selectInitialChatHandoff(

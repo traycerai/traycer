@@ -46,7 +46,6 @@ import {
 } from "./chat-tile-evicted-send-support";
 
 const RETRY_NOTICE = "Not sent. Try again.";
-const allocatedDraftIds = new Set<string>();
 let nextDraftId = 0;
 
 type TrackDraftRequest = Extract<
@@ -67,7 +66,6 @@ function installSendTrackingBridge(
       if (request.kind === "allocate-draft") {
         nextDraftId++;
         const draftId = `ordinary-send-draft-${nextDraftId}`;
-        allocatedDraftIds.add(draftId);
         return { kind: "draft-allocated", draftId, heldRevision: null };
       }
       if (request.kind === "claim-composer-save")
@@ -95,7 +93,6 @@ afterEach(() => {
   vi.useRealTimers();
   locks.releaseAll();
   teardownEvictedSendFixture();
-  allocatedDraftIds.clear();
   nextDraftId = 0;
   locks.restore();
 });

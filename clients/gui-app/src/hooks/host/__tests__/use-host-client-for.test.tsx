@@ -13,7 +13,6 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 
-// One global client shared between the mocked `useHostClient` and the tests.
 const globalClientRef = vi.hoisted(() => ({
   value: null as HostClient<HostRpcRegistry> | null,
 }));
@@ -23,8 +22,7 @@ vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useRemoteSessionPollReadiness: () => remoteSessionReadyRef.value,
 }));
 
-// `useHostClientFor` builds a requester for an EXPLICITLY named host, so it
-// reads the spine - never the effective host's own requester.
+// Named hosts resolve through the runtime client independently of selection.
 vi.mock("@/lib/host/runtime", () => ({
   useHostRuntimeClient: () => {
     if (globalClientRef.value === null) {
@@ -34,8 +32,7 @@ vi.mock("@/lib/host/runtime", () => ({
   },
 }));
 
-// The hook now reads `runnerHost.authnBaseUrl` (for the remote transport's
-// attach-grant minting). Local targets never touch it; stub the minimum shape.
+// Remote attach grants need the auth URL. Local targets do not use it.
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ authnBaseUrl: "https://authn.test" }),
 }));
@@ -77,9 +74,7 @@ class RetryTestWebSocket {
   }
 }
 
-// The SPINE `useHostRuntimeClient` hands back - never bound to any one host
-// (redesign P4.2 deleted the active slot `.bind()` used to fill), so it must
-// resolve every entry a test builds a transient client for on its own.
+// The unbound global client needs a directory entry for each target.
 const knownHostEntries = new Map<string, HostDirectoryEntry>([
   [mockLocalHostEntry.hostId, mockLocalHostEntry],
 ]);
@@ -150,12 +145,6 @@ describe("useHostClientFor", () => {
     expect(result.current).toBeNull();
   });
 
-  it("returns null when there is no authenticated request context", () => {
-    globalClientRef.value = buildGlobalClient(false);
-    const { result } = renderHook(() => useHostClientFor(TARGET_B));
-    expect(result.current).toBeNull();
-  });
-
   it("binds the chosen host and threads the shared request context without moving the global active host", () => {
     const globalClient = buildGlobalClient(true);
     globalClientRef.value = globalClient;
@@ -164,19 +153,13 @@ describe("useHostClientFor", () => {
     expect(client).toBeInstanceOf(HostClient);
     expect(client?.getActiveHostId()).toBe("host-b");
     expect(client?.getActiveHost()?.websocketUrl).toBe(TARGET_B.websocketUrl);
-    // Auth is per-user, not per-host: the transient client reuses the
-    // global client's request context verbatim.
+    // Authentication belongs to the user across hosts.
     expect(client?.getRequestContext()).toBe(globalClient.getRequestContext());
-    // Building a transient client for host B must not give the global
-    // SPINE an active host of its own (no global side effect) - it stays
-    // unbound (redesign P4.2 deleted the active slot `.bind()` used to set).
+    // A transient requester must leave the global client unbound.
     expect(globalClient.getActiveHostId()).toBeNull();
   });
 
-  // `setRequestContext` swaps the context inside the one spine client and
-  // announces it. The hook used to read the context off that object only when
-  // something else re-rendered it, so the host picked in Settings ▸ Worktrees
-  // had no client after a sign-in until an unrelated render came along.
+  // A context change must reach the hook without an unrelated render.
   it("builds the client once the spine signs in", () => {
     const globalClient = buildGlobalClient(false);
     globalClientRef.value = globalClient;
@@ -247,17 +230,12 @@ describe("useHostClientFor", () => {
     knownHostEntries.set(hostA.hostId, hostA);
     const globalClient = buildGlobalClient(true);
     const client = buildDialableHostClient(globalClient, hostA);
-    expect(client).not.toBeNull();
     if (client === null) {
       throw new Error("Expected a host-pinned transient client");
     }
 
-    // Host A leaves the directory and B takes its place. This used to be
-    // spelled `globalClient.bind(hostB)`, which made A unresolvable only as a
-    // SIDE EFFECT of the slot moving - the staleness under test was always the
-    // directory's answer, not the binding's. P4.2 deleted the slot, so the
-    // fixture states the fact directly: `captureAuthority` re-resolves this
-    // requester's entry and refuses one the directory no longer has.
+    // Dispatch rechecks the directory. Removing A must invalidate its
+    // requester even though B is available.
     knownHostEntries.delete(hostA.hostId);
     knownHostEntries.set(hostB.hostId, hostB);
     const request = client.request("terminal.kill", { sessionId: "session-a" });

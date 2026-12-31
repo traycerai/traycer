@@ -271,7 +271,6 @@ export function tierSeatCount(tier: number): number {
 }
 
 function tiersToHold(seats: number): number[] {
-  if (seats <= 0) return [];
   const counts: number[] = [];
   let capacity = 0;
   while (capacity < seats) {
@@ -447,7 +446,6 @@ function buildSlots(
 }
 
 function preferAisleEnd(left: ConsoleSlot, right: ConsoleSlot): ConsoleSlot {
-  if (left.aisleEnd && !right.aisleEnd) return left;
   if (right.aisleEnd && !left.aisleEnd) return right;
   return left;
 }
@@ -685,7 +683,6 @@ function consoleNeeds(
   return new Map([[null, { desks: slots.length, spareRows: withSpare.size }]]);
 }
 
-/** How many consoles the hall has to have. */
 function consolesToHave(
   partition: OfficePopulation,
   hqId: string | null,
@@ -721,7 +718,6 @@ function consoleIndexFromSeatId(seatId: string): number | null {
   const prefix = `${SEAT_ID_NONE}/${FLOOR_INDEX}/${ROOM_ID}/`;
   if (!seatId.startsWith(prefix)) return null;
   const raw = seatId.slice(prefix.length);
-  if (raw === "podium") return null;
   const index = Number.parseInt(raw, 10);
   if (!Number.isFinite(index) || index < 0) return null;
   return index;
@@ -871,7 +867,6 @@ function reserveIndexFor(
   if (teamId === null) return -1;
   const reserved = reserveByTeam.get(teamId);
   if (reserved === undefined) return -1;
-  if (reserved < 0 || reserved >= fills.length) return -1;
   if (fills[reserved].agentId !== null) return -1;
   return reserved;
 }
@@ -902,7 +897,6 @@ function fillOccupied(fills: ReadonlyArray<SlotFill>): boolean[] {
   return used;
 }
 
-/** Appends tiers until the hall has `needed` consoles. */
 function growSlots(
   request: {
     fills: SlotFill[];
@@ -1035,7 +1029,6 @@ function seatArrivals(request: {
   const joiners: OfficeAgentInput[] = [];
   const solos: OfficeAgentInput[] = [];
   for (const agent of arrivals) {
-    if (takenAgents.has(agent.id)) continue;
     const member = input.partition.members.get(agent.id);
     const teamId = member?.agentClass === "team" ? member.teamId : null;
     if (teamId === null) {
@@ -1092,7 +1085,6 @@ function seatArrivals(request: {
   }
 }
 
-/** The teams that somebody who has a console is in. */
 function establishedTeamIds(
   input: OfficePlanInput,
   seated: ReadonlySet<string>,
@@ -1789,13 +1781,8 @@ function buildSigns(
     });
   }
   // A PLATE IS ITS OWN ARC SEGMENT WIDE, and hangs over it rather than beside
-  // it. It used to be one tile at the lead's aisle end, which is a budget no
-  // reading of a name ever fits: the drawing step sizes the box from the
-  // measured text and centres it on the sign's own tiles, so `team-26-lead`
-  // over a two-seat run reached three consoles either side and the next
-  // opaque box painted over it - the amphitheatre half of M3. Handed the run
-  // it names, the box can never leave it, and two runs on a tier are disjoint
-  // by construction, so two plates on a tier cannot overlap.
+  // it. Confining each box to the run it names prevents overlap because
+  // runs on a tier are disjoint.
   const leadPlates = new Map<string, TierRun>();
   for (let i = 0; i < packing.slots.length; i += 1) {
     const fill = packing.fills[i];
@@ -1853,7 +1840,6 @@ function flushTeamRun(request: {
   readonly style: OfficeRoom["pods"][number]["style"];
   readonly pods: OfficeRoom["pods"][number][];
 }): void {
-  if (request.end <= request.start) return;
   const tiles: OfficeTilePos[] = [];
   for (let i = request.start; i < request.end; i += 1) {
     const slot = request.packing.slots[i];
@@ -1873,20 +1859,17 @@ function flushTeamRun(request: {
 function teamTintOf(
   tintFor: Map<string, "cool" | "warm">,
   teamId: string,
-  tintIndex: { value: number },
 ): "cool" | "warm" {
   const existing = tintFor.get(teamId);
   if (existing !== undefined) return existing;
-  const tint = tintIndex.value % 2 === 0 ? "cool" : "warm";
+  const tint = tintFor.size % 2 === 0 ? "cool" : "warm";
   tintFor.set(teamId, tint);
-  tintIndex.value += 1;
   return tint;
 }
 
 function teamPods(packing: Packing): OfficeRoom["pods"] {
   const pods: OfficeRoom["pods"][number][] = [];
   const tintFor = new Map<string, "cool" | "warm">();
-  const tintIndex = { value: 0 };
   let runTeam: string | null = null;
   let runStart = 0;
   for (let i = 0; i <= packing.slots.length; i += 1) {
@@ -1897,7 +1880,7 @@ function teamPods(packing: Packing): OfficeRoom["pods"] {
       packing.slots[i].deskTile.row === packing.slots[runStart].deskTile.row;
     if (teamId !== null && teamId === runTeam && sameRow) continue;
     if (runTeam !== null) {
-      const tint = teamTintOf(tintFor, runTeam, tintIndex);
+      const tint = teamTintOf(tintFor, runTeam);
       flushTeamRun({
         packing,
         teamId: runTeam,
@@ -1912,7 +1895,6 @@ function teamPods(packing: Packing): OfficeRoom["pods"] {
       runTeam = null;
       continue;
     }
-    teamTintOf(tintFor, teamId, tintIndex);
     runTeam = teamId;
     runStart = i;
   }
@@ -2337,10 +2319,8 @@ function buildHallCivic(packing: Packing): HallCivic {
     rooms,
     seats: [...beds, ...chairs],
     props: [
-      // FRAME 0 - the unlit lens - and only that. K4's sign pass owns the
-      // alternation, because it is the one that already reads occupancy and
-      // paints with a clock in hand; an empty ward is a dark beacon, which is
-      // what frame 0 is for.
+      // Frame 0 stays dark in an empty ward. The sign pass owns flashing
+      // because it reads both occupancy and the clock.
       { sprite: { name: "siren-light" }, tile: medbayDoor },
       { sprite: { name: "records-door" }, tile: archiveDoor },
     ],

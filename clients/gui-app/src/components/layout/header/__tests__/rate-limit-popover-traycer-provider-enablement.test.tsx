@@ -469,27 +469,23 @@ describe("<RateLimitPopover /> Traycer provider enablement (integrated)", () => 
 
   it("shows and hides the Traycer tab as providers.list toggles it, on one open panel", async () => {
     renderTraycerPopover();
-    expect(screen.getByText("Fetching usage limits")).toBeTruthy();
+    screen.getByText("Fetching usage limits");
     expect(
       screen.queryByRole("button", { name: "Open provider settings" }),
     ).toBeNull();
 
     await settleProvidersListOn(false);
-    expect(
-      screen.getByText("Connect a supported provider to see usage here."),
-    ).toBeTruthy();
+    screen.getByText("Connect a supported provider to see usage here.");
     expect(screen.queryByRole("tab", { name: "Traycer Inference" })).toBeNull();
 
     await settleProvidersListOn(true);
-    expect(screen.getByRole("tab", { name: "Traycer Inference" })).toBeTruthy();
+    screen.getByRole("tab", { name: "Traycer Inference" });
     expect(
       screen.queryByText("Connect a supported provider to see usage here."),
     ).toBeNull();
 
     await settleProvidersListOn(false);
-    expect(
-      screen.getByText("Connect a supported provider to see usage here."),
-    ).toBeTruthy();
+    screen.getByText("Connect a supported provider to see usage here.");
     expect(screen.queryByRole("tab", { name: "Traycer Inference" })).toBeNull();
   });
 

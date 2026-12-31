@@ -20,10 +20,6 @@ import {
 } from "@/lib/diff/diff-viewer-preferences";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
-function renderSection(): void {
-  render(<DiffViewerSettingsSection />);
-}
-
 function rowLabels(): string[] {
   return Array.from(
     document.querySelectorAll<HTMLElement>(".font-medium.text-foreground"),
@@ -57,7 +53,7 @@ describe("DiffViewerSettingsSection", () => {
 
   it("withholds the Layout row in a narrow window, which renders one column regardless", () => {
     setWindowWidth(PHONE_WIDTH);
-    renderSection();
+    render(<DiffViewerSettingsSection />);
 
     expect(screen.queryByRole("group", { name: "Diff layout" })).toBeNull();
     expect(rowLabels()).toEqual([
@@ -70,7 +66,7 @@ describe("DiffViewerSettingsSection", () => {
   });
 
   it("renders every Diff viewer row in order without a group heading", () => {
-    renderSection();
+    render(<DiffViewerSettingsSection />);
 
     expect(
       screen.queryByRole("heading", { level: 2, name: "Diff viewer" }),
@@ -94,7 +90,7 @@ describe("DiffViewerSettingsSection", () => {
       wordWrap: true,
       ignoreWhitespace: true,
     });
-    renderSection();
+    render(<DiffViewerSettingsSection />);
 
     const layoutGroup = screen.getByRole("group", { name: "Diff layout" });
     expect(
@@ -138,7 +134,7 @@ describe("DiffViewerSettingsSection", () => {
   });
 
   it("patches the store when a switch is toggled", () => {
-    renderSection();
+    render(<DiffViewerSettingsSection />);
 
     fireEvent.click(screen.getByRole("switch", { name: "Line numbers" }));
     expect(useSettingsStore.getState().diffViewerPreferences.lineNumbers).toBe(
@@ -162,7 +158,7 @@ describe("DiffViewerSettingsSection", () => {
   });
 
   it("patches the store when a segmented option is picked", () => {
-    renderSection();
+    render(<DiffViewerSettingsSection />);
 
     fireEvent.click(
       within(screen.getByRole("group", { name: "Diff layout" })).getByRole(
@@ -186,7 +182,7 @@ describe("DiffViewerSettingsSection", () => {
   });
 
   it("re-renders when the store changes elsewhere, as the diff tile popover would", () => {
-    renderSection();
+    render(<DiffViewerSettingsSection />);
     expect(
       screen
         .getByRole("switch", { name: "Line numbers" })

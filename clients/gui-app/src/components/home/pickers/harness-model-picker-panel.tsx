@@ -494,7 +494,6 @@ export function HarnessModelPickerPanelBody(
                       admissionByProfileId={profileAdmission}
                       openHandle={profileDropdown}
                     />
-                    {/* The Personal sign-in hint. */}
                     <TerminalAccountFirstMention
                       named={activeProviderProfiles.some(
                         (profile) => profile.kind === "ambient",

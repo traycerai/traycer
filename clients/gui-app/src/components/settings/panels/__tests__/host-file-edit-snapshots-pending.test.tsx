@@ -28,19 +28,6 @@ import type { HostRpcRegistry } from "@/lib/host";
 
 const CLEAR_TESTID = "settings-clear-file-edit-snapshots";
 
-interface Deferred {
-  readonly promise: Promise<{ clearedBytes: number }>;
-  readonly resolve: (value: { clearedBytes: number }) => void;
-}
-
-function createDeferred(): Deferred {
-  let resolve: (value: { clearedBytes: number }) => void = () => undefined;
-  const promise = new Promise<{ clearedBytes: number }>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
-
 function openerButton(): HTMLButtonElement {
   const element = screen.getByTestId(CLEAR_TESTID);
   if (!(element instanceof HTMLButtonElement)) {
@@ -58,7 +45,7 @@ beforeEach(() => {
 
 describe("HostFileEditSnapshotsSection pending clear", () => {
   it("lets the confirm be closed while the clear runs and keeps the opener disabled until it settles", async () => {
-    const deferred = createDeferred();
+    const deferred = Promise.withResolvers<{ clearedBytes: number }>();
     const clearRequests: unknown[] = [];
     const hostClient = new HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
@@ -123,7 +110,6 @@ describe("HostFileEditSnapshotsSection pending clear", () => {
     expect(screen.getByRole("dialog")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Clear snapshots" }));
 
-    // Pending: the cancel button is relabelled and the opener is locked.
     await screen.findByRole("button", { name: "Close" });
     await waitFor(() => {
       expect(openerButton().disabled).toBe(true);

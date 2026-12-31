@@ -124,11 +124,8 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
     ...fixtureRemoteEntry("host-a", null),
     websocketUrl: null,
   };
-  const remoteEntry = (
-    hostId: string,
-    sandbox: null,
-  ): RemoteHostDirectoryEntry => {
-    const entry = fixtureRemoteEntry(hostId, sandbox);
+  const remoteEntry = (hostId: string): RemoteHostDirectoryEntry => {
+    const entry = fixtureRemoteEntry(hostId, null);
     const version = "2.0.0";
     return {
       ...entry,
@@ -144,7 +141,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
           label: "Host X",
           version: "2.0.0",
         }
-      : remoteEntry("host-x", null);
+      : remoteEntry("host-x");
   // One object per account record, so X keeps its identity across renders.
   let cached: {
     readonly key: string;
@@ -977,11 +974,6 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     },
   );
 
-  /*
-   * The window's read of a computer's status when an admitted open clears its
-   * door state (`DoorClearStatusRead`): the rows from here to the next test,
-   * and the helpers they use, are one block.
-   */
   const NOBODY_SIGNED_IN_REFUSAL = {
     code: "UNAUTHORIZED",
     reason: "refused at the host door",
@@ -1792,6 +1784,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     expect(screen.getByTestId("host-identity-fact-line").textContent).toContain(
       HOST_UPDATE_REQUIRED_DETAIL,
     );
+    expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
   });
 
   it("keeps Offline for an older computer whose account says it is offline", () => {
@@ -1866,33 +1859,6 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     renderShownPanel(queryClient);
 
     expect(shownFromRow()).toBe("row");
-    expect(healthLabel()).toBe("Offline");
-  });
-
-  it("words the identity health Update required for a needs-update computer", () => {
-    const queryClient = newQueryClient();
-    makeClients();
-    act(() => {
-      carryViewedHostIntoSettingsScope(X.hostId);
-      markXOlderHost();
-    });
-    renderShownPanel(queryClient);
-
-    expect(healthLabel()).toBe("Update required");
-    expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
-  });
-
-  it("words the identity health Offline for a refused computer whose uplink is down", () => {
-    mountAuthorityForX();
-    harness.xItem = xRegistryItem("offline");
-    const queryClient = newQueryClient();
-    makeClients();
-    act(() => {
-      carryViewedHostIntoSettingsScope(X.hostId);
-      refuseXForGood();
-    });
-    renderShownPanel(queryClient);
-
     expect(healthLabel()).toBe("Offline");
     expect(screen.queryByTestId("settings-host-switcher")).toBeNull();
   });

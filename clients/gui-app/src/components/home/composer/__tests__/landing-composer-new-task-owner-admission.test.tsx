@@ -671,7 +671,6 @@ async function makeAdmissionFixture(
   }
 }
 
-/** What main holds of this draft's delivery, as every window hears it. */
 function mainDeliveries(fixture: AdmissionFixture) {
   return fixture.main
     .view()
@@ -691,14 +690,8 @@ function resetLocalOwnerQuery(fixture: AdmissionFixture): Promise<void> {
   return reset.started;
 }
 
-/**
- * Press Send in the same task the owner read started in. The query tells its
- * observers on a later task, so the composer has not yet drawn the read
- * (`ownerReadPending`, which blocks Send once drawn): Send is accepted, and
- * its admission waits on the read in flight. That window is what this file
- * covers, so a press the composer would refuse fails here, not later as a
- * wait that never ends.
- */
+// Press in the task that starts the owner read, before observer notification
+// disables Send. Admission must wait for the read even in that window.
 function press(): void {
   const send = screen.getByRole<HTMLButtonElement>("button", {
     name: "Submit landing",
@@ -842,7 +835,6 @@ describe("a new task on the person's own computer admitted before Send", () => {
     let disposePromise: Promise<void> | null = null;
     const releaseStaleGates = (): void => {
       fixture.cancelPending();
-      fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
       deleteRelease.resolve();
     };
     signal.addEventListener("abort", releaseStaleGates, { once: true });
@@ -851,7 +843,6 @@ describe("a new task on the person's own computer admitted before Send", () => {
       if (disposePromise !== null) return disposePromise;
       disposePromise = (async () => {
         releaseStaleGates();
-        deleteRelease.resolve();
         try {
           const pending: Promise<unknown>[] = [];
           if (signOut !== null) pending.push(signOut);
@@ -895,8 +886,6 @@ describe("a new task on the person's own computer admitted before Send", () => {
         }).disabled,
       ).toBe(false);
 
-      // The owner read is pending when Send is pressed, so the admission
-      // waits for its answer.
       const reset = resetLocalOwnerQuery(fixture);
       ownerReset = reset;
       await fixture.wait("owner-read", fixture.ownerReadStarted);
@@ -979,7 +968,6 @@ describe("a new task on the person's own computer admitted before Send", () => {
     let disposePromise: Promise<void> | null = null;
     const releaseOwnerGate = (): void => {
       fixture.cancelPending();
-      fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
     };
     signal.addEventListener("abort", releaseOwnerGate, { once: true });
     if (signal.aborted) releaseOwnerGate();
@@ -1063,7 +1051,6 @@ describe("a new task on the person's own computer admitted before Send", () => {
     let disposePromise: Promise<void> | null = null;
     const releaseOwnerGate = (): void => {
       fixture.cancelPending();
-      fixture.ownerAnswer(localOwner(LOCAL_HOST_ID));
     };
     signal.addEventListener("abort", releaseOwnerGate, { once: true });
     if (signal.aborted) releaseOwnerGate();
@@ -1117,10 +1104,7 @@ describe("a new task on the person's own computer admitted before Send", () => {
       await fixture.wait("owner-query-reset", reset);
       await fixture.wait("deadline-terminal", fixture.deadlineTerminal);
       await fixture.wait("create-dispatched", fixture.createDispatched);
-      expect({
-        mutationCalls: createEpic.mock.calls.length,
-        mockDispatchCount: host.createDispatchHostIds.length,
-      }).toEqual({ mutationCalls: 1, mockDispatchCount: 1 });
+      expect(createEpic).toHaveBeenCalledTimes(1);
       expect(host.createDispatchHostIds).toEqual([LOCAL_HOST_ID]);
 
       expect(originalSignIn.isCurrent()).toBe(true);

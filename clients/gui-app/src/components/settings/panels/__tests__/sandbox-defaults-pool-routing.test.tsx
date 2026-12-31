@@ -685,11 +685,8 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
   });
 
   it("shows roster loading until the members read answers", async () => {
-    let finish: (value: EnvironmentMembersResponseV12) => void = () =>
-      undefined;
-    const response = new Promise<EnvironmentMembersResponseV12>((resolve) => {
-      finish = resolve;
-    });
+    const { promise: response, resolve: finish } =
+      Promise.withResolvers<EnvironmentMembersResponseV12>();
     // The list reads the roster's first page for the viewer's role and the page reads
     // it only after: the first read answers the list, the held one is the page's.
     let reads = 0;

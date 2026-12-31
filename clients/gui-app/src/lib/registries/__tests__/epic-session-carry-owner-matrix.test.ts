@@ -862,13 +862,11 @@ function placeOrderedHistory(edits: readonly OrderedOracleEdit[]) {
     if (edit.translated && staged.update !== null)
       Y.applyUpdate(source, staged.update);
     authoredUpdates.push({ update: raw, native: !edit.translated });
-    if (index < edits.length - 1) {
-      if (edit.peerAfter) {
-        const peerUpdate = oracleUpdate(target, () =>
-          oracleTextAt(target, 2).insert(0, "peer-"),
-        );
-        Y.applyUpdate(source, peerUpdate);
-      }
+    if (edit.peerAfter) {
+      const peerUpdate = oracleUpdate(target, () =>
+        oracleTextAt(target, 2).insert(0, "peer-"),
+      );
+      Y.applyUpdate(source, peerUpdate);
     }
     const reader = new Y.Doc({ guid: target.guid });
     Y.applyUpdate(reader, Y.encodeStateAsUpdate(target));
@@ -1115,7 +1113,6 @@ it.each(deletionControls)(
     if (owners[0] === "N" || (!fork && owners[1] === "T"))
       expect(observations[1]?.wrote).toBe(false);
     expect(observations[1]?.after).toEqual(expected);
-    expect(deletionTexts(target)).toEqual(expected);
     seed.destroy();
     target.destroy();
   },

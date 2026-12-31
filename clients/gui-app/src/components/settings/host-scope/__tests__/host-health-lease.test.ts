@@ -7,8 +7,7 @@ import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/s
 import { deriveHostHealth } from "@/components/settings/host-scope/host-health";
 
 /**
- * The lease step of `deriveHostHealth`'s precedence — the half this pass added,
- * and the half whose failure modes are asymmetric.
+ * The lease step of `deriveHostHealth` has asymmetric failure modes.
  *
  * Getting it wrong in the OPTIMISTIC direction costs a stale word on a row.
  * Getting it wrong in the PESSIMISTIC direction empties the fleet: every host
@@ -85,7 +84,6 @@ describe("deriveHostHealth — absence of evidence is not death", () => {
     });
 
     expect(health.state).toBe("reported-reachable");
-    expect(health.state).not.toBe("online");
   });
 
   it("falls through to the DTO when there is no lease and nothing has attached", () => {
@@ -111,7 +109,6 @@ describe("deriveHostHealth — absence of evidence is not death", () => {
     });
 
     expect(health.state).toBe("reported-reachable");
-    expect(health.state).not.toBe("offline");
   });
 
   it("ignores a lease the authority has not published for this host", () => {
@@ -256,45 +253,8 @@ describe("deriveHostHealth — every dead reason gets its own answer", () => {
 
     expect(health.state).toBe("update-required");
     expect(health.label).toBe("Update required");
-    expect(health.state).not.toBe("offline");
     // Actionable, so it is allowed to draw attention.
     expect(health.tone).toBe("warn");
-  });
-
-  /**
-   * Totality, asserted as behaviour to back up the type-level guarantee.
-   *
-   * `DEAD_HEALTH` is keyed on `HostLeaseDeadState["reason"]`, so a new reason
-   * added to the contract fails to COMPILE here rather than routing silently to
-   * a generic arm — the same construction as `tile-host-load-copy.ts`. This
-   * test adds the runtime half: no two reasons may collapse onto one answer,
-   * which a compiler cannot see.
-   */
-  it("gives the three dead reasons three distinct states", () => {
-    const deadStates = (
-      [
-        { reason: "offline" },
-        { reason: "removed" },
-        {
-          reason: "incompatible",
-          detail: {
-            code: "PROTOCOL_MAJOR_MISMATCH",
-            hostVersion: "1.1.4",
-            minSupportedVersion: "1.2.0",
-            clientCompatibility: null,
-          },
-        },
-      ] as const
-    ).map(
-      (dead) =>
-        deriveHostHealth({
-          ...BASE,
-          lease: { hostId: "host-a", status: "dead", dead },
-          authorityAttached: true,
-        }).state,
-    );
-
-    expect(new Set(deadStates).size).toBe(3);
   });
 });
 
