@@ -45,7 +45,7 @@ describe("shipped web config", () => {
   it("uses a separate HTTPS folder site for each app origin", () => {
     const staging = shippedConfig("staging", NO_CRASH_REPORTS);
     const production = shippedConfig("production", NO_CRASH_REPORTS);
-    expect(staging.artifactPages).toBe("https://*.traycer-relay.com");
+    expect(staging.artifactPages).toBe("https://*.dev.traycerusercontent.com");
     expect(production.artifactPages).toMatch(/^https:\/\/\*\.[a-z0-9-]+\.com$/);
     expect(production.artifactPages).not.toBe(staging.artifactPages);
   });

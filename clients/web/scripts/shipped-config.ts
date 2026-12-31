@@ -5,7 +5,7 @@ import {
 
 /** Each folder site serves pages for exactly one web app origin. */
 const ARTIFACT_PAGES = {
-  staging: "https://*.traycer-relay.com",
+  staging: "https://*.dev.traycerusercontent.com",
   production: "https://*.traycerusercontent.com",
 } as const;
 

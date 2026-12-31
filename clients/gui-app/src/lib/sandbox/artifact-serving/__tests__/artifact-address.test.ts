@@ -639,6 +639,20 @@ describe("the pages site's web form", () => {
     expect(artifactMountPath(url)).toBe(`/m/${MOUNT}`);
   });
 
+  it("keeps staging's and production's names apart in one domain", () => {
+    const at = (domain: string) =>
+      parseArtifactAddress(`https://artifact-a1-${HEX}.${domain}/m/${MOUNT}/x`);
+    const parsed = { artifactId: "a1", mountId: MOUNT, path: "x" };
+
+    setArtifactPages("https://*.dev.traycerusercontent.com");
+    expect(at("dev.traycerusercontent.com")).toEqual(parsed);
+    expect(at("traycerusercontent.com")).toBeNull();
+
+    setArtifactPages("https://*.traycerusercontent.com");
+    expect(at("traycerusercontent.com")).toEqual(parsed);
+    expect(at("dev.traycerusercontent.com")).toBeNull();
+  });
+
   it("leaves Android's form readable", () => {
     expect(
       parseArtifactAddress(`${androidOrigin("myart123", MOUNT)}/x`),
