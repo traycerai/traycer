@@ -5569,6 +5569,11 @@ function needsFreshChatAccess(state: ChatSessionState): boolean {
   );
 }
 
+/** A close for good may have taken the access with it, so it holds nothing. */
+function heldSpokenSendAnswer(prior: ChatSessionState): boolean | null {
+  return prior.fatalClose === null ? prior.spokenSendProtocolSupported : null;
+}
+
 function buildChatSessionStore(
   options: ChatSessionStoreOptions,
   shared: ChatStoreShared,
@@ -21121,7 +21126,7 @@ function buildChatSessionStore(
           ? prior.historyFactProtocolSupported
           : null,
         spokenSendProtocolSupported: keepTranscript
-          ? prior.spokenSendProtocolSupported
+          ? heldSpokenSendAnswer(prior)
           : null,
         fatalClose: null,
         poolCopyRefusal: null,
