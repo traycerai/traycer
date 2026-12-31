@@ -13,8 +13,15 @@ import {
 } from "@/lib/query-keys/providers-native-query-keys";
 import { commandStart, isServer } from "./connector-reach";
 import { providersUsing, useMcpProviders } from "./mcp-servers-model";
+import { connectorFailurePrefix } from "./use-connector-failure-prefix";
 
-const NOT_CHECKED: CommandStart = { kind: "not-checked" };
+/** `from` names the computer whose own answer `start` is, where it is another. */
+export interface CommandAnswer {
+  readonly start: CommandStart | null;
+  readonly from: string;
+}
+
+const NOT_CHECKED: CommandAnswer = { start: { kind: "not-checked" }, from: "" };
 
 /**
  * Answers how a saved command starts, or null for one that can't be started.
@@ -27,13 +34,13 @@ export type StartCommand = (
   readServer: () => Promise<ConfigurationConnectorServer | null>,
   isCancelled: () => boolean,
   deadline: number,
-) => Promise<CommandStart | null>;
+) => Promise<CommandAnswer>;
 
 async function until(
   deadline: number,
-  answer: Promise<CommandStart | null>,
-): Promise<CommandStart | null> {
-  const limit = Promise.withResolvers<CommandStart>();
+  answer: Promise<CommandAnswer>,
+): Promise<CommandAnswer> {
+  const limit = Promise.withResolvers<CommandAnswer>();
   const timer = window.setTimeout(
     () => limit.resolve(NOT_CHECKED),
     deadline - Date.now(),
@@ -95,6 +102,7 @@ export function useCommandStart(): StartCommand {
       return NOT_CHECKED;
     // A computer answers only about a server its last list named.
     await client.request("providers.list", nativeMcpListParams(list));
+    const from = connectorFailurePrefix(client.getActiveHost());
     const answered = await discover(
       client,
       { ...list, serverName: server.item.key },
@@ -106,7 +114,7 @@ export function useCommandStart(): StartCommand {
     return now?.item?.revision === server.item.revision &&
       isServer(answered, server) &&
       !isOver()
-      ? commandStart(answered)
+      ? { start: commandStart(answered), from }
       : NOT_CHECKED;
   };
   return (environmentId, readServer, isCancelled, deadline) =>

@@ -8,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { authnMcpServerItemValueSchema } from "@traycer-clients/shared/environment/authn-environment-schemas";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -15,9 +16,14 @@ import {
   mockLocalHostEntry,
   mockRemoteHostEntry,
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
-import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import type {
+  ProviderId,
+  ProvidersListRequest,
+  ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { connectorNamed, standingOf } from "./connector-list-test-support";
 import { press, settled } from "./environment-connectors-plain-row-support";
@@ -91,6 +97,7 @@ afterEach(() => {
   resetTeamPageHarness();
   resetNegotiatedManifests();
   window.localStorage.removeItem(lastLocalHostIdKey());
+  vi.mocked(toast.error).mockClear();
 });
 
 const CAPABLE: readonly ProviderId[] = ["codex"];
@@ -229,11 +236,21 @@ describe("Which computer a connector failed on", () => {
     statusDetail: "connect ECONNREFUSED 127.0.0.1:4321",
   };
 
+  type NativeRequest = NonNullable<ProvidersListRequest["native"]>;
+
+  /** The computer's own answer that it can't do what it was asked. */
+  const refusal = (): ProvidersListResponse => ({
+    providers: [],
+    native: { ok: false, code: "config_unreadable", detail: null },
+  });
+
   interface Answer {
     readonly hostServers: readonly ProviderMcpServer[];
     readonly discoverServer?: () => ProviderMcpServer;
     readonly legacyNoNativeMcp?: boolean;
     readonly providers?: readonly ProviderId[];
+    /** How a request to an agent fails, or null where it is answered. */
+    readonly fail?: (native: NativeRequest) => ProvidersListResponse | null;
   }
 
   /** The page of a connector `answering` is asked about, in a window `serving` serves. */
@@ -261,12 +278,19 @@ describe("Which computer a connector failed on", () => {
       readyComputers: [serving.hostId],
       pool: "disabled",
     });
+    const served = handlers({
+      servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
+      providers: CAPABLE,
+      ...answer,
+    });
+    const providersList = served["providers.list"];
+    if (providersList === undefined)
+      throw new Error("The harness serves providers.list.");
     const harness = mountSignedInTeamPage(poolSource("editor"), {
-      ...handlers({
-        servers: () => [declaredServer({ serverId: "srv-1", name: "docs" })],
-        providers: CAPABLE,
-        ...answer,
-      }),
+      ...served,
+      "providers.list": (request) =>
+        (request.native && answer.fail?.(request.native)) ??
+        providersList(request),
       // The cloud's flag has lapsed for the computer that serves the window.
       "environment.host.list": () => ({
         hosts: [
@@ -392,5 +416,78 @@ describe("Which computer a connector failed on", () => {
     await press("docs", "Tools");
     await settled(harness);
     await panelReads("Not connected");
+  });
+
+  it.each([
+    {
+      failure: "another computer's refusal",
+      answering: mockRemoteHostEntry,
+      fail: refusal,
+      from: "On Mock Remote Host · ",
+    },
+    {
+      failure: "this computer's refusal",
+      answering: mockLocalHostEntry,
+      fail: refusal,
+      from: "",
+    },
+    {
+      failure: "a request that failed",
+      answering: mockRemoteHostEntry,
+      fail: () => {
+        throw new Error("The connection closed.");
+      },
+      from: "",
+    },
+  ])(
+    "names only another computer that refused to list or refresh the tools: $failure",
+    async ({ answering, fail, from }) => {
+      let listed = false;
+      openConnector({
+        answering,
+        thisComputer: mockLocalHostEntry.hostId,
+        serving: mockLocalHostEntry,
+        answer: {
+          hostServers: [unreachable],
+          fail: ({ kind }) =>
+            listed && kind !== "mcpDiscover" ? null : fail(),
+        },
+      });
+      await press("docs", "Tools");
+      await panelReads(`${from}Couldn't read the tools`);
+
+      listed = true;
+      await userEvent.click(
+        within(toolsPanel()).getByRole("button", { name: "Try again" }),
+      );
+      await userEvent.click(
+        await within(toolsPanel()).findByRole("button", { name: "Retry" }),
+      );
+      await waitFor(() =>
+        expect(
+          vi.mocked(toast.error).mock.calls.map(([message]) => message),
+        ).toEqual([`${from}Couldn't refresh MCP server tools.`]),
+      );
+    },
+  );
+
+  it("names no computer when only one of its agents refused and another was never reached", async () => {
+    openOnAnotherComputer({
+      hostServers: [],
+      providers: ["codex", "claude-code"],
+      fail: ({ providerId }) => {
+        if (providerId === "codex") return refusal();
+        throw new RetryableTransportError({
+          replaySafetyFromKey: false,
+          code: "RPC_ERROR",
+          message: "The relay did not answer.",
+          requestId: "req-tools",
+          method: "providers.list",
+          fatalDetails: null,
+        });
+      },
+    });
+    await press("docs", "Tools");
+    await panelReads("Couldn't read the tools");
   });
 });
