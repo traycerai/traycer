@@ -667,24 +667,55 @@ export async function applyDirectoryRegistrations(
   info: (line: string) => void,
   progress: RegistrationProgress | undefined,
 ): Promise<ReadonlyMap<string, Settlement>> {
-  if (pqReadsInFlight.size > 0) {
-    await Promise.all(
-      offers.map(({ hostId, value }) =>
-        firstHostPqRead(hostId, value.publicKey),
-      ),
+  const batch = (
+    rows: readonly RegistrationOffer[],
+    publish: RegistrationProgress | undefined,
+  ) =>
+    settleRegistrations(
+      store,
+      registry,
+      rows.map((offer) => ({
+        ...offer,
+        current: () =>
+          store === directoryRegistrationStore() && offer.current(),
+        minimum: legacyHistory(offer.hostId),
+      })),
+      info,
+      publish,
     );
-  }
-  return settleRegistrations(
-    store,
-    registry,
-    offers.map((offer) => ({
-      ...offer,
-      current: () => store === directoryRegistrationStore() && offer.current(),
-      minimum: legacyHistory(offer.hostId),
-    })),
-    info,
-    progress,
+  if (!pqReadsInFlight.size) return batch(offers, progress);
+  // A legacy read fences just its own identity. Keep the common case a
+  // single strict read, and publish each independent group as it settles.
+  const groups = Map.groupBy(offers, ({ hostId, value }) =>
+    firstHostPqRead(hostId, value.publicKey),
   );
+  if (groups.size === 1) {
+    const [wait] = groups.keys();
+    const settle = () => batch(offers, progress);
+    return wait ? wait.then(settle) : settle();
+  }
+  const done = new Map<string, Settlement>();
+  const publish = (ready: ReadonlyMap<string, Settlement>) => {
+    for (const [id, receipt] of ready) done.set(id, receipt);
+    progress?.(new Map(done));
+  };
+  await Promise.all(
+    Array.from(groups, async ([wait, rows]) => {
+      if (wait) await wait;
+      try {
+        publish(await batch(rows, publish));
+      } catch (cause) {
+        publish(
+          new Map(
+            rows
+              .filter((row) => !done.has(row.hostId))
+              .map((row) => [row.hostId, { kind: "save-failed", cause }]),
+          ),
+        );
+      }
+    }),
+  );
+  return done;
 }
 
 /**
