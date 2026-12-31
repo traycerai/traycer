@@ -428,6 +428,7 @@ function loadPrepareEdgePass(source: string): {
     "getEdgeAnchorRowRect",
     "claimEdgeAnchorRow",
     "measureEdgeAnchorShift",
+    "maintainsAnimatedEnd",
     "prepareMVCP",
   ]
     .map((name) => sliceFunction(source, name))
@@ -1429,6 +1430,7 @@ interface InitialScrollState {
   scheduledWork: {
     cancel: (name: string) => void;
     frame: (callback: () => void, name: string) => void;
+    has: (name: string) => boolean;
   };
   refScroller: { current: { getCurrentScrollOffset: () => number } | null };
   didContainersLayout: boolean;
@@ -1470,6 +1472,7 @@ function initialScrollInFlight(): {
     scroll: 0,
     scrollPending: 900,
     scheduledWork: {
+      has: () => false,
       cancel: () => undefined,
       frame: (callback) => {
         frames.push(callback);
@@ -2101,6 +2104,7 @@ const functions = [
   'resolvePendingNativeMVCPAdjust', 'clampScrollOffset', 'shouldDeferPublicOnScroll',
   'cloneScrollEvent', 'clearFinishedBootstrapInitialScrollTargetIfMovedAway',
   'deferredSizePassWaits', 'resolveAnchorLock', 'updateAnchorLock', 'getId',
+  'maintainsAnimatedEnd', 'runDeferredSizePass',
   'claimStaleEdgeAnchorRow', 'prepareMVCP', 'updateItemPositions',
   'applyItemSize', 'updateOneItemSize', 'updateOtherAxisSizeIfNeeded', 'requestAdjust',
   'findPositionIndexAtOrBeforeOffset', 'isEdgeAnchorUnderReader', 'findEdgeContainer',
