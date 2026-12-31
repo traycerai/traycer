@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { expectAtRest, settle } from "./support/chat-scroll-oracle";
+import { expectAtRest, readView, settle } from "./support/chat-scroll-oracle";
 import {
   openAtRest,
   pointAtTranscript,
@@ -70,44 +70,66 @@ async function growReply(page: Page, previousHeight: number): Promise<void> {
   }, previousHeight);
 }
 
-for (const [key, distance] of [
-  ["End", 510],
-  ["PageDown", 510],
-  ["ArrowDown", 30],
-] as const) {
-  test(`${key} reaching the end during a list adjustment follows the reply`, async ({
-    page,
-  }) => {
-    await startAboveEnd(page, distance, true);
-    await page.keyboard.press(key);
-    const landed = await settle(page, 12);
-    expect(landed.fromEnd).toBeLessThanOrEqual(1);
-    await growReply(page, landed.scrollHeight);
-    await expectAtRest(
-      page,
-      { kind: "tail" },
-      "the new last line stays in view",
-    );
-  });
-}
-
 for (const padded of [true, false]) {
   const when = padded
     ? "during a list adjustment"
     : "without a list adjustment";
   for (const [key, distance] of [
+    ["End", 510],
+    ["PageDown", 510],
+    ["ArrowDown", 30],
+    ["Space", 510],
+  ] as const) {
+    if (!padded && key !== "Space") continue;
+    test(`${key} reaching the end ${when} follows the reply`, async ({page}) => {
+      await startAboveEnd(page, distance, padded);
+      await page.keyboard.press(key);
+      const landed = await settle(page, 12);
+      expect(landed.fromEnd).toBeLessThanOrEqual(1);
+      await growReply(page, landed.scrollHeight);
+      await expectAtRest(page,{ kind: "tail" },"the new last line stays in view");
+    });
+  }
+  for (const [key, distance] of [
     ["PageDown", 800],
     ["ArrowDown", 70],
+    ["Space", 800],
   ] as const) {
     test(`${key} stopping short ${when} leaves the reader detached`, async ({
       page,
     }) => {
       await startAboveEnd(page, distance, padded);
       await page.keyboard.press(key);
+      const first = await readView(page);
       const landed = await settle(page, 12);
+      expect(landed.scrollTop).toBe(first.scrollTop);
       expect(landed.fromEnd).toBeGreaterThan(1);
       expect(landed.fromEnd).toBeLessThan(distance);
       expect(landed.mode).toBe("free-scrolling");
     });
   }
 }
+
+for (const [key, step] of [
+  ["PageDown", 700],
+  ["ArrowDown", 40],
+  ["Space", 612],
+] as const) {
+  test(`${key} landing one pixel from the end follows the reply`, async ({page}) => {
+    await startAboveEnd(page, step + 1, false);
+    await page.keyboard.press(key);
+    const landed = await settle(page, 12);
+    expect(landed.fromEnd).toBeLessThanOrEqual(1);
+    await growReply(page, landed.scrollHeight);
+    await expectAtRest(page, {kind: "tail"}, "the last line stays in view at the one-pixel boundary");
+  });
+}
+
+test("a wheel up immediately after Space keeps the reader where they scrolled", async ({page}) => {
+  await startAboveEnd(page, 510, false);
+  await page.keyboard.press("Space");
+  await wheel(page, [-250], 0);
+  const landed = await settle(page, 12);
+  expect(landed.fromEnd).toBe(250);
+  expect(landed.mode).toBe("free-scrolling");
+});
