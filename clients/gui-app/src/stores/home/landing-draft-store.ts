@@ -5466,7 +5466,9 @@ function changedMirrorBase(
   mirrorBase: LandingDraftTab["mirrorBase"],
 ) {
   return mirrorBase &&
-    (draft.mirrorBase?.scope !== mirrorBase.scope || draft.mirrorOutstanding)
+    (draft.mirrorBase?.scope !== mirrorBase.scope ||
+      (!draft.mirrorBase.portableSettings && mirrorBase.portableSettings) ||
+      draft.mirrorOutstanding)
     ? { mirrorBase, mirrorOutstanding: undefined }
     : {};
 }
@@ -5699,6 +5701,9 @@ function incomingLandingView(
       ? { closed: true }
       : { closed: true, pendingView: { kind: "close-requested" } };
   }
+  // A refused Send keeps this tab's view, even on the first listing
+  // after reload. Only a local gesture should close or reopen it.
+  if (existing?.keepSubmittedContent) return { closed: existing.closed };
   if (
     existing?.pendingView !== undefined &&
     existing.adoption.state === "adopted"
@@ -5740,16 +5745,24 @@ function restoredLandingView(
   return { closed: hostClosed };
 }
 
+function placementOwnsLandingView(
+  draft: LandingDraftTab,
+  placement: string,
+): boolean {
+  return (
+    draft.origin !== "replica" &&
+    draft.adoption.state === "adopted" &&
+    draft.adoption.hostId === placement
+  );
+}
+
 function resolvePendingLandingView(draftId: string, placement: string): void {
   const state = useLandingDraftStore.getState();
   const draft = state.drafts.find((row) => row.id === draftId);
   if (draft?.pendingView === undefined || draft.pendingView.kind === "cached")
     return;
   const pending = draft.pendingView;
-  const ownsView =
-    draft.origin !== "replica" &&
-    draft.adoption.state === "adopted" &&
-    draft.adoption.hostId === placement;
+  const ownsView = placementOwnsLandingView(draft, placement);
   if (
     pending.kind === "close-requested" &&
     isEmptyLandingDraftContent(draft.content)
@@ -5757,8 +5770,11 @@ function resolvePendingLandingView(draftId: string, placement: string): void {
     state.closeDraft(draftId);
     return;
   }
+  // The peer's close can already be pending when Send is refused.
   const closed =
-    pending.kind === "host-closed" && ownsView ? pending.closed : draft.closed;
+    pending.kind === "host-closed" && ownsView && !draft.keepSubmittedContent
+      ? pending.closed
+      : draft.closed;
   const publishClose = pending.kind === "close-requested" && ownsView;
   const pendingView = ownsView
     ? undefined
@@ -6308,12 +6324,9 @@ function landingHostDocumentIsStale(
   // until the Send ends: main retires the draft only once the task has it.
   if (existing === undefined && landingDraftHeldBySend(document.draftId))
     return true;
-  if (
-    !(
-      admitted?.has(document.draftId) ??
-      landingDraftMayRestore(document.draftId)
-    )
-  )
+  if (!(
+    admitted?.has(document.draftId) ?? landingDraftMayRestore(document.draftId)
+  ))
     return true;
   // Revision zero is an unknown cloud frontier, not an older host revision.
   return (

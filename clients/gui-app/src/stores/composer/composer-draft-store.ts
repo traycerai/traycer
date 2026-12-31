@@ -4072,12 +4072,10 @@ function applyComposerHostDocumentsChecked(
   );
   const takenBy = documents.map((document) => {
     if (document.kind !== "chat-composer") return null;
-    if (
-      !(
-        allowed?.has(document.draftId) ??
-        desktopLandingDraftAdmission(document.draftId) === "allowed"
-      )
-    )
+    if (!(
+      allowed?.has(document.draftId) ??
+      desktopLandingDraftAdmission(document.draftId) === "allowed"
+    ))
       return null;
     const next = draftsWithHostDocument(drafts, document, { owner, storeId });
     if (next === null) return null;

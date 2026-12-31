@@ -2,7 +2,6 @@ import {
   readPoolComputerUnavailable,
   usePoolComputerUnavailable,
 } from "@/hooks/host/use-pool-computer-unavailable";
-import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useCallback, type ReactNode } from "react";
 import { AlertCircle, Unplug } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -31,12 +30,13 @@ const FILE_TREE_RETRY_TIMEOUT_MS = 10_000;
  */
 export function FileTreeWorkspacesUnavailable(props: {
   readonly failure: BindingsFailure;
+  readonly hostId: string | null;
   /** Display name of the host that did not answer. `null` while unresolved. */
   readonly hostName: string | null;
   /** Must resolve when the re-read SETTLES, or the spinner lies. */
   readonly onRetry: () => Promise<void>;
 }): ReactNode {
-  const hostId = useEpicSessionHostId();
+  const { hostId } = props;
   const retryDisabled = usePoolComputerUnavailable(hostId);
   const onRetry = props.onRetry;
   const handleRefresh = useCallback((): Promise<void> => onRetry(), [onRetry]);

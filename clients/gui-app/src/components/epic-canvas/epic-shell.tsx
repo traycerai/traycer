@@ -49,7 +49,10 @@ import {
   useState,
 } from "react";
 import { OnActiveEpicSurface } from "@/components/epic-tabs/epic-surface-route";
-import { useEpicSurfaceActive } from "@/components/epic-tabs/epic-surface-route-context";
+import {
+  EpicSurfaceArrivingContext,
+  useEpicSurfaceActive,
+} from "@/components/epic-tabs/epic-surface-route-context";
 import { displayTaskStore } from "@/lib/perf/open-timing";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
@@ -241,7 +244,8 @@ function DisplayedTaskStore(props: { readonly tabId: string }): null {
   return null;
 }
 
-/** An opening task prewarms on this computer only while it is the active one. */
+/** A focused task may receive its snapshot before its route commits. Start
+ * its local chat while the address is arriving or the prewarm window closes. */
 function EpicShellPrewarm(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -251,7 +255,9 @@ function EpicShellPrewarm(props: {
 }) {
   const { sessionReady, openingHostId } = props;
   const active = useEpicSurfaceActive();
-  if (!sessionReady && !(active && openingHostId !== null)) return null;
+  const arriving = use(EpicSurfaceArrivingContext);
+  if (!sessionReady && !((active || arriving) && openingHostId !== null))
+    return null;
   return (
     <ChatStreamPrewarm
       epicId={props.epicId}

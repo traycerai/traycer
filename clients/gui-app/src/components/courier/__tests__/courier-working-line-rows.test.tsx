@@ -106,7 +106,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   setWorkerListOpen(EPIC_ID, CHAT_ID, null);
-  setGivenPlaces(CHAT_ID, "slack", []);
+  setGivenPlaces(EPIC_ID, CHAT_ID, "slack", []);
 });
 
 describe("the working list's rows", () => {
@@ -255,7 +255,7 @@ describe("a row's title and icon", () => {
   });
 
   it("leads the name of a worker that listens with the service's mark", () => {
-    setGivenPlaces(CHAT_ID, "slack", [
+    setGivenPlaces(EPIC_ID, CHAT_ID, "slack", [
       givenPlace("triage", {
         name: "#sentry-alerts",
         level: "everything",

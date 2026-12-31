@@ -413,7 +413,10 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
     // Point the engine's live callbacks at this host's current refs. On a
     // reattach this overwrites the previous host's wiring; the refs themselves
     // stay current via the layout effect above.
-    entry.live.onUserInput = (data) => onUserInputRef.current(data);
+    entry.live.onUserInput = (data) =>
+      onUserInputRef.current(
+        applyTerminalKeyBarLatchToTypedInput(data, instanceId),
+      );
     entry.live.onContainerResize = (cols, rows) =>
       onContainerResizeRef.current(cols, rows);
     entry.live.openLink = (uri, event) => {
@@ -956,10 +959,7 @@ function createXtermEntry(
         ? d.replace(OSC_COLOR_REPORT_PATTERN, "")
         : d;
     if (filtered.length === 0 && d.length > 0) return;
-    // A sticky modifier latched on the mobile key bar combines with the next
-    // typed character here. Desktop input takes the empty-latch fast path
-    // (only the bar ever sets a latch).
-    live.onUserInput(applyTerminalKeyBarLatchToTypedInput(filtered));
+    live.onUserInput(filtered);
   });
   const searchResultsDisposable = searchAddon.onDidChangeResults((result) => {
     live.onSearchResults(result);

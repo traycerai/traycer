@@ -377,6 +377,20 @@ describe("createArtifactEditorFindAdapter", () => {
     });
   });
 
+  it("replaces a lowercase expansion only once and leaves the following text intact", async () => {
+    const editor = makeEditor("<p>İİİX</p>", true);
+    const adapter = makeAdapter(editor, "spec", "expanded-letters");
+
+    await requireReplace(adapter).replaceAll({
+      requestId: 1,
+      query: "\u0307i",
+      matchCase: false,
+      replaceText: "",
+    });
+
+    expect(editor.getText()).toBe("İX");
+  });
+
   it("dispatches replace-all as one undoable editor transaction", () => {
     const editor = makeEditor("<p>foo foo foo</p>", true);
     const adapter = makeAdapter(editor, "review", "replace-all");

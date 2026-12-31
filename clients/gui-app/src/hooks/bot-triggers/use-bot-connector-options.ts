@@ -4,14 +4,13 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type Dispatch,
-  type SetStateAction,
 } from "react";
 import {
   infiniteQueryOptions,
   queryOptions,
   useInfiniteQuery,
   useQuery,
+  useQueryClient,
   type InfiniteData,
   type UseInfiniteQueryResult,
 } from "@tanstack/react-query";
@@ -83,7 +82,7 @@ export type BotTriggerScopeOptions = {
 
 type ExtraOptionPages = {
   readonly stamp: string;
-  readonly options: readonly BotTriggerScopeOption[];
+  readonly options: ConnectorBindingOptionsResponse["options"];
   readonly nextCursor: string | null;
   readonly paged: boolean;
 };
@@ -92,11 +91,11 @@ function failureKind(error: unknown): string | null {
   return error instanceof BotConnectorSettingsError ? error.failure.kind : null;
 }
 
-function uniqueOptions(
-  options: readonly BotTriggerScopeOption[],
-): readonly BotTriggerScopeOption[] {
+function uniqueOptions<T extends BotTriggerScopeOption>(
+  options: readonly T[],
+): T[] {
   const seen = new Set<string>();
-  const unique: BotTriggerScopeOption[] = [];
+  const unique: T[] = [];
   for (const option of options) {
     if (seen.has(option.key)) continue;
     seen.add(option.key);
@@ -104,6 +103,12 @@ function uniqueOptions(
   }
   return unique;
 }
+
+// The closed GitHub row reads the complete list. A newly opened menu still
+// needs the original cursor to read later pages again.
+type ScopeOptionsPage = ConnectorBindingOptionsResponse & {
+  readonly firstPage?: ConnectorBindingOptionsResponse;
+};
 
 export function scopeOptionsQuery(input: {
   readonly viewer: BotConnectorViewer;
@@ -114,7 +119,7 @@ export function scopeOptionsQuery(input: {
   readonly enabled: boolean;
 }) {
   const { viewer, bot, provider, installKey, scopeKind, enabled } = input;
-  return queryOptions<ConnectorBindingOptionsResponse>({
+  return queryOptions<ScopeOptionsPage>({
     queryKey: botConnectorQueryKeys.options(viewer, bot, {
       provider,
       installKey,
@@ -247,7 +252,7 @@ async function loadLaterPage(input: {
   readonly watch: PageWatch;
   readonly generationRef: { current: number };
   readonly watchRef: { readonly current: PageWatch };
-  readonly setExtra: Dispatch<SetStateAction<ExtraOptionPages>>;
+  readonly onPage: (page: ConnectorBindingOptionsResponse) => void;
   readonly setLoadingMore: (loading: boolean) => void;
   readonly setLaterClosed: (closed: boolean) => void;
   readonly setMoreFailed: (failed: boolean) => void;
@@ -271,9 +276,7 @@ async function loadLaterPage(input: {
     // A stale page, a replaced client, or a refreshed first page is dropped.
     if (!current()) return;
     if (liveSignIn(viewer.client, viewer.signIn) === null) return;
-    input.setExtra((currentExtra) =>
-      appendPage(currentExtra, captured.stamp, answer.page),
-    );
+    input.onPage(answer.page);
   } catch (error) {
     if (!current()) return;
     if (liveSignIn(viewer.client, viewer.signIn) === null) return;
@@ -284,7 +287,7 @@ async function loadLaterPage(input: {
   }
 }
 
-/** First page is the shared query. Later pages stay local and drop when the key changes. */
+/** Later pages stay local until a complete GitHub repository list can be shared. */
 export function useBotTriggerScopeOptions(input: {
   readonly bot: ConnectorBotKey;
   readonly provider: ConnectorProviderId;
@@ -293,16 +296,10 @@ export function useBotTriggerScopeOptions(input: {
   readonly enabled: boolean;
 }): BotTriggerScopeOptions {
   const viewer = useBotConnectorViewer();
-  const query = useQuery(
-    scopeOptionsQuery({
-      viewer,
-      bot: input.bot,
-      provider: input.provider,
-      installKey: input.installKey,
-      scopeKind: input.scopeKind,
-      enabled: input.enabled,
-    }),
-  );
+  const queryClient = useQueryClient();
+  const optionsQuery = scopeOptionsQuery({ ...input, viewer });
+  const query = useQuery(optionsQuery);
+  const { queryKey } = optionsQuery;
   const requestKey = [
     viewer.userId ?? "",
     viewer.signIn === null ? "" : String(viewer.signIn.session),
@@ -341,22 +338,17 @@ export function useBotTriggerScopeOptions(input: {
     stamp,
   });
   const pageGenerationRef = useRef(0);
-  const committedPageKeyRef = useRef<string | null>(null);
   useLayoutEffect(() => {
-    // A cached first page can restore this stamp. Retire the page that started earlier.
-    if (
-      committedPageKeyRef.current !== null &&
-      committedPageKeyRef.current !== stamp
-    ) {
-      pageGenerationRef.current += 1;
-    }
-    committedPageKeyRef.current = stamp;
     pageWatchRef.current = {
       client: viewer.client,
       requestKey,
       stamp,
     };
-  });
+    return () => {
+      // A reopened menu can reuse the same first page and stamp.
+      pageGenerationRef.current += 1;
+    };
+  }, [viewer.client, requestKey, stamp]);
   if (extra.stamp !== stamp) {
     setExtra({ stamp, options: [], nextCursor: null, paged: false });
     if (loadingMore) setLoadingMore(false);
@@ -367,7 +359,8 @@ export function useBotTriggerScopeOptions(input: {
     if (laterClosed) setLaterClosed(false);
   }
   const pageClosed = laterClosed && closedStamp === stamp;
-  const page = query.status === "success" ? query.data : null;
+  const page =
+    query.status === "success" ? (query.data.firstPage ?? query.data) : null;
   const extraCurrent =
     extra.stamp === stamp
       ? extra
@@ -383,6 +376,40 @@ export function useBotTriggerScopeOptions(input: {
     laterClosed: pageClosed,
   });
   const nextPage = status === "ready" ? nextCursor : null;
+  const onPage = (later: ConnectorBindingOptionsResponse): void => {
+    setExtra((current) => appendPage(current, stamp, later));
+    if (
+      input.provider !== "github" ||
+      input.scopeKind !== "repo" ||
+      page === null ||
+      later.nextCursor !== null
+    )
+      return;
+    const cached = queryClient.getQueryState(queryKey);
+    if (
+      cached?.status !== "success" ||
+      cached.isInvalidated ||
+      cached.data !== query.data ||
+      cached.dataUpdatedAt !== query.dataUpdatedAt
+    )
+      return;
+    // Publishing the summary isn't a first-page refresh. Keep this menu's
+    // pagination stamp so it stays on the last page until it closes.
+    queryClient.setQueryData(
+      queryKey,
+      {
+        ...page,
+        firstPage: page,
+        options: uniqueOptions([
+          ...page.options,
+          ...extraCurrent.options,
+          ...later.options,
+        ]),
+        nextCursor: null,
+      },
+      { updatedAt: query.dataUpdatedAt },
+    );
+  };
   const loadMore = async (): Promise<void> => {
     const cursor = nextPage;
     const origin = liveSignIn(viewer.client, viewer.signIn);
@@ -400,7 +427,7 @@ export function useBotTriggerScopeOptions(input: {
       watch: { client: viewer.client, requestKey, stamp },
       generationRef: pageGenerationRef,
       watchRef: pageWatchRef,
-      setExtra,
+      onPage,
       setLoadingMore,
       setLaterClosed,
       setMoreFailed,

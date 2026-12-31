@@ -188,13 +188,15 @@ describe("per-account task drafts (phone / localStorage path)", () => {
       const write = localStorage.setItem.bind(localStorage);
       const refusal =
         failure === "refused session write"
-          ? vi
-              .spyOn(Storage.prototype, "setItem")
-              .mockImplementation(function (this: Storage, key, value) {
-                if (this === window.sessionStorage)
-                  throw new Error("session storage is full");
-                write(key, value);
-              })
+          ? vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+              this: Storage,
+              key,
+              value,
+            ) {
+              if (this === window.sessionStorage)
+                throw new Error("session storage is full");
+              write(key, value);
+            })
           : null;
       afterCase(() => {
         refusal?.mockRestore();
