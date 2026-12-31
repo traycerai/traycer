@@ -210,7 +210,6 @@ function sameMembership(
     (a !== undefined &&
       b !== undefined &&
       a.accountId === b.accountId &&
-      a.localContinuityBlocked === b.localContinuityBlocked &&
       a.complete === b.complete &&
       sameIds(a.hostIds, b.hostIds))
   );

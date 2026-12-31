@@ -737,7 +737,6 @@ function fleetMembershipEquals(
   if (a === undefined || b === undefined) return a === b;
   return (
     a.accountId === b.accountId &&
-    a.localContinuityBlocked === b.localContinuityBlocked &&
     a.complete === b.complete &&
     a.hostIds.length === b.hostIds.length &&
     a.hostIds.every((hostId, index) => hostId === b.hostIds[index])
@@ -3353,11 +3352,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
           fleetMembership: {
             accountId: this.identityKey,
             complete: registryComplete,
-            ...(this.fleet.localContinuityBlocked ||
-            (this.signInHold &&
-              this.signInHold.hostId === this.fleet.localHostId)
-              ? { localContinuityBlocked: true }
-              : {}),
             hostIds: [
               ...new Set([
                 ...hosts.map(({ hostId }) => hostId),

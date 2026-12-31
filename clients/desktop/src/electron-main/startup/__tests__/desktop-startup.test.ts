@@ -130,8 +130,7 @@ vi.mock("../../host/host-auto-update", () => ({
   LAUNCH_HOST_UPDATE_TIMEOUT_MS: 1000,
   QUIT_HOST_UPDATE_TIMEOUT_MS: 1000,
 }));
-vi.mock("../../host/host-removal-state", async (original) => ({
-  ...(await original<typeof import("../../host/host-removal-state")>()),
+vi.mock("../../host/host-removal-state", () => ({
   isHostRemovedByUser: () => Promise.resolve(false),
 }));
 vi.mock("../update-install-quit", () => ({

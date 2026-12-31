@@ -1,4 +1,4 @@
-import { it, expect } from "vitest";
+import { it, expect, onTestFinished, vi } from "vitest";
 import { act } from "@testing-library/react";
 import {
   required,
@@ -11,8 +11,15 @@ import {
   CHAT_ARTIFACT,
   HOST_ID,
   chatHarness,
+  poolChatRoutingTestState,
 } from "./chat-tile-test-support";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import { isChatContinuingOnItsHost } from "@/lib/chats/chat-continuing-on-host";
+import { PoolChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
+import {
+  getOpenEpicRegistry,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import { installChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 
 installCutoff();
@@ -48,25 +55,54 @@ it("a changed expectation cannot open another owner under retention", async () =
   chat.released();
 });
 
-it.each(["list", "removal"])(
-  "a coalesced %s change retires the reader in either order",
-  async (first) => {
-    const chat = await retainReader();
-    const revoke = () => chat.authority.removeLocalRegistration();
-    act(() => {
-      if (first === "removal") revoke();
-      chat.fail(false);
-      if (first === "list") revoke();
-      chat.fail(true);
-      chat.authority.publishRegistry([HOST_ID]);
-    });
-    chat.released();
-  },
-);
+it("a recovered list ends retention even if the next read fails in the same commit", async () => {
+  const chat = await retainReader();
+  act(() => {
+    chat.fail(false);
+    chat.fail(true);
+  });
+  chat.released();
+});
 
 it("a task reporting the chat evicted revokes the live reader", async () => {
   const chat = await retainReader();
   const task = required(getOpenEpicRegistry().peek(EPIC_ID)).store;
   act(() => task.setState({ evictedChatIds: new Set([CHAT_ARTIFACT.id]) }));
+  chat.released();
+});
+
+it("rechecks the task's eviction when discovery recovers at a ready lease", async () => {
+  const witness = new PoolChatServingWitness();
+  onTestFinished(() => witness.dispose());
+  const retain = vi.spyOn(witness, "retain");
+  poolChatRoutingTestState.wrapTile = (content) => (
+    <ChatServingWitnessContext value={witness}>
+      {content}
+    </ChatServingWitnessContext>
+  );
+  const chat = await retainReader();
+  const task = required(getOpenEpicRegistry().peek(EPIC_ID));
+  handleHostIds.set(task, HOST_ID);
+  act(() => {
+    task.store.setState({ evictedChatIds: new Set([CHAT_ARTIFACT.id]) });
+    chat.fail(false);
+  });
+  expect(retain).toHaveBeenCalledWith({
+    epicId: EPIC_ID,
+    chatId: CHAT_ARTIFACT.id,
+    hostId: HOST_ID,
+  });
+  expect(chat.authority.snapshot().leases).toContainEqual(
+    expect.objectContaining({ hostId: HOST_ID, status: "ready" }),
+  );
+  // An open snapshot outranks an older eviction report under ordinary routing.
+  const key = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id, hostId: HOST_ID };
+  expect(isChatContinuingOnItsHost(key)).toBe(true);
+  chat.check();
+  act(() => {
+    chat.owner.onConnectionStatus("reconnecting", null, null, null);
+    task.store.setState({ evictedChatIds: new Set([CHAT_ARTIFACT.id]) });
+  });
+  expect(isChatContinuingOnItsHost(key)).toBe(false);
   chat.released();
 });

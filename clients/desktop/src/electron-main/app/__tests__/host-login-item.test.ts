@@ -113,8 +113,7 @@ vi.mock("../../../config", () => ({
 // never resurrect the login item). The real module reads a JSON store under
 // Electron's `userData` path - stub the leaf boolean probe instead.
 const isHostRemovedByUserMock = vi.fn<() => Promise<boolean>>();
-vi.mock("../../host/host-removal-state", async (original) => ({
-  ...(await original<typeof import("../../host/host-removal-state")>()),
+vi.mock("../../host/host-removal-state", () => ({
   isHostRemovedByUser: () => isHostRemovedByUserMock(),
 }));
 

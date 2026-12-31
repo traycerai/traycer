@@ -151,7 +151,6 @@ function observeReader(
       authority.targetHostId === hostId &&
       (membership?.accountId === undefined ||
         membership.accountId === handle.userId) &&
-      !membership?.localContinuityBlocked &&
       !fleetConfirmsHostAbsent(membership, hostId) &&
       authority.leases.some(
         (l) => l.hostId === hostId && l.status === "ready",

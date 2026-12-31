@@ -1,7 +1,3 @@
-import {
-  isHostRemovedByUser,
-  onHostRemovalStateChanged,
-} from "../host/host-removal-state";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
 /**
  * Desktop IPC binding for the selection authority (P1.1), following the
@@ -135,18 +131,6 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
     poolConfigured: config.poolBaseUrl.length > 0,
   });
 
-  bridge.captureDeregistration = (hostId, bearer) =>
-    fleet.captureDeregistration(hostId, bearer);
-  let observedRemoval = false;
-  bridge.disposeFns.push(
-    onHostRemovalStateChanged((removed) => {
-      observedRemoval = true;
-      fleet.setUninstalled(removed);
-    }),
-  );
-  void isHostRemovedByUser().then((removed) => {
-    if (!observedRemoval) fleet.setUninstalled(removed);
-  });
   bridge.pinHostAbsentFromCompleteFleet = (hostId) =>
     fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, hostId);
   bridge.selectionSnapshot = () => engine.snapshot();

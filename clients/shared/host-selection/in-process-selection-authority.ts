@@ -170,15 +170,11 @@ export class InMemoryHostFleetSource implements HostFleetSource {
     });
   }
 
-  publishSnapshot(
+  private publishSnapshot(
     identityGeneration: number,
     localHostId: string | null,
     hosts: HostFleetSnapshot["hosts"],
-    registry: {
-      complete: boolean;
-      hostIds: readonly string[];
-      localContinuityBlocked?: boolean;
-    } | null,
+    registry: { complete: boolean; hostIds: readonly string[] } | null,
   ): void {
     this.revisionCounter += 1;
     this.current = {
@@ -191,9 +187,6 @@ export class InMemoryHostFleetSource implements HostFleetSource {
         : {
             registryComplete: registry.complete,
             registryHostIds: registry.hostIds,
-            ...(registry.localContinuityBlocked
-              ? { localContinuityBlocked: true }
-              : {}),
           }),
     };
     for (const listener of Array.from(this.listeners)) {

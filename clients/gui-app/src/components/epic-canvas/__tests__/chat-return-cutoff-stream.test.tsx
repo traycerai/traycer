@@ -6,7 +6,15 @@ import {
   retainReader,
 } from "./chat-return-cutoff-support";
 installCutoff();
-it.each(["closed", "stale", "denied", "owner", "epoch"] as const)(
+it.each([
+  "closed",
+  "stale",
+  "denied",
+  "owner",
+  "epoch",
+  "grant",
+  "mismatch",
+] as const)(
   "a %s baseline retires even if immediately restored",
   async (reason) => {
     const chat = await retainReader();
@@ -29,6 +37,12 @@ it.each(["closed", "stale", "denied", "owner", "epoch"] as const)(
           store.setState({
             access: { ...required(old.access), ownerUserId: "different" },
           });
+          break;
+        case "grant":
+          store.setState({ accessVerdictEpoch: old.connectionEpoch - 1 });
+          break;
+        case "mismatch":
+          store.setState({ poolChatIdentityMismatch: true });
           break;
         case "epoch":
           store.setState({

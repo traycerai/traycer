@@ -5,7 +5,7 @@ import {
 } from "./chat-return-cutoff-support";
 import { it, expect } from "vitest";
 import { chatHarness, CHAT_ARTIFACT, EPIC_ID } from "./chat-tile-test-support";
-import { act, screen } from "@testing-library/react";
+import { act, screen, fireEvent } from "@testing-library/react";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 installCutoff();
 it.each(["updating", "not-owner"] as const)(
@@ -55,3 +55,59 @@ it("cannot retain with no evidence the primary wrote to this endpoint", async ()
   await chat.expire();
   chat.released();
 });
+
+it.each(["at expiry", "after retention"])(
+  "applies ordinary access on refusal and restoration %s",
+  async (order) => {
+    const chat = await openReturningChat();
+    await chat.content("Recovered", true);
+    const change = {
+      kind: "accessPublicationChanged" as const,
+      hasBinaryPayload: false as const,
+      epicId: EPIC_ID,
+      chatId: CHAT_ARTIFACT.id,
+      chatRole: { kind: "bot" as const },
+      publication: { kind: "published" as const },
+    };
+    const refuse = () =>
+      chat.owner.onAccessPublicationChanged({
+        ...change,
+        accessVerdict: { kind: "refused", code: "not-owner" },
+      });
+    const allow = () =>
+      chat.owner.onAccessPublicationChanged({
+        ...change,
+        accessVerdict: { kind: "allowed" },
+      });
+    if (order === "at expiry") {
+      act(() => {
+        chat.time.mockReturnValue(chat.deadline);
+        chat.authority.advance(60000);
+        refuse();
+      });
+      await advanceLegendListTime(0);
+      expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+      expect(chat.entry()?.demand).toBe(2);
+      act(allow);
+      await advanceLegendListTime(0);
+      expect(chat.entry()?.session === chat.handle).toBe(true);
+      expect(chat.entry()?.demand).toBe(2);
+      expect(screen.getByTestId("composer-editor").textContent).toContain(
+        "kept words",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      expect(chatHarness.sent.filter((f) => f.kind === "send")).toHaveLength(1);
+    } else {
+      await chat.expire();
+      chat.check();
+      act(() => {
+        refuse();
+        allow();
+      });
+      await advanceLegendListTime(0);
+      expect(chat.entry()?.demand).toBe(1);
+      expect(chatHarness.sent).toHaveLength(0);
+    }
+    expect(chatHarness.streamCreations()).toBe(order === "at expiry" ? 1 : 2);
+  },
+);

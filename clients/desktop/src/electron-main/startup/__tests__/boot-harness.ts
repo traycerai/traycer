@@ -37,7 +37,6 @@ const shell = vi.hoisted(() => ({
   quitRequests: 0,
   connectorAttemptRegistrations: 0,
   installing: false,
-  closeWindowsBeforeUpdateQuit: false,
   relocationMoves: 0,
   quitStayedOpen: 0,
   // Native dialogs: answered at once with `dialogResponse`, or held open until
@@ -55,7 +54,6 @@ const shell = vi.hoisted(() => ({
   // window's guests down.
   nativeTabWindows: new Set<string>(),
   captureStarted: 0,
-  captureHeld: null as Promise<void> | null,
   // What a quit that goes ahead does to the world, in the order it does it: a
   // presence verdict written for the host, a stop asked of the host, the
   // "Remember" policy saved, the service definition refreshed, the soundtrack
@@ -350,8 +348,7 @@ vi.mock("../../host/host-auto-update", () => ({
   LAUNCH_HOST_UPDATE_TIMEOUT_MS: 1000,
   QUIT_HOST_UPDATE_TIMEOUT_MS: 1000,
 }));
-vi.mock("../../host/host-removal-state", async (original) => ({
-  ...(await original<typeof import("../../host/host-removal-state")>()),
+vi.mock("../../host/host-removal-state", () => ({
   isHostRemovedByUser: () => Promise.resolve(false),
 }));
 // `quitAndInstall` is the updater's edge into Electron: it raises the install
@@ -370,11 +367,6 @@ vi.mock("../../app/updater", async () => {
     setAllowPrereleaseUpdates: () => Promise.resolve({}),
     installDownloadedUpdate: () => {
       shell.installing = true;
-      if (shell.closeWindowsBeforeUpdateQuit) {
-        for (const window of [...bootWindows()]) {
-          if (!window.isDestroyed()) window.close();
-        }
-      }
       app.quit();
       return {};
     },
@@ -545,7 +537,7 @@ vi.mock("../../ipc/browser-view-ipc", () => ({
         shell.nativeTabWindows.has(windowId),
       closeNativeSessionsForWindow: () => {
         shell.captureStarted += 1;
-        return shell.captureHeld ?? Promise.resolve();
+        return Promise.resolve();
       },
     },
     sessions: {
@@ -658,14 +650,6 @@ export const WORDS: UnsyncedEditsSnapshotEntry = {
   epicId: "epic-words",
   title: "Words no server has confirmed",
   queueSize: 3,
-  isDirty: true,
-  unsyncable: false,
-};
-
-export const OTHER_WORDS: UnsyncedEditsSnapshotEntry = {
-  epicId: "epic-other",
-  title: "Other unconfirmed words",
-  queueSize: 1,
   isDirty: true,
   unsyncable: false,
 };
@@ -812,7 +796,7 @@ export async function writeDraft(
  * past the default 5 s. A wait polls for its condition until the case's own
  * budget runs out, never against a shorter clock of its own.
  */
-export const BOOT_CASE_BUDGET_MS = 30_000;
+const BOOT_CASE_BUDGET_MS = 30_000;
 export const UNTIL_SETTLED = { timeout: BOOT_CASE_BUDGET_MS - 5_000 } as const;
 
 /** What the person ends up with once the quit has been decided. */
@@ -847,7 +831,6 @@ export function useBootHarness(): void {
     shell.connectorAttemptRegistrations = 0;
     shell.quitStayedOpen = 0;
     shell.installing = false;
-    shell.closeWindowsBeforeUpdateQuit = false;
     shell.relocationMoves = 0;
     shell.dialogResponse = 0;
     shell.dialogDeferred = false;
@@ -857,7 +840,6 @@ export function useBootHarness(): void {
     shell.hostRunning = false;
     shell.nativeTabWindows.clear();
     shell.captureStarted = 0;
-    shell.captureHeld = null;
     shell.verdicts.length = 0;
     shell.stopRequests.length = 0;
     shell.modeWrites.length = 0;

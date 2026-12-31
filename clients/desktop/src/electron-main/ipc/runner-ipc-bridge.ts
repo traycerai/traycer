@@ -868,10 +868,6 @@ export class RunnerIpcBridge {
   beginMarkedDraftMove: BeginMarkedDraftMove | null = null;
   private pendingLandingReturns: PendingLandingReturnMain | null = null;
 
-  captureDeregistration?: (
-    hostId: string,
-    bearer: string,
-  ) => (() => void) | undefined;
   pinHostAbsentFromCompleteFleet: (hostId: string) => boolean = () => false;
   /** The selection authority's current snapshot; `null` before it exists. */
   selectionSnapshot: () => SelectionAuthoritySnapshot | null = () => null;

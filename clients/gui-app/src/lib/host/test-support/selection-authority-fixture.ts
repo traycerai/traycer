@@ -46,8 +46,9 @@ export interface SelectionAuthorityFixture {
   readonly publishRegistry: (
     registryHostIds: readonly string[] | null,
   ) => SelectionAuthoritySnapshot;
-  readonly removeLocalRegistration: () => SelectionAuthoritySnapshot;
-  readonly reattach: (delivery: "selection-first" | "snapshot") => void;
+  readonly reattach: (
+    delivery: "selection-first" | "snapshot" | "settled",
+  ) => void;
   readonly openPool: () => SelectionAuthoritySnapshot;
   readonly connectOtherWindowFirst: (hostId: string) => void;
   readonly connectComputer: (hostId: string) => SelectionAuthoritySnapshot;
@@ -97,10 +98,11 @@ export function publishTestSelectionAuthority(
 
 function deliverSelection(
   snapshot: SelectionAuthoritySnapshot,
-  delivery: "snapshot" | "selection-first",
+  delivery: "snapshot" | "selection-first" | "settled",
 ): SelectionAuthoritySnapshot {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
+    ...(delivery === "settled" ? { settledAttachment: Symbol() } : {}),
     targetHostId: snapshot.targetHostId,
     effectiveHostId: snapshot.effectiveHostId,
     servingPeer: snapshot.servingPeer,
@@ -284,19 +286,8 @@ export function mountTestSelectionAuthority(
     reattach: (delivery) => {
       if (delivery === "snapshot")
         useSelectionAuthorityStore.getState().reset();
-      else deliverSelection(engine.snapshot(), "selection-first");
+      else deliverSelection(engine.snapshot(), delivery);
       publish();
-    },
-    removeLocalRegistration: () => {
-      const { localHostId, hosts } = fleet.snapshot();
-      if (localHostId === null) throw new Error("Expected a local host");
-      // Removal can be confirmed while the last complete list still includes it.
-      fleet.publishSnapshot(0, localHostId, hosts, {
-        complete: true,
-        hostIds: [localHostId],
-        localContinuityBlocked: true,
-      });
-      return publish();
     },
     publishRegistry: (registryHostIds) => {
       const { localHostId, hosts } = fleet.snapshot();

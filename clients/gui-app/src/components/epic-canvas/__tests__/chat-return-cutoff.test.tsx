@@ -48,3 +48,14 @@ it("a host denial after expiry still controls Send", async () => {
   expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
   expect(chatHarness.sent).toHaveLength(0);
 });
+
+it("a read-only publication cannot keep a continued reader writable", async () => {
+  const chat = await openReturningChat();
+  await chat.content("Recovered", true);
+  await chat.expire();
+  chat.check();
+  chat.snapshot("Read only", false);
+  chat.released();
+  expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+  expect(chatHarness.sent).toHaveLength(0);
+});

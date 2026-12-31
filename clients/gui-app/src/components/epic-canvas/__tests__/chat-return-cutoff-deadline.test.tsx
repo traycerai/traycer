@@ -1,6 +1,7 @@
 import { it, expect } from "vitest";
 import { act } from "@testing-library/react";
 import { installCutoff, openReturningChat } from "./chat-return-cutoff-support";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   chatHarness,
   HOST_ID,
@@ -40,4 +41,25 @@ it("a ready sibling and a late snapshot cannot rescue a shown writer", async () 
   });
   chat.released();
   expect(chatHarness.streamCreations()).toBe(count);
+});
+
+it("cannot reuse a recovery that was withdrawn before expiry", async () => {
+  const chat = await openReturningChat();
+  await chat.content("Recovered", true);
+  act(() => {
+    const fresh = mountTestSelectionAuthority({
+      hosts: chat.authority.fleetComputers(),
+      readyComputers: [HOST_ID],
+      localHostId: HOST_ID,
+      accountId: "owner-1",
+      authenticatedSessions: true,
+    });
+    expect(fresh.snapshot().editorRecoveries ?? []).toHaveLength(0);
+    const restored = chat.authority.advance(0);
+    expect(restored.editorRecoveries).toContainEqual(
+      expect.objectContaining({ hostId: HOST_ID, deadline: chat.deadline }),
+    );
+  });
+  await chat.expire();
+  chat.released();
 });

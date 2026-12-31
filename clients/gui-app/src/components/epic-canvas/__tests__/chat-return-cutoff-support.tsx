@@ -95,16 +95,20 @@ export async function localEndpoint() {
   });
   onTestFinished(() => service.dispose());
   let pid = 1;
-  const replace = () =>
+  const publish = (websocketUrl: string) =>
     runnerHost.setLocalHost({
       hostId: HOST_ID,
-      pid: ++pid,
+      pid,
       version: "2.0.0",
-      websocketUrl: MOCK_HOST_ENTRY.websocketUrl,
+      websocketUrl,
       availability: "available",
       displayName: "local",
       systemHostName: "local",
     });
+  const replace = () => {
+    pid += 1;
+    publish(MOCK_HOST_ENTRY.websocketUrl);
+  };
   replace();
   await service.start();
   vi.spyOn(runtime, "getHostBindingSnapshot").mockReturnValue({
@@ -115,9 +119,15 @@ export async function localEndpoint() {
     configurable: true,
   });
   service.onChange(publishPoolDirectoryChange);
-  return { replace, service };
+  return { replace, service, publish };
 }
 
+export async function openUninterruptedLocalChat() {
+  await localEndpoint();
+  installWire(true);
+  directoryListTestState.entries = [MOCK_HOST_ENTRY];
+  return openChatOnComputer(true, "local", true, "owner-1");
+}
 export function openReturningChat() {
   return startReturn(true);
 }
@@ -128,7 +138,7 @@ export function openWithoutWriteReport() {
 
 async function startReturn(reportWrites: boolean) {
   let failed = false;
-  const { replace, service } = await localEndpoint();
+  const { replace, service, publish } = await localEndpoint();
   const reconnect = installWire(reportWrites);
   vi.spyOn(MOCK_HOST_DIRECTORY, "hasFailedDiscovery").mockImplementation(
     () => failed,
@@ -188,6 +198,7 @@ async function startReturn(reportWrites: boolean) {
   return {
     ...opened,
     service,
+    publish,
     owner,
     entry,
     handle,
