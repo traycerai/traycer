@@ -189,7 +189,9 @@ vi.mock("@/hooks/host/use-host-query", () => ({
     const listing = mocks.listAllForHost();
     return {
       ...listing,
-      dataUpdatedAt: listing.data === undefined ? 0 : 1,
+      // Every list here is asked for after the window opened.
+      dataUpdatedAt: listing.data === undefined ? 0 : Infinity,
+      refetch: () => Promise.resolve(),
       isPending: !listing.isSuccess && listing.error === null,
     };
   },

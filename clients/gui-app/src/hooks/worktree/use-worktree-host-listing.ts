@@ -71,6 +71,8 @@ export interface WorktreeHostListing {
   /** When the host last answered, including an empty successful listing. */
   readonly dataUpdatedAt: number;
   readonly error: Error | null;
+  /** Asks the host now. Settles without throwing; {@link error} tells. */
+  readonly refetch: () => Promise<unknown>;
 }
 
 /**
@@ -126,5 +128,6 @@ export function useWorktreeHostListingForClient(
     isFetching: query.isFetching,
     dataUpdatedAt: query.dataUpdatedAt,
     error: query.error instanceof Error ? query.error : null,
+    refetch: query.refetch,
   };
 }

@@ -1,4 +1,12 @@
-import { useCallback, useId, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { TriangleAlert } from "lucide-react";
 import type {
   RepoBranchPrefixState,
@@ -14,7 +22,11 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { rowsByRequestedPath } from "@/lib/worktree/worktree-path-match";
 import { worktreeListByWorkspacePathsParams } from "@/hooks/worktree/use-worktree-list-by-workspace-paths-query";
-import { useWorktreeHostListingForClient } from "@/hooks/worktree/use-worktree-host-listing";
+import {
+  useWorktreeHostListingForClient,
+  type WorktreeHostListing,
+} from "@/hooks/worktree/use-worktree-host-listing";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { useWorktreeSetRepoScriptsFor } from "@/hooks/worktree/use-worktree-set-repo-scripts-mutation";
 import { ScriptsReviewDialog } from "@/components/workspaces/scripts-review-dialog";
 import { type RepoScriptsSeed } from "@/components/workspaces/repo-scripts-form";
@@ -638,6 +650,37 @@ function rowAtPath<Row extends { readonly worktreePath: string }>(
   return rowsByRequestedPath([path], rows).get(path)?.[0];
 }
 
+/**
+ * Both lists can be older than a scripts file: nobody tells the app about one
+ * that another program wrote. Asks again once the window opens. An untouched
+ * form follows the answer, so only a row whose old answer had no scripts has to
+ * wait for it.
+ */
+function useAskAgain<Row extends { readonly scripts: RepoScriptsSeed | null }>(
+  client: WorktreeScriptsContext["hostClient"],
+  { kind }: ResolvedScriptsTarget,
+  { dataUpdatedAt, isFetching, refetch }: WorktreeHostListing,
+  row: Row | undefined,
+): { readonly row: Row | undefined; readonly asking: boolean } {
+  const queryClient = useQueryClient();
+  const hostId = client?.getActiveHostId() ?? null;
+  const [openedAt] = useState(() => Date.now());
+  const [asked, setAsked] = useState(false);
+  useEffect(() => {
+    if (kind === "existing-worktree") {
+      void refetch().then(() => setAsked(true));
+    } else if (kind === "local") {
+      const method = "worktree.listByWorkspacePaths";
+      void queryClient.invalidateQueries({
+        queryKey: hostQueryKeys.methodScope(hostId, method),
+      });
+    }
+  }, [hostId, kind, queryClient, refetch]);
+  return row?.scripts === null && dataUpdatedAt < openedAt
+    ? { row: undefined, asking: !asked || isFetching }
+    : { row, asking: false };
+}
+
 function useExistingScripts(
   client: WorktreeScriptsContext["hostClient"],
   resolved: ResolvedScriptsTarget,
@@ -667,8 +710,9 @@ function useExistingScripts(
       ? gitRow.worktreePath
       : null;
   const picked = usePickedScripts(client, pickedPath);
-  const own = managed ?? picked.row;
-  const loading = hostWorktrees.isPending || picked.loading;
+  const { row, asking } = useAskAgain(client, resolved, hostWorktrees, managed);
+  const own = row ?? picked.row;
+  const loading = hostWorktrees.isPending || picked.loading || asking;
   const scripts = useLastWorktreeScripts(existingPath, own?.scripts);
   const pending = existingPath !== null && scripts === undefined;
   return {
