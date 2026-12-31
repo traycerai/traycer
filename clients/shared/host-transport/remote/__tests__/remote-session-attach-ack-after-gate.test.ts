@@ -1426,7 +1426,8 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     signIn(provider, USER_B, "token-b");
     await step(QUEUED_FOR_MS);
     holders[0].fireClose(1006, "released");
-    await untilOpenFrameOrDroppedLeg();
+    await advanceUntil(() => hostDialGate.stats().queued === 0, 5_000);
+    expect(relay.legs).toHaveLength(0);
 
     expect(relay.openBearers).toEqual([]);
     expect(relay.openAuthz).toEqual([]);

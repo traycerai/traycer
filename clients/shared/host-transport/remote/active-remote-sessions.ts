@@ -1,3 +1,7 @@
+import {
+  observeHostRegistrations,
+  type RemoteContext,
+} from "./remote-registration";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import {
   HostRequestAbortedError,
@@ -23,7 +27,7 @@ import {
   RemoteDialDemand,
   type RemoteDialInterest,
 } from "./remote-dial-demand";
-import type { IRemoteSession } from "./remote-session";
+import type { IRemoteSession, RemoteSessionOptions } from "./remote-session";
 import { createInertStreamSession } from "../ws-stream-client";
 
 /**
@@ -63,6 +67,7 @@ import { createInertStreamSession } from "../ws-stream-client";
  * the new key).
  */
 export interface RemoteSessionIdentity {
+  readonly context?: RemoteContext;
   readonly hostId: string;
   readonly userId: string;
   readonly hostPublicKey: string;
@@ -243,10 +248,11 @@ interface CacheEntry {
    * forward itself, since nothing sweeps again after it is released.
    */
   superseded: boolean;
-  /** The cache displaced this local entry only for a generation change.
-   * Admission checks that the same host process still owns the socket. */
-  localGenerationOnly: boolean;
-  keyRetired: boolean;
+  /** Why an existing attachment may outlive cache supersession. Neither
+   * case authorizes a new dial, a borrow or a cache hit. */
+  heldOnly: "local-generation" | "relay-route" | null;
+  /** A valid reply from the registration that served it survives a restore. */
+  retirement: "replacement" | "refusal" | null;
   /**
    * Tears down this entry's readiness wiring (its `onClosed` and
    * `subscribeAvailabilityRecovered` subscriptions). Held per entry because
@@ -362,6 +368,16 @@ export function remoteSessionCacheKey(identity: RemoteSessionIdentity): string {
     identity.authEpoch,
     identity.openAuth,
     identity.localGeneration,
+    ...(identity.context
+      ? [
+          JSON.stringify([
+            identity.context.registry,
+            identity.context.registrationRevision,
+            identity.context.owner?.kind,
+            identity.context.owner?.id,
+          ]),
+        ]
+      : []),
   ].join(KEY_SEPARATOR);
 }
 
@@ -394,6 +410,72 @@ export interface RemoteSessionAcquirePolicy {
   readonly proactiveWakeEligible: boolean;
 }
 
+type RemoteKeys = Pick<
+  RemoteSessionIdentity,
+  "hostId" | "userId" | "hostPublicKey" | "hostPqPublicKey" | "context"
+>;
+
+function sameRegistrationScope(
+  first: RemoteContext | undefined,
+  second: RemoteContext | undefined,
+): boolean {
+  return (
+    first === second ||
+    (first !== undefined &&
+      second !== undefined &&
+      first.authority === second.authority &&
+      first.store === second.store &&
+      first.registry === second.registry &&
+      first.owner?.kind === second.owner?.kind &&
+      first.owner?.id === second.owner?.id)
+  );
+}
+
+function mayStart(entry: CacheEntry, attached: boolean): boolean {
+  return (
+    (!entry.superseded || (attached && entry.heldOnly === "relay-route")) &&
+    entry.retirement === null &&
+    (entry.identity.context?.status() ?? "current") === "current"
+  );
+}
+
+function canAcquireRemoteIdentity(identity: RemoteKeys): boolean {
+  const { context, hostId, hostPublicKey, hostPqPublicKey } = identity;
+  return (
+    (context?.status() ?? "current") === "current" &&
+    (!!context?.authority ||
+      acceptHostPqKeyForPendingDial(hostId, hostPublicKey, hostPqPublicKey))
+  );
+}
+
+function mayDeliverReply(
+  entry: CacheEntry,
+  signal: AbortSignal | null | undefined,
+): boolean {
+  return (
+    !signal?.aborted &&
+    entry.retirement !== "refusal" &&
+    (entry.identity.context?.access() ?? true)
+  );
+}
+
+// The writer supplies the actual leg and checks that it is still attached.
+// A first K cannot buy another attachment or start a new exchange on this one.
+function mayServe(entry: CacheEntry): boolean {
+  if (entry.retirement !== null) return false;
+  const status = entry.identity.context?.status() ?? "current";
+  return (
+    status === "current" ||
+    (status === "first-k" &&
+      entry.session.isHostAttached() &&
+      suiteMatchesIdentity(entry))
+  );
+}
+
+function currentEntry(entry: CacheEntry): boolean {
+  return !entry.superseded && mayServe(entry);
+}
+
 function suiteMatchesIdentity(entry: CacheEntry): boolean {
   if (entry.identity.openAuth !== "session-grant-or-sign-in") return true;
   const suite = entry.session.noiseSuite();
@@ -408,8 +490,7 @@ function closeAfterLastReader(key: string, entry: CacheEntry): void {
   entry.disposeReadinessWiring();
   if (
     entry.identity.openAuth === "session-grant-or-sign-in" &&
-    !entry.keyRetired &&
-    !entry.superseded &&
+    currentEntry(entry) &&
     !entry.session.isClosed() &&
     entry.session.isHostAttached() &&
     suiteMatchesIdentity(entry) &&
@@ -434,54 +515,50 @@ export function acquireRemoteSession<
     dialDemand: RemoteDialInterest,
     mayFinishLocalWork: () => boolean,
     noteDial: () => void,
+    permit: NonNullable<
+      RemoteSessionOptions<RpcRegistry, StreamRegistry>["permit"]
+    >,
   ) => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IRemoteSession<RpcRegistry, StreamRegistry> & {
   readonly isIdentityCurrent: () => boolean;
 } {
   if (
     identity.openAuth === "session-grant-or-sign-in" &&
-    !acceptHostPqKeyForPendingDial(
-      identity.hostId,
-      identity.hostPublicKey,
-      identity.hostPqPublicKey,
-    )
+    !canAcquireRemoteIdentity(identity)
   ) {
     throw new UnusableRemoteIdentityError("remote host identity is unusable");
   }
   const key = remoteSessionCacheKey(identity);
   let entry = entriesByKey.get(key);
-  const wrongSuite =
-    entry !== undefined &&
-    entry.identity.openAuth === "session-grant-or-sign-in" &&
-    (entry.session.isReady() || entry.session.noiseSuite() !== null) &&
-    (firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null ||
-      !suiteMatchesIdentity(entry));
-  if (
-    entry !== undefined &&
-    (entry.superseded || entry.session.isClosed() || wrongSuite)
-  ) {
-    // Two states a NEW acquirer must never adopt:
-    //
-    // Closed: a terminally-closed session (a session-level fatal closes it in
-    // place, underneath every consumer - or while lingering with none) can
-    // never carry traffic again (`start()` no-ops once closed).
-    //
-    // Superseded: the sweep's verdict on this entry is sticky - it closes at
-    // its first free moment. Adopting it would extend its refCount, deferring
-    // that moment indefinitely and carrying new work on the very connection
-    // the verdict retired. This acquire is instead a fresh claim that the
-    // identity is CURRENT (the same acquirer-is-newest premise the sweep
-    // itself rests on - e.g. the host's key rotated back, or a retired
-    // context's acquire was already refused upstream by the bearer gate), so
-    // it gets a fresh session under a fresh entry.
-    //
-    // Either way: evict. The displaced entry's remaining views release
-    // against the entry captured at THEIR acquire time, closing it when the
-    // last one lets go (see `release`), so a late release can never touch
-    // the successor's refCount, and the evicted entry's still-pending linger
-    // timer (if any) finds itself superseded and does nothing.
-    if (wrongSuite) {
-      retireEntries([[key, entry]]);
+  // Closing an entry can synchronously install a different one under this
+  // key. Every candidate must pass the same checks before we retain it.
+  while (entry !== undefined) {
+    const wrongAuthority = !sameRegistrationScope(
+      entry.identity.context,
+      identity.context,
+    );
+    const wrongSuite =
+      entry.identity.openAuth === "session-grant-or-sign-in" &&
+      (entry.session.isReady() || entry.session.noiseSuite() !== null) &&
+      ((!identity.context?.authority &&
+        firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null) ||
+        !suiteMatchesIdentity(entry));
+    if (
+      !entry.superseded &&
+      !entry.session.isClosed() &&
+      !wrongSuite &&
+      !wrongAuthority &&
+      mayStart(entry, false)
+    )
+      break;
+
+    // Displaced views release against their captured entry, so a late
+    // release cannot decrement the successor's count.
+    if (wrongSuite || wrongAuthority || !mayServe(entry)) {
+      retireEntries(
+        [[key, entry]],
+        wrongSuite || wrongAuthority ? "refusal" : "replacement",
+      );
     } else {
       if (entry.lingerTimer !== null) clearTimeout(entry.lingerTimer);
       if (
@@ -500,29 +577,47 @@ export function acquireRemoteSession<
     entry = entriesByKey.get(key);
     notifyReadinessChanged();
   }
+  if (identity.context && identity.context.status() !== "current")
+    throw new UnusableRemoteIdentityError("remote host identity is unusable");
   const fresh = entry === undefined;
   if (entry === undefined) {
-    // `identityCurrent` is the supersession mark alone: a held superseded
-    // entry stays open until its release, or until its renewal is withheld,
-    // but must dial nothing more, while a current entry keeps dialing through
-    // its keep-warm linger.
+    // Only a current entry can dial, even during its keep-warm linger.
     const dialDemand = new RemoteDialDemand();
     const session = createSession(
-      () => entry !== undefined && !entry.superseded && entry.refCount > 0,
-      () => entry !== undefined && !entry.superseded,
+      () => entry !== undefined && currentEntry(entry) && entry.refCount > 0,
+      () => entry !== undefined && currentEntry(entry),
       dialDemand,
       () =>
         entry !== undefined &&
         entry.refCount > 0 &&
         entry.identity.openAuth === "local-host" &&
         !entry.proactiveWakeEligible &&
-        !entry.keyRetired &&
-        (!entry.superseded || entry.localGenerationOnly),
+        entry.retirement === null &&
+        (!entry.superseded || entry.heldOnly === "local-generation"),
       () => {
-        if (!entry || entry.superseded || entry.keyRetired) return;
+        if (!entry || !currentEntry(entry)) return;
         entry.beganDial = true;
         // Re-admission after waiting for a permit need not change refCount.
         notifyReadinessChanged();
+      },
+      ({ kind, attached }) => {
+        if (!entry || !entry.identity.context) return false;
+        if (entry.session.noiseSuite() !== null && !suiteMatchesIdentity(entry))
+          return false;
+        const existing =
+          attached &&
+          (kind === "continuation" ||
+            kind === "maintenance" ||
+            kind === "reauth");
+        if (existing) {
+          if (kind !== "reauth" && entry.heldOnly === "relay-route")
+            return mayServe(entry);
+          return currentEntry(entry);
+        }
+        return mayStart(
+          entry,
+          attached && (kind === "request" || kind === "subscribe"),
+        );
       },
     );
     const created: CacheEntry = {
@@ -543,8 +638,8 @@ export function acquireRemoteSession<
       borrowCount: 0,
       lingerTimer: null,
       superseded: false,
-      localGenerationOnly: false,
-      keyRetired: false,
+      heldOnly: null,
+      retirement: null,
       disposeReadinessWiring: () => undefined,
     };
     // This session's two readiness edges, wired ONCE per entry rather than
@@ -553,13 +648,16 @@ export function acquireRemoteSession<
     // terminal close. Wired BEFORE the sweep below, whose `close()` calls
     // fire listeners synchronously - an entry that could be closed before it
     // was wired would never report its own death.
-    const offRecovered = session.subscribeAvailabilityRecovered(() => {
-      if (session.isReady() && !suiteMatchesIdentity(created)) {
-        retireEntries([[key, created]]);
-        return;
-      }
-      notifyReadinessChanged();
-    });
+    const readinessChanged = () => {
+      if (created.retirement !== null) return;
+      if (session.isReady() && !suiteMatchesIdentity(created))
+        retireEntries([[key, created]], "refusal");
+      else if (!mayServe(created))
+        retireEntries([[key, created]], "replacement");
+      else notifyReadinessChanged();
+    };
+    const offRecovered =
+      session.subscribeAvailabilityRecovered(readinessChanged);
     const offClosed = session.onClosed(notifyReadinessChanged);
     // The DOWN edge, and the reason this trio is not a pair. Both wirings
     // above point UP - a session becoming ready, and a session dying - so a
@@ -574,9 +672,7 @@ export function acquireRemoteSession<
     // asking again. A poll-to-event migration has to enumerate transitions in
     // BOTH directions, and nothing in the diff will tell you which one was
     // dropped.
-    const offReadinessLost = session.subscribeReadinessLost(
-      notifyReadinessChanged,
-    );
+    const offReadinessLost = session.subscribeReadinessLost(readinessChanged);
     created.disposeReadinessWiring = () => {
       offRecovered();
       offClosed();
@@ -590,6 +686,8 @@ export function acquireRemoteSession<
     // live, never-closable socket. The sweep already excludes `currentKey`,
     // so it never closes the entry it is sweeping on behalf of.
     entriesByKey.set(key, entry);
+    if (identity.context?.authority)
+      watchWithdrawal(identity.context.authority.signal);
   }
   if (entry.lingerTimer !== null) {
     // Warm hit: the entry was lingering at refCount 0. Adopting it cancels
@@ -623,7 +721,9 @@ export function acquireRemoteSession<
     // or retired later reaches its holder as any held session's
     // supersession or close.
     closeSupersededIdentities(identity, key);
-    if (entry.superseded) entry.session.close();
+    if (entry.superseded && entry.retirement === null) entry.session.close();
+    else if (!entry.superseded && !mayServe(entry))
+      retireEntries([[key, entry]], "replacement");
   }
 
   // Sound: a given cache key is only ever populated - and read back - by
@@ -633,6 +733,16 @@ export function acquireRemoteSession<
   const session = entry.session as IRemoteSession<RpcRegistry, StreamRegistry>;
 
   let released = false;
+  const canDispatch = () =>
+    entry.identity.context ? !released && currentEntry(entry) : mayServe(entry);
+  const holderCurrent = () =>
+    entry.heldOnly === "relay-route"
+      ? !released && mayServe(entry)
+      : canDispatch();
+  const canStart = () =>
+    entry.identity.context
+      ? !released && mayStart(entry, session.isHostAttached())
+      : canDispatch();
   let pendingCalls = 0;
   const dropView = (): void => {
     // Always the CAPTURED entry's refCount, never a key-string relookup: if a
@@ -642,7 +752,7 @@ export function acquireRemoteSession<
     const backgroundOnly = entry.dialDemand.read() !== "interactive";
     releaseDemand();
     entry.refCount -= 1;
-    if (entry.refCount > 0) {
+    if (entry.refCount > 0 || entry.retirement !== null) {
       return;
     }
     if (entriesByKey.get(key) !== entry) {
@@ -719,17 +829,17 @@ export function acquireRemoteSession<
   return {
     // A cache hit skips createSession, but its holder needs the same
     // supersession signal as the owner that created the carrier.
-    isIdentityCurrent: () => !released && !entry.superseded,
+    isIdentityCurrent: () => !released && currentEntry(entry),
     start: () => {
-      if (!entry.keyRetired) session.start();
+      if (canDispatch()) session.start();
     },
     isClosed: () => session.isClosed(),
     isReady: () =>
-      !entry.keyRetired && suiteMatchesIdentity(entry) && session.isReady(),
+      holderCurrent() && suiteMatchesIdentity(entry) && session.isReady(),
     // Unlike readiness, silence gates a forced redial. A released or
     // superseded holder has no standing to command the shared session.
     isSilentFor: (ms) =>
-      released || entry.superseded || session.isClosed()
+      released || !currentEntry(entry) || session.isClosed()
         ? false
         : session.isSilentFor(ms),
     terminalFatal: () => session.terminalFatal(),
@@ -744,7 +854,7 @@ export function acquireRemoteSession<
       replayMustBeKeyed,
       versionSelection,
     ) => {
-      if (released || entry.keyRetired) {
+      if (released || !canStart()) {
         if (abortSignal?.aborted) {
           throw new HostRequestAbortedError({
             message: "Remote unary was aborted before it was sent",
@@ -778,7 +888,7 @@ export function acquireRemoteSession<
           replayMustBeKeyed,
           versionSelection,
         );
-        if (entry.keyRetired) {
+        if (!mayDeliverReply(entry, abortSignal)) {
           const error = new HostTransportFailureError({
             code: "RPC_ERROR",
             message: "Remote session is closed",
@@ -796,15 +906,15 @@ export function acquireRemoteSession<
       }
     },
     subscribe: (method, params) =>
-      entry.keyRetired
+      !canStart()
         ? createInertStreamSession("unknown")
         : session.subscribe(method, params),
     subscribeAtVersion: (method, schemaVersion, params) =>
-      entry.keyRetired
+      !canStart()
         ? createInertStreamSession("unknown")
         : session.subscribeAtVersion(method, schemaVersion, params),
     subscribeWithParamsProvider: (method, paramsProvider) =>
-      entry.keyRetired
+      !canStart()
         ? createInertStreamSession("unknown")
         : session.subscribeWithParamsProvider(method, paramsProvider),
     subscribeWithParamsProviderAtVersion: (
@@ -812,7 +922,7 @@ export function acquireRemoteSession<
       schemaVersion,
       paramsProvider,
     ) =>
-      entry.keyRetired
+      !canStart()
         ? createInertStreamSession("unknown")
         : session.subscribeWithParamsProviderAtVersion(
             method,
@@ -820,15 +930,17 @@ export function acquireRemoteSession<
             paramsProvider,
           ),
     notifyBearerRotated: () => {
-      if (!entry.keyRetired) session.notifyBearerRotated();
+      if (canDispatch()) session.notifyBearerRotated();
     },
     pushHostCredentialProvision: (credential, mayWrite) =>
-      entry.keyRetired
+      !canDispatch()
         ? Promise.resolve(false)
-        : (session.pushHostCredentialProvision?.(credential, mayWrite) ??
-          Promise.resolve(false)),
+        : (session.pushHostCredentialProvision?.(
+            credential,
+            () => canDispatch() && mayWrite(),
+          ) ?? Promise.resolve(false)),
     notifyCloudVerdictChanged: () => {
-      if (!entry.keyRetired) session.notifyCloudVerdictChanged();
+      if (canDispatch()) session.notifyCloudVerdictChanged();
     },
     wake: (reason, probe) => {
       // Only a LIVE reference may accelerate a session. A view whose `close()`
@@ -839,7 +951,7 @@ export function acquireRemoteSession<
       // is worse: its key embeds a public key, relay URL or auth epoch the
       // world has moved off, so it can never re-handshake or re-mint, and
       // hurrying it only spends grants against a retired identity.
-      if (released || entry.superseded || session.isClosed()) {
+      if (released || !currentEntry(entry) || session.isClosed()) {
         return;
       }
       session.wake(reason, probe);
@@ -848,14 +960,14 @@ export function acquireRemoteSession<
       // Same ownership guard as `wake`, for the same reasons - a forced
       // redial is strictly MORE session activity than an accelerated one, so
       // a stale reference may command it even less.
-      if (released || entry.superseded || session.isClosed()) {
+      if (released || !currentEntry(entry) || session.isClosed()) {
         return;
       }
       session.forceReconnect(reason);
     },
     redialIfWaiting: (reason) => {
       // Same ownership guard as `wake`.
-      if (released || entry.superseded || session.isClosed()) {
+      if (released || !currentEntry(entry) || session.isClosed()) {
         return;
       }
       session.redialIfWaiting(reason);
@@ -865,7 +977,7 @@ export function acquireRemoteSession<
       session.subscribeAvailabilityRecovered(listener),
     subscribeReadinessLost: (listener) =>
       session.subscribeReadinessLost(listener),
-    isHostAttached: () => session.isHostAttached(),
+    isHostAttached: () => holderCurrent() && session.isHostAttached(),
     subscribeHostAttached: (listener) =>
       session.subscribeHostAttached(listener),
     getMethodSupport: (method) => session.getMethodSupport(method),
@@ -873,7 +985,7 @@ export function acquireRemoteSession<
     getMethodUpgradeGuidance: (method) =>
       session.getMethodUpgradeGuidance?.(method) ?? null,
     getReadyPoolStreamHandshake: () =>
-      released || entry.superseded || !suiteMatchesIdentity(entry)
+      released || !mayStart(entry, false) || !suiteMatchesIdentity(entry)
         ? null
         : (session.getReadyPoolStreamHandshake?.() ?? null),
     subscribeMethodSupport: (listener) =>
@@ -923,22 +1035,31 @@ function closeSupersededIdentities(
   identity: RemoteSessionIdentity,
   currentKey: string,
 ): void {
-  const snapshot = [...entriesByKey];
+  // Independent directories can name the same host. Keep their connections
+  // separate both on a cache hit and when superseding an old route.
+  const registry = identity.context?.registry;
+  const snapshot = [...entriesByKey].filter(([key, entry]) => {
+    if (key === currentKey || entry.identity.hostId !== identity.hostId)
+      return false;
+    const other = entry.identity.context?.registry;
+    return registry === undefined || other === undefined || registry === other;
+  });
   // Until this host's first stored-K read settles, no K offered under its S
   // has been compared with the store, so none of them retires or supersedes
   // another: the K that settles retires the losers (the key-signal observer).
   const keysAwaitRead =
+    !identity.context?.authority &&
     identity.openAuth === "session-grant-or-sign-in" &&
     firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null;
-  const keyChanges = snapshot.filter(([key, entry]) => {
+  const keyChanges = snapshot.filter(([, entry]) => {
     const suite = entry.session.noiseSuite();
     return (
+      !identity.context?.authority &&
+      !entry.identity.context?.authority &&
       !keysAwaitRead &&
-      key !== currentKey &&
       identity.hostPqPublicKey !== null &&
       identity.openAuth === "session-grant-or-sign-in" &&
       entry.identity.openAuth === "session-grant-or-sign-in" &&
-      entry.identity.hostId === identity.hostId &&
       sameHostStaticKey(
         identity.hostId,
         entry.identity.hostPublicKey,
@@ -954,6 +1075,35 @@ function closeSupersededIdentities(
             )))
     );
   });
+  const sameRemoteKeys = (entry: CacheEntry): boolean => {
+    const previous = entry.identity;
+    if (identity.context?.authority || previous.context?.authority)
+      return (
+        sameRegistrationScope(previous.context, identity.context) &&
+        mayServe(entry)
+      );
+    if (
+      keysAwaitRead &&
+      sameHostStaticKey(
+        identity.hostId,
+        previous.hostPublicKey,
+        identity.hostPublicKey,
+      )
+    )
+      return true;
+    return (
+      admittedHostKeyIdentity(
+        identity.hostId,
+        previous.hostPublicKey,
+        previous.hostPqPublicKey,
+      ) ===
+      admittedHostKeyIdentity(
+        identity.hostId,
+        identity.hostPublicKey,
+        identity.hostPqPublicKey,
+      )
+    );
+  };
   const sameAuthority = (entry: CacheEntry): boolean =>
     // Same user and auth context. For local hosts the process and
     // endpoint are checked separately below so an address-only change
@@ -981,42 +1131,37 @@ function closeSupersededIdentities(
     // alone; see `keysAwaitRead`.
     entry.identity.userId === identity.userId &&
     (identity.openAuth !== "session-grant-or-sign-in" ||
-      admittedHostKeyIdentity(
-        identity.hostId,
-        entry.identity.hostPublicKey,
-        entry.identity.hostPqPublicKey,
-      ) ===
-        admittedHostKeyIdentity(
-          identity.hostId,
-          identity.hostPublicKey,
-          identity.hostPqPublicKey,
-        ) ||
-      (keysAwaitRead &&
-        entry.identity.openAuth === "session-grant-or-sign-in" &&
-        sameHostStaticKey(
-          identity.hostId,
-          entry.identity.hostPublicKey,
-          identity.hostPublicKey,
-        ))) &&
-    entry.identity.relayAttachUrl === identity.relayAttachUrl &&
+      sameRemoteKeys(entry)) &&
     entry.identity.authEpoch === identity.authEpoch &&
     entry.identity.openAuth === identity.openAuth;
   const parallelToAcquirer = (entry: CacheEntry): boolean =>
+    entry.identity.relayAttachUrl === identity.relayAttachUrl &&
     sameAuthority(entry) &&
     entry.identity.localGeneration === identity.localGeneration;
   const superseded = snapshot.filter(
     ([key, entry]) =>
-      key !== currentKey &&
-      // A different host: an independent session, and not ours to judge.
-      entry.identity.hostId === identity.hostId &&
       !keyChanges.some(([changed]) => changed === key) &&
       !parallelToAcquirer(entry),
   );
   for (const [, entry] of superseded) {
-    entry.localGenerationOnly =
-      (!entry.superseded || entry.localGenerationOnly) &&
-      identity.openAuth === "local-host" &&
-      sameAuthority(entry);
+    // A sibling's route preference bars renewal, but the holder can still
+    // use its admitted attachment under its own registration and access.
+    if (!entry.superseded || entry.heldOnly !== null) {
+      entry.heldOnly = null;
+      if (sameAuthority(entry)) {
+        if (
+          identity.openAuth === "local-host" &&
+          entry.identity.relayAttachUrl === identity.relayAttachUrl
+        )
+          entry.heldOnly = "local-generation";
+        else if (
+          identity.openAuth === "session-grant-or-sign-in" &&
+          entry.identity.relayAttachUrl !== identity.relayAttachUrl &&
+          sameRegistrationScope(entry.identity.context, identity.context)
+        )
+          entry.heldOnly = "relay-route";
+      }
+    }
     entry.superseded = true;
   }
   // A held pool session keeps its legs until its release: it parks on no
@@ -1036,7 +1181,7 @@ function closeSupersededIdentities(
     if (entry.refCount > 0 && entry.identity.openAuth !== "pool-bearer")
       entry.session.withdrawUnadmittedLeg?.();
   }
-  retireEntries(keyChanges);
+  retireEntries(keyChanges, "refusal");
   for (const [key, entry] of superseded) {
     if (entriesByKey.get(key) !== entry) continue;
     // The MARK alone changes this host's answer: a superseded entry stops
@@ -1087,11 +1232,14 @@ function withdrawQueuedLegs(batch: ReadonlyArray<[string, CacheEntry]>): void {
   }
 }
 
-function retireEntries(retired: Array<[string, CacheEntry]>): void {
+function retireEntries(
+  retired: Array<[string, CacheEntry]>,
+  reason: "refusal" | "replacement",
+): void {
   for (const [key, entry] of retired) {
     displacedEntries.delete(entry);
     entry.superseded = true;
-    entry.keyRetired = true;
+    entry.retirement = reason;
     if (entry.lingerTimer !== null) clearTimeout(entry.lingerTimer);
     entry.lingerTimer = null;
     if (entriesByKey.get(key) === entry) entriesByKey.delete(key);
@@ -1110,14 +1258,51 @@ function retireEntries(retired: Array<[string, CacheEntry]>): void {
   if (retired.length > 0) notifyReadinessChanged();
 }
 
-// A K this process now holds retires every session for that `(hostId, S)`
-// built without it, keyless or on another K; a conflict retires them all.
-// Held views are closed too: none of them may dial again.
+// One abort listener per authority, including any displaced entries that
+// have already dropped their readiness wiring.
+const watchedAuthorities = new WeakSet<AbortSignal>();
+function watchWithdrawal(signal: AbortSignal): void {
+  if (watchedAuthorities.has(signal)) return;
+  watchedAuthorities.add(signal);
+  signal.addEventListener(
+    "abort",
+    () => {
+      retireEntries(
+        retirableEntries().filter(
+          ([, entry]) => entry.identity.context?.authority?.signal === signal,
+        ),
+        "refusal",
+      );
+    },
+    { once: true },
+  );
+}
+
+observeHostRegistrations((store, registry, hostIds) => {
+  const changed = new Set(hostIds);
+  retireEntries(
+    retirableEntries().filter(([, entry]) => {
+      const { context, hostId } = entry.identity;
+      return (
+        context?.store === store &&
+        context.registry === registry &&
+        changed.has(hostId) &&
+        !mayServe(entry)
+      );
+    }),
+    "replacement",
+  );
+  notifyReadinessChanged();
+});
+
+// Unsequenced signals still fence legacy sessions. Only committed directory
+// history can replace a numbered registration.
 observeHostPqKeySignals((signal) => {
   retireEntries(
     retirableEntries().filter(
       ([, entry]) =>
         entry.identity.openAuth === "session-grant-or-sign-in" &&
+        !entry.identity.context?.authority &&
         entry.identity.hostId === signal.hostId &&
         sameHostStaticKey(
           signal.hostId,
@@ -1127,6 +1312,7 @@ observeHostPqKeySignals((signal) => {
         (signal.kind === "conflict" ||
           entry.identity.hostPqPublicKey !== signal.pqPublicKey),
     ),
+    "refusal",
   );
 });
 
@@ -1140,10 +1326,7 @@ observeHostPqKeySignals((signal) => {
  */
 export function retireAllRemoteSessions(): void {
   const retired = retirableEntries();
-  withdrawQueuedLegs(retired);
-  for (const [key, entry] of retired) {
-    retireEntry(key, entry);
-  }
+  retireEntries(retired, "refusal");
 }
 
 /**
@@ -1158,10 +1341,7 @@ export function retireRemoteSessionsOnVerdictLoss(): void {
   const retired = retirableEntries().filter(
     ([, entry]) => entry.identity.openAuth !== "local-host",
   );
-  withdrawQueuedLegs(retired);
-  for (const [key, entry] of retired) {
-    retireEntry(key, entry);
-  }
+  retireEntries(retired, "refusal");
 }
 
 /**
@@ -1184,34 +1364,8 @@ export function retireRemoteSessionsExcept(
   const retired = retirableEntries().filter(
     ([, entry]) => userId === null || entry.identity.userId !== userId,
   );
-  withdrawQueuedLegs(retired);
-  for (const [key, entry] of retired) {
-    retireEntry(key, entry);
-  }
+  retireEntries(retired, "refusal");
   return retired.map(([, entry]) => entry.identity.hostId);
-}
-
-function retireEntry(key: string, entry: CacheEntry): void {
-  // Marked as well as closed. The per-consumer view captured THIS entry
-  // object, and its `wake()` guard reads `entry.superseded` - so the mark is
-  // what refuses an accelerated redial from a holder that has not noticed
-  // the close yet.
-  entry.superseded = true;
-  entry.localGenerationOnly = false;
-  if (entry.lingerTimer !== null) {
-    clearTimeout(entry.lingerTimer);
-    entry.lingerTimer = null;
-  }
-  // Delete BEFORE closing, exactly as `closeSupersededIdentities` does:
-  // `close()` fires `onClosed` listeners synchronously, and a listener that
-  // re-enters `acquireRemoteSession` for this key must take a clean miss
-  // rather than adopt the corpse this loop is in the middle of retiring. A
-  // displaced entry's key already names its successor, which stays.
-  if (entriesByKey.get(key) === entry) entriesByKey.delete(key);
-  displacedEntries.delete(entry);
-  entry.disposeReadinessWiring();
-  entry.session.close();
-  notifyReadinessChanged();
 }
 
 /**
@@ -1261,7 +1415,7 @@ export function wakeHeldRemoteSessions(
     if (
       entry.identity.openAuth === "local-host" ||
       entry.refCount <= 0 ||
-      entry.superseded ||
+      !currentEntry(entry) ||
       entry.session.isClosed() ||
       !entry.proactiveWakeEligible
     ) {
@@ -1293,7 +1447,7 @@ export function redialRemoteSessionsFor(hostId: string, reason: string): void {
     if (
       entry.identity.openAuth === "local-host" ||
       entry.identity.hostId !== hostId ||
-      entry.superseded ||
+      !currentEntry(entry) ||
       entry.session.isClosed() ||
       !entry.proactiveWakeEligible
     ) {
@@ -1336,7 +1490,7 @@ export function liveRemoteSessionHostIds(
         ? entry.identity.openAuth !== "local-host"
         : entry.identity.openAuth === "session-grant-or-sign-in") &&
       entry.identity.userId === userId &&
-      !entry.superseded
+      currentEntry(entry)
     )
       hostIds.add(entry.identity.hostId);
   }
@@ -1353,7 +1507,7 @@ export function hasOpenRemoteSession(hostId: string, userId: string): boolean {
       entry.identity.openAuth !== "local-host" &&
       entry.identity.hostId === hostId &&
       entry.identity.userId === userId &&
-      !entry.superseded &&
+      currentEntry(entry) &&
       !entry.session.isClosed()
     ) {
       return true;
@@ -1365,7 +1519,7 @@ export function hasOpenRemoteSession(hostId: string, userId: string): boolean {
 function isReadyRemoteEntry(entry: CacheEntry): boolean {
   return (
     entry.identity.openAuth !== "local-host" &&
-    !entry.superseded &&
+    currentEntry(entry) &&
     suiteMatchesIdentity(entry) &&
     entry.session.isReady()
   );
@@ -1385,8 +1539,7 @@ export function waitingRemoteSessionHostIds(
       identity.authEpoch === authEpoch &&
       entry.refCount > 0 &&
       entry.beganDial &&
-      !entry.superseded &&
-      !entry.keyRetired &&
+      currentEntry(entry) &&
       entry.dialDemand.read() !== "waiting" &&
       !session.isClosed() &&
       !session.isReady()
@@ -1447,7 +1600,7 @@ export function readyRemoteSessionServes(
       entry.identity.openAuth !== "local-host" &&
       entry.identity.hostId === hostId &&
       entry.identity.userId === userId &&
-      !entry.superseded &&
+      currentEntry(entry) &&
       suiteMatchesIdentity(entry) &&
       entry.session.isReady() &&
       methods.every(
@@ -1597,26 +1750,13 @@ export function tryAcquireReadyRemoteSession<
       // renders `unknown` — never failure, and never a stale value presented as
       // live. That is the same contract the doc comment above already relies on
       // for a borrowed entry that dies underneath its borrower.
-      if (entry.superseded) {
+      if (!mayStart(entry, false) || !suiteMatchesIdentity(entry)) {
         return Promise.reject(
           new Error("borrowed remote session identity was superseded"),
         );
       }
-      // The check above is a SNAPSHOT, and on its own it only narrows the
-      // window rather than closing it. Sign-out, an auth-epoch change, or a
-      // host-key/relay rotation can supersede this entry while the unary is
-      // already in flight; the pre-send check has passed by then, so the
-      // retired session's response comes back and
-      // `readUpdateStatusOverBorrowedSession` timestamps it as a fresh current
-      // observation — the stale-value-presented-as-live outcome the pre-send
-      // arm exists to prevent, arriving through the one path it cannot see.
-      //
-      // Recheck the CAPTURED entry on resolution, never a key relookup, for the
-      // same reason `release` captures it: a successor may already occupy the
-      // key, and this response's identity is the one it was sent under.
-      // Refusing matches the pre-send arm exactly — the caller is a status
-      // poll, so a refused read renders `unknown`, never failure and never a
-      // retired value shown as live.
+      // Recheck the captured entry on resolution. A registration replacement
+      // alone does not invalidate a reply to work that already went out.
       return session
         .sendUnary(
           method,
@@ -1633,7 +1773,7 @@ export function tryAcquireReadyRemoteSession<
           null,
         )
         .then((result) => {
-          if (entry.superseded) {
+          if (!mayDeliverReply(entry, abortSignal)) {
             throw new Error("borrowed remote session identity was superseded");
           }
           return result;
@@ -1702,7 +1842,7 @@ function findBorrowableEntry(hostId: string): CacheEntry | null {
       // subscriptions and rejecting its pending calls because a status poll
       // happened to pick it. Observation must never spend a one-shot's life.
       entry.identity.authRecovery === "revalidate" &&
-      !entry.superseded &&
+      mayStart(entry, false) &&
       entry.lingerTimer === null &&
       entry.refCount > 0 &&
       !entry.session.isClosed() &&
