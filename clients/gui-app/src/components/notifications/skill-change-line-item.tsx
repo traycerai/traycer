@@ -11,16 +11,11 @@ import {
 import { useHeadingFocusOnRemoval } from "./use-heading-focus-on-removal";
 
 /**
- * One environment's changed-without-approval line, as one of Recent
- * activity's rows: drawn as an unread notification is, in the same words as
- * the line. Only changes after the person's seen moment make a line, so it is
- * always unread, and reading it removes it: pressing it opens the skill it
- * names, or that environment's History tab for several, and its tick only
- * reads the changes the line counts. Removed while it holds focus, it hands
- * focus to the center's heading.
- *
- * As on a notification's row, the row itself is where Up and Down land, so
- * they step on from its tick too, and Enter on it opens the line.
+ * A line contains changes since the person's last read in this environment.
+ * Its tick advances the shared seen time through the newest change on the
+ * line, so the line disappears unless newer changes arrive. Open a single
+ * available skill directly, or History for several or one no longer shared.
+ * Move focus to the center heading if the focused line disappears.
  */
 export function SkillChangeLineItem(props: {
   readonly line: SkillChangeLine;

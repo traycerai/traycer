@@ -258,8 +258,7 @@ const EMPTY_WORKSPACE_SUMMARIES: ReadonlyArray<WorktreeWorkspaceSummaryV15> =
  * `worktree.listByWorkspacePaths` returns the authoritative disk metadata. Git
  * details are inferred from the entry; the row shows a loading affordance
  * (`metadataPending`) while the real query is in flight, so this guess is never
- * presented as disk truth. (Moved here from the deleted `merge-owner-workspaces`
- * — the picker no longer merges an epic-wide base set.)
+ * presented as disk truth.
  *
  * `presence: "present"` with `resolvedAt: null` matches the wire rule for an
  * unverifiable path: keep the pending affordance, never invent an absence.
@@ -441,11 +440,8 @@ function HomeSurface(props: HomeSurfaceProps) {
  * under `stagingKey`; the launch/send handler reads them back from the same
  * key.
  *
- * Two host scopes, and the name is now historical: `fixed` addresses a
- * caller-supplied host with an inert picker, and what used to be the "active"
- * scope is the composer's window-keyed SURFACE PIN, which
- * resolves to `pin ?? newBotHost` and follows that rule only until the user
- * names one. Neither scope writes the app-wide selection any more.
+ * A fixed host disables picking. A selected scope owns its choice. The
+ * composer resolves its pin without changing app selection.
  */
 type ActiveHostWorkspaceControlsProps = {
   readonly stagingKey: WorktreeStagingKey;
@@ -592,9 +588,7 @@ export function ActiveHostWorkspaceControls(
       props.hostScope.onSelect(hostId);
       return;
     }
-    // Writes THIS surface's pin and nothing else. Before the redesign this called
-    // `binding.directory.selectById(hostId)` - moving the whole app to place
-    // one chat, which is the defect the surface-pin model exists to end.
+    // Pin the host for this surface without changing the app-wide host.
     // Restore the target host's remembered workspace BEFORE publishing the
     // new pin. That makes the host gesture atomic at the submit boundary and,
     // unlike an effect keyed by `resolvedHostId`, does not overwrite another
@@ -949,13 +943,8 @@ function HomeWorkspaceRows(props: {
   readonly resolvedFolders: ReadonlyArray<ResolvedFolder>;
   readonly activeHostClient: HostClient<HostRpcRegistry> | null;
   /**
-   * Passed separately from the client. The original reason no longer holds:
-   * `HostClient.bind()` rebound in place, so the active-scope client was ONE
-   * object for the app's lifetime and a memo keyed on it alone would pin the
-   * first host's answer. P4.2 deleted that - the app-wide client is now a
-   * requester rebuilt when the effective host changes, so it does move. The
-   * id stays an explicit input because it is also non-null in states where
-   * the client is null. See `rowsIntentKey`.
+   * Pass the host id separately for `rowsIntentKey` because the id may be known
+   * before a client is available.
    */
   readonly activeHostId: string | null;
   /** Display label for the selected host — used in absent-path row copy. */
@@ -1111,11 +1100,8 @@ function HomeWorkspaceRows(props: {
   const rowsResting = props.restingMode === "rows";
   const canRefreshSummaries = summariesRefresh.canRefresh;
   const refreshSummaries = summariesRefresh.refresh;
-  // Keyed on the REACTIVE host id, not on `activeHostClient.getActiveHostId()`.
-  // The active-scope client rebinds in place, so its identity survives a host
-  // swap: a memo keyed on the client would keep returning the previous host's
-  // key, and this surface - which unmounts on close and has no Refresh button
-  // of its own - would spend its one intent edge on the host the user just left.
+  // Use the reactive host id so switching hosts refreshes rows even without a
+  // remount. This surface has no Refresh button.
   // `JSON.stringify`, not a space-joined string: folder paths routinely contain
   // spaces, and joining on one loses the boundaries - `["/a b", "/c"]` and
   // `["/a", "/b c"]` collapse to the same key, so moving between those two
@@ -1954,13 +1940,6 @@ function isRowMetadataPending(
   return metadataPending || resolvedAt === null;
 }
 
-/**
- * Hover preview of every linked folder, themed like the standard tooltip:
- * `repo · branch` over the full path (left-truncated so the tail stays
- * readable), with a copy-path button to the right of the path. The path is
- * where the chat actually runs — the adopted worktree for worktree mode, the
- * folder for local — not the source folder.
- */
 function unresolvedWorkspaceRunItem(input: {
   readonly path: string;
   readonly name: string;
@@ -2632,9 +2611,8 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     ],
   );
 
-  // Free functions (not useCallback) matching HEAD: they close over render
-  // locals and are only invoked from event handlers / item onLocate, never
-  // listed as memo deps that would thrash the items array.
+  // Only use these closures in event handlers. Including them in memo
+  // dependencies would rebuild the items array on every render.
   const addFoldersToOwnerBinding = async (): Promise<boolean> => {
     const lifetime = captureAccountWriteLifetime();
     const result = await folderActions.pickAndPrepareFolders(false);

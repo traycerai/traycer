@@ -333,9 +333,7 @@ function ProfileScopedSectionMessages(props: {
 }
 
 /**
- * Settings > Providers profile-scoped section (multi-profile UX overhaul):
- * the old `ProviderProfilesSection` (list of rows) and the provider's
- * usage-limits card merge into one section. Any provider-reported profile
+ * Combine profile controls and limits. Any provider-reported profile
  * count above zero is headed by the same `ProfileDropdown` the picker uses,
  * even when there is only the terminal/default profile, so the page does not
  * switch visual languages after the first managed profile is added.
@@ -408,8 +406,7 @@ export function ProviderProfileScopedSection(
   const addProfileDisabled = !canAddProfile;
   const { signInUnavailableHint, cliSetupNeeded, managementHeldReason } =
     profileControlsHold(state, isSelectedHostLocal);
-  // `TooltipWrapper` degrades to a passthrough Slot for both `null` and
-  // `undefined` labels; `null` here is just the plainer of the two spellings.
+  // A null label makes TooltipWrapper pass through its child.
   const addProfileDisabledReason = addProfileDisabled
     ? signInUnavailableHint
     : null;
@@ -600,7 +597,6 @@ export function ProviderProfileScopedSection(
   );
 }
 
-/** The selected profile's usage, held with the other profile controls. */
 function SelectedProfileUsage(props: {
   readonly state: ProviderCliState;
   readonly profile: ProviderProfile;
@@ -632,9 +628,7 @@ function SelectedProfileUsage(props: {
 }
 
 /**
- * The selected profile's row under the dropdown. Identity, status and plan
- * wrap with Sign in and Manage profile. The terminal login uses this same
- * row. Details is not on this row.
+ * The terminal login shares the selected profile row.
  *
  * On a computer that offers sign-ins by itself, the Terminal login's own row
  * (one the environment does not have yet) carries `Sign in to use everywhere`

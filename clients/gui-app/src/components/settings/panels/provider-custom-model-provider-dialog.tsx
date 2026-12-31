@@ -78,11 +78,8 @@ function useRelockAgainstCatalog(args: {
  * rules while inventing the surface around them is not a mirror: the point is
  * that a user who knows one app can use the other without relearning it.
  *
- * EDIT is ours, not theirs. Upstream has no edit mode at all: you re-declare a
- * provider with the same id, which their exists-check permits only while it is
- * disabled. Ours opens the form on the current values with the id locked, which
- * is strictly more capable and is the only way to repair a hand-broken
- * declaration.
+ * Upstream re-declares only disabled providers. Here, edit opens the
+ * current values with a locked id to repair broken declarations.
  *
  * The submit path is a PROP rather than a mutation hook of its own. The tab
  * owns which host and provider this is for and already holds the invalidation
@@ -302,10 +299,7 @@ export function ProviderCustomModelProviderDialog(props: {
                   ? // The stored secret is never read back, so an edit cannot
                     // show it - and neither can one field show several env
                     // fallbacks. Untouched keeps whatever is there; typing
-                    // replaces it. CLEARING is the third state and it is real
-                    // now, so the copy has to name it rather than promise that
-                    // an empty field is always harmless: a restored
-                    // `{env:VAR}` the user deletes is a deletion.
+                    // replaces it. Clearing a restored {env:VAR} removes it.
                     "Optional. Untouched keeps the saved key and env fallbacks; clearing a restored {env:VAR} removes it."
                   : "Optional. Leave empty if you manage auth via headers."
               }
@@ -322,8 +316,6 @@ export function ProviderCustomModelProviderDialog(props: {
                   setDraft((current) => ({
                     ...current,
                     apiKey: event.target.value,
-                    // From here the field REPLACES whatever the row arrived
-                    // with; until now it was only proposing to.
                     apiKeyEdited: true,
                   }));
                 }}
@@ -481,7 +473,7 @@ export function ProviderCustomModelProviderDialog(props: {
  * and an invalid one also sets `aria-invalid`. Without that the error is a
  * paragraph that happens to sit nearby: sighted users infer the association
  * from proximity, and a screen reader gets the label and the box with nothing
- * saying why it was rejected. `RowField` already did this; this one did not.
+ * saying why it was rejected.
  */
 function Field(props: {
   readonly id: string;
@@ -552,8 +544,6 @@ function RowSection(props: {
 }
 
 /**
- * One two-column row with a trailing remove.
- *
  * Column labels are rendered for assistive tech only - upstream hides them too
  * (`hideLabel`), because a header repeated down every row is noise once the
  * placeholders have said the same thing.
@@ -628,12 +618,8 @@ function EditorRow(props: {
 }
 
 /**
- * One column of a row editor, with its error ANNOUNCED rather than merely
- * adjacent - the same association {@link Field} makes, for the same reason.
- *
- * These rows repeat, so an unassociated "Required" is worse here than in the
- * fields above: a screen reader hears the column label and the value, and the
- * complaint belongs to whichever of the six nearby boxes the reader guesses.
+ * Associate each error with its input so screen readers can identify
+ * which repeated field is required.
  */
 function RowField(props: {
   readonly id: string;

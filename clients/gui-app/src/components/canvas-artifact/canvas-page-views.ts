@@ -14,10 +14,6 @@ const LANDING_ZOOM = 0.6;
  */
 const LANDING_SPOT = { x: 60, y: 150 };
 
-/**
- * Where the view of a page lands: its first board at the landing spot, or the
- * canvas origin there when the page has no board.
- */
 function canvasLandingView(firstBoard: CanvasBoard | undefined): Viewport {
   const origin =
     firstBoard === undefined ? { x: 0, y: 0 } : boardFrame(firstBoard);
@@ -56,20 +52,14 @@ function sameView(a: Viewport, b: Viewport): boolean {
 }
 
 /**
- * The view each page of an open canvas keeps. A page lands on its first board
- * when it is shown, and keeps landing afresh each time it is shown until the
- * person moves the view there; from then on it opens where they left it.
- * Nothing here outlives the editor, so reopening the canvas starts over.
- *
- * The view counts as moved once it differs from where the landing put it.
- * Pans, zooms, Fit and jumps to a board all count; the landing itself, and
- * React Flow reporting back the view it was given, do not.
+ * Until a deliberate move, land on the first board each time a page
+ * opens. React Flow echoing an unchanged view does not count. Restore
+ * moved views only for the lifetime of this editor.
  */
 export class CanvasPageViews {
   /** The views the person left on pages they had moved. */
   private readonly left = new Map<string, Viewport>();
   private landing: Landing;
-  /** The view the canvas opens with. */
   readonly opening: Viewport;
 
   constructor(page: string, boards: PageBoards) {
@@ -98,10 +88,8 @@ export class CanvasPageViews {
   }
 
   /**
-   * The page shown changed with nobody choosing one: the layout's pages
-   * arrived after the canvas opened, or the page shown was removed. The view
-   * stays, and belongs to the page now shown. A page the person chose that
-   * the layout has yet to list is still theirs.
+   * Keep the view when layout changes switch pages automatically. Preserve
+   * a chosen page even if the layout has yet to list it.
    */
   follow(page: string, chosenPage: string | null): void {
     if (this.landing.page === page || this.landing.page === chosenPage) return;
@@ -109,9 +97,8 @@ export class CanvasPageViews {
   }
 
   /**
-   * The one move the view makes by itself: a page that was empty when it
-   * landed lands on its first board when one arrives, if the view is still
-   * where the landing put it. Either way it happens at most once.
+   * On the first board's arrival, land once if the empty page's view
+   * still matches its initial position and zoom.
    */
   boardArrived(
     page: string,

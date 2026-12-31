@@ -107,7 +107,6 @@ function CancelAttempt(props: {
   );
 }
 
-/** Reopen the approval page directly, with other recovery options in the menu. */
 export function TroubleMenu(props: {
   readonly view: ReturnView;
   readonly look: AttemptLook;
@@ -188,7 +187,6 @@ interface AttemptActionsProps {
   readonly onCopyRequest: (() => void) | null;
 }
 
-/** What can be done about an open attempt now. */
 export function AttemptActions(props: AttemptActionsProps): ReactNode {
   const phase = attemptPhase(props.view);
   // Opening has only Cancel; keeping it outside the fragment lets focus move
@@ -209,7 +207,6 @@ export function AttemptActions(props: AttemptActionsProps): ReactNode {
   );
 }
 
-/** The ways on where the browser did not open. */
 function BrowserFailedWays(props: {
   readonly view: ReturnView;
   readonly look: AttemptLook;
@@ -475,7 +472,6 @@ interface AttemptProps {
   readonly bots: ConnectorBots;
 }
 
-/** "1 bot" on an attempt's row, and the list it opens. */
 function useAttemptBots({ bots, catalogueId }: AttemptProps): {
   readonly button: ReactNode;
   readonly list: ReactNode;
@@ -504,7 +500,6 @@ function useAttemptBots({ bots, catalogueId }: AttemptProps): {
   };
 }
 
-/** A connector's row while it is being connected. */
 export function ConnectorAttempt(
   props: AttemptProps & { readonly onCopyRequest: (() => void) | null },
 ): ReactNode {
@@ -581,7 +576,6 @@ export function FailureActions({
   );
 }
 
-/** The message as its row shows it, where it does. */
 export function FailureNote({ failure }: FailureProps): ReactNode {
   const note = failure?.note ?? null;
   return note === null ? null : (
@@ -591,7 +585,6 @@ export function FailureNote({ failure }: FailureProps): ReactNode {
   );
 }
 
-/** A connector's row after connecting it failed. */
 export function ConnectorAttemptFailed(props: AttemptProps): ReactNode {
   const { view, title, catalogueId } = props;
   const environment = useKnownConfigurationName();

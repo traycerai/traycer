@@ -115,7 +115,6 @@ import {
   type VoiceRefusal,
 } from "@/stores/voice/voice-session-store";
 
-/** What the person on a call can be waiting for. */
 type CallWait = "reply" | "chat" | "card";
 
 /**
@@ -153,13 +152,8 @@ interface Attempt {
 }
 
 /**
- * Why an attempt failed before it started:
- * - `credits`: the account cannot pay for a session.
- * - `voice-unavailable`: a renewal's voice is no longer offered.
- * - `voice-unconfirmed`: the answer did not confirm the voice asked for.
- * - `session-changed`: the call's account is no longer the one signed in,
- *   whatever the cause; nothing more of the call is sent or used.
- * - `unavailable`: anything else.
+ * A missing renewal voice differs from an unconfirmed selection. If the
+ * call loses its sign-in, stop using or sending its data.
  */
 type AttemptFailure =
   | "credits"
@@ -168,7 +162,6 @@ type AttemptFailure =
   | "voice-unconfirmed"
   | "session-changed";
 
-/** Says that `voice` speaks this call in place of the `replaced` one, if any. */
 function noteReplacedVoice(replaced: string | null, voice: string): void {
   if (replaced === null) return;
   useVoiceSessionStore
@@ -209,7 +202,6 @@ function stopPlayer(player: HTMLAudioElement): void {
   player.srcObject = null;
 }
 
-/** The account signed in now; `null` signed out. */
 function signedInAccount(): string | null {
   return useAuthStore.getState().contextMetadata?.userId ?? null;
 }
@@ -231,13 +223,9 @@ function signInLossReason(callAccount: string | null): VoiceEndReason {
  * once, app-wide; a message box's Call and call bar reach it through the
  * store's `driver`.
  *
- * A call is in one open chat, a bot's or a thread's. Each thing the person
- * says, closed by the voice's acknowledgement (one of the lines the mint
- * names), is one message sent into it, verbatim, and each reply the bot
- * addresses to the person there is given to the voice to say
- * (`createCallConversation`). A card the chat raises is read aloud, and what
- * the person says while it waits on them is held to it first
- * (`createCallCards`). Nothing else runs here.
+ * For a chat call, each voice acknowledgement closes a verbatim message.
+ * Read replies addressed to the person and any cards aloud. A pending card
+ * gets the person's words before the chat does.
  *
  * Ending is a terminal latch, whatever the reason: the microphone stops
  * first, then the vendor's close and the end route, asynchronously; the
@@ -536,7 +524,6 @@ export function CallController(): ReactNode {
     [],
   );
 
-  /** Words began or stopped waiting for a chat that is away. */
   const followAway = useCallback(
     (away: boolean): void => {
       followWait("chat", away);
@@ -554,7 +541,6 @@ export function CallController(): ReactNode {
     [followWait],
   );
 
-  /** Looks whether anything the person said waits for a chat that is away. */
   const lookForAway = useCallback((): void => {
     const chat = conversationRef.current;
     if (chat === null) return;
@@ -718,7 +704,6 @@ export function CallController(): ReactNode {
   /** From a dial until its first engine goes live: nothing can end yet. */
   const firstOpeningRef = useRef(false);
 
-  /** What the shell's voice item shows for this window's live call. */
   const reportShellIndicator = useCallback(() => {
     const { muted } = useVoiceSessionStore.getState();
     void shellIndicatorAsync({ muted }).catch((error: unknown) => {
@@ -862,10 +847,8 @@ export function CallController(): ReactNode {
   }, [auth, speakerOf]);
 
   /**
-   * Everything local a call leaves: capture first, then playback, timers,
-   * the scheduler's items, the chat, and the sends still waiting (an end has
-   * sent them as its last words by then). Synchronous, so a page going away
-   * releases the microphone before it is gone.
+   * Release synchronously so the microphone stops before the page goes away.
+   * On a live call, run sendLastWords before this cleanup drops pending work.
    */
   const releaseLocal = useCallback(() => {
     landingChatRef.current = null;
@@ -893,8 +876,7 @@ export function CallController(): ReactNode {
     setShellVoiceLive(false);
   }, [clearTimers, followAway, followWait, releaseAudio, setShellVoiceLive]);
   /**
-   * A live call's end, here: the microphone stops, what the call left unsent
-   * goes, and then everything else is let go.
+   * Stop capture before sending last words and releasing the chat.
    */
   const finishLocal = useCallback(
     (reason: VoiceEndReason | null): void => {
@@ -906,7 +888,6 @@ export function CallController(): ReactNode {
     },
     [analytics, releaseAudio, releaseLocal, sendLastWords],
   );
-  /** The same, for a dial that never became a call. */
   const refuseLocal = useCallback(
     (refusal: VoiceRefusal) => {
       releaseLocal();
@@ -1011,10 +992,6 @@ export function CallController(): ReactNode {
     };
   }, [applyCapture, followAway, followWait, lookForAway, sayLine, sendToBot]);
 
-  /**
-   * Why a call whose session was lost ends: its sign-in session changing,
-   * when that is so, and else the connection it was running on.
-   */
   const lostSessionReason = useCallback(
     (authority: VoiceCallAuthority): VoiceEndReason =>
       auth.isVoiceCallAuthorityLive(authority)
@@ -1063,11 +1040,8 @@ export function CallController(): ReactNode {
         return result;
       };
       /**
-       * The attempt failed before it started: it is taken away and settled.
-       * The first opening never was a call, so nothing ended. A replacement
-       * is the live call ending, with the reason its mint gave or else the
-       * connection it was running on. Either way no other session is asked
-       * for: the attempt's id is ended and the call is over.
+       * A failed first dial is refused. A failed replacement ends a live
+       * call. Settle this attempt without requesting another session.
        */
       const failAttempt = (): false => {
         attemptRef.current = null;
@@ -1428,9 +1402,8 @@ export function CallController(): ReactNode {
   }, [remint, requestRemintWhenClear]);
 
   /**
-   * The availability read a call makes as it starts, under its own account:
-   * the voices it may ask for come from this answer, never a cached one. A
-   * read that throws is a failed read.
+   * Choose from a fresh availability read under the caller's account.
+   * A failed read cannot fall back to cached voices.
    */
   const readCallVoices = useCallback(
     async (
@@ -1452,12 +1425,8 @@ export function CallController(): ReactNode {
   );
 
   /**
-   * Settles what the call asks for its voice from its own availability read:
-   * the voice chosen on this device or the default one, or, on a connection
-   * that offers no choice, nothing, which the call says. The answer also
-   * refreshes the window's cached one. The refusal when the dial cannot go on:
-   * a read that failed, an account that changed while it was out, or a
-   * deployment that turned voice off (Call hides).
+   * Refresh the caller's cache and use the device choice or default.
+   * When selection is unavailable, warn that the voice may change.
    */
   const callVoiceRefusal = useCallback(
     (
@@ -1505,9 +1474,7 @@ export function CallController(): ReactNode {
   );
 
   /**
-   * Whether the dial goes on to its mint once its availability read is in:
-   * a dial ended or replaced meanwhile takes nothing from the answer, and
-   * one the answer cannot carry is refused with the reason, minting nothing.
+   * Ignore answers for superseded dials. Refuse before minting.
    */
   const beginCallVoice = useCallback(
     (
@@ -1880,7 +1847,6 @@ function landingChatReadiness(
     : "pending";
 }
 
-/** The called bot's name, as the call's own lines say it. */
 function calledName(): string {
   return useVoiceSessionStore.getState().callTitle ?? DEFAULT_CALLED_BOT;
 }
@@ -1900,7 +1866,6 @@ function watchCapture(stream: MediaStream, onLost: () => void): void {
   });
 }
 
-/** A `getUserMedia` refusal: the person (or the OS on their behalf) said no. */
 function isPermissionRefusal(error: unknown): boolean {
   return error instanceof DOMException && error.name === "NotAllowedError";
 }

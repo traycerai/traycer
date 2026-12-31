@@ -6,10 +6,8 @@
  * differently, a reader moving between them would have to re-learn it. One
  * component, one shape.
  *
- * BOTH ENDPOINTS ARE REACHABLE, and the affordance says WHICH KIND of
- * reachable. Two link species exist and they must not share one look - the
- * live pass proved that when they do, every link is read as the stronger one
- * and the weaker one reads as broken navigation:
+ * Distinguish scrolling from opening a tile so a plain open does not look
+ * like a failed jump.
  *
  * - a SCROLL link (plain underline-on-hover name) opens the agent's chat AND
  *   lands somewhere specific - a delivered message, a resolved "Sent message"

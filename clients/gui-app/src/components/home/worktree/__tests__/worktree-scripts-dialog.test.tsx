@@ -78,8 +78,7 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 vi.mock("@/hooks/worktree/use-worktree-set-repo-scripts-mutation", () => ({
   useWorktreeSetRepoScriptsFor: () => ({
     mutate: mocks.setRepoScriptsMutate,
-    // The dialog now drives its success state off `mutateAsync`'s promise; route
-    // it through the same spy so the per-target call assertions still hold.
+    // Share the spy so per-target assertions cover the async save too.
     mutateAsync: (variables: unknown) => {
       mocks.setRepoScriptsMutate(variables, undefined);
       return mocks.rejectSave.current
@@ -119,10 +118,6 @@ vi.mock("@/hooks/host/use-host-query", () => ({
       }>;
     };
   }) => {
-    // The source-branch preview rides `worktree.listByWorkspacePaths` v1.1 as a
-    // point-read (`scriptRefs: [{ workspacePath, ref }]` -> `scriptsAtRefs`).
-    // Adapt the single-ref `readScriptsAtRef` fixture into that response shape so
-    // the existing per-test fixtures keep working unchanged.
     if (opts.method === "worktree.listByWorkspacePaths") {
       // The preview is a pure point-read: it must list NO workspaces (empty
       // `workspacePaths`) and carry the scripts read on `scriptRefs`. Fail loudly
@@ -354,8 +349,6 @@ function setupDefaultField(): HTMLTextAreaElement {
 }
 
 function saveScriptsButton(): HTMLElement {
-  // One footer action for the whole dialog (independent of Branch naming's
-  // Apply): it persists scripts and branch-prefix changes together.
   return screen.getByRole("button", { name: "Save" });
 }
 

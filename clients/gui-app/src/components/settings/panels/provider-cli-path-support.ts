@@ -72,10 +72,6 @@ function versionAtLeast(
   );
 }
 
-/**
- * True when `hostId` has completed a handshake advertising every RPC floor in
- * `ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS`.
- */
 export function useAntigravityCliPickerSupport(hostId: string | null): boolean {
   const listVersion = useHostMethodSchemaVersion(
     hostId,
@@ -121,10 +117,6 @@ export function useAntigravityCliPickerSupport(hostId: string | null): boolean {
   );
 }
 
-/**
- * Why "Add custom path" is held for Antigravity on the current host, or null
- * when the `agy` CLI picker is active.
- */
 export function antigravityCliCustomPathHeldReason(input: {
   readonly hostSupportsCliPicker: boolean;
   readonly isServerPackTable: boolean;

@@ -143,10 +143,7 @@ export function useDiffClickToEdit(props: {
     if (propsRef.current.enabled) preloadDiffEditProviderSilently();
   }, []);
 
-  // Shared activation core: every activation path (a real line/token click,
-  // and `activateEmptyOrigin` for a file with no clickable lines at all)
-  // funnels through here, so there is exactly one place that starts an edit
-  // session - no separate save/session state for the empty-file case.
+  // Empty files and line clicks must share one edit session and save state.
   const activateWithCaret = useCallback((caret: DiffEditCaret): void => {
     const generation = generationRef.current + 1;
     generationRef.current = generation;

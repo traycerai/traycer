@@ -45,7 +45,6 @@ describe("fallbackReasonLabelFor", () => {
   });
 
   it("returns null for an unrecognised code rather than echoing it", () => {
-    // Falsification: make fallbackReasonLabelFor return the raw reason string as a fallback and THIS assertion must go red.
     expect(
       fallbackReasonLabelFor("something_this_build_has_never_heard_of"),
     ).toBeNull();
@@ -84,7 +83,6 @@ describe("queued message copy family", () => {
 
 describe("fallbackLowUsageClause", () => {
   it("says 'running low' for near_limit with no named family", () => {
-    // Falsification: swap the severity check so hard_limit renders "running low" and THIS assertion must go red.
     expect(
       fallbackLowUsageClause({
         accountName: "work-account",
@@ -95,7 +93,6 @@ describe("fallbackLowUsageClause", () => {
   });
 
   it("says 'reached its rate limit' for hard_limit with no named family", () => {
-    // Falsification: swap the severity check so near_limit renders "has reached its" and THIS assertion must go red.
     expect(
       fallbackLowUsageClause({
         accountName: "work-account",
@@ -106,7 +103,6 @@ describe("fallbackLowUsageClause", () => {
   });
 
   it("names a single family as the qualifier before 'usage'", () => {
-    // Falsification: drop the limitedFamilies qualifier from the near_limit branch and THIS assertion must go red.
     expect(
       fallbackLowUsageClause({
         accountName: "work-account",
@@ -117,7 +113,6 @@ describe("fallbackLowUsageClause", () => {
   });
 
   it("joins multiple families with ', ' before 'rate limit'", () => {
-    // Falsification: join limitedFamilies with " and " instead of ", " and THIS assertion must go red.
     expect(
       fallbackLowUsageClause({
         accountName: "work-account",

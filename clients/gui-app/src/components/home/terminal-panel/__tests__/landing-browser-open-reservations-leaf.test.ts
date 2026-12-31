@@ -64,19 +64,9 @@ function scanImports(source: string): StoreImports {
  * route. Statically, each module in it is evaluated before the test file and
  * keeps the real binding for anything that file later `vi.mock`s. Lazily, from
  * inside the hook, it is evaluated at teardown, where a suite's partial
- * `vi.mock` of any module in the graph throws for a missing export. Both
- * happened, one after the other, and neither failure named this store or the
- * suite that reset it - they surfaced as `use-landing-browser-reconciliation`
- * and `use-file-edit-session-recovery-race` failing on things neither file has
- * heard of. That is the cost of this guard silently ceasing to guard, and it is
- * why the cases below matter as much as the assertion.
- *
- * Read by TypeScript's own scanner rather than by a pattern of ours. The
- * hand-rolled regex this replaces saw ordinary imports, re-exports and
- * type-only imports, and was blind to a dynamic import written with a template
- * literal, either form written with a comment before the specifier, and
- * `require`. Each of those appended to the real source still measured as
- * `["react"]` - a guard that reads exactly like a clean file.
+ * `vi.mock` of any module in the graph can throw for a missing export. Use
+ * TypeScript to catch imports with intervening comments, require calls and
+ * computed specifiers including template literals.
  */
 describe("the landing browser reservation store is a leaf", () => {
   const source = readFileSync(STORE_PATH, "utf8");
@@ -88,10 +78,6 @@ describe("the landing browser reservation store is a leaf", () => {
     expect(scanned.computed).toBe(0);
   });
 
-  /**
-   * Every form measured against the REAL source, so each case is the redden
-   * this guard would produce rather than a statement that it would.
-   */
   it.each([
     ["ordinary static", 'import { y } from "some-module";'],
     ["side-effect only", 'import "some-module";'],

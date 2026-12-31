@@ -3,10 +3,7 @@
  * part in, interleaved chronologically - messages it sent AND received, and
  * notices about its threads.
  *
- * A PURE FILTER over the merged array (`sender OR receiver`), not a new
- * aggregation: the pair panel folds by pair because the canvas draws pairs, but
- * an agent's activity is just its slice of the same raw record, in the same
- * order.
+ * Select sender or receiver matches in merged order, without folding pairs.
  *
  * "ACTIVITY", NOT "everything it did". The log holds communications only - not
  * tool calls, not file edits, not reasoning, not shell commands.

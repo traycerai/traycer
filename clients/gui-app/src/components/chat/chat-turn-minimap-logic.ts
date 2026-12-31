@@ -21,12 +21,8 @@ import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 /**
  * Whether the turn minimap mounts at all.
  *
- * A hidden minimap unmounts on a desktop viewport, exactly as before the phone
- * tile bar existed - the rail is the only consumer there, so nothing is left
- * to publish an outline for. On a phone viewport it stays mounted and
- * suppresses only its own rail, because the tile bar's button reads the
- * outline it registers and that button deliberately ignores the region's
- * `shown` value.
+ * A hidden desktop rail can unmount. On phones the tile bar still reads
+ * the outline regardless of `shown`, so keep publishing it.
  *
  * A bot's channel and its threads mount it under the same rule: there the rail
  * lists the members' messages, the same human rows it lists in an agent chat.
@@ -754,56 +750,24 @@ export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
  *
  * ## Why this is not `useMemo(..., [rows])`
  *
- * `rows` is rebuilt on every streaming token - `transcriptListRows` is memoized
- * on `[transcriptWindow, messages]` and `messages` moves per token - so keying
- * on it ran a whole-transcript scan, a per-turn object allocation and a
- * per-turn preview compaction dozens of times a second. On a 20k-row chat that
- * is O(history) work on the hottest path in the app, inside the structure
- * introduced to make long chats cheap. It was harmless while the rail listed
- * only hydrated messages, because that set was bounded; teaching it to list
- * COLD turns is exactly what widened the scan to the whole history.
+ * Streaming replaces `rows` per token. Rescanning cold history on every
+ * token would make streaming cost grow with the entire transcript.
  *
  * ## What the answer actually depends on
  *
- * The `TranscriptWindow` object, and the ordinal-less tail. A block delta - the
- * per-token event - folds into `messages` alone and never touches the window
- * (`applyBufferedDeltas`), so the window's identity is stable across exactly
- * the churn this is avoiding, while every input that CAN change a rail entry
- * moves it:
+ * Each mounted view owns its cache, split by `senderFirst`. Legacy views
+ * key on `rows`. Windowed views key on the window and `deriveCacheKey`
+ * (fold state, row count and unplaced keys). Edits and range responses
+ * replace the window. A pinned todo can change the row count independently.
  *
- * - a row's label, and whether it is a human turn at all, comes from the
- *   skeleton entry for a cold row and from the model for a hydrated one - and a
- *   user row's body changes only by an edit, which arrives as an index
- *   `updated` and rebuilds the window;
- * - which ordinals a renderer policy withholds is decided by the models the
- *   spans hold, and those arrive in range responses, which rebuild the window;
- * - rows the index has not placed are an input the window does not version, so
- *   their keys are compared directly. They are bounded.
- *
- * Two inputs escape the window, not one, and the second is easy to miss
- * because it moves a row the window DOES version: a placed row can be dropped
- * from `rows` outright by the pinned-todo pass, which reads the live turn and
- * therefore moves per token. `deriveCacheKey` carries both, and the fold's
- * state. Which view projected the rows is not in the key: `cache` belongs to
- * one mounted rail, and a view switch mounts a new one.
- *
- * A third escapes it in a bot's channel and threads only: the sender a label
- * leads with is resolved from the bot's member directory as `messages` render,
- * so a name that resolves late re-labels a row the window still holds.
- * `sendersMoved` re-checks the hydrated items' senders on every hit.
- *
- * The legacy line has no window and no ordinals, so it keys on the `rows` array
- * itself - which is exactly the memo this replaced, and bounded there because
- * that line hydrates the whole transcript anyway.
+ * For windowed activity, apply `deriveCacheKey` to the source and check
+ * displayed row count, target count and opened state. `sendersMoved`
+ * rechecks hydrated senders on windowed hits for late member names.
  *
  * ## What a re-derive costs
  *
- * Each range answer makes a new window, and so can each version of a reply
- * while it streams, so a re-derive is frequent too. It walks the rows without
- * allocating and rebuilds only what moved, against the rail's
- * `ChatTurnMinimapTurnMemory`: a label when its turn's text or sender changed,
- * an item when its label or row span did, the array when an item did. A
- * window that changed one turn costs one label, not one per turn in the chat.
+ * `ChatTurnMinimapTurnMemory` reuses unchanged labels and items. Reuse the
+ * array if it contains the same item objects in the same order.
  *
  * `senderFirst` labels each item `<sender>: <preview>` (see
  * `chatTurnMinimapLabel`).

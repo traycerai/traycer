@@ -32,9 +32,6 @@ import {
 } from "./epic-sidebar-view-menu-shared";
 
 /**
- * Field and direction pickers for a panel's sort mode, plus a reset that only
- * appears once the mode is off its default.
- *
  * Every item preventDefaults its own select so the menu stays open: ordering is
  * a control the user re-aims (pick a field, then flip the direction), and a
  * menu that closed on the first pick would have to be reopened to finish the

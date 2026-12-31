@@ -601,9 +601,7 @@ function HostActivity(props: {
 }
 
 /**
- * What a held sandbox report says is running, in the card: kinds, this task's
- * titles, and sessions the busy count places in other tasks. A long list
- * wraps and scrolls. An empty report draws nothing.
+ * Names belong to this task. The remaining count covers other tasks.
  */
 function HostActivityLines(props: {
   readonly hostWide: string | null;

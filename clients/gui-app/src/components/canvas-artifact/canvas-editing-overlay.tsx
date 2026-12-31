@@ -63,7 +63,6 @@ function currentRetype(
     : null;
 }
 
-/** The field a request opens, or `null` where its text cannot be retyped. */
 function retypeField(
   request: RetypeRequest | null,
   selection: CanvasSelection | null,
@@ -92,7 +91,6 @@ function showsSourceText(field: RetypeField | null): boolean {
   );
 }
 
-/** What a double-click shows instead of a field where no field can open. */
 function RetypeRefusal(props: {
   readonly pending: boolean;
   readonly computerNeeded: boolean;
@@ -110,7 +108,6 @@ function RetypeRefusal(props: {
   return <EditingStatus>{message}</EditingStatus>;
 }
 
-/** Why a retype opened no editor, where the editor would have been. */
 function EditingStatus(props: { readonly children: ReactNode }) {
   return (
     <div
@@ -168,11 +165,8 @@ export function CanvasEditingOverlay(
   );
   // Retyping saves through an element edit, which needs a computer.
   const computerNeeded = useCanvasEditComputerNeeded();
-  // A comment draft box open for this tile stands in for the action bar: the
-  // box offers the same actions, so the two together would show them twice.
-  // The bar is painted invisible rather than unmounted, so its send keeps
-  // which chat it attached to, and it shows again when the box closes, since
-  // the element is still selected.
+  // The draft already offers these actions. Hide the bar but keep it
+  // mounted so Send stays bound to the same chat when the draft closes.
   const draftOpen = useAnchoredDraftStore((state) =>
     ownsAnchoredDraft(state.byEpicId[props.scope.epicId], props),
   );

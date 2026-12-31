@@ -114,10 +114,7 @@ function retryRowText(
   labelFor: FallbackProfileLabelResolver,
   modelLabelFor: FallbackModelLabelResolver,
 ): { readonly retryingOn: string; readonly attemptCount: string } {
-  // The tuple being retried is the one that FAILED: a transient retry is the
-  // same tuple again by definition (a retry never commits settings and
-  // never restamps), so `targetTuple` is null here and reading it would render
-  // an empty chip.
+  // Retries never commit settings or restamp. `targetTuple` is null.
   const identity = fallbackTupleIdentity(
     pending.failedTuple,
     labelFor,

@@ -273,7 +273,6 @@ describe("<WorktreeScriptsDialog /> Escape at Radix dismiss boundary", () => {
     });
     expect(setupDefaultField().value).toBe("echo unsaved-scripts");
 
-    // Enter Branch naming editing (fresh override).
     fireEvent.click(screen.getByTestId("repo-branch-prefix-choice-override"));
     expect(screen.getByLabelText("Prefix")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Prefix"), {
@@ -284,15 +283,12 @@ describe("<WorktreeScriptsDialog /> Escape at Radix dismiss boundary", () => {
     // on document, so this is the regression that a mock Dialog cannot catch.
     await user.keyboard("{Escape}");
 
-    // (a) dialog still open
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
 
-    // (b) Branch naming back in non-editing (inherited) view
     expect(screen.queryByLabelText("Prefix")).toBeNull();
     expect(screen.getByTestId("repo-branch-prefix-choice-global")).toBeTruthy();
 
-    // (c) scripts field still has the unsaved edit
     expect(setupDefaultField().value).toBe("echo unsaved-scripts");
 
     // Second Escape (not editing) closes the dialog normally.

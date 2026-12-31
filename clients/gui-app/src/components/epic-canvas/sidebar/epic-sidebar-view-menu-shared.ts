@@ -51,7 +51,6 @@ export function archiveVisibilityLabel(
   );
 }
 
-/** One-line "how is this list ordered" summary: field plus a direction arrow. */
 export function sortSummary(sort: SortMode): string {
   return `${SORT_FIELD_LABELS[sort.field]} ${
     sort.direction === SORT_DIRECTION.Asc ? "↑" : "↓"

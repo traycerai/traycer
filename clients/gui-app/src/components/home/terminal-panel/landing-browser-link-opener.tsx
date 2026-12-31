@@ -81,17 +81,10 @@ export function LandingBrowserLinkOpener(props: {
             name: pending.url,
             titleSource: "default",
           };
-          // Not `addTab`, which activates whatever it adds. A foreground popup
-          // may only take a selection the reader has not moved since the ask -
-          // the same protection `fulfillPlaceholder` gives the direct open,
-          // which page popups were bypassing - and a background one never
-          // takes it at all, so the strip is written once rather than
-          // activated and put back.
-          //
-          // The revision rides on the request from where the page raised it.
-          // Not read here: this runs when the ask reaches the head of its
-          // device's queue, which is after any popup ahead of it has landed
-          // and after anything the reader did in the meantime.
+          // Use the revision captured when the page raised the popup. Sampling
+          // at the queue head would miss intervening choices. Both dispositions
+          // require an unchanged revision and no chooser. Background popups can
+          // take only an empty selection. addTab always activates.
           const selected = store.addPageOpenedTab(tab, {
             foreground: pending.disposition === "foreground",
             selectionRevision: pending.selectionRevision,

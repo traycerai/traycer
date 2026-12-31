@@ -90,7 +90,6 @@ export function DraftDetail(props: {
             if (editable) autosave(next);
           }}
           onSelectionChange={NOOP}
-          // There is no Send here.
           onSubmit={NOOP}
           // Images and files are not taken; the editor already refuses to
           // insert a file-like paste or drop as text.

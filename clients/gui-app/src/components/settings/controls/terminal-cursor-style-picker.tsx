@@ -7,10 +7,7 @@ interface TerminalCursorStylePickerProps {
   onChange: (next: TerminalCursorStyle) => void;
 }
 
-// iTerm2 shows the cursor shape itself as each choice rather than a word, which
-// reads instantly and needs no translation. Each option renders a mini
-// terminal cell drawing the actual glyph. Block sits in the middle so the two
-// thin shapes flank it symmetrically.
+// Glyphs avoid translation. Centre the block between the two thin shapes.
 const STYLES: ReadonlyArray<{ id: TerminalCursorStyle; label: string }> = [
   { id: "bar", label: "Bar" },
   { id: "block", label: "Block" },

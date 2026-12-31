@@ -144,8 +144,7 @@ function BotWebhookCard(
     running: props.running,
     allowing: answer.sending === "allow",
   });
-  // The computer never took the answer this card was given: say it again, so
-  // the bot is told of a webhook that is there.
+  // A live webhook may still be waiting for its answer on the bot host.
   useWebhookSettledAgain({
     blockId,
     tell: answer.tellSettled,

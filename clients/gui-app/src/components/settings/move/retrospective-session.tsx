@@ -43,12 +43,8 @@ interface RetrospectiveSessionProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
-/**
- * Only an upload no person accepted is told: the computer says so in its
- * planes. Nothing is drawn for any other computer, nor before its planes are
- * read. The Stop the sheet offers outlives the sheet, since the Stop itself
- * turns the planes to `stopped`.
- */
+// Keep Stop mounted separately. Stopping changes the planes and hides the
+// retrospective sheet.
 export function RetrospectiveSession(
   props: RetrospectiveSessionProps,
 ): ReactNode {
@@ -160,11 +156,6 @@ function UnaskedUploadSession(
   );
 }
 
-/**
- * What the planes say on the sheet: the settings still on this computer, and
- * whether it can still stop using Personal (a computer that stopped has
- * nothing left to stop). Nothing of either before the planes are read.
- */
 function planeFacts(planes: EnvironmentPlanes | null): {
   readonly stillLocal: readonly StillLocalRow[];
   readonly offerStop: boolean;

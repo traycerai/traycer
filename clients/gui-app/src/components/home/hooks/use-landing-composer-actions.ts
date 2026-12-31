@@ -485,19 +485,9 @@ export interface LandingComposerActions {
    */
   readonly placementAdmitsTask: () => boolean;
   /**
-   * Whether a create started here is still running.
-   *
-   * Exposed rather than left to the composer to observe, because the composer
-   * CANNOT observe it: TanStack v5 mutation state is per-OBSERVER, so the
-   * `useEpicCreateForClient` observer the composer used to build for itself
-   * was a second, never-mutated observer and its
-   * `isPending` was permanently false. A shared `mutationKey` would not have
-   * fixed it either (keys do not sync observers; only `useIsMutating` reads
-   * across them, and that is a GLOBAL count that would also light up for a
-   * create fired from the new-conversation modal on the same key - trading an
-   * inert read for a false-positive one).
-   *
-   * The observers that actually run live here, so the honest answer does too.
+   * Whether a create started here is pending. TanStack v5 tracks each mutation
+   * observer separately even with shared keys. A global count would include
+   * unrelated creates.
    */
   readonly isPending: boolean;
   /**
@@ -1371,11 +1361,6 @@ export function useLandingComposerActions(
   // epic.create request (epic light + repos + workspaces + folded chat) - and
   // therefore the optimistic history insert in `useEpicCreate.onSuccess` - is
   // built identically and cannot drift between the entry points.
-  // Resolves with the LATEST `epic.create` line's response (`@1.2`), because
-  // that is what the mutation hands back: its `refusal` is the `@1.2` instance,
-  // whose kind enum carries a member the released one does not. Annotating the
-  // frozen type would narrow nothing here - it would simply stop describing the
-  // value this returns.
   const createLandingEpic = useCallback(
     async (input: {
       readonly epicId: string;
@@ -1438,8 +1423,7 @@ export function useLandingComposerActions(
       // (e.g. chat-tile's availability query, which resolves via the tab host)
       // read this seed. Keep the create-time tab binding and the placement
       // host in lockstep, or seed under the host the initial tabs bind to
-      // instead. (Before the redesign this was the app-wide active host, which the
-      // picker rebound; it is now the surface pin's resolved host.)
+      // instead.
       const seededBindingsKey =
         optimisticRows.length > 0
           ? hostQueryKeys.method<
@@ -1935,10 +1919,8 @@ export function useLandingComposerActions(
               });
               return;
             }
-            // Content or marker changed after send: keep that later edit. A
-            // close during create used to be the same branch because close
-            // destroyed the row; now close retains, so `"closed"` must still
-            // delete, or the sent text stays as a draft alongside the new epic.
+            // Keep later edits, but delete a closed row so sent text does not
+            // remain as a draft alongside the new epic.
             placeCreatedEpicInBackground(epicId, epicTitle);
             if (settlement.kind === "closed")
               useLandingDraftStore.getState().deleteDraft(attempt.draftId);
@@ -2291,8 +2273,6 @@ export function useLandingComposerActions(
               );
             });
             rememberLandingWorktreeIntent(workspaceContext, epicId, now);
-            // Spinner anchor is the pre-generation title (empty here); it clears once
-            // a non-empty title is projected or the backstop fires.
             if (initialMessage !== null) {
               // Anchor the chat-title spinner on the empty store (mirrors the epic
               // spinner above): an untitled chat's expected pre-generation value
@@ -2359,11 +2339,8 @@ export function useLandingComposerActions(
             // a cloud NOT_FOUND until the create host's background connect lands.
             markEpicCreatedThisSession(epicId, activeHostId);
 
-            // The opt-in, on the four facts this surface has in hand. It travels with
-            // the UI for the state it produces (the queued row, the setup card and
-            // its Retry), which all ship in the same change - so no client ever asks
-            // for a worktree created after the response without being able to show
-            // the user what is happening to it.
+            // Only defer provisioning when the UI can show the queued row,
+            // setup card and retry action.
             const deferWorktreeProvisioning = shouldDeferWorktreeProvisioning({
               hostId: activeHostId,
               method: "epic.create",
@@ -3432,9 +3409,7 @@ export function useLandingComposerActions(
   // on a host the chip never showed" is unreachable rather than unlikely.
   // The second submit-time gate, on the host the first one named: a session
   // without a cloud verdict may only create on a host that serves creates
-  // locally, which `epic.create@1.1` now states directly (it used to be read
-  // off the `epic.listTasks` line, because `epic.create` had only `@1.0` and
-  // could not answer for itself). See `refuseCreateWithoutCloudVerdict`.
+  // locally. See `epic.create@1.1` and `refuseCreateWithoutCloudVerdict`.
   const resolveAdmittedPlacement = useCallback((): LandingPlacement => {
     const placement = resolveLandingPlacement(target);
     if (placement.kind === "refused") return placement;
@@ -4477,10 +4452,7 @@ function markUntitledChatTitlePending(chatId: string, chatTitle: string): void {
 function placementOwnedFocusedRoute(
   placement: DraftSubmissionPlacement,
 ): boolean {
-  // `captureSubmissionPlacement` builds `refKey` as `draft:<draftId>`, so a
-  // placement already names its own draft. Taking a separate `draftId` here
-  // and re-checking the two agree expressed the invariant twice and only
-  // created a way for a caller to pass a mismatched pair.
+  // The placement's `refKey` already identifies the submitted draft.
   return (
     placement.activeItemId !== null &&
     placement.focusedRefKey === placement.refKey
@@ -4764,23 +4736,9 @@ function continueWithOwner({
 }
 
 /**
- * Whether this attempt has been abandoned since it was last asked.
- *
- * A FUNCTION rather than a bare `attempt.abortController.signal.aborted` read,
- * and that is the entire point of it. TypeScript narrows a property access and
- * KEEPS that narrowing across an `await`, because nothing in the type system
- * models the abort controller flipping the flag from outside this function. So
- * the first guard in a callback narrows the property to `false`, and the second
- * one - on the far side of the suspension, which is the only place an abort can
- * have happened, and therefore the guard that actually matters - types as
- * always-falsy and lints as an unnecessary condition.
- *
- * Deleting that guard is what the lint literally suggests and it would be a
- * bug: a submit abandoned during the byte read would go on to finalize. A
- * call's result is a fresh `boolean` every time, so no narrowing carries and
- * each guard means what it says. Used at every abort check on this surface, not
- * just the one that happened to trip the rule, so inserting an `await` above
- * any of them cannot quietly re-create the situation.
+ * Read the abort flag afresh after each await. TypeScript carries property
+ * narrowing across awaits, so lint could flag the second check as redundant
+ * even though an abort during a byte read must prevent finalization.
  */
 function attemptAborted(attempt: DraftSubmissionAttempt): boolean {
   return attempt.abortController.signal.aborted;
@@ -4878,11 +4836,6 @@ function buildRepoIdentifiers(
   );
 }
 
-/**
- * The refusals of the computer a new task would be started on, before any
- * frame and with the draft left as it is: one that runs an older Traycer,
- * since nothing could be typed into its chat from here, then a team owner's.
- */
 /** The draft row's ownership epoch at the press; undefined when it has no row. */
 function draftOwnershipEpochAtPress(
   draftId: string,

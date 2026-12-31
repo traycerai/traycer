@@ -260,7 +260,7 @@ export interface EpicCanvasLeftPanelRailDragData {
 }
 
 /**
- * What a rail drag carries (L-181): the rail's icon stands for its whole
+ * The rail's icon stands for its whole
  * stack, and a section header is one panel, which is how a member leaves.
  */
 export function railDragCarry(
@@ -274,7 +274,7 @@ export function railDragCarry(
  * card or an inline chip). Self-describing: it carries the artifact's
  * IDENTITY so `sourceToTileRef` builds the tile ref directly, with no
  * lookup against the sidebar-tree projection or open-epic registry. No
- * `instanceId` - that is minted per drop at commit time (constraint C2).
+ * `instanceId` travels with the drag. It is minted per drop at commit time.
  */
 export interface EpicCanvasChatArtifactDragData {
   readonly kind: typeof CHAT_ARTIFACT_DND_TYPE;
@@ -400,11 +400,9 @@ export interface TaskBotOrderDropTargetData {
 }
 
 /**
- * What a drop on a rail icon means (L-168).
- *
- * `before` and `after` only reorder. `combine` is the middle band: it adds the
- * carried panel to the target's STACK, which shares the sidebar body (L-166,
- * L-181), or makes a stack of the two.
+ * On a rail icon, `before` and `after` reorder. The middle band (`combine`)
+ * adds the carried panel to the target's stack or creates a stack of two
+ * sharing the sidebar body.
  */
 export type LeftPanelRailDropPosition = "before" | "after" | "combine";
 
@@ -530,7 +528,7 @@ export type EpicCanvasDropPreview =
   | {
       /**
        * A stacked section's header dropped inside its own stack's body: it
-       * changes place in the stack, before or after `panelId` (L-181).
+       * changes place in the stack, before or after `panelId`.
        */
       readonly kind: "left-panel-section";
       readonly viewTabId?: string;
@@ -670,7 +668,7 @@ export function getWorkspaceFileDragId(fileId: string): string {
  * The same artifact can appear many times in one thread (repeated update
  * cards, multiple inline mentions), so the drag id keys on a per-occurrence
  * value the caller supplies (a `useId()`), NOT the artifact id - otherwise
- * dnd-kit's registry collides on duplicate ids (constraint C3).
+ * dnd-kit's registry collides on duplicate ids.
  */
 export function getChatArtifactDragId(occurrenceKey: string): string {
   return `chat-artifact:${occurrenceKey}`;
@@ -1255,11 +1253,8 @@ export function getArtifactTabDropIndexFromPoint(
 
 /**
  * The rail's own drop bands, along whichever axis the slots are laid out on:
- * the outer 30% at each end reorders, the middle 40% stacks (L-168).
- *
- * The third band is back because the thing it commits is back: not the group
- * model L-155 deleted, but one explicit join between two adjacent panels
- * (L-166). Every surface that lays those slots out resolves through here - the
+ * the outer 30% at each end reorders, the middle 40% stacks.
+ * Every surface that lays those slots out resolves through here - the
  * rail down a column (`"y"`) or across a row (`"x"`) - so the same gesture
  * reads the same way wherever it is made.
  */
@@ -1328,7 +1323,7 @@ export function getEpicCanvasDropPreview(
     );
     // Whether the middle band joins is the rail's answer, not the target's:
     // it depends on the source too, so the rail draws the join from
-    // `railStackJoin` and the commit obeys the same answer (L-181).
+    // `railStackJoin` and the commit obeys the same answer.
     return {
       kind: "left-panel-rail",
       viewTabId: target.viewTabId,
@@ -1344,7 +1339,7 @@ export function getEpicCanvasDropPreview(
   }
   if (target.kind === "left-panel-body") {
     // The open body is the stack it draws, so a drop anywhere on it means
-    // INTO that stack (L-182): the same middle-band join its rail icon takes,
+    // INTO that stack, the same middle-band join its rail icon takes,
     // aimed at the stack's top panel, which is the icon that stands for it.
     // What the join does with what is carried (join, or already there) is
     // the rail's own `railStackJoin`, read by the rail, the body and the

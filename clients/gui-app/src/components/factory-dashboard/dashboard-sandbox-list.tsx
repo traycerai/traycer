@@ -159,7 +159,6 @@ function SandboxName(props: { readonly row: SandboxUsageRow }): ReactNode {
   if (name === undefined || !selectable) {
     return <span className="block truncate">{name ?? "Sandbox"}</span>;
   }
-  // A name cut short is read whole on hover.
   return (
     <span className="flex min-w-0">
       <TooltipWrapper

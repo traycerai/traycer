@@ -14,7 +14,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // A thread's own menu in the Bots panel: Rename, Archive, Share with task and
 // Delete, from a right-click and from the row's "..." at the desktop width
 // (1280, the "..." shown on hover or focus), and in the phone's drawer (390,
-// the "..." shown without hover, and a long press opening it). With Show
+// the trigger undrawn and a long press opening the menu). With Show
 // archived on, an archived thread has its own muted row under its bot. The
 // drawer's task menu offers the office. Visibility, hover, touch and the
 // picture are the claims, so a real browser; the entries, their order and what

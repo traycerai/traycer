@@ -166,19 +166,9 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     transcriptWindow,
     viewportRef,
   } = props;
-  // A streaming reply replaces `rows` per token, so this array is new per
-  // token even when the turns are not. What is keyed on its identity must
-  // survive that: the tile bar's notify compares the outline it publishes
-  // (`useRegisterTileMinimap`), and the rail's geometry effect below reads
-  // `refreshCurrent` through a ref instead of depending on it.
-  //
-  // Which is also why the whole-transcript scan is not keyed on `rows`.
-  // `chatTurnMinimapItems` owns that decision and returns the SAME array
-  // whenever no turn moved - across a token, and across a new window that
-  // changed no turn - so everything keyed on its identity below (the
-  // `refreshCurrent` callback, the published outline) stops churning with it.
-  // Layout is not a turn: the frame refresh below follows the window too. The `useMemo` is left in place only to keep the lookup
-  // itself off the re-render path; the cache is what makes the result stable.
+  // The cache can reuse `items` across streaming tokens and new windows.
+  // `useMemo` skips the lookup itself. Layout can change without a new
+  // item array, so the frame refresh also follows `transcriptWindow`.
   const [itemsCache] = useState(createChatTurnMinimapItemsCache);
   const items = useMemo(
     () =>

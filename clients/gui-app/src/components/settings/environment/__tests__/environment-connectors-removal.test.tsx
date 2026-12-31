@@ -253,7 +253,6 @@ describe("Removing a connected service", () => {
       expect(isTile(connectorNamed(entry.name))).toBe(false);
       await press(entry.name, actions[actions.length - 1]);
       const first = within(await screen.findByRole("dialog"));
-      // Linear's question names the team.
       const asks =
         id === "linear"
           ? "Disconnect Linear for Acme?"

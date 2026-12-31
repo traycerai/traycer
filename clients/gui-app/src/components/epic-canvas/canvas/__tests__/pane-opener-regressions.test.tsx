@@ -1,7 +1,3 @@
-/**
- * Regression suite for the pane opener's filtering, ranking, split-pane focus,
- * browser empty-state parity, and whitespace-only root query contracts.
- */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import {

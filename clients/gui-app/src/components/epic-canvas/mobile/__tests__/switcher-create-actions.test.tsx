@@ -64,8 +64,6 @@ describe("<SwitcherNewTerminalRow />", () => {
     fireEvent.click(screen.getByTestId("switcher-new-terminal"));
     const dialog = screen.getByTestId("mobile-epic-new-terminal-dialog");
     expect(dialog).toBeTruthy();
-    // `onLaunched` is wired straight to `onClose`: firing it from the dialog
-    // reaches the sheet's close call.
     fireEvent.click(dialog);
     expect(onClose).toHaveBeenCalledTimes(1);
   });

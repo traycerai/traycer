@@ -8,7 +8,6 @@ import {
   useCanvasEditAction,
 } from "./use-canvas-edit-action";
 
-/** What to say of a text that undo or redo left as it is. */
 function textLeftMessage({ edit }: CanvasRetypeChange): string {
   // A computer can be unable to put a text back into an element without one.
   return "expectedText" in edit && edit.expectedText === ""

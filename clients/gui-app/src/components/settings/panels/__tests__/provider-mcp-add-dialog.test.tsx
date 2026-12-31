@@ -73,8 +73,7 @@ const REMOTE_HTTP_SSE_CAPS: ProviderMcpCapabilities = {
   addServer: "cli",
   removeServer: "cli",
   updateServer: "patch",
-  // Matches amp's real capability post round-2 fix: repeatable headers,
-  // no Add-time OAuth fields (OAuth completes via a separate login action).
+  // Amp completes OAuth through a separate login action.
   supportsMultipleHeaders: true,
   oauthFields: [],
   perToolBacking: "native",
@@ -106,7 +105,6 @@ const FULL_CAPS: ProviderMcpCapabilities = {
   transports: ["stdio", "http", "sse"],
 };
 
-/** A genuinely single-header provider: capability declares multiplicity=1. */
 const SINGLE_HEADER_CAPS: ProviderMcpCapabilities = {
   ...REMOTE_HTTP_SSE_CAPS,
   supportsMultipleHeaders: false,

@@ -180,7 +180,6 @@ test("a page that fills the window keeps its bottom edge in view, under the room
   const frameBox = await boxOf(frameElement(page));
   const chipBottom = await chipBottomInPage(page);
 
-  // The title still opens below the chip.
   await expect
     .poll(() => titleTopInPage(page))
     .toBeGreaterThanOrEqual(chipBottom);

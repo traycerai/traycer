@@ -67,18 +67,11 @@ export function useCanvasEditComputerNeeded(): boolean {
 }
 
 /**
- * The one mutation behind every element edit, the id insert included, with
- * `computerNeeded` from {@link useCanvasEditComputerNeeded}. `mayBeSaved` tells
- * whether an edit that failed with `error` can be in the file all the same: it
- * left the app, and no answer came.
- *
- * An edit first waits, still pending, for the comments being saved into its
- * board. It waits outside the mutation's scope, which holds the whole
- * artifact's edits, so other boards are edited meanwhile. The mutation's own
- * `mutate` would skip that wait, so it is not handed out.
- *
- * A saved text is shown in the live pages of `revisions` before the next edit
- * goes out; null where there are none.
+ * All element edits, including id insertion, stay pending while waiting for
+ * their board's comments outside the artifact scope. Other boards can edit.
+ * Raw mutate would skip that wait. Try to apply saved text to live pages
+ * before sending the next edit. mayBeSaved flags a sent edit that may have
+ * reached the file despite a missing reply.
  */
 export function useArtboardEdit(
   artifactId: string,

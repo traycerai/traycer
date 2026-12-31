@@ -2,12 +2,8 @@
  * Regression pin for the debounced-rename race in `flushPersist`
  * (`use-artifact-doc-title-follow.ts`).
  *
- * `use-artifact-doc-title-follow.test.ts` covers only the pure reducer
- * (`nextTitleFollow` / `leadingDocTitle`) - the HOOK itself, which owns the
- * 800ms debounce and the RPC dispatch, had zero coverage. That is exactly why
- * a PR could remove the flush-time re-validation guard without any test
- * turning red: a sidebar/remote rename landing inside the debounce window
- * was silently clobbered by the stale, already-scheduled RPC.
+ * Recheck the title when the debounce fires so a stale RPC cannot overwrite
+ * a sidebar or remote rename. The pure reducer cannot exercise this race.
  *
  * This file renders the HOOK (not the reducer) over a REAL Tiptap `Editor`,
  * with `vi.useFakeTimers()` driving the 800ms window, and mocks only the
@@ -353,9 +349,7 @@ describe("useArtifactDocTitleFollow - flushPersist re-validates before sending",
     await act(() => vi.advanceTimersByTimeAsync(800));
 
     expect(mocks.mutateAsync).toHaveBeenCalledTimes(1);
-    // No optimistic write - the store never moved off the create-flow
-    // default, since the removed guard was the only thing that would have
-    // written it and this hook never did that itself.
+    // The hook must leave the store at its default without an optimistic write.
     expect(mocks.artifactsState.byId[ARTIFACT_ID].title).toBe(DEFAULT_TITLE);
 
     mocks.mutateAsync.mockResolvedValue({ updated: true });

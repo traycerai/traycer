@@ -161,7 +161,6 @@ describe("CommandPalette dispatch", () => {
     act(() => {
       useCommandPaletteStore.getState().setOpen(true);
     });
-    // Heading text comes from the "Recent" group label.
     expect(await screen.findByText("Recent")).not.toBeNull();
   });
 });

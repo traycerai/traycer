@@ -107,7 +107,6 @@ describe("Secrets page where the environment takes keys by name", () => {
       ];
       listHold.resolve();
 
-      // The list that names the saved id only as removed has answered.
       await waitFor(() => {
         expect(plainListReads(harness)).toBe(reads + 1);
       });
@@ -116,7 +115,6 @@ describe("Secrets page where the environment takes keys by name", () => {
       expect(screen.queryAllByTestId("secret-environment-row")).toHaveLength(0);
       expect(screen.queryByTestId("secrets-removed-disclosure")).toBeNull();
 
-      // A new key of the same name is the only row with that name.
       state.removed = [];
       state.plainListGate = null;
       await user.click(await screen.findByTestId("secrets-add"));
@@ -159,7 +157,6 @@ describe("Secrets page where the environment takes keys by name", () => {
         "GONE_KEY",
       );
 
-      // The fresh read that names the saved id neither live nor removed.
       await waitFor(() => {
         expect(plainListReads(harness)).toBe(reads + 1);
       });

@@ -78,22 +78,14 @@ type MediaSource = "host" | "cloud";
 const PROBE_DEADLINE_MS = 1_000;
 
 /**
- * Where this viewing takes its bytes from, settled once so an object that
- * publishes while it plays keeps its mount.
- *
- * A published object's bytes live in the cloud, and every host mirrors them
- * to its own disk in the background. The player should never wait on that
- * mirror, and never route bytes through a machine whose disk is not the
- * viewer's: relaying spans through another host hands the player base64
- * unary replies under the 30 s remote deadline, which is how a 5 MB recording
- * became unplayable on a bad link. So another machine's host answers with
- * its cloud URL, and this machine's host is asked for one byte: the byte
- * means the file is on its disk and plays from there for free; any other
- * answer, a failed probe, or no answer within {@link PROBE_DEADLINE_MS}
- * means it plays from the cloud this time while the host finishes fetching
- * it for the next. The deadline matters because a host asked for a sha it
- * does not hold starts the fetch and holds the reply up to 3 s before saying
- * so. An unpublished object exists only on its host.
+ * Choose once so publication mid-playback doesn't remount the player.
+ * Without a bridge the source is cloud. With a bridge, unpublished
+ * objects can only play from their host. For published objects,
+ * use the cloud remotely to avoid relaying base64 spans under the 30 s
+ * unary deadline. Only probe local disk. One byte confirms the mirror is
+ * ready. Use the cloud for any other answer, a failed probe, or after
+ * {@link PROBE_DEADLINE_MS} because a missing sha can hold the reply
+ * for 3 s while the host fetches it.
  */
 function useMediaSource(
   props: {

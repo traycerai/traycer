@@ -23,8 +23,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  * reading host B's RPCs beside host A's live stream. Anything stream-backed
  * (the resource monitor) needs THIS one.
  *
- * The same two guards `useScopedHostBinding` states apply, for the same
- * reasons:
+ * Stream bindings have two status guards.
  *
  *   - `status === "ready"` and nothing else. Under `connecting`, `unreachable`
  *     or `vanished` there is no client to dial, and falling back to the ambient

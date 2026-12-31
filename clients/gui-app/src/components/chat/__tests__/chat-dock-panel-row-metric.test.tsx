@@ -39,7 +39,7 @@ const queryClient = new QueryClient({
 });
 
 /**
- * L-171: the five attached dock panels share ONE row metric.
+ * One-line rows in attached dock panels share one row metric.
  *
  * The pills are a one-at-a-time switcher, so a panel showing one one-line row
  * has to measure the same whichever member it belongs to - otherwise every
@@ -51,7 +51,7 @@ const queryClient = new QueryClient({
  * number, so the height itself is the real-Chrome test's claim
  * (`browser-tests/layout-editor/parity.spec.ts`, "the attached dock panels
  * share one row metric to the pixel"). This file is what keeps a panel from
- * quietly leaving the recipe between browser runs - a sixth member, or a row
+ * quietly leaving the recipe between browser runs - a new member, or a row
  * rewritten with its own padding.
  */
 
@@ -156,10 +156,8 @@ const ONE_FILE_CHANGE: AccumulatedChangeRow = {
 /**
  * The other branch of the same row.
  *
- * `AccumulatedChangeRow` draws `ArtifactAccumulatedHeader` instead of
- * `FileChangeHeader` when `artifact` is set, and that branch used a third text
- * size while the constants file claimed it did not. Neither gate rendered it,
- * because every fixture in the tree pins `artifact: null`.
+ * Set `artifact` to exercise `ArtifactAccumulatedHeader` in place of
+ * `FileChangeHeader`.
  */
 const ONE_ARTIFACT_CHANGE: AccumulatedChangeRow = {
   filePath: "artifact:spec-1",
@@ -522,8 +520,7 @@ describe("the six attached dock panels share one row metric", () => {
   }
 
   /**
-   * One text size across the five (L-171) - the half of the ruling a box
-   * metric alone does not carry.
+   * Equal box heights alone cannot guarantee equal text sizes.
    *
    * The defect had two shapes. Todo's rows named no size at all and inherited
    * the app's `text-ui` (15px on a 22.5px line box) while the panel beside

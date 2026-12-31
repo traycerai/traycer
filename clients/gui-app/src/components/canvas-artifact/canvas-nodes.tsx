@@ -118,7 +118,6 @@ function CanvasEditShield({
   );
 }
 
-/** What lies over a board's frame: play pins, a pan pass-through, or the edit shield. */
 function CanvasBoardOverlay({
   path,
   width,
@@ -240,14 +239,9 @@ function CanvasBoardButtons({
 }
 
 /**
- * The plain caption above a board. Counter-scaled against the zoom the reader
- * sees so it reads at the same size near normal zoom, with the scale bounded
- * so it occupies at most 100 canvas pixels above its board. It remains the
- * board's drag handle.
- *
- * That zoom is React Flow's, except through a zoom gesture, which stretches
- * the boards past it until the gesture ends: the stretch is divided back out
- * (`CANVAS_UNSTRETCH_CLASS`), so the caption keeps its size meanwhile.
+ * Keep the drag handle readable near normal zoom and cap its height
+ * at 100 canvas pixels. During gestures, `CANVAS_UNSTRETCH_CLASS`
+ * cancels the temporary stretch beyond React Flow's zoom.
  */
 function CanvasBoardHeader({
   path,
@@ -458,10 +452,9 @@ function pressActsOnInk(note: CanvasNote, actions: CanvasNodeActions): boolean {
 }
 
 /**
- * A drawn item's box, which comment mode shows as something to comment on. The
- * item's bar and resize controls go beside it, not in it: React counts the
- * pointer on them as still in the box, wherever they are drawn, and hears no
- * leave when they close under it.
+ * Keep the toolbar and resize controls as siblings. React counts the
+ * pointer over descendants as inside the box even when drawn elsewhere,
+ * so closing a control under the pointer can hide the leave event.
  */
 function CanvasNoteBox({
   noteId,

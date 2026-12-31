@@ -5,7 +5,6 @@ import { chooseQueueSize, openQueue } from "./support/message-queue.ts";
 
 /** One animation frame of the sent message's bubble, from the first frame the page knows its id. */
 interface SentBubbleFrame {
-  /** Whether the bubble was in the page on this frame. */
   readonly present: boolean;
   readonly width: number;
   readonly height: number;
@@ -459,7 +458,6 @@ for (const { name, shot, use } of VIEWPORTS) {
       await expect(liveRegionOf(page, "scroll check")).toContainText(
         "Sent · waiting for",
       );
-      // The reader scrolls up with the wheel, as a person does.
       const scroller = page.getByTestId("chat-messages-scroll");
       await scroller.hover();
       await wheelsDelivered(page, [{ deltaX: 0, deltaY: -250 }], 0);
@@ -499,7 +497,6 @@ for (const { name, shot, use } of VIEWPORTS) {
       expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
     });
 
-    // A reader at the end stays at the end, with the bubble fully in view.
     test("a reader at the end stays at the end, with the bubble in view, when the turn takes the message", async ({
       page,
     }) => {
@@ -570,7 +567,6 @@ function scrollSettled(page: Page): Promise<void> {
   });
 }
 
-/** The row for a message, by its id. */
 function rowOf(page: Page, messageId: string): Locator {
   return page.locator(
     `[data-testid="chat-messages-scroll"] [data-message-id="${messageId}"]`,

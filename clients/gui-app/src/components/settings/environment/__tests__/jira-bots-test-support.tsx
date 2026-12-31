@@ -171,7 +171,6 @@ class JiraClient implements BotConnectorSettingsClient {
   }
 }
 
-/** What the usage read says of the shared Jira connection. */
 function sharedUsage(
   environmentId: string,
   bots: readonly ConnectorUsageBot[],
@@ -228,7 +227,6 @@ interface Atlassian {
     readonly count: number;
     readonly siteUrls: string[];
   } | null;
-  /** The tools server, when the row has one. */
   readonly tools: Tools;
   /** Today's connection, which bots share. */
   readonly shared: Shared;

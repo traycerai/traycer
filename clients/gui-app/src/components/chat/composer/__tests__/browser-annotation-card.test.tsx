@@ -64,8 +64,6 @@ vi.mock(
 );
 
 vi.mock("idb-keyval", async () => {
-  // Dynamic import: the factory is hoisted above the static imports, so the
-  // fixture binding is not initialized yet when this runs.
   const { createIdbKeyvalMock } =
     await import("@/lib/browser-view/annotation/__tests__/browser-annotation-idb-mock");
   return createIdbKeyvalMock(idbData);

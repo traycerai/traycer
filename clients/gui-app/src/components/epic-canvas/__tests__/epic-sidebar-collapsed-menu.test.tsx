@@ -1,11 +1,3 @@
-/**
- * The task's "…" menu (`TaskPanelMoreMenu`) mounted by the real
- * `EpicSidebarColumn` while the desktop side column is collapsed to its
- * vertical strip: placement above the rail icons, session-ready gating,
- * single-instance invariant across collapse/expand transitions, status dot
- * on warning/danger, and live-region announcement while collapsed and after
- * an expanded → collapsed → expanded round trip.
- */
 import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {

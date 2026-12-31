@@ -82,7 +82,6 @@ import { useKnownConfigurationName } from "./mcp-servers-model";
 import { startsCommand, useCommandTrial } from "./use-command-trial";
 import { useConnectorReturn } from "./use-connector-return";
 
-/** What the form asks the page to connect. */
 export type ConnectorFormTarget =
   | {
       readonly kind: "custom";
@@ -146,7 +145,6 @@ function pastedAfter(
 const FORM: ConnectorFormScreen = { kind: "form" };
 const NOT_TRIED: CustomConnectorTrial = { accepted: null, tools: null };
 
-/** A control of the form that takes the cursor. */
 export type FormControl =
   | CustomConnectorField
   | "submit"
@@ -188,7 +186,6 @@ export interface CustomConnectorFormWork {
   readonly submit: (anyway: boolean) => void;
   /** Also takes back a command that was saved and could not be started. */
   readonly close: () => void;
-  /** From the last screen back to the form. */
   readonly editAgain: () => void;
   readonly addNext: () => void;
 }

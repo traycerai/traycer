@@ -97,14 +97,10 @@ export function OpeningChatTranscript(props: {
 }
 
 /**
- * A new task's chat before its task opens: the tile's frame with the first
- * message and the messages queued behind it, laid out where the live tile
- * lays them out, painted from the first frame, with the chat's view eye, its
- * minimap's rail and its working line in their places. The live chat
- * replaces the eye, the rail and the line in the commit it draws its own in
- * (`liveDrawn`), and the transcript once its list shows its rows
- * (`HostedTileRecordBody`). The rail takes no input here: it has no list to
- * move.
+ * Match live positions from the first frame. At liveDrawn the live tile takes
+ * over the eye, rail and working line. HostedTileRecordBody replaces the
+ * transcript when its rows appear. The opening rail has no list to move,
+ * so it must ignore input.
  */
 export function OpeningTranscript(props: {
   readonly chat: OpeningChat;

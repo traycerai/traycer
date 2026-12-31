@@ -25,7 +25,7 @@ interface WorkspaceReactivationTestState {
   readContent: string;
   truncated: boolean;
   supportsWrite: boolean;
-  /** Bumped by `publishReadState`; the mocked query re-renders on it. */
+  /** Notify subscribers after bumping the mocked query revision. */
   revision: number;
   readonly listeners: Set<() => void>;
   readonly writeFile: Mock;

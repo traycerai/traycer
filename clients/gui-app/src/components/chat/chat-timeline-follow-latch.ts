@@ -468,9 +468,7 @@ function scrollerMoveOf(event: Event): ChatTimelineScrollerMove | null {
   ) {
     return null;
   }
-  // Anything that does not name itself a range move is read as an offset
-  // write, which is what every announcement was before the list began
-  // announcing the clamp its end pad's restore causes.
+  // Treat moves without an explicit range cause as offset writes.
   const cause: ChatTimelineScrollerMoveCause =
     "cause" in detail && detail.cause === "range" ? "range" : "offset";
   const source = scrollerMoveSource(detail);
@@ -571,10 +569,8 @@ export interface ChatTimelineFollowLatch {
   readonly takeFollowGrant: () => AppLogFields | null;
   /** Routes every native or library scroll report through this authority. */
   readonly observeLiveGeometry: () => void;
-  /** The latest turn finished: a reader the end fell onto while it ran, and
-   *  who still sits at the strict bottom, follows again - unless their
-   *  departure was published ahead of a report of theirs that has not come,
-   *  which still holds them. */
+  /** Recheck follow at the strict bottom when a turn ends. Pending reader
+   *  departures and missing passive proof can still block reattachment. */
   readonly reconcileTurnAtRest: () => void;
   /** Whether the transcript window is voided: automatic correction is held
    *  from the void until its replacement index has returned. */
@@ -2069,7 +2065,6 @@ function readerTravelReachedEnd(
  *  it afterwards would otherwise leave the reader free at an end they
  *  reached.
  *
- *  Whether the view has reached the end a toward-end gesture was thrown at.
  *  `unreadable` is not `short`: the end moved by an amount nothing can read
  *  back, so it can never be judged again and the caller retires it. Keeping
  *  it would let a row that returns to the size it was - a block collapsed
@@ -2259,10 +2254,9 @@ function tailBlockShift(
   );
 }
 
-/** How tall the list holds the transcript's last row, when that is still
- *  the row given. Read only for a lift that captured no tail block, so a
- *  row the list has not rendered is sized by the list's own estimate of it,
- *  which is exactly the number that changes when the row is measured. */
+/** For a lift without a tail block, size the recorded last row,
+ *  including a turn re-keyed in place.
+ *  An unmeasured row yields `undefined` (see `UnreadRowSize`). */
 function lastRowSizeOf(
   list: LegendListRef | null,
   row: ListRowTop | null,
@@ -2481,9 +2475,6 @@ function edgeMarkRise(mark: EdgeMark | null): number | null {
   if (mark === null || !mark.element.isConnected) return null;
   return mark.top - mark.element.getBoundingClientRect().top;
 }
-
-/** The live turn's row before the turn has an id: it is keyed again when the
- *  id arrives, so nothing can name it across that. */
 
 function isTranscriptListRow(value: unknown): value is TranscriptListRow {
   return (
@@ -2917,38 +2908,20 @@ function readerGestureMayMove(
 }
 
 /**
- * Replaces the rejected render-gated `maintainScrollAtEnd` design entirely.
+ * Leave LegendList's `maintainScrollAtEnd` unset. Its cached threshold
+ * updates on coalesced scroll reports, but data, row, footer and viewport
+ * callbacks can run between renders. A reader can detach and drift down
+ * without reaching the end, so checking movement against an old offset
+ * cannot establish follow. Check fresh edge geometry instead.
  *
- * The installed `@legendapp/list` source shows every one of its own
- * `doMaintainScrollAtEnd` call sites (data change, item-layout, footer-
- * layout, viewport-layout) gates on `state.props.maintainScrollAtEnd` being
- * truthy, then reads a CACHED `isWithinMaintainScrollAtEndThreshold` signal
- * that only the library's own (rAF-coalesced) scroll processing refreshes -
- * never a fresh geometry read. A previous fix tried to keep the library's
- * own `maintainScrollAtEnd` and gate the PROP value by a React-render-time
- * check; it was rejected for three independent reasons: (1) item-size,
- * footer-size, and viewport-layout measurement all call
- * `doMaintainScrollAtEnd` directly, with no intervening `ChatTimeline`
- * render to re-evaluate a render-gated prop; (2) a numeric "did scrollTop
- * decrease since some remembered baseline" heuristic is not sound bottom
- * ownership - a reader can detach, drift downward without ever reaching the
- * edge, and still read as "following" against a stale baseline; (3) mutating
- * a ref inside a `useSyncExternalStore` snapshot is impure and can retain
- * state from an abandoned/retried render.
- *
- * This version disables the library's own `maintainScrollAtEnd` UNCONDITIONALLY
- * (chat-timeline.tsx never passes it at all) - since every one of the library's
- * own call sites already no-ops when that prop is falsy, this makes
- * `doMaintainScrollAtEnd` categorically unreachable from ANY of those four
- * triggers, independent of render timing or cache freshness. Bottom-follow is
- * reimplemented here instead, owned entirely by the app:
+ * Keep `useSyncExternalStore` snapshots pure. Ref writes could survive
+ * an abandoned render.
  *
  * - `permissionRef` is the single live follow authority. Native and LegendList
  *   scroll delivery both route through the same fresh DOM geometry observer.
- *   A non-bottom report revokes permission only when publishing reader input
- *   armed it; layout-owned scroll reports retain the current intent. While a
- *   movable gesture or owned free navigation is armed, maintain callbacks
- *   cannot create a correction that races and masks its pending scroll.
+ *   Armed reader input or unexplained movement away can revoke permission.
+ *   Layout-owned reports preserve intent. While a movable gesture or free
+ *   navigation is armed, maintain callbacks must not mask its pending scroll.
  *   `initialScrollAtEnd` seeds the ref once and never resets it.
  * - An app-owned correction carries a generation and reader-gesture token.
  *   Its intermediate non-bottom scroll reports cannot revoke permission;

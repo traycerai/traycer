@@ -92,7 +92,6 @@ function renderTask(session: LaneServedSession): void {
   );
 }
 
-/** The two controls on screen, and proof that no skeleton is. */
 function drawn(): readonly HTMLElement[] {
   expect(screen.queryByTestId("canvas-skeleton")).toBeNull();
   expect(screen.queryByTestId("list-skeleton")).toBeNull();

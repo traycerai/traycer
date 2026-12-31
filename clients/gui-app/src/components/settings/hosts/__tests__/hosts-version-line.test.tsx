@@ -129,7 +129,6 @@ function AutoUpdateRow(props: {
   );
 }
 
-/** The row as the host list holds `listed`, beside a registry row holding `registered`. */
 function renderRowBeside(
   hostId: string,
   listed: HostState,

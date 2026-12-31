@@ -25,10 +25,7 @@
  * the per-host initialization boundaries that define it
  * and expiry while the row is held.
  *
- * ONE LIST, NO FILTERS. The density controls went with the sidebar panel and the
- * log is A2A-only, so playback steps through exactly the array this projects.
- * There is no longer a filtered view that could disagree with the graph about
- * what happened.
+ * The timeline and playback use the same unfiltered A2A array.
  */
 import { useMemo } from "react";
 import { useStableItems } from "@/hooks/ui/use-stable-items";

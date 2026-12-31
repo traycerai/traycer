@@ -534,14 +534,9 @@ interface AlwaysAllow {
   } | null;
 }
 
-/**
- * Lets the bot set up triggers of this service without asking. Both null where
- * that isn't what the bot waits for. Not offered where it may already, where
- * that can't be read, and on a server that keeps no such list. In PagerDuty it
- * is a yes for the account the card is for, and a yes for another one doesn't
- * hide it. A yes to a trigger of the person's own notifications covers the
- * bot's later ones, whatever this one was held for.
- */
+// Once a Traycer notification trigger is added, try to grant permission
+// for later ones too. Other services offer a separate grant while awaiting
+// approval if no matching grant exists. PagerDuty grants are per account.
 function useAlwaysAllow(
   bot: ConnectorBotKey,
   proposal: TriggerProposalStamp,

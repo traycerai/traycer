@@ -33,14 +33,9 @@ import {
   type TouchLoginMutation,
 } from "@/components/settings/panels/use-provider-profile-login-flow";
 
-// This suite is the fix's central claim: whoever stops asking (a Cancel
-// press, or the flow's own hook unmounting) releases a login child the host
-// is still holding open, and a newer attempt's own answer is never mistaken
-// for a stale one's. It drives the REAL hook against real `useMutation`
-// instances (per `host-overview-notices.test.tsx`'s fixture pattern) rather
-// than a hand-cast `UseMutationResult` - the type is a large TanStack shape
-// this file has no business re-typing - with `mutationFn`s this file fully
-// controls, so every race below is driven by the test, not by chance timing.
+// Cancel and unmount must release the host login without treating a
+// newer answer as stale. Control mutation settlement on the real hook
+// to reproduce each race without relying on timing.
 
 type StartLoginRequest = RequestOfMethod<
   HostRpcRegistry,

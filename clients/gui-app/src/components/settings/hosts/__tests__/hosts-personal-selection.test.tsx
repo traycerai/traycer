@@ -810,7 +810,7 @@ describe("Settings after the window's computer moved out of a team", () => {
     const held = deferred();
     machine.restart = held;
     fireEvent.click(retry);
-    // The page has rendered the retry in flight: Try again is busy or gone.
+    // Wait for the in-flight retry to render before checking row order.
     await waitFor(() =>
       expect(
         retry.isConnected && retry.getAttribute("aria-busy") !== "true",

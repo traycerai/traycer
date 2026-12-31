@@ -167,11 +167,6 @@ function TopChargesPaneBody(props: {
   );
 }
 
-/**
- * Cost dashboard card above the sandbox list on Settings › Sandboxes:
- * left half shows the period total, 7/30/90 switch, and daily cost bars;
- * right half shows the top 5 highest-charged sandboxes with "See all".
- */
 export function SandboxesCostDashboard(props: {
   readonly state: SandboxesCostDashboardState;
 }): ReactNode {

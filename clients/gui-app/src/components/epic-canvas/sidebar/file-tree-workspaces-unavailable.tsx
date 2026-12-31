@@ -15,13 +15,8 @@ const FILE_TREE_RETRY_TIMEOUT_MS = 10_000;
  * Shown when the file-tree panel's worktree-bindings read FAILED, in place of
  * the "No folder linked." empty state.
  *
- * That empty state is right for a host that answered and has nothing bound,
- * and wrong for one that could not be asked: it reads as a fact about the
- * agent ("you have not linked a folder") when the truth is a fact about the
- * connection, and it offers no way back. This panel resolves no workspace
- * roots from a host that cannot answer, so a pinned host going offline landed
- * there - and host-scoped queries disable every automatic recovery route, so
- * nothing re-dialed on its own.
+ * A failed read cannot establish that no folders are linked. Offer a
+ * manual retry because host-scoped queries disable automatic retries.
  *
  * It mirrors the git-diff panel's pair of failure states rather than sharing
  * them, because the copy and the test ids belong to this panel; what the two

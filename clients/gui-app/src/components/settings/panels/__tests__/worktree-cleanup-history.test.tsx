@@ -265,7 +265,6 @@ describe("WorktreeCleanupHistory", () => {
     expect(screen.getByText("No longer eligible").className).not.toContain(
       "text-destructive",
     );
-    // Every row stands alone: the path is shown as-is for this host.
     expect(rows).toHaveLength(4);
     expect(
       screen.getAllByText("/Users/dev/.traycer/worktrees/acme-app-1"),
@@ -302,7 +301,6 @@ describe("WorktreeCleanupHistory", () => {
       expect(screen.getAllByTestId("worktree-cleanup-run")).toHaveLength(2);
     });
     expect(cursors).toEqual([null, "cursor-2"]);
-    // The last page ends the list rather than offering a dead control.
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 

@@ -150,11 +150,9 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
           modeHint={null}
         />
       ) : (
-        // The card is an overlay anchored to the bottom of the tile, so a tall
-        // question grows UPWARD and would clip its own first lines past the
-        // tile's top edge. Question text now renders markdown (code blocks,
-        // diagrams) and option previews open inline, so the body is bounded
-        // and scrolls while the pager and Skip/Submit row below stay put.
+        // Tall questions and inline previews grow upward past the top of this
+        // bottom-anchored overlay. Scroll the body independently so the pager
+        // and action buttons stay put.
         <div
           ref={questionScrollRef}
           data-interview-scroll=""

@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { useConfigurationName } from "./team-pick-label";
 
-/** A team page's failed read: one line, with Retry beside it. */
 export function TeamReadFailed(props: {
   readonly message: string;
   readonly onRetry: () => void;
@@ -18,7 +17,6 @@ export function TeamReadFailed(props: {
   );
 }
 
-/** The Retry beside a team page's failed read. */
 export function TeamReadRetry(props: {
   readonly onRetry: () => void;
 }): ReactNode {
@@ -29,10 +27,6 @@ export function TeamReadRetry(props: {
   );
 }
 
-/**
- * A cloud-read page's failed read, naming the configuration and the page:
- * "Couldn't read <Team>'s <page>." or "Couldn't read Personal's <page>."
- */
 export function ConfigurationReadFailed(props: {
   readonly page: string;
   readonly onRetry: () => void;

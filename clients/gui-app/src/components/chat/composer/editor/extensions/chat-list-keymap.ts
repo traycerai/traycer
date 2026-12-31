@@ -62,10 +62,7 @@ export const ChatListKeymap = Extension.create<ChatListKeymapOptions>({
         if (handleOpeningCodeFence(editor)) return true;
         // On a phone the return key is the only way to break a line — there
         // is no Shift to chord with — so Enter writes a newline and only the
-        // send button submits. A phone is a narrow viewport driven by a touch
-        // pointer, or the installed app: width alone is not enough, because
-        // zooming a desktop window under the breakpoint narrows it without
-        // taking its keyboard away. Read imperatively per keypress; the
+        // send button submits. Check the layout on every keypress since the
         // keymap is built once at editor creation and must not go stale
         // across resizes.
         if (enterInsertsNewline()) {

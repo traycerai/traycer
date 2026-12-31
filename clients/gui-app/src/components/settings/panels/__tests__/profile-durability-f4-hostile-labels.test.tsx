@@ -7,13 +7,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
- * Settings surface: `ProviderProfileScopedSection` /
- * `ProviderProfileCard` (provider-profile-scoped-section.tsx,
- * provider-profile-card.tsx) render a profile's `label` and `identity.email`
- * as plain JSX text (`profileDisplayLabel`, `ProfileCardIdentityLine`) - no
- * `dangerouslySetInnerHTML` anywhere in either file (grepped). This proves
- * the runtime half: a hostile label/email renders as literal text with no
- * injected elements, and the panel doesn't crash.
+ * Hostile labels and emails must render as literal JSX text without
+ * injecting elements or crashing the settings panel.
  */
 
 // The provider's Limits pick reads the watched host's usage through the layout

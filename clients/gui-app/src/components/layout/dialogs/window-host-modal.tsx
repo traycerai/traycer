@@ -38,16 +38,10 @@ import {
 } from "@/lib/host/version-skew-copy";
 
 /**
- * THE window narrator (M5): one global surface for the two facts that
- * belong to the window scope - nothing can serve it, or nothing has served it
- * yet.
- *
- * It replaces a layered set of full-screen cards that each owned a slice of
- * the same story. What must not come back: this surface never narrates a
- * switch, a degraded probe, or a single host's outage while another works.
- * Those belong to the surface chip, the tile banner and the toast
- * respectively, and a window-wide modal saying them is the noise this epic
- * deletes.
+ * The window narrator covers startup, an unavailable fleet and blocking
+ * states that need a person's attention. Switches, degraded probes and a
+ * single outage while another host works belong to the surface chip,
+ * tile banner and toast respectively.
  *
  * TWO PRESENTATIONS, one narrator. A start in progress draws neither. A state
  * that needs an answer before the window has ever had a ready host, and the ∅
@@ -256,8 +250,7 @@ function NarrationActions(
      * `center` for the startup card, whose whole column is centred; `end` for
      * the dialog, which keeps the conventional right-aligned footer under its
      * left-aligned title and description. The row must follow the surface it
-     * sits in - a right-aligned row inside a centred card is the mismatch the
-     * user reported as "this alignment is bad".
+     * sits in.
      */
     readonly align: "center" | "end";
   },
@@ -583,15 +576,9 @@ interface WindowHostModalCopy {
  * any host" and "the versions disagree" into one title is what sends triage
  * after a network outage that is not happening.
  *
- * CODE LINEAGE, for anyone grepping an old report: `HOST_NONE_USABLE` and
- * `HOST_COLD_START_FAILED` are the successors to the retired
- * `HOST_NONE_DIALABLE` / `HOST_SELECTED_UNREACHABLE` pair. The distinction is
- * KEPT but re-cut — the old pair branched on `anyHostDialable`, a directory
- * fact this redesign retires, and the new pair branches on CAUSE, which is the
- * lease vocabulary every status surface now derives from. Two codes before,
- * two codes after: "nothing can serve this window" versus "nothing has served
- * it yet". `HOST_INCOMPATIBLE` is unchanged in meaning and simply reached from
- * here now.
+ * Older reports split HOST_NONE_DIALABLE and HOST_SELECTED_UNREACHABLE by
+ * dialability. HOST_NONE_USABLE and HOST_COLD_START_FAILED distinguish the
+ * cause instead. HOST_INCOMPATIBLE retains its meaning.
  */
 function modalCopy(
   variant: WindowNarrationVariant,

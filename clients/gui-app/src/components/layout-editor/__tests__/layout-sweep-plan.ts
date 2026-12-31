@@ -115,11 +115,9 @@ import {
  * order the page lists them, each as a write through the SAME function the
  * product's own control calls.
  *
- * A plan entry is one operation the old Chrome driver performed with a click:
- * an unchecked option of a radio group, a switch, a checkbox, an ordered list's
- * first movable row moved down one and its second moved up one - plus the
- * controls the driver's selectors could not reach (the rail's stack and
- * divider buttons, a provider's Hidden, the two presets, Reset). It is built
+ * Each operation picks an unchecked radio, toggles a switch or checkbox,
+ * moves a list row, or uses a stack, divider, provider visibility, preset
+ * or Reset control. The plan comes
  * from the same registries the page draws from (`LAYOUT_REGIONS`, the settings
  * definitions, the arrangement), never a list of names typed out beside them.
  */
@@ -1221,8 +1219,8 @@ function orderedLists(input: SweepPlanInput): ReadonlyArray<OrderedList> {
 }
 
 /**
- * The old driver's rule for every ordered list: the first movable row moved
- * down one and the second moved up one, so the two drawn rows trade places
+ * For each ordered list, move the first movable row
+ * down one and the second up one, so the two drawn rows trade places
  * whatever the list's length and one of them can meet a boundary the list
  * refuses without hiding the setting.
  */

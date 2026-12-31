@@ -77,13 +77,8 @@ export function useSwitcherRename(
       title: string,
       sentArtifact: SentArtifactRename | null,
     ): Promise<void> => {
-      // Trimmed for BOTH the stamp and the RPC - and for the raw terminal
-      // too, whose arm previously sat above this guard and would send a
-      // whitespace-only title straight to `terminal.rename`. The overlay
-      // stamps the trimmed value, so sending the raw string would make the
-      // host land a value the landed-entry bookkeeping never acked - and the
-      // desktop twin already trims, which the 768px parity contract makes
-      // binding here.
+      // Match desktop trimming across the 768px breakpoint, even for terminals.
+      // The overlay and RPC need identical text to recognize a landed rename.
       const trimmed = title.trim();
       if (trimmed.length === 0) return;
       if (kind === "terminal") {
@@ -112,15 +107,9 @@ export function useSwitcherRename(
       const projectedHostId =
         epicHandle.store.getState().chats.byId[nodeId]?.hostId ?? hostId;
       const matchesProjection = projectedHostId === hostId;
-      // Last line for a chat the host's chat store cannot address. The menu
-      // entry that reaches this is already disabled (`switcher-row-actions`),
-      // so this catches the surfaces that rename without one - the current-tile
-      // bar's inline edit. Nothing is sent AND nothing is written to the doc:
-      // on a host with a record plane the doc is not the authority, so a local
-      // write loses to record-wins on the next answer. No overlay stamp
-      // either - an optimistic patch for a mutation that is never sent is a
-      // row that renames and then snaps back, which is the dnd commit's rule
-      // for a move it cannot make.
+      // Inline edits bypass the disabled menu item. Check availability
+      // before stamping an overlay that would snap back. A local document
+      // write cannot fix this because the host's record takes precedence.
       if (
         matchesProjection &&
         resolveChatWriteRoute({

@@ -2,9 +2,8 @@
  * Generic, content-agnostic split-container renderer for the N-ary tile
  * tree (see `stores/epics/canvas/tile-tree.ts`).
  *
- * The engine knows NOTHING about tile kinds: panes render through the
- * injected `renderPane`, so the layout layer can be tested in isolation and
- * reused for any pane content. Groups render as plain nested flex
+ * Inject `PaneComponent` so layout can be tested independently and reused
+ * for any pane content. Groups render as plain nested flex
  * containers - each child wrapper gets `flexGrow: fraction` - and resizing
  * is handled by `SplitResizeHandle` via direct DOM mutation (zero React
  * renders during a drag, one store commit on release).

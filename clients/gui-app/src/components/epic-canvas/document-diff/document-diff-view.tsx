@@ -1,15 +1,13 @@
 /**
  * Document (PDF, Word) change summary for the git diff surfaces
- * (single-file tile and bundle rows) - the GitHub-shaped treatment, settled
- * with the user 2026-09-03 for PDF and shared by every document format
- * since: one COMPACT centered block (icon, path, "Added/Modified · size"),
+ * (single-file tile and bundle rows). Use a compact centred block
+ * with the icon, path, status and size,
  * never a full-height fake two-column diff (two multi-page viewers would
  * look like a diff while carrying none of a diff's meaning), never a modal.
  * The one action is Open: the CURRENT version in the app's own viewer (the
  * workspace file tile, which routes by extension), with the app's standard
- * click-to-open + drag-to-split mechanics. Old-version open deliberately
- * deferred (needs a file-at-revision tile kind; the user chose latest-only
- * for now), so a deleted document shows its status with no open affordance.
+ * click-to-open and drag-to-split gestures. Opening a revision would
+ * require a different tile, so deleted documents have no Open action.
  */
 import { useCallback, useMemo, type MouseEvent, type ReactNode } from "react";
 import type { GitFileStatus } from "@traycer/protocol/host";

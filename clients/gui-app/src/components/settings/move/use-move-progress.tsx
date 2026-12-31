@@ -4,13 +4,8 @@ import { hostSettingsCardState } from "@/components/settings/panels/host-overvie
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 
-/**
- * While the computer's move runs, or once it stopped, the line the Overview's
- * settings card shows (`MoveProgressLine`), read from that computer's own
- * `environment.status`; `null` otherwise, where the page offers the move.
- * With `live` off (the computer is away) the status is not read again, and
- * the last answer it gave stays on screen.
- */
+// While the computer is away, disable live reads so Overview can keep the last
+// known progress instead of offering another move.
 export function useMoveProgress(
   hostId: string,
   hostName: string,

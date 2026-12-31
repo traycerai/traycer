@@ -457,12 +457,9 @@ describe("useProviderReauthGate", () => {
 
   describe("authoritative gates ONLY profile_missing, never profile_unauthenticated", () => {
     it("a non-authoritative selection whose pin EXISTS but is itself unauthenticated still shows the banner and blocks send", () => {
-      // Prong 2 (`useComposerToolbarStore`'s seed validation) already nulls
-      // out a non-existent fallback pin before it ever reaches this gate, so
-      // a non-authoritative `profileId` that still resolves to a real row
-      // here is a CONFIRMED-EXISTING profile, not a guess. Suppressing this
-      // would silently let a turn dispatch on a signed-out profile and only
-      // surface the banner after it failed host-side mid-send.
+      // Seed validation clears nonexistent pins. An existing signed-out
+      // fallback must block dispatch and show the banner before the host
+      // rejects the turn.
       mocks.providers = [
         claudeStateWithProfiles([
           profile("ambient", "ambient", "Terminal account", "authenticated"),

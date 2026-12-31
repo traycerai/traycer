@@ -1,9 +1,7 @@
 /**
- * Escape hatch for the composer deadlock: the host reports a pending interview,
- * the transcript renders no answer card for it (the block is settled or
- * missing), and every send is rejected with `DETACHED_INTERVIEW_PENDING`. The
- * only way out from inside the chat is dismissing the stuck block, so these
- * pin that the affordance appears and actually dispatches local `interviewSkip`.
+ * When a pending interview has no answer card (settled or missing block),
+ * the host rejects sends with DETACHED_INTERVIEW_PENDING. Dismiss must
+ * request a local interviewSkip so the chat can make progress.
  */
 import {
   cleanup,
@@ -118,8 +116,6 @@ function props(
       ultracodeProtocolSupported: false,
       getDraftBlobBridgeSupported: () => false,
       getActiveTurnForSteer: () => null,
-      // Unused by this suite - it covers the unanswerable-interview escape
-      // hatch, not Stop.
       getStopConfirmationTarget: () => ({
         turnId: null,
         revision: 0,

@@ -27,11 +27,6 @@ import type { RoutingSaved, RoutingWriteResult } from "../routing-save-queue";
 import type { RoutingStore } from "../routing-store";
 import type { RoutingComputer } from "../use-routing-computer";
 
-/**
- * The page over a store whose writes each test answers itself. The picker and
- * the model lists are their own ticket's, so both are stood in for here.
- */
-
 interface PickerProps {
   readonly trigger: ReactElement;
   readonly value: TierCandidate | null;
@@ -139,7 +134,6 @@ function policyWith(change: Partial<FallbackPolicy>): FallbackPolicy {
 
 interface FakeStore {
   readonly store: RoutingStore;
-  /** Every policy sent, with the revision it was sent against. */
   readonly writes: {
     readonly policy: FallbackPolicy;
     readonly revision: number | null;

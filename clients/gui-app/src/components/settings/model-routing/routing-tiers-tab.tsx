@@ -24,16 +24,13 @@ import { RoutingTierDetail } from "./routing-tier-detail";
 import { RoutingTierRail } from "./routing-tier-rail";
 import type { ProviderNotice } from "./use-provider-notice";
 
-/** What the page offers to take back after a delete. */
 export interface RoutingUndo {
   readonly text: string;
   readonly undo: () => void;
 }
 
-/** The rail's row for the tier shown. */
 const SELECTED_ROW = 'ul[data-sort-list] [aria-current="true"]';
 
-/** Focuses the first of `selectors` that is on the page. */
 function focusFirst(root: HTMLElement, ...selectors: readonly string[]): void {
   for (const selector of selectors) {
     const target = root.querySelector<HTMLElement>(selector);

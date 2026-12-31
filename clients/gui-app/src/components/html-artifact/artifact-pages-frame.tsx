@@ -69,19 +69,11 @@ import { readablePageName } from "./readable-page-name";
 const NO_PERMISSIONS = [] as const;
 const noop = (): void => undefined;
 
-/**
- * The controls' bottom edge before they have been measured: the top offset
- * plus one row of controls at the pointer's size, so a page usually opens
- * clear of them in its first paint rather than moving once they measure.
- */
+// Estimate the top offset plus one row at the pointer's size to avoid a
+// jump before the first measurement.
 const ESTIMATED_CONTROLS_BOTTOM_PX = { fine: 44, coarse: 62 } as const;
 
-/**
- * The space a filling page keeps above its content for the controls floating
- * over its top edge: their bottom edge, measured, so a row of controls that
- * wraps on a narrow tile still clears the page. A page in the chat keeps
- * none, since its toolbar occupies its own row above the frame.
- */
+/** Reserve space for wrapped overlays on filling, non-phone pages. */
 function useControlsInset(
   controls: HTMLDivElement | null,
   active: boolean,
@@ -95,10 +87,8 @@ function useControlsInset(
   const phone = useIsMobileViewport();
   useLayoutEffect(() => {
     if (!active || controls === null) return;
-    // An observer reports once as it starts, so this also takes the first
-    // measurement, before the page's first paint. Ignore 0-height observations
-    // while an ancestor is `display:none` so the page keeps its inset instead
-    // of jumping when visibility returns.
+    // The observer measures at startup. Ignore zero height under display:none
+    // so showing the page again preserves its inset.
     const observer = new ResizeObserver(() => {
       if (controls.offsetHeight === 0) return;
       setMeasured(Math.ceil(controls.offsetTop + controls.offsetHeight));
@@ -110,18 +100,14 @@ function useControlsInset(
   return measured ?? estimate;
 }
 
-/** Where the reader last was on a page. */
 interface PageScroll {
   readonly path: string;
   readonly scroll: SandboxHtmlScroll;
 }
 
 /**
- * Remembers the reader's last scroll position on the current page and asks the
- * bridge to restore it after an edit reloads the page or after visibility
- * returns from a `display:none` ancestor (where Chromium drops iframe scroll).
- * Moving to a different page drops the saved scroll so the target opens at its
- * top.
+ * Restore scroll after edits and when Chromium loses iframe scroll under
+ * display:none. A different page starts at the top.
  */
 function useHtmlScrollRestore(options: {
   readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
@@ -138,10 +124,8 @@ function useHtmlScrollRestore(options: {
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
   const onScreen = paneVisible && tabSelected;
-  // Track which `provenPage` was last restored while on screen: a reload that
-  // finished while hidden still restores unconditionally once visible, whereas
-  // returning to the same document only restores if Chromium dropped its
-  // scroll to 0 under `display:none`.
+  // Restore a background reload on show. For the same document, restore
+  // only if Chromium reset the scroll to zero.
   const restoredPageRef = useRef<ProvenPage | null>(null);
   const wasOnScreenRef = useRef(onScreen);
   const restoreScroll = useEffectEvent((onlyIfAtTop: boolean) => {
@@ -170,10 +154,8 @@ function useHtmlScrollRestore(options: {
       if (scrollRef.current?.path !== path) scrollRef.current = null;
     },
     onHtmlScroll: (scroll) => {
-      // Ignore reports from a hidden pane or from a replacement document whose
-      // deferred restore has not yet been dispatched (e.g. a background reload
-      // zoomed while unselected), while still accepting trailing reports from a
-      // concealed document that has not reloaded.
+      // Ignore hidden panes and replacement documents awaiting restoration.
+      // A deselected tab can still report its old document's final scroll.
       if (
         provenPage !== null &&
         paneVisible &&
@@ -184,10 +166,7 @@ function useHtmlScrollRestore(options: {
   };
 }
 
-/**
- * A preview shows the top of its page, so one that was raised over the chat and
- * read further down goes back there once it is cut short again.
- */
+/** Reset a raised page to the top when it returns to a cut preview. */
 function useCutPageAtTop(options: {
   readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
   readonly scrollRef: RefObject<PageScroll | null>;
@@ -204,7 +183,6 @@ function useCutPageAtTop(options: {
   }, [bridgeRef, scrollRef, cut]);
 }
 
-/** Hands the page on show to the tile's find bar. */
 function useSearchedPage(options: {
   readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
   readonly provenPage: ProvenPage | null;
@@ -228,11 +206,7 @@ function useSearchedPage(options: {
   }, [bridgeRef, finder, frameId, provenPage, ready]);
 }
 
-/**
- * Back and Home only mean something where there is another page to be on,
- * and on such an artifact they are there from the first page rather than
- * appearing after the first link.
- */
+/** Show navigation from the start on multi-page artifacts. */
 function pageNavigationFor(
   manifest: ArtifactManifest,
   history: PageHistory,
@@ -241,9 +215,8 @@ function pageNavigationFor(
   const canGoBack = history.backStack.length > 0;
   if (!awayFromEntry && !canGoBack && artifactPagePaths(manifest).length <= 1)
     return null;
-  // A link to a page the folder lacks leaves the reader on the page that had
-  // it, and Home is the way out. An unreachable page is not: Home would read
-  // the same failed page again, which is what its own Retry is for.
+  // A missing link leaves the previous page visible, so keep Home available
+  // in these controls even at the entry. A failed entry load needs Retry.
   return {
     canGoBack,
     canGoHome: awayFromEntry || history.status === "missing",
@@ -282,11 +255,7 @@ function PageControls(
   );
 }
 
-/**
- * What a preview in a phone's chat has over its corner, kept in reach as the
- * chat scrolls and leaving with the preview's end. It takes no row from the
- * page.
- */
+// Keep controls within reach until the preview scrolls past, using no row.
 function PhonePreviewControls(props: { readonly children: ReactNode }) {
   const stickyOffset = useContext(ChatStickyOffsetContext);
   return (
@@ -468,14 +437,10 @@ interface ReadingPlace {
   readonly scale: number;
 }
 
-/**
- * Where the reader of each artifact is: asked of the frame that shows it, and
- * kept once it is gone. The phone mounts only the tile on screen, so another
- * tab and back mounts the frame afresh, and so does picking another version.
- */
+// Keep reading positions across version changes and phone tab switches.
+// Phones mount only the visible tile.
 const placesByArtifact = new Map<string, () => ReadingPlace>();
 
-/** Where an artifact opens: where its reader left it, else the top of the first page. */
 function openingPlace(
   artifactId: string | undefined,
   source: ArtifactPagesFrameProps["source"],
@@ -522,10 +487,7 @@ function useKeepPlace(
   }, [artifactId]);
 }
 
-/**
- * What the page the reader asked for is called: the title it reported while on
- * show, else its file's name.
- */
+/** Fall back to the page name until the document supplies a title. */
 function usePageName(
   provenPage: ProvenPage | null,
   { currentPath, entryPath }: PageHistory,
@@ -558,11 +520,9 @@ export interface ProvenPage {
 }
 
 /**
- * The document on show is the page the reader asked for once it has proved
- * itself: a page still loading, a stand-in and a page Back or Home is leaving
- * are none. Comments go on it when it is one of the artifact's own pages,
- * which are the files the host stamps a comment's id into; any other page on
- * show is `uncommentable`.
+ * Wait for the requested page to prove itself. Only the artifact's own
+ * files can receive stamped comment ids. Other requested pages show a
+ * notice while comment mode is on.
  */
 function commentPageOnShow(
   history: PageHistory,
@@ -642,12 +602,8 @@ function usePageDisplay(
 const CUT_PAGE_FADE =
   "[&>iframe]:[-webkit-mask-image:linear-gradient(to_bottom,black_65%,transparent)] [&>iframe]:[mask-image:linear-gradient(to_bottom,black_65%,transparent)]";
 
-/**
- * A page that its height cuts short: it fades out at its lower edge and
- * answers nothing itself, so a swipe on it moves the chat around it, and a
- * press anywhere goes to `onPress`. A raised surface shows the page whole, and
- * a stand-in has its own button.
- */
+// A cut preview fades and goes inert so swipes scroll the chat and
+// presses open the page when available. Stand-ins have their own button.
 function CutPage(props: {
   readonly cut: boolean;
   readonly onPress: (() => void) | null;
@@ -698,17 +654,11 @@ interface ArtifactPagesFrameProps {
   readonly title: string;
   readonly preview?: ArtifactPagePreview;
   /**
-   * Whether a press on the page picks an element to comment on instead of
-   * acting on the page. The page stays loaded either way - this is a mode the
-   * loaded page is told to take - so its scroll, zoom and own state outlast
-   * the switch. A page comments cannot go on shows a notice while this is on.
+   * In comment mode presses pick elements. Keep the page loaded to preserve
+   * scroll, zoom and state. Unsupported pages show a notice.
    */
   readonly commenting: boolean;
-  /**
-   * The page comments go on, told each time it changes: the page the reader
-   * asked for once it proved itself, while it is one of the artifact's own
-   * pages, and `null` while a page loads, fails or is not one of them.
-   */
+  /** Report the proven requested page, or null until it can take comments. */
   readonly onCommentPage: ((page: ProvenPage | null) => void) | null;
   readonly onStatus: (status: SandboxStatus) => void;
   readonly onBridge: ((bridge: SandboxBridgeHost | null) => void) | null;
@@ -747,12 +697,8 @@ interface ArtifactPagesFrameProps {
  * instead of leaving a blank frame. Every surface that shows such an
  * artifact (the canvas tile, the chat row) renders it through here.
  *
- * The expansion is NOT raised here. It belongs to whoever composes the whole
- * surface, because the comment draft and the selection overlay are siblings of
- * this frame, not children of it: an expansion starting inside the frame would
- * leave the draft outside the raised surface, behind an inert document.
- * `html-artifact-comment-surface.tsx`, `html-artifact-frame.tsx` and the chat
- * row each raise one around everything that belongs to their surface.
+ * Expand the whole surface outside the frame. Its sibling draft and
+ * selection overlay would otherwise sit behind an inert document.
  */
 export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   const {
@@ -904,10 +850,8 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   });
   useEffect(() => {
     tellReadyPage();
-    // `fills` too: it follows `expanded`, and an already-ready page that is not
-    // told its new view keeps the old one - a surface expanded from a fixed-height
-    // row would stay zoom-disabled until something else happened to send a view.
-    // `tellReadyPage` reads the live scale, so the reader keeps theirs.
+    // Resend when `fills` changes. An expanded preview needs zoom enabled
+    // at the reader's current scale even when the page is already ready.
   }, [provenPage, commentingHere, fills]);
   // After the view above: the offsets were taken at the reader's zoom.
   const scrollRestore = useHtmlScrollRestore({

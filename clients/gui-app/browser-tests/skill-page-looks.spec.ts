@@ -193,14 +193,12 @@ function middleOf(box: Box): number {
   return box.y + box.height / 2;
 }
 
-/** Each of these has its middle at the first one's height. */
 async function expectOneLine(controls: readonly Locator[]): Promise<void> {
   const [first, ...rest] = await Promise.all(controls.map(boxOf));
   for (const box of rest)
     expect(Math.abs(middleOf(box) - middleOf(first))).toBeLessThanOrEqual(4);
 }
 
-/** Each of these starts under the bottom of `above`. */
 async function expectAllBelow(
   above: Locator,
   controls: readonly Locator[],
@@ -210,14 +208,12 @@ async function expectAllBelow(
     expect(box.y).toBeGreaterThanOrEqual(top.y + top.height - 1);
 }
 
-/** How far the element's content runs past its own box, sideways. */
 function overflowOf(locator: Locator): Promise<number> {
   return locator.evaluate(
     (element) => element.scrollWidth - element.clientWidth,
   );
 }
 
-/** The controls of the line over the table of `searchLabel`. */
 function toolsOf(page: Page, searchLabel: string, count: string): Locator[] {
   return [
     page.getByRole("searchbox", { name: searchLabel }),
@@ -551,7 +547,6 @@ test("keeps an opened skill's name and Close on one line on a phone, with all el
   await expectAllBelow(close, rest);
 });
 
-/** The heads of the table named `label`, and its rows under them. */
 function headsOf(page: Page, label: string) {
   const table = page.getByRole("table", { name: label });
   const rows = table.getByRole("row");

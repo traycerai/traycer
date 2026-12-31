@@ -8,19 +8,10 @@ import {
 } from "@/lib/settings/settings-availability";
 
 /**
- * How the layout form says a row depends on something (P1): one context, one
- * closed answer, one resolver, one row shell.
- *
- * A row has no visible effect unless something else allows it - another row
- * (Tab overflow needs tabs at the top), the window (the tab strip is not drawn
- * in the phone layout), or a fact the form can know (Voice input decides the
- * microphone). Every such row declares it beside itself in the registry, as a
- * {@link RowDependency}: the row it sits UNDER, which is what nests and orders
- * it, and a pure rule over one {@link LayoutFormContext} that answers with a
- * {@link RowAvailability}. Both form hosts and every row kind (fine-tune,
- * style, position, area row, list member) draw that answer through the same
- * shell (`inspector/rows/row-availability-line.tsx`), so there is one way to
- * say a row is off.
+ * A {@link RowDependency} sets nesting and order. Its rule computes
+ * {@link RowAvailability} from one form context. Both form hosts draw
+ * every row kind through the same shell in
+ * `inspector/rows/row-availability-line.tsx`.
  *
  * The answer is closed on purpose:
  *
@@ -103,7 +94,6 @@ export type RowAvailability =
     }
   | { readonly kind: "absent" };
 
-/** What a drawn row can be: everything but `absent`, which is never drawn. */
 export type ShownRowAvailability = Exclude<
   RowAvailability,
   { readonly kind: "absent" }
@@ -182,7 +172,6 @@ export function rowAvailabilityText(
 
 export const alwaysLive: RegionRule = () => LIVE;
 
-/** A row that depends on nothing: most of them. */
 export const INDEPENDENT: RowDependency = {
   under: null,
   availability: alwaysLive,

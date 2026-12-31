@@ -1092,10 +1092,6 @@ function seedTabColors(ref: TabRef, colors: ReadonlyArray<string>): void {
 
 const BAR_COLORS = ["#111111", "#222222", "#333333", "#444444", "#555555"];
 
-/**
- * What a row's bar draws for 0, 1, 2, 3 and 5 labels: one piece per colour up
- * to three, and past three the first two pieces and the three dots.
- */
 const BAR_CASES = [
   { labels: 0, pieces: [], dots: 0 },
   { labels: 1, pieces: BAR_COLORS.slice(0, 1), dots: 0 },
@@ -3693,10 +3689,6 @@ describe("<SideTabStrip />", () => {
       },
     );
 
-    /**
-     * Alpha and Zeta are idle, Beta is running, Gamma is waiting on an
-     * approval, Delta finished and Epsilon failed, both unread.
-     */
     function openSectionedTasks(): void {
       openEpicTabs(["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"]);
       isWorking("e-beta", "c-beta");
@@ -4217,9 +4209,7 @@ describe("<SideTabStrip />", () => {
 
     // A pair joins as one unit but takes its FILL from one member: the one on
     // the strip's own edge (`memberTab(item[edge])`), because that is the
-    // member whose sheet borders the strip. The retired sheet-join browser
-    // driver walked this per split variant; which pane a pair meets is
-    // decided here.
+    // member whose sheet borders the strip.
     describe("the split pair's pane (D3)", () => {
       const pairPane = (): string | null =>
         screen
@@ -5611,16 +5601,13 @@ describe("<SideTabStrip />", () => {
           downHandle(handle, DRAG_ANCHOR_X);
           expect(strip.className).not.toContain(easingClass);
 
-          // Stays on the expanded side: no crossing, no ease.
           crossTo(handle, edge, START_WIDTH, START_WIDTH - 20);
           expect(strip.className).not.toContain(easingClass);
 
-          // Crosses under the snap point: this frame eases.
           crossTo(handle, edge, START_WIDTH, UNDER_SNAP_WIDTH);
           expect(strip.getAttribute("data-collapsed")).toBe("true");
           expect(strip.className).toContain(easingClass);
 
-          // Crossing back over the snap point, in the same drag, eases too.
           const releaseX = crossTo(handle, edge, START_WIDTH, OVER_SNAP_WIDTH);
           expect(strip.getAttribute("data-collapsed")).toBe("false");
           expect(strip.className).toContain(easingClass);

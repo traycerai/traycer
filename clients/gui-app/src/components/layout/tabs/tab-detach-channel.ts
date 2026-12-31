@@ -2,15 +2,9 @@
  * The channel between `RootDndProvider` (which ends the tear-off drag) and the
  * route-tree component that owns the "open in new window" flow.
  *
- * WHY THIS EXISTS AT ALL. The detach flow reaches `useRouterState`, which
- * THROWS when there is no router, where `useNavigate` merely warns. Calling it
- * from `RootDndProvider` made that provider router-REQUIRED - a change of kind
- * from router-optional, made silently, that broke four tests and survived two
- * certifications before anyone noticed. Moving the hook into a component that
- * lives in the ROUTE TREE makes the requirement structural: a route component
- * renders under `<Outlet />` and so cannot exist without a router, which means
- * the dependency is satisfied by placement rather than by a runtime check.
- * A placement fact cannot be dormant; a runtime guard can.
+ * Keep the detach hook under the route outlet. Without a router,
+ * useRouterState throws where useNavigate only warns. RootDndProvider
+ * must still work outside a router.
  *
  * WHY `null` IS NOT `{ isAvailable: false }`. The two states mean different
  * things and collapsing them would hide a production failure:
@@ -21,19 +15,12 @@
  *                                     (no desktop bridge, or the epic flow is
  *                                     unavailable). Entirely normal.
  *
- * Collapsed into one boolean, a child that silently stopped mounting would make
- * every tear-off fall through to ordinary drop handling: the user drags a tab
- * off the strip and it reorders instead, with no crash and no warning. That is
- * strictly worse than the throw this replaces, because the throw was loud.
+ * Treating a missing owner as unavailable would silently turn tear-offs
+ * into ordinary drops that can reorder the tab.
  */
 import type { HeaderTab } from "@/stores/tabs/types";
 
 export interface TabDetachHandler {
-  /**
-   * Whether a detach can actually be performed right now. Distinct from the
-   * handler's existence: this is the owner's answer, not the question of
-   * whether an owner exists.
-   */
   readonly isAvailable: boolean;
   readonly requestOpen: (tab: HeaderTab) => void;
 }
@@ -51,10 +38,7 @@ export function publishTabDetachHandler(next: TabDetachHandler): () => void {
   };
 }
 
-/**
- * `null` means no owner is mounted - NOT that detach is unavailable. Callers
- * must distinguish the two; see the module comment.
- */
+/** Distinguish a missing owner from an unavailable action. */
 export function readTabDetachHandler(): TabDetachHandler | null {
   return handler;
 }

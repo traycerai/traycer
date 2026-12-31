@@ -97,7 +97,6 @@ function serve(rows: readonly SandboxSummary[]): void {
   });
 }
 
-/** What of a listed row the tests wait to see read. */
 function listedLabel(sandbox: SandboxSummary): string {
   return `${sandbox.displayName} ${sandbox.state} ${String(sandbox.frozen)}`;
 }
@@ -135,7 +134,6 @@ async function open(targets: readonly SandboxSummary[]) {
   );
   return {
     onOpenChange,
-    /** The list's next answer carries `rows`. */
     listed: async (rows: readonly SandboxSummary[]): Promise<void> => {
       serve(rows);
       await act(() => client.refetchQueries());
@@ -145,7 +143,6 @@ async function open(targets: readonly SandboxSummary[]) {
         ),
       );
     },
-    /** A host's next report, drawn. */
     reported: (hostId: string, report: SandboxSessionReport): void => {
       state.reports.set(hostId, report);
       view.rerender(tree());
@@ -177,7 +174,6 @@ function targetLines(): string[] {
     .map((line) => line.textContent);
 }
 
-/** Watches what the dialog scrolls into view, until the test ends. */
 function watchScrolls() {
   const scrolled = vi
     .spyOn(Element.prototype, "scrollIntoView")
@@ -190,7 +186,6 @@ function targetRow(index: number): HTMLElement {
   return screen.getAllByTestId("sandbox-destroy-selected-target")[index];
 }
 
-/** Presses the button, typing the word first when it is asked for. */
 function press(): void {
   if (wordField() !== null) typeWord("destroy");
   fireEvent.click(confirm());

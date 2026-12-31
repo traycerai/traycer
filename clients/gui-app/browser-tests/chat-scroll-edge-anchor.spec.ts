@@ -1,13 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
 
-/**
- * The element at the viewport's top edge keeps its place while the list
- * re-measures around it: a card opened or a width change below or inside the
- * row that straddles the edge, and a block that appears above the edge inside
- * that row. Runs on both lines, and asserts the list recorded an
- * `edgeAnchor` for each re-measure.
- */
+// On both lines, remeasurement must keep the top-edge element in place
+// and record an edgeAnchor even when content shifts inside its row.
 
 declare global {
   interface Window {
@@ -31,7 +26,6 @@ async function open(page: Page, line: "legacy" | "windowed"): Promise<void> {
   await nextFrames(page, 30);
 }
 
-/** Wraps the list's adjust handler and exposes the edge element helpers. */
 async function install(page: Page): Promise<void> {
   await page.evaluate(() => {
     interface ScrollAdjustHandler {
@@ -58,8 +52,6 @@ async function install(page: Page): Promise<void> {
     }
     const isFiber = (value: unknown): value is FiberLike =>
       typeof value === "object" && value !== null && "return" in value;
-    /** A `useRef()` hook value (`{ current }`) whose `current` looks like the
-     *  list's own ref state (has `scrollAdjustHandler` and `props`). */
     const listRefState = (value: unknown): ListRefState | null => {
       if (typeof value !== "object" || value === null || !("current" in value))
         return null;

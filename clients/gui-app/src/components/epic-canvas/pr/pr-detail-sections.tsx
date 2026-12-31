@@ -226,17 +226,8 @@ function PrFileQuoteButton(props: {
 // ---- Checks ---------------------------------------------------------------- //
 
 /**
- * The Checks tab: the per-check list, and nothing above it.
- *
- * There was a headline card here - "Some checks were not successful", with the
- * failing count and the review decision - sitting directly on top of a list
- * whose first row was the failing check, in the same red. A summary is only
- * worth its space when it says something the thing below it doesn't; this one
- * restated the first row and the count of it. The counts moved into the list's
- * own header rail, which is where Files already carries its diffstat.
- *
- * (It also replaced GitHub's merge box, which is shaped around the merge
- * BUTTON - the one thing a read-only view has no business implying it can do.)
+ * Keep counts in the list header to avoid repeating the first failure.
+ * A merge box would imply a write action in this read-only view.
  */
 export function PrDetailChecks(props: {
   readonly checks: PrChecksSection;
@@ -332,19 +323,15 @@ const OUTCOME_GLYPH: Record<
 > = {
   failing: { Icon: XCircle, tone: "fail" },
   pending: { Icon: Clock, tone: "pending" },
-  // Not a check mark. A skipped job did not run, and a green tick over it
-  // claims a pass that never happened - which is what the previous list did.
+  // The skipped group includes cancelled, stale and neutral checks.
+  // A check mark would falsely claim a pass.
   skipped: { Icon: CircleSlash, tone: "none" },
   successful: { Icon: CheckCircle2, tone: "ok" },
 };
 
 /**
- * One check.
- *
- * The NAME is the link - the whole row's subject is "this check", and the
- * thing a reader wants to click is the thing they just read. The trailing
- * icon-button it replaces was a second, smaller target for the same
- * destination, sitting where the eye had already stopped.
+ * Use the check name as the details target when a URL is available so
+ * readers can click the label directly.
  */
 function PrCheckRow(props: {
   readonly context: PrCheckContext;

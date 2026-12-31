@@ -19,14 +19,8 @@ import {
   WATCHED_FRAMES,
 } from "./support/opening-frames";
 
-/**
- * A chat can be on screen while its host still asks the cloud whether the
- * reader may open it. What is drawn then is the finished picture: the answer
- * changes nothing in it, and a control pressed before it does its work with it.
- *
- * `courier-old-chat-eye.tsx` is the real chat tile over a host that sends the
- * rows a page at a time, and the chat ahead of its answer.
- */
+// The real chat tile receives paged rows before the host's access answer.
+// The answer must preserve what is drawn and honor earlier presses.
 
 const CHATS = [
   { chat: "in Detailed", query: "&detailed&history=unfolded" },
@@ -62,7 +56,6 @@ async function openOnText(page: Page, query: string): Promise<void> {
   await nextFrames(page, WATCHED_FRAMES);
 }
 
-/** The host's yes, and the frames in which the chat takes it. */
 async function answer(page: Page): Promise<void> {
   await page.evaluate(() => window.__eyeProbe?.answer());
   await nextFrames(page, 2 * WATCHED_FRAMES);

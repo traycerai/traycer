@@ -55,9 +55,7 @@ import { createPageQueryClient } from "./page-query-client";
  * without a real drag gesture; omitted, no preview is seeded and behaviour is
  * unchanged. `?kind=chat` seeds chat tiles instead of blank ones, for the
  * Edit Title regression (`browser-tests/canvas-tab-rename.spec.ts`): a blank
- * tile cannot be renamed, so its menu has no Edit Title to choose. Structure
- * follows `status-bar-usage-scroll.tsx`; driven by
- * `browser-tests/canvas-tab-strip-overflow.spec.ts`.
+ * tile cannot be renamed, so its menu has no Edit Title to choose.
  *
  * What it mounts around `TabStrip`, and why each layer is real rather than
  * mocked (there is no `vi.mock` outside vitest):
@@ -66,26 +64,15 @@ import { createPageQueryClient } from "./page-query-client";
  *  - `RunnerHostProvider` + `HostRuntimeProvider` - `TabItem` resolves a
  *    per-tab host client unconditionally (`useHostClientForHostId`, called
  *    with `null` for every non-terminal tab, which still calls the strict
- *    `useHostClient()` and THROWS with no `<HostRuntimeProvider>` above it -
- *    the jsdom test sidesteps this entirely with
- *    `vi.mock("@/hooks/host/use-host-client-for-host-id", ...)`). The
- *    provider is REAL production code
- *    (`src/providers/host-runtime-provider.tsx`); what is fake is the
- *    transport underneath it, through its own documented test seam
- *    (`messengerFactory`) - the same pattern `epics-list.test.tsx` uses to
- *    mount this exact provider. No real host ever needs to exist: the
+ *    `useHostClient()` and throws without a `<HostRuntimeProvider>`).
+ *    `messengerFactory` fakes the transport under that provider. The
  *    fixture's blank tab reads `UNKNOWN_HOST_PLACEHOLDER` reachability, which
  *    resolves to "reachable" before any RPC is even issued.
  *  - `EpicSessionContext.Provider` - `TabItemBody` also unconditionally reads
  *    `useEpicTabDisplayTitle` / `useEpicLiveArtifactTitleGenerating`, both of
  *    which go through the STRICT `useEpicStore()` and throw without an open
- *    epic session (jsdom sidesteps this with
- *    `vi.mock("@/lib/epic-selectors", ...)`). `openStoreForTest`
- *    (`src/stores/epics/open-epic/test-support/open-store-for-test.ts`) is
- *    the same real (non-mock) in-process runtime harness dozens of existing
- *    suites use to hand a component a genuine, empty `OpenEpicStoreHandle`.
- *  - `TooltipProvider`, `NotificationConsumptionContext.Provider` - mirror
- *    the jsdom test's wrapper (`tab-strip.test.tsx`).
+ *    epic session. `openStoreForTest` supplies an empty `OpenEpicStoreHandle`.
+ *  - `TooltipProvider` and `NotificationConsumptionContext.Provider`.
  *  - `LazyMotion features={domMax}` - `motion/react-m` (`import * as m from
  *    "motion/react-m"`, used throughout `tab-strip.tsx` for the drop
  *    indicator, tab motion frame, and the strip-end indicator) is the "mini"
@@ -132,16 +119,12 @@ const fixtureMessengerFactory: MessengerFactory<HostRpcRegistry> = (args) =>
     // No handlers registered: this fixture's blank tab never issues an RPC
     // (reachability short-circuits on the unknown-host placeholder before
     // reaching the directory, and nothing else in the strip queries a host
-    // for a blank tile). An unhandled call would reject with a
-    // `HostRpcError`, not throw synchronously, so leaving this empty is safe
-    // even if some future tab kind starts one.
+    // for a blank tile).
     handlers: {},
   });
 
 /** Seeds the canvas store with one pane holding every tile, the FIRST tile
- * active + preview + globally active so the top accent bar renders. Mirrors
- * `seedActivePreviewTab` in `tab-strip.test.tsx` - the only difference is N
- * tiles instead of one. */
+ * active + preview + globally active so the top accent bar renders. */
 function seedCanvas(tiles: readonly EpicCanvasTileRef[]): void {
   const firstTile = tiles.at(0);
   if (firstTile === undefined) {
@@ -222,10 +205,7 @@ const tabCount =
   Number.isFinite(tabCountParam) && tabCountParam > 0
     ? Math.floor(tabCountParam)
     : 1;
-// `?kind=chat` seeds CHAT tiles instead of blank ones: a blank tile cannot be
-// renamed (`canRenameCanvasTab`), so the Edit Title regression needs a tab
-// kind whose context menu carries the item. The host is the fixture's own
-// local host, so the tab's host client resolves without any RPC.
+// Chat tiles use the fixture's local host so the client resolves without RPC.
 const kindParam = new URLSearchParams(window.location.search).get("kind");
 const tiles: EpicCanvasTileRef[] = Array.from({ length: tabCount }, (_, i) =>
   kindParam === "chat"
@@ -243,10 +223,6 @@ const committedRenames: { tabId: string; title: string }[] = [];
 Object.assign(window, { __committedRenames: committedRenames });
 seedCanvas(tiles);
 
-// `?dropIndex=N` seeds an `artifact-tab-strip` drop preview at index N before
-// the first render, so `TabStripDropIndicator` mounts inside tab N with no
-// real drag gesture involved. Absent (the default), no preview is seeded and
-// the strip renders exactly as before this param existed.
 const dropIndexParam = new URLSearchParams(window.location.search).get(
   "dropIndex",
 );

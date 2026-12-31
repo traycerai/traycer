@@ -34,10 +34,8 @@ export function chatMigrationRunKey(
 }
 
 /**
- * The key of the run under way once it has been going for
- * {@link CHAT_MIGRATION_RUN_SHOW_AFTER_MS}, or `null`. `onShown`, when given,
- * hears that moment for each key before this hook returns it; it must be
- * stable.
+ * Return null until {@link CHAT_MIGRATION_RUN_SHOW_AFTER_MS} has elapsed.
+ * Keep `onShown` stable. It runs before the hook exposes the key.
  */
 export function useChatMigrationRun(
   onShown: ((key: string) => void) | null,
@@ -72,12 +70,8 @@ export function useChatMigrationRun(
  */
 export const CHAT_MIGRATION_RESULT_SHOWN_MS: number = 5000;
 
-/**
- * When each finished run's result stops being said, by key: set the first
- * time the row says it, and kept for the app window's life, so the result is
- * said once, for its time in all, whether the row stays, unmounts or comes
- * back (another task brought in front, then this one again).
- */
+// Keep the first display deadline per run for this window's lifetime so
+// remounting the row cannot restart the result timer.
 const resultSaidUntil = new Map<string, number>();
 
 /** Whether run `key`'s result is still being said; its time starts the first time this is asked. */
@@ -92,11 +86,8 @@ function resultStillSaid(key: string): boolean {
 const NO_RUNS_SEEN: ReadonlySet<number> = new Set();
 
 /**
- * The key of the last finished run whose result the row says for a while,
- * or `null`: a run this binding saw under way (not a result restated on a
- * later open), that ended `done`, not a quiet recheck, and updated a chat
- * itself: the task's count grew from what it was when the run was first
- * seen. The line says the task's count, as the running line does.
+ * Show a nonquiet, completed run only if this binding saw it running and
+ * the task's updated count grew since then. Display the total, not the delta.
  */
 export function chatMigrationResultKey(
   epicId: string,
@@ -118,9 +109,8 @@ export function chatMigrationResultKey(
 }
 
 /**
- * How many of the task's old chats are updated, for
- * {@link CHAT_MIGRATION_RESULT_SHOWN_MS} after a run this window saw ends
- * (`chatMigrationResultKey`), else `null`.
+ * Show the task's progress for {@link CHAT_MIGRATION_RESULT_SHOWN_MS}
+ * from the first display of a qualifying result.
  */
 export function useChatMigrationResultShown(): ChatMigrationProgress | null {
   const slice = useChatMigrationState();

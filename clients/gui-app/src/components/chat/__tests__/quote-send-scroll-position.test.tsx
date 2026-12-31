@@ -205,14 +205,9 @@ describe("Quoted-reply send: tall-quote two-commit reproduction", () => {
       scroll: list.getState().scroll,
     };
 
-    // The regression assertion. Currently FAILS unpatched: on the original,
-    // ungated bundles this offset moves by ~16,913px (170 -> 17083.25) while
-    // the scroll container's own `scrollTop` moves by only -540px - the
-    // ratio guard reassigns the unmeasured rows above the reader off the
-    // shifted average during commit 2's recompute, and this commit's
-    // `{data: false}` config disables the channel that would otherwise
-    // compensate it. The fix does not arm an anchor lock for this commit -
-    // it compensates through the existing size-channel-style path instead.
+    // A shifted average can move unmeasured rows above the reader far
+    // more than scrollTop changes. With unchanged keys and data correction
+    // disabled, size compensation must preserve the offset without a lock.
     expect(afterCommit2.offset).toBeCloseTo(before.offset, 0);
 
     const commit2StateDelta = afterCommit2.scroll - afterCommit1.scroll;

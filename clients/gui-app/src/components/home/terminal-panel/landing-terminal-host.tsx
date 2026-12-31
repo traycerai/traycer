@@ -96,16 +96,10 @@ export function LandingTerminalPaneAnchor(props: {
  * focused: true` - no matter which pane it is displayed in, or whether that
  * pane is hidden behind another header tab.
  *
- * That is load-bearing now that the panel outlives its page's activation:
- *
- * - `useVisibleTerminalRepair` treats the hidden->visible edge as the ONLY
- *   recovery for a live xterm screen after a `display:none` cycle (it clears the
- *   glyph atlas and refreshes every row). A terminal that never sees the edge
- *   comes back blank or in default colors - the very failure this retention work
- *   exists to remove.
- * - Pane-aware document portals (a terminal tab's context menu) and every focus
- *   grab gate on `usePaneFocused()`, so an unprojected panel would keep them
- *   eligible while sitting behind an epic tab.
+ * - useVisibleTerminalRepair needs the hidden-to-visible transition to
+ *   clear the glyph atlas and refresh rows after display:none. Missing it
+ *   can leave xterm blank or in default colors.
+ * - usePaneFocused gates context menus and focus grabs behind other tabs.
  *
  * - A press or focus in the panel must activate the hosting surface (the
  *   unfocused side of a split) and nothing else. The surface's own capture
@@ -162,17 +156,10 @@ function LandingTerminalPresentationBridge(props: {
  * registered pane anchor, so the toggle, opened panel, and resize behavior stay
  * confined to that pane while provider state survives the move.
  *
- * Existence follows the hosting page's ANCHOR, never the focused tab. Keying it
- * on focus meant every switch to an epic tab unmounted the panel - and with it
- * every terminal tile - so returning re-ran the whole attach (list -> measure ->
- * subscribe -> snapshot replay) behind a "Starting terminal" skeleton, while the
- * live PTYs were pushed into the release-linger pool where the warm cap could
- * evict them outright. The start page itself was mounted the whole time; only
- * the panel was not part of that retained tree.
- *
- * Staying mounted is exactly why the panel's outward-facing behavior (chords,
- * focus grabs) must gate on `useLandingTerminalSurfaceActive()` instead of on
- * being rendered.
+ * Tie the panel's lifetime to the page anchor. Unmounting on focus loss
+ * would force PTY reattachment and risk eviction from the warm pool.
+ * Gate shortcuts and focus grabs on useLandingTerminalSurfaceActive
+ * because the retained panel can be inactive.
  */
 export function LandingTerminalHost() {
   const focusedDraftId = useTabsStore((state) => {
@@ -210,16 +197,10 @@ export function LandingTerminalHost() {
   // keeps the opening-gesture snapshot alive across an anchor appearing.
   const boundDraftId = hostedDraftId ?? focusedDraftId;
   if (boundDraftId === null) return null;
-  // No anchor means no pane to portal into, so the panel itself waits. (Keeping
-  // it mounted while its pane is gone - an MRU eviction rather than a tab close
-  // - would need a stable container of its own; see the deferred reparenting
-  // work.)
-  //
-  // The panel also waits for that anchor's PRESENTATION, which its publish
-  // effect commits one tick after the element registers. Mounting on the
-  // element alone would run the panel's first paint - the one that measures the
-  // grid and can grab focus - under the permissive context defaults, which is
-  // wrong precisely when the hosting pane is not the visible one.
+  // Wait for the portal anchor and its presentation. The effect publishes
+  // presentation after the anchor registers.
+  // Otherwise the first grid measurement and focus grab could use permissive
+  // defaults while the pane is hidden.
   const anchor =
     hostedDraftId === null ? null : (anchors.get(hostedDraftId) ?? null);
   const presentation =

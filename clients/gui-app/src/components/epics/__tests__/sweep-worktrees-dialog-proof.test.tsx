@@ -26,11 +26,7 @@ import { useSweepSessionStore } from "@/stores/epics/sweep-session-store";
  * The Remove click's own contract: it re-proves before anything destructive,
  * and the proof outlives the dialog rather than being cancelled by it.
  *
- * These cases drive the REAL dialog against a fully-controlled candidates
- * hook, so `prove()` can be resolved, rejected, or held open on cue - the
- * thing `sweep-worktrees-dialog-force-delete.test.tsx` and
- * `sweep-worktrees-dialog-refresh.test.tsx` do not need to do, because none
- * of their cases care about the gap between the click and the proof landing.
+ * Control `prove()` so it can resolve or reject after the dialog unmounts.
  */
 
 const HOLDERS: readonly WorktreeBusyHolder[] = [

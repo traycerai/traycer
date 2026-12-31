@@ -22,12 +22,10 @@ import {
  *
  * Log detail is the page's mixed-scope card and always has been: `desktop` is
  * THIS window's own verbosity wherever it points, while `cli` and `host` are
- * machine-user-global fields of the selected host's config store. Since the
- * config RPC landed those two are read and written over that host's own wire,
- * and `desktop` stays on the local Electron bridge — so the row list is no
- * longer one source with a flag, but a list of controls that each know their
- * own transport. The group renders them uniformly and the reset-all sweep
- * walks them without caring which is which.
+ * machine-user-global fields of the selected host's config store. Each
+ * control owns its transport so reset-all can treat them alike. Desktop
+ * uses the local Electron bridge. CLI and host use the host's config RPC
+ * or the CLI bridge for a stopped local host.
  */
 export interface LogLevelControl {
   readonly scope: LogLevelScope;

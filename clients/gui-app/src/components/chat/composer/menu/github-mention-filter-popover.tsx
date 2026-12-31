@@ -94,9 +94,8 @@ export function GithubMentionFilterPopover(
   // character straight to the editor, so `onCloseAutoFocus` skips its own
   // focus restoration once Radix finishes closing.
   const handedFocusToEditorRef = useRef(false);
-  // Whether the close now in progress came from an OUTSIDE interaction. Same
-  // event-to-close handoff shape as `resumeTypingRef`: `onInteractOutside`
-  // fires before Radix closes, `onCloseAutoFocus` consumes and resets it.
+  // Record outside presses and focus changes before close. Consume the flag
+  // in `onCloseAutoFocus` to avoid stealing focus from the target.
   const closedByOutsideInteractionRef = useRef(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const setFilter = useGithubMentionFilterStore((state) => state.setFilter);

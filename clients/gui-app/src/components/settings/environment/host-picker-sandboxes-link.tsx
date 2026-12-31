@@ -11,7 +11,7 @@ import {
 
 /**
  * The Host picker's footer link: the Sandboxes page of the configuration the
- * picked host runs (seam 2). Every sandbox the picker does not list lives
+ * picked host runs. Every sandbox the picker does not list lives
  * there.
  */
 export function HostPickerSandboxesLink(props: {

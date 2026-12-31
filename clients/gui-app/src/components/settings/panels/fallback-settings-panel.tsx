@@ -139,11 +139,7 @@ function ComputerRoutingPanel(): ReactNode {
   );
 }
 
-/**
- * The one panel description in Settings that names its host: the policy is per
- * person per computer, and a link into this page from a chat on another
- * computer would otherwise silently edit the wrong one's.
- */
+// Name the computer on deep links because the policy varies by user and host.
 function computerDescription(scope: HostScope): string | undefined {
   if (scope.host === null) return undefined;
   return `Applies to your agents using the message interface on ${scope.hostLabel}.`;

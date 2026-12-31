@@ -1,17 +1,9 @@
 /**
- * F1: canceling a queue edit during byte resolution could
- * submit into the WRONG destination and clear the restored draft. The
- * incarnation guard alone cannot catch this - `restoreQueuedEditDraft` swaps
- * the document via `replaceDraft` (which bumps `resetEpoch`), NOT by
- * recreating the editor. The fix captures the submit INTENT
- * `{ queueEditTargetId, resetEpoch }` at preparation start and re-checks both,
- * live, before the final send.
- *
- * `bumpResetEpoch` is the load-bearing distinction: `replaceDraft` (a
- * document REPLACEMENT - queue-edit cancel, failed-send restore) bumps it;
- * `setSnapshot` (an ordinary keystroke) does not. So this suite proves both
- * halves - the replacement invalidates, and plain typing still reaches the
- * live re-read unharmed.
+ * Submit preparation captures `{ queueEditTargetId, resetEpoch }` and
+ * re-checks both before sending: `replaceDraft` swaps the document without
+ * recreating the editor (bumping `resetEpoch`), whereas typing via
+ * `setSnapshot` bumps `revision` without changing `resetEpoch`. This lets
+ * typing reach the live re-read while cancellation invalidates the send.
  */
 import "../../../../../__tests__/test-browser-apis";
 import { act, renderHook, waitFor } from "@testing-library/react";

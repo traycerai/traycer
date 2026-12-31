@@ -1,9 +1,7 @@
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 
-// The panel is host-scoped now (log levels / logs are fields of the selected
-// host's own config), so it reads `useHostScope`. Mock at that boundary:
-// these suites render the panel bare, without the host runtime and query
-// providers the real hook needs.
+// Mock useHostScope because these tests omit the host runtime providers
+// needed to read the selected host's configuration.
 // `Partial<HostScope>`, not `Record<string, unknown>`: the keys these helpers
 // set (`host`, `hostId`, `hostLabel`, `status`, `client`) have to stay checked
 // against the real scope. Untyped, a renamed `HostScope` field would leave
@@ -88,13 +86,7 @@ vi.mock("sonner", () => ({
   },
 }));
 
-/**
- * Renders the panel with NO host RPC client bound (default scope: local,
- * connectable, `following`, `client: null` per `hostScopeFixture`'s default -
- * see its own note on why panel suites never prove that pairing). Used for
- * the cases that are genuinely independent of the host's own RPC: both
- * bridges absent, or only the support bridge present.
- */
+/** Mount with the host scope configured by the test. */
 function renderPanelWithoutRpc(host: IRunnerHost): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -218,10 +210,6 @@ interface HeldLogLevels {
  * A `config.logLevels.set` that stays pending until flushed, over its own
  * `get`.
  *
- * The RPC-path counterpart of the bridge's `installHeldLogLevelsBridge`, which
- * this page no longer reaches: with `desktop` gone, every write here is an RPC,
- * so holding one in flight has to be done at the handler.
- *
  * It owns BOTH halves deliberately. Overriding `set` alone leaves the fixture's
  * `get` answering from state the override never mutates, so the invalidating
  * re-read after a flush hands back the level the reset just cleared — and the
@@ -301,8 +289,6 @@ describe("<DiagnosticsSettingsPanel />", () => {
       ),
     ).toBeTruthy();
 
-    // The old local-only gate is gone entirely - not just hidden for this
-    // scope.
     expect(screen.queryByTestId("requires-local-host-notice")).toBeNull();
     expect(screen.queryByTestId("host-config-unsupported-notice")).toBeNull();
     expect(screen.queryByTestId("local-config-fallback-notice")).toBeNull();
@@ -471,8 +457,6 @@ describe("<DiagnosticsSettingsPanel />", () => {
 
     fireEvent.click(screen.getByTestId("diagnostics-reset-log-levels"));
 
-    // Both went out as REAL config.logLevels.set RPCs to the scoped host's
-    // client. Nothing on this page writes the local bridge any more.
     await waitFor(() => {
       expect(fixture.setLogLevelCalls).toHaveLength(2);
     });
