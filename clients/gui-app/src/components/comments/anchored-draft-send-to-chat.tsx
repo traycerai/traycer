@@ -1,9 +1,12 @@
+import { useLayoutEffect, useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { SendToButton } from "@/components/task-bots/send-to-button";
 import { useSendToMenuClosed } from "@/components/task-bots/use-send-to-menu-closed";
 import { useSendToRecipients } from "@/components/task-bots/use-send-to-recipients";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { commentDraftText } from "@/lib/comments/comment-draft-text";
 import type { CanvasAnnotationScope } from "@/components/canvas-artifact/canvas-annotation-action";
 import {
@@ -76,6 +79,13 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
     sha256: props.selection.servedSha256,
   });
   const menuClosed = useSendToMenuClosed();
+  const tabSelected = useTabBodySelected();
+  const paneVisible = usePaneVisible();
+  // Back by the time the photograph is, it can still be of what was here then.
+  const wasLeft = useRef(false);
+  useLayoutEffect(() => {
+    if (!tabSelected || !paneVisible) wasLeft.current = true;
+  }, [tabSelected, paneVisible]);
   const send = useMutation({
     mutationKey: canvasMutationKeys.attach(scope.artifactId),
     onMutate: () => props.onSending(true),
@@ -91,8 +101,11 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
         },
         commentDraftText(props.readDraft()),
       );
+      const photograph = props.surface.captureOf(props.draft);
+      wasLeft.current = false;
       const capture = {
-        ...props.surface.captureOf(props.draft),
+        ...photograph,
+        isStillOnShow: () => !wasLeft.current && photograph.isStillOnShow(),
         awaitPickerClosed: menuClosed.awaitClosed,
       };
       if (chatId === null) {

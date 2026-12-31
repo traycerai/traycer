@@ -16,6 +16,7 @@ import {
   parseCanvasTextSelection,
   type CanvasBox,
   type CanvasElementPlace,
+  type CanvasPlaceInPicture,
   type CanvasElement,
   type CanvasElementLocator,
   type CanvasElementName,
@@ -294,6 +295,8 @@ export const PING_TIMEOUT_MS = 5_000;
 const SCROLL_POSITION_TIMEOUT_MS = 500;
 /** Nor a press on what is in it. */
 const KEEP_IN_VIEW_TIMEOUT_MS = 500;
+/** Nor a send, whose picture waits for it: pages answer within 40 ms. */
+const NEXT_PICTURE_TIMEOUT_MS = 500;
 /**
  * A later page's ready follows its load within milliseconds. A load with no
  * ready after this long is a document without the prelude: a child
@@ -743,6 +746,26 @@ export class SandboxBridgeHost {
       ...name,
       watchesSight: true,
     }).then(parseElementPlace);
+  }
+
+  /**
+   * An element's box in the next picture that the browser draws of its page, and
+   * the area it can show in there. `null` where the page has or draws no such
+   * element, or is not drawn itself.
+   */
+  placeInNextPicture(
+    name: CanvasElementName,
+  ): Promise<CanvasPlaceInPicture | null> {
+    return this.canvasRequestWithin(
+      "place-in-next-picture",
+      name,
+      NEXT_PICTURE_TIMEOUT_MS,
+    ).then((result) => {
+      const box = result?.drawn === true ? parseCanvasBox(result.box) : null;
+      const view = parseCanvasBox(result?.view);
+      if (box === null || view === null) return null;
+      return { box, view, isClipped: result?.isClipped === true };
+    });
   }
 
   /** Wants no answer, so it goes out also while the page owes every one it may. */

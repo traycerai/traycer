@@ -1,26 +1,29 @@
-import type { CanvasElementBox } from "@/lib/sandbox/canvas-bridge";
+import { frameCommentScreenRect } from "@/lib/comments/frame-comment-anchor";
+import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 import type { CanvasAnnotationCapture } from "./canvas-annotation-send";
 import { frameLocator } from "./canvas-element-locator";
 import type { CanvasFrameRegistry } from "./canvas-frame-registry";
-import { canvasSelectionCaptureRect } from "./canvas-selection-geometry";
+import {
+  canvasSelectionCaptureRect,
+  clipCanvasBox,
+} from "./canvas-selection-geometry";
 import { commentedOnPage } from "./commented-in-page";
-
-/** Pages answer within 25 ms, also when all of a large one is laid out anew. */
-const ANSWER_TIMEOUT_MS = 500;
 
 export interface CommentedElementNow {
   readonly frame: HTMLIFrameElement;
-  /** Its `isCutOff` is what the browser said last, up to a frame before. */
-  readonly place: CanvasElementBox;
+  readonly whole: CanvasBox;
+  /** The part of it that shows in its page. */
+  readonly shown: CanvasBox;
+  readonly isClipped: boolean;
   /** Whether the page that said so is still the one that the window shows. */
   readonly isOnShow: () => boolean;
 }
 
 /**
- * Asks the page where the element that a comment is on is at this moment: what
- * the comment's box goes by can be older than a move. `null` where the page does
- * not draw it or answer in time, or is not the one on show by then.
+ * Asks the page where the element that a comment is on shows at this moment:
+ * what the comment's box goes by can be older than a move. `null` where none of
+ * it does, or the page does not say in time or is not on show by then.
  */
 export async function commentedElementNow(
   registry: CanvasFrameRegistry,
@@ -39,27 +42,32 @@ export async function commentedElementNow(
     locator === null
   )
     return null;
-  const place = await Promise.race([
-    bridge.watchElementPlace(locator),
-    new Promise<null>((resolve) => {
-      window.setTimeout(() => resolve(null), ANSWER_TIMEOUT_MS);
-    }),
-  ]);
+  // A page is not drawn while its pane shows none of it, and would not answer.
+  const { clientWidth: width, clientHeight: height } = frame;
+  if (canvasSelectionCaptureRect(frame, { x: 0, y: 0, width, height }) === null)
+    return null;
   const isOnShow = (): boolean => {
-    const shown = registry.get(boardPath);
+    const now = registry.get(boardPath);
     return (
-      shown.bridge === bridge &&
-      shown.frame === frame &&
-      shown.sha256 === sha256 &&
-      shown.readyDocument === readyDocument &&
+      now.bridge === bridge &&
+      now.frame === frame &&
+      now.sha256 === sha256 &&
+      now.readyDocument === readyDocument &&
       // The next page of an html artifact is served before this one is let go.
       bridge.servedDocumentGeneration() === readyDocument &&
       // The page that this one replaced covers it until it has painted.
-      !frame.parentElement?.querySelector(":scope > iframe[inert]")
+      !frame.parentElement?.querySelector(":scope > iframe[inert]") &&
+      // A tab behind another keeps its size and its place in the window.
+      frame.checkVisibility({ checkVisibilityCSS: true })
     );
   };
-  if (!isOnShow() || place === null || typeof place === "string") return null;
-  return { frame, place, isOnShow };
+  const place = await bridge.placeInNextPicture(locator);
+  if (place === null || !isOnShow()) return null;
+  const { box, view, isClipped } = place;
+  // One of no size counts as a pixel, as it does for the rectangle.
+  const whole = { ...box, width: box.width || 1, height: box.height || 1 };
+  const shown = clipCanvasBox(whole, view);
+  return shown && { frame, whole, shown, isClipped, isOnShow };
 }
 
 /** How the element that a comment is on is photographed. */
@@ -71,10 +79,17 @@ export function commentedElementCapture(
   return {
     captureRect: async () => {
       now = await commentedElementNow(registry, draft);
-      // Cut off by a list it is in, something else stands at its place.
-      return now === null || now.place.isCutOff
-        ? null
-        : canvasSelectionCaptureRect(now.frame, now.place);
+      if (now === null) return null;
+      const rect = canvasSelectionCaptureRect(now.frame, now.shown);
+      if (rect === null || !now.isClipped) return rect;
+      // What a clip leaves of a part is not known, so it takes all of the element.
+      const whole = frameCommentScreenRect(now.frame, now.whole);
+      const shown = frameCommentScreenRect(now.frame, now.shown);
+      const part = clipCanvasBox(shown, rect);
+      return part !== null &&
+        Math.max(whole.width - part.width, whole.height - part.height) < 0.5
+        ? rect
+        : null;
     },
     isStillOnShow: () => now?.isOnShow() === true,
   };

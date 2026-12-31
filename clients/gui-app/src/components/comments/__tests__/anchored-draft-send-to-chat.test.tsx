@@ -50,6 +50,8 @@ import { readNewConversationAnnotations } from "@/stores/epics/new-conversation-
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import type { AnchoredDraftSendToChatSurface } from "@/components/comments/anchored-draft-send-to-chat";
 import { CanvasSelectionAction } from "@/components/canvas-artifact/canvas-annotation-action";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
@@ -113,7 +115,9 @@ const outside = vi.hoisted(() => ({
   attach: vi.fn(),
   reveal: vi.fn(),
   /** The desktop's window capture; `null` where nothing can be photographed. */
-  captureBridge: null as { readonly captureRegion: () => void } | null,
+  captureBridge: null as {
+    readonly captureRegion: () => Promise<ArrayBuffer> | undefined;
+  } | null,
 }));
 const attach = outside.attach as Mock<
   (input: AttachInput) => Promise<CanvasAnnotationRecord>
@@ -821,6 +825,74 @@ describe("the comment draft box's Send to", () => {
 
     expect(asked).toEqual([{ listUp: false, outlineHidden: true }]);
   });
+
+  /** The box in a tab of a pane, each in front or not. */
+  const inItsTab = (tree: ReactNode, tab: boolean, pane: boolean) => (
+    <PaneVisibilityContext value={pane}>
+      <TabBodySelectedContext value={tab}>{tree}</TabBodySelectedContext>
+    </PaneVisibilityContext>
+  );
+
+  /**
+   * The box on an element that shows, in front, with a window that hands over
+   * the photograph when a case says.
+   */
+  function boxThatPhotographs() {
+    const photograph = createDeferred<ArrayBuffer>();
+    const captureRegion = vi.fn(() => photograph.promise);
+    outside.captureBridge = { captureRegion };
+    storeDraft({});
+    warmSendToTask(EPIC_ID, [CHAT_ONE]);
+    const tree = popoverTree(
+      {
+        ...SURFACE,
+        captureOf: () => ({
+          captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
+          isStillOnShow: () => true,
+        }),
+      },
+      null,
+    );
+    const view = render(inItsTab(tree, true, true));
+    return {
+      captureRegion,
+      /** Takes the reader to another tab, or pane, and back. */
+      leaveAndReturn: (left: "tab" | "pane") => {
+        view.rerender(inItsTab(tree, left !== "tab", left !== "pane"));
+        view.rerender(inItsTab(tree, true, true));
+      },
+      takePhotograph: () => photograph.resolve(new Uint8Array([1]).buffer),
+    };
+  }
+
+  it.each(["tab", "pane"] as const)(
+    "sends no picture when its %s was left while the photograph was out, though come back to",
+    async (left) => {
+      const box = boxThatPhotographs();
+      fireEvent.click(sendButton());
+      await waitFor(() => expect(box.captureRegion).toHaveBeenCalledOnce());
+
+      box.leaveAndReturn(left);
+      box.takePhotograph();
+
+      await waitFor(() => expect(attach).toHaveBeenCalledOnce());
+      expect(attach.mock.calls[0][0].crop).toBeNull();
+    },
+  );
+
+  it.each(["tab", "pane"] as const)(
+    "sends its picture when its %s was left and come back to before the press",
+    async (left) => {
+      const box = boxThatPhotographs();
+      box.leaveAndReturn(left);
+
+      fireEvent.click(sendButton());
+      box.takePhotograph();
+
+      await waitFor(() => expect(attach).toHaveBeenCalledOnce());
+      expect(attach.mock.calls[0][0].crop).not.toBeNull();
+    },
+  );
 
   it("is absent on a surface that cannot capture elements", () => {
     storeDraft({});

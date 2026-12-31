@@ -68,7 +68,11 @@ import "@/index.css";
  * `?scrolls` gives the first board a page that scrolls. `?page` shows that page
  * in the pane as an HTML artifact, in the canvas's place. `?named` gives the
  * page's element an id in its file, and `?listed` gives the first board a page
- * whose element is in a list that scrolls.
+ * whose element is in a list that scrolls. `?rows` and `?drawing` give it a list
+ * under a block of the page, holding a row or a drawing with a shape, and
+ * `?spilling` one whose shape is painted outside its box. `?badge` gives it a
+ * page that scrolls, whose element a clip leaves a triangle of. The HTML
+ * artifact is one tab of two, the other a plain colour.
  */
 const EPIC_ID = "send-epic";
 const ARTIFACT_ID = "send-artifact";
@@ -107,6 +111,10 @@ const LISTED_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>${P
 function boardHtml(name: string): string {
   if (name === "first" && QUERY.has("scrolls")) return SCROLLING_PAGE;
   if (name === "first" && QUERY.has("listed")) return LISTED_PAGE;
+  if (name === "first" && QUERY.has("rows")) return ROW_PAGE;
+  if (name === "first" && QUERY.has("drawing")) return DRAWING_PAGE;
+  if (name === "first" && QUERY.has("spilling")) return SPILLING_PAGE;
+  if (name === "first" && QUERY.has("badge")) return BADGE_PAGE;
   return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #333}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles</section><footer>${name}</footer></body></html>`;
 }
 
@@ -138,6 +146,26 @@ interface ProbeWindow extends Window {
   __sendProbe?: SendProbe;
 }
 const probeWindow: ProbeWindow = window;
+
+/** A list of the page's own, under a block that is nothing of the list's. */
+const underBlock = (held: string): string =>
+  `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111111;color:#eee}.above{position:absolute;left:100px;top:56px;width:583px;height:200px;background:#885522}.list{position:absolute;left:100px;top:256px;width:583px;height:200px;overflow:auto}section{height:180px;background:#00aa77}</style></head><body><div class="above"></div><div class="list">${held}</div></body></html>`;
+/** The element is a row of the list. */
+const ROW_PAGE = underBlock(
+  `<section aria-label="Profiles">Profiles</section><div style="height:400px;background:#333366"></div>`,
+);
+/** The element is a shape in a drawing that the list holds. */
+const DRAWING_PAGE = underBlock(
+  `<svg width="583" height="700" style="display:block;background:#333366"><rect data-tid="profiles" y="20" width="583" height="100" fill="#00aa77"/></svg>`,
+);
+
+/** The element is a shape that its drawing paints under its own box. */
+const SPILLING_PAGE = underBlock(
+  `<svg width="100" height="50" style="display:block;overflow:visible"><rect data-tid="profiles" y="100" width="583" height="100" fill="#00aa77"/></svg>`,
+);
+
+/** The element is a triangle: its box's top left half, by a clip. */
+const BADGE_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>${PAGE_STYLE}section{position:absolute;left:100px;top:476px;width:200px;height:200px;clip-path:polygon(0 0,100% 0,0 100%)}</style></head><body><section data-tid="badge" aria-label="Badge"></section></body></html>`;
 
 const htmlBySha = new Map([
   ...BOARDS.map((board) => [board.sha, boardHtml(board.name)] as const),
@@ -552,6 +580,28 @@ function Page(): ReactNode {
   );
 }
 
+/**
+ * The page as a pane's tab with another one behind it. The app keeps an HTML tab
+ * that is not in front by `visibility`, so the page keeps its box.
+ */
+function PageTab(): ReactNode {
+  return (
+    <>
+      <div
+        data-fixture-tab
+        className="pointer-events-auto visible absolute inset-0 min-h-0"
+      >
+        <Page />
+      </div>
+      <div
+        data-fixture-tab
+        className="pointer-events-none invisible absolute inset-0 min-h-0"
+        style={{ background: "rgb(34, 68, 204)" }}
+      />
+    </>
+  );
+}
+
 export function CanvasSendPictureFixture(): ReactNode {
   return (
     // A desktop window: tabs at the left, the canvas pane, the task panel.
@@ -573,7 +623,7 @@ export function CanvasSendPictureFixture(): ReactNode {
         className="absolute overflow-hidden"
         style={{ top: 36, right: 400, bottom: 0, left: 200 }}
       >
-        {SHOWS_PAGE ? <Page /> : <Canvas />}
+        {SHOWS_PAGE ? <PageTab /> : <Canvas />}
       </div>
     </div>
   );

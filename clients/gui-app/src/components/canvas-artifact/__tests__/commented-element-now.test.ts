@@ -1,12 +1,14 @@
 // The one read of a commented element's place that its picture is taken by:
-// what a page says is used only while the window still shows the page asked.
+// what a page says is used only while the window still shows the page asked,
+// and only for the part of the element that shows.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "@/components/comments/__tests__/comment-submit-test-support";
 import { pendingDraft } from "@/lib/comments/__tests__/pending-comment-test-support";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
-import type { CanvasElementPlace } from "@/lib/sandbox/canvas-bridge";
+import type { CanvasPlaceInPicture } from "@/lib/sandbox/canvas-bridge";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 import {
+  commentedElementCapture,
   commentedElementNow,
   type CommentedElementNow,
 } from "../commented-element-now";
@@ -23,11 +25,21 @@ import {
 } from "./canvas-edit-test-support";
 
 afterEach(() => {
-  vi.useRealTimers();
   disposeBridges();
 });
 
-const PLACE = { x: 40, y: 100, width: 200, height: 24, isCutOff: true };
+/** The frame's own size, and where on screen it is. */
+const PAGE = { x: 0, y: 0, width: 640, height: 420 };
+const ON_SCREEN = new DOMRect(100, 50, PAGE.width, PAGE.height);
+/** Left of the window altogether, as a board panned out of its pane is. */
+const OFF_SCREEN = new DOMRect(-700, 50, PAGE.width, PAGE.height);
+/** A list leaves the element's lower 14px to show in. */
+const PLACE: CanvasPlaceInPicture = {
+  box: { x: 40, y: 100, width: 200, height: 24 },
+  view: { x: 0, y: 110, width: 640, height: 300 },
+  isClipped: false,
+};
+const SHOWN = { x: 40, y: 110, width: 200, height: 14 };
 /** The revision `textSelection` picks on. */
 const PICKED_ON = "sha-served";
 
@@ -48,8 +60,12 @@ interface Board {
   readonly bridge: SandboxBridgeHost;
   readonly frame: HTMLIFrameElement;
   /** The page's answer, which each case gives when it will. */
-  readonly answer: (place: CanvasElementPlace | null) => void;
+  readonly answer: (place: CanvasPlaceInPicture | null) => void;
   readonly asked: () => number;
+  /** Moves the frame to where its pane shows none of it. */
+  readonly moveOffScreen: () => void;
+  /** Keeps the frame's size and place, as a tab behind another does. */
+  readonly conceal: () => void;
 }
 
 /** A bridge of the kind an HTML artifact's frame has, which can change page. */
@@ -64,12 +80,24 @@ const bridgeOfPages = (): SandboxBridgeHost =>
 /** A board that shows the picked page, loaded and ready. */
 function mountedBoard(): Board {
   const bridge = bridgeOfPages();
-  const answer = createDeferred<CanvasElementPlace | null>();
-  const watch = vi
-    .spyOn(bridge, "watchElementPlace")
+  const answer = createDeferred<CanvasPlaceInPicture | null>();
+  const ask = vi
+    .spyOn(bridge, "placeInNextPicture")
     .mockReturnValue(answer.promise);
   const registry = registryServing(bridge, PICKED_ON);
   const frame = document.createElement("iframe");
+  let onScreen = ON_SCREEN;
+  let isVisible = true;
+  // What jsdom does not lay out, or does not have.
+  Object.defineProperties(frame, {
+    clientWidth: { value: PAGE.width },
+    clientHeight: { value: PAGE.height },
+    getBoundingClientRect: { value: () => onScreen },
+    checkVisibility: {
+      value: (options: CheckVisibilityOptions | undefined) =>
+        isVisible || options?.checkVisibilityCSS !== true,
+    },
+  });
   // Where the pages of one board are, a page it replaced included.
   document.createElement("div").append(frame);
   registry.update(BOARD_PATH, {
@@ -81,7 +109,13 @@ function mountedBoard(): Board {
     bridge,
     frame,
     answer: answer.resolve,
-    asked: () => watch.mock.calls.length,
+    asked: () => ask.mock.calls.length,
+    moveOffScreen: () => {
+      onScreen = OFF_SCREEN;
+    },
+    conceal: () => {
+      isVisible = false;
+    },
   };
 }
 
@@ -122,6 +156,7 @@ const CHANGES: ReadonlyArray<readonly [string, (board: Board) => void]> = [
     "the page it replaced is still on top of it",
     ({ frame }) => besideIt(frame, "inert"),
   ],
+  ["its tab goes behind another", ({ conceal }) => conceal()],
 ];
 
 /** Reads where the element is, the page answering at once. */
@@ -133,15 +168,25 @@ async function readOf(board: Board): Promise<CommentedElementNow> {
   return now;
 }
 
+/** Reads where the element is, the page answering with this. */
+function readAnswered(
+  board: Board,
+  place: CanvasPlaceInPicture | null,
+): Promise<CommentedElementNow | null> {
+  const read = commentedElementNow(board.registry, draftOn("t"));
+  board.answer(place);
+  return read;
+}
+
 describe("where a commented element is, asked of its page", () => {
-  it("is the frame and the place, cut off or not, when nothing changes", async () => {
+  it("is the frame and the part that shows, when nothing changes", async () => {
     const board = mountedBoard();
 
     const now = await readOf(board);
 
-    expect({ frame: now.frame, place: now.place }).toEqual({
+    expect({ frame: now.frame, shown: now.shown }).toEqual({
       frame: board.frame,
-      place: PLACE,
+      shown: SHOWN,
     });
     expect(now.isOnShow()).toBe(true);
     expect(board.asked()).toBe(1);
@@ -178,30 +223,25 @@ describe("where a commented element is, asked of its page", () => {
       expect(now.isOnShow()).toBe(false);
     },
   );
-  it("is nothing when the page has not answered in 500 ms", async () => {
-    vi.useFakeTimers();
-    const board = mountedBoard();
-    const settled = vi.fn();
-    void commentedElementNow(board.registry, draftOn("t")).then(settled);
-
-    await vi.advanceTimersByTimeAsync(499);
-    expect(settled).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(settled).toHaveBeenCalledExactlyOnceWith(null);
+  it.each<readonly [string, CanvasPlaceInPicture | null]>([
+    ["has none to show", null],
+    [
+      "can show none of the element's box",
+      { ...PLACE, view: { x: 0, y: 0, width: 640, height: 100 } },
+    ],
+  ])("is nothing when the page %s", async (_, place) => {
+    await expect(readAnswered(mountedBoard(), place)).resolves.toBeNull();
   });
 
-  it.each(["not-there", "not-drawn"] as const)(
-    "is nothing when the page says the element is %s",
-    async (said) => {
-      const board = mountedBoard();
-      const read = commentedElementNow(board.registry, draftOn("t"));
+  it("counts a box of no size as one pixel", async () => {
+    const now = await readAnswered(mountedBoard(), {
+      box: { x: 40, y: 100, width: 0, height: 0 },
+      view: PAGE,
+      isClipped: false,
+    });
 
-      board.answer(said);
-
-      await expect(read).resolves.toBeNull();
-    },
-  );
+    expect(now?.shown).toEqual({ x: 40, y: 100, width: 1, height: 1 });
+  });
 
   it.each<readonly [string, string | null, (board: Board) => void]>([
     [
@@ -212,6 +252,11 @@ describe("where a commented element is, asked of its page", () => {
     ["the board has no bridge", "t", filed({ bridge: null })],
     ["the board has no frame", "t", filed({ frame: null })],
     ["the page is still loading", "t", filed({ readyDocument: null })],
+    [
+      "its pane shows none of the frame",
+      "t",
+      ({ moveOffScreen }) => moveOffScreen(),
+    ],
   ])(
     "is nothing, and the page is not asked, when %s",
     async (_, tid, change) => {
@@ -224,4 +269,32 @@ describe("where a commented element is, asked of its page", () => {
       await expect(read).resolves.toBeNull();
     },
   );
+});
+
+/** The lower 14px of the element with 20px around, on screen. */
+const AROUND_SHOWN = { x: 120, y: 140, width: 240, height: 54 };
+
+describe("the rectangle a commented element's picture is taken by", () => {
+  it.each<readonly [string, CanvasPlaceInPicture, typeof AROUND_SHOWN | null]>([
+    [
+      "takes all of a clipped element that shows in full",
+      { ...PLACE, view: PAGE, isClipped: true },
+      { x: 120, y: 130, width: 240, height: 64 },
+    ],
+    [
+      "is none for a clipped element that a list cuts",
+      { ...PLACE, isClipped: true },
+      null,
+    ],
+    ["takes the part left of an element with no clip", PLACE, AROUND_SHOWN],
+  ])("%s", async (_, place, rect) => {
+    const board = mountedBoard();
+    const capture = commentedElementCapture(board.registry, draftOn("t"));
+    if (capture.captureRect === null) throw new Error("it takes no picture");
+    const read = capture.captureRect();
+
+    board.answer(place);
+
+    await expect(Promise.resolve(read)).resolves.toEqual(rect);
+  });
 });

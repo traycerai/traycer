@@ -4,7 +4,7 @@ import {
   SEARCHED_PAGE_MAX_CHARS,
 } from "@traycer/html-source";
 import { JSDOM, VirtualConsole } from "jsdom";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_INBOUND_MESSAGE_BYTES } from "../../bridge-host";
 import {
   CANVAS_SCROLLED_LISTS_MAX,
@@ -1043,6 +1043,91 @@ describe("the canvas bootstrap in a running page", () => {
     page.deliver(request(8, "keep-element-in-view", { tid: "hero" }));
 
     expect([...scrolled]).toEqual([held]);
+  });
+
+  describe("the look it takes at an element for a picture", () => {
+    const SIZE = new DOMRect(0, 0, 100, 20);
+
+    /** A page with a paragraph of a size, asked where it shows. */
+    function asked(markup: string) {
+      const page = runCanvasPage(markup);
+      loaded(page);
+      const element = page.window.document.querySelector("p");
+      if (element === null) throw new Error("the page has no paragraph");
+      element.getBoundingClientRect = () => SIZE;
+      // The page's own time limit on the look, run when a case says.
+      const limits: Array<() => void> = [];
+      page.window.setTimeout = (handler, ms) => {
+        if (typeof handler !== "function" || ms !== 500)
+          throw new Error("expected the look's time limit");
+        return limits.push(() => {
+          Reflect.apply(handler, page.window, []);
+        });
+      };
+      page.deliver(request(1, "place-in-next-picture", { tid: "hero" }));
+      const answers = () => page.canvasPosts().filter(({ id }) => id === 1);
+      const giveUp = (): void => {
+        for (const limit of limits.splice(0)) limit();
+      };
+      return { page, element, answers, giveUp };
+    }
+
+    const HERO = `<p data-tid="hero">one</p>`;
+
+    it("answers with what the browser saw, and lets go of the element", async () => {
+      const { page, element, answers } = asked(HERO);
+      expect(page.watched()).toEqual([element]);
+
+      page.see(element, 1);
+
+      await vi.waitFor(() => expect(answers()).toHaveLength(1));
+      expect(answers()[0].result).toMatchObject({
+        drawn: true,
+        box: { width: 100, height: 20 },
+        view: { width: 100, height: 20 },
+      });
+      expect(page.watched()).toEqual([]);
+    });
+
+    it.each<readonly [string, (element: Element) => void]>([
+      [
+        "the element is taken out before the browser has looked",
+        (element) => element.remove(),
+      ],
+      ["the page is not drawn", () => undefined],
+    ])("lets go of the element at its limit where %s", (_, happens) => {
+      const { page, element, answers, giveUp } = asked(HERO);
+      expect(page.watched()).toEqual([element]);
+
+      happens(element);
+      giveUp();
+
+      expect({ watched: page.watched(), answers: answers() }).toEqual({
+        watched: [],
+        answers: [],
+      });
+    });
+
+    it.each([
+      [
+        "a clip-path on the element",
+        `<p data-tid="hero" style="clip-path: inset(0)">one</p>`,
+        true,
+      ],
+      [
+        "a clip-path on one around it",
+        `<div style="clip-path: inset(0)"><p data-tid="hero">one</p></div>`,
+        true,
+      ],
+      ["no clip-path", HERO, false],
+    ])("tells of %s", async (_, markup, isClipped) => {
+      const { page, element, answers } = asked(markup);
+
+      page.see(element, 1);
+
+      await vi.waitFor(() => expect(answers()).toHaveLength(1));
+      expect(answers()[0].result?.isClipped).toBe(isClipped);
+    });
   });
 
   describe("a comment's id on a live element", () => {
