@@ -17,6 +17,10 @@ import {
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { buildHostKeyRotationSweep } from "@/lib/host/host-key-rotation-sweep";
 
 /**
@@ -32,11 +36,19 @@ import { buildHostKeyRotationSweep } from "@/lib/host/host-key-rotation-sweep";
 function remoteEntry(overrides: {
   readonly hostId?: string;
   readonly publicKey: string;
+  readonly pqPublicKey?: string | null;
+  readonly registrationRevision?: string;
 }): RemoteHostDirectoryEntry {
   return {
     ...mockRemoteHostEntry,
     hostId: overrides.hostId ?? mockRemoteHostEntry.hostId,
     publicKey: overrides.publicKey,
+    ...(overrides.pqPublicKey === undefined
+      ? {}
+      : { pqPublicKey: overrides.pqPublicKey }),
+    ...(overrides.registrationRevision === undefined
+      ? {}
+      : { registrationRevision: overrides.registrationRevision }),
     relayFuseGrace: false,
     sandbox: null,
     owner: null,
@@ -70,6 +82,63 @@ function buildSweepRecorder(): {
 }
 
 describe("buildHostKeyRotationSweep", () => {
+  it("sweeps only changed key bytes, canonicalizes S, and ignores a late registration", () => {
+    const { sweep, swept } = buildSweepRecorder();
+    const hostId = mockRemoteHostEntry.hostId;
+    const s1 = staticKeyHex("sweep-s1");
+    const s2 = staticKeyHex("sweep-s2");
+    const k1 = pqKeyWire("sweep-k1");
+    const entry = (
+      publicKey: string,
+      pqPublicKey: string | null,
+      registrationRevision: string,
+    ) => remoteEntry({ hostId, publicKey, pqPublicKey, registrationRevision });
+
+    sweep([entry(s1, k1, "7")]);
+    sweep([entry(Buffer.from(s1, "hex").toString("base64"), k1, "7")]);
+    expect(swept).toEqual([]);
+
+    sweep([entry(s1, null, "12")]);
+    sweep([entry(s1, k1, "12")]);
+    expect(swept).toEqual([hostId]);
+
+    sweep([entry(s2, k1, "19")]);
+    sweep([entry(s2, pqKeyWire("sweep-k2"), "20")]);
+    sweep([entry(s1, k1, "23")]);
+    sweep([entry(s2, k1, "19")]);
+    expect(swept).toEqual([hostId, hostId, hostId, hostId]);
+
+    sweep([
+      {
+        ...entry(s1, k1, "23"),
+        owner: { kind: "team", id: "team-new", name: "New Team" },
+      },
+    ]);
+    expect(swept).toEqual([hostId, hostId, hostId, hostId]);
+  });
+
+  it("classifies a late null row as stale after a complete registration was observed", () => {
+    const { sweep, swept } = buildSweepRecorder();
+    const hostId = mockRemoteHostEntry.hostId;
+    sweep([
+      remoteEntry({
+        hostId,
+        publicKey: staticKeyHex("sweep-accepted"),
+        pqPublicKey: pqKeyWire("sweep-accepted-k"),
+        registrationRevision: "12",
+      }),
+    ]);
+    sweep([
+      remoteEntry({
+        hostId,
+        publicKey: staticKeyHex("sweep-old"),
+        pqPublicKey: null,
+        registrationRevision: "7",
+      }),
+    ]);
+    expect(swept).toEqual([]);
+  });
+
   it("sweeps a host whose public key changed between two emits, and only that host", () => {
     const { sweep, swept } = buildSweepRecorder();
     const other = remoteEntry({ hostId: "other-host", publicKey: "pk-other" });

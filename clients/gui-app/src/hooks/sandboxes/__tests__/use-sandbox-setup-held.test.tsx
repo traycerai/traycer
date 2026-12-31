@@ -1,14 +1,19 @@
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, onTestFinished } from "vitest";
 import {
   offlineSandboxHost,
   sandboxHostEntry,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "./sandbox-fixtures";
 import { sandboxListQueryOptions } from "../use-sandbox-list-query";
-import { useSandboxSetupHeld, useSetupAfter } from "../use-sandbox-setup-held";
+import { registrationTestDirectory } from "@/lib/host/test-support/registration-directory";
+import {
+  useHostRegistrationEpoch,
+  useSandboxSetupHeld,
+  useSetupAfter,
+} from "../use-sandbox-setup-held";
 
 afterEach(() => {
   useSetupAfter.setState(new Map(), true);
@@ -197,3 +202,62 @@ it.each(["superseded", "cancelled", "cancelled older", "removed"] as const)(
     view.unmount();
   },
 );
+
+it("a newer registration changes only that guest's held evidence epoch", async () => {
+  const hostA = "registration-guest-a";
+  const hostB = "registration-guest-b";
+  const initial = [
+    { ...sandboxHostEntry(hostA, null), registrationRevision: "7" },
+    { ...sandboxHostEntry(hostB, null), registrationRevision: "4" },
+  ];
+  const initialA = initial.at(0);
+  const initialB = initial.at(1);
+  if (initialA === undefined || initialB === undefined) {
+    throw new Error("Expected two initial guest entries");
+  }
+  const replacement = [{ ...initialA, registrationRevision: "12" }, initialB];
+  const answers = [initial, replacement];
+  const directory = registrationTestDirectory(() => {
+    const entries = answers.shift();
+    if (entries === undefined) throw new Error("No setup directory listing");
+    return Promise.resolve({ kind: "hosts", entries });
+  });
+  onTestFinished(() => directory.dispose());
+  await directory.start();
+  const entries = directory.snapshot();
+  const entryA = entries.at(0);
+  const entryB = entries.at(1);
+  if (entryA === undefined || entryB === undefined) {
+    throw new Error("Expected two directory entries");
+  }
+  const first = renderHook(() =>
+    useHostRegistrationEpoch(hostA, directory, entryA),
+  );
+  const other = renderHook(() =>
+    useHostRegistrationEpoch(hostB, directory, entryB),
+  );
+  const rowA = sandboxSummaryFixture({ hostId: hostA, guestConfigured: false });
+  const rowB = sandboxSummaryFixture({ hostId: hostB, guestConfigured: false });
+  act(() => observeSandboxSetup(entries, new Set([hostA])));
+  const heldA = renderHook(() =>
+    useSandboxSetupHeld(rowA, { isError: false }, null),
+  );
+  const heldB = renderHook(() =>
+    useSandboxSetupHeld(rowB, { isError: false }, null),
+  );
+  expect(heldA.result.current).toBe("held");
+  expect(heldB.result.current).toBeNull();
+  const firstEpoch = first.result.current;
+  const otherEpoch = other.result.current;
+
+  await act(async () => directory.refresh());
+
+  expect(first.result.current).toBe(firstEpoch + 1);
+  expect(other.result.current).toBe(otherEpoch);
+  expect(heldA.result.current).toBe("held");
+  expect(heldB.result.current).toBeNull();
+  first.unmount();
+  other.unmount();
+  heldA.unmount();
+  heldB.unmount();
+});

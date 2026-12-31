@@ -30,6 +30,9 @@ import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { registrationTestDirectory } from "@/lib/host/test-support/registration-directory";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import {
@@ -61,12 +64,14 @@ import { composerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 const state = vi.hoisted(() => ({
   client: null as HostRequester<HostRpcRegistry> | null,
   support: true as boolean | null,
+  directory: null as HostDirectoryService | null,
   entry: null as {
     websocketUrl: string | null;
     version?: string | null;
     transportDialability: string;
     publicKey?: string | null;
     pqPublicKey?: string | null;
+    registrationRevision?: string;
   } | null,
 }));
 
@@ -74,7 +79,13 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => state.client,
 }));
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
-  useHostDirectoryEntry: () => state.entry,
+  useHostDirectoryEntry: (hostId: string | null) =>
+    state.directory?.findById(hostId ?? "") ?? state.entry,
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () =>
+    state.directory === null ? null : { directory: state.directory },
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => state.support,
@@ -195,13 +206,17 @@ function hostHarness(
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) => (hostId === HOST_ID ? mockLocalHostEntry : null),
+    findHostById: (hostId) =>
+      state.directory?.findById(hostId) ??
+      (hostId === HOST_ID ? mockLocalHostEntry : null),
     messenger,
   });
   client.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  state.client = client.createRequester(mockLocalHostEntry);
+  state.client = client.createRequester(
+    state.directory?.findById(HOST_ID) ?? mockLocalHostEntry,
+  );
   const Wrapper = (props: { readonly children: ReactNode }): ReactNode => (
     <QueryClientProvider client={queryClient}>
       {props.children}
@@ -306,6 +321,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   state.client = null;
+  state.directory = null;
   useSetupAfter.setState(new Map(), true);
   vi.useRealTimers();
 });
@@ -896,6 +912,54 @@ it("changes the reported settings episode when host registration fields change",
     expect(view.result.current.episode).not.toBe(initial);
   }
 });
+
+it.each(["late success", "late failure"] as const)(
+  "retires a guest settings %s after a newer registration and reads the new episode",
+  async (outcome) => {
+    const old = gate();
+    const fresh = gate();
+    const entries = ["7", "12"].map((registrationRevision) => ({
+      ...remoteEntry(HOST_ID, null),
+      registrationRevision,
+    }));
+    const answers = [...entries];
+    const directory = registrationTestDirectory(() => {
+      const entry = answers.shift();
+      if (entry === undefined) throw new Error("No settings directory listing");
+      return Promise.resolve({ kind: "hosts", entries: [entry] });
+    });
+    onTestFinished(() => directory.dispose());
+    await directory.start();
+    state.directory = directory;
+    const view = mount(
+      [() => old.promise, () => fresh.promise],
+      [() => HOST_STATUS],
+    );
+    await waitFor(() => expect(view.reads()).toBe(1));
+    const previousEpisode = view.result.current.episode;
+
+    act(() => {
+      view.rerender({ transitionAt: 1 });
+    });
+    await act(async () => directory.refresh());
+    expect(view.result.current.episode).not.toBe(previousEpisode);
+
+    await act(async () => {
+      if (outcome === "late success") old.resolve(APPLIED);
+      else old.reject(new Error("stale guest status"));
+      await old.promise.catch(() => undefined);
+    });
+    await waitFor(() => expect(view.reads()).toBe(2));
+    expect(view.result.current.statusNow()).toBe("pending");
+    const answered = view.answered();
+    await act(async () => {
+      fresh.resolve(APPLIED);
+      await answered;
+    });
+    await waitFor(() => expect(view.result.current.ready).toBe(true));
+    expect(view.result.current.statusNow()).toBe("ready");
+  },
+);
 
 it("never reuses a settings episode token when host registration returns A -> B -> A, including across remounts", async () => {
   const entryA = {

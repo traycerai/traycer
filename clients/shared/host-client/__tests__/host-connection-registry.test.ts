@@ -4,7 +4,10 @@ import type { HostLeaseSnapshot } from "../../host-selection/selection-authority
 import type { Disposable } from "../../platform/uri-callback";
 import type { HostDirectoryEntry } from "../host-directory";
 import { isReopenableHostStreamClose } from "../host-connection-reconnect-engine";
-import type { RemoteHostDirectoryEntry } from "../remote-fetcher";
+import {
+  isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+} from "../remote-fetcher";
 import {
   HOST_CONNECTION_LINGER_MS,
   acquireHostConnection,
@@ -155,6 +158,74 @@ afterEach(() => {
 });
 
 describe("subscribeHostRowChanged — per-host precision", () => {
+  it("refreshes a retained consumer for revision and key changes but not an equivalent S encoding", () => {
+    const directory = stubDirectory();
+    const hostId = freshHostId();
+    const s1 = staticKeyHex(`${hostId}-s1`);
+    const s2 = staticKeyHex(`${hostId}-s2`);
+    const k1 = pqKeyWire(`${hostId}-k1`);
+    let current = remoteEntry(hostId, {
+      publicKey: s1,
+      pqPublicKey: null,
+      registrationRevision: "7",
+    });
+    directory.setEntry(hostId, current);
+    installHostConnectionRegistrySource({
+      directory: directory.source,
+      leases: null,
+    });
+    const retained = acquireHostConnection(hostId);
+    const observed: Array<RemoteHostDirectoryEntry | null> = [];
+    const unsubscribe = retained.onChanged(() => {
+      const current = retained.entry();
+      observed.push(
+        current !== null && isRemoteHostDirectoryEntry(current)
+          ? current
+          : null,
+      );
+    });
+
+    current = {
+      ...current,
+      publicKey: Buffer.from(s1, "hex").toString("base64"),
+    };
+    directory.setEntry(hostId, current);
+    directory.emitChanged();
+    expect(observed).toEqual([]);
+
+    current = { ...current, registrationRevision: "12" };
+    directory.setEntry(hostId, current);
+    directory.emitChanged();
+    current = { ...current, pqPublicKey: k1 };
+    directory.setEntry(hostId, current);
+    directory.emitChanged();
+    current = { ...current, publicKey: s2, registrationRevision: "13" };
+    directory.setEntry(hostId, current);
+    directory.emitChanged();
+    current = {
+      ...current,
+      owner: { kind: "team", id: "team-next", name: "Team Next" },
+    };
+    directory.setEntry(hostId, current);
+    directory.emitChanged();
+
+    expect(observed.map((entry) => entry?.registrationRevision)).toEqual([
+      "12",
+      "12",
+      "13",
+      "13",
+    ]);
+    expect(observed[1]?.pqPublicKey).toBe(k1);
+    expect(observed[2]?.publicKey).toBe(s2);
+    expect(observed[3]?.owner).toEqual({
+      kind: "team",
+      id: "team-next",
+      name: "Team Next",
+    });
+    unsubscribe();
+    retained.release();
+  });
+
   it("does NOT notify a subscriber for host A when only host B's row changes", () => {
     const directory = stubDirectory();
     const hostA = freshHostId();
@@ -446,6 +517,40 @@ describe("hostDirectoryEntryEquals — each field is load-bearing", () => {
     const a = localEntry(hostId, {});
     const b = { ...a };
     expect(hostDirectoryEntryEquals(a, b)).toBe(true);
+  });
+
+  it("uses canonical S bytes while notifying for S, K, and an equal-revision first K", () => {
+    const hostId = freshHostId();
+    const s1 = staticKeyHex(`${hostId}-s1`);
+    const s2 = staticKeyHex(`${hostId}-s2`);
+    const k1 = pqKeyWire(`${hostId}-k1`);
+    const base = remoteEntry(hostId, {
+      publicKey: s1,
+      pqPublicKey: null,
+      registrationRevision: "7",
+    });
+    const encodedS1: RemoteHostDirectoryEntry = {
+      ...base,
+      publicKey: Buffer.from(s1, "hex").toString("base64"),
+    };
+    expect(hostDirectoryEntryEquals(base, encodedS1)).toBe(true);
+
+    const firstK: RemoteHostDirectoryEntry = {
+      ...base,
+      pqPublicKey: k1,
+    };
+    const sOnly: RemoteHostDirectoryEntry = {
+      ...firstK,
+      publicKey: s2,
+      registrationRevision: "12",
+    };
+    const kOnly: RemoteHostDirectoryEntry = {
+      ...firstK,
+      pqPublicKey: pqKeyWire(`${hostId}-k2`),
+    };
+    expect(hostDirectoryEntryEquals(base, firstK)).toBe(false);
+    expect(hostDirectoryEntryEquals(firstK, sOnly)).toBe(false);
+    expect(hostDirectoryEntryEquals(firstK, kOnly)).toBe(false);
   });
 });
 

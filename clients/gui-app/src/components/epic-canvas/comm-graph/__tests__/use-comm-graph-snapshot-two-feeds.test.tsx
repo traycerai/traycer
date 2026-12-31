@@ -27,8 +27,18 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { remoteEntry as remoteDirectoryEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { registrationTestDirectory } from "@/lib/host/test-support/registration-directory";
 import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
@@ -164,6 +174,8 @@ class CloudFeed {
   readonly relayed = new GraphTestCalls<readonly [string, number]>();
   readonly asked = this.relayed.calls;
   readonly paged: Array<string> = [];
+  readonly relayAttempts: CommGraphCloudSubscriptionRequest[] = [];
+  unavailable = false;
   visits = 0;
   private readonly name: string;
   private readonly open = new Set<CommGraphCloudSubscriptionRequest>();
@@ -239,6 +251,8 @@ class CloudFeed {
   relay(
     request: CommGraphCloudSubscriptionRequest,
   ): CommGraphCloudSubscriptionHandle {
+    this.relayAttempts.push(request);
+    if (this.unavailable) throw new Error("relay route unavailable");
     const after = request.readSinceCursor()?.ingestVersion ?? 0;
     this.relayed.record([request.hostId, after]);
     this.open.add(request);
@@ -439,6 +453,7 @@ describe("the graph's feed over the person's feed and a team's", () => {
 
   afterEach(() => {
     cleanup();
+    listed.hostIds.splice(0);
     client.clear();
     publishEnvironmentArmScope(null, "ready", false);
     resetHostConnectionRegistryForTest();
@@ -907,6 +922,54 @@ describe("the graph's feed over the person's feed and a team's", () => {
     await armBrings([armEvent(pairCursor(42).eventId, 42)], true);
     act(() => pool.armSessions[0].forbid());
     expect(graph.latest().lastArrival).toBeNull();
+  });
+
+  it("retries only the unavailable relay after its serving computer fails", async () => {
+    const rowsForRevision = (teamRevision: string) => [
+      {
+        ...remoteDirectoryEntry(OWN.hostId, null),
+        owner: OWN.owner,
+        registrationRevision: "7",
+      },
+      {
+        ...remoteDirectoryEntry(TEAM.hostId, null),
+        owner: TEAM.owner,
+        registrationRevision: teamRevision,
+      },
+    ];
+    const listings = [rowsForRevision("7"), rowsForRevision("12")];
+    const directory = registrationTestDirectory(() => {
+      const entries = listings.shift();
+      if (entries === undefined) throw new Error("No graph directory listing");
+      return Promise.resolve({ kind: "hosts", entries });
+    });
+    onTestFinished(() => directory.dispose());
+    app.hasPool = false;
+    await directory.start();
+    app.listed = directory.snapshot();
+    team.unavailable = true;
+
+    const graph = renderGraph(TEAM.hostId);
+    await waitFor(() => expect(team.relayAttempts).toHaveLength(1));
+    await waitFor(() => expect(own.relayAttempts).toHaveLength(1));
+    const incumbent = own.relayAttempts.at(0);
+    if (incumbent === undefined) throw new Error("Expected the own-feed relay");
+
+    await directory.refresh();
+    const currentDirectory = directory.snapshot();
+    expect(
+      currentDirectory.find((entry) => entry.hostId === TEAM.hostId),
+    ).toMatchObject({ registrationRevision: "12" });
+    graph.list(currentDirectory);
+    expect(team.relayAttempts).toHaveLength(1);
+    expect(own.relayAttempts).toHaveLength(1);
+
+    expect(own.relayAttempts).toHaveLength(1);
+
+    team.unavailable = false;
+    act(() => incumbent.handlers.onStatus("unreachable"));
+    await waitFor(() => expect(team.relayAttempts).toHaveLength(2));
+    expect(own.relayAttempts).toHaveLength(1);
   });
 });
 
