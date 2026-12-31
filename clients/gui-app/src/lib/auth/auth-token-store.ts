@@ -198,7 +198,8 @@ export class AuthTokenStore {
       sameSignInSession(capturedToken, removed.credentials.token)
     ) {
       // A refresh won the local compare, but the server sign-in is still the
-      // one this request intended to end.
+      // one this request intended to end. Only a store that deletes by exact
+      // token answers this; the website's deletes by session family.
       await signOutSessionViaHttp(
         authnBaseUrl,
         removed.credentials.refreshToken,

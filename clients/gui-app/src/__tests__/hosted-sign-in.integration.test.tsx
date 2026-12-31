@@ -46,6 +46,7 @@ import {
 } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { blockSiteStorage } from "@traycer-clients/shared/test-fixtures/blocked-site-storage";
 import { fakeSession } from "@traycer-clients/shared/test-fixtures/fake-remote-session";
+import { unsignedJwt } from "@traycer-clients/shared/test-fixtures/unsigned-jwt";
 import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -1060,8 +1061,96 @@ function answering(status: number, body: object): Authn {
 /** An access token that ends this many seconds from now. */
 function tokenEndingIn(seconds: number): string {
   const exp = Math.floor(Date.now() / 1000) + seconds;
-  return `e30.${btoa(JSON.stringify({ exp }))}.x`;
+  return unsignedJwt({ exp, familyId: "family-a" });
 }
+
+describe("a sign-out while a renewal is under way", () => {
+  beforeEach(() => {
+    bridges = <AuthProbe />;
+  });
+
+  afterEach(() => {
+    bridges = null;
+  });
+
+  /** Opens the app; every refresh waits for the returned `answer`. */
+  async function openWithHeldRefresh(token: string) {
+    const reached = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<Response>();
+    const revoked: string[] = [];
+    authn = (url) => {
+      if (url.includes("/auth/sign-out")) {
+        revoked.push(url);
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (!url.includes("/auth/refresh")) return reachable(url);
+      reached.resolve();
+      return held.promise;
+    };
+    fillSlot(token, 1);
+    open(new WebTokenStore(AUTHN));
+    await screen.findByTestId("opened", undefined, SLOW);
+    await vi.waitFor(
+      () =>
+        expect(localStorage.getItem(APP_DATA_PERSON_KEY)).toBe(USER.user.id),
+      SLOW,
+    );
+    return {
+      reached: reached.promise,
+      revoked,
+      answer: () =>
+        held.resolve(
+          Response.json({
+            token: tokenEndingIn(9_001),
+            refreshToken: "refresh-2",
+          }),
+        ),
+    };
+  }
+
+  it("ends the sign-in when another tab is renewing it", async () => {
+    const token = tokenEndingIn(9_000);
+    const { reached, revoked, answer } = await openWithHeldRefresh(token);
+    const renewal = new WebTokenStore(AUTHN).rotate({
+      userId: USER.user.id,
+      token,
+    });
+    await reached;
+
+    const signOut = mountedAuth().prepareSignOut()();
+    answer();
+
+    expect(await signOut).toBe(true);
+    expect((await renewal).outcome).toBe("deleted");
+    expect(await new WebTokenStore(AUTHN).get()).toBeNull();
+    expect(revoked).toHaveLength(1);
+    await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), SLOW);
+  }, 40_000);
+
+  it("ends the tab that is renewing before its renewal is answered", async () => {
+    const token = tokenEndingIn(20);
+    const { reached } = await openWithHeldRefresh(token);
+    const service = mountedAuth();
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.dispatchEvent(new Event("online"));
+    await reached;
+
+    const signOut = new WebTokenStore(AUTHN).deleteIfAccount(
+      USER.user.id,
+      token,
+    );
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: "traycer-web-ended-family:family-a" }),
+    );
+
+    // Well inside the ten seconds that an unanswered renewal may take.
+    await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), {
+      timeout: 5_000,
+    });
+    expect((await signOut).kind).toBe("deleted");
+    expect(service.getRequestContextProvider().current()).toBeNull();
+  }, 40_000);
+});
 
 describe.each(["proactive", "reactive"])("a %s renewal", (road) => {
   beforeEach(() => {

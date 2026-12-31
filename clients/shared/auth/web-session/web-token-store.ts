@@ -10,10 +10,12 @@ import type {
   TokenStoreChange,
 } from "../../platform/runner-host";
 import type { Disposable } from "../../platform/uri-callback";
+import { sameSignInSession } from "../jwt-exp";
 import { newSignInVersion } from "./browser-key";
 import { SlotTooNewError, type WebSession } from "./record";
 import { rotateWebSessionOnce } from "./rotate";
 import {
+  endWebSessionFamily,
   readWebSessionRecord,
   reloadForNewerSlot,
   subscribeWebSession,
@@ -136,16 +138,11 @@ export class WebTokenStore implements ITokenStore {
     }
   }
 
-  delete(expectedToken: string | null | undefined): Promise<"kept" | void> {
-    return withWebSessionRecord(async ({ session }, publish) => {
-      if (
-        expectedToken !== undefined &&
-        (session?.token ?? null) !== expectedToken
-      ) {
-        return "kept";
-      }
-      if (session !== null) publish({ v: 1, session: null });
-    });
+  async delete(
+    expectedToken: string | null | undefined,
+  ): Promise<"kept" | void> {
+    const removed = await this.endSignIn(null, expectedToken);
+    if (removed.kind === "kept") return "kept";
   }
 
   deleteIfToken(expectedToken: string): Promise<"deleted" | "kept"> {
@@ -160,26 +157,42 @@ export class WebTokenStore implements ITokenStore {
     accountId: string,
     expectedToken: string | null | undefined,
   ): Promise<AccountCredentialDeletion> {
+    return this.endSignIn(accountId, expectedToken);
+  }
+
+  /**
+   * The person's own sign-out. It is about the sign-in, not the exact pair: a
+   * renewal replaces the pair and keeps the family. Another sign-in, also one of
+   * the same person, is another family and is kept.
+   */
+  private async endSignIn(
+    accountId: string | null,
+    expectedToken: string | null | undefined,
+  ): Promise<AccountCredentialDeletion> {
+    const isNamed = (session: WebSession | null): boolean =>
+      (session === null ||
+        accountId === null ||
+        session.user.id === accountId) &&
+      (expectedToken === undefined ||
+        sameSignInSession(expectedToken, session?.token ?? null));
+    const { session: seen } = readWebSessionRecord();
+    if (seen !== null && isNamed(seen) && endWebSessionFamily(seen.token)) {
+      // Whoever holds the lock last empties the slot.
+      await withWebSessionRecord(() => Promise.resolve());
+      return deletionOf(seen);
+    }
     return withWebSessionRecord(
       async ({ session }, publish): Promise<AccountCredentialDeletion> => {
-        const matches =
-          expectedToken === undefined ||
-          (session?.token ?? null) === expectedToken;
-        if (session === null) {
-          return matches
-            ? { kind: "absent" }
-            : { kind: "kept", credentials: null };
+        if (!isNamed(session)) {
+          return {
+            kind: "kept",
+            credentials: session === null ? null : credentialsOf(session),
+          };
         }
-        if (!matches || session.user.id !== accountId) {
-          return { kind: "kept", credentials: credentialsOf(session) };
-        }
+        if (session === null) return { kind: "absent" };
+        endWebSessionFamily(session.token);
         publish({ v: 1, session: null });
-        return {
-          kind: "deleted",
-          accountId: session.user.id,
-          token: session.token,
-          refreshToken: session.refreshToken,
-        };
+        return deletionOf(session);
       },
     );
   }
@@ -225,6 +238,15 @@ function currentSession(): WebSession | null {
   } catch {
     return null;
   }
+}
+
+function deletionOf(session: WebSession): AccountCredentialDeletion {
+  return {
+    kind: "deleted",
+    accountId: session.user.id,
+    token: session.token,
+    refreshToken: session.refreshToken,
+  };
 }
 
 function credentialsOf(session: WebSession): StoredCredentials {
