@@ -1,6 +1,8 @@
 import { appLogger, describeLogError } from "@/lib/logger";
 import { isWebApp } from "@/lib/mobile-app";
 
+export { storageIsFull } from "@traycer-clients/shared/platform/storage-is-full";
+
 /**
  * Writes a setting to Local Storage. Whether it was saved: on the website the
  * person's drafts can fill the storage, and a setting that does not fit must
@@ -18,17 +20,6 @@ export function writeSetting(key: string, value: string): boolean {
     });
     return false;
   }
-}
-
-/** Whether a write failed for want of room, which asking again does not cure. */
-export function storageIsFull(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "name" in error &&
-    (error.name === "QuotaExceededError" ||
-      error.name === "NS_ERROR_DOM_QUOTA_REACHED")
-  );
 }
 
 export const settingStorage = {

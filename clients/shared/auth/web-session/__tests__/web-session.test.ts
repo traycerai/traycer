@@ -239,6 +239,78 @@ describe("rotate outcomes", () => {
   });
 });
 
+describe("a full storage", () => {
+  /** From now on no write may make an entry longer, as a full browser refuses. */
+  function fill(errorName: string): void {
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => local.getItem(key),
+      setItem: (key: string, value: string) => {
+        if (value.length > (local.getItem(key) ?? "").length) {
+          throw new DOMException("full", errorName);
+        }
+        local.setItem(key, value);
+      },
+    });
+  }
+
+  it.each([
+    ["QuotaExceededError"],
+    // Older Firefox.
+    ["NS_ERROR_DOM_QUOTA_REACHED"],
+  ])(
+    "keeps the sign-in it cannot renew, sends nothing, and renews once there is room (%s)",
+    async (errorName) => {
+      seed(record("token-1", "user-1"));
+      serve(rotatedPair);
+      const { store } = await openTab();
+      fill(errorName);
+
+      expect((await store.rotate(EXPECTED)).outcome).toBe("disk-full");
+      expect(sent).toEqual([]);
+      expect(stored()).toEqual(record("token-1", "user-1"));
+
+      vi.stubGlobal("localStorage", local);
+      expect((await store.rotate(EXPECTED)).outcome).toBe("applied");
+    },
+  );
+
+  it("does not hide another storage failure", async () => {
+    seed(record("token-1", "user-1"));
+    const { store } = await openTab();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => local.getItem(key),
+      setItem: () => {
+        throw new DOMException("denied", "SecurityError");
+      },
+    });
+
+    await expect(store.rotate(EXPECTED)).rejects.toThrow("denied");
+  });
+
+  it("adopts the person who signed in since", async () => {
+    seed(record("token-other", "user-2"));
+    const { store } = await openTab();
+    fill("QuotaExceededError");
+
+    const result = await store.rotate(EXPECTED);
+
+    expect(result.outcome).toBe("user-mismatch");
+    expect(result.pair?.token).toBe("token-other");
+  });
+
+  it("still signs out after a renewal it refused", async () => {
+    seed(record("token-1", "user-1"));
+    const { store } = await openTab();
+    fill("QuotaExceededError");
+    await store.rotate(EXPECTED);
+
+    expect((await store.deleteIfAccount("user-1", "token-1")).kind).toBe(
+      "deleted",
+    );
+    expect(stored()).toEqual({ v: 1, session: null });
+  });
+});
+
 describe("deletes", () => {
   it("leaves a sign-in that the caller did not name", async () => {
     seed(record("token-1", "user-1"));

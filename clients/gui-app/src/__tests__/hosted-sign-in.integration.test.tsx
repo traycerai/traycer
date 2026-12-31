@@ -1335,3 +1335,112 @@ describe.each(["proactive", "reactive"])("a %s renewal", (road) => {
     40_000,
   );
 });
+
+describe("a full storage", () => {
+  beforeEach(() => {
+    bridges = <AuthProbe />;
+  });
+
+  afterEach(() => {
+    bridges = null;
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * Opens the app with a token due for renewal, and refuses the renewal the
+   * room it needs in the stored sign-in.
+   */
+  async function openAndRefuseRenewal() {
+    const token = tokenEndingIn(300);
+    const page = { refreshes: 0, accepted: true };
+    authn = (url) => {
+      if (url.includes("/auth/refresh")) {
+        page.refreshes += 1;
+        page.accepted = true;
+        return Promise.resolve(
+          Response.json({
+            token: tokenEndingIn(9_001),
+            refreshToken: "refresh-2",
+          }),
+        );
+      }
+      return page.accepted ? reachable(url) : refusing(url);
+    };
+    fillSlot(token, 1);
+    const store = new WebTokenStore(AUTHN);
+    const rotate = vi.spyOn(store, "rotate");
+    open(store);
+    await screen.findByTestId("opened", undefined, SLOW);
+    await vi.waitFor(
+      () =>
+        expect(localStorage.getItem(APP_DATA_PERSON_KEY)).toBe(USER.user.id),
+      SLOW,
+    );
+    const statuses: string[] = [];
+    onTestFinished(
+      useAuthStore.subscribe((state) => statuses.push(state.status)),
+    );
+    const writes = new Map(
+      [localStorage, sessionStorage].map((storage) => [
+        storage,
+        storage.setItem.bind(storage),
+      ]),
+    );
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key === KEY && value.length > (this.getItem(key) ?? "").length) {
+          throw Object.assign(new Error("full"), {
+            name: "QuotaExceededError",
+          });
+        }
+        writes.get(this)?.(key, value);
+      });
+    window.dispatchEvent(new Event("online"));
+    await vi.waitFor(() => expect(rotate).toHaveBeenCalled(), SLOW);
+    await expect(rotate.mock.results[0].value).resolves.toMatchObject({
+      outcome: "disk-full",
+    });
+    return { token, page, statuses, makeRoom: () => full.mockRestore() };
+  }
+
+  it("keeps the session of a token it cannot renew, also once that has run out, and renews it when there is room", async () => {
+    const { token, page, statuses, makeRoom } = await openAndRefuseRenewal();
+    const service = mountedAuth();
+    const context = service.getRequestContextProvider().current();
+    expect(context).not.toBeNull();
+
+    page.accepted = false;
+    expect(await service.revalidateCurrentContext()).toEqual({
+      kind: "network-error",
+    });
+
+    expect(page.refreshes).toBe(0);
+    expect(service.getCurrentSessionSnapshot().token).toBe(token);
+
+    makeRoom();
+    window.dispatchEvent(new Event("online"));
+    await vi.waitFor(
+      () => expect(service.getCurrentSessionSnapshot().token).not.toBe(token),
+      SLOW,
+    );
+
+    expect(page.refreshes).toBe(1);
+    expect(service.getRequestContextProvider().current()).toBe(context);
+    expect(statuses).not.toContain("signed-out");
+    expect(left).not.toHaveBeenCalled();
+  }, 40_000);
+
+  it("signs out between two renewals it refused, and leaves nothing of the person", async () => {
+    await openAndRefuseRenewal();
+
+    expect(await mountedAuth().prepareSignOut()()).toBe(true);
+
+    await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), SLOW);
+    expect(await new WebTokenStore(AUTHN).get()).toBeNull();
+    const kept = Object.entries({ ...localStorage }).filter((entry) =>
+      JSON.stringify(entry).includes(USER.user.id),
+    );
+    expect(kept).toEqual([]);
+  }, 40_000);
+});

@@ -9,11 +9,12 @@ import type {
   TokenRotateResult,
   TokenStoreChange,
 } from "../../platform/runner-host";
+import { storageIsFull } from "../../platform/storage-is-full";
 import type { Disposable } from "../../platform/uri-callback";
 import { sameSignInSession } from "../jwt-exp";
 import { newSignInVersion } from "./browser-key";
 import { SlotTooNewError, type WebSession } from "./record";
-import { rotateWebSessionOnce } from "./rotate";
+import { rotateWebSessionOnce, type WebSessionRotation } from "./rotate";
 import {
   readWebSessionRecord,
   reloadForNewerSlot,
@@ -112,11 +113,20 @@ export class WebTokenStore implements ITokenStore {
     readonly userId: string;
     readonly token: string;
   }): Promise<TokenRotateResult> {
-    const rotation = await rotateWebSessionOnce({
-      authnBaseUrl: this.authnBaseUrl,
-      isExpected: (session) =>
-        session.user.id === expected.userId && session.token === expected.token,
-    });
+    let rotation: WebSessionRotation;
+    try {
+      rotation = await rotateWebSessionOnce({
+        authnBaseUrl: this.authnBaseUrl,
+        isExpected: (session) =>
+          session.user.id === expected.userId &&
+          session.token === expected.token,
+      });
+    } catch (error) {
+      if (!storageIsFull(error)) throw error;
+      // The slot still holds the last pair that fitted, so the session goes on
+      // and the next renewal tries again.
+      return rotateResult("disk-full", null);
+    }
     switch (rotation.kind) {
       case "rotated":
         return rotateResult("applied", rotation.session);
