@@ -13,25 +13,42 @@ const helpers = new Set([
   "clients/desktop/src/electron-main/__tests__/sandbox-home.ts",
 ]);
 
-function isOsMock(call) {
-  if (
-    !ts.isCallExpression(call) ||
-    !/^(?:vi(?:test)?\.(?:mock|doMock)|mock\.module)$/u.test(
-      call.expression.getText(),
-    )
-  )
-    return false;
-  const first = call.arguments[0];
+// Walk through the same transparent wrappers in both directions. TypeScript
+// preserves these nodes in the source tree but erases them before Vitest runs.
+function unwrap(node) {
+  return node && ts.skipOuterExpressions(node);
+}
+
+function parentOf(node) {
+  let parent = node.parent;
+  while (unwrap(parent) === node) parent = parent.parent;
+  return parent;
+}
+
+function methodName(expression) {
+  const access = unwrap(expression);
+  if (!ts.isPropertyAccessExpression(access)) return undefined;
+  const receiver = unwrap(access.expression);
+  if (!ts.isIdentifier(receiver)) return undefined;
+  return `${receiver.text}.${access.name.text}`;
+}
+
+function moduleName(call) {
+  const first = unwrap(call.arguments[0]);
   const module =
     first &&
     ts.isCallExpression(first) &&
-    first.expression.kind === ts.SyntaxKind.ImportKeyword
-      ? first.arguments[0]
+    unwrap(first.expression).kind === ts.SyntaxKind.ImportKeyword
+      ? unwrap(first.arguments[0])
       : first;
+  return module && ts.isStringLiteralLike(module) ? module.text : undefined;
+}
+
+function isOsMock(call) {
   return (
-    module &&
-    ts.isStringLiteralLike(module) &&
-    /^(node:)?os$/u.test(module.text)
+    /^(?:vi(?:test)?\.(?:mock|doMock)|mock\.module)$/u.test(
+      methodName(call.expression),
+    ) && /^(node:)?os$/u.test(moduleName(call))
   );
 }
 
@@ -41,8 +58,9 @@ function osMockFactory(node) {
   for (let parent = property.parent; parent; parent = parent.parent) {
     if (!ts.isArrowFunction(parent) && !ts.isFunctionExpression(parent))
       continue;
-    const call = parent.parent;
-    if (!ts.isCallExpression(call) || call.arguments[1] !== parent) continue;
+    const call = parentOf(parent);
+    if (!ts.isCallExpression(call) || unwrap(call.arguments[1]) !== parent)
+      continue;
     return isOsMock(call) ? call : null;
   }
   return null;
@@ -50,40 +68,47 @@ function osMockFactory(node) {
 
 // An earlier worker file can leave the resolver bound to its own OS mock.
 function startsWithPrivateHome(call) {
-  if (!call || call.expression.getText() !== "vi.hoisted") return false;
-  const awaited = call.parent;
+  if (!call || methodName(call.expression) !== "vi.hoisted") return false;
+  const awaited = parentOf(call);
   if (!ts.isAwaitExpression(awaited)) return false;
-  const parent = awaited.parent;
+  const parent = parentOf(awaited);
   const statement = ts.isVariableDeclaration(parent)
     ? parent.parent.parent
     : parent;
   if (!ts.isSourceFile(statement.parent)) return false;
-  const block = call.arguments[0];
+  const block = unwrap(call.arguments[0]);
   if (!block || !ts.isArrowFunction(block) || !ts.isBlock(block.body))
     return false;
   const [reset, load, install] = block.body.statements;
   if (
     !reset ||
     !ts.isExpressionStatement(reset) ||
-    reset.expression.getText() !== "vi.resetModules()" ||
     !load ||
     !ts.isVariableStatement(load) ||
     !install ||
     !(ts.isExpressionStatement(install) || ts.isReturnStatement(install))
   )
     return false;
+  const resetCall = unwrap(reset.expression);
   const binding = load.declarationList.declarations[0];
-  const init = binding.initializer;
+  const init = unwrap(binding.initializer);
+  const installCall = unwrap(install.expression);
+  if (!init || !ts.isAwaitExpression(init)) return false;
+  const imported = unwrap(init.expression);
   return (
+    ts.isCallExpression(resetCall) &&
+    methodName(resetCall.expression) === "vi.resetModules" &&
+    resetCall.arguments.length === 0 &&
     ts.isObjectBindingPattern(binding.name) &&
     binding.name.elements[0]?.name.getText() === "usePrivateHome" &&
-    init !== undefined &&
-    ts.isAwaitExpression(init) &&
-    ts.isCallExpression(init.expression) &&
-    init.expression.expression.kind === ts.SyntaxKind.ImportKeyword &&
-    init.expression.arguments[0]?.text ===
+    ts.isCallExpression(imported) &&
+    unwrap(imported.expression).kind === ts.SyntaxKind.ImportKeyword &&
+    unwrap(imported.arguments[0])?.text ===
       "@traycer-clients/shared/test-fixtures/private-home" &&
-    install.expression?.getText() === "usePrivateHome()"
+    installCall &&
+    ts.isCallExpression(installCall) &&
+    unwrap(installCall.expression).getText() === "usePrivateHome" &&
+    installCall.arguments.length === 0
   );
 }
 
@@ -121,18 +146,57 @@ function violations(file, text) {
   const cli = file.startsWith("clients/traycer-cli/");
   let firstHoist;
   let mocksOs = false;
+  const problems = [];
+  function unclassified(node) {
+    const { line, character } = source.getLineAndCharacterOfPosition(
+      node.getStart(),
+    );
+    problems.push(
+      `${file}:${line + 1}:${character + 1} unclassified Vitest use. Call vi.hoisted or vi.mock directly and give mocks a literal module name.`,
+    );
+  }
+
+  // Start at the API reference so an alias cannot silently disappear from
+  // the call inventory. A type query such as typeof vi.hoisted has no effect.
+  function checkVitest(node) {
+    if (ts.isInTypeQuery(node)) return;
+    const access = parentOf(node);
+    if (ts.isImportSpecifier(access) && !access.propertyName) return;
+    if (
+      ts.isCallExpression(access) &&
+      unwrap(access.expression).getText() === "stubHome" &&
+      unwrap(access.arguments[1]) === node
+    )
+      return;
+    if (
+      !ts.isPropertyAccessExpression(access) ||
+      unwrap(access.expression) !== node
+    ) {
+      unclassified(node);
+      return;
+    }
+    const method = access.name.text;
+    if (!["hoisted", "mock", "unmock", "doMock"].includes(method)) return;
+    const call = parentOf(access);
+    if (
+      !ts.isCallExpression(call) ||
+      unwrap(call.expression) !== access ||
+      (method !== "hoisted" && moduleName(call) === undefined)
+    ) {
+      unclassified(node);
+      return;
+    }
+    if (!firstHoist && method !== "doMock") firstHoist = call;
+    if (isOsMock(call)) mocksOs = true;
+  }
+
   function visit(node) {
-    // Visit the call itself so type assertions around its result cannot hide it.
     if (
       cli &&
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression)
-    ) {
-      const target = node.expression.getText();
-      if (!firstHoist && /^(vi|vitest)\.(hoisted|mock|unmock)$/u.test(target))
-        firstHoist = node;
-      if (target !== "mock.module" && isOsMock(node)) mocksOs = true;
-    }
+      ts.isIdentifier(node) &&
+      (node.text === "vi" || node.text === "vitest")
+    )
+      checkVitest(node);
     if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
       if (node.text === "env" || node.text === "stubEnv") environment = true;
       if (/^(HOME|USERPROFILE|homedir)$/u.test(node.text)) tokens.push(node);
@@ -142,7 +206,6 @@ function violations(file, text) {
   visit(source);
 
   const lookup = "homedir"; // home-use homedir fixture scanner token name
-  const problems = [];
   if (mocksOs && !startsWithPrivateHome(firstHoist)) {
     problems.push(
       `${file}: reset modules and install a private home in the first hoist before mocks`,
@@ -239,6 +302,53 @@ it("requires the guard for CLI platform-only OS mocks", () => {
   const platform = 'vi.mock("node:os", () => ({ platform: () => "linux" }));';
   expect(violations(cliFile, platform)).toHaveLength(1);
   expect(violations(cliFile, guard + platform)).toEqual([]);
+});
+
+it.each(["(vi.hoisted)", "vi.hoisted!", "(vi.hoisted as typeof vi.hoisted)"])(
+  "rejects an early resolver captured by %s",
+  (callee) => {
+    const early = `import { vi } from "vitest";
+  const paths = await ${callee}(async () => {
+    const { hostHomeDir } = await import("../store/paths");
+    return { host: hostHomeDir("production") };
+  }) satisfies Paths;`;
+    expect(violations(cliFile, early + guard + mock)).toEqual([
+      expect.stringContaining("first hoist"),
+    ]);
+  },
+);
+
+it.each([
+  '"node:os" as const',
+  'import("node:os") as Promise<typeof import("node:os")>',
+])("requires a guard for the wrapped module %s", (module) => {
+  const source = `import { vi } from "vitest";
+  vi.mock(${module}, async (load) => ({
+    ...await load<typeof import("node:os")>(), platform: () => "linux"
+  }));`;
+  expect(violations(cliFile, source)).toEqual([
+    expect.stringContaining("first hoist"),
+  ]);
+  expect(violations(cliFile, guard + source)).toEqual([]);
+});
+
+it.each([
+  "const h = vi.hoisted;",
+  'vi["mock"]("node:os", factory);',
+  "const { mock: replace } = vi;",
+  "vi.mock(name, factory);",
+  "vi.mock(import(name), factory);",
+])("rejects unclassified Vitest use in %s", (source) => {
+  expect(violations(cliFile, source + guard + mock)).toEqual([
+    expect.stringContaining("unclassified"),
+  ]);
+});
+
+it("accepts transparent wrappers around a valid CLI guard and OS mock", () => {
+  const wrapped = `import { vi } from "vitest";
+    (await ((vi.hoisted)!(async () => { ${reset}${install} }))) satisfies void;
+    (vi.mock)(import(<const>("node:os" satisfies string)), (() => ({ homedir: () => home }))!);`;
+  expect(violations(cliFile, wrapped)).toEqual([]);
 });
 
 it("requires a reason on exactly one occurrence, even beside a helper call", () => {
