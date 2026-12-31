@@ -79,6 +79,7 @@ if (freshIsolateFiles.length !== 21 || lockClockFiles.length !== 3) {
 const projectExclude = [...configDefaults.exclude];
 
 export default defineConfig({
+  root: import.meta.dirname,
   plugins: [vitestRunTemp()],
   resolve: {
     alias: [

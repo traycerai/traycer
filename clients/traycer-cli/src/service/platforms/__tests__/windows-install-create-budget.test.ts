@@ -29,6 +29,12 @@ import {
 } from "../../spawn-edge";
 import { serviceLabelFor } from "../../label";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // R4 §43: the same step budget (§42), now proven through the REAL
 // `installService`, under `runWithLeaseAtServiceSpawnEdge` with a fake lease.
 // A budget failure must cancel the lease and never touch the task (0

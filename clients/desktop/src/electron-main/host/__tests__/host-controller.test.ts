@@ -90,7 +90,7 @@ vi.mock(
 
 vi.mock("electron", () => ({
   app: {
-    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")),
+    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")), // home-use HOME read Electron user data path
     isPackaged: false,
     getAppPath: vi.fn(() => "/tmp"),
     // The fence's other half of the identity pair, beside the CLI manifest
@@ -705,8 +705,7 @@ import {
   TERMINAL_ATTEMPT_RETENTION_MS,
 } from "@traycer-clients/shared/host-update";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const ORIGINAL_DEV_DESKTOP_SLOT = process.env[DEV_DESKTOP_SLOT_ENV];
 let workHome: string;
 
@@ -743,7 +742,7 @@ beforeEach(() => {
   supervisorListingRace.before = null;
   supervisorListingRace.after = null;
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-controller-"));
-  sandboxHome(workHome);
+  restoreHome = sandboxHome(workHome);
   delete process.env[DEV_DESKTOP_SLOT_ENV];
   // `withDesktopCliLock`'s `open(path, "wx", ...)` needs the lock file's
   // parent directory to already exist (production always has it - the CLI
@@ -795,16 +794,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   if (ORIGINAL_DEV_DESKTOP_SLOT === undefined) {
     delete process.env[DEV_DESKTOP_SLOT_ENV];
   } else {
@@ -15495,11 +15485,10 @@ describe("F3: routeForceRestartContinuation via respawn", () => {
     report: Record<string, unknown>,
     restartResponse: Record<string, unknown>,
   ): void {
-    vi.mocked(streamBundledTraycerCliJson).mockImplementation(
-      async (options) =>
-        options.args.includes("update-verify")
-          ? { data: report }
-          : { data: restartResponse },
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (options) =>
+      options.args.includes("update-verify")
+        ? { data: report }
+        : { data: restartResponse },
     );
   }
 

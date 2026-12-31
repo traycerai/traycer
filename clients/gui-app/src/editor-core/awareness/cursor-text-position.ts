@@ -33,19 +33,18 @@ export function caretAwareness(
   fragment: Y.XmlFragment,
 ): Awareness {
   return new Proxy(awareness, {
-    get(target, key) {
+    get(target, key, receiver: Awareness) {
       if (key === "getStates") return () => drawableStates(target, fragment);
-      if (key === "setLocalStateField") {
-        return (field: string, value: unknown): void => {
-          const state = target.getLocalState();
-          if (field !== "cursor" || state === null) {
-            target.setLocalStateField(field, value);
-            return;
-          }
+      // Field writes call this.setLocalState. Keep both cursor representations
+      // in the same awareness update, including when the editor releases it.
+      if (key === "setLocalStateField")
+        return target.setLocalStateField.bind(receiver);
+      if (key === "setLocalState") {
+        return (state: Record<string, unknown> | null): void => {
+          if (state === null) return target.setLocalState(null);
           target.setLocalState({
             ...state,
-            cursor: value,
-            [CURSOR_TEXT_FIELD]: cursorText(value, fragment),
+            [CURSOR_TEXT_FIELD]: cursorText(state.cursor, fragment),
           });
         };
       }

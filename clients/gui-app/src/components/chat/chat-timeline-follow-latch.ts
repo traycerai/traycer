@@ -542,8 +542,8 @@ export interface ChatTimelineFollowLatch {
    * lift went to the holding surface rather than the transcript.
    */
   readonly holdContact: () => () => void;
-  /** A handled toward-end key moved nothing at the physical end. */
-  readonly noteReaderKeyAtEnd: () => void;
+  /** A handled toward-end key moved nothing at its scroll limit. */
+  readonly noteReaderKeyAtEnd: (keyEndScrollTop: number | undefined) => void;
   /** Owns an explicit animated/non-animated "go live" operation. */
   readonly beginOwnedEndNavigation: () => void;
   /** Arms an explicit programmatic navigation to publish free-scrolling only
@@ -577,11 +577,17 @@ export interface ChatTimelineFollowLatch {
    *  which still holds them. */
   readonly reconcileTurnAtRest: () => void;
   /** Whether the transcript window is voided: automatic correction is held
-   *  from the void until its replacement index has returned. */
+   *  from the void until its replacement index has returned, except during a
+   *  retained-tail pass. */
   readonly setWindowInvalidated: (isInvalidated: boolean) => void;
   /** A commit changed the row shape: automatic correction is held until
    *  `closeStructuralHold`. */
   readonly openStructuralHold: () => void;
+  /** A commit in a voided window kept the old last row while the rows around
+   *  it changed: the void's hold is lifted until the window is valid again or
+   *  `closeStructuralHold`, whichever comes first, so the view can follow
+   *  before the commit paints. A structural hold still holds. */
+  readonly openRetainedTailPass: () => void;
   /** The frame after that commit's: once the window is not voided either,
    *  the correction the hold kept back is issued once. */
   readonly closeStructuralHold: () => void;
@@ -691,6 +697,8 @@ export type ChatTimelineReaderScrollDirection =
 export interface ChatTimelineReaderGestureIntent {
   /** Distance requested by a keyboard step, before the browser clamps it. */
   readonly stepPx?: number;
+  /** Instant downward keys stop at the content end, before temporary list padding. */
+  readonly keyEndScrollTop?: number | undefined;
   readonly direction: ChatTimelineReaderScrollDirection;
   readonly freezeInFlightScroll: boolean;
   readonly publishesReaderPosition: boolean;
@@ -794,6 +802,7 @@ interface ReaderEndTracking {
 }
 
 interface ReaderEndCandidate {
+  readonly keyStep: boolean;
   /** A remeasurement invalidated the old target before the step landed. */
   readonly lostRow?: true;
   readonly shorterBottom?: number;
@@ -1028,6 +1037,18 @@ function readScrollGeometry(node: HTMLElement): ChatTimelineScrollGeometry {
   return {
     scrollTop: node.scrollTop,
     scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+  };
+}
+
+function readerInputGeometry(
+  node: HTMLElement,
+  keyEndScrollTop: number | undefined,
+): ChatTimelineScrollGeometry {
+  if (keyEndScrollTop === undefined) return readScrollGeometry(node);
+  return {
+    scrollTop: node.scrollTop,
+    scrollHeight: keyEndScrollTop + node.clientHeight,
     clientHeight: node.clientHeight,
   };
 }
@@ -1873,13 +1894,22 @@ function readerEndOffset(
   end: ReaderEndTracking,
   geometry: ChatTimelineScrollGeometry,
   shift: number,
+  keyStep: boolean,
 ): number {
   const landed = end.wheelEnds?.find(
     (height) =>
       Math.abs(geometry.scrollTop - endScrollTopOf(height, geometry, shift)) <=
       CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
   );
-  return endScrollTopOf(landed ?? end.targetContentEnd, geometry, shift);
+  const offset = endScrollTopOf(
+    landed ?? end.targetContentEnd,
+    geometry,
+    shift,
+  );
+  // Subtracting DOM rects can move the measured end by a fraction of a
+  // pixel even when only scrollTop changed. Compare an instant key's target
+  // in the same whole pixels as its step and the scroll range.
+  return keyStep ? Math.round(offset) : offset;
 }
 
 /** The end a toward-end gesture may reattach at by reaching it. None under a
@@ -1888,6 +1918,7 @@ function readerEndOffset(
  *  end would reattach and start a correction under the finger. A contact
  *  reattaches only at the live strict end (`reconcileStrictBottom`). */
 function readerEndCandidateFor(input: {
+  readonly keyStep?: boolean;
   readonly stepPx?: number | undefined;
   readonly direction: ChatTimelineReaderScrollDirection;
   readonly geometry: ChatTimelineScrollGeometry | null;
@@ -1910,6 +1941,7 @@ function readerEndCandidateFor(input: {
   return {
     readerGestureGeneration: input.readerGestureGeneration,
     viewportAtGesture: geometry.clientHeight,
+    keyStep: input.keyStep === true,
     stepPx: input.stepPx,
     scrollTopAtGesture: input.accountedOrigin ?? geometry.scrollTop,
     end: input.tailOutside
@@ -2014,7 +2046,7 @@ function readerTravelReachedEnd(
     Math.min(Math.abs(shift), Math.max(0, Math.sign(shift) * accountedShift));
   const requiredTravel = Math.max(
     0,
-    readerEndOffset(candidate.end, geometry, shift) -
+    readerEndOffset(candidate.end, geometry, shift, candidate.keyStep) -
       candidate.scrollTopAtGesture -
       sharedShift,
   );
@@ -2072,7 +2104,7 @@ function readerEndCandidateMet(
   const shift = readerEndShift(list, candidate.end);
   if (shift === null) return "unreadable";
   return geometry.scrollTop >=
-    readerEndOffset(candidate.end, geometry, shift) -
+    readerEndOffset(candidate.end, geometry, shift, candidate.keyStep) -
       CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
     ? "met"
     : "short";
@@ -2952,7 +2984,8 @@ function readerGestureMayMove(
  *   Every real maintain trigger funnels through `followEndIfPermitted` - see
  *   `chat-timeline.tsx`'s wiring.
  * - A send's voided window and the row-shape commit that replaces it through
- *   its next frame hold every automatic correction at `startEndCorrection`.
+ *   its next frame hold every automatic correction at `startEndCorrection`,
+ *   unless that commit kept the old last row (`openRetainedTailPass`).
  *   The reader is still judged as ever; only the write waits, and the one
  *   correction owed is issued when the hold ends.
  * - iOS WebKit can drop a write after it has landed the view on the end -
@@ -3120,14 +3153,17 @@ export function useChatTimelineFollowLatch(
   // carried with range moves until the navigation finishes or changes hands.
   const ownedFreeNavigationTargetEndRef = useRef<number | null>(null);
   // The send's void and replacement hold automatic correction: while the
-  // transcript window is voided, and through its replacement row-shape commit
-  // and the frame after it. The list's content is estimates then, and WebKit reverts,
-  // clamps or reorders a write issued in a frame whose scrollable size
-  // changes - a write the ledger would read back as the reader leaving. Each
-  // bit is set and cleared by its own signal (`setWindowInvalidated`,
-  // `openStructuralHold`, `closeStructuralHold`).
+  // transcript window is voided, and through a replacement commit that brings
+  // a new last row and the frame after it. The list's content is estimates
+  // then, and WebKit reverts, clamps or reorders a write issued in a frame
+  // whose scrollable size changes - a write the ledger would read back as the
+  // reader leaving. Each bit is set and cleared by its own signal
+  // (`setWindowInvalidated`, `openStructuralHold`, `closeStructuralHold`).
   const windowInvalidatedRef = useRef(false);
   const structuralHoldRef = useRef(false);
+  // Lifts the void's bit for a commit that kept the old last row, until the
+  // window is valid again or `closeStructuralHold`.
+  const retainedTailPassRef = useRef(false);
   // A correction the hold kept from being issued, issued once when both bits
   // clear (`flushOwedCorrection`).
   const owedCorrectionRef = useRef(false);
@@ -3197,7 +3233,9 @@ export function useChatTimelineFollowLatch(
   );
 
   const isLayoutHeld = useCallback(
-    (): boolean => windowInvalidatedRef.current || structuralHoldRef.current,
+    (): boolean =>
+      structuralHoldRef.current ||
+      (windowInvalidatedRef.current && !retainedTailPassRef.current),
     [],
   );
 
@@ -3776,17 +3814,20 @@ export function useChatTimelineFollowLatch(
     ],
   );
 
-  const noteReaderKeyAtEnd = useCallback((): void => {
-    const node = listRef.current?.getScrollableNode();
-    if (!node) return;
-    const geometry = readScrollGeometry(node);
-    if (
-      isChatTimelineGeometryMeasurable(geometry) &&
-      isChatTimelineAtStrictBottom(geometry)
-    ) {
-      grantFollow("reader-key-at-end");
-    }
-  }, [grantFollow, listRef]);
+  const noteReaderKeyAtEnd = useCallback(
+    (keyEndScrollTop: number | undefined): void => {
+      const node = listRef.current?.getScrollableNode();
+      if (!node) return;
+      const geometry = readerInputGeometry(node, keyEndScrollTop);
+      if (
+        isChatTimelineGeometryMeasurable(geometry) &&
+        isChatTimelineAtStrictBottom(geometry)
+      ) {
+        grantFollow("reader-key-at-end");
+      }
+    },
+    [grantFollow, listRef],
+  );
 
   const requestPassiveReplay = useCallback(
     (
@@ -3909,7 +3950,9 @@ export function useChatTimelineFollowLatch(
     ): void => {
       const accountedBeforeInput = expectedScrollTopRef.current;
       const node = listRef.current?.getScrollableNode();
-      const liveGeometry = node ? readScrollGeometry(node) : null;
+      const liveGeometry = node
+        ? readerInputGeometry(node, intent.keyEndScrollTop)
+        : null;
       const geometry =
         liveGeometry !== null && isChatTimelineGeometryMeasurable(liveGeometry)
           ? liveGeometry
@@ -3974,6 +4017,7 @@ export function useChatTimelineFollowLatch(
       // gesture's travel, but only the live chat bottom can finish it.
       const origin = gestureAccountedOrigin(readerAnchorTravelRef.current);
       readerEndCandidateRef.current = readerEndCandidateFor({
+        keyStep: intent.keyEndScrollTop !== undefined,
         stepPx,
         direction: intent.direction,
         geometry,
@@ -5791,6 +5835,8 @@ export function useChatTimelineFollowLatch(
       if (isInvalidated) {
         holdOpened();
       } else {
+        // The pass lifted this void's hold; a later void holds from its start.
+        retainedTailPassRef.current = false;
         flushOwedCorrection();
         schedulePassiveRecheckRef.current?.();
       }
@@ -5804,12 +5850,20 @@ export function useChatTimelineFollowLatch(
     holdOpened();
   }, [holdOpened]);
 
+  const openRetainedTailPass = useCallback((): void => {
+    retainedTailPassRef.current = true;
+  }, []);
+
   const closeStructuralHold = useCallback((): void => {
+    if (retainedTailPassRef.current) {
+      retainedTailPassRef.current = false;
+      if (windowInvalidatedRef.current) holdOpened();
+    }
     if (!structuralHoldRef.current) return;
     structuralHoldRef.current = false;
     flushOwedCorrection();
     schedulePassiveRecheckRef.current?.();
-  }, [flushOwedCorrection]);
+  }, [flushOwedCorrection, holdOpened]);
 
   const reconcileTurnAtRest = useCallback((): void => {
     // The strict bottom cannot tell a wheel whose scroll is still coming from
@@ -6856,6 +6910,7 @@ export function useChatTimelineFollowLatch(
       reconcileTurnAtRest,
       setWindowInvalidated,
       openStructuralHold,
+      openRetainedTailPass,
       closeStructuralHold,
       readerAnchor: readerAnchorStore.source,
       noteReaderAnchorSupplied,
@@ -6890,6 +6945,7 @@ export function useChatTimelineFollowLatch(
       captureReaderAnchorIfFree,
       captureBeforeTurnPublication,
       observeLiveGeometry,
+      openRetainedTailPass,
       openStructuralHold,
       readerAnchorStore,
       reconcileTurnAtRest,

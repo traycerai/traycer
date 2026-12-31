@@ -1157,11 +1157,16 @@ describe("CLI Node 24.24.0 lockstep and bundleCjs target contract", () => {
     ]);
   });
 
-  it("keeps CLI workflows on 24.24.0, non-CLI workflows on 24.20.0, and tools-mirror.census.json aligned", () => {
-    for (const workflowFile of [
+  it("keeps Node 24 workflows and the tool census on 24.24.0", () => {
+    const workflows = [
       "publish-cli-package-managers.yml",
       "real-supervisor.yml",
-    ]) {
+      "browser-regressions.yml",
+      "measurements.yml",
+      "publish-desktop-cask.yml",
+      "publish-desktop-windows-package-managers.yml",
+    ];
+    for (const workflowFile of workflows) {
       const raw = readFileSync(
         path.join(REPO_ROOT, ".github", "workflows", workflowFile),
         "utf8",
@@ -1174,19 +1179,6 @@ describe("CLI Node 24.24.0 lockstep and bundleCjs target contract", () => {
       expect(versions.length, workflowFile).toBeGreaterThan(0);
       expect(versions, workflowFile).toEqual(
         Array(versions.length).fill("24.24.0"),
-      );
-    }
-
-    for (const workflowFile of [
-      "browser-regressions.yml",
-      "measurements.yml",
-      "publish-desktop-cask.yml",
-      "publish-desktop-windows-package-managers.yml",
-    ]) {
-      const versions = setupNodeVersions(workflowFile);
-      expect(versions.length, workflowFile).toBeGreaterThan(0);
-      expect(versions, workflowFile).toEqual(
-        Array(versions.length).fill("24.20.0"),
       );
     }
 
@@ -1208,14 +1200,7 @@ describe("CLI Node 24.24.0 lockstep and bundleCjs target contract", () => {
       }
     }
 
-    for (const [workflowFile, expected] of [
-      ["publish-cli-package-managers.yml", "Node.js 24.24.0"],
-      ["real-supervisor.yml", "Node.js 24.24.0"],
-      ["browser-regressions.yml", "Node.js 24.20.0"],
-      ["measurements.yml", "Node.js 24.20.0"],
-      ["publish-desktop-cask.yml", "Node.js 24.20.0"],
-      ["publish-desktop-windows-package-managers.yml", "Node.js 24.20.0"],
-    ]) {
+    for (const workflowFile of workflows) {
       const rows = census.filter(
         (row) =>
           row.workflow === `.github/workflows/${workflowFile}` &&
@@ -1224,7 +1209,9 @@ describe("CLI Node 24.24.0 lockstep and bundleCjs target contract", () => {
       );
       expect(rows.length, workflowFile).toBeGreaterThan(0);
       for (const row of rows) {
-        expect(row.fetches, `${workflowFile}:${row.job}`).toBe(expected);
+        expect(row.fetches, `${workflowFile}:${row.job}`).toBe(
+          "Node.js 24.24.0",
+        );
       }
     }
   });

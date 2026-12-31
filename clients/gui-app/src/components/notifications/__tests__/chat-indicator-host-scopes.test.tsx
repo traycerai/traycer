@@ -1189,13 +1189,11 @@ describe("ChatIndicatorHostScopes", () => {
     function chatCount(value: unknown, folded: boolean): number | null {
       if (typeof value !== "object" || value === null) return null;
       if (folded) {
-        if (
-          !(
-            "indicators" in value &&
-            "attested" in value &&
-            "freshHosts" in value
-          )
-        )
+        if (!(
+          "indicators" in value &&
+          "attested" in value &&
+          "freshHosts" in value
+        ))
           return null;
         return chatCount(value.indicators, false);
       }

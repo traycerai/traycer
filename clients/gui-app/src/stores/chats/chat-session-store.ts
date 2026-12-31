@@ -1,4 +1,9 @@
 import {
+  composerTurnStatus,
+  resolvedHostTurnStatus,
+} from "./chat-run-activity";
+import type { OpeningStop } from "./opening-stop";
+import {
   appendedFacts,
   approvalsForTurn,
   emptyEventFacts,
@@ -2028,6 +2033,7 @@ export interface ChatSessionState extends ChatEventFacts {
   readonly turnObservedAt?: number;
   readonly queueTurnContinuity?: boolean;
   readonly heldStop?: {
+    readonly opening?: OpeningStop;
     readonly messageId: string;
     readonly clientActionId: string;
     /** One cancellation attempt; the Stop still owns this message until it settles. */
@@ -2260,6 +2266,12 @@ export interface ChatSessionState extends ChatEventFacts {
    * nothing about it.
    */
   readonly takesSpokenMessages: () => boolean;
+  /**
+   * What {@link takesSpokenMessages} last answered on an open connection, or
+   * `null` while none has. Kept across reconnects like
+   * {@link queuePauseReasonProtocolSupported}, so Call can hold its place.
+   */
+  readonly spokenSendProtocolSupported: boolean | null;
   /** `chat.subscribe@1.7` support for detached interview delivery retries. */
   readonly interviewDeliveryRetryProtocolSupported: boolean;
   /**
@@ -3187,6 +3199,7 @@ export interface ChatSessionState extends ChatEventFacts {
     filePaths: ReadonlyArray<string> | null,
     revertArtifacts: boolean,
   ) => string | null;
+  adoptOpeningStop: (stop: OpeningStop) => void;
   stopTurn: () => string | null;
   /**
    * Open the destination menu on a live grace window: freeze the remainder and
@@ -3699,7 +3712,17 @@ interface StreamNotificationAttempt {
   mayNotify: boolean;
 }
 
+/** Scalar history only. A tile may keep this after the store is disposed. */
+export interface PrimaryChatSend {
+  localEndpointToken?: symbol | undefined;
+  generation: number;
+  lane: "legacy" | "mux" | "unknown";
+  writtenAt: number | null;
+  disposal: string;
+}
+
 export interface ChatSessionStoreHandle {
+  primarySend?: PrimaryChatSend;
   readonly sendChecks?: Pick<
     UnsentMessageChecks,
     "checkRows" | "beginPress" | "supported"
@@ -5554,6 +5577,11 @@ function needsFreshChatAccess(state: ChatSessionState): boolean {
   );
 }
 
+/** A close for good may have taken the access with it, so it holds nothing. */
+function heldSpokenSendAnswer(prior: ChatSessionState): boolean | null {
+  return prior.fatalClose === null ? prior.spokenSendProtocolSupported : null;
+}
+
 function buildChatSessionStore(
   options: ChatSessionStoreOptions,
   shared: ChatStoreShared,
@@ -6382,7 +6410,16 @@ function buildChatSessionStore(
         if (input.transportIsCurrent?.() !== false) return true;
         // The scheduler drops the frame unsent. Settle the expired account
         // write outside its queue scan so a subscriber cannot end the stream.
-        queueMicrotask(() => settleWithdrawnAction(input, clientActionId));
+        queueMicrotask(() => {
+          if (
+            input.frame.kind === "stop" &&
+            input.transportIsCurrent &&
+            pendingActionForId(input.get().pendingActions, clientActionId) !==
+              pending
+          )
+            return;
+          settleWithdrawnAction(input, clientActionId);
+        });
         return false;
       }),
       pending.withdrawal?.signal,
@@ -6715,6 +6752,7 @@ function buildChatSessionStore(
     readonly get: SendActionInput["get"];
     readonly clientActionId: string;
     readonly source: "stopButton" | "backgroundSession";
+    readonly currentOpening?: () => boolean;
     readonly turnId: string | null;
   }): string | null =>
     sendAction({
@@ -6729,6 +6767,12 @@ function buildChatSessionStore(
         turnId: input.turnId,
         ...(input.source === "stopButton" ? { fromStopButton: true } : {}),
       },
+      ...(input.currentOpening
+        ? {
+            requiresConnectionGrant: true,
+            transportIsCurrent: input.currentOpening,
+          }
+        : {}),
       pending: basicPending(input.clientActionId, "stop"),
       pendingUserMessage: null,
     });
@@ -6765,12 +6809,17 @@ function buildChatSessionStore(
     // when that fails, leaving the row exactly where it was. Restoring
     // optimistically would flash the prompt into a composer that still has
     // its row in the dock, then have to take it back.
-    const cancelRestore = setupFailedQueueRowRestore(
-      get(),
-      options.epicId,
-      options.chatId,
-      queueItemId,
-    );
+    // A stopped draft returns its opening and queued follow-ups together.
+    const cancelRestore =
+      input.source === "stopButton" &&
+      get().heldStop?.opening?.target.sentDraftId
+        ? null
+        : setupFailedQueueRowRestore(
+            get(),
+            options.epicId,
+            options.chatId,
+            queueItemId,
+          );
     const sent = sendAction({
       set,
       get,
@@ -7164,9 +7213,291 @@ function buildChatSessionStore(
       flushHeldStop();
     };
 
+    // Keep retired attempt IDs for late acknowledgements until this store closes.
+    const openingWires = ownedStateAccount.createPrivateStringSet(
+      "openingWires",
+      settlePrivateStringSetCharge,
+    );
+    const openingOwner = Symbol();
+    let acceptedOpening: OpeningStop | null = null;
+    let parkedOpening: OpeningStop | null = null;
+    let returnedOpeningId: string | null = null;
+
+    function detachOpening(stop: OpeningStop): void {
+      if (parkedOpening === stop) parkedOpening = null;
+      if (get().heldStop?.opening !== stop) return;
+      const attempt = stop.attempt;
+      rawSet((state) => ({
+        heldStop: null,
+        ...(attempt?.owner === get
+          ? {
+              pendingActions: withoutPendingAction(
+                state.pendingActions,
+                attempt.wireId,
+              ),
+            }
+          : {}),
+      }));
+    }
+
+    function endOpening(stop: OpeningStop, retireFallback: boolean): void {
+      if (stop.owner === get) stop.finish(retireFallback);
+      else detachOpening(stop);
+    }
+
+    function openingAccess(
+      state: ChatSessionState,
+    ): "ready" | "wait" | "closed" {
+      if (state.fatalClose) {
+        return state.fatalClose.code === "EPIC_ACCESS_DENIED" &&
+          !state.snapshotLoaded &&
+          options.taskRefusesAccess?.() === false
+          ? "wait"
+          : "closed";
+      }
+      const verdict = connectionChatAccessVerdict(state);
+      if (
+        accessRefusesSend(verdict) ||
+        (verdict.kind === "allowed" && state.access?.canAct === false)
+      )
+        return "closed";
+      return state.snapshotLoaded &&
+        state.connectionStatus === "open" &&
+        state.transcriptBaselineEpoch === state.connectionEpoch &&
+        state.transcriptBaselineEpoch >= 0 &&
+        verdict.kind === "allowed"
+        ? "ready"
+        : "wait";
+    }
+
+    // Only an authoritative end can retire a previously observed first turn.
+    // Until then the host can still be activating the seed without a turn ID.
+    function waitingForOpeningTurn(
+      stop: OpeningStop,
+      state: ChatSessionState,
+    ): boolean {
+      const id = stop.target.messageId;
+      if (!stop.seen) {
+        const delivery = state.messageDelivery;
+        if (delivery?.messageId === id) {
+          if (
+            delivery.state.phase === "pending" ||
+            delivery.state.phase === "preparing"
+          )
+            return true;
+        } else if (!state.activeTurn && !stop.confirmed && !stop.readyForIdle())
+          return true;
+        if (
+          state.queue.status !== "paused" &&
+          state.queue.items.some(
+            (row) => row.kind === "prompt" && row.messageId === id,
+          )
+        )
+          return true;
+      }
+      return (
+        !state.activeTurn &&
+        resolvedHostTurnStatus(state, composerTurnStatus(state.runStatus)) !==
+          null
+      );
+    }
+
+    function settleInactiveOpening(
+      stop: OpeningStop,
+      state: ChatSessionState,
+    ): void {
+      if (stop.target.sentDraftId && !stop.seen)
+        return waitForDraftPrompt(stop, state);
+      if (waitingForOpeningTurn(stop, state)) return;
+      if (!stop.interrupted) return endOpening(stop, true);
+      detachOpening(stop);
+      parkedOpening = stop;
+      stop.parked = true;
+      stop.settle(true);
+    }
+
+    function flushOpening(stop: OpeningStop, state: ChatSessionState): void {
+      if (stop.finished || stop.owner !== get) return endOpening(stop, false);
+      const access = openingAccess(state);
+      if (access === "closed") return endOpening(stop, false);
+      if (access === "wait") return;
+      const id = stop.target.messageId;
+      if (stop.interrupted && stop.hasHostWork(state)) stop.interrupted = false;
+      if (withdrawnMessageDeliveryId(state.messageDelivery) === id)
+        return endOpening(stop, false);
+      const active = state.activeTurn;
+      if (active?.userMessageId !== id)
+        return settleInactiveOpening(stop, state);
+      stop.seen = true;
+      if (active.status === "stopping") return;
+      if (active.status !== "starting" && active.status !== "running")
+        return endOpening(stop, true);
+      if (
+        active.turnId &&
+        canSendAction(get) &&
+        state.accessVerdictEpoch === state.connectionEpoch
+      )
+        sendOpeningStop(stop, active.turnId);
+    }
+
+    // An already open destination can still show the turn ahead of this
+    // append. Its baseline is not an answer about the new prompt.
+    function waitForDraftPrompt(
+      stop: OpeningStop,
+      state: ChatSessionState,
+    ): void {
+      const held = state.heldStop;
+      if (held?.opening !== stop) return;
+      const id = stop.target.messageId;
+      if (
+        state.queue.items.some(
+          (item) => item.kind === "prompt" && item.messageId === id,
+        )
+      ) {
+        if (canSendAction(get)) cancelHeldQueuedPrompt(held, state);
+        return;
+      }
+      settleDraftBaseline(stop, state);
+    }
+    function settleDraftBaseline(
+      stop: OpeningStop,
+      state: ChatSessionState,
+    ): void {
+      const id = stop.target.messageId;
+      const delivery = state.messageDelivery;
+      if (
+        delivery?.messageId === id &&
+        (delivery.state.phase === "pending" ||
+          delivery.state.phase === "preparing")
+      )
+        return;
+      if (state.activeTurn || state.runStatus !== "idle") return;
+      const saved = state.messages.some(
+        (message) => message.role === "user" && message.messageId === id,
+      );
+      if (
+        saved ||
+        (delivery?.messageId === id && delivery.state.phase === "started")
+      )
+        return endOpening(stop, true);
+      // A fresh, fully idle baseline after cancel ends the wait. Absence
+      // alone cannot prove the cancellation succeeded or return the text.
+      const cancel = stop.lastCancel;
+      if (
+        cancel &&
+        (cancel.owner !== openingOwner ||
+          cancel.epoch < state.connectionEpoch) &&
+        state.sendWouldQueue !== true &&
+        !stop.hasHostWork(state)
+      )
+        endOpening(stop, false);
+    }
+
+    function sendOpeningStop(stop: OpeningStop, turnId: string): void {
+      const id = stop.target.messageId;
+      const attempt = stop.reserve(get, turnId);
+      if (!attempt) return;
+      const currentOpening = () => {
+        const live = get();
+        const turn = live.activeTurn;
+        return (
+          !stop.finished &&
+          stop.owner === get &&
+          stop.attempt === attempt &&
+          live.heldStop?.opening === stop &&
+          live.connectionEpoch === attempt.epoch &&
+          live.transcriptBaselineEpoch === attempt.epoch &&
+          live.snapshotLoaded &&
+          live.accessVerdictEpoch === attempt.epoch &&
+          canSendAction(get) &&
+          connectionChatAccessVerdict(live).kind === "allowed" &&
+          turn?.userMessageId === id &&
+          turn.turnId === attempt.turnId &&
+          (turn.status === "starting" || turn.status === "running")
+        );
+      };
+      openingWires.add(attempt.wireId);
+      let sent: string | null = null;
+      try {
+        sent = sendTurnStopFrame({
+          source: "stopButton",
+          set,
+          get,
+          clientActionId: attempt.wireId,
+          turnId: attempt.turnId,
+          currentOpening,
+        });
+      } catch {
+        // A lost write remains uncertain. A new baseline may retry its wire ID.
+        return;
+      } finally {
+        if (sent === null && stop.attempt === attempt) {
+          rawSet((live) => ({
+            pendingActions: withoutPendingAction(
+              live.pendingActions,
+              attempt.wireId,
+            ),
+          }));
+        }
+      }
+    }
+
+    function acknowledgeReturnedOpening(state: ChatSessionState): boolean {
+      if (
+        returnedOpeningId !== null &&
+        withdrawnMessageDeliveryId(state.messageDelivery) ===
+          returnedOpeningId &&
+        openingAccess(state) === "ready"
+      ) {
+        // The local upload already returned the prompt. A real withdrawal
+        // still needs its receipt so another session cannot return it again.
+        const restoration = state.peekMessageDeliveryRestoration();
+        const id = returnedOpeningId;
+        returnedOpeningId = null;
+        if (parkedOpening?.target.messageId === id) parkedOpening.finish(false);
+        if (restoration) {
+          state.settleMessageDeliveryRestoration(restoration, false);
+          state.messageDeliveryRestored({
+            messageId: id,
+            expectedRevision: restoration.revision,
+          });
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function reconcileOpeningStop(state: ChatSessionState): boolean {
+      if (acknowledgeReturnedOpening(state)) return true;
+      if (
+        acceptedOpening &&
+        state.activeTurn?.userMessageId &&
+        state.activeTurn.userMessageId !== acceptedOpening.target.messageId
+      ) {
+        if (state.lastAcceptedStopId === acceptedOpening.id)
+          rawSet({ lastAcceptedStopId: null });
+        acceptedOpening = null;
+      }
+      const held = state.heldStop;
+      if (!held && parkedOpening && openingAccess(state) === "ready") {
+        const stop = parkedOpening;
+        const id = stop.target.messageId;
+        if (
+          state.activeTurn?.userMessageId === id ||
+          (!stop.returned && stop.hasHostWork(state))
+        ) {
+          stop.resume(state);
+          return true;
+        }
+      }
+      return false;
+    }
+
     function flushHeldStop(): void {
       const state = get();
+      if (reconcileOpeningStop(state)) return;
       const held = state.heldStop;
+      if (held?.opening) return flushOpening(held.opening, state);
       if (
         !held ||
         !canSendAction(get) ||
@@ -7226,6 +7557,11 @@ function buildChatSessionStore(
           clientActionId,
           queueItemId: queued.queueItemId,
         });
+        if (sent !== null && held.opening)
+          held.opening.lastCancel = {
+            owner: openingOwner,
+            epoch: state.connectionEpoch,
+          };
         if (
           sent === null &&
           get().heldStop?.queueCancellation?.clientActionId === clientActionId
@@ -16125,8 +16461,48 @@ function buildChatSessionStore(
       }
     }
 
-    /** Whether the ack was a card controller's, which reports it itself. */
-    function acknowledgedByCard(frame: ChatActionAckFrame): boolean {
+    function acceptedStopId(wireId: string): string {
+      return acceptedOpening?.attempt?.wireId === wireId
+        ? acceptedOpening.id
+        : wireId;
+    }
+
+    /** Retired attempts and turn changes are local to this press. Normal
+     * acceptance and genuine refusal continue through the shared ack path. */
+    function acknowledgeOpening(frame: ChatActionAckFrame): boolean {
+      const opening = get().heldStop?.opening;
+      if (openingWires.has(frame.clientActionId)) {
+        const attempt = opening?.currentAttempt(get, frame.clientActionId);
+        const race =
+          frame.status === "rejected" &&
+          (frame.code === "TURN_MISMATCH" || frame.code === "NO_ACTIVE_TURN");
+        if (race) suppressNoticeAfterDispatch(frame.clientActionId);
+        if (!opening || !attempt) return true;
+        if (race) {
+          opening.refused.add(attempt.turnId);
+          opening.attempt = null;
+          set((live) => ({
+            pendingActions: withoutPendingAction(
+              live.pendingActions,
+              frame.clientActionId,
+            ),
+          }));
+          return true;
+        }
+        if (frame.status === "accepted") {
+          opening.accepted = true;
+          acceptedOpening = opening;
+        } else {
+          // Keep the pending action for the regular rejection notice.
+          opening.detach = null;
+          opening.finish(false);
+        }
+      }
+      return false;
+    }
+
+    function acknowledgedSeparately(frame: ChatActionAckFrame): boolean {
+      if (frame.action === "stop" && acknowledgeOpening(frame)) return true;
       if (frame.action === "dismissWaitingTrigger") {
         waitingTriggers.acknowledge(
           frame.clientActionId,
@@ -19193,7 +19569,7 @@ function buildChatSessionStore(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        if (acknowledgedByCard(frame)) return;
+        if (acknowledgedSeparately(frame)) return;
         noteSendAck(
           pendingActionForId(get().pendingActions, frame.clientActionId),
           frame,
@@ -19317,6 +19693,8 @@ function buildChatSessionStore(
           frame,
           rejectedPending,
         );
+        const beforeAck = get();
+        const nextHeldStop = heldStopAfterActionAck(beforeAck, frame);
         set((state) => {
           const pending = pendingActionForId(
             state.pendingActions,
@@ -19340,7 +19718,7 @@ function buildChatSessionStore(
             state.fallbackChoiceLease,
             frame,
           );
-          const nextHeldStop = heldStopAfterActionAck(state, frame);
+
           const nextSessionStop = reconcileSessionStopAck(
             state.pendingBackgroundSessionStop,
             frame,
@@ -19410,7 +19788,9 @@ function buildChatSessionStore(
               unconfirmedSendActionIds: nextUnconfirmedSends,
               pendingActions: nextPending,
               ...(pending.action === "stop"
-                ? { lastAcceptedStopId: pending.clientActionId }
+                ? {
+                    lastAcceptedStopId: acceptedStopId(pending.clientActionId),
+                  }
                 : {}),
               acceptedActions: addAcceptedAction(
                 state.acceptedActions,
@@ -19511,6 +19891,9 @@ function buildChatSessionStore(
             ),
           };
         });
+        // Release the matching press after the rejection has published its
+        // restoration, never inside the state reduction or on a silent retry.
+        finishReleasedOpening(beforeAck, nextHeldStop, frame);
         // `queue` is one of the six, and this handler removes an optimistic
         // item from it. The direction is the OPPOSITE of the growth cases
         // above, and it is a defect for the same reason: the accountant keeps
@@ -20557,6 +20940,12 @@ function buildChatSessionStore(
             }
             return streamClient?.historyFactProtocolSupported?.() ?? null;
           };
+          const resolveSpokenSendProtocolSupported = () => {
+            if (status !== "open") {
+              return state.spokenSendProtocolSupported;
+            }
+            return streamClient?.spokenSendProtocolSupported?.() ?? null;
+          };
           // One attempt that failed before delivering a snapshot, counted for
           // the tile's bounded loading gate (see `PreSnapshotRetryEvidence`).
           //
@@ -20626,6 +21015,7 @@ function buildChatSessionStore(
               resolveQueuePauseReasonProtocolSupported(),
             managedCommandsOpenOnly: resolveManagedCommandsOpenOnly(),
             historyFactProtocolSupported: resolveHistoryFactProtocolSupported(),
+            spokenSendProtocolSupported: resolveSpokenSendProtocolSupported(),
             fatalClose,
             poolStreamHandshake: poolHandshake ?? state.poolStreamHandshake,
             poolCopyRefusal: keepsPoolCopyRefusal
@@ -21098,6 +21488,9 @@ function buildChatSessionStore(
         historyFactProtocolSupported: keepTranscript
           ? prior.historyFactProtocolSupported
           : null,
+        spokenSendProtocolSupported: keepTranscript
+          ? heldSpokenSendAnswer(prior)
+          : null,
         fatalClose: null,
         poolCopyRefusal: null,
         poolStreamHandshake: handshake ?? null,
@@ -21145,6 +21538,7 @@ function buildChatSessionStore(
             prior.queuePauseReasonProtocolSupported,
           managedCommandsOpenOnly: prior.managedCommandsOpenOnly,
           historyFactProtocolSupported: prior.historyFactProtocolSupported,
+          spokenSendProtocolSupported: prior.spokenSendProtocolSupported,
           poolChatIdentityMismatch: prior.poolChatIdentityMismatch,
           // No attempt began, so no later wait did either.
           preSnapshotReloadStartedAt: prior.preSnapshotReloadStartedAt,
@@ -21306,6 +21700,7 @@ function buildChatSessionStore(
       queuePauseReasonProtocolSupported: null,
       managedCommandsOpenOnly: null,
       historyFactProtocolSupported: null,
+      spokenSendProtocolSupported: null,
       turnInProgress: undefined,
       sendWouldQueue: undefined,
       sendHostFrameRevision: 0,
@@ -22042,6 +22437,41 @@ function buildChatSessionStore(
           frame,
           pending: basicPending(clientActionId, "revertFileChanges"),
           pendingUserMessage: null,
+        });
+      },
+      adoptOpeningStop: (stop) => {
+        if (
+          disposed ||
+          stop.reserved ||
+          stop.confirming ||
+          stop.queueCancelled ||
+          stop.finished ||
+          stop.target.chatId !== options.chatId ||
+          stop.target.epicId !== options.epicId ||
+          stop.target.hostId !== options.hostId ||
+          stop.target.userId !== options.userId
+        )
+          return;
+        const existing = get().heldStop;
+        if (existing) {
+          if (existing.opening === stop) flushHeldStop();
+          return;
+        }
+        if (stop.owner !== get) stop.detach?.();
+        stop.owner = get;
+        stop.detach = () => detachOpening(stop);
+        if (stop.returned) returnedOpeningId = stop.target.messageId;
+        if (stop.parked) {
+          parkedOpening = stop;
+          flushHeldStop();
+          return;
+        }
+        set({
+          heldStop: {
+            opening: stop,
+            messageId: stop.target.messageId,
+            clientActionId: stop.id,
+          },
         });
       },
       stopTurn: () => {
@@ -23279,6 +23709,8 @@ function buildChatSessionStore(
                   },
                 },
         });
+        if (state.heldStop?.messageId === messageId)
+          state.heldStop.opening?.finish(false);
         // Arm 2 of the class in {@link forgetRefusedContentBlobAcks}: this door
         // hands hash-carrying content back to the composer, so a resend of it
         // would meet the same ack memo. Defensive rather than the reached path
@@ -23405,6 +23837,11 @@ function buildChatSessionStore(
       },
       dispose: () => {
         if (disposed) return;
+        const opening = get().heldStop?.opening ?? parkedOpening;
+        if (opening?.owner === get) {
+          opening.owner = null;
+          opening.detach = null;
+        }
         forgetSentPictures(options, null);
         releasedDeliveryRestoreHoldIds.clear();
         if (get().restoringWithdrawnMessageId !== null) {
@@ -23512,6 +23949,7 @@ function buildChatSessionStore(
           queuePauseReasonProtocolSupported: null,
           managedCommandsOpenOnly: null,
           historyFactProtocolSupported: null,
+          spokenSendProtocolSupported: null,
           openingTranscript: null,
           openingTaskChats: null,
         });
@@ -24452,6 +24890,24 @@ function refusedInterruptsAfterRejection(
     pending.requestId !== undefined
     ? [...refused, pending.requestId]
     : refused;
+}
+
+function finishReleasedOpening(
+  before: ChatSessionState,
+  remaining: ChatSessionState["heldStop"],
+  frame: ChatActionAckFrame,
+): void {
+  const held = before.heldStop;
+  if (remaining || !held?.opening) return;
+  if (
+    held.opening.target.sentDraftId &&
+    frame.status === "accepted" &&
+    held.queueCancellation?.clientActionId === frame.clientActionId
+  ) {
+    held.opening.cancelQueuedDraft();
+    return;
+  }
+  held.opening.finish(false);
 }
 
 /** Cancel success or a terminal send refusal discharges only its own Stop. */

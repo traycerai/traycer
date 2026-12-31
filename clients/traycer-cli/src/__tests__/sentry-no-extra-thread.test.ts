@@ -93,7 +93,11 @@ describe("the packaged CLI's Sentry", () => {
     });
 
     const { stdout } = await run(process.execPath, [outfile], {
-      env: { ...process.env, HOME: tempDir, USERPROFILE: tempDir },
+      env: {
+        ...process.env,
+        HOME: tempDir, // home-use HOME child Sentry thread probe
+        USERPROFILE: tempDir, // home-use USERPROFILE child Sentry thread probe
+      },
       timeout: 60_000,
     });
 

@@ -1,3 +1,4 @@
+import { holdFirstPage } from "@/lib/cloud-epic-tasks-query/first-page-refresh";
 import { create } from "zustand";
 import { hashKey } from "@tanstack/react-query";
 import type {
@@ -801,6 +802,7 @@ export async function readCloudEpicTasksFirstPageKeepingPages<Result>(
  */
 export function beginCloudEpicTasksNextPageRead(identity: string): () => void {
   const token = Symbol(identity);
+  const release = holdFirstPage(identity, "cursor");
   const reads =
     inFlightNextPageReadsByIdentity.get(identity) ?? new Set<symbol>();
   reads.add(token);
@@ -815,6 +817,7 @@ export function beginCloudEpicTasksNextPageRead(identity: string): () => void {
     ) {
       inFlightNextPageReadsByIdentity.delete(identity);
     }
+    release();
   };
 }
 

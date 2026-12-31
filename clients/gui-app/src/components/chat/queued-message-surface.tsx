@@ -65,6 +65,7 @@ import { ComposerContentPreview } from "@/components/chat/composer/composer-cont
 import { NotificationDigestCard } from "@/components/chat/notification-digest-card";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import {
+  goesIntoRunningTurn,
   isReceivedAgentResponse,
   isWaitingPersonSend,
   queuePausedAfterError,
@@ -80,7 +81,10 @@ import {
   useQueuedMessageRowSortable,
   type QueuedMessageDropPreview,
 } from "@/components/chat/queued-message-reorder-dnd";
-import { queueItemSteerLocked } from "@/lib/chat/queue-item-predicates";
+import {
+  queueItemRestartsTurn,
+  queueItemSteerLocked,
+} from "@/lib/chat/queue-item-predicates";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
   MANAGED_COMMAND_OUTPUT_WINDOW_TITLE,
@@ -235,16 +239,9 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
   );
   const queueStatus = props.queue.status;
   const pausedAfterErrorTooltip = queuePausedAfterErrorTooltip(props.queue);
-  const hasSteerRestartPending = useMemo(
-    () =>
-      actionableItems.some(
-        (item) =>
-          item.kind === "prompt" &&
-          item.status === "steer_requested" &&
-          item.steerRequest?.mode === "interrupt_restart",
-      ),
-    [actionableItems],
-  );
+  const { steerRestartPending } = use(QueuedMessageStagesContext);
+  const hasSteerRestartPending =
+    steerRestartPending === true || actionableItems.some(queueItemRestartsTurn);
   const reorderDnd = useQueuedMessageReorderDnd({
     items: actionableItems,
     onReorder: props.onReorder,
@@ -1627,15 +1624,9 @@ function queuedMessageStatusLabel(
 ): QueuedMessageStatusLabel {
   if (isDrainingQueueItem(item)) return QUEUED_MESSAGE_QUEUED_LABEL;
   if (item.status === "paused") return QUEUED_MESSAGE_PAUSED_LABEL;
-  if (
-    item.delivery === "same_turn" ||
-    item.status === "steer_requested" ||
-    item.status === "steering" ||
-    item.status === "injected"
-  ) {
-    return QUEUED_MESSAGE_STEER_LABEL;
-  }
-  return QUEUED_MESSAGE_QUEUED_LABEL;
+  return goesIntoRunningTurn(item)
+    ? QUEUED_MESSAGE_STEER_LABEL
+    : QUEUED_MESSAGE_QUEUED_LABEL;
 }
 
 /**

@@ -45,7 +45,7 @@ const home = vi.hoisted((): HomeRef => ({ path: null }));
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => home.path ?? actual.homedir() };
+  return { ...actual, homedir: () => home.path ?? actual.homedir() }; // home-use homedir read fallback before the mock home is set
 });
 vi.mock("../../internal/cli-host-tokens", async (importOriginal) =>
   (await import("./expired-host-token-seams")).cliHostTokensModule(

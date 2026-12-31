@@ -1,3 +1,4 @@
+import { OpeningIntentStreams } from "@/providers/opening-intent-streams";
 import { useLayoutEffect, type ReactElement, type ReactNode } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
@@ -877,6 +878,7 @@ function buildRouter() {
                   <WindowsBridgeContext.Provider value={windowsBridgeValue}>
                     <TabNavigationRouteBridge />
                     <NewTaskActionHost />
+                    <OpeningIntentStreams navigate={router.navigate} />
                     <EpicSessionControllerBridge />
                     <OwnershipAnswer>
                       <AppSurface />

@@ -755,6 +755,34 @@ describe("useLayoutStore", () => {
   });
 });
 
+describe("retired task title action pins", () => {
+  beforeEach(reset);
+  afterEach(reset);
+
+  it("drops Workers and Office pins on read while keeping surviving pins and other arrangement picks", async () => {
+    await rehydrateFrom({
+      basePreset: "compact",
+      overrides: {},
+      arrangement: {
+        ...DEFAULT_ARRANGEMENT,
+        sidebarSide: "left",
+        taskTitleActions: [
+          "botsDepth",
+          "dashboard",
+          "workerOffice",
+          "cleanUpWorktrees",
+        ],
+      },
+    });
+
+    expect(getLayoutSnapshot().arrangement.taskTitleActions).toEqual([
+      "dashboard",
+      "cleanUpWorktrees",
+    ]);
+    expect(getLayoutSnapshot().arrangement.sidebarSide).toBe("left");
+  });
+});
+
 /**
  * A launch that finds no layout record at all (`seedMissingLayoutRecord`
  * writes one at version 0), so `migrateLayoutPersistedState` takes the

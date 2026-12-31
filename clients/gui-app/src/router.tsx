@@ -62,7 +62,10 @@ export function createAppRouter(
     //
     // The screen covers whatever `TopLevelTabHost` draws below the routes. So a
     // route whose page the tab host draws must have no chunk to wait for: it
-    // names no component, or keeps it here with `codeSplitGroupings: []`.
+    // names no component, or keeps it here with `codeSplitGroupings: []`. With a
+    // `beforeLoad` or `loader` it also sets `pendingMs: Infinity`: the threshold
+    // counts the time the tab host takes to draw, so a slow page would be
+    // covered, for `defaultPendingMinMs`, once it is there.
     defaultPendingMs: ROUTE_PENDING_MS,
     defaultPendingComponent: RoutePendingScreen,
     // Catch-all for any error thrown inside a route match (loader, beforeLoad,

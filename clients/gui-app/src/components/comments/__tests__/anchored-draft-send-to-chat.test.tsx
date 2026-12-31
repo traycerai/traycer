@@ -50,6 +50,13 @@ import { readNewConversationAnnotations } from "@/stores/epics/new-conversation-
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import type { AnchoredDraftSendToChatSurface } from "@/components/comments/anchored-draft-send-to-chat";
+import { CanvasSelectionAction } from "@/components/canvas-artifact/canvas-annotation-action";
+import type { PhotographGuard } from "@/components/canvas-artifact/canvas-annotation-attach";
+import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
+import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import {
   BOARD_PATH,
   disposeBridges,
@@ -108,6 +115,10 @@ interface AttachInput {
 const outside = vi.hoisted(() => ({
   attach: vi.fn(),
   reveal: vi.fn(),
+  /** The desktop's window capture; `null` where nothing can be photographed. */
+  captureBridge: null as {
+    readonly captureRegion: () => Promise<ArrayBuffer> | undefined;
+  } | null,
 }));
 const attach = outside.attach as Mock<
   (input: AttachInput) => Promise<CanvasAnnotationRecord>
@@ -128,7 +139,7 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/components/canvas-artifact/canvas-annotation-attach")
     >()),
-    canvasWindowCaptureBridge: () => null,
+    canvasWindowCaptureBridge: () => outside.captureBridge,
     attachCanvasAnnotation: outside.attach,
   }),
 );
@@ -144,11 +155,31 @@ const SCOPE = {
   hostId: "host-1",
   viewTabId: "tab-1",
 };
+const NOTHING_IN_THE_WAY: PhotographGuard = {
+  allows: () => Promise.resolve(true),
+  stillAllows: () => true,
+};
+/** A surface whose board is not on screen, so nothing is photographed. */
 const SURFACE = {
   scope: SCOPE,
   frameFor: () => null,
+  guardOf: () => NOTHING_IN_THE_WAY,
   authorityFor: () => null,
 };
+
+/** A board's frame that shows all of its page. */
+function shownFrame(): HTMLIFrameElement {
+  const frame = document.createElement("iframe");
+  // What jsdom does not lay out.
+  Object.defineProperties(frame, {
+    clientWidth: { value: 640 },
+    clientHeight: { value: 420 },
+    getBoundingClientRect: { value: () => new DOMRect(100, 50, 640, 420) },
+  });
+  document.body.append(frame);
+  onTestFinished(() => frame.remove());
+  return frame;
+}
 const onClosed = vi.fn<() => void>();
 const hostClientDisposers: Array<() => void> = [];
 
@@ -184,7 +215,7 @@ const CHAT_ONE = chatProjection("chat-1", {
 });
 
 function popoverTree(
-  sendToChat: typeof SURFACE | null,
+  sendToChat: AnchoredDraftSendToChatSurface | null,
   hostClient: HostClient<HostRpcRegistry> | null,
 ): ReactNode {
   const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -213,7 +244,7 @@ function popoverTree(
 }
 
 function renderPopover(
-  sendToChat: typeof SURFACE | null,
+  sendToChat: AnchoredDraftSendToChatSurface | null,
   hostClient: HostClient<HostRpcRegistry> | null,
 ): RenderResult {
   warmSendToTask(EPIC_ID, [CHAT_ONE]);
@@ -404,6 +435,7 @@ beforeEach(() => {
     .mockImplementation((input) => Promise.resolve(input.record));
   reveal.mockReset();
   onClosed.mockReset();
+  outside.captureBridge = null;
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useComposerDraftStore.setState({ drafts: {} });
   useLastFocusedChatStore.setState(
@@ -751,6 +783,162 @@ describe("the comment draft box's Send to", () => {
     expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeUndefined();
   });
 
+  it("asks where its element shows only once the list is gone and the outline is hidden", async () => {
+    // jsdom runs no animation, so the list gets an exit that the test ends.
+    const computedStyle = window.getComputedStyle.bind(window);
+    vi.spyOn(window, "getComputedStyle").mockImplementation((element, part) => {
+      const style = computedStyle(element, part);
+      if (element.getAttribute("role") === "menu")
+        Object.defineProperty(style, "animationName", {
+          configurable: true,
+          get: () => element.getAttribute("data-state") ?? "none",
+        });
+      return style;
+    });
+    const asked: { listUp: boolean; outlineHidden: boolean }[] = [];
+    outside.captureBridge = { captureRegion: vi.fn() };
+    const frame = shownFrame();
+    storeDraft({});
+    renderPopover(
+      {
+        ...SURFACE,
+        frameFor: () => frame,
+        guardOf: () => ({
+          ...NOTHING_IN_THE_WAY,
+          allows: () => {
+            asked.push({
+              listUp: screen.queryByRole("menu") !== null,
+              outlineHidden: useCanvasSelectionStore.getState().capturing,
+            });
+            return Promise.resolve(false);
+          },
+        }),
+      },
+      null,
+    );
+    openList();
+    const row = await screen.findByRole("menuitem", { name: /Chat one/ });
+    // The send goes on without the list's exit after a while, held here.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const frames = (): Promise<void> =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+        await new Promise<void>((painted) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => painted())),
+        );
+      });
+
+    pickRow(row);
+    await frames();
+
+    // Pressed, and the list still on screen.
+    expect(asked).toEqual([]);
+    expect(screen.getByRole("menu").dataset.state).toBe("closed");
+
+    const leaving = new Event("animationend", { bubbles: true });
+    Object.assign(leaving, { animationName: "closed" });
+    act(() => {
+      screen.getByRole("menu").dispatchEvent(leaving);
+    });
+    await frames();
+    await frames();
+
+    expect(asked).toEqual([{ listUp: false, outlineHidden: true }]);
+  });
+
+  it("takes no photograph when its board does not show right before it", async () => {
+    const captureRegion = vi.fn();
+    outside.captureBridge = { captureRegion };
+    const frame = shownFrame();
+    // There at the press, gone when the rectangle is read again.
+    const frameFor = vi
+      .fn<() => HTMLIFrameElement | null>()
+      .mockReturnValueOnce(frame)
+      .mockReturnValue(null);
+    const allows = vi.fn(() => Promise.resolve(true));
+    storeDraft({});
+    renderPopover(
+      {
+        ...SURFACE,
+        frameFor,
+        guardOf: () => ({ ...NOTHING_IN_THE_WAY, allows }),
+      },
+      null,
+    );
+
+    fireEvent.click(sendButton());
+
+    await waitFor(() => expect(attach).toHaveBeenCalledOnce());
+    expect({
+      picture: attach.mock.calls[0][0].crop,
+      pageAsks: allows.mock.calls.length,
+      photographs: captureRegion.mock.calls.length,
+    }).toEqual({ picture: null, pageAsks: 0, photographs: 0 });
+  });
+
+  /** The box in a tab of a pane, each in front or not. */
+  const inItsTab = (tree: ReactNode, tab: boolean, pane: boolean) => (
+    <PaneVisibilityContext value={pane}>
+      <TabBodySelectedContext value={tab}>{tree}</TabBodySelectedContext>
+    </PaneVisibilityContext>
+  );
+
+  /**
+   * The box on an element that shows, in front, with a window that hands over
+   * the photograph when a case says.
+   */
+  function boxThatPhotographs() {
+    const photograph = createDeferred<ArrayBuffer>();
+    const captureRegion = vi.fn(() => photograph.promise);
+    outside.captureBridge = { captureRegion };
+    const frame = shownFrame();
+    storeDraft({});
+    warmSendToTask(EPIC_ID, [CHAT_ONE]);
+    const tree = popoverTree({ ...SURFACE, frameFor: () => frame }, null);
+    const view = render(inItsTab(tree, true, true));
+    return {
+      captureRegion,
+      /** Takes the reader to another tab, or pane, and back. */
+      leaveAndReturn: (left: "tab" | "pane") => {
+        view.rerender(inItsTab(tree, left !== "tab", left !== "pane"));
+        view.rerender(inItsTab(tree, true, true));
+      },
+      takePhotograph: () => photograph.resolve(new Uint8Array([1]).buffer),
+    };
+  }
+
+  it.each(["tab", "pane"] as const)(
+    "sends no picture when its %s was left while the photograph was out, though come back to",
+    async (left) => {
+      const box = boxThatPhotographs();
+      fireEvent.click(sendButton());
+      await waitFor(() => expect(box.captureRegion).toHaveBeenCalledOnce());
+
+      box.leaveAndReturn(left);
+      box.takePhotograph();
+
+      await waitFor(() => expect(attach).toHaveBeenCalledOnce());
+      expect(attach.mock.calls[0][0].crop).toBeNull();
+    },
+  );
+
+  it.each(["tab", "pane"] as const)(
+    "sends its picture when its %s was left and come back to before the press",
+    async (left) => {
+      const box = boxThatPhotographs();
+      box.leaveAndReturn(left);
+
+      fireEvent.click(sendButton());
+      box.takePhotograph();
+
+      await waitFor(() => expect(attach).toHaveBeenCalledOnce());
+      expect(attach.mock.calls[0][0].crop).not.toBeNull();
+    },
+  );
+
   it("is absent on a surface that cannot capture elements", () => {
     storeDraft({});
     renderPopover(null, null);
@@ -770,6 +958,60 @@ describe("the comment draft box's Send to", () => {
     expect(
       screen.queryByRole("button", { name: "Choose who to send to" }),
     ).toBeNull();
+  });
+});
+
+describe("the selection bar's Send to", () => {
+  it("photographs nothing, and leaves the outline, when its element does not show at the press", async () => {
+    const captureRegion = vi.fn();
+    outside.captureBridge = { captureRegion };
+    // Not showing at the press; asked again later it would show.
+    const captureRect = vi
+      .fn<() => CanvasBox | null>()
+      .mockReturnValueOnce(null)
+      .mockReturnValue({ x: 0, y: 0, width: 10, height: 10 });
+    const outlineHidden: boolean[] = [];
+    onTestFinished(
+      useCanvasSelectionStore.subscribe((state) => {
+        outlineHidden.push(state.capturing);
+      }),
+    );
+    warmSendToTask(EPIC_ID, [CHAT_ONE]);
+    const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (task === null) throw new Error("the task is not open");
+    render(
+      <EpicSessionContext.Provider value={task}>
+        <QueryClientProvider client={createAppQueryClient()}>
+          <CanvasSelectionAction
+            scope={SCOPE}
+            selection={quotedSelection("Hello big world", 6, 9, {
+              tid: "t",
+              tagName: "p",
+              marker: 0,
+            })}
+            captureRect={captureRect}
+            authority={() => null}
+          />
+        </QueryClientProvider>
+      </EpicSessionContext.Provider>,
+    );
+
+    await userEvent.click(sendButton());
+
+    await waitFor(() => {
+      expect(attach).toHaveBeenCalledOnce();
+    });
+    expect({
+      picture: attach.mock.calls[0][0].crop,
+      photographs: captureRegion.mock.calls.length,
+      placeAsks: captureRect.mock.calls.length,
+      outlineHidden: outlineHidden.includes(true),
+    }).toEqual({
+      picture: null,
+      photographs: 0,
+      placeAsks: 1,
+      outlineHidden: false,
+    });
   });
 });
 

@@ -22,6 +22,7 @@ import {
   RELAY_FUSE_MAX_ATTACH_MS,
   type RemoteHostFetchOutcome,
   type RemoteHostFetcher,
+  type DirectoryRead,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   HostDirectoryService,
@@ -2808,9 +2809,9 @@ describe("HostDirectoryService", () => {
     it("a push with a MATCHING identityKey drives both refresh() and onRegistryPollTick()", async () => {
       const { host, push } = makeHostWithRegistryPush(null);
       let fetchCalls = 0;
-      const reads: string[] = [];
+      const reads: (DirectoryRead | void)[] = [];
       const fetcher: RemoteHostFetcher = (_era, read) => {
-        reads.push(read ?? "");
+        reads.push(read);
         fetchCalls += 1;
         return Promise.resolve({ kind: "hosts", entries: [] });
       };
@@ -2841,9 +2842,9 @@ describe("HostDirectoryService", () => {
       // main's ticks - the fetch the removed per-window timer used to skip.
       const { host, push } = makeHostWithRegistryPush(null);
       let fetchCalls = 0;
-      const reads: string[] = [];
+      const reads: (DirectoryRead | void)[] = [];
       const fetcher: RemoteHostFetcher = (_era, read) => {
-        reads.push(read ?? "");
+        reads.push(read);
         fetchCalls += 1;
         return Promise.resolve({ kind: "hosts", entries: [] });
       };

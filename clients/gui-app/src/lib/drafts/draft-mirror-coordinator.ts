@@ -40,7 +40,10 @@ import {
   endDraftMirrorWrites,
   mirroredDraftWriteSignal,
 } from "./draft-mirror-write-lifetime";
-import { landingAuthoredDigest } from "./landing-authored-digest";
+import {
+  landingAuthoredDigest,
+  landingWriteSettings,
+} from "./landing-authored-digest";
 import {
   closingDraftCopyId,
   landingDraftContentFingerprint,
@@ -2026,12 +2029,9 @@ function dispatchAppliedHostDocument(
     return applyInterviewHostDocumentForOwner(document, sessionOwner);
   }
   if (document.kind === "landing") {
-    // A listing can establish a different numbering line. A stream in
-    // an already bound store continues that listing's line.
-    const incoming =
-      context.keepLandingView || queue !== null
-        ? { ...document, mirrorStoreId: context.storeId }
-        : document;
+    // A returned source can reappear in either a listing or a stream.
+    // Compare its revision only against the store that numbered it.
+    const incoming = { ...document, mirrorStoreId: context.storeId };
     if (context.keepLandingView)
       return context.keepLandingView(
         () => stillCurrent() && applyLandingViewConflict(incoming),
@@ -2544,7 +2544,7 @@ function landingComposerWrite(hostId: string, draft: LandingDraftTab) {
     lastTouchedAt: draft.lastTouchedAt,
     content: draft.content,
     selection: draft.selection,
-    runSettings: draft.settings,
+    runSettings: landingWriteSettings(draft),
     workspace: landingDocumentWorkspace(draft),
     closed,
     supersedes: draft.supersedes,

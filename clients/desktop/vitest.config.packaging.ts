@@ -12,6 +12,7 @@ import { vitestRunTemp } from "../../scripts/vitest-run-temp";
 // raced with unrelated tests that import `../config`. Run via
 // `bun run test:packaging`.
 export default defineConfig({
+  root: import.meta.dirname,
   plugins: [vitestRunTemp()],
   test: {
     sequence: { setupFiles: "list" },

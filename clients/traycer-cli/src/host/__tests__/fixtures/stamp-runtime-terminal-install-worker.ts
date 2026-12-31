@@ -33,8 +33,8 @@ async function main(): Promise<void> {
         cwd: cliRoot,
         env: {
           ...process.env,
-          HOME: home,
-          USERPROFILE: home,
+          HOME: home, // home-use HOME child terminal install worker
+          USERPROFILE: home, // home-use USERPROFILE child terminal install worker
           TRAYCER_NONINTERACTIVE: "1",
         },
       },

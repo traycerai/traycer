@@ -197,12 +197,7 @@ export type StatusBarShownProfiles = Readonly<
  * The task menu's actions that can also show as buttons beside the task's
  * title, in the menu's order, which is the order the buttons draw in.
  */
-export const TASK_TITLE_ACTION_IDS = [
-  "dashboard",
-  "botsDepth",
-  "workerOffice",
-  "cleanUpWorktrees",
-] as const;
+export const TASK_TITLE_ACTION_IDS = ["dashboard", "cleanUpWorktrees"] as const;
 
 export type TaskTitleActionId = (typeof TASK_TITLE_ACTION_IDS)[number];
 

@@ -118,7 +118,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => mocks.home.path ?? actual.homedir() };
+  return { ...actual, homedir: () => mocks.home.path ?? actual.homedir() }; // home-use homedir read fallback before the mock home is set
 });
 
 vi.mock("../host-start", async (importOriginal) => {
