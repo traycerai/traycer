@@ -308,6 +308,8 @@ const campaignCreditSchema = lazySchema(() =>
     grantCredits: z.number().nonnegative(),
     remainingCredits: z.number().nonnegative(),
     endsAt: z.iso.datetime({ offset: true }),
+    /** Whether the credit can pay a sandbox's running time. Absent from a server that does not say. */
+    paysSandboxes: z.boolean().optional(),
   }),
 );
 

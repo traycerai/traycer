@@ -39,7 +39,7 @@ import { cn } from "@/lib/utils";
 import { isMobileApp } from "@/lib/mobile-app";
 import { useSampledNow } from "@/lib/relative-time";
 import { createReportIssueContext } from "@/lib/report-issue-context";
-import { sandboxBalanceMc } from "@/lib/sandboxes/sandbox-balance";
+import { accountBalanceMc } from "@/lib/sandboxes/sandbox-balance";
 import {
   resolveAccountContext,
   useAccountContextStore,
@@ -116,7 +116,7 @@ export function CreditsSettingsPanel(): ReactNode {
   const installedApp = isMobileApp();
 
   const user = query.data ?? null;
-  const remainingMc = sandboxBalanceMc(user);
+  const remainingMc = accountBalanceMc(user);
 
   // Offers belong to the personal account, so a team context neither asks for
   // nor shows them. Resolved against the loaded user's teams, as the subscription card

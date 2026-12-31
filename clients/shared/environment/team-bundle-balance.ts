@@ -1,5 +1,6 @@
-// The pot every wake of the team's sandboxes draws; any accepted member may read
-// it. Nothing here logs.
+// The pot every wake of the team's sandboxes draws: its bundles, and what is
+// left of the offers it claimed that pay a sandbox's running time. Any accepted
+// member may read it. Nothing here logs.
 import { z } from "zod";
 import {
   parseSettings,
@@ -9,6 +10,7 @@ import {
 
 const organizationBundleSchema = z.object({
   bundleSummary: z.object({ bundleRemaining: z.number() }).optional(),
+  sandboxOfferRemaining: z.number().nonnegative().optional().catch(undefined),
 });
 
 /** Null when the organization has no bundle summary (no subscription). */
@@ -23,5 +25,8 @@ export async function readTeamBundleRemaining(
     null,
   );
   const parsed = parseSettings(answer, organizationBundleSchema);
-  return parsed.bundleSummary?.bundleRemaining ?? null;
+  if (parsed.bundleSummary === undefined) return null;
+  return (
+    parsed.bundleSummary.bundleRemaining + (parsed.sandboxOfferRemaining ?? 0)
+  );
 }
