@@ -208,12 +208,12 @@ describe("a new task's opening box", () => {
     await showTask(task);
     const stop = screen.getByTestId("chat-stop-button");
     expect(stop.closest("[inert]")).not.toBeNull();
-    await act(async () => {
+    act(() => {
       useAuthStore.setState({ profile });
     });
+    await waitFor(() => expect(stop.closest("[inert]")).toBeNull());
     expect(screen.getByTestId("chat-stop-button")).toBe(stop);
     expect(stop.hasAttribute("data-stop-turn")).toBe(true);
-    expect(stop.closest("[inert]")).toBeNull();
     fireEvent.pointerDown(stop);
     fireEvent.click(stop);
     expect(

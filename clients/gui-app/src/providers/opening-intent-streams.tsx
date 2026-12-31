@@ -26,6 +26,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useInitialChatHandoffStore,
   noteOpeningAnswer,
+  type InitialChatHandoff,
   matchesOpeningSeed,
   selectInitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -93,6 +94,13 @@ function servesOpening(
   );
 }
 
+function followsIntent(
+  seed: InitialChatHandoff | null,
+  intentId: string,
+): boolean {
+  return seed?.opening?.intent?.intentId === intentId;
+}
+
 function OpeningStopWatch({
   entry,
   navigate,
@@ -123,7 +131,7 @@ function OpeningStopWatch({
     return (
       <FollowOpeningStop stop={stop} ready={confirmed || stop.readyForIdle()} />
     );
-  if (intent && seed?.opening?.intent?.intentId !== intent.intentId)
+  if (intent && !followsIntent(seed, intent.intentId))
     return (
       <OpeningIntentStream
         hostId={hostId}

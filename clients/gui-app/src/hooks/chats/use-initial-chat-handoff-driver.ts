@@ -244,10 +244,13 @@ export function useInitialChatHandoffDriver(
       openingStopFor(state, { ...scope, chatId: nodeId }) !== undefined,
   );
   const messageOut = ownMessageIsOut(handoff, chatSnapshot, openingSettled);
-  const seed =
-    stopping || interrupted
-      ? null
-      : seededMessage(handoff, firstUnsettled, messageOut);
+  const seed = seededMessage(
+    handoff,
+    firstUnsettled,
+    messageOut,
+    stopping,
+    interrupted,
+  );
   const preparedActionId = seed?.clientActionId ?? null;
   const supplySeedFiles = useSeedFilesSupply(
     supplyFiles,
@@ -388,8 +391,10 @@ function seededMessage(
   handoff: InitialChatHandoff | null,
   first: TaskFollowUp | undefined,
   messageOut: boolean,
+  stopping: boolean,
+  interrupted: boolean,
 ) {
-  if (handoff === null) return null;
+  if (handoff === null || stopping || interrupted) return null;
   if (handoff.opening === undefined && !messageOut) return handoff;
   if (first?.content === undefined) return null;
   return {
@@ -1214,6 +1219,17 @@ function persistOpeningSettlement(
   if (actionId !== null) input.state.ackAcceptedAction(actionId);
 }
 
+function writableUploadSession(live: ChatSessionState): boolean {
+  return (
+    live.snapshotLoaded &&
+    live.connectionStatus === "open" &&
+    live.transcriptBaselineEpoch === live.connectionEpoch &&
+    live.accessVerdictEpoch === live.connectionEpoch &&
+    connectionChatAccessVerdict(live).kind === "allowed" &&
+    live.access?.canAct === true
+  );
+}
+
 /** A stopped local upload has never sent this fallback. Its prompt and
  * unsent queue belong to one draft write, even when the composer remounts. */
 function returnInterruptedUpload(
@@ -1241,12 +1257,7 @@ function returnInterruptedUpload(
     profileUserId !== handoff.userId ||
     input.scope.hostId !== handoff.hostId ||
     !sendsAsQueueOwner(input.sender, profileUserId) ||
-    !live.snapshotLoaded ||
-    live.connectionStatus !== "open" ||
-    live.transcriptBaselineEpoch !== live.connectionEpoch ||
-    live.accessVerdictEpoch !== live.connectionEpoch ||
-    connectionChatAccessVerdict(live).kind !== "allowed" ||
-    live.access?.canAct !== true
+    !writableUploadSession(live)
   )
     return true;
   const claim = followUpsClaim(input);

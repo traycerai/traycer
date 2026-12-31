@@ -130,16 +130,14 @@ describe("a box's allow-list while it takes text only", () => {
       render(<Box on banners={null} />);
       const button = pick("toolbar-button");
       expect(button.closest("[inert]")).toBe(pick("toolbar"));
-      await act(async () => {
-        button.setAttribute(attribute, "");
-      });
-      expect(button.closest("[inert]")).toBeNull();
+      button.setAttribute(attribute, "");
+      await waitFor(() => expect(button.closest("[inert]")).toBeNull());
       fireEvent.click(button);
       expect(heard.toolbar).toHaveBeenCalledOnce();
-      await act(async () => {
-        button.removeAttribute(attribute);
-      });
-      expect(button.closest("[inert]")).toBe(pick("toolbar"));
+      button.removeAttribute(attribute);
+      await waitFor(() =>
+        expect(button.closest("[inert]")).toBe(pick("toolbar")),
+      );
       expect(isInert("owned")).toBe(true);
     },
   );

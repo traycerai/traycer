@@ -751,7 +751,7 @@ describe("useLandingComposerActions durable create intent", () => {
     });
 
     pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
-    const { follow } = stopReservedTask(draftId);
+    const { leased } = await stopReservedTask(draftId);
     expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(1);
     submitDraft(result.current.actions, draftId, SUBMITTED_PROMPT);
 
