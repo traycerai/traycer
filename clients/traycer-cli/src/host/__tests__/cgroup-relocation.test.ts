@@ -3,6 +3,13 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // This module is Linux's first line of defence against the host stopping the
 // CLI that just asked it to stop (see the module's own top-of-file comment).
 // Every seam that could touch a real machine is stubbed: `node:os.platform`,

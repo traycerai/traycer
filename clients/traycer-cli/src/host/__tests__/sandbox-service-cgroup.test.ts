@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { startsOutsideSandboxService } from "../sandbox-service-cgroup";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const CONFIG = "/etc/traycer-sandbox-nft.conf";
 const OWN = "/proc/self/cgroup";
 const SYSTEMD = "/run/systemd/system";

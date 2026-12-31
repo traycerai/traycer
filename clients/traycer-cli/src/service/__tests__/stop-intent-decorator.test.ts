@@ -2,6 +2,13 @@ import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { ServiceController, ServiceLabel } from "../index";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // The decorator's whole contract is an ORDERING and a withdrawal rule:
 //
 //   - intent is written BEFORE the operation, because the supervisor has to be

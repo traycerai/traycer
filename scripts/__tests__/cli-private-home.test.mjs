@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { expect, it } from "vitest";
 
-it("isolates teardown cases from a prior worker mock and the caller", () => {
+function runProbes(suffix, pattern) {
   const repo = resolve(import.meta.dirname, "../..");
   const scratch = mkdtempSync(resolve(tmpdir(), "traycer-teardown-"));
   const caller = resolve(scratch, "caller");
@@ -25,7 +25,7 @@ it("isolates teardown cases from a prior worker mock and the caller", () => {
       export default {
         resolve: cli.resolve,
         test: {
-          include: ["*.probe.mjs"],
+          include: ["*.${suffix}.mjs"],
           isolate: false,
           provide: { roots: ${JSON.stringify({ caller, shared })} },
           sequence: {
@@ -52,7 +52,9 @@ it("isolates teardown cases from a prior worker mock and the caller", () => {
         "--maxWorkers=1",
         "--fsModuleCachePath",
         resolve(scratch, "cache"),
-        ".probe.mjs",
+        "--testNamePattern",
+        pattern,
+        `.${suffix}.mjs`,
       ],
       {
         cwd: import.meta.dirname,
@@ -73,12 +75,31 @@ it("isolates teardown cases from a prior worker mock and the caller", () => {
     );
     expect(result.error).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    for (const root of [caller, shared])
-      expect(readdirSync(resolve(root, ".traycer/host"))).toEqual(["sentinel"]);
+    for (const root of [caller, shared]) {
+      if (suffix === "probe") {
+        expect(readdirSync(resolve(root, ".traycer/host"))).toEqual([
+          "sentinel",
+        ]);
+      } else {
+        expect(readdirSync(root)).not.toContain(".traycer");
+      }
+    }
+    if (suffix === "service") expect(readdirSync(shared)).toContain("checked");
     expect(
       readdirSync(shared).filter((name) => name.startsWith("traycer-home-")),
     ).toEqual([]);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+it("isolates teardown cases from a prior worker mock and the caller", () => {
+  runProbes("probe", ".*");
+}, 60_000);
+
+it("keeps service credentials private after a desktop launch apply in the same worker", () => {
+  runProbes(
+    "service",
+    "a launch apply re-run|linux, job absent.*host service status issues",
+  );
 }, 60_000);

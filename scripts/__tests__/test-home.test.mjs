@@ -13,6 +13,28 @@ const helpers = new Set([
   "clients/desktop/src/electron-main/__tests__/sandbox-home.ts",
 ]);
 
+function isOsMock(call) {
+  if (
+    !ts.isCallExpression(call) ||
+    !/^(?:vi(?:test)?\.(?:mock|doMock)|mock\.module)$/u.test(
+      call.expression.getText(),
+    )
+  )
+    return false;
+  const first = call.arguments[0];
+  const module =
+    first &&
+    ts.isCallExpression(first) &&
+    first.expression.kind === ts.SyntaxKind.ImportKeyword
+      ? first.arguments[0]
+      : first;
+  return (
+    module &&
+    ts.isStringLiteralLike(module) &&
+    /^(node:)?os$/u.test(module.text)
+  );
+}
+
 function osMockFactory(node) {
   const property = node.parent;
   if (!ts.isPropertyAssignment(property) || property.name !== node) return null;
@@ -21,70 +43,48 @@ function osMockFactory(node) {
       continue;
     const call = parent.parent;
     if (!ts.isCallExpression(call) || call.arguments[1] !== parent) continue;
-    const module = call.arguments[0];
-    if (
-      ts.isStringLiteralLike(module) &&
-      /^(node:)?os$/u.test(module.text) &&
-      /^(?:vi(?:test)?\.(?:mock|doMock)|mock\.module)$/u.test(
-        call.expression.getText(),
-      )
-    )
-      return call;
-    return null;
+    return isOsMock(call) ? call : null;
   }
   return null;
 }
 
 // An earlier worker file can leave the resolver bound to its own OS mock.
-function startsWithPrivateHome(source) {
-  for (const statement of source.statements) {
-    const expression = ts.isVariableStatement(statement)
-      ? statement.declarationList.declarations[0].initializer
-      : ts.isExpressionStatement(statement)
-        ? statement.expression
-        : undefined;
-    if (!expression) continue;
-    const call = ts.isAwaitExpression(expression)
-      ? expression.expression
-      : expression;
-    if (!ts.isCallExpression(call)) continue;
-    const name = call.expression.getText();
-    if (!/^(vi|vitest)\.(hoisted|mock|unmock)$/u.test(name)) continue;
-    const block = call.arguments[0];
-    if (
-      name !== "vi.hoisted" ||
-      !ts.isAwaitExpression(expression) ||
-      !block ||
-      !ts.isArrowFunction(block) ||
-      !ts.isBlock(block.body)
-    )
-      return false;
-    const [reset, load, install] = block.body.statements;
-    if (
-      !reset ||
-      !ts.isExpressionStatement(reset) ||
-      reset.expression.getText() !== "vi.resetModules()" ||
-      !load ||
-      !ts.isVariableStatement(load) ||
-      !install ||
-      !(ts.isExpressionStatement(install) || ts.isReturnStatement(install))
-    )
-      return false;
-    const binding = load.declarationList.declarations[0];
-    const init = binding.initializer;
-    return (
-      ts.isObjectBindingPattern(binding.name) &&
-      binding.name.elements[0]?.name.getText() === "usePrivateHome" &&
-      init !== undefined &&
-      ts.isAwaitExpression(init) &&
-      ts.isCallExpression(init.expression) &&
-      init.expression.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      init.expression.arguments[0]?.text ===
-        "@traycer-clients/shared/test-fixtures/private-home" &&
-      install.expression?.getText() === "usePrivateHome()"
-    );
-  }
-  return false;
+function startsWithPrivateHome(call) {
+  if (!call || call.expression.getText() !== "vi.hoisted") return false;
+  const awaited = call.parent;
+  if (!ts.isAwaitExpression(awaited)) return false;
+  const parent = awaited.parent;
+  const statement = ts.isVariableDeclaration(parent)
+    ? parent.parent.parent
+    : parent;
+  if (!ts.isSourceFile(statement.parent)) return false;
+  const block = call.arguments[0];
+  if (!block || !ts.isArrowFunction(block) || !ts.isBlock(block.body))
+    return false;
+  const [reset, load, install] = block.body.statements;
+  if (
+    !reset ||
+    !ts.isExpressionStatement(reset) ||
+    reset.expression.getText() !== "vi.resetModules()" ||
+    !load ||
+    !ts.isVariableStatement(load) ||
+    !install ||
+    !(ts.isExpressionStatement(install) || ts.isReturnStatement(install))
+  )
+    return false;
+  const binding = load.declarationList.declarations[0];
+  const init = binding.initializer;
+  return (
+    ts.isObjectBindingPattern(binding.name) &&
+    binding.name.elements[0]?.name.getText() === "usePrivateHome" &&
+    init !== undefined &&
+    ts.isAwaitExpression(init) &&
+    ts.isCallExpression(init.expression) &&
+    init.expression.expression.kind === ts.SyntaxKind.ImportKeyword &&
+    init.expression.arguments[0]?.text ===
+      "@traycer-clients/shared/test-fixtures/private-home" &&
+    install.expression?.getText() === "usePrivateHome()"
+  );
 }
 
 // Only a trailing comment on the token's own line can account for it.
@@ -118,7 +118,21 @@ function violations(file, text) {
   const tokens = [];
   // File-wide API presence covers keys under casts, spreads and parentheses.
   let environment = false;
+  const cli = file.startsWith("clients/traycer-cli/");
+  let firstHoist;
+  let mocksOs = false;
   function visit(node) {
+    // Visit the call itself so type assertions around its result cannot hide it.
+    if (
+      cli &&
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression)
+    ) {
+      const target = node.expression.getText();
+      if (!firstHoist && /^(vi|vitest)\.(hoisted|mock|unmock)$/u.test(target))
+        firstHoist = node;
+      if (target !== "mock.module" && isOsMock(node)) mocksOs = true;
+    }
     if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
       if (node.text === "env" || node.text === "stubEnv") environment = true;
       if (/^(HOME|USERPROFILE|homedir)$/u.test(node.text)) tokens.push(node);
@@ -129,20 +143,13 @@ function violations(file, text) {
 
   const lookup = "homedir"; // home-use homedir fixture scanner token name
   const problems = [];
+  if (mocksOs && !startsWithPrivateHome(firstHoist)) {
+    problems.push(
+      `${file}: reset modules and install a private home in the first hoist before mocks`,
+    );
+  }
   for (const token of tokens) {
-    const mock = token.text === lookup ? osMockFactory(token) : null;
-    if (mock) {
-      if (
-        file.startsWith("clients/traycer-cli/") &&
-        mock.expression.getText() !== "mock.module" &&
-        !startsWithPrivateHome(source)
-      ) {
-        problems.push(
-          `${file}: reset modules and install a private home in the first hoist before mocks`,
-        );
-      }
-      continue;
-    }
+    if (token.text === lookup && osMockFactory(token)) continue;
     if (token.text !== lookup && !environment) continue;
     const { line, character } = source.getLineAndCharacterOfPosition(
       token.getStart(),
@@ -196,14 +203,15 @@ it.each([
   expect(violations("fixture.ts", text)).toHaveLength(count);
 });
 
-it("requires the first CLI hoist to reset before installing the home and mocking the OS", () => {
-  const file = "clients/traycer-cli/src/example.test.ts";
-  const mock = 'vi.mock("node:os", () => ({ homedir: () => home }));';
-  const reset = "vi.resetModules();";
-  const install = `const { usePrivateHome } = await import("@traycer-clients/shared/test-fixtures/private-home");
+const cliFile = "clients/traycer-cli/src/example.test.ts";
+const mock = 'vi.mock("node:os", () => ({ homedir: () => home }));';
+const reset = "vi.resetModules();";
+const install = `const { usePrivateHome } = await import("@traycer-clients/shared/test-fixtures/private-home");
     usePrivateHome();`;
-  const hoist = (body) => `await vi.hoisted(async () => { ${body} });`;
-  const guard = hoist(reset + install);
+const hoist = (body) => `await vi.hoisted(async () => { ${body} });`;
+const guard = hoist(reset + install);
+
+it("requires the first CLI hoist to reset before installing the home and mocking the OS", () => {
   for (const source of [
     mock,
     hoist(install) + mock,
@@ -211,9 +219,26 @@ it("requires the first CLI hoist to reset before installing the home and mocking
     hoist("") + guard + mock,
     mock + guard,
   ]) {
-    expect(violations(file, source)).toHaveLength(1);
+    expect(violations(cliFile, source)).toHaveLength(1);
   }
-  expect(violations(file, guard + mock)).toEqual([]);
+  expect(violations(cliFile, guard + mock)).toEqual([]);
+});
+
+it.each(["satisfies Paths", "as Paths"])(
+  "rejects a hoisted path before the guard under %s",
+  (wrapper) => {
+    const early = `const paths = await vi.hoisted(async () => {
+    const { hostHomeDir } = await import("../store/paths");
+    return { host: hostHomeDir("production") };
+  }) ${wrapper};`;
+    expect(violations(cliFile, early + guard + mock)).toHaveLength(1);
+  },
+);
+
+it("requires the guard for CLI platform-only OS mocks", () => {
+  const platform = 'vi.mock("node:os", () => ({ platform: () => "linux" }));';
+  expect(violations(cliFile, platform)).toHaveLength(1);
+  expect(violations(cliFile, guard + platform)).toEqual([]);
 });
 
 it("requires a reason on exactly one occurrence, even beside a helper call", () => {
