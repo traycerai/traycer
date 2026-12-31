@@ -298,13 +298,7 @@ export function DiffEditFocusFixture() {
   const hookSession = editing.editSession;
   const editSession = useMemo(
     () =>
-      hookSession === undefined
-        ? undefined
-        : {
-            editorOptions,
-            oldFile: hookSession.oldFile,
-            newFile: hookSession.newFile,
-          },
+      hookSession === undefined ? undefined : { ...hookSession, editorOptions },
     [editorOptions, hookSession],
   );
   useLayoutEffect(() => {
@@ -356,10 +350,13 @@ export function DiffEditFocusFixture() {
         />
         <button
           id="rewrite"
-          onClick={() => {
+          onClick={(event) => {
             harness.worktreeContent =
+              event.currentTarget.dataset.contents ??
               "agent-" +
-              harness.worktreeContent.replace("value30", "outside30");
+                harness.worktreeContent
+                  .replace("outside30", "newer30")
+                  .replace("value30", "outside30");
             harness.notify();
           }}
         >

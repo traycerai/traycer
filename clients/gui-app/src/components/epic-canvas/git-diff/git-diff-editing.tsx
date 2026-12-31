@@ -47,14 +47,15 @@ import {
   type FileEditRuntime,
   type FileEditRuntimeState,
 } from "@/lib/workspace/file-edit-runtime";
+import { fileContentRevision } from "@/lib/workspace/file-content-revision";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { fileDiffLoadFullIdentity } from "./git-diff-tile-shared";
 
 interface GitDiffHydration {
+  readonly ignoreWhitespace: boolean;
   readonly oldFile: FileContents | null;
   readonly newFile: FileContents;
-  readonly worktreeContent: string;
   readonly comparisonIdentity: string;
   readonly pinnedDiff: GitGetFileDiffResponse;
 }
@@ -121,6 +122,7 @@ export interface EditableDiffFiles {
 
 /** The `editSession` prop shape `DiffContentPrimitive`/`FileDiffContent` expect. */
 export interface GitDiffEditSession {
+  readonly ignoreWhitespace: boolean;
   readonly editorOptions: DiffEditorOptions;
   readonly oldFile: FileContents | null;
   readonly newFile: FileContents;
@@ -153,6 +155,7 @@ export interface GitDiffEditingModel {
 }
 
 interface UseGitDiffEditingArgs {
+  readonly ignoreWhitespace?: boolean;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string;
   readonly runningDir: string;
@@ -240,7 +243,7 @@ export function useGitDiffEditing(
   const fileSession = useFileEditSession({
     client: args.client,
     identity,
-    diskContent: hydration?.worktreeContent ?? null,
+    diskContent: null,
     surfaceId: args.surfaceId,
     autoAttach: false,
   });
@@ -277,23 +280,37 @@ export function useGitDiffEditing(
         return { kind: "rejected" };
       }
       const contents = validated.contents;
+      const content = contents.worktreeFile.contents;
+      // Use disk keeps the attachment. Another tile may close during the
+      // read, so let refreshCleanDisk check live ownership before hydration.
+      const { runtime, state } = fileSession;
+      if (runtime && state && state.baselineContent !== content) {
+        const revision = await fileContentRevision(content);
+        if (!request.isCurrent()) return { kind: "rejected" };
+        if (
+          runtime.store.getState().contentRevision === state.contentRevision
+        ) {
+          runtime.refreshCleanDisk({ content, revision }, null);
+        }
+      }
       const cacheKey = fileEditIdentityKey(identity);
       setHydration({
+        ignoreWhitespace: args.ignoreWhitespace === true,
         oldFile:
           contents.oldFile === null
             ? null
             : { ...contents.oldFile, cacheKey: `${cacheKey}:old` },
         newFile: { ...contents.newFile, cacheKey },
-        worktreeContent: contents.worktreeFile.contents,
         comparisonIdentity: args.currentComparisonIdentity,
         pinnedDiff: args.currentDiff,
       });
       setStaleIdentity(null);
-      return fileSession.activate(request, contents.worktreeFile.contents);
+      return fileSession.activate(request, content);
     },
     [
       args.currentComparisonIdentity,
       args.currentDiff,
+      args.ignoreWhitespace,
       args.file.stage,
       canOfferEdit,
       contentsQuery,
@@ -517,7 +534,7 @@ export function useGitDiffEditing(
 
   const gitDiffEditSession = computeGitDiffEditSession(
     active,
-    hydration !== null,
+    hydration,
     editableFiles,
     editAdapter.editorOptions,
   );
@@ -787,6 +804,7 @@ export function useEditableGitDiffSurface(args: {
     enabled: args.queryEnabled,
   });
   const editing = useGitDiffEditing({
+    ignoreWhitespace: args.ignoreWhitespace,
     client: args.client,
     hostId: args.hostId,
     runningDir: args.runningDir,
@@ -852,12 +870,13 @@ export function isGitDiffInteractionEnabled(args: {
 
 function computeGitDiffEditSession(
   active: boolean,
-  hydrated: boolean,
+  hydration: GitDiffHydration | null,
   editableFiles: EditableDiffFiles | null,
   editorOptions: DiffEditorOptions,
 ): GitDiffEditSession | undefined {
-  if (!active || !hydrated || editableFiles === null) return undefined;
+  if (!active || hydration === null || editableFiles === null) return undefined;
   return {
+    ignoreWhitespace: hydration.ignoreWhitespace,
     editorOptions,
     oldFile: editableFiles.oldFile,
     newFile: editableFiles.newFile,

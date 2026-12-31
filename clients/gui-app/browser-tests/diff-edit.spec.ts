@@ -792,6 +792,71 @@ test("a redraw failure in an editable diff preserves the next insertion and auto
   expect(errors).toHaveLength(1);
 });
 
+for (const [layout, rewrite] of [
+  ["split", "shorter"],
+  ["unified", "longer"],
+  ["split", "shifted"],
+  ["split", "restored"],
+]) {
+  test(`clicking a ${layout} diff edits and saves the ${rewrite} file before Git refreshes`, async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(fixture("diff-edit-focus") + `?${layout}`);
+    const line = diffRoot(page)
+      .locator('[data-content] > [data-line="24"]')
+      .filter({ hasText: "new value" });
+    const clicked = "const editedValue = 'new value';";
+    await expect(line).toHaveText(clicked);
+
+    // The worktree changes while Git still shows the original patch.
+    const state = testState(page);
+    const original = await state.getAttribute("data-saved");
+    if (!original) throw new Error("Missing fixture file");
+    const lines = original.split("\n");
+    if (rewrite === "shorter") lines.length = 24;
+    if (rewrite === "longer") lines.push("const added = true;");
+    if (rewrite === "shifted") {
+      lines.pop();
+      lines.unshift("const added = true;");
+    }
+    if (rewrite === "restored")
+      lines[23] = clicked.replace("new value", "old value");
+    const disk = lines.join("\n");
+    await page
+      .locator("#rewrite")
+      .evaluate((button: HTMLButtonElement, contents) => {
+        button.dataset.contents = contents;
+        button.click();
+      }, disk);
+    await line.click({ position: { x: 84, y: 8 } });
+    const focused = diffRoot(page).locator('[contenteditable="true"]:focus');
+    await expect
+      .poll(async () => errors.at(0) ?? (await focused.count()))
+      .toBe(1);
+    await expect(state).toHaveAttribute("data-model", disk);
+    await page.keyboard.type("#");
+    await expect(state).toHaveAttribute("data-saved", /#/);
+    const saved = await state.getAttribute("data-saved");
+    if (!saved) throw new Error("Missing saved file");
+    expect(saved.replace("#", "")).toBe(disk);
+    const target = rewrite === "restored" ? 23 : lines.indexOf(clicked);
+    expect(saved.split("\n")[target]).toContain("#");
+    if (rewrite === "restored") {
+      // The first save makes this a changed file again.
+      await expect(focused).toHaveCount(1);
+      await page.keyboard.type("!");
+      await expect(state).toHaveAttribute(
+        "data-saved",
+        saved.replace("#", "#!"),
+      );
+      await expect(state).toHaveAttribute("data-attach-count", "1");
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
 for (const kind of ["expanded", "untracked"]) {
   test(`Use disk discards a draft in an ${kind} diff before the Git comparison changes`, async ({
     page,
@@ -930,12 +995,19 @@ test("Use disk from a second tile retires the editor holding the discarded draft
   await expect(diffRoot(page).locator('[contenteditable="true"]')).toHaveCount(
     0,
   );
+  await expect(state).toHaveAttribute("data-model", disk);
+  await page.locator("#rewrite").dispatchEvent("click");
+  const newest = "agent-" + disk.replace("outside30", "newer30");
+  await expect(state).toHaveAttribute("data-saved", newest);
   await reexpandAfterUseDisk(page);
+  await expect(lineThirty(page)).toHaveText("const newer30 = 30;");
   await lineThirty(page).click({ position: { x: 1, y: 8 } });
   await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  await expect(lineThirty(page)).toHaveText("const newer30 = 30;");
+  await expect(state).toHaveAttribute("data-model", newest);
   await page.keyboard.type("h");
-  const expected = disk.replace("const outside30", "hconst outside30");
-  await expect(lineThirty(page)).toHaveText("hconst outside30 = 30;");
+  const expected = newest.replace("const newer30", "hconst newer30");
+  await expect(lineThirty(page)).toHaveText("hconst newer30 = 30;");
   await expect(state).toHaveAttribute("data-model", expected);
   await expect(state).toHaveAttribute("data-saved", expected);
 });

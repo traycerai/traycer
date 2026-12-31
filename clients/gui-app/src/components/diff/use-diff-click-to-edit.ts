@@ -12,7 +12,8 @@ import {
 import type { FileContents } from "@pierre/diffs";
 import type { FileDiffProps, FileOptions } from "@pierre/diffs/react";
 import {
-  focusRegisteredDiffEditor,
+  focusDiffEditor,
+  getRegisteredDiffEditor,
   isDiffEditActivationGesture,
   registerDiffEditor,
   type AttachedEditor,
@@ -159,7 +160,8 @@ export function useDiffClickToEdit(props: {
       .onActivate(request)
       .then((result) => {
         if (!request.isCurrent() || result.kind !== "focus-owner") return;
-        focusRegisteredDiffEditor(result.ownerSurfaceId, caret);
+        const owner = getRegisteredDiffEditor(result.ownerSurfaceId);
+        if (owner !== undefined) focusDiffEditor(owner, caret);
       })
       .catch((error: unknown) => {
         if (request.isCurrent()) propsRef.current.onActivationError(error);
@@ -243,6 +245,8 @@ export function useDiffClickToEdit(props: {
         if (token.side !== "additions") return;
         activate(event, () => ({
           lineNumber: token.lineNumber,
+          lineText:
+            token.tokenElement.closest("[data-line]")?.textContent ?? undefined,
           character: resolveTokenCaretCharacter({
             clientX: event.clientX,
             clientY: event.clientY,
@@ -262,6 +266,7 @@ export function useDiffClickToEdit(props: {
         }
         activate(event.event, () => ({
           lineNumber: event.lineNumber,
+          lineText: event.lineElement.textContent,
           character: resolveLineCaretCharacter({
             clientX: event.event.clientX,
             lineElement: event.lineElement,
@@ -292,11 +297,7 @@ export function useDiffClickToEdit(props: {
             pending !== null &&
             pending.generation === generationRef.current
           ) {
-            editor.focus({
-              lineNumber: pending.caret.lineNumber,
-              character: pending.caret.character,
-              preventScroll: true,
-            });
+            focusDiffEditor(editor, pending.caret);
             return;
           }
           editor.focus({ lineNumber: "first-visible", preventScroll: true });

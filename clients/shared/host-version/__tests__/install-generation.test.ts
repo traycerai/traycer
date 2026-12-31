@@ -129,15 +129,13 @@ function discoveredCallers(): readonly string[] {
       encoding: "utf8",
     },
   );
-  return (
-    out
-      .split("\n")
-      .filter((line) => line.length > 0)
-      .filter((line) => !line.includes("__tests__"))
-      // The encoder's own module defines it; it does not call it.
-      .filter((line) => !line.endsWith("host-version/install-generation.ts"))
-      .sort()
-  );
+  return out
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .filter((line) => !line.includes("__tests__"))
+    // The encoder's own module defines it; it does not call it.
+    .filter((line) => !line.endsWith("host-version/install-generation.ts"))
+    .sort();
 }
 
 /**

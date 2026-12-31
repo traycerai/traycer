@@ -747,14 +747,16 @@ export function useChatComposerSubmit(
       const accepted =
         onSubmitMessage !== null
           ? attempt(submit, automaticAccount)
-          : (appendMessage(taskId, {
-              role: "user",
-              content: input.content,
-              contentText: input.contentText,
-              attachments: input.attachments,
-              settings: input.settings,
-            }),
-            true);
+          : (
+              appendMessage(taskId, {
+                role: "user",
+                content: input.content,
+                contentText: input.contentText,
+                attachments: input.attachments,
+                settings: input.settings,
+              }),
+              true
+            );
       if (accepted === "refusal-reported") return false;
       if (accepted === false) {
         noteRefusedSubmit("not-accepted");

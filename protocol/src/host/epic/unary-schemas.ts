@@ -1245,9 +1245,16 @@ export type ListTasksRequestPre110 = z.infer<
   typeof listTasksRequestSchemaPre110
 >;
 
-export const listTasksRequestSchema = lazySchema(() =>
+export const listTasksRequestSchemaPre113 = lazySchema(() =>
   listTasksRequestSchemaPre110.extend({
     sort: listTasksSortSchema.optional(),
+  }),
+);
+
+/** A background refresh can keep the counts already shown for this page. */
+export const listTasksRequestSchema = lazySchema(() =>
+  listTasksRequestSchemaPre113.extend({
+    omitFacets: z.literal("all").optional(),
   }),
 );
 export type ListTasksRequest = z.infer<typeof listTasksRequestSchema>;
