@@ -23,6 +23,9 @@ function workerComputerRemoved(
   );
 }
 
+/** The rows this delete takes as its root: a thread, or a worker. */
+const DELETE_ROOT_KINDS: ReadonlySet<string> = new Set(["thread", "agent"]);
+
 export function threadDeleteMode(
   state: OpenEpicState,
   root: string,
@@ -32,7 +35,7 @@ export function threadDeleteMode(
   if (
     ids.length === 0 ||
     !selectNestedAgentsKnown(state) ||
-    chatTitleKindIn(state, root) !== "thread"
+    !DELETE_ROOT_KINDS.has(chatTitleKindIn(state, root))
   )
     return "loading";
   if (ids.length === 1) return "single";
@@ -97,7 +100,9 @@ export function recheckThreadDelete(
       [...current.keys()].some((id) => !confirmed.has(id)) ||
       remaining.some((id) => current.get(id) !== confirmed.get(id))
     )
-      return "The thread or its nested agents changed. Review the thread and try again.";
+      return chatTitleKindIn(state, root) === "agent"
+        ? "The worker or the workers it started changed. Review the worker and try again."
+        : "The thread or its nested agents changed. Review the thread and try again.";
     return null;
   };
 }

@@ -25,7 +25,9 @@ import { NESTED_AGENTS_LOADING } from "@/lib/epics/agent-subtree-delete";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useGivenPlaces } from "@/stores/task-bots/listening-agents-store";
 
 interface AgentDeleteConfirmDialogProps extends Omit<
@@ -60,6 +62,14 @@ function withReturns(
   );
 }
 
+/** The row `threadDeleteMode` admits as a root: a thread, or else a worker. */
+function rootWithWorkers(
+  state: OpenEpicState,
+  nodeId: string,
+): "thread" | "worker" {
+  return chatTitleKindIn(state, nodeId) === "agent" ? "worker" : "thread";
+}
+
 function useThreadDeletePlan(
   { nodeId, open, blockedReason: rootBlock }: AgentDeleteConfirmDialogProps,
   checked: boolean,
@@ -81,7 +91,7 @@ function useThreadDeletePlan(
     open && mode !== "loading"
       ? describeTreeDeleteDisclosure({
           tree: state.tree,
-          kind: mode === "workers" ? "thread" : "agent",
+          kind: mode === "workers" ? rootWithWorkers(state, nodeId) : "agent",
           nodeIds: [nodeId],
           nestedAgentsKnown: true,
           includeNestedAgents,
