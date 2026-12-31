@@ -115,12 +115,18 @@ export function hostSignInKey(signInToken: string | null): string | null {
   return signInToken === null ? null : signInDigest(signInToken);
 }
 
+// Persistence can finish after a registering caller has lost its authority.
+// Only callers with a separate publication guard opt into this second check.
+type TokenWriteGuard = (() => boolean) & {
+  readonly mayPublish?: () => boolean;
+};
+
 // A token write: the era it began in, the writer's own check, and the token
 // the writer asked to replace (`null`: none). All three, and the order, are
 // read in the same step as the write.
 interface TableWrite {
   readonly era: number;
-  readonly mayWrite: () => boolean;
+  readonly mayWrite: TokenWriteGuard;
   readonly replaces: string | null;
   readonly keepLive: boolean;
   readonly signal?: AbortSignal;
@@ -470,14 +476,14 @@ export interface HostTokenSource {
     hostId: string,
     token: HostToken,
     era: number,
-    stillWanted: () => boolean,
+    stillWanted: TokenWriteGuard,
   ): Promise<boolean>;
   readonly adoptWithSignal?: (
     userId: string,
     hostId: string,
     token: HostToken,
     era: number,
-    stillWanted: () => boolean,
+    stillWanted: TokenWriteGuard,
     signal: AbortSignal,
   ) => Promise<boolean>;
   /** Retires the sign-in this source holds for the account. */
@@ -746,6 +752,8 @@ export function createHostTokenSource(deps: {
     write: TableWrite,
   ): Promise<TableWriteResult> => {
     const aborted = (): boolean => write.signal?.aborted === true;
+    const mayPublish = (): boolean =>
+      !aborted() && write.mayWrite.mayPublish?.() !== false;
     // Set inside the update's step; a holder, so the read after it is not
     // narrowed to the value before it.
     const decided: { result: TableWriteResult; live: HostToken | null } = {
@@ -753,10 +761,8 @@ export function createHostTokenSource(deps: {
       live: null,
     };
     // Decided here, in the step that writes. A process replaced while the
-    // file is written is not fenced: a wait after the decision cannot be
-    // fenced by re-checking forever, and the token is this person's for this
-    // host id whichever process answers; R1 drops a retired owner's effects
-    // at the caller.
+    // file is written cannot retract that write. Publication into this
+    // source is a separate effect, guarded when persistence returns.
     const family = familyOf(userId);
     const partition = partitionOf(userId, family);
     const change = (latest: HostTokenTable): HostTokenTable => {
@@ -817,7 +823,7 @@ export function createHostTokenSource(deps: {
         deps.persistence.updateWithSignal !== undefined
           ? await deps.persistence.updateWithSignal(change, write.signal)
           : await deps.persistence.update(change);
-      if (aborted()) return { kind: "not-wanted" };
+      if (!mayPublish()) return { kind: "not-wanted" };
       before = heldFor(userId);
       table = reloaded;
     } else {
@@ -836,7 +842,7 @@ export function createHostTokenSource(deps: {
             () => undefined,
           );
         }
-        if (aborted()) return { kind: "not-wanted" };
+        if (!mayPublish()) return { kind: "not-wanted" };
       }
       // A returned transaction can only publish into the partition that
       // started it. A cache-save failure leaves this session's live pass.
@@ -1284,7 +1290,7 @@ export function createHostTokenSource(deps: {
     hostId: string,
     token: HostToken,
     era: number,
-    stillWanted: () => boolean,
+    stillWanted: TokenWriteGuard,
     signal: AbortSignal | null,
   ): Promise<boolean> => {
     const aborted = (): boolean => signal?.aborted === true;

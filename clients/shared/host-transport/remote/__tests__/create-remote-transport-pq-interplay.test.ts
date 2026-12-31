@@ -2,8 +2,11 @@ import {
   NO_TRANSPORT_EVIDENCE,
   type TransportEvidenceReporter,
 } from "@traycer-clients/shared/host-selection/transport-evidence";
+import { z } from "zod";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  defineFloorAwareVersionedRpcRegistry,
+  defineRpcContract,
   defineVersionedRpcRegistry,
   type FatalErrorDetails,
 } from "@traycer/protocol/framework/index";
@@ -115,6 +118,7 @@ function toHex(bytes: Uint8Array): string {
 }
 
 interface TransportInput {
+  readonly rpcRegistry?: VersionedRpcRegistry;
   readonly registration?: RemoteRegistration;
   readonly relay: FakeRelayHost;
   readonly hostId: string;
@@ -185,7 +189,7 @@ function buildTransport(input: TransportInput) {
     cloudAuthorized: () => true,
     auth: input.auth,
     clock: null,
-    rpcRegistry,
+    rpcRegistry: input.rpcRegistry ?? rpcRegistry,
     streamRegistry: input.streamRegistry,
     webSocketFactory: input.webSocketFactory,
     requestId: () => "req-pq-interplay",
@@ -248,6 +252,340 @@ describe("createRemoteHostTransport old and new handshakes", () => {
     resetSharedState();
     for (const native of FakeNativeWebSocket.instances.splice(0))
       native.fireClose(1006, "test-cleanup");
+  });
+
+  describe("registration at the point of use", () => {
+    function registrationFixture() {
+      const relay = new FakeRelayHost();
+      const hostId = "host-registration";
+      const registry = hostRegistryUrl("https://authn.invalid");
+      const owner = {
+        kind: "user",
+        id: BEARER_SOURCE.identity.userId,
+      } as const;
+      const control = new AbortController();
+      const authority = {
+        userId: owner.id,
+        signal: control.signal,
+        canAccess: () => true,
+      };
+      const observe = (registrationRevision: string) =>
+        applyDirectoryRegistrations(
+          registry,
+          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
+          { authority, current: () => true, info: vi.fn() },
+        );
+      const registration = {
+        store: memoryRegistrations,
+        registry,
+        authority,
+        owner,
+        registrationRevision: "7",
+      };
+      const input = {
+        ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+        registration,
+      };
+      return {
+        relay,
+        hostId,
+        registry,
+        owner,
+        control,
+        authority,
+        observe,
+        registration,
+        input,
+      };
+    }
+    async function ready(input: TransportInput) {
+      const held = openTransport(input);
+      const attached = Promise.withResolvers<void>();
+      const stop = held.session.subscribeHostAttached(attached.resolve);
+      held.session.start();
+      await attached.promise;
+      stop();
+      return held;
+    }
+    it("a different registry's baseline cannot close this legacy host", async () => {
+      const { hostId, relay, authority, owner } = registrationFixture();
+      const legacy = await ready(
+        transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+      );
+      await applyDirectoryRegistrations(
+        hostRegistryUrl("https://elsewhere.invalid"),
+        [{ ...keyedRow(relay, hostId), owner, registrationRevision: "12" }],
+        { authority, current: () => true, info: vi.fn() },
+      );
+      expect(legacy.session.isReady()).toBe(true);
+    });
+    it.each(["before notice", "during close"] as const)(
+      "refuses a queued dial when a slot opens %s",
+      async (timing) => {
+        vi.useFakeTimers();
+        vi.stubGlobal("WebSocket", FakeNativeWebSocket);
+        const holders = await holdEveryGateSlot();
+        const {
+          input,
+          registration,
+          registry,
+          authority,
+          owner,
+          relay,
+          hostId,
+        } = registrationFixture();
+        const bRelay = new FakeRelayHost();
+        const observeBoth = (registrationRevision: string) =>
+          applyDirectoryRegistrations(
+            registry,
+            [
+              { ...keyedRow(relay, hostId), owner, registrationRevision },
+              { ...keyedRow(bRelay, "host-b"), owner, registrationRevision },
+            ],
+            { authority, current: () => true, info: vi.fn() },
+          );
+        await observeBoth("7");
+        const started: string[] = [];
+        async function queue(base: TransportInput) {
+          const queued = Promise.withResolvers<void>();
+          const gated = createWhatwgStreamWebSocketFactoryWith((url) => {
+            started.push(base.hostId);
+            return new WebSocket(url);
+          });
+          const view = openTransport({
+            ...base,
+            webSocketFactory: {
+              create: (url, priority) => {
+                const wire = gated.create(url, priority);
+                queued.resolve();
+                return wire;
+              },
+            },
+          });
+          view.session.start();
+          await queued.promise;
+          return view;
+        }
+        const a = await queue(input);
+        const b = await queue({
+          ...transportInput(bRelay, "host-b", bRelay.hostPqPublicKeyWire),
+          registration,
+        });
+        expect(hostDialGate.stats().queued).toBe(2);
+        if (timing === "during close") holders[0]?.fireOpen();
+        const expected = timing === "during close" ? [hostId] : [];
+        expect(started).toEqual(expected);
+        const retiring = observeBoth("12");
+        expect(
+          memoryRegistrations.get(registry, hostId)?.accepted
+            .registrationRevision,
+        ).toBe("12");
+        if (timing === "before notice") holders[0]?.fireOpen();
+        await retiring;
+        expect(a.session.isClosed()).toBe(true);
+        expect(b.session.isClosed()).toBe(true);
+        expect(started).toEqual(expected);
+      },
+    );
+    it.each(["abort-first", "replace-first", "replace-only"] as const)(
+      "borrower checks withdrawal independently of replacement %s",
+      async (order) => {
+        const {
+          input,
+          hostId,
+          relay,
+          observe,
+          control,
+          owner,
+          registry,
+          authority,
+        } = registrationFixture();
+        await observe("7");
+        const statusContract = defineRpcContract({
+          method: "host.status",
+          schemaVersion: { major: 1, minor: 0 } as const,
+          requestSchema: z.object({}),
+          responseSchema: z.object({ ready: z.boolean() }),
+        });
+        const statusRegistry: VersionedRpcRegistry =
+          defineFloorAwareVersionedRpcRegistry(["host.status"] as const, {
+            "host.status": {
+              1: {
+                latestMinor: 0,
+                versions: {
+                  0: {
+                    contract: statusContract,
+                    upgradeFromPreviousVersion: null,
+                  },
+                },
+                downgradePathsFromLatest: {},
+              },
+            },
+          });
+        relay.floorRpcManifest = { "host.status": { major: 1, minor: 0 } };
+        const held = await ready({
+          ...input,
+          rpcRegistry: statusRegistry,
+          auth: { revalidateForReconnect: async () => "rejected" },
+        });
+        const borrow = tryAcquireReadyRemoteSession<HostRpcRegistry>(hostId);
+        if (!borrow) throw new Error("borrow unavailable");
+        const send = RemoteSession.prototype.sendUnary;
+        vi.spyOn(RemoteSession.prototype, "sendUnary").mockImplementation(
+          async function (
+            this: RemoteSession<
+              VersionedRpcRegistry,
+              VersionedStreamRpcRegistry
+            >,
+            ...args
+          ) {
+            const result = await send.apply(this, args);
+            if (order === "abort-first") control.abort();
+            const changed = await applyDirectoryRegistrations(
+              registry,
+              [
+                {
+                  ...keyedRow(relay, hostId),
+                  owner,
+                  registrationRevision: "12",
+                },
+              ],
+              {
+                authority: {
+                  ...authority,
+                  signal: new AbortController().signal,
+                },
+                current: () => true,
+                info: vi.fn(),
+              },
+            );
+            if (changed.hosts.length !== 1) throw new Error("no successor");
+            if (order === "replace-first") control.abort();
+            return result;
+          },
+        );
+        try {
+          const reply = borrow.sendUnary("host.status", {}, null, undefined);
+          if (order === "replace-only")
+            await expect(reply).resolves.toEqual({ ready: true });
+          else
+            await expect(reply).rejects.toThrow(
+              "borrowed remote session identity was superseded",
+            );
+          expect(relay.unaryResponses.length).toBe(1);
+          expect(held.session.isClosed()).toBe(true);
+        } finally {
+          borrow.release();
+        }
+      },
+    );
+    it("no frame written after the replacement has committed", async () => {
+      const { input, relay, observe, registry, hostId } = registrationFixture();
+      await observe("7");
+      relay.streamManifest = buildStreamManifest(
+        cursorStreamRegistry,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      const writes: string[] = [];
+      const held = await ready({
+        ...input,
+        streamRegistry: cursorStreamRegistry,
+        webSocketFactory: {
+          create: (url, priority) => {
+            const ws = relay.factory.create(url, priority);
+            const send = ws.send.bind(ws);
+            ws.send = (data) => {
+              if (typeof data !== "string")
+                writes.push(
+                  memoryRegistrations.get(registry, hostId)?.accepted
+                    .registrationRevision ?? "none",
+                );
+              send(data);
+            };
+            return ws;
+          },
+        },
+      });
+      const replaced = Promise.withResolvers<void>();
+      const encrypt = NoiseChannel.prototype.encrypt;
+      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
+        async function (this: NoiseChannel, frame: Uint8Array) {
+          const result = await encrypt.call(this, frame);
+          // Commit in the turn between sealing and the writer resuming.
+          if (frame[1] === MuxFrameType.SUBSCRIBE)
+            queueMicrotask(() => {
+              void observe("12").then(
+                () => replaced.resolve(),
+                replaced.reject,
+              );
+            });
+          return result;
+        },
+      );
+      const sub = held.session.subscribe("cursor.subscribe", { cursor: null });
+      sub.onServerFrame(() => undefined);
+      await replaced.promise;
+      expect(held.session.isClosed()).toBe(true);
+      expect(writes).toEqual(["7", "7"]);
+    });
+    it("requester B is never handed A's reentrant session", async () => {
+      const { input, observe, authority, registration } = registrationFixture();
+      await observe("7");
+      const first = await ready(input);
+      const secondScope = new AbortController();
+      const other = {
+        ...input,
+        registration: {
+          ...registration,
+          authority: { ...authority, signal: secondScope.signal },
+        },
+      };
+      let reacquired = false;
+      first.session.onClosed(() => {
+        openTransport(input);
+        reacquired = true;
+      });
+      const second = openTransport(other);
+      expect(reacquired).toBe(true);
+      expect(second.session.isClosed()).toBe(false);
+      secondScope.abort();
+      expect(second.session.isClosed()).toBe(true);
+    });
+    it("does not publish a token saved across registration replacement", async () => {
+      const { input, owner, hostId, observe } = registrationFixture();
+      await observe("7");
+      const saving = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const finished = Promise.withResolvers<void>();
+      const persistence = createMemoryHostTokenPersistence();
+      const hostTokens = createHostTokenSource({
+        persistence: {
+          load: persistence.load,
+          update: async (change) => {
+            const next = change(await persistence.load());
+            saving.resolve();
+            await release.promise;
+            return next;
+          },
+        },
+        mint: async () => ({ kind: "no-sign-in" }),
+        signIn: null,
+        now: () => Date.now(),
+      });
+      const adopt = hostTokens.adoptWithSignal?.bind(hostTokens);
+      if (!adopt) throw new Error("missing adopt");
+      vi.spyOn(hostTokens, "adoptWithSignal").mockImplementation((...args) =>
+        adopt(...args).finally(() => finished.resolve()),
+      );
+      const view = openTransport({ ...input, hostTokens });
+      view.session.start();
+      await saving.promise;
+      await observe("12");
+      expect(view.session.isClosed()).toBe(true);
+      release.resolve();
+      await finished.promise;
+      expect(hostTokens.current(owner.id, hostId)).toBeNull();
+    });
   });
 
   it(

@@ -80,6 +80,8 @@ export interface RemoteRegistration {
  */
 export interface RemoteSessionIdentity {
   readonly registration?: RemoteRegistration;
+  /** Registry of an unnumbered caller that has no registration capture. */
+  readonly legacyRegistry?: string;
   readonly hostId: string;
   readonly userId: string;
   readonly hostPublicKey: string;
@@ -389,7 +391,9 @@ export function remoteSessionCacheKey(identity: RemoteSessionIdentity): string {
             identity.registration.owner.id,
           ]),
         ]
-      : []),
+      : identity.legacyRegistry === undefined
+        ? []
+        : [identity.legacyRegistry]),
   ].join(KEY_SEPARATOR);
 }
 
@@ -475,6 +479,18 @@ export function canAcquireRemoteIdentity(identity: RemoteKeys): boolean {
       );
 }
 
+// A replacement allows an already dispatched reply to finish. Withdrawal
+// still wins after replacement has removed the entry from the abort sweep.
+function mayDeliverReply(entry: CacheEntry): boolean {
+  const { registration, hostId } = entry.identity;
+  return (
+    entry.retirement !== "refusal" &&
+    (!registration ||
+      (!registration.authority.signal.aborted &&
+        registration.authority.canAccess(hostId, registration.owner)))
+  );
+}
+
 function mayServe(entry: CacheEntry): boolean {
   return (
     entry.retirement === null &&
@@ -537,43 +553,29 @@ export function acquireRemoteSession<
   }
   const key = remoteSessionCacheKey(identity);
   let entry = entriesByKey.get(key);
-  const wrongAuthority =
-    entry !== undefined &&
-    !sameRegistrationScope(entry.identity.registration, identity.registration);
-  const wrongSuite =
-    entry !== undefined &&
-    entry.identity.openAuth === "session-grant-or-sign-in" &&
-    (entry.session.isReady() || entry.session.noiseSuite() !== null) &&
-    ((!identity.registration &&
-      firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null) ||
-      !suiteMatchesIdentity(entry));
-  if (
-    entry !== undefined &&
-    (entry.superseded ||
-      entry.session.isClosed() ||
-      wrongSuite ||
-      wrongAuthority)
-  ) {
-    // A new acquirer cannot inherit an earlier authority or adopt either state below:
-    //
-    // Closed: a terminally-closed session (a session-level fatal closes it in
-    // place, underneath every consumer - or while lingering with none) can
-    // never carry traffic again (`start()` no-ops once closed).
-    //
-    // Superseded: the sweep's verdict on this entry is sticky - it closes at
-    // its first free moment. Adopting it would extend its refCount, deferring
-    // that moment indefinitely and carrying new work on the very connection
-    // the verdict retired. This acquire is instead a fresh claim that the
-    // identity is CURRENT (the same acquirer-is-newest premise the sweep
-    // itself rests on - e.g. the host's key rotated back, or a retired
-    // context's acquire was already refused upstream by the bearer gate), so
-    // it gets a fresh session under a fresh entry.
-    //
-    // Either way: evict. The displaced entry's remaining views release
-    // against the entry captured at THEIR acquire time, closing it when the
-    // last one lets go (see `release`), so a late release can never touch
-    // the successor's refCount, and the evicted entry's still-pending linger
-    // timer (if any) finds itself superseded and does nothing.
+  // Closing an entry can synchronously install a different one under this
+  // key. Every candidate must pass the same checks before we retain it.
+  while (entry !== undefined) {
+    const wrongAuthority = !sameRegistrationScope(
+      entry.identity.registration,
+      identity.registration,
+    );
+    const wrongSuite =
+      entry.identity.openAuth === "session-grant-or-sign-in" &&
+      (entry.session.isReady() || entry.session.noiseSuite() !== null) &&
+      ((!identity.registration &&
+        firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null) ||
+        !suiteMatchesIdentity(entry));
+    if (
+      !entry.superseded &&
+      !entry.session.isClosed() &&
+      !wrongSuite &&
+      !wrongAuthority
+    )
+      break;
+
+    // Displaced views release against their captured entry, so a late
+    // release cannot decrement the successor's count.
     if (wrongSuite || wrongAuthority) {
       retireEntries([[key, entry]], "refusal");
     } else {
@@ -881,7 +883,7 @@ export function acquireRemoteSession<
           replayMustBeKeyed,
           versionSelection,
         );
-        if (entry.retirement === "refusal") {
+        if (!mayDeliverReply(entry)) {
           const error = new HostTransportFailureError({
             code: "RPC_ERROR",
             message: "Remote session is closed",
@@ -1028,7 +1030,16 @@ function closeSupersededIdentities(
   identity: RemoteSessionIdentity,
   currentKey: string,
 ): void {
-  const snapshot = [...entriesByKey];
+  // Independent directories can name the same host. Keep their connections
+  // separate both on a cache hit and when superseding an old route.
+  const registry = identity.registration?.registry ?? identity.legacyRegistry;
+  const snapshot = [...entriesByKey].filter(([key, entry]) => {
+    if (key === currentKey || entry.identity.hostId !== identity.hostId)
+      return false;
+    const other =
+      entry.identity.registration?.registry ?? entry.identity.legacyRegistry;
+    return registry === undefined || other === undefined || registry === other;
+  });
   // Until this host's first stored-K read settles, no K offered under its S
   // has been compared with the store, so none of them retires or supersedes
   // another: the K that settles retires the losers (the key-signal observer).
@@ -1036,17 +1047,15 @@ function closeSupersededIdentities(
     !identity.registration &&
     identity.openAuth === "session-grant-or-sign-in" &&
     firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null;
-  const keyChanges = snapshot.filter(([key, entry]) => {
+  const keyChanges = snapshot.filter(([, entry]) => {
     const suite = entry.session.noiseSuite();
     return (
       !identity.registration &&
       !entry.identity.registration &&
       !keysAwaitRead &&
-      key !== currentKey &&
       identity.hostPqPublicKey !== null &&
       identity.openAuth === "session-grant-or-sign-in" &&
       entry.identity.openAuth === "session-grant-or-sign-in" &&
-      entry.identity.hostId === identity.hostId &&
       sameHostStaticKey(
         identity.hostId,
         entry.identity.hostPublicKey,
@@ -1127,9 +1136,6 @@ function closeSupersededIdentities(
     entry.identity.localGeneration === identity.localGeneration;
   const superseded = snapshot.filter(
     ([key, entry]) =>
-      key !== currentKey &&
-      // A different host: an independent session, and not ours to judge.
-      entry.identity.hostId === identity.hostId &&
       !keyChanges.some(([changed]) => changed === key) &&
       !parallelToAcquirer(entry),
   );
@@ -1266,12 +1272,11 @@ observeHostRegistrations((store, registry, hostId) => {
         return false;
       const capture = identity.registration;
       // Legacy sessions cannot prove which numbered registration they saw.
-      return (
-        !capture ||
-        (capture.store === store &&
-          capture.registry === registry &&
-          !mayServe(entry))
-      );
+      return capture === undefined
+        ? identity.legacyRegistry === registry
+        : capture.store === store &&
+            capture.registry === registry &&
+            !mayServe(entry);
     }),
     "replacement",
   );
@@ -1787,7 +1792,10 @@ export function tryAcquireReadyRemoteSession<
           null,
         )
         .then((result) => {
-          if (entry.superseded && entry.retirement !== "replacement") {
+          if (
+            !mayDeliverReply(entry) ||
+            (entry.superseded && entry.retirement !== "replacement")
+          ) {
             throw new Error("borrowed remote session identity was superseded");
           }
           return result;

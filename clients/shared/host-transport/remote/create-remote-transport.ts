@@ -331,9 +331,11 @@ export function createRemoteHostTransport<
   options: CreateRemoteTransportOptions<RpcRegistry, StreamRegistry>,
 ): RemoteHostTransport<RpcRegistry, StreamRegistry> | null {
   const effectivePqKey = options.hostPqPublicKey;
+  let registry: string;
   let hostStaticPublicKey: Uint8Array;
   let hostStaticPqPublicKey: Uint8Array | null;
   try {
+    registry = hostRegistryUrl(options.authnBaseUrl);
     hostStaticPublicKey = decodeHostPublicKey(options.hostPublicKey);
     hostStaticPqPublicKey =
       effectivePqKey === null ? null : decodeHostPqPublicKey(effectivePqKey);
@@ -352,8 +354,7 @@ export function createRemoteHostTransport<
     registration,
   };
   if (
-    (registration &&
-      registration.registry !== hostRegistryUrl(options.authnBaseUrl)) ||
+    (registration && registration.registry !== registry) ||
     !canAcquireRemoteIdentity(keys)
   )
     return null;
@@ -394,6 +395,7 @@ export function createRemoteHostTransport<
 
   const identity: RemoteSessionIdentity = {
     ...keys,
+    legacyRegistry: registration ? undefined : registry,
     relayAttachUrl: options.relayAttachUrl,
     // Part of the identity, not a per-consumer option: on a cache hit the
     // factory below never runs, so `auth` would otherwise be silently
@@ -557,6 +559,9 @@ export function createRemoteHostTransport<
               ) === null,
           });
           created.notifyBearerRotated();
+          const guard = registration
+            ? Object.assign(() => stillAsked(), { mayPublish: identityCurrent })
+            : stillAsked;
           const adoption =
             options.mintSignal === undefined
               ? options.hostTokens.adopt(
@@ -564,14 +569,14 @@ export function createRemoteHostTransport<
                   options.hostId,
                   outcome.hostToken,
                   attemptEra,
-                  stillAsked,
+                  guard,
                 )
               : options.hostTokens.adoptWithSignal?.(
                   options.userId,
                   options.hostId,
                   outcome.hostToken,
                   attemptEra,
-                  stillAsked,
+                  guard,
                   options.mintSignal,
                 );
           await adoption?.catch(() => undefined);
@@ -769,6 +774,7 @@ export function createRemoteHostTransport<
           hostStaticPqPublicKey,
           grantProvider,
           identityAdmitted,
+          registrationCurrent: registration ? identityCurrent : undefined,
           takeOpenHostToken: (grant) => {
             const opening = openingTokens.get(grant) ?? null;
             openingTokens.delete(grant);

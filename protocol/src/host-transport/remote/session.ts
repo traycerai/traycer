@@ -718,6 +718,8 @@ export interface RemoteSessionOptions<
    * retire the identity mid-dial.
    */
   readonly identityAdmitted?: () => boolean;
+  /** Live registration at native dial and write, including admitted legs. */
+  readonly registrationCurrent?: () => boolean;
   /** Mints a fresh single-use `role:"client"` attach grant per attach + reauth. */
   readonly grantProvider: AttemptGrantProvider;
   /** Supplies the encrypted in-channel identity proof and recovery policy. */
@@ -1585,6 +1587,7 @@ export class RemoteSession<
     | LocalSessionOptions<RpcRegistry, StreamRegistry>;
   /** How this session reaches its peer; fixed for its life. */
   private readonly dial: SessionDial;
+  private readonly registrationCurrent: (() => boolean) | undefined;
   private localPendingAck: {
     readonly generation: number;
     readonly ack: SessionOpenAckPayload;
@@ -2047,6 +2050,8 @@ export class RemoteSession<
       assertXWingPublicKey(hostStaticPqPublicKey);
     }
     this.options = options;
+    this.registrationCurrent =
+      "attachBaseUrl" in options ? options.registrationCurrent : undefined;
     this.dialDemand =
       "poolUrl" in options || "localUrl" in options
         ? undefined
@@ -3732,6 +3737,7 @@ export class RemoteSession<
         grantJws: grant.grant,
         previousLeg: this.replacedLeg,
         resumeClaim: null,
+        registrationCurrent: this.registrationCurrent,
         webSocketFactory: this.options.webSocketFactory,
         handlers: this.socketHandlers((): RelaySocket => relaySocket),
       });
@@ -3942,6 +3948,7 @@ export class RemoteSession<
       grantJws: grant.grant,
       previousLeg: this.replacedLeg,
       resumeClaim: connection.relayClaim,
+      registrationCurrent: this.registrationCurrent,
       webSocketFactory: this.options.webSocketFactory,
       handlers: this.socketHandlers((): RelaySocket => relaySocket),
     });
@@ -9581,8 +9588,8 @@ export class RemoteSession<
     if (!current()) {
       return;
     }
-    // An `open` sealed while its identity was retired is not sent, and its
-    // leg ends withheld; a credential update of an admitted session is.
+    // An unadmitted OPEN still needs dial permission. The relay socket
+    // checks the registration on every write, including admitted updates.
     if (
       sealedBearer !== null &&
       !connection.admitted &&

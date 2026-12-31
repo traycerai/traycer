@@ -183,6 +183,7 @@ export interface RelayResumeClaim {
 }
 
 interface RelayLegOptions {
+  readonly registrationCurrent?: () => boolean;
   readonly priority?: DialPriority;
   readonly attachBaseUrl: string;
   readonly grantJws: string;
@@ -221,6 +222,7 @@ export type RelaySocketOptions =
 
 export class RelaySocket {
   private readonly handlers: RelaySocketHandlers;
+  private readonly registrationCurrent: (() => boolean) | undefined;
   /** A direct leg: the socket's open is the attach, and control frames are dropped. */
   private readonly direct: boolean;
   private readonly local: {
@@ -329,7 +331,16 @@ export class RelaySocket {
       "directUrl" in options || "localUrl" in options
         ? "interactive"
         : (options.priority ?? "interactive");
+    this.registrationCurrent =
+      "registrationCurrent" in options
+        ? options.registrationCurrent
+        : undefined;
+    if (this.registrationCurrent?.() === false)
+      throw new Error("Registration retired");
     const socket = options.webSocketFactory.create(dialUrl, priority);
+    // The gate defers even an immediately available slot until after wiring.
+    if (this.registrationCurrent)
+      socket.setDialAdmission?.(this.registrationCurrent);
     this.socket = socket;
     this.wireSocket(socket);
     // Time queued for a dial slot says nothing about the relay.
@@ -370,6 +381,14 @@ export class RelaySocket {
     return true;
   }
 
+  // Every write, including RESUME and re-auth, crosses this boundary after
+  // any asynchronous work. A close notification may still be pending.
+  private write(socket: StreamWebSocketLike, data: string | Uint8Array): void {
+    if (this.registrationCurrent?.() === false)
+      throw new Error("Registration retired");
+    socket.send(data);
+  }
+
   /** Sends an opaque DATA frame (client leg: raw `[ciphertext]`, no sid). */
   sendData(ciphertext: Uint8Array): boolean {
     const socket = this.socket;
@@ -377,7 +396,7 @@ export class RelaySocket {
       return false;
     }
     try {
-      socket.send(ciphertext);
+      this.write(socket, ciphertext);
       this.noteOutbound();
       return true;
     } catch {
@@ -389,7 +408,7 @@ export class RelaySocket {
     const socket = this.socket;
     if (this.local === null || socket === null || !this.opened) return false;
     try {
-      socket.send(text);
+      this.write(socket, text);
       this.noteOutbound();
       return true;
     } catch {
@@ -567,7 +586,7 @@ export class RelaySocket {
       return false;
     }
     try {
-      socket.send(JSON.stringify(message));
+      this.write(socket, JSON.stringify(message));
       this.noteOutbound();
       return true;
     } catch {
@@ -647,7 +666,7 @@ export class RelaySocket {
       const socket = this.socket;
       if (socket !== null) {
         try {
-          socket.send(SOCKET_KEEPALIVE_PONG);
+          this.write(socket, SOCKET_KEEPALIVE_PONG);
         } catch {
           // ignore
         }
@@ -860,7 +879,7 @@ export class RelaySocket {
       }
       this.lastPingSentAt = now;
       try {
-        if (this.local === null) socket.send(SOCKET_KEEPALIVE_PING);
+        if (this.local === null) this.write(socket, SOCKET_KEEPALIVE_PING);
         else {
           const sent = this.local.sendPing();
           if (sent === null) return;
@@ -905,7 +924,7 @@ export class RelaySocket {
     this.path.retireRun();
     this.lastPingSentAt = Date.now();
     try {
-      if (this.local === null) socket.send(SOCKET_KEEPALIVE_PING);
+      if (this.local === null) this.write(socket, SOCKET_KEEPALIVE_PING);
       else {
         const sent = this.local.sendPing();
         if (sent === false) throw new Error("local ping not sent");
