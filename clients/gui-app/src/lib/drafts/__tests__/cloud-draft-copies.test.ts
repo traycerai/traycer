@@ -1219,33 +1219,42 @@ describe("text that must not be lost", () => {
     expect(draftOf("d1").content).toEqual(doc("typed"));
   });
 
-  it("leaves in the cloud a text another tab took and this one writes over", async () => {
-    const cloud = await saved("v1");
-    const copy = onlyCopy();
-    // Another tab took the cloud's v2; this one still shows v1.
-    const row = landingDraftRowKey(landingDraftKey(USER), "d1", false);
-    window.localStorage.setItem(
-      row,
-      (window.localStorage.getItem(row) ?? "").replace('"v1"', '"v2"'),
-    );
-    writeCloudDraftCopy(USER, {
-      ...copy,
-      savedVersion: cloudCopyVersion({
-        content: doc("v2"),
-        settings: draftOf("d1").settings,
-      }),
-    });
-    cloud.put(copy.copyId, "v2", copy.savedAt ?? 0);
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2);
+  it.each(["typing", "storage event"])(
+    "leaves in the cloud a text another tab took and this one writes over on %s",
+    async (cause) => {
+      const cloud = await saved("v1");
+      const copy = onlyCopy();
+      const row = landingDraftRowKey(landingDraftKey(USER), "d1", false);
+      const other = (window.localStorage.getItem(row) ?? "").replace(
+        '"v1"',
+        '"v2"',
+      );
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 2);
+      // Simultaneous writes can leave the older tab's row in storage last.
+      if (cause === "storage event") type("d1", "later");
+      window.localStorage.setItem(row, other);
+      writeCloudDraftCopy(USER, {
+        ...copy,
+        savedVersion: cloudCopyVersion({
+          content: doc("v2"),
+          settings: draftOf("d1").settings,
+        }),
+      });
+      cloud.put(copy.copyId, "v2", copy.savedAt ?? 0);
+      if (cause === "typing") type("d1", "later");
+      else
+        window.dispatchEvent(
+          new StorageEvent("storage", { key: row, newValue: other }),
+        );
+      await sync(cloud);
 
-    type("d1", "later");
-    await sync(cloud);
-
-    expect(onlyCopy().copyId).not.toBe(copy.copyId);
-    expect(
-      cloud.sent("save").filter((save) => save.draftId === copy.copyId),
-    ).toHaveLength(1);
-  });
+      expect(window.localStorage.getItem(row)).toContain('"later"');
+      expect(onlyCopy().copyId).not.toBe(copy.copyId);
+      expect(
+        cloud.sent("save").filter((save) => save.draftId === copy.copyId),
+      ).toHaveLength(1);
+    },
+  );
 
   it.each<[string, (cloud: FakeCloud) => void, number]>([
     [

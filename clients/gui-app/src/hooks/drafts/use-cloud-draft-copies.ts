@@ -111,7 +111,7 @@ function repeating(
   let timer: number | null = null;
   let firstAskedAt: number | null = null;
   let running = false;
-  let again = false;
+  let again: "soon" | "now" | null = null;
   let stopped = false;
   let failures = 0;
 
@@ -124,7 +124,7 @@ function repeating(
     timer = null;
     if (stopped) return;
     if (running) {
-      again = true;
+      again = "now";
       return;
     }
     firstAskedAt = null;
@@ -144,17 +144,19 @@ function repeating(
           return;
         }
         failures = result === "retry" ? failures + 1 : 0;
-        if (failures > 0)
+        const next = again;
+        again = null;
+        if (next === "now") run();
+        else if (failures > 0)
           runIn(
             Math.min(retryBackoffMs * 2 ** (failures - 1), maxRetryBackoffMs),
           );
-        else if (again) soon();
-        again = false;
+        else if (next === "soon") soon();
       });
   };
   const soon = (): void => {
     if (running) {
-      again = true;
+      again ??= "soon";
       return;
     }
     const now = Date.now();
@@ -186,6 +188,29 @@ export function CloudDraftCopiesMount() {
     : null;
 }
 
+/** The page can hide before the due check has even mounted the cloud client. */
+function pageBackup() {
+  let saving: Repeating | null = null;
+  let pending = false;
+  return {
+    connect: (pass: Repeating | null) => {
+      saving = pass;
+      if (pass === null) return;
+      if (pending) {
+        pending = false;
+        pass.now();
+      } else pass.soon();
+    },
+    flush(checking: Repeating) {
+      if (saving !== null) saving.now();
+      else {
+        pending = true;
+        checking.now();
+      }
+    },
+  };
+}
+
 function CloudDraftCopies({ viewer }: { readonly viewer: string }) {
   const servedByCloud = useServedByCloud();
   const [unserved, setUnserved] = useState(false);
@@ -210,6 +235,7 @@ function CloudDraftCopies({ viewer }: { readonly viewer: string }) {
     return () => document.removeEventListener("visibilitychange", onShown);
   }, []);
   const [due, setDue] = useState(false);
+  const [backup] = useState(pageBackup);
   useEffect(() => {
     const checking = repeating(
       () => {
@@ -220,11 +246,27 @@ function CloudDraftCopies({ viewer }: { readonly viewer: string }) {
     );
     checking.soon();
     const unsubscribe = subscribeDraftsToCopy(checking.soon);
+    const flush = (): void => {
+      try {
+        draftRuntimeRegistry.flushAll();
+      } finally {
+        backup.flush(checking);
+      }
+    };
+    const onHide = (): void => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("blur", flush);
+    window.addEventListener("pagehide", flush);
     return () => {
       checking.stop();
       unsubscribe();
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("blur", flush);
+      window.removeEventListener("pagehide", flush);
     };
-  }, [viewer]);
+  }, [viewer, backup]);
   const onListed = useCallback(() => setListedRound(round), [round]);
   const onUnserved = useCallback(() => setUnserved(true), []);
   // The connection to the cloud is kept only while there is work for it.
@@ -232,12 +274,14 @@ function CloudDraftCopies({ viewer }: { readonly viewer: string }) {
     return null;
   return createElement(ConnectedCloudDraftCopies, {
     key: round,
+    connect: backup.connect,
     onListed,
     onUnserved,
   });
 }
 
 function ConnectedCloudDraftCopies(props: {
+  readonly connect: (pass: Repeating | null) => void;
   readonly onListed: () => void;
   readonly onUnserved: () => void;
 }): null {
@@ -270,7 +314,7 @@ function ConnectedCloudDraftCopies(props: {
       };
     };
   }, [client, viewer, refreshScope]);
-  const { onListed, onUnserved } = props;
+  const { onListed, onUnserved, connect } = props;
 
   useEffect(() => {
     if (peerNow === null) return;
@@ -278,29 +322,14 @@ function ConnectedCloudDraftCopies(props: {
       () => syncCloudDraftCopies(peerNow(), noComputerTakes),
       onUnserved,
     );
-    const flush = (): void => {
-      try {
-        draftRuntimeRegistry.flushAll();
-      } finally {
-        saving.now();
-      }
-    };
-    const onHide = (): void => {
-      if (document.visibilityState === "hidden") flush();
-    };
     const unsubscribe = subscribeDraftsToCopy(saving.soon);
-    document.addEventListener("visibilitychange", onHide);
-    window.addEventListener("blur", flush);
-    window.addEventListener("pagehide", flush);
-    saving.soon();
+    connect(saving);
     return () => {
+      connect(null);
       saving.stop();
       unsubscribe();
-      document.removeEventListener("visibilitychange", onHide);
-      window.removeEventListener("blur", flush);
-      window.removeEventListener("pagehide", flush);
     };
-  }, [peerNow, onUnserved]);
+  }, [peerNow, onUnserved, connect]);
 
   const { settled, chats } = directory;
   useEffect(() => {

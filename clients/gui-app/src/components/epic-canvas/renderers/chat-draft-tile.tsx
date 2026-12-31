@@ -726,6 +726,16 @@ interface AdoptChatInput {
   readonly sessionHostId: string | null;
 }
 
+function canFollowSendingTab(current: ChatDraft): boolean {
+  return (
+    isWebApp() &&
+    sentBoxText(current.id) === null &&
+    awaitsHandOver(current) &&
+    // An upload needs the draft's tab.
+    !containsFileAttachments(current.later ?? EMPTY_BOX)
+  );
+}
+
 /**
  * Turns the draft's tabs into its chat and gives the chat's box what was typed
  * after Send. All of it happens in the step that removes the draft, so nothing
@@ -735,16 +745,6 @@ interface AdoptChatInput {
 async function adoptChat(input: AdoptChatInput): Promise<void> {
   const { draft, chatId } = input;
   if (!hasDraftTile(draft)) return;
-  if (
-    isWebApp() &&
-    sentBoxText(draft.id) === null &&
-    // Its upload needs the draft's tab.
-    !containsFileAttachments(draft.later ?? EMPTY_BOX)
-  ) {
-    openChatInDraftTabs(input);
-    await finishSentDraft(draft);
-    return;
-  }
   const step = { adopted: false };
   const remaining = await changeChatDraft(draft, (current) => {
     if (
@@ -753,6 +753,12 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
       useAuthStore.getState().profile?.userId !== draft.userId
     )
       return current;
+    // Unmounting the box may have saved an unsent edit since render.
+    if (canFollowSendingTab(current)) {
+      openChatInDraftTabs(input);
+      step.adopted = true;
+      return current;
+    }
     const later = textToHandOver(current);
     if (
       current.issue === null &&

@@ -818,6 +818,33 @@ describe("ChatDraftTile after Send", () => {
     return { ...rig, creates };
   }
 
+  it("keeps the edit visible when another tab sends just before the box saves", async () => {
+    const { draft, tabId } = await sharedBox();
+    const sender = await otherTab();
+    chatArrives(draft.chatId);
+    type(doc("review only after approval"));
+    await act(async () => {
+      await sender.drafts.changeChatDraft(draft, (current) => ({
+        ...current,
+        destination: current.chatId,
+      }));
+      await untilClockless(
+        () =>
+          useChatDrafts.getState().get(draft.id)?.destination === draft.chatId,
+      );
+    });
+    await act(async () => {
+      await changeChatDraft(draft, (current) => current);
+    });
+    expect(tilesOf(tabId)).toEqual([
+      expect.objectContaining({ type: "chat-draft", id: draft.id }),
+    ]);
+    expect(screen.getByText("Retry moving edit")).toBeDefined();
+    expect(
+      (await sender.drafts.readChatDraft(USER, draft.id))?.content,
+    ).toEqual(doc("review only after approval"));
+  });
+
   /** Types a letter every 30 ms, and answers each text there was. */
   async function typeWithoutPause(letters: number): Promise<readonly string[]> {
     const texts: string[] = [];

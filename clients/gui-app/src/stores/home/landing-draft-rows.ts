@@ -316,6 +316,8 @@ export class LandingDraftRows {
       isNewer(stored, { text: seen.stored, row: { ...seen.row } })
     )
       return { kind: "row", ...stored };
+    if (JSON.stringify(stored.row.content) !== JSON.stringify(seen.row.content))
+      this.onOverwrite(stored.row);
     writeEntry(name, id, seen.row.intro !== undefined, seen.stored);
     return { kind: "none" };
   }

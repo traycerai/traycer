@@ -154,6 +154,22 @@ describe("<CloudDraftCopiesMount />", () => {
     expect(sync).toHaveBeenCalledTimes(1);
   });
 
+  it("flushes after the active pass on pagehide even if another edit follows", async () => {
+    await mounted();
+    const pass = Promise.withResolvers<"done">();
+    sync.mockReturnValueOnce(pass.promise);
+    type();
+    await advance(500);
+    expect(sync).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event("pagehide"));
+    type();
+    pass.resolve("done");
+    await advance(0);
+    expect(sync).toHaveBeenCalledTimes(2);
+    await advance(500);
+    expect(sync).toHaveBeenCalledTimes(2);
+  });
+
   it("restores nothing until the listing has settled, then the listed chats once", async () => {
     const chats = [{ listed: "chat" }];
     cloud.directory = { settled: false, chats };
@@ -293,34 +309,44 @@ describe("<CloudDraftCopiesMount />", () => {
   );
 
   it.each([
-    ["something is due", true],
-    ["nothing is due", false],
-  ])("connects while a computer serves only when %s", async (_name, due) => {
-    const authority = mountTestSelectionAuthority({
-      hosts: [
-        {
-          hostId: "host-1",
-          kind: "remote",
-          teamOwned: false,
-          route: "relay",
-        },
-      ],
-    });
-    await mounted();
-    act(() => {
-      authority.connectComputer("host-1");
-    });
-    await advance(5_000);
-    sync.mockClear();
+    { due: true, hide: false },
+    { due: false, hide: false },
+    { due: true, hide: true },
+  ])(
+    "connects only for due copies while a computer serves (due $due, hide $hide)",
+    async ({ hide, due }) => {
+      const authority = mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: "host-1",
+            kind: "remote",
+            teamOwned: false,
+            route: "relay",
+          },
+        ],
+      });
+      await mounted();
+      act(() => {
+        authority.connectComputer("host-1");
+      });
+      await advance(5_000);
+      sync.mockClear();
 
-    cloud.due = due;
-    type();
-    // The first finds it due; the connection it mounts then saves.
-    await advance(5_000);
-    await advance(5_000);
+      cloud.due = due;
+      type();
+      if (hide) {
+        act(() => {
+          window.dispatchEvent(new Event("pagehide"));
+        });
+      } else {
+        // The first finds it due; the connection it mounts then saves.
+        await advance(5_000);
+        await advance(5_000);
+      }
 
-    expect(sync.mock.calls.length > 0).toBe(due);
-  });
+      expect(sync.mock.calls.length > 0).toBe(due);
+    },
+  );
 
   it("lets nothing that answers after a sign-out count", async () => {
     await mounted();
