@@ -230,11 +230,12 @@ export function formatCreditAmount(
 }
 
 const PRICE_PATTERN =
-  /\p{Sc}\s*\d|\d\s*(?:\p{Sc}|(?:usd|eur|gbp|inr|dollars?|euros?)\b)|\b(?:usd|eur|gbp|inr)\s*\d/iu;
+  /\p{Sc}|\d\s*(?:usd|eur|gbp|inr|dollars?|euros?)\b|\b(?:usd|eur|gbp|inr)\s*\d/iu;
 
 /**
- * An offer's name or description as this app may show it: null for one that
- * names a price in the installed app, which shows none (`formatCreditsPlain`).
+ * An offer's name or description as this app may show it: null for one with a
+ * price or a currency sign in the installed app, which shows neither
+ * (`formatCreditsPlain`).
  */
 export function offerWords(
   words: string | null,

@@ -835,14 +835,19 @@ describe("CreditsSettingsPanel claiming offers", () => {
     },
   );
 
-  it.each([true, false])(
-    "handles prices in offer details and both kinds of offer row (installed mobile: %s)",
-    (mobile) => {
+  it.each(
+    [true, false].flatMap((mobile) => [
+      { mobile, title: "$10 launch credit", description: "Get $10 today" },
+      { mobile, title: "$.50 launch credit", description: "Save $$$" },
+    ]),
+  )(
+    "handles $title in the balance and both offer rows (installed mobile: $mobile)",
+    ({ mobile, title, description }) => {
       setMobileApp(mobile);
       const priced = claimed(
         listed({
-          name: "$10 launch credit",
-          description: "Get $10 today",
+          name: title,
+          description,
           grantCredits: 10,
         }),
       );
@@ -869,9 +874,9 @@ describe("CreditsSettingsPanel claiming offers", () => {
       ).toEqual(["Claim", "Claimed"]);
       expect(detail).toContain(mobile ? "offer, ends in" : priced.name);
       if (mobile) {
-        expect(document.body.textContent).not.toMatch(/\$|10 launch/);
+        expect(document.body.textContent).not.toMatch(/\$|launch credit|Save /);
       } else {
-        expect(screen.getAllByText("Get $10 today")).toHaveLength(2);
+        expect(screen.getAllByText(description)).toHaveLength(2);
       }
     },
   );
