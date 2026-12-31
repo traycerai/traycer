@@ -293,15 +293,15 @@ export interface SandboxSummary {
   readonly createdBy: SandboxMember | null;
   /**
    * The member paying for the current wake and its resting storage on a team
-   * sandbox; `null` on a personal sandbox (its owner pays), before any wake,
-   * and from a server before it.
+   * sandbox; `null` before any wake and from a server before it. A person's
+   * own sandbox has no such member: {@link SandboxSummary.payerTeamId} says
+   * who pays for it.
    */
   readonly wakePayer: SandboxMember | null;
   /**
-   * The team whose credit pays for a personal sandbox, named when it was
-   * created and changed since only by its owner. `null` when its owner pays
-   * and on a team's sandbox, which its team pays for; absent from a server
-   * before the field.
+   * The team that pays for a person's own sandbox now, which its owner can
+   * change after the create. `null` when the owner pays, and on a team's
+   * sandbox, which its team pays for; absent from a server before the field.
    */
   readonly payerTeamId?: string | null;
   /**
