@@ -124,7 +124,7 @@ function reportNoRoom(options: ExternalToast): void {
     {
       ...options,
       description:
-        "What you typed may be lost if you close this page. Copy what you need, then use Clear local app state in Settings.",
+        "What you typed may be lost if you close this page. Copy what you need, then use Clear local app state in Settings. It deletes all drafts and settings kept in this browser.",
     },
     {
       title: "This browser is out of room",
