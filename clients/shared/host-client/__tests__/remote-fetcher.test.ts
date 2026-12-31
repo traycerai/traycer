@@ -136,6 +136,246 @@ describe("ordered directory delivery", () => {
   }
   const reply = (...hosts: HostListItem[]) => jsonResponse(200, { hosts });
 
+  describe("membership across callers", () => {
+    function population() {
+      const { authority, info, current, access } = reader();
+      const source = { ...authority, coverage: "coherent" as const };
+      const send = vi
+        .fn<typeof fetch>()
+        .mockRejectedValue(new Error("offline"));
+      vi.stubGlobal("fetch", send);
+      function caller(live: boolean) {
+        const identity = {};
+        const interested = vi.fn(() => true);
+        const views: DirectoryView[] = [];
+        function issue() {
+          const response = Promise.withResolvers<Response>();
+          send.mockReturnValueOnce(response.promise);
+          const result = fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+            authority: source,
+            caller: identity,
+            current,
+            info,
+            ...(live
+              ? {
+                  live: {
+                    current: interested,
+                    bearer: () => "jwt",
+                    changed: (view: DirectoryView) => {
+                      views.push(view);
+                    },
+                  },
+                }
+              : {}),
+          });
+          return {
+            answer(...hosts: HostListItem[]) {
+              response.resolve(reply(...hosts));
+              return result;
+            },
+            fail() {
+              response.reject(new Error("offline"));
+              return result;
+            },
+          };
+        }
+        return { issue, interested, views };
+      }
+      return { caller, access, send };
+    }
+
+    const x = row("7");
+    const y = { ...x, hostId: "other" };
+    const team: HostListItem = {
+      ...x,
+      owner: { kind: "team", id: "t", name: "Team" },
+    };
+    function expectFleet(
+      result: DirectoryResult | undefined,
+      hosts: HostListItem[],
+    ) {
+      expect(result?.kind).toBe("complete");
+      if (result?.kind === "complete")
+        expect(result.enumerate()).toEqual(hosts);
+    }
+
+    describe.each([false, true])("swapped IDs %s", (swap) => {
+      it.each(["live", "action"])(
+        "enumerates after a different %s caller proves removal",
+        async (mode) => {
+          const { caller } = population();
+          const polling = caller(true);
+          const other = caller(mode === "live");
+          const gone = swap ? y : x;
+          const kept = swap ? x : y;
+          await polling.issue().answer(x, y);
+          const saved = polling.views.at(-1);
+          if (mode === "live") await other.issue().answer(x, y);
+          const removal = await other.issue().answer(kept);
+          expect(decision(removal, gone.hostId).kind).toBe("absent");
+          expect(saved?.lookup(gone.hostId).kind).toBe("withdrawn");
+          const own = await polling.issue().answer(kept);
+          expectFleet(own, [kept]);
+          const view = polling.views.at(-1);
+          expectFleet(view, [kept]);
+          expect(view?.lookup(gone.hostId).kind).toBe("absent");
+          expect(saved?.lookup(gone.hostId).kind).toBe("withdrawn");
+        },
+      );
+    });
+
+    describe.each(["outstanding", "failed"])("own earlier poll %s", (phase) => {
+      it.each([
+        { name: "both computers", rows: [x, y] },
+        { name: "one removal", rows: [y] },
+        { name: "empty account", rows: [] },
+      ])("settles $name without a competing read", async ({ rows }) => {
+        const { caller, send } = population();
+        const polling = caller(true);
+        await polling.issue().answer(x, y);
+        const old = polling.issue();
+        if (phase === "failed") expect((await old.fail()).kind).toBe("failed");
+        const result = await polling.issue().answer(...rows);
+        if (phase === "outstanding")
+          expect((await old.fail()).kind).toBe("discarded");
+        expectFleet(result, rows);
+        expectFleet(polling.views.at(-1), rows);
+        if (rows.length < 2)
+          expect(decision(result, x.hostId).kind).toBe("absent");
+        expect(send).toHaveBeenCalledTimes(3);
+      });
+    });
+
+    it("keeps a contested omission out of the receipt without removing a current admission", async () => {
+      const { caller, send } = population();
+      const polling = caller(true);
+      await polling.issue().answer(x, y);
+      const older = caller(false).issue();
+      const newer = polling.issue();
+      const admitted = await older.answer(x, y);
+      const omitted = await newer.answer(y);
+      expect(decision(omitted, x.hostId).kind).toBe("withheld");
+      expect(decision(admitted, x.hostId).kind).toBe("present");
+      expect(polling.views.at(-1)?.lookup(x.hostId).kind).toBe("present");
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(decision(await polling.issue().answer(y), x.hostId).kind).toBe(
+        "absent",
+      );
+    });
+
+    it("refuses an offer excluded while its writer was waiting", async () => {
+      const { caller } = population();
+      const polling = caller(true);
+      await polling.issue().answer(x, y);
+      const older = caller(false).issue();
+      const other = caller(false).issue();
+      const entered = Promise.withResolvers<void>();
+      const unlock = Promise.withResolvers<void>();
+      const settle = memoryRegistrations.settle.bind(memoryRegistrations);
+      const writer = vi
+        .spyOn(memoryRegistrations, "settle")
+        .mockImplementationOnce(async (...args) => {
+          entered.resolve();
+          await unlock.promise;
+          return settle(...args);
+        });
+      try {
+        const pending = older.answer(row("19"), y);
+        await entered.promise;
+        await other.answer(y);
+        const correction = polling.issue();
+        unlock.resolve();
+        const blocked = await pending;
+        const accepted = memoryRegistrations.get(registry, x.hostId)?.accepted;
+        const checked = await correction.answer(row("10"), y);
+        expect(decision(blocked, x.hostId)).toMatchObject({
+          kind: "withheld",
+          reason: "excluded",
+        });
+        expect(accepted?.registrationRevision).toBe("7");
+        expect(decision(checked, x.hostId)).toMatchObject({
+          kind: "present",
+          row: row("10"),
+        });
+      } finally {
+        unlock.resolve();
+        writer.mockRestore();
+      }
+    });
+
+    it("reserves a disputed owner again after a failed check", async () => {
+      const { caller } = population();
+      const polling = caller(true);
+      await polling.issue().answer(x, y);
+      const old = caller(false).issue();
+      const dispute = await caller(false).issue().answer(team, y);
+      expect(decision(dispute, x.hostId)).toMatchObject({
+        kind: "withheld",
+        reason: "disputed",
+      });
+      expect((await caller(false).issue().fail()).kind).toBe("failed");
+      const next = polling.issue();
+      const rival = await caller(false).issue().answer(x, y);
+      const resolved = await next.answer(team, y);
+      await old.fail();
+      expect(decision(rival, x.hostId)).toMatchObject({
+        kind: "withheld",
+        reason: "excluded",
+      });
+      expect(decision(resolved, x.hostId)).toMatchObject({
+        kind: "present",
+        row: team,
+      });
+    });
+
+    it("cannot revive a handle or enumeration after observed loss and identical return", async () => {
+      const { caller, access } = population();
+      const polling = caller(true);
+      const original = await polling.issue().answer(x, y);
+      const before = decision(original, x.hostId);
+      if (before.kind !== "present" || original.kind !== "complete")
+        throw new Error("Missing original admission");
+      access.mockImplementation((id) => id !== x.hostId);
+      expect(original.lookup(x.hostId).kind).toBe("withdrawn");
+      access.mockReturnValue(true);
+      const fresh = await polling.issue().answer(x, y);
+      expectFleet(fresh, [x, y]);
+      expect(before.access()).toBe(false);
+      expect(original.enumerate()).toBeNull();
+    });
+
+    it("cannot certify an empty fleet during an independent unfinished read", async () => {
+      const { caller } = population();
+      const old = caller(false).issue();
+      const polling = caller(true);
+      const empty = await polling.issue().answer();
+      await old.fail();
+      expect(empty.kind).toBe("partial");
+      expect(polling.views.at(-1)?.kind).toBe("partial");
+    });
+
+    it("ignores a superseded higher hint for a different owner", async () => {
+      const { caller, send } = population();
+      const polling = caller(true);
+      await polling.issue().answer(x, y);
+      const old = polling.issue();
+      const next = polling.issue();
+      expect(
+        (await old.answer({ ...row("19"), owner: team.owner }, y)).kind,
+      ).toBe("discarded");
+      expect(decision(await next.answer(x, y), x.hostId).kind).toBe("present");
+      expect(send).toHaveBeenCalledTimes(3);
+    });
+
+    it("stops the listener without cancelling its foreground receipt", async () => {
+      const polling = population().caller(true);
+      const action = polling.issue();
+      polling.interested.mockReturnValue(false);
+      expectFleet(await action.answer(x), [x]);
+      expect(polling.views).toEqual([]);
+    });
+  });
+
   it("drops a removed offer at the writer while retaining its independently authorized neighbour", async () => {
     const { authority, info, current } = reader();
     const source = { ...authority, coverage: "coherent" as const };
