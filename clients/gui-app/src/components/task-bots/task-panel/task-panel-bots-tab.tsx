@@ -1,6 +1,6 @@
-import { workerListed } from "./worker-index";
+import { workerListed, workerUrgency } from "./worker-index";
 import {
-  WorkerStatusContext,
+  KeptRootsContext,
   PanelWorkersContext,
   type PanelWorkers,
 } from "./panel-worker-context";
@@ -453,15 +453,10 @@ function BotsListContent(
   },
 ) {
   const { removed, showArchived, pending, ...list } = props;
-  const kept = use(WorkerStatusContext)?.order.keptRoots;
+  const kept = use(KeptRootsContext);
   const archived = useMemo(() => {
     if (showArchived || !kept) return removed;
-    return removed
-      .filter((bot) => kept.has(bot.chat.id))
-      .map((bot) => ({
-        chat: bot.chat,
-        threads: bot.threads.filter((thread) => kept.has(thread.id)),
-      }));
+    return removed.filter((bot) => kept.has(bot.chat.id));
   }, [removed, kept, showArchived]);
   const rows = (
     <TaskBotsList {...list} archived={archived} showArchived={showArchived} />
@@ -1092,6 +1087,10 @@ const rowsWithDropLines = new WeakMap<
     readonly section: ReadonlyArray<PanelVirtualRow>;
   }
 >();
+const archivedBlocks = new WeakMap<
+  ArchivedTaskBot,
+  { readonly inputs: readonly unknown[]; readonly section: ArchivedSection }
+>();
 const archivedSections = new WeakMap<
   ReadonlyArray<ArchivedTaskBot>,
   { readonly inputs: readonly unknown[]; readonly section: ArchivedSection }
@@ -1511,7 +1510,8 @@ function appendOutline(block: OutlineBlock) {
     if (line.kind === "worker") {
       const { chat } = line.worker;
       const archived =
-        line.worker.archived && !projection.order.states.has(chat.id);
+        line.worker.archived &&
+        workerUrgency(line.worker, projection.order.states) === undefined;
       const rowKey = `worker:${chat.id}`;
       parents.set(chat.id, rowKey);
       const arrow = folds.get(chat.id);
@@ -1638,25 +1638,64 @@ function drawnAt<T extends ThreadLine>(row: T, levels: number): T {
   };
 }
 
+interface ArchivedInput extends RowPlace {
+  readonly workers: PanelWorkers | null;
+  readonly levels: number;
+}
+
+function archivedBotBlock(
+  bot: ArchivedTaskBot,
+  input: ArchivedInput,
+): ArchivedSection {
+  const rows: PanelVirtualRow[] = [];
+  const focusChats = new Map<string, TaskChatRow>();
+  const projection = input.workers?.blocks.get(bot.chat.id);
+  if (projection && bot.chat.ownedByViewer) {
+    appendOutline({
+      ...input,
+      rows,
+      focusChats,
+      bot: bot.chat,
+      projection,
+      archivedThreads: projection.showArchived
+        ? bot.threads
+        : bot.threads.filter((thread) =>
+            projection.order.keptRoots.has(thread.id),
+          ),
+      live: null,
+    });
+  } else {
+    rows.push({
+      key: `archived:${bot.chat.id}`,
+      nodeId: null,
+      estimate: 48,
+      content: (
+        <ArchivedBotRow
+          epicId={input.epicId}
+          sessionHostId={input.sessionHostId}
+          bot={bot}
+        />
+      ),
+    });
+    pushArchivedThreads({ rows, focusChats }, input, {
+      bot: bot.chat,
+      threads: bot.threads,
+      afterLiveBot: false,
+    });
+  }
+  return { rows, focusChats };
+}
+
 /** The Archived group: its heading, and each removed bot with its threads. */
 function archivedBotSection(
-  input: RowPlace & {
-    workers: PanelWorkers | null;
-    levels: number;
-    readonly archived: ReadonlyArray<ArchivedTaskBot>;
-  },
+  input: ArchivedInput & { readonly archived: ReadonlyArray<ArchivedTaskBot> },
 ): ArchivedSection {
   const { archived } = input;
+  const place = [input.epicId, input.tabId, input.sessionHostId, input.levels];
   return sharedSection(
     archivedSections,
     archived,
-    [
-      input.epicId,
-      input.tabId,
-      input.sessionHostId,
-      input.workers,
-      input.levels,
-    ],
+    [...place, input.workers],
     (): ArchivedSection => {
       const section = {
         rows: [] as PanelVirtualRow[],
@@ -1683,35 +1722,15 @@ function archivedBotSection(
           content: <PanelEmpty text="No archived bots." action={null} />,
         });
       for (const bot of archived) {
-        const projection = input.workers?.blocks.get(bot.chat.id);
-        if (projection && bot.chat.ownedByViewer) {
-          appendOutline({
-            ...input,
-            ...section,
-            bot: bot.chat,
-            projection,
-            archivedThreads: bot.threads,
-            live: null,
-          });
-          continue;
-        }
-        section.rows.push({
-          key: `archived:${bot.chat.id}`,
-          nodeId: null,
-          estimate: 48,
-          content: (
-            <ArchivedBotRow
-              epicId={input.epicId}
-              sessionHostId={input.sessionHostId}
-              bot={bot}
-            />
-          ),
-        });
-        pushArchivedThreads(section, input, {
-          bot: bot.chat,
-          threads: bot.threads,
-          afterLiveBot: false,
-        });
+        const block = sharedSection(
+          archivedBlocks,
+          bot,
+          [...place, input.workers?.blocks.get(bot.chat.id)?.key],
+          () => archivedBotBlock(bot, input),
+        );
+        section.rows.push(...block.rows);
+        for (const [key, chat] of block.focusChats)
+          section.focusChats.set(key, chat);
       }
       return section;
     },
@@ -2660,8 +2679,7 @@ function ThreadRowStateMarks(props: {
           failed={full ? thread.failed : false}
           asking={full ? thread.needsYou !== null : false}
           working={
-            props.movingLabel !== null ||
-            (full && thread.activity === "working")
+            props.movingLabel !== null || (full && thread.activity !== "idle")
           }
         />
       ) : null}
@@ -3140,7 +3158,7 @@ function TaskBotRowLine(props: {
         fold={props.fold}
         failed={!locked && drawn.failed}
         asking={!locked && drawn.needsYou !== null}
-        working={!locked && drawn.activity === "working"}
+        working={!locked && drawn.activity !== "idle"}
       />
     </div>
   );

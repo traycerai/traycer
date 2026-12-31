@@ -49,6 +49,7 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import * as outlines from "../worker-outline";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import {
   setGivenPlaces,
@@ -3989,6 +3990,69 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       }
     },
   );
+
+  it.each(["thread", "bot"])(
+    "counts a background child once under a closed %s that already shows Waiting",
+    async (kind) => {
+      mountBotsList(SEED);
+      act(() =>
+        useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+      );
+      const isBot = kind === "bot";
+      const title = isBot ? "Bot botA" : "Thread th1";
+      const row = isBot
+        ? botRow("botA")
+        : screen.getByTestId("task-panel-thread-row").parentElement;
+      if (!row) throw new Error("thread row has no line container");
+      const hide = within(row).queryByRole("button", {
+        name: `Hide workers of ${title}`,
+      });
+      if (hide) await userEvent.setup().click(hide);
+      setBackground([isBot ? "w1" : "w3"]);
+      expect(
+        within(row).getByRole("button", {
+          name: `Show workers of ${title}`,
+          description: exactDescription("1 working"),
+        }),
+      ).toBeTruthy();
+      if (isBot)
+        expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
+          "Waiting",
+        );
+      else expect(within(row).getByTestId("thread-waiting-glyph")).toBeTruthy();
+      expect(drawn(row, ".working-dots")).toHaveLength(0);
+    },
+  );
+
+  it("reuses the open archived block through live worker counts and unrelated ordering changes", () => {
+    const outline = vi.spyOn(outlines, "workerOutline");
+    onTestFinished(() => {
+      outline.mockRestore();
+    });
+    mountBotsList([
+      bot("botA", 900),
+      worker("live", "botA", 800),
+      archived(bot("removed", 700)),
+      worker("nested", "removed", 600),
+    ]);
+    setShowArchived(true);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    expect(workerRowById("nested")).toBeTruthy();
+    const visits = () =>
+      outline.mock.calls.filter(([id]) => id === "removed").length;
+    const projected = visits();
+    expect(projected).toBeGreaterThan(0);
+    setWorking(["live"]);
+    expect(drawn(workerRowContainer("live"), ".working-dots")).toHaveLength(1);
+    expect(visits()).toBe(projected);
+    act(() => askApprovalOf(["live"]));
+    expect(
+      within(workerRowContainer("live")).getByTestId("thread-needs-you-glyph"),
+    ).toBeTruthy();
+    expect(visits()).toBe(projected);
+  });
 
   it("orders a closed row's worker summary and avoids a duplicate working mark", async () => {
     botsListState.unreadFailures = new Set(["failed-worker"]);

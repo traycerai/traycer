@@ -32,4 +32,7 @@ export interface WorkerStatus {
   readonly failures: ReadonlyMap<string, boolean>;
   readonly order: WorkerOrder;
 }
+export const KeptRootsContext = createContext<WorkerOrder["keptRoots"] | null>(
+  null,
+);
 export const WorkerStatusContext = createContext<WorkerStatus | null>(null);

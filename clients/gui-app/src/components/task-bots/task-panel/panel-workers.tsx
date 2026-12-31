@@ -1,3 +1,4 @@
+import type { WorkerCounts } from "./worker-branches";
 import "./worker-touch-targets.css";
 import { useWorkerIndex } from "./use-worker-index";
 import { WorkerRowBody } from "../bots-depth/bots-depth-worker-row";
@@ -52,7 +53,6 @@ import {
   workerCounts,
   workerListed,
   type PanelWorker,
-  type WorkerCounts,
 } from "./worker-index";
 import {
   heldWorkers,
@@ -68,6 +68,7 @@ import {
 } from "@/stores/task-bots/worker-pages";
 import {
   WorkerStatusContext,
+  KeptRootsContext,
   type WorkerStatus,
   PanelScrollContext,
   PanelWorkersContext,
@@ -115,7 +116,11 @@ export function WorkerStatusProvider(props: {
     setLast(current);
   }
   return (
-    <WorkerStatusContext value={current}>{props.children}</WorkerStatusContext>
+    <WorkerStatusContext value={current}>
+      <KeptRootsContext value={current.order.keptRoots}>
+        {props.children}
+      </KeptRootsContext>
+    </WorkerStatusContext>
   );
 }
 
@@ -170,7 +175,7 @@ function useBlocks(input: BlockInput, tabId: string) {
   } | null>(null);
   const dirty = changedBots(input, cache?.input);
   if (cache && cache.pages === byBot && sameOutline(cache.input, input, dirty))
-    return cache.blocks;
+    return cache;
   const blocks = new Map<string, WorkerBlock>();
   for (const [botId, rows] of input.index.blocks) {
     const previous = cache?.blocks.get(botId);
@@ -188,8 +193,9 @@ function useBlocks(input: BlockInput, tabId: string) {
       key: reusable ? previous.key : {},
     });
   }
-  setCache({ input, pages: byBot, blocks });
-  return blocks;
+  const next = { input, pages: byBot, blocks };
+  setCache(next);
+  return next;
 }
 
 const EMPTY_PATH = new Map<string, PanelWorker>();
@@ -231,7 +237,7 @@ export function PanelWorkerProvider(props: {
     () => ({ index, order, held: heldPath, showArchived }),
     [index, order, heldPath, showArchived],
   );
-  const blocks = useBlocks(input, tabId);
+  const outline = useBlocks(input, tabId);
   const [status] = useState(() => createStore<WorkerStatus>(() => current));
   useLayoutEffect(() => status.setState(current, true), [current, status]);
   const openTile = useOpenWorkerTile(epicId, tabId);
@@ -266,8 +272,13 @@ export function PanelWorkerProvider(props: {
     [tabId, source, status, ready, handle, openTile, close, sessionHostId],
   );
   const value = useMemo(
-    () => ({ index, order, blocks, ready }),
-    [index, order, blocks, ready],
+    () => ({
+      index,
+      order: outline.input.order,
+      blocks: outline.blocks,
+      ready,
+    }),
+    [index, outline, ready],
   );
   return (
     <Actions value={actions}>

@@ -322,7 +322,7 @@ describe("indexWorkers", () => {
     );
   });
 
-  it("summarizes live descendants at every ancestor and excludes archived workers", () => {
+  it("summarizes live descendants at every ancestor", () => {
     const workerIndex = workerIndexForTest(
       [
         bot("bot"),
@@ -464,6 +464,118 @@ describe("indexWorkers", () => {
     expect(workerCounts(next, "right-0")).toEqual(
       workerCounts(initial, "right-0"),
     );
+    // The right-hand parents occupy even slots, the left-hand ones odd.
+    const untouched = initial.branches.pages?.[2];
+    expect(untouched?.entries?.[1]?.counts?.working).toBe(1);
+    expect(next.branches.pages?.[2]).toBe(untouched);
     expect(visitedAfterUpdate).toBe(0);
+  });
+
+  it("does not revisit an unchanged dense failure snapshot on an activity-only update", () => {
+    const rows = [bot("bot")];
+    const failureEntries = new Map<string, boolean>();
+    for (let at = 0; at < 10_000; at += 1) {
+      const id = `idle-${at}`;
+      rows.push(worker(id, "bot", at + 1, null));
+      failureEntries.set(chatFailureKey(HOST, id), at === 9_999);
+    }
+    const index = workerIndexForTest(rows, [], null);
+    let visits = 0;
+    class CountedFailures extends Map<string, boolean> {
+      override [Symbol.iterator](): MapIterator<[string, boolean]> {
+        visits += 1;
+        return super[Symbol.iterator]();
+      }
+    }
+    const failures = new CountedFailures(failureEntries);
+    const initial = orderWorkers(
+      index,
+      {
+        failures,
+        needs: new Map(),
+        activity: { working: new Set(), turn: new Set() },
+      },
+      null,
+    );
+    expect(visits).toBe(1);
+    visits = 0;
+
+    const updated = orderWorkers(
+      index,
+      {
+        failures,
+        needs: new Map(),
+        activity: { working: new Set(["idle-0"]), turn: new Set(["idle-0"]) },
+      },
+      initial,
+    );
+
+    expect(workerCounts(updated, "bot")).toEqual({
+      failed: 1,
+      asking: 0,
+      working: 1,
+    });
+    expect(visits).toBe(0);
+  });
+
+  it("keeps radix pages at 31/32/33 and 1023/1024/1025 stable across slot shifts", () => {
+    const rows = [bot("bot")];
+    for (let level = 0; level < 1_026; level += 1)
+      rows.push(worker(`w${level}`, "bot", level + 1, null));
+    for (let level = 0; level < 1_026; level += 1)
+      rows.push(worker(`idle-${level}`, `w${level}`, 1, null));
+    const boundaryParents = ["w30", "w31", "w32", "w1022", "w1023", "w1024"];
+    const activity = new Set<string>();
+    for (const [at, parentId] of boundaryParents.entries()) {
+      for (let child = 0; child <= at; child += 1) {
+        const id = `${parentId}-child-${child}`;
+        rows.push(worker(id, parentId, 20_000 + child, null));
+        activity.add(id);
+      }
+    }
+    const firstIndex = workerIndexForTest(rows, [], null);
+    expect(boundaryParents.map((id) => firstIndex.slots.get(id))).toEqual([
+      31, 32, 33, 1023, 1024, 1025,
+    ]);
+    const first = orderWorkers(
+      firstIndex,
+      {
+        failures: new Map(),
+        needs: new Map(),
+        activity: { working: activity, turn: activity },
+      },
+      null,
+    );
+    const expected = [1, 2, 3, 4, 5, 6];
+    expect(
+      boundaryParents.map((id) => workerCounts(first, id)?.working),
+    ).toEqual(expected);
+
+    const shiftedRows = [
+      bot("bot"),
+      worker("inserted", "bot", 10_000, null),
+      worker("extra", "inserted", 1, null),
+      ...rows.slice(1),
+    ];
+    const shiftedIndex = workerIndexForTest(shiftedRows, [], firstIndex);
+    expect(boundaryParents.map((id) => shiftedIndex.slots.get(id))).toEqual([
+      32, 33, 34, 1024, 1025, 1026,
+    ]);
+    const shifted = orderWorkers(
+      shiftedIndex,
+      {
+        failures: new Map(),
+        needs: new Map(),
+        activity: { working: activity, turn: activity },
+      },
+      first,
+    );
+
+    expect(
+      boundaryParents.map((id) => workerCounts(shifted, id)?.working),
+    ).toEqual(expected);
+    expect(
+      boundaryParents.map((id) => workerCounts(first, id)?.working),
+    ).toEqual(expected);
   });
 });

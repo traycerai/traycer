@@ -1,3 +1,10 @@
+import { weakMapMemoize } from "reselect";
+import {
+  readBranch,
+  writeBranch,
+  type WorkerCounts,
+  type BranchPage,
+} from "./worker-branches";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import { threadListedUnderBot, threadWritten } from "../chat-authority";
 import { compareNewestStarted } from "../chat-rows";
@@ -188,57 +195,11 @@ function siblingOrder(
 }
 
 type Urgency = "failed" | "asking" | "working";
-export interface WorkerCounts {
-  failed: number;
-  asking: number;
-  working: number;
-}
-
-interface Branch {
-  counts: WorkerCounts | undefined;
-  ordered: readonly string[] | undefined;
-  listed: number;
-}
-
-// The same index can serve multiple panels. Copy only the path to a changed
-// branch, even when an unrelated deep chain has counts at every row.
-interface BranchPage {
-  readonly pages?: readonly (BranchPage | undefined)[];
-  readonly entries?: readonly (Branch | undefined)[];
-}
-
-function readBranch(
-  page: BranchPage | undefined,
-  slot: number,
-): Branch | undefined {
-  while (slot >= 32 && page) {
-    page = page.pages?.[slot % 32];
-    slot = Math.floor(slot / 32);
-  }
-  return page?.entries?.[slot];
-}
-
-function writeBranch(
-  page: BranchPage,
-  slot: number,
-  value: Branch,
-): BranchPage {
-  if (slot < 32) {
-    const entries = page.entries?.slice() ?? [];
-    entries[slot] = value;
-    return { ...page, entries };
-  }
-  const pages = page.pages?.slice() ?? [];
-  const i = slot % 32;
-  pages[i] = writeBranch(pages[i] ?? {}, Math.floor(slot / 32), value);
-  return { ...page, pages };
-}
-
 export interface WorkerOrder {
   readonly index: WorkerIndex;
-  readonly states: ReadonlyMap<string, Urgency>;
+  readonly states: WorkerStates;
   readonly branches: BranchPage;
-  readonly keptRoots: ReadonlySet<string>;
+  readonly keptRoots: ReadonlyMap<string, number>;
   readonly dirtyBots: ReadonlySet<string>;
 }
 
@@ -268,29 +229,9 @@ export function workerChildren(
 export function workerListed(order: WorkerOrder, worker: PanelWorker) {
   return (
     !worker.archived ||
-    order.states.has(worker.chat.id) ||
+    workerUrgency(worker, order.states) !== undefined ||
     !!workerCounts(order, worker.chat.id)
   );
-}
-
-function ownState(
-  worker: PanelWorker,
-  signals: WorkerSignals,
-): Urgency | undefined {
-  const { chat } = worker;
-  if (chat.archivedAt !== null) return undefined;
-  if (
-    chat.hostId !== null &&
-    signals.failures.get(chatFailureKey(chat.hostId, chat.id))
-  )
-    return "failed";
-  if (signals.needs.has(chat.id)) return "asking";
-  if (
-    signals.activity.turn.has(chat.id) ||
-    signals.activity.working.has(chat.id)
-  )
-    return "working";
-  return undefined;
 }
 
 interface WorkerSignals {
@@ -299,23 +240,47 @@ interface WorkerSignals {
   readonly activity: EpicAgentActivity;
 }
 
-function workerStates(index: WorkerIndex, signals: WorkerSignals) {
-  const ids = new Set([
-    ...signals.activity.working,
-    ...signals.activity.turn,
-    ...signals.needs.keys(),
-  ]);
-  for (const [key, failed] of signals.failures) {
-    const worker = failed && index.byFailureKey.get(key);
-    if (worker) ids.add(worker.chat.id);
+interface WorkerStates {
+  readonly failed: ReadonlySet<string>;
+  readonly needs: ReadonlyMap<string, unknown>;
+  readonly working: ReadonlySet<string>;
+  readonly turn: ReadonlySet<string>;
+}
+
+// The host-keyed snapshot also contains a false entry for every healthy chat.
+const failedWorkers = weakMapMemoize(
+  (index: WorkerIndex, failures: ReadonlyMap<string, boolean>) => {
+    const failed = new Set<string>();
+    for (const [key, value] of failures) {
+      const worker = value && index.byFailureKey.get(key);
+      if (worker) failed.add(worker.chat.id);
+    }
+    return failed;
+  },
+);
+
+export function workerUrgency(
+  worker: PanelWorker,
+  states: WorkerStates,
+): Urgency | undefined {
+  const { id, archivedAt } = worker.chat;
+  if (archivedAt !== null) return undefined;
+  if (states.failed.has(id)) return "failed";
+  if (states.needs.has(id)) return "asking";
+  if (states.turn.has(id) || states.working.has(id)) return "working";
+  return undefined;
+}
+
+function changedWorkers(before: WorkerStates, next: WorkerStates) {
+  const ids = new Set<string>();
+  for (const key of ["failed", "needs", "turn", "working"] as const) {
+    const a = before[key];
+    const b = next[key];
+    if (a === b) continue;
+    for (const id of a.keys()) if (!b.has(id)) ids.add(id);
+    for (const id of b.keys()) if (!a.has(id)) ids.add(id);
   }
-  const states = new Map<string, Urgency>();
-  for (const id of ids) {
-    const worker = index.workers.get(id);
-    const state = worker && ownState(worker, signals);
-    if (state) states.set(id, state);
-  }
-  return states;
+  return ids;
 }
 
 function rank(own: Urgency | undefined, counts: WorkerCounts | undefined) {
@@ -328,38 +293,81 @@ function emptyCounts(): WorkerCounts {
   return { failed: 0, asking: 0, working: 0 };
 }
 
+// Parents precede children in the index, so the first snapshot can fold
+// complete subtrees into their parents in one pass.
+function addInitialCounts(
+  index: WorkerIndex,
+  states: WorkerStates,
+  {
+    counts,
+    touched,
+  }: { counts: Map<string, WorkerCounts>; touched: Set<string> },
+  contribute: (worker: PanelWorker, delta: number) => void,
+) {
+  if (
+    !states.working.size &&
+    !states.turn.size &&
+    !states.needs.size &&
+    !states.failed.size
+  )
+    return;
+  for (const [id, worker] of Array.from(index.workers).reverse()) {
+    const own = workerUrgency(worker, states);
+    const nested = counts.get(id);
+    if (!own && !nested) continue;
+    touched.add(id);
+    const parent = counts.get(worker.parentId) ?? emptyCounts();
+    if (own) {
+      parent[own]++;
+      contribute(worker, 1);
+    }
+    if (nested) {
+      parent.failed += nested.failed;
+      parent.asking += nested.asking;
+      parent.working += nested.working;
+    }
+    counts.set(worker.parentId, parent);
+  }
+}
+
 // Count a worker once, at its own priority. Descendant priority only affects order.
 function changedCounts(
   index: WorkerIndex,
-  states: ReadonlyMap<string, Urgency>,
+  states: WorkerStates,
   before: WorkerOrder | null,
 ) {
   const counts = new Map<string, WorkerCounts>();
   const touched = new Set<string>();
+  // A thread owns its disclosure. Its archived bot is retained separately
+  // without giving the bot a second arrow or duplicating the thread's count.
+  let retained: Map<string, number> | undefined;
+  const contribute = (worker: PanelWorker, delta: number) => {
+    if (!delta || worker.root.archivedAt === null) return;
+    const roots = (retained ??= new Map(before?.keptRoots));
+    const adjust = (id: string) => {
+      const count = (roots.get(id) ?? 0) + delta;
+      if (count) roots.set(id, count);
+      else roots.delete(id);
+    };
+    adjust(worker.root.id);
+    if (worker.bot.archivedAt !== null && worker.bot !== worker.root)
+      adjust(worker.bot.id);
+  };
   if (!before) {
-    if (states.size) {
-      for (const [id, worker] of Array.from(index.workers).reverse()) {
-        const own = states.get(id);
-        const nested = counts.get(id);
-        if (!own && !nested) continue;
-        touched.add(id);
-        const parent = counts.get(worker.parentId) ?? emptyCounts();
-        if (own) parent[own]++;
-        if (nested) {
-          parent.failed += nested.failed;
-          parent.asking += nested.asking;
-          parent.working += nested.working;
-        }
-        counts.set(worker.parentId, parent);
-      }
-    }
-    return { counts, touched };
+    addInitialCounts(index, states, { counts, touched }, contribute);
+    return {
+      counts,
+      touched,
+      keptRoots: retained ?? new Map<string, number>(),
+    };
   }
-  for (const id of new Set([...states.keys(), ...before.states.keys()])) {
-    const prior = before.states.get(id);
-    const next = states.get(id);
-    if (prior === next) continue;
+  for (const id of changedWorkers(before.states, states)) {
     let worker = index.workers.get(id);
+    if (!worker) continue;
+    const prior = workerUrgency(worker, before.states);
+    const next = workerUrgency(worker, states);
+    if (prior === next) continue;
+    contribute(worker, Number(!!next) - Number(!!prior));
     while (worker) {
       touched.add(worker.chat.id);
       const parent = worker.parentId;
@@ -372,7 +380,7 @@ function changedCounts(
       worker = index.workers.get(parent);
     }
   }
-  return { counts, touched };
+  return { counts, touched, keptRoots: retained ?? before.keptRoots };
 }
 
 function nonempty(counts: WorkerCounts | undefined) {
@@ -432,7 +440,7 @@ function orderBranch(
           group(worker) ===
             siblingGroup(
               worker,
-              previous.states.get(key),
+              workerUrgency(worker, previous.states),
               workerCounts(previous, key),
             )
         );
@@ -445,7 +453,7 @@ function orderBranch(
 
 function affectedBranches(
   index: WorkerIndex,
-  states: ReadonlyMap<string, Urgency>,
+  states: WorkerStates,
   changes: {
     touched: ReadonlySet<string>;
     group: (worker: PanelWorker) => number;
@@ -458,7 +466,7 @@ function affectedBranches(
   for (const id of touched) {
     const worker = index.workers.get(id);
     if (!worker) continue;
-    const prior = before?.states.get(id);
+    const prior = before ? workerUrgency(worker, before.states) : undefined;
     const priorGroup = siblingGroup(
       worker,
       prior,
@@ -467,32 +475,10 @@ function affectedBranches(
     if (priorGroup !== group(worker)) {
       dirtyParents.add(worker.parentId);
       dirtyBots.add(worker.bot.id);
-    } else if (worker.archived && (prior !== undefined) !== states.has(id))
+    } else if (worker.archived && !!prior !== !!workerUrgency(worker, states))
       dirtyBots.add(worker.bot.id);
   }
   return { dirtyBots, dirtyParents };
-}
-
-// A thread owns the disclosure. Keep its removed bot in the section without
-// giving that bot a second count or an empty disclosure.
-function keptRoots(
-  index: WorkerIndex,
-  states: ReadonlyMap<string, Urgency>,
-  previous: WorkerOrder | null,
-) {
-  const kept = new Set<string>();
-  for (const id of states.keys()) {
-    const worker = index.workers.get(id);
-    if (!worker) continue;
-    if (worker.root.archivedAt !== null) kept.add(worker.root.id);
-    if (worker.bot.archivedAt !== null) kept.add(worker.bot.id);
-  }
-  const prior = previous?.keptRoots;
-  return prior &&
-    kept.size === prior.size &&
-    [...kept].every((id) => prior.has(id))
-    ? prior
-    : kept;
 }
 
 export function orderWorkers(
@@ -501,15 +487,20 @@ export function orderWorkers(
   previous: WorkerOrder | null,
 ): WorkerOrder {
   const before = previous?.index === index ? previous : null;
-  const states = workerStates(index, signals);
-  const { counts, touched } = changedCounts(index, states, before);
+  const states: WorkerStates = {
+    failed: failedWorkers(index, signals.failures),
+    needs: signals.needs,
+    working: signals.activity.working,
+    turn: signals.activity.turn,
+  };
+  const { counts, touched, keptRoots } = changedCounts(index, states, before);
   if (before && !touched.size) return before;
   const nested = (id: string) => {
     if (counts.has(id)) return nonempty(counts.get(id));
     return before ? workerCounts(before, id) : undefined;
   };
   const group = (worker: PanelWorker) =>
-    siblingGroup(worker, states.get(worker.chat.id), nested(worker.chat.id));
+    siblingGroup(worker, workerUrgency(worker, states), nested(worker.chat.id));
   const { dirtyBots, dirtyParents } = affectedBranches(
     index,
     states,
@@ -517,9 +508,13 @@ export function orderWorkers(
     before,
   );
   if (!before && previous) {
-    for (const [id, state] of previous.states) {
-      const current = index.workers.get(id);
-      if (current && state !== states.get(id)) dirtyBots.add(current.bot.id);
+    for (const [id, current] of index.workers) {
+      const prior = previous.index.workers.get(id);
+      if (
+        prior &&
+        workerUrgency(prior, previous.states) !== workerUrgency(current, states)
+      )
+        dirtyBots.add(current.bot.id);
     }
   }
   const branches = updateBranches(
@@ -533,7 +528,7 @@ export function orderWorkers(
     states,
     branches,
     dirtyBots,
-    keptRoots: keptRoots(index, states, previous),
+    keptRoots,
   };
 }
 

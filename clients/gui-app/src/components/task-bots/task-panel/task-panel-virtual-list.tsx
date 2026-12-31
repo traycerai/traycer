@@ -1,6 +1,7 @@
 import {
   PanelScrollContext,
   WorkerStatusContext,
+  PanelWorkersContext,
   type PanelScroll,
 } from "./panel-worker-context";
 import type { WorkerOrder } from "./worker-index";
@@ -300,7 +301,7 @@ export function TaskPanelVirtualList(props: {
 }): ReactNode {
   "use no memo";
   const { rows, canFocusRow, regionRef } = props;
-  const workers = use(WorkerStatusContext);
+  const workers = use(PanelWorkersContext) ?? use(WorkerStatusContext);
   const [region, setRegionState] = useState<HTMLDivElement | null>(null);
   const setRegion = useCallback(
     (element: HTMLDivElement | null) => {
