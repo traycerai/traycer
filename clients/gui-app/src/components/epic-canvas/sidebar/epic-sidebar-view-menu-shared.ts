@@ -54,7 +54,6 @@ export function archiveVisibilityLabel(
 /** The person's own order, where a list has one beside its sorts. */
 export const CUSTOM_ORDERING_LABEL = "Custom";
 
-/** One-line "how is this list ordered" summary: field plus a direction arrow. */
 export function sortSummary(sort: SortMode): string {
   return `${SORT_FIELD_LABELS[sort.field]} ${
     sort.direction === SORT_DIRECTION.Asc ? "↑" : "↓"

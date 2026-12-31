@@ -35,9 +35,8 @@ import {
 const CUSTOM_ORDERING = "custom";
 
 /**
- * Field and direction pickers for a panel's sort mode. A list with an order of
- * its own passes `onCustom`: Custom then leads the fields, and a `null` sort is
- * that order, which has no direction.
+ * A list with an order of its own passes `onCustom`: Custom then leads the
+ * fields, and a `null` sort is that order, which has no direction.
  *
  * Every item preventDefaults its own select so the menu stays open: ordering is
  * a control the user re-aims (pick a field, then flip the direction), and a
