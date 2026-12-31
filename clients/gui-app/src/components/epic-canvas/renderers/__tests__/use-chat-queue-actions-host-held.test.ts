@@ -9,6 +9,7 @@
 import { createElement } from "react";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   renderHook,
@@ -257,6 +258,8 @@ describe("editQueuedItem seeds host-held custody", () => {
 });
 
 describe("Move identity follows real composer transactions", () => {
+  afterEach(cleanup);
+
   async function mountQueueEditor(initialDraft: JsonContent) {
     const address = epic1Chat(NODE_ID);
     const handleRef: { current: ComposerPromptEditorHandle | null } = {
