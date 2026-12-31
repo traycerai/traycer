@@ -799,10 +799,10 @@ export const hostRegistrationOrderingCases: readonly Scenario[] = [
 
 /**
  * Count xTransitions from the registration observer after seed. Use the
- * seed to prime a checked base. Only issue a conditional request when the
- * event supplies base or method. Otherwise issue a plain GET. A specified
- * GET offers a check and must skip it. Fail and expire require the named
- * consumer outcome at the original deadline (expire) or transport failure.
+ * seed to prime a checked base. An unspecified method follows the adapter's
+ * normal policy. A specified GET must bypass the available check, including
+ * on corrections. A specified POST must actually check a base.
+ * Check the named outcome on transport failure or at the original deadline.
  * A failure names the last ordinary result. A reserved publication cannot
  * erase it. Check both the retained failure and the live status where exposed.
  * Reentry starts a superseding inventory refresh at the first listener.
@@ -816,8 +816,13 @@ export const hostRegistrationOrderingCases: readonly Scenario[] = [
  *
  * Give every response a distinct time and each row its request label. From
  * checks label, owner and original time, even on a display-only hold. Never
- * read evidence out of the cache to satisfy a receipt check. Save the actual
- * answer, synchronous callback and matching cached view at each delivery.
+ * fill a receipt from the current cache. Publication and replay inspect the
+ * published view, independently of the samples delivered by that read.
+ * Save the answer, synchronous callback and cached view separately. For
+ * yDisplayUnchanged capture display presence, label, owner and time by value
+ * on each at delivery. Compare that same source on replay under continuous
+ * access. An unresolved display must stay unresolved. A withdrawn lookup
+ * must hide both the row and its display.
  * Check publication inside the callback, and inspect saved objects again
  * after later events. "unusable" allows neither admission nor proof of absence.
  * Access and current use refer to the original handle even after displacement.
@@ -827,8 +832,12 @@ export const hostRegistrationOrderingCases: readonly Scenario[] = [
  * Count effective changes, genuine absences by logical ID and inventory
  * observations of Y11 since seed, including those made during replay. The
  * expected count must not increase on replay. Check calls at transport entry.
- * For conditional reads use the same credentials and includes as seed. Bind
- * base to the digest of the named body sent in the actual check request.
+ * For every POST verify the actual outbound digest against the intact,
+ * eligible full body held for the same credentials and includes. The host
+ * automatically offers its latest such body. A per-request client can keep
+ * just seed. On required checks, base names the client's body. The host uses
+ * scopeBase when supplied, otherwise base. Neither a partial answer nor a
+ * union of answers can supply a base.
  */
 type Demand = "inventory" | "action" | "check";
 type SlotCheck =
@@ -845,6 +854,7 @@ type Observation = {
   y?: SlotCheck;
   xFrom?: string;
   yFrom?: string;
+  yDisplayUnchanged?: true;
   xAccess?: boolean;
   yAccess?: boolean;
   xCurrent?: boolean;
@@ -876,6 +886,7 @@ type Issue = {
   budgetMs?: number;
   method?: "GET" | "POST";
   base?: string;
+  scopeBase?: string;
 };
 type RuleEvent =
   | Issue
@@ -1001,6 +1012,11 @@ function fail(request: string, calls: number): RuleEvent {
   return { op: "fail", request, outcome: "network", calls };
 }
 
+const lostAccess: Observation = {
+  x: "withdrawn",
+  xAccess: false,
+  xCurrent: false,
+};
 const lossCases: Schedule[] = (
   ["continuous", "removed", "regranted", "round trip", "unseen"] as const
 ).flatMap((loss) =>
@@ -1046,12 +1062,12 @@ const lossCases: Schedule[] = (
         refresh ? refreshA : startA,
         refresh ? supersedingB : startB,
         fail("B", unseen ? 4 : 3),
+        receipt("seed", unseen ? { yCurrent: true } : prior),
         ...(unseen
           ? ([
               { op: "answer", request: "prior", rows: [y7], expect: prior },
             ] satisfies RuleEvent[])
           : []),
-        receipt("seed", unseen ? { yCurrent: true } : prior),
         ...(!continuous
           ? ([
               { ...refreshA, request: "break" },
@@ -1064,9 +1080,7 @@ const lossCases: Schedule[] = (
               },
               receipt(
                 unseen ? "prior" : "seed",
-                unseen
-                  ? { x: "unusable" }
-                  : { xAccess: false, xCurrent: false },
+                unseen ? { x: "unusable" } : lostAccess,
               ),
             ] satisfies RuleEvent[])
           : []),
@@ -1084,11 +1098,11 @@ const lossCases: Schedule[] = (
                 unseen ? "prior" : "seed",
                 unseen
                   ? { x: "unusable" }
-                  : { xAccess: continuous, xCurrent: false },
+                  : continuous
+                    ? { xAccess: true, xCurrent: false }
+                    : lostAccess,
               ),
-              ...(transfer
-                ? [receipt("break", { xAccess: false, xCurrent: false })]
-                : []),
+              ...(transfer ? [receipt("break", lostAccess)] : []),
             ] satisfies RuleEvent[])
           : []),
         {
@@ -1110,8 +1124,11 @@ const lossCases: Schedule[] = (
           xTransitions: gone ? 0 : continuous && !refresh ? 2 : 1,
         }),
         ...(corrections ? [checkC, fail("C", beforeA + 1)] : []),
-        // The control uses the same check input as the losing histories.
-        { ...refreshA, request: "next", method: "POST", base: "seed" },
+        {
+          ...probeBase,
+          request: "next",
+          scopeBase: gone ? "break" : "return",
+        },
         fail("next", beforeA + corrections + 1),
       ],
     };
@@ -1137,10 +1154,13 @@ const partitionCases: Schedule[] = ["C first", "D first"].flatMap((order) => {
       ? [undefined]
       : [undefined, { ...y8, s: "invalid" } as const, y8]) {
       for (const other of transfer ? [x7] : [undefined, x7, x19]) {
-        const cY: Observation =
-          y === y8 && first
-            ? { y: "present", yFrom: "C", yRevision: "8" }
-            : { y: "unusable" };
+        const earnsY = y === y8 && first;
+        const cY: Observation = earnsY
+          ? { y: "present", yFrom: "C", yRevision: "8" }
+          : { y: "unusable" };
+        const retainedY: Observation = earnsY
+          ? { y: "withheld", yFrom: "C", yAccess: true, yCurrent: false }
+          : { y: "unusable", yDisplayUnchanged: true };
         const cReceipt: Observation = { ...decision, ...cY, complete: false };
         const cLive: Observation = {
           ...decision,
@@ -1181,15 +1201,18 @@ const partitionCases: Schedule[] = ["C first", "D first"].flatMap((order) => {
             ...reserveX,
             startD,
             ...(first ? [c, d] : [d, c]),
-            receipt("C", { ...decision, y: "unusable", complete: false }),
+            receipt("C", { ...decision, ...retainedY, complete: false }),
             receipt("D", excluded),
             receipt("seed", {
-              xCurrent: false,
-              xAccess: x === x15,
+              ...(x === x15 ? { xCurrent: false, xAccess: true } : lostAccess),
               complete: false,
             }),
             cache(done),
-            ...replay("C", { ...cLive, y11Samples: 1 }),
+            ...replay("C", {
+              ...cLive,
+              yDisplayUnchanged: true,
+              y11Samples: 1,
+            }),
             ...replay("D", {
               ...dLive,
               absenceSamples: decision.absenceSamples,
@@ -1376,7 +1399,7 @@ export const hostDirectoryRuleCases: readonly Schedule[] = [
       { op: "answer", request: "D", rows: [], expect: { x: "absent" } },
       ...replay("A", revoked),
       receipt("A", revoked),
-      receipt("B", { xAccess: false }),
+      receipt("B", { x: "withdrawn", xAccess: false }),
       { ...refreshA, request: "again" },
       {
         op: "answer",
@@ -1386,7 +1409,7 @@ export const hostDirectoryRuleCases: readonly Schedule[] = [
       },
       ...replay("A", revoked),
       receipt("A", revoked),
-      receipt("B", { xAccess: false }),
+      receipt("B", { x: "withdrawn", xAccess: false }),
     ],
   })),
   {
@@ -1435,7 +1458,13 @@ export const hostDirectoryRuleCases: readonly Schedule[] = [
         rows: [x10, y8],
         expect: { outcome: "discarded" },
       },
-      ...replay("A", { ...fenced, xFrom: "A", yFrom: "A" }),
+      ...replay("A", {
+        ...fenced,
+        x: "withheld",
+        y: "withheld",
+        xFrom: "A",
+        yFrom: "A",
+      }),
       cache({
         x: "present",
         xFrom: "nested",
@@ -1463,7 +1492,7 @@ export const hostDirectoryRuleCases: readonly Schedule[] = [
         checkC,
         ...(when === "during" ? [late, checked] : [checked, late]),
         when === "control"
-          ? { ...probeBase, request: "D" }
+          ? { ...probeBase, request: "D", scopeBase: "C" }
           : { ...startD, method: "GET" },
         fail("D", 5),
         cache({ calls: 5, corrections: 1, m: "15" }),
