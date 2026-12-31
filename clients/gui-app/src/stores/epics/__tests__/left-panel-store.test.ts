@@ -7,6 +7,7 @@ import {
   DEFAULT_SIDEBAR_WIDTH_PX,
   MAX_SIDEBAR_WIDTH_PX,
   MIN_SIDEBAR_WIDTH_PX,
+  botsOrderingOf,
   isChatFilterActive,
   isLeftPanelSwitchedOff,
   matchesChatOwnershipFilter,
@@ -145,6 +146,7 @@ function resetStore(): void {
     acknowledgedRootCreatePendingByEpicPanel: {},
     chatFilterByEpicId: {},
     chatArchiveVisibilityByEpicId: {},
+    botsOrderingByEpicId: {},
   });
 }
 
@@ -260,6 +262,7 @@ describe("useLeftPanelStore", () => {
         chatArchiveVisibilityByEpicId: {},
         chatSortByEpicId: {},
         artifactSortByEpicId: {},
+        botsOrderingByEpicId: {},
       },
       version: 4,
     });
@@ -592,6 +595,49 @@ describe("useLeftPanelStore", () => {
     expect(readPersistedLeftPanelState().state).not.toHaveProperty(
       "artifactFilterByEpicId",
     );
+  });
+
+  it("reads a stored Bots ordering it cannot read as Custom", async () => {
+    window.localStorage.setItem(
+      PERSIST_KEY,
+      JSON.stringify({
+        state: {
+          botsOrderingByEpicId: {
+            "epic-field": { field: "priority", direction: "asc" },
+            "epic-direction": { field: "name", direction: "sideways" },
+            "epic-shape": "name",
+            "epic-kept": { field: "name", direction: "asc" },
+          },
+        },
+        version: 4,
+      }),
+    );
+
+    await useLeftPanelStore.persist.rehydrate();
+
+    const state = useLeftPanelStore.getState();
+    expect(
+      ["epic-field", "epic-direction", "epic-shape", "epic-kept"].map(
+        (epicId) => botsOrderingOf(state, epicId),
+      ),
+    ).toEqual([null, null, null, { field: "name", direction: "asc" }]);
+  });
+
+  // The retired Threads list's sort says nothing about how bots are ordered.
+  it("leaves the Bots list in Custom for a task with an old chat sort", async () => {
+    window.localStorage.setItem(
+      PERSIST_KEY,
+      JSON.stringify({
+        state: {
+          chatSortByEpicId: { "epic-a": { field: "name", direction: "asc" } },
+        },
+        version: 4,
+      }),
+    );
+
+    await useLeftPanelStore.persist.rehydrate();
+
+    expect(botsOrderingOf(useLeftPanelStore.getState(), "epic-a")).toBeNull();
   });
 
   it("matches viewer ownership for Mine and Others", () => {

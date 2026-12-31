@@ -41,6 +41,7 @@ import {
   registerOverlayAnchor,
 } from "@/components/ui/overlay-anchor-hold";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
+import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import {
   clearSidebarNodeRevealRequest,
   useSidebarNodeRevealRequest,
@@ -293,9 +294,14 @@ export function TaskPanelVirtualList(props: {
    * scroller; `null` when nothing else needs it.
    */
   readonly regionRef: ((element: HTMLDivElement | null) => void) | null;
+  /**
+   * The sort `rows` are in, whose rows change place by themselves: the rows in
+   * view stay where they are then. `null` for a list in its own order.
+   */
+  readonly ordering: BotsOrdering;
 }): ReactNode {
   "use no memo";
-  const { rows, canFocusRow, regionRef } = props;
+  const { rows, canFocusRow, regionRef, ordering } = props;
   const workers = use(ShowWorkersContext);
   const [region, setRegionState] = useState<HTMLDivElement | null>(null);
   const setRegion = useCallback(
@@ -885,8 +891,9 @@ export function TaskPanelVirtualList(props: {
           >
             <span data-panel-font-probe="" className="block h-[1rem] w-0" />
           </span>
-          {workers ? (
+          {workers || ordering !== null ? (
             <WorkerListPosition
+              ordering={ordering}
               requested={() => focus.requested}
               region={region}
               indexes={indexByKey}
@@ -908,6 +915,7 @@ export function TaskPanelVirtualList(props: {
 }
 
 interface PositionProps {
+  ordering: BotsOrdering;
   requested: () => boolean;
   region: HTMLElement | null;
   indexes: ReadonlyMap<string, number>;
@@ -940,6 +948,48 @@ function survivingAnchor(
   return null;
 }
 
+/** For each number, the length of the longest rising run that ends on it. */
+function risingRunLengths(numbers: readonly number[]): readonly number[] {
+  const ends: number[] = [];
+  return numbers.map((number) => {
+    let low = 0;
+    let high = ends.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (ends[middle] < number) low = middle + 1;
+      else high = middle;
+    }
+    ends[low] = number;
+    return low + 1;
+  });
+}
+
+/**
+ * `indexes` without the rows that changed place among the others since
+ * `before`. A row stays if any of the longest runs still in their old order
+ * holds it: when two neighbours swap, each has such a run, so the first of them
+ * in view keeps its place.
+ */
+function unmovedRows(
+  before: readonly PanelVirtualRow[],
+  indexes: ReadonlyMap<string, number>,
+): ReadonlyMap<string, number> {
+  const kept = before.flatMap(({ key }) => {
+    const index = indexes.get(key);
+    return index === undefined ? [] : [{ key, index }];
+  });
+  const upTo = risingRunLengths(kept.map(({ index }) => index));
+  const onward = risingRunLengths(
+    kept.map(({ index }) => -index).toReversed(),
+  ).toReversed();
+  const longest = upTo.reduce((most, length) => Math.max(most, length), 0);
+  return new Map(
+    kept
+      .filter((_, at) => upTo[at] + onward[at] - 1 === longest)
+      .map(({ key, index }) => [key, index]),
+  );
+}
+
 // Only displacement affects scroll anchoring. A focused action can
 // disappear even when all the row keys stay in the same places.
 class WorkerListPosition extends Component<
@@ -948,7 +998,7 @@ class WorkerListPosition extends Component<
   WidthAnchor | null
 > {
   override getSnapshotBeforeUpdate(old: PositionProps): WidthAnchor | null {
-    const { region, indexes, rows } = this.props;
+    const { region, indexes, rows, ordering } = this.props;
     const scroller = region?.parentElement;
     // A filtered link can leave even when its descendants preserve its rank.
     // A pure append can't displace an existing key.
@@ -960,7 +1010,10 @@ class WorkerListPosition extends Component<
       old.rows.every((row, i) => row.key === rows[i]?.key)
     )
       return null;
-    return survivingAnchor(scroller, region, indexes);
+    if (ordering === null) return survivingAnchor(scroller, region, indexes);
+    // A sort just picked replaces every row: there is no place to keep.
+    if (old.ordering !== ordering) return null;
+    return survivingAnchor(scroller, region, unmovedRows(old.rows, indexes));
   }
   override componentDidUpdate(
     _old: PositionProps,

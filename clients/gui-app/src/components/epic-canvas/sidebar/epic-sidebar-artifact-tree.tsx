@@ -834,6 +834,7 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
           revealActive
           arrange={arrangeArtifactTree}
           regionRef={null}
+          ordering={null}
         />
       </EpicViewTabContext>
     );
