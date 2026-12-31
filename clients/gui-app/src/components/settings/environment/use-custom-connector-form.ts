@@ -76,6 +76,7 @@ import {
   useLiveFlag,
 } from "./configuration-source";
 import type { ReturnView } from "./connector-return-broker";
+import { availableConnectorName } from "./connector-list-model";
 import { useKnownConfigurationName } from "./mcp-servers-model";
 import { startsCommand, useCommandTrial } from "./use-command-trial";
 import { useConnectorReturn } from "./use-connector-return";
@@ -575,7 +576,20 @@ export function useCustomConnectorForm(
       const before = latest.current;
       const next = addressChecked(before, url, answer);
       if (!alive() || next === before) return;
-      commit(next);
+      const suggested = next.name.toLowerCase();
+      const hiddenName =
+        next.mode.kind === "add" &&
+        !next.nameTyped &&
+        listed.data?.some(
+          (server) =>
+            server.omittedFromComputers &&
+            server.name.toLowerCase() === suggested,
+        );
+      commit(
+        hiddenName
+          ? { ...next, name: availableConnectorName(suggested, taken) }
+          : next,
+      );
       const pressed = waitingPress.current;
       if (before.pressed && pressed !== null) pressOn(false, pressed);
     },
