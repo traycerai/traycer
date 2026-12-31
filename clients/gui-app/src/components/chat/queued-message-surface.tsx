@@ -353,6 +353,7 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
                 readOnly={props.readOnly}
                 activeTurnStatus={props.activeTurnStatus}
                 hasSteerRestartPending={hasSteerRestartPending}
+                editingQueueItemId={props.editingQueueItemId}
                 editing={props.editingQueueItemId === item.queueItemId}
                 expanded={expandedQueueItemIds.has(item.queueItemId)}
                 onToggleExpanded={toggleExpanded}
@@ -571,6 +572,7 @@ const QueuedMessageRow = memo(function QueuedMessageRow(props: {
   readonly readOnly: boolean;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   readonly hasSteerRestartPending: boolean;
+  readonly editingQueueItemId: string | null;
   readonly editing: boolean;
   /** A received agent row the user unfolded; meaningless for other rows. */
   readonly expanded: boolean;
@@ -756,6 +758,7 @@ const QueuedMessageRow = memo(function QueuedMessageRow(props: {
             : null
         }
         editActionCopy={editActionCopy}
+        editingQueueItemId={props.editingQueueItemId}
         handleEdit={handleEdit}
         handleCancel={handleCancel}
         handleAbortSteer={handleAbortSteer}
@@ -790,6 +793,7 @@ function QueuedMessageRowContent(props: {
   readonly agentFold: QueuedMessageRowContentAgentFold | null;
   /** `null` when the row offers no Edit. */
   readonly editActionCopy: QueuedMessageEditActionCopy | null;
+  readonly editingQueueItemId: string | null;
   readonly handleEdit: () => void;
   readonly handleCancel: () => void;
   readonly handleAbortSteer: () => void;
@@ -837,6 +841,7 @@ function QueuedMessageRowContent(props: {
               actionsDisabled={props.actionState.actionsDisabled}
               steerNowDisabled={props.actionState.steerNowDisabled}
               editCopy={props.editActionCopy}
+              editingQueueItemId={props.editingQueueItemId}
               onEdit={props.handleEdit}
               onCancel={props.handleCancel}
               onSteerNow={props.handleSteerNow}
@@ -1994,11 +1999,21 @@ function QueuedMessageAbortSteerButton(props: {
 function QueuedMessageRowActions(props: {
   readonly actionsDisabled: boolean;
   readonly steerNowDisabled: boolean;
+  readonly editingQueueItemId: string | null;
   readonly editCopy: QueuedMessageEditActionCopy | null;
   readonly onEdit: () => void;
   readonly onCancel: () => void;
   readonly onSteerNow: () => void;
 }) {
+  // A press belongs to the edit and the action visible when it began.
+  const press = useRef<{ editing: string | null; label: string } | null>(null);
+  const rememberPress = () => {
+    if (props.editCopy)
+      press.current = {
+        editing: props.editingQueueItemId,
+        label: props.editCopy.label,
+      };
+  };
   // A chat that takes no person's message keeps Delete, not Edit or Steer.
   const messageInput = use(QueueMessageInputContext);
   return (
@@ -2018,7 +2033,26 @@ function QueuedMessageRowActions(props: {
               className="shrink-0"
               disabled={props.actionsDisabled}
               aria-label={props.editCopy.label}
-              onClick={props.onEdit}
+              onPointerDown={(event) => {
+                rememberPress();
+                // Keep the editor selection and phone keyboard on a refusal.
+                if (props.editingQueueItemId !== null) event.preventDefault();
+              }}
+              onPointerCancel={() => {
+                press.current = null;
+              }}
+              onKeyDown={rememberPress}
+              onClick={() => {
+                const started = press.current;
+                press.current = null;
+                if (
+                  started &&
+                  (started.editing !== props.editingQueueItemId ||
+                    started.label !== props.editCopy?.label)
+                )
+                  return;
+                props.onEdit();
+              }}
             >
               <Pencil className="size-3.5" />
             </Button>

@@ -9018,8 +9018,15 @@ function useChatTileSessionViewModel(
     },
     [handle.store],
   );
+  const editPending = useCallback(
+    () =>
+      queueEditWorkspace?.changesWorkspace === true ||
+      pendingSubmitRef.current !== null,
+    [queueEditWorkspace?.changesWorkspace],
+  );
   const {
     finishQueueEdit,
+    editBoxRef,
     editQueuedItem,
     cancelQueuedItem,
     abortSteerQueuedItem,
@@ -9047,6 +9054,7 @@ function useChatTileSessionViewModel(
     setEpicRunSettings,
     persistChatRunSettings,
     onEditedRowLeftQueue: closeTeardownForDepartedRow,
+    editPending,
     personWriteRefusal,
     sendWaitsRefusal: sendNowRefusal,
   });
@@ -10101,6 +10109,17 @@ function useChatTileSessionViewModel(
         queuedPromptHasBegun(live, item.messageId)
       )
         return;
+      if (
+        editingQueueItem &&
+        (queuedPromptHasBegun(live, editingQueueItem.messageId) ||
+          !live.queue.items.some(
+            (candidate) =>
+              candidate.kind === "prompt" &&
+              candidate.queueItemId === editingQueueItem.queueItemId &&
+              candidate.messageId === editingQueueItem.messageId,
+          ))
+      )
+        return;
       const row = live.queue.items.find(
         (candidate) => candidate.queueItemId === item.queueItemId,
       );
@@ -10112,10 +10131,11 @@ function useChatTileSessionViewModel(
         return;
       editQueuedItem(row);
     },
-    [handle.store, personWriteRefusal, editQueuedItem],
+    [handle.store, personWriteRefusal, editQueuedItem, editingQueueItem],
   );
   const lowerQueue = useMemo(
     () => ({
+      editBoxRef,
       editingItem: editingQueueItem,
       editingItemId: activeEditingQueueItemId,
       editChangesWorkspace: queueEditWorkspace?.changesWorkspace === true,
@@ -10133,6 +10153,7 @@ function useChatTileSessionViewModel(
       onSteerNow: steerQueuedItemNow,
     }),
     [
+      editBoxRef,
       editingQueueItem,
       activeEditingQueueItemId,
       queueEditWorkspace,

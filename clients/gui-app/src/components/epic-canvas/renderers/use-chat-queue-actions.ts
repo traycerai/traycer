@@ -1,6 +1,7 @@
 import { mapComposerBlocks } from "@/lib/composer/composer-block-mapping";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -19,6 +20,10 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { WaitingDialogMode } from "@/components/chat/segments/steer-settings-conflict-dialog";
+import type { QueueEditBox } from "@/components/chat/composer/chat-composer";
+import { composingChatTiles } from "@/components/chat/composer/composer-composition";
+import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   isChatRunInProgress,
@@ -441,6 +446,9 @@ interface QueuedEditDraftSnapshot {
   readonly selection: { readonly from: number; readonly to: number } | null;
   /** The row the edit last loaded and the content it put in the composer. */
   readonly loaded: {
+    readonly queueItemId: string;
+    readonly settings: ChatRunSettings;
+    readonly changedSettings: boolean;
     readonly messageId: string;
     readonly content: JsonContent;
     /** The reply quote held out of `content`, put back with kept text. */
@@ -449,6 +457,7 @@ interface QueuedEditDraftSnapshot {
 }
 
 export interface ChatQueueActionsInput {
+  readonly editPending?: () => boolean;
   readonly chatActions: ChatActions;
   readonly handle: ChatSessionStoreHandle;
   readonly nodeId: string;
@@ -522,6 +531,7 @@ export interface ChatQueueActionsInput {
 }
 
 export interface ChatQueueActionsResult {
+  readonly editBoxRef: RefObject<QueueEditBox | null>;
   readonly editQueuedItem: (item: OpenChatQueuedPromptItem) => void;
   readonly cancelQueuedItem: (item: OpenChatQueuedItem) => void;
   readonly abortSteerQueuedItem: (item: OpenChatQueuedPromptItem) => void;
@@ -580,6 +590,7 @@ export function useChatQueueActions(
     currentEpicId,
     editingQueueItemId,
     activeEditingQueueItemId,
+    editPending,
     dispatchUi,
     setEpicRunSettings,
     persistChatRunSettings,
@@ -839,8 +850,45 @@ export function useChatQueueActions(
     ],
   );
 
+  const editBoxRef = useRef<QueueEditBox | null>(null);
+  const keepQueueEdit = useCallback(
+    (
+      loaded: QueuedEditDraftSnapshot["loaded"],
+      item: OpenChatQueuedPromptItem,
+    ) => {
+      if (loaded.queueItemId === item.queueItemId) return true;
+      const editor = editBoxRef.current;
+      const draft = selectComposerDraft(
+        useComposerDraftStore.getState().drafts,
+        draftAddress,
+      );
+      const unchanged = sameDraftHostContent(
+        normalizeComposerContentWithSelection(loaded.content, null).content,
+        normalizeComposerContentWithSelection(
+          draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
+          null,
+        ).content,
+      );
+      if (
+        item.delivery !== "same_turn" &&
+        unchanged &&
+        !loaded.changedSettings &&
+        !editPending?.() &&
+        !composingChatTiles.has(tileInstanceId) &&
+        !editor?.changedOrPending()
+      )
+        return false;
+      toast("Finish editing the queued message first.");
+      editor?.focus();
+      return true;
+    },
+    [draftAddress, editPending, tileInstanceId],
+  );
+
   const editQueuedItem = useCallback(
     (item: OpenChatQueuedPromptItem): void => {
+      const current = queuedEditRestoreDraftRef.current;
+      if (current && keepQueueEdit(current.loaded, item)) return;
       if (item.delivery === "same_turn") {
         moveQueuedItem(item);
         return;
@@ -849,11 +897,13 @@ export function useChatQueueActions(
       // they wrote, and the save puts the quote back in front as stored.
       const replyQuote = heldReplyQuoteOf(item.message.content);
       const loaded = {
+        queueItemId: item.queueItemId,
+        settings: item.settings,
+        changedSettings: false,
         messageId: item.messageId,
         content: replyQuote?.quote.rest ?? item.message.content,
         replyQuote,
       };
-      const current = queuedEditRestoreDraftRef.current;
       if (current === null) {
         const draft = selectComposerDraft(
           useComposerDraftStore.getState().drafts,
@@ -898,6 +948,7 @@ export function useChatQueueActions(
       moveQueuedItem,
       movedBlocks,
       nodeId,
+      keepQueueEdit,
       dispatchUi,
       draftAddress,
       inheritQueuedItemImageCustody,
@@ -1368,6 +1419,20 @@ export function useChatQueueActions(
 
   const handleComposerSettingsChange = useCallback(
     (settings: ChatRunSettings, settingsForHistory: ChatRunSettings): void => {
+      const snapshot = queuedEditRestoreDraftRef.current;
+      if (snapshot) {
+        const loaded = snapshot.loaded;
+        queuedEditRestoreDraftRef.current = {
+          ...snapshot,
+          loaded: {
+            ...loaded,
+            changedSettings: !jsonValuesEqual(
+              settingsForHistory,
+              loaded.settings,
+            ),
+          },
+        };
+      }
       const permissionModeChanged =
         settings.permissionMode !== currentComposerSettings.permissionMode;
       const profileChanged =
@@ -1424,6 +1489,7 @@ export function useChatQueueActions(
 
   return {
     editQueuedItem,
+    editBoxRef,
     cancelQueuedItem,
     abortSteerQueuedItem,
     finishQueueEdit,

@@ -429,6 +429,7 @@ interface PendingSteerConflict {
 }
 
 export interface ChatComposerSubmitResult {
+  readonly hasPendingPress: () => boolean;
   readonly canWaitForStop: boolean;
   readonly handover: HandoverStatus;
   readonly submitDraft: (source: ChatComposerSubmitSource) => void;
@@ -2019,6 +2020,8 @@ export function useChatComposerSubmit(
   }, []);
 
   return {
+    hasPendingPress: () =>
+      pendingPress.current !== null || annotationPrepFlight.current,
     canWaitForStop: localStop !== undefined,
     handover,
     submitDraft,
