@@ -41,7 +41,8 @@
     "implicitDependencies": [
       "@traycer/protocol",
       "@traycer-clients/shared",
-      "traycer-clients-gui-app"
+      "traycer-clients-gui-app",
+      "@traycer-clients/mobile"
     ],
     "targets": {
       "build": {
