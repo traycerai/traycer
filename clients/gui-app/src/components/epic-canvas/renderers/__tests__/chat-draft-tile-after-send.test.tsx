@@ -1,3 +1,4 @@
+import { typeInto } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { useFollowedChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
@@ -400,6 +401,26 @@ describe("ChatDraftTile after Send", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
   });
+
+  it.each(["bot", "thread"] as const)(
+    "queues Enter after Stop behind the first %s turn",
+    async (kind) => {
+      const { draft, creates, chat, startRetryTurn } = await pressSend(kind);
+      await untilClockless(() => creates.requests.length === 1);
+      fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+      const editor = screen.getByRole("textbox");
+      typeInto(editor, "next words{Enter}");
+      await untilClockless(() => editor.textContent === "");
+      const queued = screen.getByTestId("chat-dock-chip-queue");
+      expect(queued.getAttribute("aria-label")).toBe(
+        "Message queue. 1 message.",
+      );
+      expect(chat.sent).toEqual([]);
+      await answerCreated(creates.answers[0], draft.chatId);
+      await startRetryTurn();
+      expect(chat.sent).toMatchObject([{ kind: "stop", turnId: "retry-turn" }]);
+    },
+  );
 
   it.each(["bot", "thread", "refused", "appended"] as const)(
     "holds the first Stop in a sent draft until the %s answer",
