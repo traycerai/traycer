@@ -25,6 +25,13 @@ import {
   parseCliInvocationRecord,
 } from "@traycer/protocol/config/cli-invocation-record";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `resolveServiceCliInvocation`'s real staging path
 // (`stageWellKnownCliBinary`) reaches `ensureCliInstallHomeDir`, whose body
 // - defined INSIDE the real `store/paths` module - calls that module's OWN

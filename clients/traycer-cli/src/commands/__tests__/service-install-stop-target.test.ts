@@ -34,6 +34,13 @@ import { writeInstalledHostFixture } from "./service-install-host-fixture";
 // stop as complete, when the host the person confirmed is gone and another
 // can publish. The down-only fallback exercises the real takeover too.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

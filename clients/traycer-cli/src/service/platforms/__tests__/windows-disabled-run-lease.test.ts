@@ -11,6 +11,13 @@ import {
   type Mock,
 } from "vitest";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // HOME isolation: hoisted `vi.mock("node:os")` mkdtemps `homedir()` before any
 // import runs - the same pattern windows-task-enabled-state.test.ts uses.
 // `start()`'s own path never touches the filesystem here (every production

@@ -185,6 +185,13 @@ function signInForUser(userId: string, tag: string): string {
   return accessBearerForFamily(tag, familyIdForUser(userId));
 }
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const home = vi.hoisted((): HomeRef => ({ path: null }));
 const credentialsReadFault = vi.hoisted(() => ({
   path: null as string | null,

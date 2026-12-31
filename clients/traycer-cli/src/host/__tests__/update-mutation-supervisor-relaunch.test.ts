@@ -20,6 +20,13 @@ import {
 } from "@traycer-clients/shared/host-update";
 import { writeSupervisorRecordsFixture } from "./fixtures/parked-attempt-and-supervisor";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // HOME is redirected to a private temp dir BEFORE anything reads it: this
 // file's own `store/paths` mock below only replaces `hostHomeDir` - it is
 // NOT isolation on its own, because `createCliLogger` (through

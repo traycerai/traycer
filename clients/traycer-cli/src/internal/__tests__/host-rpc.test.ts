@@ -109,6 +109,13 @@ function latestStreamServerFrameSchema<
   return majorLine.versions[majorLine.latestMinor].contract.serverFrameSchema;
 }
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // Mock the WS transport + the credentials-store FACTORY; exercise the real
 // store-backed revalidator + withCommitRetry + shared auth-aware wrapper so this
 // verifies the CLI wiring (auth resolution, on-401 → locked `rotate` → lease

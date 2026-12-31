@@ -19,6 +19,13 @@ import {
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `traycer host service start`
 // (`commands/service-start.ts:125-133`) takes its segment under admission
 // `service-maintenance`. The shared contender's `dispositionFor`

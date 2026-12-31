@@ -34,6 +34,13 @@ import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
 import type { CommandContext } from "../../runner/runner";
 import { noopLogger } from "../../logger";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const keysDir = vi.hoisted(() => ({ current: "" }));
 
 vi.mock("node:os", async (importOriginal) => {

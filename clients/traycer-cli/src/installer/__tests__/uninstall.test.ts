@@ -73,6 +73,13 @@ function stagedDirFor(environment: Environment): string {
   return join(hostHomeFor(environment), "staged");
 }
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `store/paths` computes `TRAYCER_HOME` from `os.homedir()` once at module
 // load - any export this mock leaves un-overridden (falls through via
 // `...actual` below, e.g. `hostPidMetadataPath`/`cliLogPath` via

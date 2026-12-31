@@ -4,6 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `store/paths` binds its home root from `os.homedir()` at module load. Keep
 // the environment mutation below, but redirect `homedir()` too - the same
 // pattern `lifecycle-files.test.ts` (this directory) uses.

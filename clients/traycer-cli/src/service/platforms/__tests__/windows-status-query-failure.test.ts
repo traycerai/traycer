@@ -12,6 +12,13 @@ import {
   vi,
 } from "vitest";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `statusService` (`windows.ts:~520-535`) runs
 // `runCommand("schtasks", ["/Query","/TN",task], {tolerateNonZeroExit: false})`
 // and treats ANY `ProcessRunError` (its base class, so `ProcessSpawnError`

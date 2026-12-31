@@ -25,6 +25,13 @@ import type { HostStopArgs } from "../host-stop";
 // `store/paths` captures `homedir()` at module load, so without this every
 // case here would read, and could delete, this machine's REAL `~/.traycer/host`.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

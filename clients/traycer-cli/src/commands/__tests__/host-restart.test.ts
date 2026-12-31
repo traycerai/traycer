@@ -41,6 +41,13 @@ import type { ProgressInfo } from "../../runner/output";
 // NEW command-level wrapping (lock span, ordering, --if-idle gating),
 // so the service controller is stubbed here too.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

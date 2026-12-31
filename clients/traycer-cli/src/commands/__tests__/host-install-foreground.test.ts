@@ -38,6 +38,13 @@ import type { CommandContext } from "../../runner/runner";
 // (`gateInstallStoreFormatFloor`), so this suite never needs to stub the
 // registry fetch the gated branch would otherwise reach.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();

@@ -26,6 +26,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { hostHomeDir } from "../../../store/paths";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, so without this the suite
 // would resolve this machine's REAL `~/.traycer`. A partial `store/paths`

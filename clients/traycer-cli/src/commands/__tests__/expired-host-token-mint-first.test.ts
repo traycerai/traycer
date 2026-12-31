@@ -28,6 +28,13 @@ import { WORKTREE_DELETE_BATCH } from "./expired-host-token-members";
  * Everything here drives the commands; nothing names how a stream is opened.
  */
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const home = vi.hoisted((): HomeRef => ({ path: null }));
 
 vi.mock("node:os", async (importOriginal) => {

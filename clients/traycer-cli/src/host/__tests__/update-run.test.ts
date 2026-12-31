@@ -49,6 +49,13 @@ import type {
   UninstallServiceOptions,
 } from "../../service";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // HOME is redirected to a private temp dir BEFORE anything reads it: the
 // `store/paths` mock below overrides `hostHomeDir`/`hostInstallDir`/
 // `ensureHostInstallDir`, but that spread-partial mock is NOT isolation on

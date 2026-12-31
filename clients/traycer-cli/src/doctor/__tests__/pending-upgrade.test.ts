@@ -30,6 +30,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 //   - When the live binary is still locked, finalize reports
 //     `still-locked` and preserves the pendingUpgrade manifest field.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
 const osHome = vi.hoisted(() => ({ current: "" }));

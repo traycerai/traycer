@@ -63,6 +63,13 @@ import type { CommandContext } from "../../runner/runner";
 // `host-stop-foreground.test.ts`'s own note that this is an acceptable
 // substitute for a genuine reachable host.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

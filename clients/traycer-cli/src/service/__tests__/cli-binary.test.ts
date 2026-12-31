@@ -15,6 +15,13 @@ import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Environment } from "../../runner/environment";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `node:sea` is absent under interpreter runs (bun, tsx); `isPackagedRun` in
 // `cli-binary.ts` treats an import failure as "not packaged". Mock it with
 // mutable state so individual tests can flip "packaged" on and off - vitest

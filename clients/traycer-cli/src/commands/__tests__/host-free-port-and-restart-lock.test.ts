@@ -21,6 +21,13 @@ import type { CommandContext } from "../../runner/runner";
 // OS-level file contention (the same worker `cli-lock.test.ts`/
 // `host-restart-lock.test.ts` use) can be trusted to prove this.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

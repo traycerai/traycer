@@ -24,6 +24,13 @@ const STAGED_BYTES = "staged-bytes";
 
 let sandboxRoot = "";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const fake = vi.hoisted(() => ({
   home: "",
   host: null as null | { pid: number },

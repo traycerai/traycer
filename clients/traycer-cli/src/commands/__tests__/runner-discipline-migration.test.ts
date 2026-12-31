@@ -42,6 +42,13 @@ import { fakeCredentialsMutationStore } from "../../__tests__/support/credential
 // `legacy-json-migration.test.ts` so future drift in the runner
 // contract surfaces in the same way across the suite.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
 const osHome = vi.hoisted(() => ({ current: "" }));

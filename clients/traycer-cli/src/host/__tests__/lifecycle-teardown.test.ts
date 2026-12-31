@@ -1,4 +1,5 @@
 import { rmSync } from "node:fs";
+import { join } from "node:path";
 import {
   afterAll,
   beforeAll,
@@ -32,6 +33,13 @@ import {
   type TeardownAttemptResult,
 } from "../lifecycle-teardown";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, so without this the suite
 // would resolve this machine's REAL `~/.traycer`.
@@ -50,7 +58,9 @@ vi.mock("node:os", async (importOriginal) => {
 
 beforeAll(() => {
   expect(osHome.current).not.toBe("");
-  expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
+  expect(hostHomeDir("production")).toBe(
+    join(osHome.current, ".traycer", "host"),
+  );
 });
 
 afterAll(() => {

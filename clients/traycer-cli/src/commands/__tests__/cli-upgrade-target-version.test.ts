@@ -28,6 +28,13 @@ import type { HostPlatformKey } from "../../registry/types";
 // well-known-slot refresh, cli-lock) runs against a real tmp HOME the
 // same way `doctor/__tests__/pending-upgrade.test.ts` does.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const mocks = vi.hoisted(() => ({
   versionsManifest: null as CliVersionsManifest | null,
   downloadCalls: [] as Array<{ url: string; destPath: string }>,

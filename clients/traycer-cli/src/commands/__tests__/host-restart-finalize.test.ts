@@ -60,6 +60,13 @@ const sampleBudgetMs = ACTIVITY_PROBE_TIMEOUT_MS + 2 * foreignIdentityBudgetMs;
 // service manager. The CLI manifest is written under a tmp HOME so
 // the manifest read/write paths exercise the real on-disk format.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
 const commandTest = await vi.hoisted(async () => {

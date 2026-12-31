@@ -48,6 +48,13 @@ import type { CommandContext } from "../../runner/runner";
 // `~/.traycer/host` - exactly the incident `host-stop-lock.test.ts`'s header
 // warns about.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

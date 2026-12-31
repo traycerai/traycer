@@ -18,6 +18,13 @@ import type { WithCliUpdateContenderOptions } from "../../host/update-contender"
 import type { HostStartOrigin } from "../../host/lifecycle-origin";
 import type { ApplyHostOptions } from "../../installer/apply";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const fixture = vi.hoisted(() => ({
   home: "",
   busyError: null as Error | null,

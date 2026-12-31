@@ -48,6 +48,13 @@ function cliHomeFor(): string {
   return join(sandboxRoot, "cli");
 }
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `store/paths` computes `TRAYCER_HOME` from `os.homedir()` once at module
 // load - any export this mock leaves un-overridden would otherwise resolve
 // against the REAL production `~/.traycer`, not this sandbox. Redirect the

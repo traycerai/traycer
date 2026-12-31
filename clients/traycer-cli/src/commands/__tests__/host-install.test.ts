@@ -38,6 +38,13 @@ import {
 // test.ts's mock style. The genuine two-process lock-contention coverage
 // lives in host-install-lock.test.ts.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // HOME is redirected to a private temp dir BEFORE anything reads it: the
 // command runs the REAL update-attempt segment, which takes its lock and
 // reads its attempt record under `hostHomeDir()`, and `store/paths` binds

@@ -42,6 +42,13 @@ import type { KillConflictingPortOwnerResult } from "../../host/free-port-kill";
 // assertion passes and the refusal assertion (already written against the
 // target behavior) passes too, with nothing left to flip.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

@@ -48,6 +48,13 @@ import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 // tests drive real Commander parsing through `buildProgram()`; only the
 // hand-off, the command bodies and process teardown are faked.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const loggerMock = vi.hoisted(() => ({
   debug: vi.fn(),
   info: vi.fn(),

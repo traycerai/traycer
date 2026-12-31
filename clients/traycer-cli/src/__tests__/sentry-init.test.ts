@@ -32,6 +32,13 @@ interface CapturedInitOptions {
   profileSessionSampleRate?: number;
 }
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const captured: CapturedInitOptions[] = [];
 const osHome = vi.hoisted(() => ({ dir: "" }));
 

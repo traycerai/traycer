@@ -21,6 +21,13 @@ import * as hostStopModule from "../commands/host-stop";
 import { refreshServiceDefinitionUnderContender } from "../commands/service-refresh";
 import { hostHomeDir } from "../store/paths";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const loggerMock = vi.hoisted(() => ({
   debug: vi.fn(),
   info: vi.fn(),

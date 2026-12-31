@@ -62,6 +62,13 @@ import {
 // `../../host/foreground-host-run.ts` itself is never mocked - the new
 // `leaveForegroundRun` plumbing this suite is proving RED will read it.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

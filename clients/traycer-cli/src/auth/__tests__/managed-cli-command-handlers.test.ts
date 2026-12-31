@@ -39,6 +39,13 @@ import { config } from "../../config";
 import { buildProgram } from "../../index";
 import { runSignInPreflight } from "../../host/install-auth";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const logger = vi.hoisted(() => ({
   debug: vi.fn(),
   info: vi.fn(),

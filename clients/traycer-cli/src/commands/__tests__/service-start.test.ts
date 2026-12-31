@@ -14,6 +14,13 @@ import {
 // counterpart to `host stop`. See `../service-start.ts`'s module doc for why
 // it exists as its own command rather than a mode of `host start`.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, and the start facade reads
 // the supervisor records under it (`findLiveServiceSupervisor`). Without this

@@ -37,6 +37,13 @@ import {
   waitForCredentialsDirectorySettled,
 } from "../../internal/__tests__/credentials-reserve-test-support";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const loggerMock = vi.hoisted(() => ({
   debug: vi.fn(),
   info: vi.fn(),

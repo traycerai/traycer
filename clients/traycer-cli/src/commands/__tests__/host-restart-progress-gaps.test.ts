@@ -31,6 +31,13 @@ import type {
   ProcessIdentityVerdict,
 } from "../../store/process-identity";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // The review's ruling (wall-clock silence, desktop-side): the desktop streams
 // `host restart` through `streamBundledTraycerCliJson`, whose idle timer
 // (`CLI_STREAM_IDLE_TIMEOUT_MS`, 600s) is re-armed by every NDJSON event the

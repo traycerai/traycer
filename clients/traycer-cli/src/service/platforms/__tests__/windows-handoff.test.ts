@@ -19,6 +19,13 @@ import { readProcessStartIdentity } from "../../../store/process-identity";
 import { ProcessTimeoutError } from "../../process-runner";
 import type { RunOptions, RunResult } from "../../process-runner";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const osHome = vi.hoisted(() => ({ current: "", account: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();

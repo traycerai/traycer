@@ -41,6 +41,13 @@ import { CLI_ERROR_CODES } from "../../runner/errors";
 // meaningful - without it, a `writeMarkSource` that simply never staged
 // anything would pass the npm case too.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const osHome = vi.hoisted(() => ({ current: "" }));
 const sea = vi.hoisted(() => ({ packaged: false }));
 vi.mock("node:sea", () => ({ isSea: () => sea.packaged }));

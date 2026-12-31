@@ -22,6 +22,13 @@ import {
   type Mock,
 } from "vitest";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // Redirect HOME and the CLI install home into private temp roots before any
 // module resolves them: these tests write and remove a real launcher file.
 const osHome = vi.hoisted(() => ({ current: "" }));

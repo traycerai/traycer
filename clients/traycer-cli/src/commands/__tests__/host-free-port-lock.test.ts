@@ -18,6 +18,13 @@ import type { CommandContext } from "../../runner/runner";
 // restarting" is structural here - this test only needs to prove the
 // kill itself is genuinely lock-gated.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const mocks = vi.hoisted(() => ({
   killCalls: [] as Array<{ pid: number; port: number; commandName: string }>,
 }));

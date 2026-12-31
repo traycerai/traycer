@@ -16,6 +16,13 @@ import {
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // A `host ensure` reaching provisionHost's START-ONLY branch
 // (installed + registered + not running) while a nonterminal update-attempt
 // record stands - either PARKED (`waiting-for-work` / `waiting-to-activate`)

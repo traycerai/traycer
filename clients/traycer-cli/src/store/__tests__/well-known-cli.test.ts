@@ -24,6 +24,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Environment } from "../../runner/environment";
 import type { CliInstallSource } from "../../manifest/cli-manifest";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `store/paths` binds its home root from `os.homedir()` at module load -
 // mirror the established pattern
 // (`commands/__tests__/cli-finalize-upgrade.test.ts`) so each test's dynamic

@@ -7,6 +7,13 @@ import { readHostUpdateLastAttempt } from "@traycer-clients/shared/host-update";
 // A Desktop launch apply run again after its stage is gone. The flag still
 // names a fingerprint, so the apply stops before any claim, swap, or hand-off.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const fixture = vi.hoisted(() => ({
   home: "",
   claimed: [] as string[],

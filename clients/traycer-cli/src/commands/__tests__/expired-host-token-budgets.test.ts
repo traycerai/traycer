@@ -16,6 +16,13 @@ import {
 } from "./expired-host-token-harness";
 import { WORKTREE_DELETE_BATCH } from "./expired-host-token-members";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 /**
  * The caller's own limit starts at the FIRST DIAL, after the mint: a mint that
  * is slow (the real one is bounded at 10 s) is outside `worktree delete`'s

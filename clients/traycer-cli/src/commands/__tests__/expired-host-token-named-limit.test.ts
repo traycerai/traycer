@@ -12,6 +12,13 @@ import {
 } from "./expired-host-token-harness";
 import { WORKTREE_DELETE_BATCH } from "./expired-host-token-members";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 /**
  * A named limit: a held token past its end, the command line's mint
  * unavailable, and the host refusing the held token `token_expired` before

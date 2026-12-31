@@ -18,6 +18,13 @@ import {
 import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-record";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // These regressions exercise update-mutation's response after a service
 // relaunch has no spawn acknowledgement. Real attempt locks and supervisor
 // records distinguish a live successor from an answering host, and retry

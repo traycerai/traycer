@@ -2,6 +2,13 @@ import { rmSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Command } from "commander";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // The list of commands carrying `--lifecycle-origin` must be
 // ONE list, shared by the desktop and the CLI - `LIFECYCLE_ORIGIN_COMMANDS`
 // (`protocol/src/config/lifecycle-origin-commands.ts`). The CLI's own

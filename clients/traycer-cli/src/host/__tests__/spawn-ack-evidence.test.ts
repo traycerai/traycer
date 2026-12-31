@@ -19,6 +19,13 @@ import {
 } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
 import { withUpdateContender } from "@traycer-clients/shared/host-update";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // The grant window's 76 s ack wait, shrunk the way the other timeout tests do:
 // every wait runs on the real clock against a small budget. The SHARED leaf is
 // what `waitForSpawn` reads, so it is the one mocked.

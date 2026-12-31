@@ -17,6 +17,13 @@ import {
   type StderrFatalKind,
 } from "../crash-diagnostics";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // Point `store/paths` at a directory of this file's own so the record is never
 // written under a real home.
 const osHome = vi.hoisted(() => ({ current: "" }));

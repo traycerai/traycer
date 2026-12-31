@@ -55,6 +55,13 @@ function executableBasename(): string {
   return osPlatform() === "win32" ? "traycer-host.exe" : "traycer-host";
 }
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const osHome = vi.hoisted(() => ({ current: "" }));
 const manifestUrl = vi.hoisted(() => ({ current: "" }));
 const serviceManagerMayRespawn = vi.hoisted(() => vi.fn(async () => false));

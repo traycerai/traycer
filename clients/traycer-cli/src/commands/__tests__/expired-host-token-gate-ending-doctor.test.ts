@@ -18,6 +18,13 @@ import type { DoctorIssue } from "../../doctor/issues";
  * are staged as the other doctor tests stage them.
  */
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const home = vi.hoisted((): HomeRef => ({ path: null }));
 
 vi.mock("node:os", async (importOriginal) => {

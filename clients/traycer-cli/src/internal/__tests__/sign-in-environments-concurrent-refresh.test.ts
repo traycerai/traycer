@@ -31,6 +31,13 @@ import { nextCasePerson } from "./case-person-test-support";
 // credentials file. The person's sign-in is refreshed once, and both calls
 // answer on the sign-in that refresh produced.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const authn = vi.hoisted(() => ({
   /** Each refresh authn was asked for: the refresh token it was sent. */
   refreshes: [] as string[],

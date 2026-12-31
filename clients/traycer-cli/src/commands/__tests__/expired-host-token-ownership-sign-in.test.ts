@@ -22,6 +22,13 @@ import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures
  * directory read alone (a 403 reads the same as a 401) is not the sign-in's.
  */
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const home = vi.hoisted((): HomeRef => ({ path: null }));
 const authn = vi.hoisted(() => ({
   /** Whether authn takes the sign-in the command was started with. */

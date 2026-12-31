@@ -15,6 +15,13 @@ import { buildProgram } from "../index";
 import * as hostUninstallModule from "../commands/host-uninstall";
 import { hostHomeDir } from "../store/paths";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // Exercise the real uninstall command wiring without the Linux service manager.
 vi.mock("../host/cgroup-relocation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../host/cgroup-relocation")>()),

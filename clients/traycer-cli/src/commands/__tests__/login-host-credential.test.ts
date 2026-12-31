@@ -69,6 +69,13 @@ import type {
 // on login wiring, while the recovery cases below drive the real stream client
 // and provisioning loop over a scripted socket.
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const mocks = vi.hoisted(() => ({
   provisionInstalledHostCredential: vi.fn(),
   fetch: vi.fn(),

@@ -19,6 +19,13 @@ import type {
 
 type HostStatusResponse = ResponseOfMethod<HostRpcRegistry, "host.status">;
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const fixture = vi.hoisted(() => ({
   home: "",
   status: null as HostStatusResponse | null,

@@ -47,6 +47,13 @@ import { noopLogger } from "../../logger";
 import { serviceLabelFor, serviceManifestPath } from "../../service";
 import type { CreateServiceInstallLifecycleOptions } from "../../service/install-lifecycle";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const fake = vi.hoisted(() => ({
   dataRoot: "",
   home: "",

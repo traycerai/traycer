@@ -18,6 +18,13 @@ import {
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
 
+await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `cli finalize-upgrade`
 // (`commands/cli-finalize-upgrade.ts`) - the hidden command the Windows (and
 // POSIX) detached finalize-helper invokes after `host restart` has already
