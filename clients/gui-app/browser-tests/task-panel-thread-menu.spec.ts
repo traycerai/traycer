@@ -16,7 +16,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // (1280, the "..." shown on hover or focus), and in the phone's drawer (390,
 // the "..." shown without hover, and a long press opening it). With Show
 // archived on, an archived thread has its own muted row under its bot. The
-// drawer's task menu offers the office. Visibility, hover, touch and the
+// drawer's Bots heading menu offers Workers in 3D and Office. Visibility, hover, touch and the
 // picture are the claims, so a real browser; the entries, their order and what
 // each one sends are pinned in `task-panel-thread-menu.test.tsx`.
 //
@@ -301,15 +301,26 @@ test.describe("phone drawer, 390 wide", () => {
     await picture(page, testInfo, "show-archived-390");
   });
 
-  test("the task's ... offers the office, and choosing it opens the office tile", async ({
+  test("the Bots heading offers Office, and choosing it opens the office tile", async ({
     page,
   }, testInfo) => {
     await openPanel(page, "&view=bots", true);
 
     await page.getByTestId("task-panel-more").tap();
-    const office = page.getByTestId("epic-sidebar-more-open-comm-graph");
-    await expect(office).toHaveText(/Office/u);
-    await picture(page, testInfo, "task-menu-office-390");
+    await expect(
+      page.getByTestId("epic-sidebar-more-open-comm-graph"),
+    ).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    const botsMore = page.getByTestId("task-panel-bots-more");
+    await expect(botsMore).toBeVisible();
+    await botsMore.tap();
+    const office = page.getByRole("menuitem", { name: "Office" });
+    await expect(office).toBeVisible();
+    await expect(
+      page.getByRole("menuitem", { name: "Workers in 3D" }),
+    ).toBeVisible();
+    await picture(page, testInfo, "bots-menu-office-390");
 
     await office.tap();
 

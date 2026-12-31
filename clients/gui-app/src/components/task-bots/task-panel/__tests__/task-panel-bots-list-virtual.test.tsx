@@ -40,6 +40,7 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { closeBotSettings } from "../../bot-settings-dialog-store";
 import { drawnByTestId } from "./bot-marks-queries";
@@ -51,6 +52,7 @@ import type { VirtualRowPinStore } from "../task-panel-virtual-row-pins";
 import {
   archived,
   EPIC_ID,
+  HOST,
   OWNER,
   bot,
   botRow,
@@ -322,6 +324,155 @@ describe("virtual Bots rows", () => {
       screen.getByRole("menuitemcheckbox", { name: new RegExp(`^${name} ·`) }),
     );
   }
+
+  it("keeps status-matched threads and workers of a listed bot out of fallback links", async () => {
+    botsListState.unreadReplies = new Set(["matching-thread", "worker-00"]);
+    mountBotsList([
+      bot("root", 100),
+      thread("matching-thread", "root", 99),
+      ...Array.from({ length: 51 }, (_, at) =>
+        chatProjection(`worker-${String(at).padStart(2, "0")}`, {
+          title: `Worker ${String(at).padStart(2, "0")}`,
+          userId: OWNER,
+          hostId: HOST,
+          chatKind: "agent",
+          parentId: "root",
+          createdAt: at + 1,
+          updatedAt: at + 1,
+        }),
+      ),
+    ]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    await chooseStatus("Unread");
+    await userEvent.setup().keyboard("{Escape}");
+
+    expect(screen.getByTestId("task-panel-thread-row").textContent).toContain(
+      "Thread matching-thread",
+    );
+    expect(
+      screen.getByTestId("task-panel-bot-row").getAttribute("data-chat-id"),
+    ).toBe("root");
+    expect(
+      screen.queryByRole("button", {
+        name: /Other chat · Thread matching-thread in Bot root/,
+      }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Worker · .*Open$/ }),
+    ).toBeNull();
+    expect(screen.queryAllByTestId("task-panel-worker-row")).toEqual([]);
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Show workers of Bot root" }));
+    expect(
+      screen
+        .getAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id")),
+    ).not.toContain("worker-00");
+    expect(
+      screen.queryByRole("button", { name: /^Worker · .*Open$/ }),
+    ).toBeNull();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Show 1 more" }));
+    expect(
+      screen
+        .getAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id")),
+    ).toContain("worker-00");
+    expect(
+      screen.queryByRole("button", { name: /^Worker · .*Open$/ }),
+    ).toBeNull();
+  });
+
+  it("keeps the status link for a matching worker whose root is not listed", async () => {
+    botsListState.unreadReplies = new Set(["unlisted-worker"]);
+    mountBotsList([
+      bot("quiet-root", 100),
+      chatProjection("unlisted-worker", {
+        title: "Unlisted worker",
+        userId: OWNER,
+        hostId: HOST,
+        chatKind: "agent",
+        parentId: "quiet-root",
+        createdAt: 1,
+        updatedAt: 1,
+      }),
+    ]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    await chooseStatus("Unread");
+    await userEvent.setup().keyboard("{Escape}");
+
+    expect(screen.queryByTestId("task-panel-bot-row")).toBeNull();
+    expect(
+      screen.getByRole("button", {
+        name: /Worker · Unlisted worker in Bot quiet-root/,
+      }),
+    ).toBeTruthy();
+  });
+
+  it.each([true, false])(
+    "keeps archived workers out of the filtered tree and their fallback with Show archived %s",
+    async (showArchived) => {
+      botsListState.unreadReplies = new Set([
+        "matching-thread",
+        "live-worker",
+        "archived-worker",
+      ]);
+      mountBotsList([
+        bot("archived-worker-root", 100),
+        thread("matching-thread", "archived-worker-root", 99),
+        chatProjection("live-worker", {
+          title: "Live worker",
+          userId: OWNER,
+          hostId: HOST,
+          chatKind: "agent",
+          parentId: "archived-worker-root",
+          createdAt: 2,
+          updatedAt: 2,
+        }),
+        archived(
+          chatProjection("archived-worker", {
+            title: "Archived worker",
+            userId: OWNER,
+            hostId: HOST,
+            chatKind: "agent",
+            parentId: "archived-worker-root",
+            createdAt: 1,
+            updatedAt: 1,
+          }),
+        ),
+      ]);
+      act(() =>
+        useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+      );
+      setShowArchived(showArchived);
+      await chooseStatus("Unread");
+      await userEvent.setup().keyboard("{Escape}");
+
+      expect(
+        screen.getByTestId("task-panel-bot-row").getAttribute("data-chat-id"),
+      ).toBe("archived-worker-root");
+      const shownWorkers = screen
+        .getAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id"));
+      expect(shownWorkers).toContain("live-worker");
+      expect(shownWorkers).not.toContain("archived-worker");
+      expect(
+        screen.queryByRole("button", { name: /Worker · Live worker/ }),
+      ).toBeNull();
+      expect(
+        screen.getByRole("button", {
+          name: /Archived · Archived worker in Bot archived-worker-root/,
+        }),
+      ).toBeTruthy();
+    },
+  );
 
   it("filters each status and their union once, and restores every row when all ticks clear", async () => {
     botsListState.unreadFailures = new Set(["failed"]);
