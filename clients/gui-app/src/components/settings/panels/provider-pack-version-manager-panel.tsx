@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -16,10 +17,17 @@ import {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   ProviderManagedVersions,
+  ProviderCliState,
+  ProvidersRemovePackVersionResponse,
   ProviderMacosRequirement,
   ProviderPackVersion,
 } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
+import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
+import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import { useVersionSelection } from "./use-version-selection";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -87,6 +95,8 @@ const CLEAR_PIN_PENDING_KEY = "__auto__";
  * - support `true` → full panel.
  */
 export type ProviderPackVersionManagerPanelProps = {
+  /** Radix keeps the panel mounted during the popover's exit animation. */
+  readonly closing?: boolean;
   /**
    * Settings-scoped host this panel is about. Same source as every other
    * child under `providers-settings-panel` (`scope.hostId`). Null when the
@@ -283,13 +293,38 @@ export function ProviderPackVersionManagerPanel(
   // in the same open popover advance the same `pack_policy` revision.
   return (
     <SettingsSaveEditorProvider>
-      <ProviderPackVersionManagerPanelInner {...props} />
+      {props.packId === "qwen" && props.environmentPin === null ? (
+        <QwenVersionManager {...props} />
+      ) : (
+        <ProviderPackVersionManagerPanelInner
+          {...props}
+          retainsVersions={
+            props.packId === "claude" || props.packId === "codex"
+          }
+        />
+      )}
     </SettingsSaveEditorProvider>
   );
 }
 
-function ProviderPackVersionManagerPanelInner(
+function QwenVersionManager(
   props: ProviderPackVersionManagerPanelProps,
+): JSX.Element {
+  const target = useHostOptions().hosts.find(
+    (host) => host.hostId === props.hostId,
+  );
+  return (
+    <ProviderPackVersionManagerPanelInner
+      {...props}
+      retainsVersions={hostOsOfPlatform(target?.platform ?? null) === "windows"}
+    />
+  );
+}
+
+function ProviderPackVersionManagerPanelInner(
+  props: ProviderPackVersionManagerPanelProps & {
+    readonly retainsVersions: boolean;
+  },
 ): JSX.Element {
   const { hostId, packId, packDisplayName, managedVersions } = props;
   const canEdit = useCanEditConfiguration();
@@ -335,7 +370,24 @@ function ProviderPackVersionManagerPanelInner(
     panelToken,
   );
 
-  const [rowNotice, setRowNotice] = useState<RowNotice | null>(null);
+  const [notices, setNotices] = useState<ReadonlyMap<string, RowNotice>>(
+    new Map(),
+  );
+  const setRowNotice = useCallback((notice: RowNotice) => {
+    setNotices((previous) => new Map(previous).set(notice.version, notice));
+  }, []);
+  const recordRemoval = useCallback(
+    (version: string, response: ProvidersRemovePackVersionResponse) => {
+      if (response.result.ok) return;
+      setRowNotice({
+        panel: panelToken,
+        version,
+        kind: response.result.code === "deferred-locked" ? "info" : "error",
+        message: removeResultUserMessage(response.result),
+      });
+    },
+    [panelToken, setRowNotice],
+  );
   const [bannerNotice, setBannerNotice] = useState<BannerNotice | null>(null);
   // A refused return to Latest, drawn on the Latest row. Not `bannerNotice`:
   // `UpdateAvailableBanner` mounts only while an update is pending.
@@ -390,11 +442,22 @@ function ProviderPackVersionManagerPanelInner(
   // Registered only for the render that actually HAS those inline surfaces.
   // The pending and unsupported branches below return early, before any notice
   // is drawn, so a registration there would claim an outcome it cannot show.
-  const canRenderOutcome = hostId !== null && methodSupport === true;
-  useEffect(() => {
+  const canRenderOutcome =
+    !props.closing && hostId !== null && methodSupport === true;
+  useLayoutEffect(() => {
     if (!canRenderOutcome) return undefined;
     return registerVersionManagerPanel(panelToken);
   }, [canRenderOutcome, panelToken]);
+
+  const selection = useVersionSelection(
+    props,
+    panelToken,
+    canRenderOutcome && canEdit,
+    async (request) => {
+      const response = await remove.mutateAsync(request);
+      recordRemoval(request.version, response);
+    },
+  );
 
   const sharedLine = formatSharedWithProvidersLine(
     managedVersions.sharedWithProviders,
@@ -418,7 +481,7 @@ function ProviderPackVersionManagerPanelInner(
   // Runs at the top of every action. Disarming the delete here is what keeps
   // an armed row from surviving the user's attention moving elsewhere.
   const clearNotice = useCallback(() => {
-    setRowNotice(null);
+    setNotices(new Map());
     setBannerNotice(null);
     setPinNotice(null);
     setCheckNotice(null);
@@ -532,6 +595,7 @@ function ProviderPackVersionManagerPanelInner(
     },
     [
       canEdit,
+      setRowNotice,
       clearNotice,
       install,
       managedVersions.available,
@@ -577,6 +641,7 @@ function ProviderPackVersionManagerPanelInner(
     },
     [
       canEdit,
+      setRowNotice,
       clearNotice,
       managedVersions.autoDownload,
       packId,
@@ -652,22 +717,11 @@ function ProviderPackVersionManagerPanelInner(
         { packId, version },
         {
           onSettled: () => setPendingVersion(null),
-          onSuccess: (response) => {
-            if (!response.result.ok) {
-              const message = removeResultUserMessage(response.result);
-              setRowNotice({
-                panel: panelToken,
-                version,
-                kind:
-                  response.result.code === "deferred-locked" ? "info" : "error",
-                message,
-              });
-            }
-          },
+          onSuccess: (response) => recordRemoval(version, response),
         },
       );
     },
-    [canEdit, clearNotice, packId, panelToken, remove],
+    [canEdit, clearNotice, packId, recordRemoval, remove],
   );
 
   const unavailable = versionManagerAvailabilityView(
@@ -692,7 +746,9 @@ function ProviderPackVersionManagerPanelInner(
   // wrong trade. The check's own button still disables on `anyPending`, so the
   // exclusion is one-way.
   const anyPending =
-    [install, remove, useVersion, setPolicy].some((write) => write.isPending) ||
+    [install, remove, useVersion, setPolicy, selection].some(
+      (write) => write.isPending,
+    ) ||
     (environmentPin !== null && environmentPin.pending !== null);
   const actionsDisabled = !canEdit || anyPending;
 
@@ -748,6 +804,16 @@ function ProviderPackVersionManagerPanelInner(
         <UpdateAvailableBanner {...updateBanner} />
       ) : null}
 
+      <SelectVersionsButton
+        offered={selection.offered}
+        selecting={selection.selecting}
+        disabled={actionsDisabled}
+        onToggle={() => {
+          clearNotice();
+          selection.toggle();
+        }}
+      />
+
       {/*
         Capped so the list SHOWS about four rows and scrolls the rest, instead
         of growing to whatever the popover's own `max-h` allows. Two reasons
@@ -785,7 +851,24 @@ function ProviderPackVersionManagerPanelInner(
               props.runningMacos,
               row.version,
             )}
-            notice={rowNoticeFor(rowNotice, panelToken, row.version)}
+            notice={rowNoticeFor(
+              notices.get(row.version) ?? null,
+              panelToken,
+              row.version,
+            )}
+            selection={
+              selection.selectable(row) ? (
+                <Checkbox
+                  aria-label={`Select ${row.version}`}
+                  checked={selection.checkedVersions.has(row.version)}
+                  disabled={actionsDisabled}
+                  onCheckedChange={(tick) => {
+                    setArmedDelete(null);
+                    selection.change(row, tick === true);
+                  }}
+                />
+              ) : null
+            }
             chosenVersion={chosen}
             environmentPin={environmentPin}
             deleteArmed={armedVersion === row.version}
@@ -813,6 +896,20 @@ function ProviderPackVersionManagerPanelInner(
         ) : null}
       </ul>
 
+      {selection.count >= 2 ? (
+        <DeleteVersionsButton
+          client={hostClient}
+          packId={packId}
+          count={selection.count}
+          pending={selection.isPending}
+          disabled={actionsDisabled}
+          onConfirm={(readPack) => {
+            clearNotice();
+            void selection.confirm(readPack);
+          }}
+        />
+      ) : null}
+
       <VersionManagerFooter
         autoDownload={managedVersions.autoDownload}
         policyPending={setPolicy.isPending}
@@ -825,6 +922,67 @@ function ProviderPackVersionManagerPanelInner(
         onCheckForUpdates={onCheckForUpdates}
       />
     </section>
+  );
+}
+
+function SelectVersionsButton(props: {
+  readonly offered: boolean;
+  readonly selecting: boolean;
+  readonly disabled: boolean;
+  readonly onToggle: () => void;
+}): JSX.Element | null {
+  if (!props.offered) return null;
+  return (
+    <div className="flex shrink-0 justify-end px-4 py-1.5">
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        aria-pressed={props.selecting}
+        disabled={props.disabled}
+        onClick={props.onToggle}
+      >
+        Select versions
+      </Button>
+    </div>
+  );
+}
+
+function DeleteVersionsButton(props: {
+  readonly client: ProviderPackVersionManagerPanelProps["client"];
+  readonly packId: string;
+  readonly count: number;
+  readonly pending: boolean;
+  readonly disabled: boolean;
+  readonly onConfirm: (
+    readPack: () => Promise<ProviderCliState | undefined>,
+  ) => void;
+}): JSX.Element {
+  const list = useProvidersListForClient(props.client, {
+    enabled: false,
+    subscribed: false,
+  });
+  const readPack = async () => {
+    const fresh = await list.refetch();
+    return fresh.isSuccess && fresh.fetchStatus === "idle"
+      ? fresh.data.providers.find(
+          (provider) => provider.packId === props.packId,
+        )
+      : undefined;
+  };
+  return (
+    <div className="flex shrink-0 justify-end border-t border-border px-4 py-1.5">
+      <Button
+        type="button"
+        size="xs"
+        variant="destructive"
+        disabled={props.disabled}
+        onClick={() => props.onConfirm(readPack)}
+      >
+        Delete {props.count} versions?
+        {props.pending ? <MutedAgentSpinner /> : null}
+      </Button>
+    </div>
   );
 }
 
@@ -1304,6 +1462,7 @@ function chosenVersion(
 }
 
 type VersionRowProps = {
+  readonly selection: JSX.Element | null;
   readonly row: ProviderPackVersion;
   readonly macosRefusal: string | null;
   readonly notice: RowNotice | null;
@@ -1415,7 +1574,11 @@ function VersionRow(props: VersionRowProps): JSX.Element {
             environmentPin !== null ||
             (row.installState.status === "installed" && !row.current)
           }
-          showDelete={environmentPin === null && versionShowsDeleteAction(row)}
+          showDelete={
+            props.selection === null &&
+            environmentPin === null &&
+            versionShowsDeleteAction(row)
+          }
           showFetch={showFetch}
           fetchLabel={fetchLabel}
           deleteArmed={deleteArmed}
@@ -1428,6 +1591,7 @@ function VersionRow(props: VersionRowProps): JSX.Element {
           onArmDelete={onArmDelete}
           onDelete={onDelete}
         />
+        {props.selection}
       </div>
 
       {row.installState.status === "downloading" ? (
