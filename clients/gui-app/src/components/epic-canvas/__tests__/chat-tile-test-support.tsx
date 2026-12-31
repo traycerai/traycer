@@ -4885,6 +4885,7 @@ export function mountChatOnComputer(
   useComposerDraftStore.setState({ drafts: {} });
   const authority = mountTestSelectionAuthority({
     hosts: [fleetHost(HOST_ID, owner)],
+    accountId: "owner-1",
     localHostId: owner === "local" ? HOST_ID : null,
     readyComputers: [HOST_ID],
     authenticatedSessions: true,

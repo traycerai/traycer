@@ -46,6 +46,8 @@ export interface SelectionAuthorityFixture {
   readonly publishRegistry: (
     registryHostIds: readonly string[] | null,
   ) => SelectionAuthoritySnapshot;
+  readonly removeLocalRegistration: () => SelectionAuthoritySnapshot;
+  readonly reattach: (delivery: "selection-first" | "snapshot") => void;
   readonly openPool: () => SelectionAuthoritySnapshot;
   readonly connectOtherWindowFirst: (hostId: string) => void;
   readonly connectComputer: (hostId: string) => SelectionAuthoritySnapshot;
@@ -277,6 +279,21 @@ export function mountTestSelectionAuthority(
           lose(hostId);
         }
       }
+      return publish();
+    },
+    reattach: (delivery) => {
+      if (delivery === "snapshot")
+        useSelectionAuthorityStore.getState().reset();
+      else deliverSelection(engine.snapshot(), "selection-first");
+      publish();
+    },
+    removeLocalRegistration: () => {
+      const { localHostId, hosts } = fleet.snapshot();
+      fleet.publishSnapshot(0, localHostId, hosts, {
+        complete: true,
+        hostIds: [],
+        localContinuityBlocked: true,
+      });
       return publish();
     },
     publishRegistry: (registryHostIds) => {

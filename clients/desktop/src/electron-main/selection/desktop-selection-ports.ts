@@ -295,6 +295,48 @@ export class DesktopHostFleetSource implements HostFleetSource {
     readonly session: VerifiedDesktopAuthSessionSnapshot;
   } | null = null;
   private localHostId: string | null = null;
+  // The synthetic local row is still routable after account removal. Preserve
+  // that negative observation independently of routing and partial refreshes.
+  private localRegistration: {
+    hostId: string;
+    removed: boolean;
+    after: number;
+  } | null = null;
+  private uninstalled = false;
+
+  setUninstalled(removed: boolean): void {
+    if (this.disposed || removed === this.uninstalled) return;
+    this.uninstalled = removed;
+    this.publish();
+  }
+
+  captureDeregistration(
+    hostId: string,
+    bearer: string,
+  ): (() => void) | undefined {
+    const session = this.options.authSession.get();
+    const { generation, identityKey } = this.options.identity.current();
+    if (
+      !identityKey ||
+      session.token !== bearer ||
+      localSessionUserId(session) !== identityKey ||
+      hostId !== this.localHostId
+    )
+      return;
+    return () => {
+      if (
+        this.disposed ||
+        generation !== this.options.identity.current().generation
+      )
+        return;
+      this.localRegistration = {
+        hostId,
+        removed: true,
+        after: this.refreshSeq,
+      };
+      this.publish();
+    };
+  }
   /**
    * Monotonic refresh sequence (same-identity ordering). The generation stamp
    * orders completions ACROSS identities; within one identity, two overlapping
@@ -446,6 +488,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.rows.team = [];
       this.completeRegistry = null;
       this.localHostId = null;
+      this.localRegistration = null;
       this.reissuedForSession = null;
       this.lastAuthVerified = this.options.authSession.get().verified;
       this.publish();
@@ -1460,6 +1503,16 @@ export class DesktopHostFleetSource implements HostFleetSource {
         adopted: this.adoptedLocalIdentitySeq,
       });
     }
+    // Only a newer complete bearer observation may undo a confirmed
+    // removal. A first sighting offline says nothing about registration.
+    const id = this.localHostId;
+    const last = this.localRegistration;
+    if (id && this.completeRegistry && (!last || seq > last.after)) {
+      const listed = this.completeRegistry.hostIds.includes(id);
+      if (listed || last?.hostId === id) {
+        this.localRegistration = { hostId: id, removed: !listed, after: seq };
+      }
+    }
     this.publishAt(generation, heldKeys);
     return true;
   }
@@ -1541,6 +1594,11 @@ export class DesktopHostFleetSource implements HostFleetSource {
       identityGeneration: generation,
       localHostId,
       hosts: composeFleetEntries(localHostId, rows),
+      ...(this.uninstalled ||
+      (this.localRegistration?.hostId === localHostId &&
+        this.localRegistration.removed)
+        ? { localContinuityBlocked: true }
+        : {}),
       registryComplete: this.completeRegistry?.generation === generation,
       registryHostIds:
         generation === this.options.identity.current().generation

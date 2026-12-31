@@ -992,6 +992,90 @@ describe("conditional desktop registry reads", () => {
 });
 
 describe("DesktopHostFleetSource", () => {
+  it("keeps confirmed removal distinct from a synthesized local row until a fresh registration", async () => {
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(
+      await makeTempDir(),
+      "local-host",
+    );
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const registry = recordingRegistryFetch();
+    const fleet = buildFleetSource({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity,
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      clock: createFakeAuthorityClock(1000),
+      newIncarnationId: createIncrementingIncarnationIds(),
+      log: silentLog,
+      poolConfigured: false,
+    });
+    const read = async (
+      listed: boolean | null,
+      during: (() => void) | undefined,
+    ) => {
+      const index = registry.calls.length;
+      const pending = fleet.refresh();
+      await registry.started(index);
+      during?.();
+      registry.calls[index]!.resolve(
+        listed === null
+          ? { kind: "network-error" }
+          : {
+              kind: "ok",
+              response: {
+                hosts: listed ? [buildHostListItem("local-host")] : [],
+              },
+            },
+      );
+      await pending;
+    };
+    const check = (blocked: boolean) => {
+      const { fleetMembership } = engine.snapshot();
+      expect(fleetMembership?.hostIds).toContain("local-host");
+      expect(fleetMembership?.localContinuityBlocked === true).toBe(blocked);
+    };
+    try {
+      await read(true, undefined);
+      check(false);
+      expect(
+        fleet.captureDeregistration("local-host", "wrong"),
+      ).toBeUndefined();
+      expect(fleet.captureDeregistration("other", "token-1")).toBeUndefined();
+      const confirm = fleet.captureDeregistration("local-host", "token-1");
+      expect(confirm).toBeDefined();
+      // Failed requests never call the confirmation.
+      await read(null, undefined);
+      check(false);
+      await read(true, confirm);
+      check(true);
+      await read(null, undefined);
+      check(true);
+      await read(true, undefined);
+      check(false);
+      await read(false, undefined);
+      check(true);
+      await read(true, undefined);
+      check(false);
+      fleet.setUninstalled(true);
+      await read(true, undefined);
+      check(true);
+      fleet.setUninstalled(false);
+      check(false);
+    } finally {
+      engine.dispose();
+      fleet.dispose();
+    }
+  });
+
   /**
    * A revoked bearer must not keep polling the ACCOUNT REGISTRY.
    *

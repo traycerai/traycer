@@ -914,6 +914,8 @@ export function normalizeSelectionServing(
 }
 
 export interface SelectionFleetMembership {
+  /** Veto extending a recovered local reader only. Never an admission signal. */
+  readonly localContinuityBlocked?: boolean;
   readonly accountId?: string | null;
   readonly complete: boolean;
   readonly hostIds: readonly string[];
@@ -953,6 +955,9 @@ function readFleetMembership(input: unknown): {
     fleetMembership: {
       ...(typeof accountId === "string" || accountId === null
         ? { accountId }
+        : {}),
+      ...(input.localContinuityBlocked === true
+        ? { localContinuityBlocked: true }
         : {}),
       complete: input.complete,
       hostIds: input.hostIds,
@@ -1501,6 +1506,7 @@ export interface HostFleetSnapshot {
   identityGeneration: number;
   localHostId: string | null;
   hosts: readonly HostFleetEntry[];
+  localContinuityBlocked?: boolean;
   /** False while a staged fleet read can still add registry membership. */
   registryComplete?: boolean;
   /** Registry presence, including rows withheld from routing by key admission. */

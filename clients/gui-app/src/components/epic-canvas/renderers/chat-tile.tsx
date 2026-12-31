@@ -608,6 +608,7 @@ import {
   type ChatServingKey,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
+import { useRecoveredLocalReader } from "./use-recovered-local-reader";
 import { useHostBinding } from "@/lib/host";
 import {
   ChatTileSessionContext,
@@ -1321,13 +1322,14 @@ function useReturningRoute(
   hostId: string | null,
   waiting: boolean,
   peer: ChatPeerState,
+  continued: boolean,
 ): ChatPeerState {
   const [held, setHeld] = useState<string | null>(null);
   const ended =
     hostId !== null && !waiting && held === hostId && peer === "holding";
   const next = waiting || ended ? hostId : null;
   if (next !== held) setHeld(next);
-  if (ended) return "offline";
+  if (ended && !continued) return "offline";
   return waiting && peer === "offline" ? "connecting" : peer;
 }
 
@@ -1350,7 +1352,7 @@ function useReturningChatOwner(
   servingKey: ChatServingKey,
   previous: ChatSessionStoreHandle | null,
   ownerPoolState: ChatPeerState,
-  parked: boolean,
+  { parked, continued }: { parked: boolean; continued: boolean },
 ) {
   const { hostId } = servingKey;
   const viewer = useAuthStore(signedInUserId);
@@ -1372,6 +1374,7 @@ function useReturningChatOwner(
     liveOwner ? hostId : null,
     keepOwner,
     fallback ? "offline" : ownerPoolState,
+    continued,
   );
   const holdRelay = deferRelay || (fallback && local !== null);
   return {
@@ -1468,11 +1471,17 @@ function useChatTileTranscript(
     sessionOwnerUserId,
   } = useChatTileOwnerScope(node, servingKey);
   const [previous, setPrevious] = useState<ChatSessionStoreHandle | null>(null);
+  const recovery = useRecoveredLocalReader(
+    servingKey,
+    node.instanceId,
+    routingOwnerUserId,
+    { parked: tile.parked, dropHeld, peer: ownerPoolState },
+  );
   const returning = useReturningChatOwner(
     servingKey,
     previous,
     ownerPoolState,
-    tile.parked,
+    { parked: tile.parked, continued: recovery.continued },
   );
   const { keepOwner, route, canAcquire, keepShown, deferRelay } = returning;
   const routedPoolState = useRoutingHeldWhileComposing(route, tile.composing);
@@ -1508,6 +1517,18 @@ function useChatTileTranscript(
     ownerProbeReady,
     holdOwnerReturn: tile.composing,
     recordedOnceShown: true,
+  });
+  useLayoutEffect(() => {
+    // A displayed writer can outlive its selected reader.
+    recovery.remember(
+      next?.handle === ownerHandle &&
+        ownerVerdict === "snapshot" &&
+        ownerEnabled &&
+        ownerSessionAllowed &&
+        ownerScope
+        ? next
+        : null,
+    );
   });
   const sandboxRow = useSandboxRow("hostId", hostId, true);
   const returnsToHost = useDroppedChatReturns(ownerPoolState);

@@ -977,6 +977,14 @@ export class HostDirectoryService implements IHostDirectoryService {
   private endpointSeq = 0;
   private endpointAt: number | undefined;
 
+  // A directory row can compare equal after a local process replacement.
+  get localEndpointSequence(): number {
+    return this.endpointSeq;
+  }
+  get localEndpointSince(): number | undefined {
+    return this.endpointAt;
+  }
+
   private localAvailability:
     | LocalHostSnapshot["availability"]
     | "missing"

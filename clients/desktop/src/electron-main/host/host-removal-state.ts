@@ -30,7 +30,7 @@ let loadInFlight: Promise<HostRemovalState> | null = null;
 // number of the one whose value the cache holds.
 let lastMutation = 0;
 let adoptedMutation = 0;
-const changeListeners = new Set<() => void>();
+const changeListeners = new Set<(removed: boolean) => void>();
 
 export function hostRemovalStatePath(): string {
   return join(app.getPath("userData"), "host-removal-state.json");
@@ -96,7 +96,9 @@ export async function isHostRemovedByUser(): Promise<boolean> {
  * handlers), so the status broadcast hears it here rather than from each
  * writer.
  */
-export function onHostRemovalStateChanged(listener: () => void): () => void {
+export function onHostRemovalStateChanged(
+  listener: (removed: boolean) => void,
+): () => void {
   changeListeners.add(listener);
   return () => {
     changeListeners.delete(listener);
@@ -120,7 +122,7 @@ function adopt(mutation: number, next: HostRemovalState): void {
   if (!changed) return;
   for (const listener of changeListeners) {
     try {
-      listener();
+      listener(next.removedByUser);
     } catch (err) {
       log.warn("[host-removal] change listener threw", err);
     }

@@ -1530,11 +1530,14 @@ export function registerAuthIpc(
       assertString(hostId, "deregisterHostFromAccount.hostId");
       // Run in main so renderer-origin CORS does not block authn-v3's
       // `POST /api/v3/hosts/:hostId/deregister`, exactly as above.
-      return deregisterHostViaHttp(
+      const removed = bridge.captureDeregistration?.(hostId, bearerToken);
+      const result = await deregisterHostViaHttp(
         bridge.options.authnBaseUrl,
         bearerToken,
         hostId,
       );
+      if (result.kind === "ok" || result.kind === "not-found") removed?.();
+      return result;
     },
   );
 
