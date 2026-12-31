@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { Root } from "react-dom/client";
 
 const steps = vi.hoisted(() => ({
@@ -6,8 +14,20 @@ const steps = vi.hoisted(() => ({
   proof: vi.fn(),
   runnerHost: vi.fn(),
   reload: vi.fn(),
+  /** Whether the app knew it is the website each time shortcuts were read. */
+  webAtShortcutRead: [] as boolean[],
   /** The person the app has on screen. */
   shown: { profile: null as { userId: string } | null },
+}));
+
+/**
+ * The real "is this the website?" switch, with a reader of it. Both come from
+ * the gui-app mock below, which is built once: `resetModules` gives a later
+ * import a copy that `startApp` never writes to.
+ */
+const website = vi.hoisted(() => ({
+  switchOff: (): void => {},
+  protectUnload: (): (() => void) => () => undefined,
 }));
 
 /** What the page holds open, so that a browser can be sent to. */
@@ -40,29 +60,52 @@ vi.mock("react-dom/client", async (importOriginal) => {
     },
   };
 });
-vi.mock("@traycer-clients/gui-app", () => ({
-  analyticsPlatform: () => "other",
-  hostRpcRegistry: {},
-  initializeWindowLineage: vi.fn(),
-  preloadDraftSurfaceProvider: vi.fn(),
-  preloadEpicSurface: vi.fn(),
-  preloadLandingDraftSurface: vi.fn(),
-  reloadRendererWindow: steps.reload,
-  useAuthStore: { getState: () => steps.shown },
-  setArtifactPages: vi.fn(),
-  setArtifactSharingDogfoodEnvironment: vi.fn(),
-  setHostedSignIn: steps.hosted,
-  setHostRepairVersion: vi.fn(),
-  setWebApp: vi.fn(),
-  TraycerApp: () => null,
-  WorkerSandboxArtifacts: class {},
-  DESKTOP_RETENTION_PROFILE: {},
-  MOBILE_RETENTION_PROFILE: {},
-  isPhoneOrTabletBrowser: () => false,
-  setRetentionProfile: vi.fn(),
-  startBrowserKeyboardInset: vi.fn(),
-  useKeybindingStore: { persist: { rehydrate: vi.fn() } },
-}));
+vi.mock("@traycer-clients/gui-app", async () => {
+  const { isWebApp, setWebApp } =
+    await import("@traycer-clients/gui-app/src/lib/mobile-app");
+  const { protectUnsyncedBrowserUnload } =
+    await import("@traycer-clients/gui-app/src/lib/windows/browser-unload-protection");
+  website.switchOff = () => setWebApp(false);
+  website.protectUnload = protectUnsyncedBrowserUnload;
+  return {
+    analyticsPlatform: () => "other",
+    hostRpcRegistry: {},
+    initializeWindowLineage: vi.fn(),
+    preloadDraftSurfaceProvider: vi.fn(),
+    preloadEpicSurface: vi.fn(),
+    preloadLandingDraftSurface: vi.fn(),
+    reloadRendererWindow: steps.reload,
+    useAuthStore: { getState: () => steps.shown },
+    setArtifactPages: vi.fn(),
+    setArtifactSharingDogfoodEnvironment: vi.fn(),
+    setHostedSignIn: steps.hosted,
+    setHostRepairVersion: vi.fn(),
+    setWebApp,
+    TraycerApp: () => null,
+    WorkerSandboxArtifacts: class {},
+    DESKTOP_RETENTION_PROFILE: {},
+    MOBILE_RETENTION_PROFILE: {},
+    isPhoneOrTabletBrowser: () => false,
+    setRetentionProfile: vi.fn(),
+    startBrowserKeyboardInset: vi.fn(),
+    useKeybindingStore: {
+      persist: {
+        rehydrate: () => {
+          steps.webAtShortcutRead.push(isWebApp());
+        },
+      },
+    },
+  };
+});
+// No unsynced task edits: the other reason to ask, and one that needs no
+// website. It also keeps the task stores out of this page's start.
+vi.mock(
+  "@traycer-clients/gui-app/src/lib/windows/window-unsynced-edits",
+  () => ({
+    readWindowUnsyncedEdits: () => [],
+    subscribeToWindowUnsyncedEdits: () => () => undefined,
+  }),
+);
 vi.mock("@traycer-clients/shared/auth/web-session/browser-proof", () => ({
   installBrowserProof: steps.proof,
 }));
@@ -95,6 +138,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.resetModules();
   channels.listening.length = 0;
+  steps.webAtShortcutRead.length = 0;
+  delete document.documentElement.dataset.webApp;
+  website.switchOff();
   const added = vi.spyOn(window, "addEventListener");
   return () => {
     // React draws a root on a later turn of the event loop. One left mounted
@@ -168,6 +214,23 @@ describe("the web shell's start", () => {
       expect(steps.reload).toHaveBeenCalledTimes(uncovered ? 0 : 1);
     },
   );
+
+  it("runs as the website: the browser asks before a focused terminal's page goes", async () => {
+    await startApp();
+    document.body.innerHTML =
+      "<div data-terminal-host><textarea></textarea></div>";
+    document.querySelector("textarea")?.focus();
+    onTestFinished(website.protectUnload());
+
+    const leave = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(leave);
+
+    // Unsent typed text is asked about under the same switch.
+    expect(leave.defaultPrevented).toBe(true);
+    // The mark the touch style rules hang on, and the website's shortcuts.
+    expect(document.documentElement.dataset.webApp).toBe("");
+    expect(steps.webAtShortcutRead).toEqual([true]);
+  });
 
   it("holds the channel a change of person is sent on, from its start", async () => {
     await startApp();
