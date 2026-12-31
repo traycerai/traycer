@@ -94,8 +94,9 @@ describe("task panel subscription cost", () => {
       taskPanel: taskPanelSubscriptions,
     });
     // The heading and standalone list each subscribe to visibility. The task
-    // panel store has search-clear, filter, thread-filter and heading-action listeners.
-    const normal = { shown: 2, taskPanel: 4 };
+    // panel store has search-clear, filter and thread-filter listeners; the
+    // filter menu's rows listen only while it is open.
+    const normal = { shown: 2, taskPanel: 3 };
     await waitFor(() => expect(count()).toEqual(normal));
     act(() =>
       useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
@@ -136,9 +137,9 @@ describe("task panel subscription cost", () => {
       </BotListStatusContext.Provider>,
     );
     expect(document.querySelector('[aria-busy="true"]')).not.toBeNull();
-    // Pending leaves the heading visibility listener and its controls, plus
-    // search-clear and filter listeners.
-    const pending = { shown: 1, taskPanel: 3 };
+    // Pending leaves the heading visibility listener, plus search-clear and
+    // filter listeners.
+    const pending = { shown: 1, taskPanel: 2 };
     await waitFor(() => expect(count()).toEqual(pending));
     act(() =>
       useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
