@@ -141,7 +141,7 @@ const testState = vi.hoisted<TestState>(() => ({
 }));
 
 vi.mock("sonner", () => ({
-  toast: { error: vi.fn(), success: vi.fn() },
+  toast: { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() },
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -521,6 +521,8 @@ describe("<SharingPanel />", () => {
       succeededInviteKeys: new Set<string>(),
       succeededNewInvites: [],
       succeededReInvites: [],
+      missedInvites: [],
+      unlistedInvites: [],
       failedInvites: [],
     });
     renderSharingPanel();

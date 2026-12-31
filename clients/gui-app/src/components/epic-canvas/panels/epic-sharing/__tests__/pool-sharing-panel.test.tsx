@@ -1,3 +1,4 @@
+import type { ReactElement } from "react";
 import {
   act,
   fireEvent,
@@ -5,6 +6,7 @@ import {
   screen,
   waitFor,
   within,
+  type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { expect, it, vi } from "vitest";
@@ -13,7 +15,10 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import type { ListEpicCollaboratorsResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  GrantEpicAccessResponse,
+  ListEpicCollaboratorsResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -41,7 +46,11 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
 }));
 
 vi.mock("sonner", () => ({
-  toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }),
+  toast: Object.assign(vi.fn(), {
+    error: vi.fn(() => "notice-1"),
+    success: vi.fn(),
+    dismiss: vi.fn(),
+  }),
 }));
 
 const EPIC_ID = "synthetic-pool-sharing-task";
@@ -859,5 +868,263 @@ it("presents a marked TASK_READ_UNAVAILABLE as unknown and reconciles only pool 
     following.dispose();
     notifications.getState().resetForTests();
     useAuthStore.setState({ status: "signed-out" });
+  }
+});
+
+interface PoolSharingInviteHarness {
+  readonly view: RenderResult;
+  readonly renderPanel: () => ReactElement;
+  readonly dispose: () => void;
+}
+
+async function mountInviteSharingPanel(
+  grantHandler: () =>
+    | GrantEpicAccessResponse
+    | Promise<GrantEpicAccessResponse>,
+  initialList: ListEpicCollaboratorsResponse | undefined,
+): Promise<PoolSharingInviteHarness> {
+  vi.mocked(toast).mockClear();
+  vi.mocked(toast.error).mockClear();
+  vi.mocked(toast.success).mockClear();
+  vi.mocked(toast.dismiss).mockClear();
+  const selection = mountTestSelectionAuthority({
+    hosts: [],
+    readyComputers: [],
+    pool: "ready",
+  });
+  expect(selection.snapshot().servingPeer).toEqual({ kind: "pool" });
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: VIEWER_ID,
+      userName: "Synthetic Owner",
+      email: "owner@example.invalid",
+    },
+    { userId: VIEWER_ID, username: "Synthetic Owner" },
+    [],
+  );
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const listResponse =
+    initialList ??
+    poolCollaboratorsResponse(
+      [
+        poolCollaborator(VIEWER_ID, "Synthetic Owner", "owner", VIEWER_ID),
+        poolCollaborator(
+          "synthetic-sharing-remaining-owner",
+          "Synthetic Remaining Owner",
+          "owner",
+          VIEWER_ID,
+        ),
+      ],
+      true,
+    );
+  const messenger = new MockHostMessenger({
+    registry: hostRpcRegistry,
+    requestId: () => "pool-sharing-invite-test",
+    handlers: {
+      "epic.listCollaborators": () => listResponse,
+      "epic.grantAccess": grantHandler,
+    },
+  });
+  const following = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (id) => (id === poolEntry.hostId ? poolEntry : null),
+    messenger,
+    routing: {
+      plan: createHostRpcTierPlan(poolEntry),
+      selectedHostId: () => null,
+      serving: () => ({
+        servingPeer: poolEntry,
+        servingPeerMethods: null,
+        servingPeerEnvironmentId: null,
+      }),
+    },
+  });
+  following.setRequestContext(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "synthetic-sharing-bearer",
+      identity: {
+        userId: VIEWER_ID,
+        username: "Synthetic Owner",
+        providerHandle: "synthetic-owner",
+      },
+    }),
+  );
+  const client = following.createRequesterForHostId(poolEntry.hostId);
+  const renderPanel = () => (
+    <EpicSessionHostClientContext.Provider value={client}>
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <SharingPanel epicId={EPIC_ID} />
+        </TooltipProvider>
+      </QueryClientProvider>
+    </EpicSessionHostClientContext.Provider>
+  );
+  const view = render(renderPanel());
+  await screen.findByText("Synthetic Remaining Owner");
+  return {
+    view,
+    renderPanel,
+    dispose: () => {
+      view.unmount();
+      queryClient.clear();
+      following.dispose();
+      useAuthStore.setState({ status: "signed-out" });
+    },
+  };
+}
+
+function queueAndSendInvites(identifiers: readonly string[]): void {
+  const input = screen.getByLabelText("Email or GitHub handle");
+  const addButton = screen.getByTestId("invite-add-button");
+  for (const identifier of identifiers) {
+    fireEvent.change(input, { target: { value: identifier } });
+    fireEvent.click(addButton);
+  }
+  fireEvent.click(screen.getByTestId("invite-send-button"));
+}
+
+it("shows the missed-email error, raises no Invited success toast, and keeps the address queued", async () => {
+  const harness = await mountInviteSharingPanel(
+    () => ({
+      collaborators: [],
+      collaboratorsAvailable: false,
+      missedInviteIndices: [0],
+    }),
+    undefined,
+  );
+  try {
+    queueAndSendInvites(["person@example.com"]);
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByTestId("invite-send-button").hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    expect(toast.error).toHaveBeenCalledWith(
+      "No Traycer account found for person@example.com. Check the address or ask them to sign up with it, then invite them again.",
+      expect.anything(),
+    );
+    expect(toast.success).not.toHaveBeenCalledWith(
+      expect.stringContaining("Invited"),
+    );
+    expect(screen.getByTestId("invite-queue").textContent).toContain(
+      "person@example.com",
+    );
+  } finally {
+    harness.dispose();
+  }
+});
+
+it("drops a found invite with Invited 1 person while keeping the missed invite queued", async () => {
+  const foundRow = poolCollaborator(
+    "synthetic-found-user",
+    "Found User",
+    "editor",
+    VIEWER_ID,
+  );
+  const harness = await mountInviteSharingPanel(
+    () => ({
+      collaborators: [
+        poolCollaborator(VIEWER_ID, "Synthetic Owner", "owner", VIEWER_ID),
+        poolCollaborator(
+          "synthetic-sharing-remaining-owner",
+          "Synthetic Remaining Owner",
+          "owner",
+          VIEWER_ID,
+        ),
+        foundRow,
+      ],
+      collaboratorsAvailable: true,
+      missedInviteIndices: [1],
+    }),
+    undefined,
+  );
+  try {
+    queueAndSendInvites(["found@example.com", "missing@example.com"]);
+
+    await waitFor(() => {
+      const queueText = screen.getByTestId("invite-queue").textContent;
+      expect(queueText).not.toContain("found@example.com");
+      expect(queueText).toContain("missing@example.com");
+    });
+    expect(toast.success).toHaveBeenCalledWith("Invited 1 person");
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith(
+      "No Traycer account found for missing@example.com. Check the address or ask them to sign up with it, then invite them again.",
+      expect.anything(),
+    );
+  } finally {
+    harness.dispose();
+  }
+});
+
+it("raises no error notice when the account changes before the grant answers", async () => {
+  const grantStarted = Promise.withResolvers<void>();
+  const heldGrant = Promise.withResolvers<GrantEpicAccessResponse>();
+  const harness = await mountInviteSharingPanel(() => {
+    grantStarted.resolve();
+    return heldGrant.promise;
+  }, undefined);
+  try {
+    queueAndSendInvites(["found@example.com", "person@example.com"]);
+    await grantStarted.promise;
+
+    act(() => {
+      useAuthStore.getState().setSignedIn(
+        {
+          userId: OTHER_ID,
+          userName: "Synthetic Other Owner",
+          email: "other@example.invalid",
+        },
+        { userId: OTHER_ID, username: "Synthetic Other Owner" },
+        [],
+      );
+    });
+    heldGrant.resolve({
+      collaborators: [],
+      collaboratorsAvailable: false,
+      missedInviteIndices: [1],
+    });
+
+    // The same pass of the send handler raises this and then decides on the
+    // error notice, so the notice is settled once this is seen.
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("Invited 1 person"),
+    );
+    expect(toast.error).not.toHaveBeenCalled();
+  } finally {
+    harness.dispose();
+  }
+});
+
+it("keeps an invite error notice across a same-account re-render and dismisses it by id on unmount", async () => {
+  const harness = await mountInviteSharingPanel(
+    () => ({
+      collaborators: [],
+      collaboratorsAvailable: false,
+      missedInviteIndices: [0],
+    }),
+    undefined,
+  );
+  try {
+    queueAndSendInvites(["person@example.com"]);
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+    harness.view.rerender(harness.renderPanel());
+    expect(toast.dismiss).not.toHaveBeenCalled();
+
+    harness.view.unmount();
+    expect(toast.dismiss).toHaveBeenCalledTimes(1);
+    expect(toast.dismiss).toHaveBeenCalledWith("notice-1");
+  } finally {
+    harness.dispose();
   }
 });

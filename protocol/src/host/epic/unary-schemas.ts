@@ -2930,7 +2930,7 @@ export type ReparentChatResponse = z.infer<typeof reparentChatResponseSchema>;
 // ─── Collaborator mutations (epic.grantAccess / batchUpdateRoles / revokeCollaborator) ──
 // All three requests use an `{ epicId, input }` wrapper. Grant and revoke use
 // a discriminated union on `kind` ("users" | "team"); batch-update uses a flat
-// changes array. Responses reuse `listEpicCollaboratorsResponseSchema` so the
+// changes array. Responses carry `listEpicCollaboratorsResponseSchema`, so the
 // caller always gets a fresh collaborator list back.
 
 export const grantAccessInputSchema = lazySchema(() =>
@@ -2960,8 +2960,25 @@ export type GrantEpicAccessRequest = z.infer<
 
 export const grantEpicAccessResponseSchema =
   listEpicCollaboratorsResponseSchema;
+
+/**
+ * `epic.grantAccess@1.3`: the list, and for a `users` grant
+ * `missedInviteIndices`, the positions in `input.invites` that match no
+ * account. Every other position was granted, whatever the list beside it says:
+ * that list can be unavailable or lack a row. Nothing is granted or sent for a
+ * missed position.
+ *
+ * Absent on a `team` grant, from a peer or cloud that predates it, and when
+ * the cloud could not account for every entry. The list is then all there is
+ * to go by, and a missing row does not prove a missing account.
+ */
+export const grantEpicAccessResponseSchemaV13 = lazySchema(() =>
+  grantEpicAccessResponseSchema.extend({
+    missedInviteIndices: z.array(z.number().int().nonnegative()).optional(),
+  }),
+);
 export type GrantEpicAccessResponse = z.infer<
-  typeof grantEpicAccessResponseSchema
+  typeof grantEpicAccessResponseSchemaV13
 >;
 
 export const batchUpdateRolesInputSchema = lazySchema(() =>

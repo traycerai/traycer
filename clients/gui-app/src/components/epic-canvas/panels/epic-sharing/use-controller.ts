@@ -1,4 +1,4 @@
-import { useMemo, useReducer } from "react";
+import { useEffect, useMemo, useReducer, useRef } from "react";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import {
   useEpicBatchUpdateRoles,
@@ -48,6 +48,7 @@ import {
 } from "@/lib/epic-invites";
 import { toast } from "sonner";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { inviteProblemsMessage } from "./invite-problems";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -58,6 +59,11 @@ const EMPTY_TEAMS: ReadonlyArray<EpicTeamCollaboratorView> = [];
 /** Inviting a collaborator again sets their role, so nobody is turned away. */
 const NO_INVITED_EMAILS: ReadonlyArray<string> = [];
 const NO_INVITE_KEYS: ReadonlySet<string> = new Set();
+
+/** The invite notices one account's panel on one task has raised. */
+interface InviteNotices {
+  readonly shown: Array<string | number>;
+}
 
 /**
  * The cloud verdict AS OF NOW, read imperatively at gesture time.
@@ -214,11 +220,24 @@ export function useEpicSharingPanelController(
       batchUpdateRoles.isPending ||
       revokeCollaborator.isPending,
   });
+  // The notice names the people one account tried to invite to one task, so
+  // it is shown only to that account while this task's panel is open.
+  const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId);
+  const inviteNotices = useRef<InviteNotices>({ shown: [] });
+  useEffect(() => {
+    const notices = inviteNotices.current;
+    return () => {
+      inviteNotices.current = { shown: [] };
+      notices.shown.forEach((id) => toast.dismiss(id));
+    };
+  }, [epicId, viewerUserId]);
+
   const handleSendInvites = async (
     queuedInvites: ReadonlyArray<QueuedInvite>,
   ): Promise<ReadonlySet<string>> => {
     if (!readCloudAuthorizedNow()) return NO_INVITE_KEYS;
 
+    const notices = inviteNotices.current;
     let result;
     try {
       result = await sendInvites.mutateAsync({
@@ -242,16 +261,24 @@ export function useEpicSharingPanelController(
       toast.success(`Role updated for ${formatInviteLabel(invite)}`);
     });
 
-    if (result.failedInvites.length > 0) {
-      reportableErrorToast(
-        `Couldn't invite ${result.failedInvites.map(formatInviteLabel).join(", ")}`,
-        undefined,
-        {
-          title: "Could not invite collaborators",
-          message: null,
-          code: null,
-          source: "Task sharing",
-        },
+    const problems = inviteProblemsMessage(result);
+    if (
+      problems !== null &&
+      notices === inviteNotices.current &&
+      viewerUserId === useAuthStore.getState().contextMetadata?.userId
+    ) {
+      notices.shown.push(
+        reportableErrorToast(
+          problems,
+          // An address has no space to break at, and a phone's notice is narrow.
+          { classNames: { title: "wrap-anywhere" } },
+          {
+            title: "Could not invite collaborators",
+            message: null,
+            code: null,
+            source: "Task sharing",
+          },
+        ),
       );
     }
     return result.succeededInviteKeys;

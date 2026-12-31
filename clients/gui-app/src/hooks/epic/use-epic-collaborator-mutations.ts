@@ -116,7 +116,12 @@ export function useEpicGrantAccess() {
           queryClient,
           ctx,
           variables.epicId,
-          data,
+          // The list alone: which entries matched no account describes this
+          // write, and the next read of the list carries none of it.
+          {
+            collaborators: data.collaborators,
+            collaboratorsAvailable: data.collaboratorsAvailable,
+          },
         );
         if (
           queryKey !== null &&

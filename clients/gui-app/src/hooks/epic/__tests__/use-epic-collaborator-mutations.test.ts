@@ -265,6 +265,27 @@ describe("useEpicGrantAccess", () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
+  it("caches the collaborator list without the grant's missed entries", () => {
+    renderHook(() => useEpicGrantAccess());
+    fireSuccess(
+      "epic.grantAccess",
+      { ...makeCollabResponse(), missedInviteIndices: [0] },
+      { epicId: "epic-abc", input: { kind: "users" as const, invites: [] } },
+    );
+    expect(mockSetQueryData.mock.calls).toStrictEqual([
+      [
+        [
+          "host",
+          "host-1",
+          "epic.listCollaborators",
+          { epicId: "epic-abc" },
+          MUTATION_VIEWER_ID,
+        ],
+        makeCollabResponse(),
+      ],
+    ]);
+  });
+
   it("skips cache write when host id is null", () => {
     mockGetActiveHostId.mockReturnValue(null);
     renderHook(() => useEpicGrantAccess());
