@@ -184,7 +184,7 @@ export function holdConnection(hostId: string): () => void {
   };
 }
 
-function watchConnection(
+export function watchConnection(
   hostId: string,
   { client, pin, unpin }: HostStreamClientBinding,
   queryClient: QueryClient,

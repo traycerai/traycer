@@ -18,6 +18,7 @@ type ParentReaderClass =
   | "sync"
   | "merge"
   | "pending"
+  | "first-role"
   | "teammate"
   | "exists-only"
   | "privacy-ancestry"
@@ -35,6 +36,8 @@ const classMeaning: Record<ParentReaderClass, string> = {
   sync: "copies the raw row into the cloud summary unchanged",
   merge: "compares raw rows and keeps the stored parent",
   pending: "carries the parent submitted by an in-flight creation",
+  "first-role":
+    "works out where the chats of a task that still migrates will stand: a worker under its stored parent, a thread under its bot",
   teammate:
     "reads a cloud row using its own facts: its classification, or its stored parent as its display origin",
   "exists-only":
@@ -71,6 +74,7 @@ const expectedReaders: Record<string, ParentReaderClass> = {
   "hooks/chats/use-epic-chat-records.ts": "sync",
   "hooks/epic/use-epic-chat-mutations.ts": "pending",
   "hooks/task-move/use-task-move-reads.ts": "task-move-plan",
+  "lib/chat-choices/chat-places.ts": "first-role",
   "lib/chat-role-change/role-change-store.ts": "place-request",
   "lib/chat-role-change/worker-thread-place.ts": "place-request",
   "lib/chats/chat-privacy-hierarchy.ts": "privacy-ancestry",
