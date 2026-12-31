@@ -186,8 +186,9 @@ function storedReturnLocation(
 
 // Not a chat address. Keeping receipts in the drafts field lets an older
 // journal finish an interrupted batch without ever projecting its receipt.
+const RECEIPT_PREFIX = ":restore:";
 function receiptKey(owner: string, scope: readonly string[]): string {
-  return stampDraftKey(owner, ":restore:" + JSON.stringify(scope));
+  return stampDraftKey(owner, RECEIPT_PREFIX + JSON.stringify(scope));
 }
 
 function receiptChange(key: string, restoredId: string): Change {
@@ -1033,6 +1034,29 @@ function rowHoldsInput(row: PreferenceFieldRecord | null): boolean {
   );
 }
 
+/** What a box holds once its draft is deleted from the list. */
+function clearedByDelete(cleared: object): PreferenceFieldRecord {
+  return {
+    ...cleared,
+    chatTitle: null,
+    epicTitle: null,
+    draftEditId: null,
+  };
+}
+
+function isReceipt({ field, key }: Change): boolean {
+  return (
+    field === FENCES ||
+    parseStampedDraftKey(key)?.key.startsWith(RECEIPT_PREFIX) === true
+  );
+}
+
+function onlyDeletes(changes: readonly Change[]): boolean {
+  return changes.every(
+    ({ field, key, value }) => !rowHoldsInput(entry(value, field, key)),
+  );
+}
+
 /**
  * The website has no room for drafts that a computer sent. It has them, and
  * they show in this tab: waiting for room, they would hold up what the person
@@ -1869,6 +1893,28 @@ export class PhoneDraftJournal {
     );
   }
 
+  /** Another box's words that did not fit wait for the room a delete makes. */
+  private freeToDelete(id: string): boolean {
+    return (
+      !this.unsaved || (isWebApp() && this.refused && !this.commits.holds(id))
+    );
+  }
+
+  private stillListed(
+    key: string,
+    prior: string,
+    current: () => boolean,
+  ): boolean {
+    return current() && this.current() && this.raw(DRAFTS, key) === prior;
+  }
+
+  /** On the website: the receipt alone hides the text and keeps its room. */
+  private emptied(key: string, prior: string, cleared: object): Change[] {
+    if (!isWebApp()) return [];
+    const row = encode(DRAFTS, key, clearedByDelete(cleared));
+    return [phoneDraftChange({ field: DRAFTS, key }, row, prior, prior)];
+  }
+
   deleteListed(
     { key, id, prior }: { key: string; id: string; prior: string },
     cleared: object,
@@ -1878,7 +1924,7 @@ export class PhoneDraftJournal {
     const { owner } = this.options;
     if (
       !this.current() ||
-      this.unsaved ||
+      !this.freeToDelete(id) ||
       parseStampedDraftKey(key)?.owner !== owner
     )
       return false;
@@ -1910,12 +1956,13 @@ export class PhoneDraftJournal {
         ),
       );
     }
-    if (!this.canInstall(key, prior, current)) return false;
+    if (!this.stillListed(key, prior, current)) return false;
     // A recovered successor that has not yet acquired a slot cannot
     // safely be deleted by a second conditional removal.
     if (conditional && listedSource(this.options, key) !== prior) return false;
+    if (conditional) changes.unshift(...this.emptied(key, prior, cleared));
     let installed = false;
-    this.append(changes);
+    this.appendOrDelete(changes);
     const completion = this.commits.finishAppended(
       () => {
         this.drain();
@@ -1953,12 +2000,7 @@ export class PhoneDraftJournal {
               document: listedDocument(prior, key),
               successor: uuid(),
               // The retirement key outlives the editor's display snapshots.
-              cleared: {
-                ...cleared,
-                chatTitle: null,
-                epicTitle: null,
-                draftEditId: null,
-              },
+              cleared: clearedByDelete(cleared),
             }
           : null;
       const location =
@@ -2194,6 +2236,26 @@ export class PhoneDraftJournal {
     );
   }
 
+  /**
+   * Records `changes` for {@link drain}. When the website has no room for that,
+   * a deletion is made at once: it is what makes room. If the page ends half
+   * way, the draft's computer still has it and lists it again.
+   */
+  private appendOrDelete(changes: Change[]): void {
+    try {
+      this.append(changes);
+    } catch (error) {
+      if (!isWebApp() || !storageIsFull(error) || !onlyDeletes(changes))
+        throw error;
+      const receipts = changes.filter(isReceipt);
+      const rows = changes.filter((change) => !isReceipt(change));
+      for (const [index, change] of [...rows, ...receipts].entries()) {
+        this.write(change, rows[index - 1]);
+        this.retireReplacement(change);
+      }
+    }
+  }
+
   flush(): void {
     for (const batch of this.deferred.splice(0)) {
       const ids = affectedIds(batch);
@@ -2219,7 +2281,7 @@ export class PhoneDraftJournal {
                   ),
                 );
             }
-            this.append(changes);
+            this.appendOrDelete(changes);
             durable = true;
             this.queued.delete(batch);
           }
