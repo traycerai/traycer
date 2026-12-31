@@ -3241,7 +3241,7 @@ describe("landing settings while a second window still owns an edit", () => {
       const dir = requireDirectory();
       const id = "draft";
       await seedLandingRunSettings(dir, key);
-      const pair = await openLandingPair(dir);
+      let pair = await openLandingPair(dir);
       const { windows, sends, admissionId } = pair;
       const writer = "landing-window";
       const draft = {
@@ -3353,6 +3353,7 @@ describe("landing settings while a second window still owns an edit", () => {
           ).toBe(true);
         }
         await pair.flush();
+        expect(windows.retiredLandingPickKeys(ACCOUNT_A).has(key)).toBe(true);
         if (peer === "released") {
           expect(await read(ACCOUNT_A)).toHaveProperty(model, "a-retired");
           windows.clear("peer");
@@ -3383,30 +3384,30 @@ describe("landing settings while a second window still owns an edit", () => {
               : [{ kind: "create", draft: edit, clearRevision: 0 }],
         });
         await pair.flush();
-      } finally {
-        await pair.close();
-      }
-
-      const reopened = await openLandingPair(dir);
-      try {
-        const copy = reopened.windows.get("peer").landingDrafts[0];
+        // A delayed first projection must survive a restart. For a peer
+        // already present, exercise cleanup with its redirect still mounted.
+        if (peer === "delayed") {
+          await pair.close();
+          pair = await openLandingPair(dir);
+        }
+        const copy = pair.windows.get("peer").landingDrafts[0];
         if (!copy) throw new Error("Missing saved peer edit");
         expect(copy.id).not.toBe(id);
         expect(copy.content).toEqual(edit.content);
         expect(copy.runSettingsKey).toBe(key);
         expect(await read(ACCOUNT_A)).toHaveProperty(model, "a-retired");
-        await reopened.windows.update("peer", {
-          landingAdmissionId: reopened.admissionId,
+        await pair.windows.update("peer", {
+          landingAdmissionId: pair.admissionId,
           landingDraftEdits: [
             { kind: "remove", draftId: copy.id, ownershipEpoch: null },
           ],
           landingLineageEdits: [{ kind: "retire", draftId: copy.id }],
         });
-        await reopened.flush();
+        await pair.flush();
         expect(await read(ACCOUNT_A)).not.toHaveProperty(model);
         expect(await read(ACCOUNT_B)).toHaveProperty(model, "b-retired");
       } finally {
-        await reopened.close();
+        await pair.close();
       }
     },
   );

@@ -11,6 +11,7 @@ import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-se
 import { accountPreferenceOperationSchema } from "@traycer-clients/shared/account-preference-operations";
 import { devicePreferenceOperationSchema } from "@traycer-clients/shared/device-preference-operations";
 import { legacyImportRequestSchema } from "@traycer-clients/shared/legacy-import";
+import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
 import { randomUUID } from "node:crypto";
 import type { IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
@@ -306,7 +307,11 @@ export function registerDesktopStateIpc(
                 ? {}
                 : {
                     landingDraftKeysToPrune: () =>
-                      windows.retiredLandingPickKeys(request.accountId),
+                      windows.requiresLandingAdmission()
+                        ? windows.retiredLandingPickKeysForOwner(
+                            credentialAccountHash(request.accountId),
+                          )
+                        : windows.retiredLandingPickKeys(request.accountId),
                   }),
               importReport,
               emailImport: request.emailImport,

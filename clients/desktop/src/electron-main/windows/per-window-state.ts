@@ -248,6 +248,7 @@ type SiblingSave = NonNullable<
 type SiblingPlan = SiblingCopies["plans"][string];
 interface SiblingSlot {
   windowId: string;
+  pickKey: string;
   plan: SiblingPlan;
   current: () => boolean;
   epoch: string | null;
@@ -258,6 +259,7 @@ interface SiblingSlot {
 interface SiblingRemoval {
   writer: string;
   draftId: string;
+  pickKey: string;
   seed: string;
   fingerprint: string;
 }
@@ -674,6 +676,7 @@ export class PerWindowState {
 
   private forgetSiblings(windowId: string | undefined): void {
     this.witnesses.clear();
+    const before = this.siblings.size;
     if (windowId === undefined) {
       this.siblings.clear();
       this.removing.clear();
@@ -683,6 +686,8 @@ export class PerWindowState {
       for (const [key, slot] of this.siblings)
         if (slot.windowId === windowId) this.siblings.delete(key);
     }
+    // A peer can leave without ever projecting a row or changing the lineage.
+    if (this.siblings.size !== before) this.events.emit("landing-lineage");
   }
 
   private resetLandingAccounts(): void {
@@ -1162,10 +1167,10 @@ export class PerWindowState {
   }
 
   onDurableLandingLineage(listener: () => void): () => void {
-    if (this.store !== null)
-      return this.store.onDurableLandingLineage(listener);
+    const stop = this.store?.onDurableLandingLineage(listener);
     this.events.on("landing-lineage", listener);
     return () => {
+      stop?.();
       this.events.off("landing-lineage", listener);
     };
   }
@@ -1204,9 +1209,21 @@ export class PerWindowState {
   }
 
   retiredLandingPickKeysForOwner(owner: string): ReadonlySet<string> {
-    return landingDraftKeysToPrune(
-      this.store?.getDurableLandingDraftLineageForOwner(owner) ?? {},
-    );
+    const lineage =
+      this.store?.getDurableLandingDraftLineageForOwner(owner) ?? {};
+    const keys = landingDraftKeysToPrune(lineage);
+    if (!keys.size || !this.siblings.size) return keys;
+    const prunable = new Set(keys);
+    for (const slot of this.siblings.values()) {
+      if (!prunable.has(slot.pickKey) || !slot.current()) continue;
+      // Once the copy is durable, its own lineage governs the shared key,
+      // including when the peer later discards or sends that copy.
+      if (slot.kept && Object.hasOwn(lineage, slot.plan.successorId)) continue;
+      const account = this.landingBindings.get(slot.windowId)?.accountId;
+      if (account && credentialAccountHash(account) === owner)
+        prunable.delete(slot.pickKey);
+    }
+    return prunable;
   }
 
   requestWrite(stillWaiting: () => boolean): void {
@@ -2624,8 +2641,12 @@ export class PerWindowState {
     const old = new Map(before.landingDrafts.map((row) => [row.id, row]));
     for (const row of after.landingDrafts) {
       const previous = old.get(row.id);
-      if (!previous && this.delivered?.retiredState(row.id) === "live")
-        this.siblings.delete(siblingKey(writer, row.id));
+      if (
+        !previous &&
+        this.delivered?.retiredState(row.id) === "live" &&
+        this.siblings.delete(siblingKey(writer, row.id))
+      )
+        this.events.emit("landing-lineage");
       if (
         row.ownershipEpoch !== undefined ||
         previous === row ||
@@ -2666,6 +2687,7 @@ export class PerWindowState {
     const removal = {
       writer,
       draftId: row.id,
+      pickKey: row.runSettingsKey ?? row.id,
       seed: closingDraftCopyId(writer, row.id, operationId, {
         openSibling: credentialAccountHash(owner.accountId),
         clear: this.landingClearRevision,
@@ -2722,6 +2744,7 @@ export class PerWindowState {
     if (!binding) return plan;
     this.siblings.set(key, {
       windowId: peer,
+      pickKey: row ? (row.runSettingsKey ?? row.id) : removal.pickKey,
       plan,
       kept: row !== undefined && keepSibling(row, plan),
       epoch: row?.ownershipEpoch ?? null,
