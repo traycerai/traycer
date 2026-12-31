@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { useSettingsHostScopeStore } from "./settings-host-scope-store";
 import type { CreditsDestination } from "@/stores/tabs/system-overlay-types";
-import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 import { create } from "zustand";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderTabKey } from "@/components/settings/panels/provider-settings-tabs";
@@ -53,17 +53,14 @@ export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
   },
 }));
 
+// Signing out removes the shell before its visit hook can observe the change.
+clearOnAccountChange(() => useSettingsScopeStore.setState({ credits: null }));
+
 /** Only the window knows when a visit ends. A retained pane can outlive
  * a phone route, and an evicted pane can die before its desktop tab. */
 export function useSettingsVisit(
   surface: "modal" | "tab" | "route" | null,
 ): void {
-  const userId = useAuthStore(accountUserId);
-  useLayoutEffect(() => {
-    const { credits } = useSettingsScopeStore.getState();
-    if (credits !== null && credits.userId !== userId)
-      useSettingsScopeStore.setState({ credits: null });
-  }, [userId]);
   const previous = useRef(surface);
   useLayoutEffect(() => {
     const store = useSettingsScopeStore.getState();

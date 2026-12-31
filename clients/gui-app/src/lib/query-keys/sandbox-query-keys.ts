@@ -146,18 +146,18 @@ export const sandboxQueryKeys = {
     userId: string | null,
   ): readonly unknown[] => ["auth", "traycer-models", authService, userId],
   teamBalances: (): readonly unknown[] => ["auth", "team-balance"],
-  teamCredits: (
+  payerCredits: (
     auth: object | null,
     userId: string | null,
     teamId: string | null,
-    slug: string | null,
+    staged: boolean,
   ): readonly unknown[] => [
     "auth",
     "payer-credits",
     auth,
     userId,
     teamId,
-    slug,
+    staged,
   ],
   teamBalance: (
     authService: object | null,

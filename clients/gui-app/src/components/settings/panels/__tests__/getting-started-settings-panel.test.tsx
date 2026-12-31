@@ -1,4 +1,7 @@
-import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import type {
+  AuthenticatedUser,
+  AuthenticatedUserCampaignCredit,
+} from "@traycer/protocol/auth";
 import type {
   EnvironmentSecretV12,
   EnvironmentStatusResponseV12,
@@ -8,9 +11,21 @@ import type { ThisComputer } from "@/components/settings/move/this-computer";
 import type { ThisComputersMove } from "@/components/settings/move/use-this-computers-move";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import {
+  composerSurfaceKey,
+  landingDraftOwnSurfaceKey,
+} from "@/stores/host/surface-host-selection-store";
 import type { OpenSettingsModalOpts } from "@/stores/tabs/system-overlay-types";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   teamSubscription,
@@ -27,7 +42,20 @@ import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store"
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import { useSettingsVisit } from "@/stores/settings/settings-scope-store";
+import { useSettingsSectionDeparture } from "@/stores/tabs/settings-open-intent-store";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  DESKTOP_WIDTH,
+  PHONE_WIDTH,
+  restoreWindowWidth,
+  setWindowWidth,
+} from "@/__tests__/window-width";
+import {
+  creditsAuth,
+  makeCreditsQueryClient,
+} from "@/components/settings/panels/__tests__/credits-auth-fixture";
 
 const mocks = vi.hoisted(() => ({
   providers: [] as ProviderCliState[],
@@ -36,9 +64,6 @@ const mocks = vi.hoisted(() => ({
   hosts: [] as RunningHost[],
   status: null as EnvironmentStatusResponseV12 | null,
   user: null as AuthenticatedUser | null,
-  staged: null as {
-    readonly target: Pick<StagedSandboxTarget, "kind" | "configuration">;
-  } | null,
   openLink: vi.fn(() => Promise.resolve()),
   thisComputer: {
     hostId: null as string | null,
@@ -47,9 +72,9 @@ const mocks = vi.hoisted(() => ({
   },
   thisComputersMove: "unknown" as ThisComputersMove,
   useRealMove: false,
-  teamTransport: vi.fn<() => Promise<{ status: number; text: string }>>(),
-  refetchUser: vi.fn(() => Promise.resolve({})),
+  windowSurface: "",
   openedSettings: null as OpenSettingsModalOpts | null,
+  overlayActive: true,
 }));
 
 vi.mock("@/lib/links/open-link", () => ({
@@ -142,51 +167,27 @@ vi.mock(
   }),
 );
 
-vi.mock("@/hooks/auth/use-auth-user-query", () => ({
-  useAuthUser: () => ({
-    data: mocks.user,
-    isPending: false,
-    isError: false,
-    isFetching: false,
-    isSuccess: true,
-    isStale: false,
-    refetch: mocks.refetchUser,
-  }),
-}));
-
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxRows: () => ({ data: [] }),
 }));
 
-vi.mock("@/lib/sandboxes/staged-sandbox-in-window", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/lib/sandboxes/staged-sandbox-in-window")
-    >();
-  return {
-    ...actual,
-    useStagedSandboxInThisWindow: () => mocks.staged,
-  };
-});
+vi.mock(
+  "@/hooks/host/use-composer-surface-host-pin",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/host/use-composer-surface-host-pin")
+    >()),
+    useComposerSurfaceHostKey: () => mocks.windowSurface,
+  }),
+);
 
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
     ...actual,
     useOptionalHostClient: () => ({}),
-    useAuthService: () => ({
-      listCreditOffers: () => Promise.resolve({ kind: "ok", offers: [] }),
-    }),
-    useHostBinding: () => ({
-      auth: {
-        environmentCloud: () => ({
-          authnBaseUrl: "https://traycer.test",
-          bearer: { kind: "cloud", getBearerToken: () => "local" },
-          transport: mocks.teamTransport,
-          onOriginSignIn: () => true,
-        }),
-      },
-    }),
+    useAuthService: () => creditsAuth,
+    useHostBinding: () => ({ auth: creditsAuth }),
   };
 });
 
@@ -228,11 +229,16 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 
 vi.mock("@/stores/tabs/system-tab-modal-bridge", () => ({
   getSystemTabModalApi: () => ({
-    isOverlayActive: () => true,
-    setSection: setSectionMock,
+    isOverlayActive: () => mocks.overlayActive,
+    setSection: (section: OpenSettingsModalOpts["section"]) => {
+      setSectionMock(section);
+      useSettingsSectionStore.getState().setSection(section);
+    },
     openSettings: (options: OpenSettingsModalOpts) => {
       mocks.openedSettings = options;
       armSettingsOpenIntent(options);
+      if (mocks.overlayActive && options.section !== null)
+        useSettingsSectionStore.getState().setSection(options.section);
     },
   }),
 }));
@@ -307,10 +313,70 @@ function positiveUser(): AuthenticatedUser {
   );
 }
 
+function userWithPersonalOffer(
+  teams: AuthenticatedUser["teamSubscriptions"],
+): AuthenticatedUser {
+  return {
+    ...userWith(
+      userSubscription({
+        totalPlanCredits: 100,
+        consumedFromPlan: 30,
+        bonusCredits: 0,
+        consumedFromBonus: 0,
+        bundleRemaining: 0,
+      }),
+      [...teams],
+    ),
+    campaignCredits: [
+      {
+        campaignId: "personal-offer",
+        name: "Personal offer",
+        description: null,
+        grantCredits: 5,
+        remainingCredits: 5,
+        endsAt: new Date(Date.now() + 86_400_000).toISOString(),
+      } satisfies AuthenticatedUserCampaignCredit,
+    ],
+  };
+}
+
 // The checklist reads Personal's environment through Query when no computer
 // serves, so the panel renders under a client of its own per case.
+const WINDOW_SURFACE = composerSurfaceKey("window-1");
+
+function stageSandbox(
+  target: Pick<StagedSandboxTarget, "kind" | "configuration">,
+): void {
+  const fullTarget: StagedSandboxTarget =
+    target.kind === "new"
+      ? {
+          kind: "new",
+          configuration: target.configuration,
+          shape: {
+            os: "linux",
+            cpus: 2,
+            memoryMb: 4096,
+            diskMb: null,
+            region: "us-east",
+            idleMinutes: 30,
+            destroyAfterRestingMinutes: 10_080,
+          },
+          name: "",
+          wakeString: null,
+        }
+      : {
+          kind: "existing",
+          hostId: "host-1",
+          sandboxId: "sandbox-1",
+          name: "sandbox",
+          configuration: target.configuration,
+          verb: "resume",
+        };
+  useStagedSandboxStore.getState().stage(WINDOW_SURFACE, fullTarget);
+}
+
 function renderPanel() {
-  const queryClient = new QueryClient();
+  const queryClient = makeCreditsQueryClient();
   return render(
     <QueryClientProvider client={queryClient}>
       <GettingStartedSettingsPanel />
@@ -319,20 +385,30 @@ function renderPanel() {
 }
 
 function renderChecklistWithDestination() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+  const queryClient = makeCreditsQueryClient();
+  useSettingsSectionStore.getState().setSection("getting-started");
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <GettingStartedSettingsPanel />
+      <SettingsDestinationHarness />
     </QueryClientProvider>,
   );
-  return () =>
-    view.rerender(
-      <QueryClientProvider client={queryClient}>
-        <CreditsSettingsPanel />
-      </QueryClientProvider>,
-    );
+  return { view, queryClient };
+}
+
+function SettingsDestinationHarness({
+  surface = "modal",
+}: {
+  readonly surface?: "modal" | "tab" | "route" | null;
+}) {
+  const section = useSettingsSectionStore((state) => state.section);
+  useSettingsVisit(surface);
+  useSettingsSectionDeparture(section);
+  if (surface === null) return null;
+  return section === "credits" ? (
+    <CreditsSettingsPanel />
+  ) : (
+    <GettingStartedSettingsPanel />
+  );
 }
 
 describe("GettingStartedSettingsPanel", () => {
@@ -343,8 +419,15 @@ describe("GettingStartedSettingsPanel", () => {
     mocks.hosts = [];
     mocks.status = null;
     mocks.user = zeroUser();
-    mocks.teamTransport.mockReset();
-    mocks.teamTransport.mockResolvedValue({
+    mocks.windowSurface = WINDOW_SURFACE;
+    creditsAuth.fetchAuthenticatedUser.mockReset();
+    creditsAuth.fetchAuthenticatedUser.mockImplementation(() =>
+      Promise.resolve(mocks.user),
+    );
+    creditsAuth.listCreditOffers.mockReset();
+    creditsAuth.listCreditOffers.mockResolvedValue({ kind: "ok", offers: [] });
+    creditsAuth.teamTransport.mockReset();
+    creditsAuth.teamTransport.mockResolvedValue({
       status: 200,
       text: JSON.stringify({
         organization: { id: "team-1" },
@@ -352,7 +435,7 @@ describe("GettingStartedSettingsPanel", () => {
         isOrgAdmin: true,
       }),
     });
-    mocks.staged = null;
+    useStagedSandboxStore.setState({ bySurface: {} });
     mocks.thisComputer = {
       hostId: null,
       hostName: "this computer",
@@ -361,7 +444,6 @@ describe("GettingStartedSettingsPanel", () => {
     mocks.thisComputersMove = "unknown";
     mocks.useRealMove = false;
     mocks.openLink.mockClear();
-    mocks.refetchUser.mockClear();
     mocks.openedSettings = null;
     navigateMock.mockReset();
     activateTabIntentMock.mockClear();
@@ -378,6 +460,8 @@ describe("GettingStartedSettingsPanel", () => {
         [],
       );
     useSettingsScopeStore.getState().reset();
+    useSettingsSectionStore.setState({ section: "getting-started" });
+    mocks.overlayActive = true;
     useOnePlanMoveStore.setState({
       request: null,
       keptLocalHostIds: new Set(),
@@ -387,8 +471,10 @@ describe("GettingStartedSettingsPanel", () => {
 
   afterEach(() => {
     cleanup();
+    useStagedSandboxStore.setState({ bySurface: {} });
     useAuthStore.setState(useAuthStore.getInitialState(), true);
     useSettingsScopeStore.getState().reset();
+    useSettingsSectionStore.setState({ section: null });
     useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
     useOnePlanMoveStore.setState({
       request: null,
@@ -464,9 +550,7 @@ describe("GettingStartedSettingsPanel", () => {
   });
 
   it("shows the credits step once a sandbox is staged in this window", () => {
-    mocks.staged = {
-      target: { kind: "new", configuration: { kind: "personal" } },
-    };
+    stageSandbox({ kind: "new", configuration: { kind: "personal" } });
     renderPanel();
 
     expect(
@@ -511,9 +595,7 @@ describe("GettingStartedSettingsPanel", () => {
     mocks.tasks = [{ id: "task-1" }];
     mocks.secrets = [secret()];
     mocks.hosts = [personalHost("a"), personalHost("b")];
-    mocks.staged = {
-      target: { kind: "new", configuration: { kind: "personal" } },
-    };
+    stageSandbox({ kind: "new", configuration: { kind: "personal" } });
     mocks.user = zeroUser();
     renderPanel();
 
@@ -524,9 +606,7 @@ describe("GettingStartedSettingsPanel", () => {
   });
 
   it("opens Providers, Secrets, Credits, a new task, and the download page from the cards", () => {
-    mocks.staged = {
-      target: { kind: "new", configuration: { kind: "personal" } },
-    };
+    stageSandbox({ kind: "new", configuration: { kind: "personal" } });
     renderPanel();
 
     fireEvent.click(screen.getByTestId("getting-started-card-provider"));
@@ -578,9 +658,7 @@ describe("GettingStartedSettingsPanel", () => {
   );
 
   it("marks credits complete once the balance is above zero", async () => {
-    mocks.staged = {
-      target: { kind: "new", configuration: { kind: "personal" } },
-    };
+    stageSandbox({ kind: "new", configuration: { kind: "personal" } });
     mocks.user = positiveUser();
     renderPanel();
 
@@ -592,12 +670,31 @@ describe("GettingStartedSettingsPanel", () => {
   it.each(["new", "existing"] as const)(
     "completes the staged team credits step for %s",
     async (kind) => {
-      mocks.staged = {
-        target: {
-          kind,
-          configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
+      stageSandbox({
+        kind,
+        configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
+      });
+      const personalStage: StagedSandboxTarget = {
+        kind: "new",
+        configuration: { kind: "personal" },
+        shape: {
+          os: "linux",
+          cpus: 2,
+          memoryMb: 4096,
+          diskMb: null,
+          region: "us-east",
+          idleMinutes: 30,
+          destroyAfterRestingMinutes: 10_080,
         },
+        name: "",
+        wakeString: null,
       };
+      useStagedSandboxStore
+        .getState()
+        .stage(composerSurfaceKey("window-2"), personalStage);
+      useStagedSandboxStore
+        .getState()
+        .stage(landingDraftOwnSurfaceKey("draft-1"), personalStage);
       mocks.user = { ...zeroUser(), teamSubscriptions: [teamSubscription(0)] };
       renderPanel();
 
@@ -609,17 +706,15 @@ describe("GettingStartedSettingsPanel", () => {
   );
 
   it("keeps an empty staged team incomplete even when Personal is funded", async () => {
-    mocks.staged = {
-      target: {
-        kind: "new",
-        configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
-      },
-    };
+    stageSandbox({
+      kind: "new",
+      configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
+    });
     mocks.user = {
       ...positiveUser(),
       teamSubscriptions: [teamSubscription(0)],
     };
-    mocks.teamTransport.mockResolvedValue({
+    creditsAuth.teamTransport.mockResolvedValue({
       status: 200,
       text: JSON.stringify({
         organization: { id: "team-1" },
@@ -627,12 +722,18 @@ describe("GettingStartedSettingsPanel", () => {
         isOrgAdmin: false,
       }),
     });
-    const showCredits = renderChecklistWithDestination();
-    expect(
-      await screen.findByRole("button", { name: "Add credits, Not started" }),
-    ).toBeTruthy();
+    const { queryClient } = renderChecklistWithDestination();
+    await waitFor(() =>
+      expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+      expect(
+        screen.getByRole("button", { name: "Add credits, Not started" }),
+      ).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toBe("0 of 5 complete");
+    });
     fireEvent.click(screen.getByTestId("getting-started-card-credits"));
-    showCredits();
     expect(await screen.findByText("acme · $0.00 left")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "View team billing" }),
@@ -643,9 +744,7 @@ describe("GettingStartedSettingsPanel", () => {
   });
 
   it("opens a staged Personal balance without changing the selected team", async () => {
-    mocks.staged = {
-      target: { kind: "new", configuration: { kind: "personal" } },
-    };
+    stageSandbox({ kind: "new", configuration: { kind: "personal" } });
     mocks.user = {
       ...positiveUser(),
       teamSubscriptions: [teamSubscription(0)],
@@ -653,9 +752,8 @@ describe("GettingStartedSettingsPanel", () => {
     useAccountContextStore.setState({
       accountContext: { type: "TEAM", teamId: "team-1" },
     });
-    const showCredits = renderChecklistWithDestination();
+    renderChecklistWithDestination();
     fireEvent.click(screen.getByTestId("getting-started-card-credits"));
-    showCredits();
     expect(await screen.findByText("Personal · $70.00 left")).toBeTruthy();
     expect(useAccountContextStore.getState().accountContext).toEqual({
       type: "TEAM",
@@ -664,30 +762,31 @@ describe("GettingStartedSettingsPanel", () => {
   });
 
   it("shares a failed staged team read with Credits and keeps Retry available", async () => {
-    mocks.staged = {
-      target: {
-        kind: "new",
-        configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
-      },
-    };
+    stageSandbox({
+      kind: "new",
+      configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
+    });
     mocks.user = {
       ...positiveUser(),
       teamSubscriptions: [teamSubscription(0)],
     };
-    mocks.teamTransport.mockResolvedValueOnce({ status: 503, text: "" });
-    const showCredits = renderChecklistWithDestination();
-    expect(
-      await screen.findByRole("button", { name: "Add credits, Not started" }),
-    ).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toBe("0 of 5 complete");
-    expect(mocks.teamTransport).toHaveBeenCalledTimes(1);
+    creditsAuth.teamTransport.mockResolvedValueOnce({ status: 503, text: "" });
+    const { queryClient } = renderChecklistWithDestination();
+    await waitFor(() =>
+      expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+      expect(
+        screen.getByRole("button", { name: "Add credits, Not started" }),
+      ).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toBe("0 of 5 complete");
+    });
     fireEvent.click(screen.getByTestId("getting-started-card-credits"));
-    showCredits();
     expect(await screen.findByTestId("credits-error")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(mocks.teamTransport).toHaveBeenCalledTimes(1);
-    mocks.refetchUser.mockClear();
-    mocks.teamTransport.mockResolvedValueOnce({
+    expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(1);
+    creditsAuth.teamTransport.mockResolvedValueOnce({
       status: 200,
       text: JSON.stringify({
         organization: { id: "team-1" },
@@ -695,46 +794,336 @@ describe("GettingStartedSettingsPanel", () => {
         isOrgAdmin: true,
       }),
     });
+    creditsAuth.fetchAuthenticatedUser.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("acme · $0.00 left")).toBeTruthy();
-    expect(mocks.refetchUser).toHaveBeenCalled();
+    expect(creditsAuth.fetchAuthenticatedUser).toHaveBeenCalledTimes(1);
   });
 
-  it("does not fall back to funded Personal when the staged team is unavailable", async () => {
-    mocks.staged = {
-      target: {
-        kind: "new",
-        configuration: {
-          kind: "team",
-          teamId: "missing-team",
-          teamName: "acme",
-        },
-      },
-    };
-    mocks.user = positiveUser();
-    const showCredits = renderChecklistWithDestination();
-    expect(
-      await screen.findByRole("button", { name: "Add credits, Not started" }),
-    ).toBeTruthy();
-    fireEvent.click(screen.getByTestId("getting-started-card-credits"));
-    showCredits();
-    expect(await screen.findByTestId("credits-error")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
-    expect(mocks.teamTransport).not.toHaveBeenCalled();
-  });
-
-  it("clears a rejected staged team visit before opening Credits directly", async () => {
-    mocks.staged = {
-      target: {
-        kind: "new",
-        configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
-      },
-    };
+  it("shares a pending staged team read when Credits opens", async () => {
+    stageSandbox({
+      kind: "new",
+      configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
+    });
     mocks.user = {
       ...positiveUser(),
       teamSubscriptions: [teamSubscription(0)],
     };
-    mocks.teamTransport.mockResolvedValue({
+    const teamAnswer = Promise.withResolvers<{
+      status: number;
+      text: string;
+    }>();
+    creditsAuth.teamTransport.mockReturnValueOnce(teamAnswer.promise);
+    const { queryClient } = renderChecklistWithDestination();
+
+    await waitFor(() =>
+      expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(1),
+    );
+    fireEvent.click(screen.getByTestId("getting-started-card-credits"));
+    expect(screen.queryByText(/acme · \$/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+
+    teamAnswer.resolve({
+      status: 200,
+      text: JSON.stringify({
+        organization: { id: "team-1" },
+        bundleSummary: { bundleRemaining: 40 },
+        isOrgAdmin: false,
+      }),
+    });
+    expect(await screen.findByText("acme · $40.00 left")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "View team billing" }),
+    ).toBeTruthy();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(1);
+    expect(creditsAuth.fetchAuthenticatedUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears a completed team step while a focus refresh is pending and preserves its error", async () => {
+    stageSandbox({
+      kind: "new",
+      configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
+    });
+    mocks.user = { ...zeroUser(), teamSubscriptions: [teamSubscription(0)] };
+    const refreshAnswer = Promise.withResolvers<{
+      status: number;
+      text: string;
+    }>();
+    creditsAuth.teamTransport
+      .mockResolvedValueOnce({
+        status: 200,
+        text: JSON.stringify({
+          organization: { id: "team-1" },
+          bundleSummary: { bundleRemaining: 1 },
+          isOrgAdmin: true,
+        }),
+      })
+      .mockReturnValueOnce(refreshAnswer.promise);
+    const { queryClient } = renderChecklistWithDestination();
+    expect(
+      await screen.findByRole("button", { name: "Add credits, Complete" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("1 of 5 complete");
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() =>
+      expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(2),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Add credits, Not started" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("0 of 5 complete");
+
+    refreshAnswer.resolve({ status: 503, text: "" });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(
+      screen.getByRole("button", { name: "Add credits, Not started" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("0 of 5 complete");
+    fireEvent.click(screen.getByTestId("getting-started-card-credits"));
+    expect(await screen.findByTestId("credits-error")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not fall back to funded Personal when the staged team is unavailable", async () => {
+    stageSandbox({
+      kind: "new",
+      configuration: { kind: "team", teamId: "missing-team", teamName: "acme" },
+    });
+    mocks.user = positiveUser();
+    const { queryClient } = renderChecklistWithDestination();
+    await waitFor(() =>
+      expect(creditsAuth.fetchAuthenticatedUser).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+      expect(
+        screen.getByRole("button", { name: "Add credits, Not started" }),
+      ).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toBe("0 of 5 complete");
+    });
+    fireEvent.click(screen.getByTestId("getting-started-card-credits"));
+    expect(await screen.findByTestId("credits-error")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+    expect(creditsAuth.teamTransport).not.toHaveBeenCalled();
+  });
+
+  it("shows the Personal campaign only for a staged Personal payer", async () => {
+    const roster = userWithPersonalOffer([teamSubscription(0)]);
+    stageSandbox({ kind: "new", configuration: { kind: "personal" } });
+    mocks.user = roster;
+    useAccountContextStore.setState({
+      accountContext: { type: "TEAM", teamId: "team-1" },
+    });
+    renderChecklistWithDestination();
+    fireEvent.click(screen.getByTestId("getting-started-card-credits"));
+    expect(await screen.findByText("Personal offer")).toBeTruthy();
+
+    cleanup();
+    stageSandbox({
+      kind: "new",
+      configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
+    });
+    mocks.user = userWithPersonalOffer([teamSubscription(0)]);
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    const { queryClient } = renderChecklistWithDestination();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    fireEvent.click(screen.getByTestId("getting-started-card-credits"));
+    expect(await screen.findByText("acme · $0.00 left")).toBeTruthy();
+    expect(screen.queryByText("Personal offer")).toBeNull();
+    expect(screen.queryByTestId("credits-offers")).toBeNull();
+  });
+
+  it.each([
+    { stagedPayer: "PERSONAL", savedPayer: "TEAM" },
+    { stagedPayer: "TEAM", savedPayer: "PERSONAL" },
+  ] as const)(
+    "drops the staged $stagedPayer override after signing the same user out and in",
+    async ({ stagedPayer, savedPayer }) => {
+      const teamBalance = 42;
+      mocks.user = userWithPersonalOffer([teamSubscription(0)]);
+      useAccountContextStore.setState({
+        accountContext:
+          savedPayer === "TEAM"
+            ? { type: "TEAM", teamId: "team-1" }
+            : { type: "PERSONAL" },
+      });
+      creditsAuth.teamTransport.mockResolvedValue({
+        status: 200,
+        text: JSON.stringify({
+          organization: { id: "team-1" },
+          bundleSummary: { bundleRemaining: teamBalance },
+          isOrgAdmin: true,
+        }),
+      });
+      stageSandbox({
+        kind: "new",
+        configuration:
+          stagedPayer === "TEAM"
+            ? { kind: "team", teamId: "team-1", teamName: "acme" }
+            : { kind: "personal" },
+      });
+
+      renderChecklistWithDestination();
+      fireEvent.click(screen.getByTestId("getting-started-card-credits"));
+      if (stagedPayer === "TEAM") {
+        expect(await screen.findByText("acme · $42.00 left")).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
+        expect(mocks.openLink).toHaveBeenCalledWith(
+          "https://traycer.ai/team/acme/billing",
+          "account",
+          expect.objectContaining({ type: "click" }),
+        );
+      } else {
+        expect(await screen.findByText("Personal · $70.00 left")).toBeTruthy();
+        expect(screen.getByText("Personal offer")).toBeTruthy();
+      }
+
+      cleanup();
+      useAuthStore.getState().setSignedOut();
+      expect(useSettingsScopeStore.getState().credits).toBeNull();
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "u1", userName: "Ada", email: "ada@example.com" },
+          { userId: "u1", username: "ada" },
+          [],
+        );
+      expect(useSettingsScopeStore.getState().credits).toBeNull();
+
+      const queryClient = makeCreditsQueryClient();
+      render(
+        <QueryClientProvider client={queryClient}>
+          <CreditsSettingsPanel />
+        </QueryClientProvider>,
+      );
+      if (savedPayer === "TEAM") {
+        expect(await screen.findByText("acme · $42.00 left")).toBeTruthy();
+        mocks.openLink.mockClear();
+        fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
+        expect(mocks.openLink).toHaveBeenCalledWith(
+          "https://traycer.ai/team/acme/billing",
+          "account",
+          expect.objectContaining({ type: "click" }),
+        );
+      } else {
+        expect(await screen.findByText("Personal · $70.00 left")).toBeTruthy();
+        expect(screen.getByText("Personal offer")).toBeTruthy();
+        mocks.openLink.mockClear();
+        fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
+        expect(mocks.openLink).toHaveBeenCalledWith(
+          "https://traycer.ai/billing",
+          "account",
+          expect.objectContaining({ type: "click" }),
+        );
+      }
+      expect(useAccountContextStore.getState().accountContext.type).toBe(
+        savedPayer,
+      );
+    },
+  );
+
+  it("keeps a staged team payer through modal-to-tab promotion and clears it after leaving Credits", async () => {
+    stageSandbox({
+      kind: "new",
+      configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
+    });
+    mocks.user = userWithPersonalOffer([teamSubscription(0)]);
+    creditsAuth.teamTransport.mockResolvedValue({
+      status: 200,
+      text: JSON.stringify({
+        organization: { id: "team-1" },
+        bundleSummary: { bundleRemaining: 0 },
+        isOrgAdmin: false,
+      }),
+    });
+    const { queryClient, view } = renderChecklistWithDestination();
+    fireEvent.click(screen.getByTestId("getting-started-card-credits"));
+    expect(await screen.findByText("acme · $0.00 left")).toBeTruthy();
+    expect(useSettingsScopeStore.getState().credits?.payer).toEqual({
+      type: "TEAM",
+      teamId: "team-1",
+    });
+
+    useSettingsScopeStore.getState().beginHandoff();
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <SettingsDestinationHarness surface={null} />
+      </QueryClientProvider>,
+    );
+    expect(useSettingsScopeStore.getState().credits?.payer).toEqual({
+      type: "TEAM",
+      teamId: "team-1",
+    });
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <SettingsDestinationHarness surface="tab" />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("acme · $0.00 left")).toBeTruthy();
+    expect(useSettingsScopeStore.getState().credits?.payer).toEqual({
+      type: "TEAM",
+      teamId: "team-1",
+    });
+
+    act(() => useSettingsSectionStore.getState().setSection("getting-started"));
+    expect(useSettingsScopeStore.getState().credits).toBeNull();
+    act(() => useSettingsSectionStore.getState().setSection("credits"));
+    expect(await screen.findByText("Personal · $70.00 left")).toBeTruthy();
+    expect(screen.queryByText("acme · $0.00 left")).toBeNull();
+  });
+
+  it("clears the staged payer when the settings surface closes without a handoff", async () => {
+    stageSandbox({
+      kind: "new",
+      configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
+    });
+    mocks.user = userWithPersonalOffer([teamSubscription(0)]);
+    creditsAuth.teamTransport.mockResolvedValue({
+      status: 200,
+      text: JSON.stringify({
+        organization: { id: "team-1" },
+        bundleSummary: { bundleRemaining: 0 },
+        isOrgAdmin: false,
+      }),
+    });
+    const { queryClient, view } = renderChecklistWithDestination();
+    fireEvent.click(screen.getByTestId("getting-started-card-credits"));
+    expect(await screen.findByText("acme · $0.00 left")).toBeTruthy();
+    expect(useSettingsScopeStore.getState().credits?.payer).toEqual({
+      type: "TEAM",
+      teamId: "team-1",
+    });
+
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <SettingsDestinationHarness surface={null} />
+      </QueryClientProvider>,
+    );
+    expect(useSettingsScopeStore.getState().credits).toBeNull();
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <SettingsDestinationHarness surface="tab" />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("Personal · $70.00 left")).toBeTruthy();
+    expect(screen.queryByText("acme · $0.00 left")).toBeNull();
+  });
+
+  it("clears a rejected staged team visit before opening Credits directly", async () => {
+    stageSandbox({
+      kind: "new",
+      configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
+    });
+    mocks.user = {
+      ...positiveUser(),
+      teamSubscriptions: [teamSubscription(0)],
+    };
+    creditsAuth.teamTransport.mockResolvedValue({
       status: 200,
       text: JSON.stringify({
         organization: { id: "team-1" },
@@ -742,12 +1131,38 @@ describe("GettingStartedSettingsPanel", () => {
         isOrgAdmin: true,
       }),
     });
-    const showCredits = renderChecklistWithDestination();
+    mocks.overlayActive = false;
+    renderChecklistWithDestination();
     fireEvent.click(screen.getByTestId("getting-started-card-credits"));
+    expect(mocks.openedSettings?.section).toBe("credits");
+    expect(useSettingsScopeStore.getState().credits?.payer).toEqual({
+      type: "TEAM",
+      teamId: "team-1",
+    });
     mocks.openedSettings?.onRejected?.();
-    showCredits();
+    expect(useSettingsScopeStore.getState().credits).toBeNull();
+    act(() => useSettingsSectionStore.getState().setSection("credits"));
     expect(await screen.findByText("Personal · $70.00 left")).toBeTruthy();
     expect(screen.queryByText("acme · $60.00 left")).toBeNull();
+  });
+
+  it("keeps Credits in the active settings surface when the window narrows", async () => {
+    setWindowWidth(DESKTOP_WIDTH);
+    try {
+      stageSandbox({ kind: "new", configuration: { kind: "personal" } });
+      mocks.user = positiveUser();
+      renderChecklistWithDestination();
+      setWindowWidth(PHONE_WIDTH);
+      fireEvent.click(screen.getByTestId("getting-started-card-credits"));
+      expect(mocks.openedSettings).toBeNull();
+      expect(useSettingsSectionStore.getState().section).toBe("credits");
+      expect(useSettingsScopeStore.getState().credits?.payer).toEqual({
+        type: "PERSONAL",
+      });
+      expect(await screen.findByText("Personal · $70.00 left")).toBeTruthy();
+    } finally {
+      restoreWindowWidth();
+    }
   });
 
   it("invites the move and opens the sheet that shows what moves", () => {

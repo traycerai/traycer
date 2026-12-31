@@ -152,7 +152,14 @@ function openGettingStartedCard(
         userId: accountUserId(useAuthStore.getState()),
         payer: entry.creditsPayer,
       };
-      getSystemTabModalApi()?.openSettings({
+      const api = getSystemTabModalApi();
+      if (api === null) return;
+      if (api.isOverlayActive("settings")) {
+        useSettingsScopeStore.setState({ credits });
+        api.setSection("credits");
+        return;
+      }
+      api.openSettings({
         section: "credits",
         resetToGeneral: false,
         tab: null,
