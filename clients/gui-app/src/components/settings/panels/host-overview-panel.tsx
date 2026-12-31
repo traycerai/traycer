@@ -1,3 +1,4 @@
+import { MoveBackdrop } from "@/components/settings/move/move-backdrop";
 import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-transport/local-open-auth";
 import { DOOR_STATE_TITLES } from "@/lib/host/door-state-titles";
 import {
@@ -1973,7 +1974,10 @@ export function HostOverviewPanel(props: {
   // A placed local computer can still answer while refusing this account.
   const membershipRefused = localDoor?.kind === "not-a-member";
   let offlineNotice = null;
-  if (previousAccount === null && (offline || membershipRefused)) {
+  if (
+    previousAccount === null &&
+    ((host.movingFrom === undefined && offline) || membershipRefused)
+  ) {
     if (membershipRefused) {
       offlineNotice = {
         message: TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
@@ -2315,7 +2319,7 @@ export function HostOverviewPanel(props: {
   );
 
   return (
-    <>
+    <MoveBackdrop>
       <HostIdentityCard
         host={
           previousAccount === null
@@ -2782,7 +2786,7 @@ export function HostOverviewPanel(props: {
               }
         }
       />
-    </>
+    </MoveBackdrop>
   );
 }
 

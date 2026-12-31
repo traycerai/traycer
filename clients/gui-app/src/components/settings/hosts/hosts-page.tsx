@@ -1,7 +1,7 @@
+import { MoveBackdrop } from "@/components/settings/move/move-backdrop";
 import { ClaimJoining } from "@/components/settings/team/claim-placement-row";
 import { useClaimPlacementRead } from "@/hooks/auth/use-team-computers";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
-import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import {
   useCallback,
   useEffect,
@@ -22,7 +22,7 @@ import { OwnSandboxConfigurationSource } from "../environment/own-sandbox-config
 import { buildShortHostIds } from "@/components/settings/environments/environments-page-model";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { useEnvironmentPickerModel } from "@/components/settings/environment/use-environment-picker-model";
-import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
+import { useHostsRunningConfigurationRead } from "@/components/settings/environment/use-hosts-running-configuration";
 import { useListedHosts } from "@/components/settings/environment/use-listed-hosts";
 import { SandboxRemoveOfflineDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { HostScopeGate } from "@/components/settings/host-scope/host-scope-gate";
@@ -71,7 +71,6 @@ import {
 import { HostSettingsDetailPane } from "@/components/settings/panels/host-settings-panel";
 import { Button } from "@/components/ui/button";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
-import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import {
   useHostOverridesSummaryQuery,
   type HostOverrideSummaryEntry,
@@ -94,6 +93,7 @@ import {
 } from "@/stores/settings/hosts-page-store";
 import {
   currentConfirmedMove,
+  hostWhileMembershipLoads,
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
@@ -137,6 +137,7 @@ function resolvePageEnvironmentName(input: {
 }
 
 function resolveHostsSubtitleText(input: {
+  readonly membershipAnswered: boolean;
   readonly isLocalPick: boolean;
   readonly isPersonalPick: boolean;
   readonly isTeamPick: boolean;
@@ -146,6 +147,8 @@ function resolveHostsSubtitleText(input: {
   readonly canEdit: boolean;
   readonly detailHostName: string | null;
 }): string {
+  if (!input.isLocalPick && !input.membershipAnswered && !input.envHosts.length)
+    return `in ${input.envName}`;
   if (
     input.isLocalPick ||
     input.totalRows > 0 ||
@@ -215,6 +218,8 @@ function revealRowInBuckets(input: {
 }
 
 interface HostsPageInventoryData {
+  readonly membershipAnswered: boolean;
+  readonly arrivingHostId: string | null;
   readonly pick: EnvironmentPick;
   readonly isPersonalPick: boolean;
   readonly isTeamPick: boolean;
@@ -303,16 +308,10 @@ function useHostsPageInventory(
     personalEnv.environmentId,
   );
 
-  const membership = useHostsRunningConfiguration(
+  const { membership, listed: listedHosts } = useHostsRunningConfigurationRead(
     configuration ?? { kind: "personal" },
     configuration !== null,
   );
-  const hostListQuery = useConfigurationHostListQuery({
-    environmentId: resolvedEnvironmentId ?? "",
-    enabled: resolvedEnvironmentId !== null,
-    poll: true,
-  });
-  const listedHosts = environmentReadData(hostListQuery);
   const overridesSummaryQuery = useHostOverridesSummaryQuery({
     environmentId: resolvedEnvironmentId,
     enabled: resolvedEnvironmentId !== null,
@@ -339,16 +338,37 @@ function useHostsPageInventory(
     [isPersonalPick, pickerModel.picker.localRows],
   );
 
-  const personalMembers = useListedHosts(membership);
+  const listedMembers = useListedHosts(membership);
+  const personalMembers = isPersonalPick ? listedMembers : null;
+  const arrivingHostId = useSettingsEnvironmentPickStore(
+    hostWhileMembershipLoads,
+  );
+  const arriving =
+    membership.state === "loading" && scope.host?.hostId === arrivingHostId
+      ? scope.host
+      : null;
 
   const { envHosts, stillLocalHosts, latestVersion } = useMemo(
     () =>
       isLocalPick
         ? { envHosts: [], stillLocalHosts: [], latestVersion: null }
         : buildHostsPageRows({
+            environmentId: resolvedEnvironmentId,
             isTeamEnvironment: isTeamPick,
             envRecords: listedHosts?.hosts ?? [],
-            fallbackMembers: isPersonalPick ? personalMembers : [],
+            fallbackMembers: arriving
+              ? [
+                  {
+                    hostId: arriving.hostId,
+                    name: arriving.name,
+                    isThisComputer: arriving.isLocalMachine,
+                    kind: "personal",
+                  },
+                  ...listedMembers.filter(
+                    (member) => member.hostId !== arriving.hostId,
+                  ),
+                ]
+              : (personalMembers ?? []),
             stillLocalRows,
             scopeHosts: globalScope.hosts,
             listedSandboxes,
@@ -356,12 +376,14 @@ function useHostsPageInventory(
           }),
     [
       globalScope.hosts,
+      resolvedEnvironmentId,
       listedHosts?.hosts,
       isLocalPick,
-      isPersonalPick,
       isTeamPick,
       listedSandboxes,
+      arriving,
       personalMembers,
+      listedMembers,
       stillLocalRows,
       summaryByHostId,
     ],
@@ -393,6 +415,7 @@ function useHostsPageInventory(
   });
   return {
     pick,
+    arrivingHostId: arriving?.hostId ?? null,
     accountAnswered: !globalScope.isLoading && !globalScope.listsFailed,
     knownNames,
     localHost,
@@ -400,6 +423,8 @@ function useHostsPageInventory(
     isTeamPick,
     isLocalPick,
     personalEmptyAnswered,
+    membershipAnswered:
+      listedHosts !== undefined && !membership.thisComputerUnread,
     canEdit,
     resolvedEnvironmentId,
     envName,
@@ -778,6 +803,7 @@ function buildOverviewPageContext(input: {
   }
 
   return {
+    arrivingHostId: inventory.arrivingHostId,
     environmentId: isLocalSettingsHost ? null : inventory.resolvedEnvironmentId,
     isLocalSettingsHost,
     environmentName: inventory.envName,
@@ -1018,11 +1044,13 @@ export function HostsPage(): ReactNode {
   useOpenedFromSandboxRow();
 
   return (
-    <HostOverviewOpening>
-      {scopePending ? null : (
-        <HostsPageBody scope={scope} tab={tab} onSelectTab={selectTab} />
-      )}
-    </HostOverviewOpening>
+    <MoveBackdrop>
+      <HostOverviewOpening>
+        {scopePending ? null : (
+          <HostsPageBody scope={scope} tab={tab} onSelectTab={selectTab} />
+        )}
+      </HostOverviewOpening>
+    </MoveBackdrop>
   );
 }
 
@@ -1173,6 +1201,7 @@ function HostsPageBody(props: {
     joiningName !== null
       ? "in Personal"
       : resolveHostsSubtitleText({
+          membershipAnswered: inventory.membershipAnswered,
           isLocalPick: inventory.isLocalPick,
           isPersonalPick: inventory.isPersonalPick,
           isTeamPick: inventory.isTeamPick,
@@ -1275,25 +1304,27 @@ function HostsPageBody(props: {
 
   return (
     <>
-      <HostsPageLayout
-        notices={<HostKeyAlerts team={inventory.isTeamPick} />}
-        showListPane={showListPane}
-        isLocalPick={inventory.isLocalPick}
-        isMobile={isMobile}
-        mobileDetailOpen={mobileDetailOpen}
-        unresolved={
-          detailScope.host === null || detailScope.status === "vanished"
-        }
-        title={title}
-        description={descriptionNode}
-        headerAction={headerAction}
-        mobileListNotice={
-          progress ?? buildMobileListRecoveryNotice(props.scope)
-        }
-        listPane={listPane}
-        detailPane={detailPane}
-        onCloseMobileDetail={closeMobileDetail}
-      />
+      <MoveBackdrop>
+        <HostsPageLayout
+          notices={<HostKeyAlerts team={inventory.isTeamPick} />}
+          showListPane={showListPane}
+          isLocalPick={inventory.isLocalPick}
+          isMobile={isMobile}
+          mobileDetailOpen={mobileDetailOpen}
+          unresolved={
+            detailScope.host === null || detailScope.status === "vanished"
+          }
+          title={title}
+          description={descriptionNode}
+          headerAction={headerAction}
+          mobileListNotice={
+            progress ?? buildMobileListRecoveryNotice(props.scope)
+          }
+          listPane={listPane}
+          detailPane={detailPane}
+          onCloseMobileDetail={closeMobileDetail}
+        />
+      </MoveBackdrop>
       {dialogs}
     </>
   );
