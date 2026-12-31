@@ -31,6 +31,7 @@ import {
   type WindowNarrationVariant,
 } from "@/lib/host/window-narration";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import {
   hostIsNotBehindClient,
@@ -102,6 +103,19 @@ export interface WindowHostModalProps {
   readonly settingsEmphasis: "button" | "link";
 }
 
+function windowTitleClass(
+  variant: WindowNarrationVariant,
+  copy: WindowHostModalCopy,
+): string {
+  return cn(
+    "font-heading text-lg leading-none font-medium",
+    variant.kind === "update-host" &&
+      variant.detail.code === "older-host" &&
+      copy.stopped === undefined &&
+      "wrap-anywhere",
+  );
+}
+
 export function WindowHostModal(props: WindowHostModalProps): ReactNode {
   const copy = useWindowHostCopy(props);
   const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
@@ -115,7 +129,7 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
       <DialogPrimitive.Title
         data-slot="dialog-title"
         data-testid="window-host-modal-title"
-        className="font-heading text-lg leading-none font-medium"
+        className={windowTitleClass(props.variant, copy)}
       >
         {copy.title}
       </DialogPrimitive.Title>
@@ -207,7 +221,7 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
             <div className="flex flex-col gap-2">
               <h2
                 data-testid="window-host-startup-card-title"
-                className="font-heading text-lg leading-none font-medium"
+                className={windowTitleClass(props.variant, copy)}
               >
                 {copy.title}
               </h2>
@@ -446,6 +460,13 @@ function IncompatibleDetail(props: {
   >;
 }): ReactNode {
   const { detail } = props.variant;
+  const showReason = detail.code !== "older-host";
+  if (
+    !showReason &&
+    detail.hostVersion === null &&
+    detail.minSupportedVersion === null
+  )
+    return null;
   return (
     <div
       // align-ok: a labelled version list inside its own fill - the labels
@@ -461,7 +482,9 @@ function IncompatibleDetail(props: {
       {detail.minSupportedVersion === null ? null : (
         <span>Minimum supported: {detail.minSupportedVersion}</span>
       )}
-      <span className="break-words">Reason: {detail.code}</span>
+      {showReason ? (
+        <span className="break-words">Reason: {detail.code}</span>
+      ) : null}
     </div>
   );
 }
@@ -532,6 +555,11 @@ function useWindowHostCopy({
   cause,
 }: WindowHostModalProps): WindowHostModalCopy {
   const localHostId = useReactiveLocalHostId();
+  const olderHost = useHostDirectoryEntry(
+    variant.kind === "update-host" && variant.detail.code === "older-host"
+      ? variant.hostId
+      : null,
+  );
   const failure = useHostStartFailure();
   if (
     variant.kind === "update-host" &&
@@ -561,7 +589,12 @@ function useWindowHostCopy({
       },
     };
   }
-  return modalCopy(variant, cause, localHostId);
+  return modalCopy(
+    variant,
+    cause,
+    localHostId,
+    olderHost?.label.trim() ?? null,
+  );
 }
 
 interface WindowHostModalCopy {
@@ -597,6 +630,7 @@ function modalCopy(
   variant: WindowNarrationVariant,
   cause: WindowNarrationCause,
   localHostId: string | null,
+  olderHostLabel: string | null,
 ): WindowHostModalCopy {
   if (isDoorStateCoverVariant(variant)) {
     return { ...doorCoverCopy(variant), report: null };
@@ -641,8 +675,15 @@ function modalCopy(
         },
       };
     }
+    const olderHost = variant.detail.code === "older-host";
+    const remoteComputer =
+      olderHostLabel && olderHostLabel !== variant.hostId
+        ? olderHostLabel
+        : "that computer";
+    const computer =
+      variant.hostId === localHostId ? "this computer" : remoteComputer;
     return {
-      title: skew.title,
+      title: olderHost ? `Update Traycer on ${computer}` : skew.title,
       description:
         variant.hostId === localHostId
           ? "Traycer Host is running a version this app can't talk to. Update the host to continue - your agents and history are untouched."
