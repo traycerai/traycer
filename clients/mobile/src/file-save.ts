@@ -276,7 +276,7 @@ async function fileExists(path: string): Promise<boolean> {
 }
 
 /**
- * Paths handed out by {@link freeDownloadPath} whose write has not finished.
+ * Paths handed out by {@link claimDownloadPath} whose write has not finished.
  *
  * A path is only OBSERVABLY taken once its bytes have landed, so two downloads
  * started close together would both see the same candidate free and race for
@@ -330,8 +330,8 @@ async function downloadPathIsTaken(path: string): Promise<boolean> {
  * same usage window suggest the same name, and overwriting the first would
  * lose a file the user believes they still have. Numbered variants mirror what
  * a desktop browser does with the same collision; past
- * {@link MAX_NUMBERED_DOWNLOAD_ATTEMPTS} the launch stamp takes over, which is
- * unique by construction and so always terminates.
+ * {@link MAX_NUMBERED_DOWNLOAD_ATTEMPTS} even the final stamped name can
+ * already exist as a separately named download.
  */
 async function searchForFreeDownloadPath(name: string): Promise<string> {
   const claim = (path: string): string => {
@@ -345,9 +345,11 @@ async function searchForFreeDownloadPath(name: string): Promise<string> {
     if (!(await downloadPathIsTaken(numbered))) return claim(numbered);
   }
   stagedRequests += 1;
-  return claim(
-    `${DOWNLOAD_DIRECTORY}/${withNameInsert(name, `-${stagingStamp}-${String(stagedRequests)}`)}`,
-  );
+  const stamped = `${DOWNLOAD_DIRECTORY}/${withNameInsert(name, `-${stagingStamp}-${String(stagedRequests)}`)}`;
+  if (await downloadPathIsTaken(stamped)) {
+    throw new Error("No available file name. Existing files are unchanged.");
+  }
+  return claim(stamped);
 }
 
 function releaseDownloadPath(path: string): void {

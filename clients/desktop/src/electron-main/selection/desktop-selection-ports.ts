@@ -1759,6 +1759,13 @@ export interface DesktopLocalHostOutageSignalOptions {
  * never reports completion cannot pin a host in `restarting-expected`.
  */
 export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
+  mutationKind:
+    | NonNullable<HostControllerStatus["mutation"]>["kind"]
+    | undefined;
+  mutationStarted: string | undefined;
+  lastClear: number | undefined;
+  afterClear: (() => void) | undefined;
+
   private busy = false;
   // A mutation update supersedes the initial read even if it reports idle.
   private observedUpdate = false;
@@ -1768,13 +1775,13 @@ export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
   constructor(options: DesktopLocalHostOutageSignalOptions) {
     this.unsubscribe = options.subscribe((status) => {
       this.observedUpdate = true;
-      this.apply(status.mutation !== null);
+      this.apply(status.mutation);
     });
     void options
       .readStatus()
       .then((status) => {
         if (this.observedUpdate) return;
-        this.apply(status.mutation !== null);
+        this.apply(status.mutation);
       })
       .catch((error: unknown) => {
         // A failed read leaves the subscription in charge.
@@ -1804,12 +1811,20 @@ export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
     this.listeners.clear();
   }
 
-  private apply(busy: boolean): void {
+  private apply(mutation: HostControllerStatus["mutation"]): void {
+    const busy = mutation !== null;
+    if (mutation) {
+      this.mutationKind = mutation.kind;
+      this.mutationStarted = mutation.startedAt;
+    }
     if (busy === this.busy) return;
     this.busy = busy;
+    if (!busy) this.lastClear = Date.now();
     for (const listener of Array.from(this.listeners)) {
       listener(busy);
     }
+    // The engine has now recomputed, even when no lease batch was emitted.
+    if (!busy) this.afterClear?.();
   }
 }
 

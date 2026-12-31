@@ -31,6 +31,7 @@ import { StripNotifications, SideStripNewTask } from "./side-strip-nav-rows";
 import type { SideTabRowVariant } from "./side-tab-row";
 import {
   SIDE_STRIP_INSET_CLASS,
+  SIDE_STRIP_NARROW_TITLE_ROW_CLASS,
   SIDE_STRIP_RAIL_DIVIDER_CLASS,
   SIDE_STRIP_RAIL_NAV_CLASS,
 } from "./side-strip-tokens";
@@ -65,9 +66,9 @@ interface SideStripTopBlockProps {
  *
  * Expanded: one row, back and forward at its start, then the notifications
  * bell, History and the collapse toggle last, at its end. On macOS with the
- * strip at the left the row is the title bar: a fixed-height drag row that
- * reserves the traffic lights, whose empty middle is where the window is
- * dragged. Tracy's fixed row, while enabled, is under that
+ * strip at the left the row is the title bar: a drag row that reserves the
+ * traffic lights, whose empty middle is where the window is dragged, and in a
+ * narrow strip only the toggle stays in it. Tracy's fixed row, while enabled, is under that
  * row, above the list.
  *
  * Collapsed, one centred column: the expand toggle, the bell and History,
@@ -108,7 +109,7 @@ function TaskListTopBlock(props: SideStripTopBlockProps): ReactNode {
         <div
           data-testid="side-strip-title-row"
           className={cn(
-            "flex h-10 shrink-0 items-center",
+            "flex min-h-10 shrink-0 items-center",
             !collapsed && SIDE_STRIP_INSET_CLASS,
             WINDOW_LEADING_INSET_CLASS,
             props.dragClass,
@@ -317,9 +318,10 @@ function BellAndHistory(): ReactNode {
 }
 
 /**
- * The list's controls in the title band, which keeps its height: back and
- * forward after the traffic lights, the gap the window is dragged by, then the
- * bell, History and the toggle at the end.
+ * The list's controls in the title band: back and forward after the traffic
+ * lights, the gap the window is dragged by, then the bell, History and the
+ * toggle at the end. Where the band is too narrow for all five, only the toggle
+ * stays beside the lights and the rest take a line under it.
  */
 function TitleBandListControls({
   toggle,
@@ -329,19 +331,41 @@ function TitleBandListControls({
   return (
     <div
       data-testid="side-strip-title-band-controls"
-      className="flex min-w-0 flex-1 items-center gap-1"
+      className="@container/title-band min-w-0 flex-1"
     >
-      <HistoryNavButtons />
       <div
-        aria-hidden
-        data-testid="side-strip-title-band-gap"
-        className="min-w-0 flex-1"
-      />
-      <div className="flex shrink-0">
-        <BellAndHistory />
-      </div>
-      <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]">
-        {toggle}
+        className={cn(
+          "flex items-center gap-x-1",
+          SIDE_STRIP_NARROW_TITLE_ROW_CLASS.row,
+        )}
+      >
+        <div
+          className={cn(
+            "flex h-10 shrink-0 items-center",
+            SIDE_STRIP_NARROW_TITLE_ROW_CLASS.arrows,
+          )}
+        >
+          <HistoryNavButtons />
+        </div>
+        <div
+          aria-hidden
+          data-testid="side-strip-title-band-gap"
+          className={cn(
+            "h-10 min-w-0 flex-1",
+            SIDE_STRIP_NARROW_TITLE_ROW_CLASS.gap,
+          )}
+        />
+        <div
+          className={cn(
+            "flex h-10 shrink-0 items-center",
+            SIDE_STRIP_NARROW_TITLE_ROW_CLASS.bellAndHistory,
+          )}
+        >
+          <BellAndHistory />
+        </div>
+        <div className="flex h-10 shrink-0 items-center">
+          <div className="flex [-webkit-app-region:no-drag]">{toggle}</div>
+        </div>
       </div>
     </div>
   );

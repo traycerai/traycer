@@ -70,7 +70,7 @@ function expectOwnUpdateRow(): void {
   const facts = within(identity).getByTestId("host-identity-fact-line");
   expect(facts.textContent).toContain("v1.5.5");
   expect(facts.textContent).toContain(HOST_UPDATE_REQUIRED_DETAIL);
-  expect(within(facts).getByTestId("host-scope-update-host")).not.toBeNull();
+  expect(within(identity).getByTestId("host-scope-update-host")).not.toBeNull();
   expect(screen.queryByTestId("environment-source-loading")).toBeNull();
 }
 

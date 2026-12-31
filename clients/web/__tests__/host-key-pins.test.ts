@@ -537,12 +537,13 @@ describe("the browser's computer keys", () => {
     const { keys } = await openTab();
     const get = IDBObjectStore.prototype.get;
     let reads = 0;
-    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(
-      function (this: IDBObjectStore, key) {
-        if (++reads === 2) throw new DOMException("denied", "SecurityError");
-        return get.call(this, key);
-      },
-    );
+    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (
+      this: IDBObjectStore,
+      key,
+    ) {
+      if (++reads === 2) throw new DOMException("denied", "SecurityError");
+      return get.call(this, key);
+    });
     const offered = { ...original, pqPublicKey: changed.pqPublicKey };
     const admitted = await keys.applyHostKeyPins([offered]);
     expect(admitted).toHaveLength(0);

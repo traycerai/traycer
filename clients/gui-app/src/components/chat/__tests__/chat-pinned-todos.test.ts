@@ -1007,11 +1007,30 @@ describe("buildPinnedTodoRenderState", () => {
       expect(state.messages[0]?.segments).toEqual([]);
     });
 
+    it("starts a new list on the first live create after a steer", () => {
+      const state = buildPinnedTodoRenderState(
+        [
+          makeAssistantMessage(
+            "assistant:turn-1:part:0",
+            [toolSegment("a", "TaskCreate", { subject: "Original" })],
+            null,
+          ),
+          makeUserMessage("steer", "Change direction"),
+          makeAssistantMessage(
+            "assistant:turn-1:part:1",
+            [toolSegment("b", "TaskCreate", { subject: "Replacement" })],
+            "running",
+          ),
+        ],
+        { kind: "host", todo: null, taskItems: [], activeTurnId: "turn-1" },
+      );
+
+      expect(state.todo?.items.map((item) => item.text)).toEqual([
+        "Replacement",
+      ]);
+    });
+
     it("keeps a steer-split turn's PRE-STEER slice, which carries the create", () => {
-      // The `activeTurnId` branch of `liveTurnSlice`, and the only thing that
-      // reaches it: every other host-mode case here passes `activeTurnId: null`
-      // and so decides membership on `runState` alone.
-      //
       // A safe-point steer splits one turn across two rows and the renderer
       // puts `runState` on the TRAILING one only. When the task was created
       // before the steer, the `TaskCreate` is in the slice without it - so a
@@ -1028,6 +1047,7 @@ describe("buildPinnedTodoRenderState", () => {
           ],
           null,
         ),
+        makeUserMessage("steer", "Update that task"),
         makeAssistantMessage(
           "assistant:turn-1:part:1",
           [

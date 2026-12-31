@@ -1634,4 +1634,23 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
       "outcome",
     ],
   },
+  team_computer_claimed: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "team_computer_claimed" },
+      environmentId: { type: "string", minLength: 1 },
+      teamName: { type: "string" },
+      claimantName: { type: "string" },
+      computerName: {
+        anyOf: [{ type: "string", minLength: 1 }, { type: "null" }],
+      },
+    },
+    required: [
+      "kind",
+      "environmentId",
+      "teamName",
+      "claimantName",
+      "computerName",
+    ],
+  },
 } satisfies Record<HostNotificationKnownPayloadKind, JsonSchemaFingerprint>;

@@ -1395,12 +1395,16 @@ describe("<EpicLeftPanelRail />", () => {
     });
   });
 
-  describe("canvas-host Pull Requests availability", () => {
+  describe("live and loading panel availability", () => {
     function renderLiveHost(): void {
       render(
-        <SidebarProvider>
-          <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
-        </SidebarProvider>,
+        <SnapshotLoadingProvider
+          value={{ snapshotLoaded: true, snapshotFetchError: null }}
+        >
+          <SidebarProvider>
+            <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+          </SidebarProvider>
+        </SnapshotLoadingProvider>,
       );
     }
 
@@ -1450,6 +1454,31 @@ describe("<EpicLeftPanelRail />", () => {
           screen.getByTestId("epic-sidebar").querySelector("[aria-busy]") !==
             null,
         ).toBe(loading);
+      },
+    );
+
+    it.each([
+      ["live", renderLiveHost],
+      ["loading", renderLoadingHost],
+    ] as const)(
+      "hides the empty %s assistant sidebar until a panel returns",
+      (_state, renderHost) => {
+        assistant.task = true;
+        for (const id of [
+          "artifacts",
+          "terminals",
+          "browsers",
+          "comments",
+        ] as const) {
+          setRailVisibilityOverride(id, false);
+        }
+        renderHost();
+        expect(screen.queryByTestId("epic-sidebar")).toBeNull();
+
+        act(() => setRailVisibilityOverride("artifacts", true));
+        expect(
+          screen.getByTestId("epic-sidebar").getAttribute("data-left-panel-id"),
+        ).toBe("artifacts");
       },
     );
 

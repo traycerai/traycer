@@ -626,12 +626,20 @@ function modalCopy(
     };
   }
   if (variant.kind === "update-host") {
+    const skew = hostUpdateSkew(variant.detail, getClientAppVersion());
+    if (skew.direction === "client-outdated") {
+      return {
+        title: skew.title,
+        description: `${skew.action} to continue. Your agents and history are untouched.`,
+        report: {
+          title: "Traycer app update required",
+          message: "The Traycer app requires an update.",
+          code: "HOST_INCOMPATIBLE",
+        },
+      };
+    }
     return {
-      // Direction-aware, from the same helper the compat card used, so the two
-      // cannot drift while both exist: above the support floor an
-      // incompatibility is a bug rather than routine drift, and the copy names
-      // the leg the handshake says is behind rather than a generic fatal.
-      title: hostUpdateSkew(variant.detail, getClientAppVersion()).title,
+      title: skew.title,
       description:
         variant.hostId === localHostId
           ? "Traycer Host is running a version this app can't talk to. Update the host to continue - your agents and history are untouched."

@@ -1,4 +1,9 @@
 import {
+  beginMove,
+  updateMove,
+  useMoveActivityBridge,
+} from "@/stores/settings/move-activity";
+import {
   githubAccount,
   managedGithubServer,
 } from "@/components/settings/environment/__tests__/environment-connectors-support";
@@ -9,6 +14,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -870,6 +876,77 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     ).toEqual(["Connectors: docs"]);
   });
 
+  it("unblocks review when a stopped attempt goes silent without a pick change", async () => {
+    mountRoutesDialog({
+      snapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "personal",
+        environmentId: TEST_PERSONAL_ENV_ID,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {},
+      }),
+      destSnapshot: null,
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1)],
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+    openFor({ hostId: TEST_HOST_ID, from: "personal", to: { kind: "local" } });
+    const confirm = await screen.findByTestId("one-plan-move-confirm");
+    expect(confirm.hasAttribute("disabled")).toBe(false);
+    const move = {
+      hostId: TEST_HOST_ID,
+      hostName: TEST_HOST_NAME,
+      direction: "personal_to_local",
+      sourceEnvironmentId: TEST_PERSONAL_ENV_ID,
+      destinationKind: "local",
+      targetEnvironmentId: null,
+      commitGeneration: 3,
+      acceptanceId: TEST_ACCEPTANCE_ID,
+      attemptId: crypto.randomUUID(),
+    } as const;
+    vi.useFakeTimers();
+    const bridge = renderHook(() => useMoveActivityBridge(TEST_USER_ID));
+    const picks = useSettingsEnvironmentPickStore.getState();
+    try {
+      act(() => {
+        beginMove({
+          ...move,
+          userId: TEST_USER_ID,
+          committed: true,
+          stopped: true,
+          lastAnswer: Date.now(),
+        });
+        picks.waitForMove({
+          move,
+          userId: TEST_USER_ID,
+          act: picks.startMove(TEST_HOST_ID),
+          committed: true,
+        });
+      });
+      expect(
+        screen.getByTestId("one-plan-move-confirm").hasAttribute("disabled"),
+      ).toBe(true);
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+      });
+      vi.useRealTimers();
+      const resumed = await screen.findByTestId("one-plan-move-confirm");
+      expect(resumed.hasAttribute("disabled")).toBe(false);
+    } finally {
+      bridge.unmount();
+      act(() => {
+        updateMove(move.attemptId, null);
+        useSettingsEnvironmentPickStore.setState({ pendingMoves: [] });
+      });
+      vi.useRealTimers();
+    }
+  });
+
   it("renders local_to_personal first move copy, stays, moves, and never Shell · null", async () => {
     const snapshot = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,
@@ -1409,10 +1486,8 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       }),
     );
     fireEvent.click(confirm);
-    await waitFor(() =>
-      expect(useOnePlanMoveStore.getState().request).toBeNull(),
-    );
-    expect(mounted.acceptances).toHaveLength(1);
+    await waitFor(() => expect(mounted.acceptances).toHaveLength(1));
+    expect(screen.getByTestId("move-progress-dialog")).toBeTruthy();
     expect(sources).toEqual(new Set([TEST_PERSONAL_ENV_ID]));
     expect(
       mounted
@@ -1966,9 +2041,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     expect(mounted.messengerCalls()).toEqual([]);
 
     fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
-    await waitFor(() =>
-      expect(useOnePlanMoveStore.getState().request).toBeNull(),
-    );
+    fireEvent.click(await screen.findByTestId("move-progress-dialog-done"));
 
     expect(mounted.acceptances).toHaveLength(1);
     expect(mounted.acceptances[0]).toMatchObject({
@@ -2148,7 +2221,9 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       await waitFor(() => expect(readsByAttempt.get(1)).toEqual(expectedReads));
       expect(mounted.acceptances).toHaveLength(1);
       expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
-      expect(confirmBtn.hasAttribute("disabled")).toBe(true);
+      expect(
+        screen.getByTestId("one-plan-move-confirm").hasAttribute("disabled"),
+      ).toBe(true);
       expect(useOnePlanMoveStore.getState().request).toMatchObject({
         hostId: TEST_HOST_ID,
         from: "team",
@@ -2182,7 +2257,9 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
       ).toBe(false);
       await waitFor(() =>
-        expect(confirmBtn.hasAttribute("disabled")).toBe(false),
+        expect(
+          screen.getByTestId("one-plan-move-confirm").hasAttribute("disabled"),
+        ).toBe(false),
       );
       // No automatic resubmission after settling on refusal.
       expect(mounted.acceptances).toHaveLength(1);
@@ -2192,12 +2269,14 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       freshListsGate = new Promise<void>((resolve) => {
         releaseFreshLists = resolve;
       });
-      fireEvent.click(confirmBtn);
+      fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
 
       await waitFor(() => expect(readsByAttempt.get(2)).toEqual(expectedReads));
       expect(mounted.acceptances).toHaveLength(2);
       expect(screen.queryByTestId("one-plan-move-error")).toBeNull();
-      expect(confirmBtn.hasAttribute("disabled")).toBe(true);
+      expect(
+        screen.getByTestId("one-plan-move-confirm").hasAttribute("disabled"),
+      ).toBe(true);
       expect(useOnePlanMoveStore.getState().request).toMatchObject({
         hostId: TEST_HOST_ID,
         from: "team",
@@ -2217,7 +2296,11 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         const secondErr = await screen.findByTestId("one-plan-move-error");
         expect(secondErr.textContent).toBe("The settings request was refused.");
         await waitFor(() =>
-          expect(confirmBtn.hasAttribute("disabled")).toBe(false),
+          expect(
+            screen
+              .getByTestId("one-plan-move-confirm")
+              .hasAttribute("disabled"),
+          ).toBe(false),
         );
         expect(
           useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
@@ -2297,9 +2380,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     await screen.findByTestId("one-plan-move-confirm");
     fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
 
-    await waitFor(() =>
-      expect(useOnePlanMoveStore.getState().request).toBeNull(),
-    );
+    fireEvent.click(await screen.findByTestId("move-progress-dialog-done"));
     expect(committedMount.verdictRequests).toEqual([expectedVerdict]);
     expect(
       useOnePlanMoveStore.getState().keptLocalHostIds.has(TEST_HOST_ID),
@@ -2716,7 +2797,9 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       within(dialog).getByText(`Move ${TEST_HOST_NAME} to Personal`),
     ).toBeTruthy();
 
-    const choices = within(dialog).getByTestId("one-plan-move-section-choices");
+    const choices = await within(dialog).findByTestId(
+      "one-plan-move-section-choices",
+    );
     expect(within(choices).getByText("Different in Personal")).toBeTruthy();
     const editor = within(choices).getByRole("radiogroup", { name: "EDITOR" });
     expect(Array.from(editor.children, (cell) => cell.textContent)).toEqual([

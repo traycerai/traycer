@@ -70,7 +70,7 @@ export function nextSettledTabIdentity(
     browserTabOrigin(previous.url) !== null &&
     browserTabOrigin(previous.url) === browserTabOrigin(tab.url)
   ) {
-    return previous;
+    return { ...previous, url: tab.url };
   }
   return {
     title: browserTabHostname(tab.url) ?? "Browser",

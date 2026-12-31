@@ -289,6 +289,7 @@ export interface DraftTileSetup {
 }
 
 export interface MountedTileRig {
+  readonly directory: HostDirectoryService;
   readonly draft: ChatDraft;
   readonly tabId: string;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
@@ -307,7 +308,20 @@ export interface MountedTileRig {
 export let locks: FakeWebLocks | null = null;
 let mountedRig: MountedTileRig | null = null;
 
-export async function mountDraftTileRig(
+function tileQueryClient() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+}
+
+export function mountDraftTileRig(
+  setup: DraftTileSetup,
+): Promise<MountedTileRig> {
+  return mountWithClient(tileQueryClient(), setup);
+}
+
+async function mountWithClient(
+  queryClient: QueryClient,
   setup: DraftTileSetup,
 ): Promise<MountedTileRig> {
   let hosts = [HOST_ENTRY, ...setup.remoteHosts];
@@ -345,9 +359,6 @@ export async function mountDraftTileRig(
     localHostIdSeeder: () => Promise.resolve(HOST),
   });
   await directory.startSeeded();
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
   let requestCounter = 0;
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -475,6 +486,7 @@ export async function mountDraftTileRig(
   mountTile();
 
   const rig: MountedTileRig = {
+    directory,
     draft,
     tabId,
     messenger,
@@ -511,7 +523,21 @@ export function mountDraftTile(
   extraRows: ReadonlyArray<ChatProjection>,
   handlers: MockHandlerMap<HostRpcRegistry>,
 ): Promise<MountedTileRig> {
-  return mountDraftTileRig({
+  return mountDraftTileWithClient(
+    tileQueryClient(),
+    prepareDraft,
+    extraRows,
+    handlers,
+  );
+}
+
+export function mountDraftTileWithClient(
+  queryClient: QueryClient,
+  prepareDraft: (created: ChatDraft) => Promise<unknown>,
+  extraRows: ReadonlyArray<ChatProjection>,
+  handlers: MockHandlerMap<HostRpcRegistry>,
+): Promise<MountedTileRig> {
+  return mountWithClient(queryClient, {
     thread: { botChatId: BOT, anchorMessageId: null, anchorAt: null },
     remoteHosts: [],
     rows: [

@@ -84,7 +84,10 @@ import { recordCancelledSandboxSend } from "@/stores/sandboxes/stopped-sandbox-s
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { openChatClone } from "@/lib/chats/chat-clone-registry";
-import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
+import {
+  chatModelPickerSurfaceKey,
+  openActiveModelPickerForHarness,
+} from "@/lib/commands/active-model-picker-registry";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { supportsCreateChatAnnotations } from "@/lib/host/read-negotiated-method-version";
@@ -1610,10 +1613,20 @@ function pendingMessageRemedies(
   if (request.kind !== "message") return otherwise;
   return {
     onChooseModel: () => {
-      void returnPendingSandboxMessage(send.id, false, true).catch(
+      void returnPendingSandboxMessage(send.id, false, true).then(
+        (returned) => {
+          if (returned.kind === "chat" && returned.chatId === request.chatId) {
+            openActiveModelPickerForHarness(
+              "traycer",
+              chatModelPickerSurfaceKey({
+                epicId: send.epicId,
+                chatId: returned.chatId,
+              }),
+            );
+          }
+        },
         () => undefined,
       );
-      openActiveModelPickerForHarness("traycer", null);
     },
     onChooseAnotherHost: () => {
       // Another host is the person's choice: a draft keeps no sandbox.

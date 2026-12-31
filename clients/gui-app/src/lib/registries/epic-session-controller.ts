@@ -1,3 +1,5 @@
+import { useMoveActivities } from "@/stores/settings/move-activity";
+import { taskMoveFor } from "@/stores/epics/open-epic/task-move";
 import { lanePresence } from "./return-wait-stream-artifact-presence";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createArtifactPageReaders } from "@/stores/epics/artifact-index/artifact-page-readers";
@@ -681,7 +683,7 @@ interface ControllerEntry {
   run: ActiveRun | null;
   runKey: string | null;
   /** The selection-gap sub-run: `establishing` bounded by a deadline, then `failed`. */
-  gapDeadline: number | null;
+  gapDeadline: (() => void) | null;
   gapKey: string | null;
   metadataHold: MetadataHold | null;
   /** The client for `session?.hostId ?? targetHostId`, stamped onto the handle. */
@@ -2604,8 +2606,30 @@ function createEpicSessionController(): EpicSessionController {
     entry.session?.handle.refreshDisplayedWriterAuthority?.();
   }
 
+  // A refusal answers the task even if the host directory still has a gap.
+  // Cancel an armed deadline too, whichever of status or chat answered first.
+  function armTaskDeadline(
+    handle: OpenEpicStoreHandle | null,
+    elapsed: () => void,
+    delay: number,
+  ) {
+    const task = handle && taskMoveFor(handle);
+    if (task?.read()?.answer === "refused") return null;
+    const timer = window.setTimeout(() => {
+      unsubscribe?.();
+      elapsed();
+    }, delay);
+    const unsubscribe = task?.subscribe(() => {
+      if (task.read()?.answer === "refused") window.clearTimeout(timer);
+    });
+    return () => {
+      unsubscribe?.();
+      window.clearTimeout(timer);
+    };
+  }
+
   function cancelGapDeadline(entry: ControllerEntry): void {
-    if (entry.gapDeadline !== null) window.clearTimeout(entry.gapDeadline);
+    entry.gapDeadline?.();
     entry.gapDeadline = null;
     entry.gapKey = null;
   }
@@ -2643,6 +2667,8 @@ function createEpicSessionController(): EpicSessionController {
     const wantsSession = inputs.mounted || !entry.suspended;
     if (
       !wantsSession ||
+      (entry.published &&
+        taskMoveFor(entry.published).read()?.answer === "refused") ||
       !inputs.ownershipClaimed ||
       inputs.targetHostId !== null
     ) {
@@ -2663,10 +2689,14 @@ function createEpicSessionController(): EpicSessionController {
     }
     present(entry, "establishing", null);
     if (gap === "window") return;
-    entry.gapDeadline = window.setTimeout(() => {
-      entry.gapDeadline = null;
-      present(entry, "failed", null);
-    }, ESTABLISHING_DEADLINE_MS);
+    entry.gapDeadline = armTaskDeadline(
+      entry.published,
+      () => {
+        entry.gapDeadline = null;
+        present(entry, "failed", null);
+      },
+      ESTABLISHING_DEADLINE_MS,
+    );
   }
 
   // A sandbox can serve a new task while another computer serves the window.
@@ -4747,18 +4777,19 @@ function createEpicSessionController(): EpicSessionController {
       deadlineMissed = false;
       onDeadline();
     }
-    function startDeadline(): number | undefined {
+    function startDeadline() {
       if (poolWinner !== undefined || automatic !== null) return undefined;
-      return window.setTimeout(
+      return armTaskDeadline(
+        entry.published ?? nextHandle,
         onDeadline,
         deadlineAt === null
           ? ESTABLISHING_DEADLINE_MS
           : Math.max(0, deadlineAt - Date.now()),
       );
     }
-    const deadline = startDeadline();
+    const stopDeadline = startDeadline();
     run.cleanup = () => {
-      window.clearTimeout(deadline);
+      stopDeadline?.();
       detachWatchdog?.();
       if (lostReturnTimer !== null) window.clearTimeout(lostReturnTimer);
       stopReadinessWatch?.();
@@ -4820,6 +4851,7 @@ function createEpicSessionController(): EpicSessionController {
     // force a re-dial when it says it is silent. Read off the HELD handle,
     // which a warm adoption and a replacement both reach.
     const heldHandle = entry.session?.handle;
+    if (heldHandle) taskMoveFor(heldHandle).ask();
     const streamClient =
       heldHandle === undefined
         ? undefined
@@ -4989,6 +5021,29 @@ function createEpicSessionController(): EpicSessionController {
   subscribeEpicParking(onParkingChanged);
   subscribeDocumentVisibility(onWindowVisibilityChanged);
   useSelectionAuthorityStore.subscribe(requestReconcileAll);
+  // A restored tab can fail before it acquires a handle. In that case
+  // there is no task subscription to refresh, so retry the acquisition.
+  useMoveActivities.subscribe((active, previous) => {
+    const viewer = useAuthStore.getState().contextMetadata?.userId;
+    for (const move of previous.values()) {
+      if (
+        !move.committed ||
+        move.stopped ||
+        active.has(move.attemptId) ||
+        move.userId !== viewer
+      )
+        continue;
+      for (const entry of entries.values()) {
+        if (
+          !entry.session &&
+          !entry.suspended &&
+          surfaceCount(entry.epicId) > 0 &&
+          readTargetHostId(entry) === move.hostId
+        )
+          bumpRetry(entry);
+      }
+    }
+  });
   useAuthStore.subscribe((state, previous) => {
     const userId = state.profile?.userId ?? null;
     const previousUserId = previous.profile?.userId ?? null;

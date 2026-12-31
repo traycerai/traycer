@@ -53,6 +53,13 @@ import {
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { OpeningWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
+import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
+import { chatSandboxStateLine } from "@/components/epic-canvas/renderers/chat-sandbox-state-line";
+import {
+  useDraftSandbox,
+  type DraftSandbox,
+} from "@/components/epic-canvas/renderers/use-draft-sandbox";
+import type { ChatSandboxLine } from "@/lib/sandboxes/chat-sandbox-state";
 import { NewBotTabHostNotice } from "@/components/epic-canvas/renderers/new-bot-tab-host-notice";
 import { useChatDraftPrestart } from "@/components/epic-canvas/renderers/use-chat-draft-prestart";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
@@ -177,6 +184,7 @@ import {
   handedOver,
   laterEdit,
   laterText,
+  laterTextAfterRemoval,
   laterTextReader,
   laterTextToSave,
   noteSavedText,
@@ -726,6 +734,15 @@ interface AdoptChatInput {
   readonly sessionHostId: string | null;
 }
 
+function stillOwnsDraft(input: AdoptChatInput, current: ChatDraft): boolean {
+  return (
+    input.stillMounted() &&
+    hasDraftTile(input.draft) &&
+    current.destination === input.chatId &&
+    useAuthStore.getState().profile?.userId === input.draft.userId
+  );
+}
+
 function canFollowSendingTab(current: ChatDraft): boolean {
   return (
     isWebApp() &&
@@ -745,59 +762,50 @@ function canFollowSendingTab(current: ChatDraft): boolean {
 async function adoptChat(input: AdoptChatInput): Promise<void> {
   const { draft, chatId } = input;
   if (!hasDraftTile(draft)) return;
-  const step = { adopted: false };
-  const remaining = await changeChatDraft(draft, (current) => {
-    if (
-      !input.stillMounted() ||
-      current.destination !== chatId ||
-      useAuthStore.getState().profile?.userId !== draft.userId
-    )
-      return current;
-    // Unmounting the box may have saved an unsent edit since render.
-    if (canFollowSendingTab(current)) {
-      openChatInDraftTabs(input);
-      step.adopted = true;
-      return current;
-    }
-    const later = textToHandOver(current);
-    if (
-      current.issue === null &&
-      current.revision === draft.revision &&
-      (later === null || handOverLaterText(draft, chatId, later))
-    ) {
-      openChatInDraftTabs(input);
-      if (!isWebApp()) return null;
-      step.adopted = true;
-      // Another browser tab's box leads to the chat by it, and the text stays
-      // until the chat's box is saved.
-      return { ...current, later: handedOver(draft.id)?.text ?? null };
-    }
-    // The text stays the draft's unsent edit, for the person to send.
-    forgetSentText(draft.id);
-    closeSentDraft(draft.id);
-    return later === null
-      ? current
-      : editedDraft(current, {
-          ...withUnsentLaterText(draft, current, later),
-          later: null,
-          selection: null,
-        });
+  const adoption = { handled: false, adopted: false };
+  const remaining = await changeChatDraft(draft, {
+    includingMissing(saved) {
+      const current = saved ?? draft;
+      if (!stillOwnsDraft(input, current)) return saved ?? null;
+      // Unmounting the box may have saved an unsent edit since render.
+      if (saved !== undefined && canFollowSendingTab(saved)) {
+        openChatInDraftTabs(input);
+        adoption.adopted = true;
+        return saved;
+      }
+      const later =
+        saved === undefined
+          ? laterTextAfterRemoval(draft, laterText(draft.id))
+          : textToHandOver(saved);
+      adoption.handled = true;
+      if (
+        current.issue === null &&
+        current.revision === draft.revision &&
+        (later === null || handOverLaterText(draft, chatId, later))
+      ) {
+        openChatInDraftTabs(input);
+        if (!isWebApp() || saved === undefined) return null;
+        adoption.adopted = true;
+        // Keep the draft until the new chat's box has been saved.
+        return { ...saved, later: handedOver(draft.id)?.text ?? null };
+      }
+      closeSentDraft(draft.id);
+      return later === null
+        ? current
+        : editedDraft(current, {
+            ...withUnsentLaterText(draft, current, later),
+            later: null,
+            selection: null,
+          });
+    },
   });
-  if (remaining !== undefined) {
-    if (step.adopted) await finishSentDraft(remaining);
-    else if (remaining.issue !== null) endHandOverTurn(draft.id);
+  if (adoption.adopted && remaining !== undefined) {
+    await finishSentDraft(remaining);
     return;
   }
-  // Another window removed the draft first, so the step above never ran here.
-  if (
-    hasDraftTile(draft) &&
-    useAuthStore.getState().profile?.userId === draft.userId
-  ) {
-    const later = laterText(draft.id);
-    if (later !== null) handOverLaterText(draft, chatId, later);
-    openChatInDraftTabs(input);
-  }
-  forgetSentText(draft.id);
+  if (adoption.handled) forgetSentText(draft.id);
+  if (remaining !== undefined && remaining.issue !== null)
+    endHandOverTurn(draft.id);
 }
 
 /** Puts the chat in place of every tab that shows the draft. */
@@ -2542,6 +2550,50 @@ function canSendFromBox(
   return sent ? !held && contentIsSubmittable(content) : canSendOpening;
 }
 
+/**
+ * What says how the draft's sandbox is doing. The computer picker names its
+ * state, so the line under the box stays away while there is nothing to add:
+ * the sandbox is on its way, or typing in the empty box wakes it. The host
+ * notice is for a host that is no sandbox at rest or on its way.
+ */
+function draftHostSays(
+  sandbox: DraftSandbox,
+  draft: ChatDraft,
+  content: JsonContent,
+  unavailable: boolean,
+): {
+  readonly notice: boolean;
+  readonly line: ChatSandboxLine | null;
+  readonly typingStarts: boolean;
+} {
+  const typingStarts = sandbox.canWake && !hasSomethingToSend(draft, content);
+  const quiet = choosesPlace(draft) && (sandbox.pickerSays || typingStarts);
+  return {
+    notice: unavailable && sandbox.line === null,
+    line: quiet ? null : sandbox.line,
+    typingStarts,
+  };
+}
+
+/** The sandbox's line under the box, also while whose credits it uses is unknown. */
+function DraftSandboxLine(props: {
+  readonly line: ChatSandboxLine | null;
+  readonly typingStarts: boolean;
+}): ReactNode {
+  const unbilled = chatSandboxStateLine(props.line, null);
+  if (unbilled === null)
+    return <ChatSandboxFooter {...props} changeHost={null} />;
+  return (
+    <div
+      data-chat-sandbox-footer=""
+      className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground"
+    >
+      <p className="min-w-0 flex-1">{unbilled.line}</p>
+      {unbilled.actions}
+    </div>
+  );
+}
+
 function DraftEditor(props: {
   readonly draft: ChatDraft;
   readonly active: boolean;
@@ -2594,6 +2646,13 @@ function DraftEditor(props: {
   const hostHold = draftHostHold(
     rule,
     { hostId: activeHostId, chosenBy },
+    poolUnavailable,
+  );
+  const sandbox = useDraftSandbox(draft, activeHostId);
+  const hostSays = draftHostSays(
+    sandbox,
+    draft,
+    local.content,
     poolUnavailable,
   );
   const [start] = useState(() => editorStart(initial, local.content));
@@ -2736,6 +2795,7 @@ function DraftEditor(props: {
     !agentGate.modelsPending,
     !carriedSettingsPending,
     !hostHold.held,
+    sandbox.sendHint === null,
     workspaceCanStart,
   ].every(Boolean);
   const mayLaunch = [
@@ -2746,7 +2806,7 @@ function DraftEditor(props: {
   const canSubmit = readyToSend({
     draft,
     content: local.content,
-    held: held || pending,
+    held: [held, pending, sandbox.sendHint !== null].some(Boolean),
     problem,
     mayLaunch,
   });
@@ -3124,6 +3184,12 @@ function DraftEditor(props: {
           sending={pending}
         />
       }
+      footer={
+        <DraftSandboxLine
+          line={hostSays.line}
+          typingStarts={hostSays.typingStarts}
+        />
+      }
     >
       {prestart.connection}
       <ComposerCompositionContext value={composition.report}>
@@ -3142,7 +3208,7 @@ function DraftEditor(props: {
           editorReadOnly={false}
           attachmentPending={held}
           workspaceDisabledHint={
-            [hostHold.hint, workspaceDisabledHint].find(
+            [sandbox.sendHint, hostHold.hint, workspaceDisabledHint].find(
               (hint) => hint !== null,
             ) ?? agentGate.hint
           }
@@ -3159,7 +3225,7 @@ function DraftEditor(props: {
                   rule={rule}
                   hostId={activeHostId}
                   follows={chosenBy === "rule" && rule?.taskPin === null}
-                  unavailable={poolUnavailable}
+                  unavailable={hostSays.notice}
                   onPick={pickHost}
                   onSandboxReady={(hostId) => {
                     if (hasDraftTile(draft)) moveHost(hostId, "person");
@@ -3223,6 +3289,7 @@ function DraftEditor(props: {
           onAuthoredDocumentChange={() => {
             forgetAskedSend(draft.id);
             prestart.noteEdit();
+            if (sandbox.canWake) sandbox.startOnUse();
           }}
           onSelectionChange={local.onSelectionChange}
         />
@@ -3520,6 +3587,10 @@ function readyToSend({
   // start a chat with doesn't hold it.
   if (draft.submission === null && !mayLaunch) return false;
   if (draft.issue) return draft.issue.retryable;
+  return hasSomethingToSend(draft, content);
+}
+
+function hasSomethingToSend(draft: ChatDraft, content: JsonContent): boolean {
   return contentIsSubmittable(content) || draft.browserAnnotations.length > 0;
 }
 

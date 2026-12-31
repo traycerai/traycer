@@ -1,3 +1,4 @@
+import { waitForRouterIdle } from "@/__tests__/wait-for-router-idle";
 import {
   Outlet,
   RouterProvider,
@@ -264,23 +265,15 @@ async function bounded(operation: Promise<void>, stage: string): Promise<void> {
   }
 }
 
-async function settleRouterLoad(
-  router: { readonly latestLoadPromise: Promise<void> | undefined },
-  stage: string,
-): Promise<void> {
-  // A guard redirect starts a second load before the first resolves.
-  const initial = router.latestLoadPromise;
-  if (initial) await bounded(initial, stage);
-  const redirected = router.latestLoadPromise;
-  if (redirected && redirected !== initial) await bounded(redirected, stage);
-}
-
 async function mountHistoryRouter(owner: { current: string }) {
   const harness = createHistoryRouter(owner);
   await bounded(harness.router.load(), "initial route load");
   render(<RouterProvider router={harness.router} />);
   await act(async () => {
-    await settleRouterLoad(harness.router, "mounting the retained surface");
+    await bounded(
+      waitForRouterIdle(harness.router),
+      "mounting the retained surface",
+    );
   });
   await act(async () => {
     await bounded(
@@ -319,7 +312,7 @@ describe("retained History across account-scoped Back", () => {
 
     commitVisibleQuery();
     await act(async () => {
-      await settleRouterLoad(router, "committing History search");
+      await bounded(waitForRouterIdle(router), "committing History search");
     });
     expect(screen.getByTestId("history-query").textContent).toBe(outgoingQuery);
     expect(screen.getByTestId("commit-history-query")).not.toBeNull();
@@ -333,7 +326,7 @@ describe("retained History across account-scoped Back", () => {
     const prefetchStart = prefetches.length;
     act(() => router.history.back());
     await act(async () => {
-      await settleRouterLoad(router, "same-owner Back navigation");
+      await bounded(waitForRouterIdle(router), "same-owner Back navigation");
     });
 
     expect(router.state.location.pathname).toBe("/epics");
@@ -360,7 +353,7 @@ describe("retained History across account-scoped Back", () => {
 
     commitVisibleQuery();
     await act(async () => {
-      await settleRouterLoad(router, "committing History search");
+      await bounded(waitForRouterIdle(router), "committing History search");
     });
     await act(async () => {
       await bounded(
@@ -374,7 +367,7 @@ describe("retained History across account-scoped Back", () => {
     );
     act(() => router.history.back());
     await act(async () => {
-      await settleRouterLoad(router, "Back after signing in again");
+      await bounded(waitForRouterIdle(router), "Back after signing in again");
     });
 
     expect(router.state.location.pathname).toBe("/epics");
@@ -392,7 +385,10 @@ describe("retained History across account-scoped Back", () => {
 
     commitVisibleQuery();
     await act(async () => {
-      await settleRouterLoad(harness.router, "committing History search");
+      await bounded(
+        waitForRouterIdle(harness.router),
+        "committing History search",
+      );
     });
     expect(screen.getByTestId("history-query").textContent).toBe(outgoingQuery);
     expect(screen.getByTestId("commit-history-query")).not.toBeNull();
@@ -414,7 +410,10 @@ describe("retained History across account-scoped Back", () => {
 
     act(() => harness.router.history.back());
     await act(async () => {
-      await settleRouterLoad(harness.router, "switched-owner Back redirect");
+      await bounded(
+        waitForRouterIdle(harness.router),
+        "switched-owner Back redirect",
+      );
     });
 
     const beforeGuard = harness.getPreGuardObservation();

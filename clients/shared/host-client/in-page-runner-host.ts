@@ -92,6 +92,7 @@ import type { MintHostCredentialRequest } from "@traycer/protocol/auth/devices-s
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import {
   fetchRegisteredHostsUnpinned,
+  type DirectoryRead,
   isWithinRelayFuseGrace,
   relayFleetRoute,
   type HostListFetchResult,
@@ -711,7 +712,7 @@ export abstract class InPageRunnerHost {
    */
   async listRegisteredHosts(
     bearerToken: string,
-    trigger: ListRead | void,
+    trigger: DirectoryRead | void,
   ): Promise<HostListFetchResult> {
     const identity = this.selectionIdentity.current();
     const credentialVersion = this.tokenStore.credentialVersion();
@@ -724,7 +725,9 @@ export abstract class InPageRunnerHost {
       credentialVersion,
       read,
       "directory",
-      trigger ?? this.listReads.directory,
+      typeof trigger === "object"
+        ? "registry-directory:ring"
+        : (trigger ?? this.listReads.directory),
     );
     if (result.kind === "ok") {
       try {

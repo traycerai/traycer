@@ -806,7 +806,7 @@ function getDisplayedPanels(
   activePanelId: RailPanelId,
   context: LeftPanelAvailabilityContext,
   definitionsById: ReadonlyMap<RailPanelId, LeftPanelDefinition>,
-): DisplayedPanels {
+): DisplayedPanels | null {
   const isVisiblePanel = (panelId: RailPanelId): boolean =>
     isLeftPanelVisible(
       getLeftPanelDefinition(definitionsById, panelId),
@@ -816,6 +816,7 @@ function getDisplayedPanels(
     visibleRailPanelIds(rail, isVisiblePanel),
     activePanelId,
   );
+  if (displayed === null && context.assistantTask) return null;
   const activeId = displayed ?? DEFAULT_LEFT_PANEL_ID;
   const members = railStackMembersFor(
     rail,
@@ -889,6 +890,7 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
       getDisplayedPanels(rail, activePanelId, availabilityContext, definitions),
     [activePanelId, availabilityContext, definitions, rail],
   );
+  if (displayed === null) return null;
 
   return (
     <Sidebar
@@ -969,6 +971,7 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
       ),
     [activePanelId, availabilityContext, rail],
   );
+  if (displayed === null) return null;
 
   return (
     <Sidebar
@@ -1932,6 +1935,7 @@ function fileTreePanelBody(input: {
   if (selection.failure !== null) {
     return (
       <FileTreeWorkspacesUnavailable
+        hostId={input.resolvedHostId}
         failure={selection.failure}
         hostName={input.resolvedHostName}
         onRetry={selection.retry}
@@ -2579,6 +2583,7 @@ function SidebarBulkSelectionActions(props: LeftPanelSlotProps) {
 }
 
 function IndexedBulkSelectionActions(props: LeftPanelSlotProps) {
+  const treeHidden = useArtifactTreeHidden(props.epicId, props.tabId);
   const requestDelete = use(IndexedBulkDeleteRequestContext);
   const selection = useArtifactIndexSelection();
   const index = useSidebarArtifactIndexTree();
@@ -2612,7 +2617,7 @@ function IndexedBulkSelectionActions(props: LeftPanelSlotProps) {
       <ArtifactSelectionDeleteButton
         selectedCount={selection.selectedCount}
         pending={requestDelete?.pending === true}
-        disabled={requestDelete === null || !canMutate}
+        disabled={treeHidden || requestDelete === null || !canMutate}
         onDelete={requestDelete?.remove}
       />
     </div>
@@ -2620,6 +2625,7 @@ function IndexedBulkSelectionActions(props: LeftPanelSlotProps) {
 }
 
 function LegacyBulkSelectionActions(props: LeftPanelSlotProps) {
+  const treeHidden = useArtifactTreeHidden(props.epicId, props.tabId);
   const placement = useColumnOverlayPlacement("row") ?? {
     side: undefined,
     align: "end" as const,
@@ -2720,7 +2726,7 @@ function LegacyBulkSelectionActions(props: LeftPanelSlotProps) {
         epicId={props.epicId}
         tabId={props.tabId}
         selection={selection}
-        disabled={!canMutate}
+        disabled={treeHidden || !canMutate}
       />
     </div>
   );

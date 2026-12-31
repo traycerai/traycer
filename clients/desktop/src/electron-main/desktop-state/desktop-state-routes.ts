@@ -143,10 +143,6 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     "bot-rules-list-hidden",
     null,
   ),
-  device("traycer-gui-app:claim-notices-told", "claim-notices-told", {
-    kind: "seen",
-    cap: SEEN_CAP,
-  }),
   device("traycer-gui-app:task-moves-told", "task-moves-told", {
     kind: "seen",
     cap: SEEN_CAP,

@@ -15,7 +15,7 @@ runs:
         node -e 'const {isStagingToolsMirror} = require("./scripts/ci-tools.cjs"); console.log("staging=" + isStagingToolsMirror(process.env.MIRROR_BASE))' >> "$GITHUB_OUTPUT"
     - id: auth
       if: steps.mirror.outputs.staging == 'true'
-      uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
+      uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
       with:
         workload_identity_provider: projects/985975675177/locations/global/workloadIdentityPools/staging-ci-tools/providers/github
         service_account: staging-ci-tools@vivid-spot-418405.iam.gserviceaccount.com

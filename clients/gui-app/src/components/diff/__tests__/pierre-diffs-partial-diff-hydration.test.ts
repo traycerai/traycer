@@ -2,34 +2,8 @@ import { describe, it, expect, beforeAll } from "vitest";
 import { FileDiff, parsePatchFiles } from "@pierre/diffs";
 import { Editor } from "@pierre/diffs/edit";
 
-/**
- * Documents (against the real, unmocked @pierre/diffs@1.3.1 library) the
- * exact contract our diff-editing integration depends on:
- *
- * `parsePatchFiles()` always returns a `FileDiffMetadata` marked
- * `isPartial: true`. `@pierre/diffs` only attempts to hydrate a partial diff
- * once, at the moment an editor first attaches (`FileDiff.attachEditor` ->
- * `loadFilesIfNecessary`), and only for `change`/`rename-changed`/
- * `rename-pure` types. Handing it a *different* partial `FileDiffMetadata`
- * object for the same file afterward - which is exactly what re-parsing the
- * same patch produces - is "treated as a new partial render model" per the
- * library's own `FileDiffMetadata.isPartial` docs: the replacement never
- * gets a hydration attempt and stays partial forever.
- *
- * This is the mechanism behind the Diffs "click token to edit" bug: the
- * editor's content element only gets `contentEditable`/`role=textbox` set
- * inside `Editor.__syncRenderView`, which itself refuses to run against a
- * partial diff - so a stranded partial diff means the editor never attaches
- * a real editable surface, silently (no thrown render error, no page
- * error - `attachEditor`'s fire-and-forget hydration promise just never
- * resolves against the object anything still references).
- *
- * `DiffContentPrimitive` (see `hydrateFileDiffForEdit` in
- * diff-content-primitive.tsx) avoids this entirely by hydrating synchronously
- * before `edit` ever flips true, so `@pierre/diffs` never sees a partial
- * diff during an edit session.
- */
-
+// Preparing a partial diff is asynchronous. Only the object that was
+// prepared can be handed to the editor, even if its replacement has the same path.
 // jsdom has no canvas engine; @pierre/diffs' Editor needs a working 2D
 // context for text metrics, and its tokenizer schedules work through a
 // single-argument `window.postMessage` call that jsdom's stricter (2-arg)
@@ -46,8 +20,7 @@ beforeAll(() => {
     }),
   });
   const realPostMessage = window.postMessage.bind(window);
-  window.postMessage = ((message: unknown) =>
-    realPostMessage(message, "*")) as typeof window.postMessage;
+  window.postMessage = (message: unknown) => realPostMessage(message, "*");
 });
 
 const CHANGE_PATCH = `diff --git a/src/app.ts b/src/app.ts
@@ -79,11 +52,13 @@ function makeContainer(): HTMLDivElement {
 
 describe("@pierre/diffs partial-diff hydration contract (real, unmocked library)", () => {
   it("baseline: a single stable partial diff hydrates via loadDiffFiles and edits apply cleanly", async () => {
-    const parsed = parsePatchFiles(CHANGE_PATCH, "control-key");
+    const parsed = parsePatchFiles(CHANGE_PATCH, {
+      cacheKeyPrefix: "control-key",
+    });
     const fileDiff = parsed.flatMap((group) => group.files)[0];
     expect(fileDiff.isPartial).toBe(true);
 
-    const instance = new FileDiff({}, undefined, true);
+    const instance = new FileDiff({ useTokenTransformer: true });
     instance.hydrate({ fileDiff, fileContainer: makeContainer() });
     instance.setOptions({
       ...instance.options,
@@ -100,9 +75,13 @@ describe("@pierre/diffs partial-diff hydration contract (real, unmocked library)
         }),
     });
 
-    const editor = new Editor<undefined>({});
+    const attached = Promise.withResolvers<void>();
+    const editor = new Editor("file-diff", {
+      onAttach: () => attached.resolve(),
+    });
+    await instance.prepareForEditing();
     const detach = editor.edit(instance);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await attached.promise;
 
     expect(fileDiff.isPartial).toBe(false);
     expect(() => {
@@ -120,17 +99,16 @@ describe("@pierre/diffs partial-diff hydration contract (real, unmocked library)
     detach();
   });
 
-  it("a fresh partial object for the same file, swapped in before hydration resolves, permanently strands the editor without ever attaching", async () => {
-    const liveFileDiff = parsePatchFiles(CHANGE_PATCH, "swap-key-live").flatMap(
-      (group) => group.files,
-    )[0];
-    const pinnedFileDiff = parsePatchFiles(
-      CHANGE_PATCH,
-      "swap-key-pinned",
-    ).flatMap((group) => group.files)[0];
+  it("rejects a stale preparation and can prepare the replacement diff", async () => {
+    const liveFileDiff = parsePatchFiles(CHANGE_PATCH, {
+      cacheKeyPrefix: "swap-key-live",
+    }).flatMap((group) => group.files)[0];
+    const pinnedFileDiff = parsePatchFiles(CHANGE_PATCH, {
+      cacheKeyPrefix: "swap-key-pinned",
+    }).flatMap((group) => group.files)[0];
     expect(liveFileDiff).not.toBe(pinnedFileDiff);
 
-    const instance = new FileDiff({}, undefined, true);
+    const instance = new FileDiff({ useTokenTransformer: true });
     instance.hydrate({
       fileDiff: liveFileDiff,
       fileContainer: makeContainer(),
@@ -150,39 +128,21 @@ describe("@pierre/diffs partial-diff hydration contract (real, unmocked library)
         }),
     });
 
-    const editor = new Editor<undefined>({});
-    const detach = editor.edit(instance);
-    // Mirrors DiffContentPrimitive re-rendering with a *different* fileDiff
-    // object in the same tick `edit` flips true - e.g. `displayedGitDiff()`
-    // switching `props.patch` from the live query diff to the pinned diff,
-    // which invalidates the parse memo and produces a brand-new object.
+    const pending = instance.prepareForEditing();
     instance.render({ fileDiff: pinnedFileDiff, forceRender: true });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
+    await expect(pending).rejects.toThrow("the diff did not finish loading");
     expect(liveFileDiff.isPartial).toBe(true);
     expect(pinnedFileDiff.isPartial).toBe(true);
-    expect(() => {
-      editor.applyEdits([
-        {
-          range: {
-            start: { line: 0, character: 0 },
-            end: { line: 0, character: 0 },
-          },
-          newText: "X",
-        },
-      ]);
-    }).toThrow("Editor is not attached");
-
-    detach();
+    await instance.prepareForEditing();
+    expect(pinnedFileDiff.isPartial).toBe(false);
   });
 
-  it("a fresh partial object swapped in *after* a successful attach breaks every later edit with the literal render-cache error", async () => {
-    const firstFileDiff = parsePatchFiles(
-      CHANGE_PATCH,
-      "post-attach-key-1",
-    ).flatMap((group) => group.files)[0];
+  it("keeps unsaved edits when a new partial diff arrives after attachment", async () => {
+    const firstFileDiff = parsePatchFiles(CHANGE_PATCH, {
+      cacheKeyPrefix: "post-attach-key-1",
+    }).flatMap((group) => group.files)[0];
 
-    const instance = new FileDiff({}, undefined, true);
+    const instance = new FileDiff({ useTokenTransformer: true });
     instance.hydrate({
       fileDiff: firstFileDiff,
       fileContainer: makeContainer(),
@@ -202,9 +162,13 @@ describe("@pierre/diffs partial-diff hydration contract (real, unmocked library)
         }),
     });
 
-    const editor = new Editor<undefined>({});
+    const attached = Promise.withResolvers<void>();
+    const editor = new Editor("file-diff", {
+      onAttach: () => attached.resolve(),
+    });
+    await instance.prepareForEditing();
     const detach = editor.edit(instance);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await attached.promise;
     expect(firstFileDiff.isPartial).toBe(false);
 
     // The editor genuinely attached and a first edit applies cleanly.
@@ -222,10 +186,9 @@ describe("@pierre/diffs partial-diff hydration contract (real, unmocked library)
 
     // A *later* re-render hands the instance a brand-new fileDiff object for
     // the same file - e.g. DiffContentPrimitive's parse memo recomputing.
-    const secondFileDiff = parsePatchFiles(
-      CHANGE_PATCH,
-      "post-attach-key-2",
-    ).flatMap((group) => group.files)[0];
+    const secondFileDiff = parsePatchFiles(CHANGE_PATCH, {
+      cacheKeyPrefix: "post-attach-key-2",
+    }).flatMap((group) => group.files)[0];
     expect(secondFileDiff.isPartial).toBe(true);
     instance.render({ fileDiff: secondFileDiff, forceRender: true });
 
@@ -239,19 +202,22 @@ describe("@pierre/diffs partial-diff hydration contract (real, unmocked library)
           newText: "B",
         },
       ]);
-    }).toThrow("Could not update render cache for partial diff");
+    }).not.toThrow();
+    expect(editor.getText()).toBe(
+      "BAcontext before\nnew line\ncontext after\n",
+    );
 
     detach();
   });
 
   it("an untracked/new file's diff is never hydrated at all - loadDiffFiles is never called and the editor never attaches", async () => {
-    const fileDiff = parsePatchFiles(NEW_FILE_PATCH, "new-file-key").flatMap(
-      (group) => group.files,
-    )[0];
+    const fileDiff = parsePatchFiles(NEW_FILE_PATCH, {
+      cacheKeyPrefix: "new-file-key",
+    }).flatMap((group) => group.files)[0];
     expect(fileDiff.type).toBe("new");
     expect(fileDiff.isPartial).toBe(true);
 
-    const instance = new FileDiff({}, undefined, true);
+    const instance = new FileDiff({ useTokenTransformer: true });
     instance.hydrate({ fileDiff, fileContainer: makeContainer() });
     let loadDiffFilesCalled = false;
     instance.setOptions({
@@ -268,24 +234,14 @@ describe("@pierre/diffs partial-diff hydration contract (real, unmocked library)
       },
     });
 
-    const editor = new Editor<undefined>({});
-    const detach = editor.edit(instance);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-
+    const editor = new Editor("file-diff", {});
+    await expect(instance.prepareForEditing()).rejects.toThrow(
+      "provide a complete diff",
+    );
     expect(loadDiffFilesCalled).toBe(false);
     expect(fileDiff.isPartial).toBe(true);
-    expect(() => {
-      editor.applyEdits([
-        {
-          range: {
-            start: { line: 0, character: 0 },
-            end: { line: 0, character: 0 },
-          },
-          newText: "X",
-        },
-      ]);
-    }).toThrow("Editor is not attached");
-
-    detach();
+    expect(() => editor.edit(instance)).toThrow(
+      "a complete diff is required before editing",
+    );
   });
 });

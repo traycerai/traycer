@@ -25,6 +25,7 @@ import type { TraycerTeamSubscription } from "@traycer/protocol/auth";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { setMessageButtonPositionFromLocation } from "./chat-tree-fixture-session";
 import { sendableCodexHandlers } from "./landing-sendable-host";
 import {
   installNewTaskRealScreen,
@@ -752,6 +753,7 @@ useAuthStore.getState().setSignedIn(
 if (new URLSearchParams(window.location.search).get("dock") === "chips") {
   useLayoutStore.getState().applyPreset("compact");
 }
+setMessageButtonPositionFromLocation();
 const firstDraftId = seedStartPage();
 // Start with saved content so the editor's first undo step is the user's edit.
 if (new URLSearchParams(location.search).has("saved")) {

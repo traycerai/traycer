@@ -1,3 +1,4 @@
+import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import { writeHeldHashKeys } from "@/lib/composer/landing-image-store";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
@@ -1243,6 +1244,8 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted", () =
     const log = emptyLog();
     const store = useNewConversationModalStore.getState();
     store.setContent(EPIC_ID, typed("later"));
+    store.setSettings(EPIC_ID, PRESTART_SETTINGS);
+    store.setAccountFollowsDefault(EPIC_ID, true);
     store.addResolvedFolders(
       EPIC_ID,
       { folders: [], folderInfoByPath: {}, primaryPath: null },
@@ -1276,6 +1279,8 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted", () =
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
     expect(after?.content).toEqual(typed("later"));
     expect(after?.workspace).toEqual(before.workspace);
+    expect(after?.settings).toEqual(PRESTART_SETTINGS);
+    expect(after?.accountFollowsDefault).toBe(true);
 
     // No modal is mounted for this epic, so nothing routes the restore: the
     // replacement row is written on the owner host's client here, and the

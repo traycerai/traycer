@@ -497,6 +497,7 @@ export function renderReportIssueDialog(runnerHost: IRunnerHost) {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return queryClient;
 }
 
 export async function flushDialogEffects(): Promise<void> {

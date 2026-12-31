@@ -8,6 +8,7 @@
  * they replace.
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { act, cleanup, render } from "@testing-library/react";
 import { describe, expect, vi, type Mock } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -274,6 +275,7 @@ export interface ChatServer {
   callbacks: ChatStreamCallbacks | null;
   /** Whether a new subscription is answered at once. */
   autoOpen: boolean;
+  spokenSendSupported: boolean;
   /** Whether snapshots are the Focused view's: its own row index and copies. */
   focused: boolean;
 }
@@ -299,6 +301,7 @@ export function chat(chatId: string): ChatServer {
     settings: SETTINGS,
     callbacks: null,
     autoOpen: true,
+    spokenSendSupported: false,
     focused: fake.focused,
   };
   chats.set(chatId, created);
@@ -840,6 +843,7 @@ export function chatStreamClient(
       server.frames.push(frame);
     },
     sameTurnSteeringProtocolSupported: () => true,
+    spokenSendProtocolSupported: () => server.spokenSendSupported,
     requestsProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
     accessPublicationProtocolSupported: () => true,
@@ -1032,7 +1036,9 @@ export async function setUpCall(): Promise<void> {
     .spyOn(runner, "answerVoiceCard")
     .mockImplementation(() => Promise.resolve({ kind: "unavailable" }));
   const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: {
+      queries: { retry: false, queryKeyHashFn: hashAppQueryKey },
+    },
   });
   current = {
     runner,

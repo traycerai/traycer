@@ -310,11 +310,8 @@ export async function runCapacitorLiveReload(
       "run",
       platform,
       ...(target === null ? [] : ["--target", target]),
-      "--live-reload",
-      "--host",
-      mobileAppBaseUrl.hostname,
-      "--port",
-      mobileAppBaseUrl.port,
+      "--url",
+      mobileAppBaseUrl.origin,
     ],
     { cwd: mobileRoot, env, stdio: "inherit" },
   );

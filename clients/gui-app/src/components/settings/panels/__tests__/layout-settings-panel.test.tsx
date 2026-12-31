@@ -341,9 +341,9 @@ describe("Settings - Layout", () => {
         await goToSurfaceTab(user, group.id);
         for (const region of LAYOUT_REGION_LIST.filter(
           (entry) => entry.surface === group.id,
-          // Model has no Hide at all (G6): the picker always draws, so it has
-          // no state control to be duplicated. Covered on its own below.
-        ).filter((entry) => entry.id !== "model")) {
+        ).filter(
+          (entry) => entry.id !== "model" && entry.id !== "messageButtons",
+        )) {
           // The two readings are sections with a Show switch in the header;
           // every other region keeps its one display control.
           const section =
@@ -363,6 +363,27 @@ describe("Settings - Layout", () => {
           ).toHaveLength(section ? 1 : 0);
         }
       }
+    });
+
+    it("offers only the three message button positions, in order, with a picture for each", async () => {
+      const user = userEvent.setup();
+      renderPanel();
+      await goToSurfaceTab(user, "chat");
+      const buttons = within(row("messageButtons"));
+      await user.click(buttons.getByRole("button"));
+
+      const group = buttons.getByRole("radiogroup", { name: "Position" });
+      const choices = buttons.getAllByRole("radio");
+      expect(
+        choices.map((choice) => choice.getAttribute("aria-label")),
+      ).toEqual(["Above", "Beside", "Below"]);
+      expect(
+        group.querySelectorAll('[data-layout-depiction="chat"]'),
+      ).toHaveLength(3);
+      await user.click(choices[1]);
+      expect(useLayoutStore.getState().overrides.messageButtons).toEqual({
+        position: "beside",
+      });
     });
 
     it("draws no display control for Model, whose picker always shows (G6)", async () => {
@@ -1111,6 +1132,7 @@ describe("Settings - Layout", () => {
       expect(
         screen.queryByRole("radiogroup", { name: "Reading width" }),
       ).toBeNull();
+      expect(rowIds()).not.toContain("messageButtons");
       // The phone's minimap is a bottom drawer that ignores the region, so
       // there is no row to show it by (and no Side to pick): nothing at all.
       expect(

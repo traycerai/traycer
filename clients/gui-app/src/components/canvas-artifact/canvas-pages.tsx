@@ -17,7 +17,11 @@ import { KEEPS_CANVAS_TOUCHES_ATTRIBUTE } from "@/lib/canvas-page";
 import { cn } from "@/lib/utils";
 import type { CanvasLayoutSnapshot } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { boardName, type CanvasPageItems } from "./canvas-model";
+import {
+  boardName,
+  preserveFocusOnCanvasMenuClose,
+  type CanvasPageItems,
+} from "./canvas-model";
 import { OutsidePressCatcher } from "./canvas-phone-controls";
 
 /**
@@ -64,6 +68,7 @@ export function CanvasPageMenu({
         </Button>
       </PopoverTrigger>
       <PopoverContent
+        onCloseAutoFocus={preserveFocusOnCanvasMenuClose}
         align="start"
         className={cn(
           "overflow-hidden",

@@ -125,11 +125,6 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
     members: null,
   },
   {
-    key: "traycer-gui-app:claim-notices-told",
-    scope: "device",
-    members: "seen",
-  },
-  {
     key: "traycer-gui-app:task-moves-told",
     scope: "device",
     members: "seen",

@@ -8,6 +8,10 @@ import { LAYOUT_VALUE_ENUM_MEMBERS } from "@/lib/layout/layout-values";
 import type { RegionId } from "@/lib/layout/region-id";
 import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { ownValue } from "@/lib/own-value";
+import type {
+  VoiceEndReason,
+  VoiceRefusal,
+} from "@/stores/voice/voice-session-store";
 
 export type AnalyticsSource =
   | "direct_ui"
@@ -324,6 +328,12 @@ export type AnalyticsDraftEntryPoint =
 export type AnalyticsDraftKind = "start_page" | "chat" | "new_agent";
 export type AnalyticsDraftAge = "under_1h" | "1h_24h" | "1d_7d" | "over_7d";
 
+/** Where Call was pressed: a conversation's message box, or a start page's. */
+export type AnalyticsCallSurface = "chat" | "start_page";
+
+/** Why a call never connected; `cancelled` is one ended while it dialled. */
+export type AnalyticsCallFailure = VoiceRefusal | "cancelled";
+
 /** Session age of the renderer process at sample time. Resource retention
  * bugs show up as heap correlating with this bucket, so it is the axis every
  * resource sample must carry. */
@@ -635,6 +645,10 @@ export enum AnalyticsEvent {
   VoiceCaptureFailed = "voice_capture_failed",
   VoiceTranscriptionSucceeded = "voice_transcription_succeeded",
   VoiceTranscriptionFailed = "voice_transcription_failed",
+  CallStarted = "call_started",
+  CallConnected = "call_connected",
+  CallFailed = "call_failed",
+  CallEnded = "call_ended",
   SettingsOpened = "settings_opened",
   SettingChanged = "setting_changed",
   // Layout is deliberately the one Settings section that fires no
@@ -1156,6 +1170,18 @@ export interface AnalyticsEventProperties {
   readonly [AnalyticsEvent.VoiceTranscriptionFailed]: {
     readonly blocker: AnalyticsBlocker;
   };
+  readonly [AnalyticsEvent.CallStarted]: {
+    readonly surface: AnalyticsCallSurface;
+  };
+  readonly [AnalyticsEvent.CallConnected]: null;
+  readonly [AnalyticsEvent.CallFailed]: {
+    readonly reason: AnalyticsCallFailure;
+  };
+  readonly [AnalyticsEvent.CallEnded]: {
+    readonly reason: VoiceEndReason;
+    // From connected to ended, in whole seconds.
+    readonly duration_seconds: number;
+  };
   readonly [AnalyticsEvent.SettingsOpened]: SourceProperties & {
     readonly section: AnalyticsSettingsSection;
   };
@@ -1445,6 +1471,7 @@ const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
     toolActivity: true,
     thinking: true,
     timestamps: true,
+    messageButtons: true,
     messageQueue: true,
     runningAgents: true,
     changedFiles: true,
@@ -1749,6 +1776,37 @@ const ANALYTICS_LAYOUT_SETTING_VALUES = new Set<string>([
   ...LAYOUT_VALUE_ENUM_MEMBERS,
 ]);
 
+const ANALYTICS_CALL_FAILURES = new Set<string>(
+  Object.keys({
+    cancelled: true,
+    "calls-unavailable": true,
+    credits: true,
+    microphone: true,
+    "microphone-denied": true,
+    playback: true,
+    "session-changed": true,
+    unavailable: true,
+    "voice-unconfirmed": true,
+  } satisfies Record<AnalyticsCallFailure, true>),
+);
+
+const ANALYTICS_CALL_END_REASONS = new Set<string>(
+  Object.keys({
+    account: true,
+    background: true,
+    connection: true,
+    credits: true,
+    ended: true,
+    interrupted: true,
+    locked: true,
+    playback: true,
+    "session-changed": true,
+    unreachable: true,
+    "voice-unavailable": true,
+    "voice-unconfirmed": true,
+  } satisfies Record<VoiceEndReason, true>),
+);
+
 const ANALYTICS_EVENTS = new Set<string>(Object.values(AnalyticsEvent));
 
 function isAnalyticsEvent(event: string): event is AnalyticsEvent {
@@ -1806,7 +1864,11 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
     ["source", "blocker", "mode"],
   ),
   ...eventKeyEntries(
-    [AnalyticsEvent.PdfPreviewTooLarge, AnalyticsEvent.DocxPreviewTooLarge],
+    [
+      AnalyticsEvent.PdfPreviewTooLarge,
+      AnalyticsEvent.DocxPreviewTooLarge,
+      AnalyticsEvent.CallStarted,
+    ],
     ["surface"],
   ),
   ...eventKeyEntries(
@@ -2061,6 +2123,11 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
     ["duration_bucket", "had_text", "decode_bucket"],
   ),
   ...eventKeyEntries([AnalyticsEvent.VoicePermissionResolved], ["permission"]),
+  ...eventKeyEntries([AnalyticsEvent.CallFailed], ["reason"]),
+  ...eventKeyEntries(
+    [AnalyticsEvent.CallEnded],
+    ["reason", "duration_seconds"],
+  ),
   ...eventKeyEntries([AnalyticsEvent.SettingsOpened], ["source", "section"]),
   ...eventKeyEntries(
     [AnalyticsEvent.SettingChanged],
@@ -2161,6 +2228,7 @@ const EVENTS_WITHOUT_PROPERTIES = new Set<AnalyticsEvent>([
   AnalyticsEvent.CommentReopened,
   AnalyticsEvent.CommentDeleted,
   AnalyticsEvent.VoiceDictationCancelled,
+  AnalyticsEvent.CallConnected,
   AnalyticsEvent.UpdateDownloadSucceeded,
   AnalyticsEvent.ReportIssuePublicOpenAttempted,
 ]);
@@ -2324,6 +2392,21 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
     [AnalyticsEvent.HostSetupStarted, AnalyticsEvent.HostSetupSucceeded],
     "reason",
     new Set(["launch", "recovery", "reinstall", "update"]),
+  ),
+  ...eventValueEntries(
+    [AnalyticsEvent.CallStarted],
+    "surface",
+    new Set(["chat", "start_page"]),
+  ),
+  ...eventValueEntries(
+    [AnalyticsEvent.CallFailed],
+    "reason",
+    ANALYTICS_CALL_FAILURES,
+  ),
+  ...eventValueEntries(
+    [AnalyticsEvent.CallEnded],
+    "reason",
+    ANALYTICS_CALL_END_REASONS,
   ),
   ...eventValueEntries(
     [AnalyticsEvent.ApprovalDecided, AnalyticsEvent.FileEditApprovalDecided],
@@ -2682,6 +2765,7 @@ function isAnalyticsMeasure(value: unknown): boolean {
 const EVENT_SCOPED_PROPERTY_KEYS = new Set<string>([
   "blocker",
   "disposition_reason",
+  "duration_seconds",
   "first_change_bucket",
   "has_more",
   "result_count_bucket",
@@ -2760,6 +2844,11 @@ const EVENT_SCOPED_PROPERTY_VALIDATORS = new Map<
       if (value === null) return event === AnalyticsEvent.DraftsFilterChanged;
       return typeof value === "boolean";
     },
+  ],
+  [
+    // Whole seconds. A long call has more than a count may be.
+    "duration_seconds",
+    (_event, value) => Number.isInteger(value) && Number(value) >= 0,
   ],
   ["status", (_event, value) => isAnalyticsStatus(value)],
 ]);
@@ -3477,6 +3566,24 @@ export class Analytics {
     const safeProperties = sanitizeAnalyticsProperties(event, properties);
     if (safeProperties === null) return false;
     this.guarded(() => posthog.capture(event, safeProperties));
+    return true;
+  }
+
+  /**
+   * {@link track}, past the SDK's batch queue. The SDK empties that queue as
+   * the page goes away, but before later `pagehide` listeners run, and again
+   * only if the window was on screen. An event one of those listeners queues
+   * is lost with a window that was not; one sent at once still leaves.
+   */
+  trackNow<Event extends AnalyticsEvent>(
+    event: Event,
+    properties: AnalyticsEventProperties[Event],
+  ): boolean {
+    const safeProperties = sanitizeAnalyticsProperties(event, properties);
+    if (safeProperties === null) return false;
+    this.guarded(() =>
+      posthog.capture(event, safeProperties, { send_instantly: true }),
+    );
     return true;
   }
 }

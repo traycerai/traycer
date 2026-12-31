@@ -158,11 +158,12 @@ export function useOverviewOsService(input: {
       deregister.mutate(undefined, {
         onSuccess: (response) => {
           if (response.outcome === "accepted") {
-            // Deliberately not "Deregistered". The CLI was dispatched detached
-            // because it kills this host mid-command; nobody here ever learns
-            // whether it finished, and claiming otherwise is the one thing that
-            // response shape exists to prevent.
-            toast.success(`Stopping ${hostName} and deregistering it`);
+            // Acceptance starts the detached operation without confirming completion.
+            toast.success(
+              input.foregroundRun
+                ? `Removing the login registration for ${hostName}`
+                : `Stopping ${hostName} and deregistering it`,
+            );
             return;
           }
           toast.error(describeServiceDeregisterFailure(response, hostName));

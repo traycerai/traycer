@@ -341,36 +341,31 @@ function replaceQuotedJsonAuthorization(
  * scrubs again.
  */
 export function redactSensitiveText(value: string): string {
-  return (
-    value
-      .replace(URL_USERINFO_PATTERN, `$1${REDACTED}@`)
-      .replace(TELEGRAM_TICKET_PATH_PATTERN, `$1${REDACTED}`)
-      .replace(SENSITIVE_QUERY_PARAM_PATTERN, `$1${REDACTED}`)
-      .replace(COOKIE_HEADER_PATTERN, `$1${REDACTED}`)
-      .replace(QUOTED_JSON_COOKIE_PATTERN, `$1$2${REDACTED}$2`)
-      .replace(
-        QUOTED_JSON_AUTHORIZATION_PATTERN,
-        replaceQuotedJsonAuthorization,
-      )
-      .replace(QUOTED_KEY_AUTHORIZATION_PATTERN, replaceAuthorization)
-      .replace(AUTHORIZATION_HEADER_PATTERN, replaceAuthorization)
-      .replace(DIGEST_RESPONSE_PATTERN, `$1${REDACTED}`)
-      .replace(AWS4_SIGNATURE_PATTERN, `$1${REDACTED}`)
-      .replace(BEARER_PATTERN, `Bearer ${REDACTED}`)
-      .replace(BASIC_AUTH_PATTERN, `Basic ${REDACTED}`)
-      .replace(SENSITIVE_INLINE_VALUE_PATTERN, `$1${REDACTED}`)
-      .replace(SESSION_COOKIE_PATTERN, `$1${REDACTED}`)
-      // A naked high-entropy key has no key/assignment context for any of the
-      // above to anchor on; this matches the token itself.
-      .replace(TOKEN_SHAPE_PATTERN, REDACTED)
-      // Last, and the only pattern that classifies an ARBITRARY key rather
-      // than matching an enumerated key word: provider CLIs and app code
-      // print `OPENAI_API_KEY=`, `GITHUB_TOKEN=`, `MY_SECRET_TOKEN=` and
-      // every other spelling of the same idea. Runs after the enumerated
-      // patterns so a value they already redacted is re-redacted to itself
-      // rather than losing an auth scheme they deliberately kept.
-      .replace(ASSIGN_CANDIDATE_PATTERN, replaceSensitiveAssign)
-  );
+  return value
+    .replace(URL_USERINFO_PATTERN, `$1${REDACTED}@`)
+    .replace(TELEGRAM_TICKET_PATH_PATTERN, `$1${REDACTED}`)
+    .replace(SENSITIVE_QUERY_PARAM_PATTERN, `$1${REDACTED}`)
+    .replace(COOKIE_HEADER_PATTERN, `$1${REDACTED}`)
+    .replace(QUOTED_JSON_COOKIE_PATTERN, `$1$2${REDACTED}$2`)
+    .replace(QUOTED_JSON_AUTHORIZATION_PATTERN, replaceQuotedJsonAuthorization)
+    .replace(QUOTED_KEY_AUTHORIZATION_PATTERN, replaceAuthorization)
+    .replace(AUTHORIZATION_HEADER_PATTERN, replaceAuthorization)
+    .replace(DIGEST_RESPONSE_PATTERN, `$1${REDACTED}`)
+    .replace(AWS4_SIGNATURE_PATTERN, `$1${REDACTED}`)
+    .replace(BEARER_PATTERN, `Bearer ${REDACTED}`)
+    .replace(BASIC_AUTH_PATTERN, `Basic ${REDACTED}`)
+    .replace(SENSITIVE_INLINE_VALUE_PATTERN, `$1${REDACTED}`)
+    .replace(SESSION_COOKIE_PATTERN, `$1${REDACTED}`)
+    // A naked high-entropy key has no key/assignment context for any of the
+    // above to anchor on; this matches the token itself.
+    .replace(TOKEN_SHAPE_PATTERN, REDACTED)
+    // Last, and the only pattern that classifies an ARBITRARY key rather
+    // than matching an enumerated key word: provider CLIs and app code
+    // print `OPENAI_API_KEY=`, `GITHUB_TOKEN=`, `MY_SECRET_TOKEN=` and
+    // every other spelling of the same idea. Runs after the enumerated
+    // patterns so a value they already redacted is re-redacted to itself
+    // rather than losing an auth scheme they deliberately kept.
+    .replace(ASSIGN_CANDIDATE_PATTERN, replaceSensitiveAssign);
 }
 
 /**

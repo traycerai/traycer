@@ -1,3 +1,5 @@
+import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
+import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import { useEffect, type ReactNode } from "react";
@@ -49,7 +51,6 @@ import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-
 import { ProviderProfileAddFlowHost } from "@/components/providers/provider-profile-add-flow-host";
 import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
 import { TeamRemovalTileCloser } from "@/providers/team-removal-tile-closer";
-import { ClaimedComputerNotifier } from "@/providers/claimed-computer-notifier";
 import { FirstTaskImportBridge } from "@/components/onboarding/first-task-guide";
 import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
 import { TaskMoveDialogHost } from "@/components/task-move/task-move-dialog";
@@ -234,6 +235,9 @@ export function RootComponent() {
           top-level host are always mounted, and host-dependent bridges opt
           into their declared default-host scope rather than each creating its
           own route gate. */}
+      {/* A move has to keep observing even when the only host disappears. */}
+      <MoveProgressDialog />
+      {isStandalone ? null : <OnePlanMoveDialog />}
       <RootHostGate>
         <OrganizationProvider>
           <FirstTaskImportBridge />
@@ -247,7 +251,6 @@ export function RootComponent() {
             <NotificationFocusBridge />
             <EpicAccessCoordinator />
             <TeamRemovalTileCloser />
-            <ClaimedComputerNotifier />
             <ProviderProfileAddFlowHost />
           </HostScopeReady>
           {/* One diff worker pool for everything in the window that can draw

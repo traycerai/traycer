@@ -182,19 +182,13 @@ export function useWorktreeListing(
   readonly error: HostRpcError | null;
   readonly isEmpty: boolean;
   /**
-   * A later page failed after earlier pages already landed, so `worktrees` is
-   * a real but INCOMPLETE prefix of the host's full list - `isError` stays
-   * false (there is usable data to show), so this is the only signal that the
-   * list is truncated. Callers must not present `worktrees` as the complete
-   * set while this is true; surface it and let the user retry.
+   * A page or refresh failed with usable data still on screen. The list may
+   * be incomplete or stale, so surface the failure and let the user retry.
    */
   readonly isPartial: boolean;
   readonly refresh: () => Promise<unknown>;
   /**
-   * Resumes a truncated list by re-requesting only the page that failed - via
-   * the same `fetchNextPage`/`getNextPageParam` path auto-pagination already
-   * uses - instead of `refresh`'s full `refetch()`, which would re-request
-   * every already-landed page too.
+   * Retry the failed refresh or resume pagination from the failed page.
    */
   readonly retryPartial: () => Promise<unknown>;
   /**
@@ -283,9 +277,11 @@ export function useWorktreeListing(
     fetchStatus,
     hasNextPage,
     isError,
+    isFetchNextPageError,
     isFetchingNextPage,
     isPending,
     isSuccess,
+    refetch,
     status,
   } = useInfiniteQuery(
     infiniteQueryOptions<
@@ -457,7 +453,7 @@ export function useWorktreeListing(
     },
     retryPartial: () => {
       if (readiness.hostId !== null) redialHostForRetry(readiness.hostId);
-      return fetchNextPage();
+      return isFetchNextPageError ? fetchNextPage() : refetch();
     },
     isRefreshPending: refreshMutation.isPending,
     lastUpdatedAt: dataUpdatedAt === 0 ? null : dataUpdatedAt,

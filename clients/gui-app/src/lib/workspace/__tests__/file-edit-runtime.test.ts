@@ -457,6 +457,45 @@ describe("FileEditRuntimeRegistry", () => {
     expect(attachment.runtime.store.getState().status).toBe("clean");
   });
 
+  it("recovers an undo made during a save that failed after teardown", async () => {
+    const journal = new MemoryRecoveryJournal();
+    const initialDisk = await snapshot("base");
+    const registry = makeRegistry(journal);
+    const started = deferred<void>();
+    const write = deferred<WorkspaceWriteFileResponse>();
+    const { runtime } = registry.attach({
+      identity: IDENTITY,
+      initialDisk,
+      surfaceId: "surface-a",
+      writer: () => {
+        started.resolve(undefined);
+        return write.promise;
+      },
+    });
+    await runtime.whenRecovered();
+    runtime.claimOwnership("surface-a");
+    runtime.setDraft("surface-a", "edited");
+    const saving = runtime.flush();
+    await started.promise;
+    runtime.setDraft("surface-a", "base");
+    await registry.teardown();
+    write.reject(new Error("offline"));
+    await saving;
+
+    const reopened = makeRegistry(journal).attach({
+      identity: IDENTITY,
+      initialDisk,
+      surfaceId: "surface-b",
+      writer: null,
+    });
+    await reopened.runtime.whenRecovered();
+    expect(reopened.runtime.store.getState()).toMatchObject({
+      draftContent: "base",
+      isDirty: false,
+      status: "clean",
+    });
+  });
+
   it("restores a journaled draft when disk still matches its baseline", async () => {
     const journal = new MemoryRecoveryJournal();
     const initialDisk = await snapshot("base");

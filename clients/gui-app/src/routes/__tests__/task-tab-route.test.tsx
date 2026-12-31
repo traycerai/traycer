@@ -160,6 +160,7 @@ vi.mock("@/components/layout/voice/call-outcome-notice", () => ({
 vi.mock("@/providers/claimed-computer-notifier", () => ({
   ClaimedComputerNotifier: () => null,
 }));
+// This harness has no QueryClientProvider, so the cover is stubbed.
 vi.mock("@/components/layout/dialogs/window-host-modal-host", () => ({
   WindowHostModalHost: () => null,
 }));

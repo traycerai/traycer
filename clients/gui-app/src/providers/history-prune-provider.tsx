@@ -72,7 +72,8 @@ export function HistoryPruneProvider(
           (href, index) =>
             index !== controller.getIndex() && isHistoryEntryDead(href),
         );
-    const loading = isRouterLoadInFlight(router);
+    // Pending covers the load through React's commit of the route.
+    const loading = router.state.status === "pending";
     if (hasInitialDeadEntry && !loading) {
       controller.prune(isHistoryEntryDead);
     }
@@ -86,7 +87,7 @@ export function HistoryPruneProvider(
           unsubscribeDrafts();
         };
       },
-      isLoadInFlight: () => isRouterLoadInFlight(router),
+      isLoadInFlight: () => router.state.status === "pending",
       // When router hydration is still loading, the eager pass above must not
       // prune mid-navigation. Seed the scheduler instead; it already retries
       // frame-by-frame until idle, then performs this same first sanitation.
@@ -95,18 +96,6 @@ export function HistoryPruneProvider(
   }, [hydrated, router]);
 
   return null;
-}
-
-/**
- * `true` while the router is mid-navigation — loading a match, committing a React
- * transition, or otherwise pending. Reading all three flags (rather than just
- * `status`) keeps the scheduler conservative: over-reporting in-flight only
- * defers a prune by a frame, while under-reporting would let a prune interleave
- * with an in-flight navigation.
- */
-function isRouterLoadInFlight(router: AppRouter): boolean {
-  const state = router.state;
-  return state.isLoading || state.isTransitioning || state.status === "pending";
 }
 
 /**

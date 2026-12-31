@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -163,6 +165,7 @@ export function createFixtureSessionHostClient(input: {
 
 /** Renders `page` at `/` under a memory router into the page's `#root`. */
 export function mountFixturePage(page: () => ReactNode): void {
+  setMessageButtonPositionFromLocation();
   const rootRoute = createRootRoute({ component: page });
   const indexRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -176,6 +179,28 @@ export function mountFixturePage(page: () => ReactNode): void {
   const container = document.getElementById("root");
   if (container === null) throw new Error("no #root");
   createRoot(container).render(<RouterProvider router={router} />);
+}
+
+/** Applies and exposes the requested choice before a fixture's first draw. */
+export function setMessageButtonPositionFromLocation(): void {
+  const messageButtons = new URLSearchParams(window.location.search).get(
+    "messageButtons",
+  );
+  if (
+    messageButtons === "above" ||
+    messageButtons === "beside" ||
+    messageButtons === "below"
+  ) {
+    useLayoutStore
+      .getState()
+      .setRegionValues("messageButtons", { position: messageButtons });
+    const state = useLayoutStore.getState();
+    document.documentElement.dataset.messageButtonsPosition =
+      effectiveLayoutValues(
+        state.basePreset,
+        state.overrides,
+      ).messageButtons.position;
+  }
 }
 
 /** One node of a fixture task's tree: an artifact or a chat under its parent. */

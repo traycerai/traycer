@@ -110,6 +110,33 @@ for (const surface of SURFACES) {
   });
 }
 
+test("message: a paused Android word stays once before the slash chip on Enter", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const skill = {
+    type: "slashCommand",
+    attrs: { commandName: "traycer-implement", kind: "skill", trigger: "/" },
+  };
+  const cdp = await open(page, "message", [paragraph(skill, text(" -3"))], 1);
+  for (const word of ["O", "On", "One"]) {
+    await cdp.send("Input.imeSetComposition", {
+      text: word,
+      selectionStart: word.length,
+      selectionEnd: word.length,
+    });
+  }
+  // LatinIME still owns the word after ProseMirror's Android idle timeout.
+  // Committing it should replace that range, then Enter splits the paragraph.
+  await page.clock.fastForward(5100);
+  await cdp.send("Input.insertText", { text: "One" });
+  await page.keyboard.press("Enter");
+  const lines = page.locator('[contenteditable="true"] p');
+  await expect(lines).toHaveText(["One", /\/traycer-implement\s*-3/]);
+  await page.keyboard.insertText("X");
+  await expect(lines.last()).toHaveText(/^X\s*\/traycer-implement\s*-3$/);
+});
+
 test("message: Backspace at the start of a line keeps its file chip", async ({
   page,
 }) => {

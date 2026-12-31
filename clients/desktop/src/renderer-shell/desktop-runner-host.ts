@@ -171,7 +171,10 @@ export type {
 
 import type { SelectionAuthorityClient } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
-import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type {
+  DirectoryRead,
+  HostListFetchResult,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   ListUserSessionsFetchResult,
   MintHostCredentialFetchResult,
@@ -300,7 +303,7 @@ export interface DesktopPreloadBridge {
   ): Promise<AuthIdentityValidationResult>;
   listRegisteredHosts(
     bearerToken: string,
-    read: ListRead | void,
+    read: ListRead | "arrival" | void,
   ): Promise<DesktopHostListFetchResult>;
   updateHostVersionPolicy(
     bearerToken: string,
@@ -1411,10 +1414,15 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   async listRegisteredHosts(
     bearerToken: string,
-    read: ListRead | void,
+    read: DirectoryRead | void,
   ): Promise<HostListFetchResult> {
     const fence = this.adoptedListingFenceSeq;
-    const result = await this.bridge.listRegisteredHosts(bearerToken, read);
+    const result = await this.bridge.listRegisteredHosts(
+      bearerToken,
+      typeof read === "object" ? "arrival" : read,
+    );
+    if (typeof read === "object" && "joined" in result && result.joined)
+      read.joined();
     if (result.kind !== "ok") return result;
     if (typeof result.adoptedInFleetRevision === "number") {
       this.adoptedListings.set(result.response, {

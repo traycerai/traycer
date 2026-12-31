@@ -34,6 +34,7 @@ import {
   SLACK_INSTALL_KEY,
   SLACK_OWNERSHIP_GENERATION,
   disconnectRoute,
+  holdNext,
   press,
   settled,
 } from "./environment-connectors-plain-row-support";
@@ -431,6 +432,25 @@ describe("Slack's row for a person who cannot change connectors", () => {
 });
 
 describe("after Disconnect", () => {
+  it("shows Disconnecting until Slack answers", async () => {
+    const { harness } = await mountPage(
+      { slack: slackOn(), read: QUIET },
+      "editor",
+      {},
+    );
+    await rowSaying("Connected · Acme");
+    const held = holdNext(harness, disconnectRoute("slack"));
+    await press("Slack", "Disconnect for Acme");
+    confirmDisconnect();
+    try {
+      await held.asked();
+      await rowSaying("Disconnecting");
+    } finally {
+      held.release(null);
+    }
+    expect(await keptRow()).toBeTruthy();
+  });
+
   it("reads Slack again, so the bots it kept show", async () => {
     await mountPage({ slack: slackOn(), read: QUIET }, "editor", {});
     await rowSaying("Connected · Acme");

@@ -1,10 +1,16 @@
+import { moveComputer } from "../../__tests__/computer-move-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  SnapshotGate,
+  SnapshotLoadingProvider,
+} from "../snapshot-loading-context";
 import { clientFloorRefusal } from "@/components/host/__tests__/client-floor-fixture";
 import {
   recordConfirmedSandboxEnd,
   forgetEndedSandboxes,
   useEndedSandboxesStore,
 } from "@/stores/sandboxes/listed-sandbox-states-store";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -150,6 +156,76 @@ function renderBannerForError(
 }
 
 describe("SnapshotErrorBanner", () => {
+  it("keeps the skeleton for a moving computer whose task never loaded", () => {
+    const previous = useAuthStore.getState().contextMetadata;
+    useAuthStore.setState({
+      contextMetadata: { userId: "viewer", username: "Viewer" },
+    });
+    try {
+      moveComputer(SESSION_HOST_ID, "viewer", "personal");
+      render(
+        <SnapshotLoadingProvider
+          value={{ snapshotLoaded: false, snapshotFetchError: null }}
+        >
+          <SnapshotGate skeleton="Loading…">Last panel</SnapshotGate>
+        </SnapshotLoadingProvider>,
+      );
+      expect(screen.getByText("Loading…")).toBeTruthy();
+      expect(screen.queryByText("Last panel")).toBeNull();
+    } finally {
+      cleanup();
+      useAuthStore.setState({ contextMetadata: previous });
+    }
+  });
+
+  it("keeps the last sidebar during the move and leaves an unanswered return to the canvas", () => {
+    const previous = useAuthStore.getState().contextMetadata;
+    useAuthStore.setState({
+      contextMetadata: { userId: "viewer", username: "Viewer" },
+    });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const task = (error: SnapshotFetchError | null) => (
+      <QueryClientProvider client={client}>
+        <SnapshotLoadingProvider
+          value={{ snapshotLoaded: error === null, snapshotFetchError: error }}
+        >
+          <SnapshotGate skeleton="Loading…">Last panel</SnapshotGate>
+        </SnapshotLoadingProvider>
+      </QueryClientProvider>
+    );
+    try {
+      vi.useFakeTimers();
+      const view = render(task(null));
+      const finish = moveComputer(SESSION_HOST_ID, "viewer", "team");
+      const denial: SnapshotFetchError = {
+        code: "EPIC_ACCESS_DENIED",
+        message: "Task context is unavailable or not authorized",
+        upgradeGuidance: null,
+      };
+      view.rerender(task(denial));
+      expect(screen.queryByText("Failed to load task")).toBeNull();
+      expect(screen.getByText("Last panel")).toBeTruthy();
+      finish();
+      expect(screen.getByText("Last panel")).toBeTruthy();
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+      });
+      expect(screen.queryByText("Last panel")).toBeNull();
+      expect(screen.queryByText(denial.message)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      view.rerender(task(null));
+      view.rerender(task(LOCAL_STORE_ERROR));
+      expect(screen.getByText("Failed to load task")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+      cleanup();
+      useAuthStore.setState({ contextMetadata: previous });
+      client.clear();
+    }
+  });
+
   it("shows the sandbox-destroyed line when revoked access belongs to a confirmed ended task host", () => {
     useEndedSandboxesStore.setState({ hostIds: new Set([SESSION_HOST_ID]) });
 

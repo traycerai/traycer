@@ -1,3 +1,4 @@
+import { useMovingHost } from "@/stores/settings/move-activity";
 import type {
   ListGuiHarnessesResponse,
   GuiHarnessOption,
@@ -483,7 +484,16 @@ export function useComposerToolbarStore(
         !returnedSandboxRestoredOn(stagedSurfaceKey),
     });
   }, [paneVisible, pickDownloading, store, sandboxRunTarget, stagedSurfaceKey]);
+  const moving = useMovingHost(hostId);
   useEffect(() => {
+    // A restart can empty both catalogs. Keep the same computer's shown
+    // model until its live catalog can take over again.
+    if (
+      registerAs === "landing" &&
+      moving &&
+      store.getState().catalog.hostId === hostId
+    )
+      return;
     store.getState().setCatalog({
       hostId,
       harnesses,
@@ -508,6 +518,7 @@ export function useComposerToolbarStore(
     });
   }, [
     store,
+    moving,
     hostId,
     harnesses,
     models,

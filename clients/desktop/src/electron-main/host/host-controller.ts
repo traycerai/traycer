@@ -15,6 +15,7 @@ import { log } from "../app/logger";
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import { prereleaseUpdatesEnabled } from "../app/update-preferences";
 import {
+  canRefreshHostLoginItem,
   hasUnappliedPendingLoginItemRevision,
   hostManagesHostLoginItem,
   readHostLaunchdJobs,
@@ -4278,9 +4279,19 @@ export class HostController {
           capability,
           this.layout.rootDir,
           async () => true,
-          async () =>
-            (await probeHostBusyVerdict(this.layout)) === "idle" &&
-            !(await this.hasPublishedBelowFloorHost()),
+          async () => {
+            // Inside the registration lock, before manifest removal and
+            // each bootout. Leave a working fallback to the next explicit
+            // activation instead of tearing it down on every app launch.
+            if (!(await canRefreshHostLoginItem())) {
+              this.pendingRevisionRefreshQuarantined = true;
+              return false;
+            }
+            return (
+              (await probeHostBusyVerdict(this.layout)) === "idle" &&
+              !(await this.hasPublishedBelowFloorHost())
+            );
+          },
         );
         return {
           status,
@@ -4329,7 +4340,9 @@ export class HostController {
     }
     if (status === "deferred-busy") {
       log.debug(
-        "[host-controller] pending LaunchAgent revision deferred - host became busy while queued behind another registration cycle",
+        this.pendingRevisionRefreshQuarantined
+          ? "[host-controller] refresh skipped for this session - could not verify a running app agent without a live CLI job"
+          : "[host-controller] pending LaunchAgent revision deferred - host became busy while queued behind another registration cycle",
       );
       return null;
     }

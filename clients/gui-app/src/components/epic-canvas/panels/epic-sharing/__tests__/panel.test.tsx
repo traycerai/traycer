@@ -163,10 +163,12 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
       readonly client: { getActiveHostId: () => string | null } | null;
     },
   ) => ({
-    ...(collaboratorsQueryClientIds.push(
-      options.client?.getActiveHostId() ?? null,
+    ...(
+      collaboratorsQueryClientIds.push(
+        options.client?.getActiveHostId() ?? null,
+      ),
+      {}
     ),
-    {}),
     data: testState.collaborators,
     error: null,
     isError: testState.collaboratorsQuery.isError,
@@ -426,12 +428,8 @@ function resetTestState(): void {
   testState.environmentMembersAsked = [];
 }
 
-function renderSharingPanel(): void {
-  render(
-    <TooltipProvider>
-      <SharingPanel epicId="epic-1" />
-    </TooltipProvider>,
-  );
+function renderSharingPanel() {
+  return render(<SharingPanel epicId="epic-1" />, { wrapper: TooltipProvider });
 }
 
 describe("SharingPanel invite parsing", () => {
@@ -1574,6 +1572,39 @@ describe("<SharingPanel /> My agents", () => {
     });
   });
 
+  it("blocks an open Share confirmation on a failed refresh and updates the count on recovery", () => {
+    testState.sharingDefaultSupported = true;
+    const own = { visibility: "private", isOwnedByViewer: true } as const;
+    testState.ownCloudChats = [own];
+    const view = renderSharingPanel();
+    const share = () =>
+      screen.getByTestId("epic-sharing-my-agents-confirm-action");
+    const refresh = (success: boolean) => {
+      testState.cloudChatListSuccess = success;
+      testState.cloudChatListError = !success;
+      view.rerender(<SharingPanel epicId="epic-1" />);
+    };
+
+    fireEvent.click(screen.getByTestId("epic-sharing-my-agents-switch"));
+    refresh(false);
+    expect(share().hasAttribute("disabled")).toBe(true);
+    fireEvent.click(share());
+    expect(testState.setSharingDefault.mutate).not.toHaveBeenCalled();
+
+    testState.ownCloudChats = [own, own];
+    refresh(true);
+    expect(
+      screen.getByTestId("epic-sharing-my-agents-confirm").textContent,
+    ).toContain("2 of your agents");
+    expect(share().hasAttribute("disabled")).toBe(false);
+
+    refresh(false);
+    fireEvent.click(
+      screen.getByTestId("epic-sharing-my-agents-confirm-cancel"),
+    );
+    expect(screen.queryByTestId("epic-sharing-my-agents-confirm")).toBeNull();
+  });
+
   it("confirms the private direction without a count", () => {
     testState.sharingDefaultSupported = true;
     testState.ownCloudChats = [{ visibility: "task", isOwnedByViewer: true }];
@@ -1724,6 +1755,9 @@ describe("<SharingPanel /> task move entry points", () => {
     };
     testState.moveAvailable = true;
     renderSharingPanel();
+    const team = screen.getByTestId("epic-sharing-owner-team-row");
+    expect(within(team).getByText("2 active members")).toBeTruthy();
+    expect(team.textContent).not.toContain("Owner");
     expect(screen.getByTestId("epic-sharing-lent-line").textContent).toContain(
       "You still own this task.",
     );

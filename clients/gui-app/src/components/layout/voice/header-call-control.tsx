@@ -13,7 +13,10 @@ import {
   useCallOffScreen,
   useCallRunning,
 } from "@/stores/voice/call-bar-on-screen-store";
-import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
+import {
+  DEFAULT_CALLED_BOT,
+  useVoiceSessionStore,
+} from "@/stores/voice/voice-session-store";
 
 /**
  * Where the app's chrome draws the control: the desktop header, the side
@@ -82,7 +85,7 @@ function CallControl(props: { readonly place: CallPlace }): ReactNode {
     useShallow((s) => ({
       phase: s.phase,
       muted: s.muted,
-      callTitle: s.callTitle ?? "the bot",
+      callTitle: s.callTitle ?? DEFAULT_CALLED_BOT,
       driver: s.driver,
     })),
   );

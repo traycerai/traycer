@@ -715,12 +715,6 @@ export const PERSIST_STORES = [
     leaf: "bot-rules-list-hidden",
     kind: "static",
   },
-  // Each claim notice is shown once per device.
-  {
-    camelName: "claimNoticesTold",
-    leaf: "claim-notices-told",
-    kind: "static",
-  },
   // Each finished task move is told once per device (`task-move-told-store.ts`).
   {
     camelName: "taskMovesTold",

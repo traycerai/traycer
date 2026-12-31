@@ -13,6 +13,7 @@ import { hostControllerStatusQueryOptions } from "@/hooks/runner/use-runner-host
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { runnerMutationKeys } from "@/lib/query-keys";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { HostUpdateStatusText } from "@/components/host/host-update-status-text";
 import { Button } from "@/components/ui/button";
 
 /** A cloud reader can be waiting for a chat whose original computer is here. */
@@ -56,9 +57,11 @@ function RecoveryStatus(props: {
       data-host-update-group=""
       className="flex w-full flex-1 flex-col items-center justify-center gap-3 text-center"
     >
-      <p role="status" className="max-w-md text-ui-sm text-muted-foreground">
-        {WINDOWS_HOST_REOPEN_REQUIRED.message}
-      </p>
+      <HostUpdateStatusText>
+        <p role="status" className="max-w-md text-ui-sm text-muted-foreground">
+          {WINDOWS_HOST_REOPEN_REQUIRED.message}
+        </p>
+      </HostUpdateStatusText>
       <HostUpdateReopenButton reopen={props.reopen} />
     </div>
   );
@@ -104,10 +107,12 @@ export function HostUpdateReopenButton(props: {
         Reopen Traycer
       </Button>
       {request.isError ? (
-        <p role="alert" className="text-ui-sm text-destructive">
-          Couldn’t reopen Traycer. Choose File → Exit, then open Traycer from
-          the Start menu.
-        </p>
+        <HostUpdateStatusText>
+          <p role="alert" className="text-ui-sm text-destructive">
+            Couldn’t reopen Traycer. Choose File → Exit, then open Traycer from
+            the Start menu.
+          </p>
+        </HostUpdateStatusText>
       ) : null}
     </>
   );

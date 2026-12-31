@@ -1775,7 +1775,7 @@ describe("<SettingsSidebar /> while a named host is shown from its row", () => {
     expect(healthLabel()).toBe("Update required");
     const facts = screen.getByTestId("host-identity-fact-line");
     expect(facts.textContent).toContain(HOST_UPDATE_REQUIRED_DETAIL);
-    expect(within(facts).getByTestId("host-scope-update-host")).not.toBeNull();
+    expect(screen.getByTestId("host-scope-update-host")).not.toBeNull();
   });
 
   it("reads Update required for a computer whose door says it is older than this app", () => {

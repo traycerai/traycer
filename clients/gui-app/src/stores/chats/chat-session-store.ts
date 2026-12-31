@@ -6,6 +6,8 @@ import {
   setupEventsForActions,
   type ChatEventFacts,
 } from "./chat-event-facts";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useMoveActivities } from "@/stores/settings/move-activity";
 import type { FocusedTurn } from "./focused-replies";
 import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
@@ -2056,7 +2058,7 @@ export interface ChatSessionState extends ChatEventFacts {
    * loading spinner when a snapshot never arrives. Cleared on every fresh
    * (re)connect attempt.
    */
-  readonly fatalClose: FatalErrorDetails | null;
+  readonly fatalClose: ChatFatalClose | null;
   readonly poolCopyRefusal: PoolChatCopyRefusal | null;
   readonly poolStreamHandshake: PoolChatStreamHandshake | null;
   readonly snapshotLoaded: boolean;
@@ -3654,12 +3656,59 @@ interface ChatStreamStatus {
   readonly poolHandshake: PoolChatStreamHandshake | null;
 }
 
+// A pane can mount after its serving stream has already refused this move.
+type ChatFatalClose = FatalErrorDetails & {
+  readonly moveAttemptId?: string;
+  readonly rejectedAfterAdmission?: boolean;
+};
+
+function servingClose(
+  hostId: string,
+  userId: string | null,
+  reason: Extract<StreamCloseReason, { kind: "fatalError" }>,
+  admitted: boolean,
+): ChatFatalClose {
+  const { details } = reason;
+  if (hostId === POOL_HOST_ID) return details;
+  const move = Array.from(useMoveActivities.getState().values()).find(
+    (entry) =>
+      entry.hostId === hostId && entry.userId === userId && entry.committed,
+  );
+  // A wake can end the host session before its stream closes.
+  const rejectedAfterAdmission =
+    admitted &&
+    reason.signInVerdict === null &&
+    !details.retryable &&
+    details.code === "UNAUTHORIZED" &&
+    details.reason !== "Host access was revoked" &&
+    useSelectionAuthorityStore
+      .getState()
+      .leases.some(
+        (lease) => lease.hostId === hostId && lease.status === "ready",
+      );
+  if (!move && !rejectedAfterAdmission) return details;
+  return {
+    ...details,
+    ...(move && { moveAttemptId: move.attemptId }),
+    rejectedAfterAdmission,
+  };
+}
+
 interface StreamNotificationAttempt {
   open: boolean;
   mayNotify: boolean;
 }
 
+/** Scalar history only. A tile may keep this after the store is disposed. */
+export interface PrimaryChatSend {
+  generation: number;
+  lane: "legacy" | "mux" | "unknown";
+  writtenAt: number | null;
+  disposal: string;
+}
+
 export interface ChatSessionStoreHandle {
+  primarySend?: PrimaryChatSend;
   readonly sendChecks?: Pick<
     UnsentMessageChecks,
     "checkRows" | "beginPress" | "supported"
@@ -5540,12 +5589,17 @@ function buildChatSessionStore(
     }
   };
   let ownerCloses: WeakMap<FatalErrorDetails, FatalErrorDetails> | null = null;
-  const recordFatalClose = ({
-    status,
-    reason,
-  }: ChatStreamStatus): FatalErrorDetails | null => {
+  const recordFatalClose = (
+    { status, reason }: ChatStreamStatus,
+    admitted: boolean,
+  ): ChatFatalClose | null => {
     if (status !== "closed" || reason?.kind !== "fatalError") return null;
-    const { details } = reason;
+    const details = servingClose(
+      servingHostId,
+      options.userId,
+      reason,
+      admitted,
+    );
     if (details.code !== HOST_OLDER_THAN_DATA_FATAL_CODE || !namedOwner) {
       return details;
     }
@@ -14968,6 +15022,7 @@ function buildChatSessionStore(
       const lifecycle = withInterviewLifecycleState(
         state.messages,
         state.liveAssistantMessage,
+        state.pendingInterviews,
         projection,
       );
       if (state.transcriptWindow.turns)
@@ -18102,6 +18157,7 @@ function buildChatSessionStore(
       readonly applyStatus: (
         event: ChatStreamStatus,
         poolCopyRefusal: PoolChatCopyRefusal | null,
+        admitted: boolean,
       ) => void;
     } = {
       onSnapshot: (frame) => {
@@ -20116,7 +20172,7 @@ function buildChatSessionStore(
         set({
           ...lifecycle.patch,
           pendingInterviews: resolvedPendingOwner
-            ? withoutPendingInterview(state.pendingInterviews, frame.blockId)
+            ? withoutPendingInterview(state.pendingInterviews, frame)
             : state.pendingInterviews,
           pendingActions: resolvedPendingOwner
             ? withoutInterviewActionsForBlock(
@@ -20136,15 +20192,12 @@ function buildChatSessionStore(
             null,
           ),
         });
-        // Unconditional, unlike the store write above. `resolvedPendingOwner`
-        // asks whether the STORE still listed this interview; a deferred
-        // snapshot is a different list and may still carry it. Settled is
-        // settled on either.
         commitWholeSetSliceBudget();
         advanceDeferredSnapshotAux((held) => ({
-          pendingInterviews: [
-            ...withoutPendingInterview(held.pendingInterviews, frame.blockId),
-          ],
+          pendingInterviews: withoutPendingInterview(
+            held.pendingInterviews,
+            frame,
+          ),
         }));
         if (resolvedPendingOwner) interviewDrafts.settle(frame.blockId);
       },
@@ -20174,7 +20227,7 @@ function buildChatSessionStore(
         set({
           ...lifecycle.patch,
           pendingInterviews: resolvedPendingOwner
-            ? withoutPendingInterview(state.pendingInterviews, frame.blockId)
+            ? withoutPendingInterview(state.pendingInterviews, frame)
             : state.pendingInterviews,
           pendingActions: resolvedPendingOwner
             ? withoutInterviewActionsForBlock(
@@ -20194,15 +20247,12 @@ function buildChatSessionStore(
             null,
           ),
         });
-        // Unconditional, unlike the store write above. `resolvedPendingOwner`
-        // asks whether the STORE still listed this interview; a deferred
-        // snapshot is a different list and may still carry it. Settled is
-        // settled on either.
         commitWholeSetSliceBudget();
         advanceDeferredSnapshotAux((held) => ({
-          pendingInterviews: [
-            ...withoutPendingInterview(held.pendingInterviews, frame.blockId),
-          ],
+          pendingInterviews: withoutPendingInterview(
+            held.pendingInterviews,
+            frame,
+          ),
         }));
         if (resolvedPendingOwner) interviewDrafts.settle(frame.blockId);
       },
@@ -20399,10 +20449,10 @@ function buildChatSessionStore(
               )),
         }));
       },
-      applyStatus: (event, poolCopyRefusal) => {
+      applyStatus: (event, poolCopyRefusal, admitted) => {
         if (disposed) return;
         const { status, reason, retryCause, continuity, poolHandshake } = event;
-        const receivedFatalClose = recordFatalClose(event);
+        const receivedFatalClose = recordFatalClose(event, admitted);
         const keepsPoolCopyRefusal =
           status === "closed" && reason?.kind !== "fatalError";
         const lostConnection =
@@ -20730,14 +20780,33 @@ function buildChatSessionStore(
           return false;
         }
       };
+      // A warm stream still processes the close. Only its notification is
+      // redundant when we dispatched the move out of this team.
+      const expectedDeparture = (reason: StreamCloseReason) =>
+        liveViewDemand === 0 &&
+        reason.kind === "fatalError" &&
+        reason.details.doorReason === "host_claimed" &&
+        Array.from(useMoveActivities.getState().values()).some(
+          (move) =>
+            move.hostId === servingHostId &&
+            move.userId === options.userId &&
+            move.direction.startsWith("team_to_") &&
+            move.acceptanceId !== null &&
+            !move.stopped &&
+            !move.silent,
+        );
       const shouldNotifyClose = (reason: StreamCloseReason): boolean =>
         attempt.mayNotify &&
+        !expectedDeparture(reason) &&
         !get().poolChatIdentityMismatch &&
         options.fatalCloseNotification !== "silent" &&
         !closeHasOwnSurface(reason);
+      let admitted = false;
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
+        const wasOpen = admitted;
         const { status, reason, poolHandshake } = event;
+        admitted = status === "open";
         recordConnectionChange(event);
         if (retryFailedPoolOpen(event)) return;
         const poolCopyRefusal =
@@ -20774,7 +20843,7 @@ function buildChatSessionStore(
               );
           }
         }
-        callbacks.applyStatus(event, poolCopyRefusal);
+        callbacks.applyStatus(event, poolCopyRefusal, wasOpen);
         if (session && status === "open") requestPlannedHydration();
       };
       return {
@@ -26194,14 +26263,19 @@ function upsertPendingInterview(
   return [...interviews, interview];
 }
 
+// A deferred snapshot may hold a different request under this block id.
 function withoutPendingInterview(
   interviews: ReadonlyArray<ChatPendingInterviewState>,
-  blockId: string,
-): ReadonlyArray<ChatPendingInterviewState> {
-  if (!interviews.some((interview) => interview.blockId === blockId)) {
-    return interviews;
-  }
-  return interviews.filter((interview) => interview.blockId !== blockId);
+  frame: Pick<
+    InterviewLifecycleProjection,
+    "blockId" | "resolvedAt" | "delivery"
+  >,
+): ChatPendingInterviewState[] {
+  return interviews.filter(
+    (interview) =>
+      interview.blockId !== frame.blockId ||
+      (frame.delivery !== null && interview.requestedAt > frame.resolvedAt),
+  );
 }
 
 function eventTurnIdOf(event: OpenRuntimeEvent): string | null {
@@ -27291,6 +27365,7 @@ function withInterviewLifecycleProjectionPass(
 function withInterviewLifecycleState(
   messages: ReadonlyArray<OpenMessage>,
   liveAssistantMessage: LiveAssistantMessage | null,
+  pendingInterviews: ReadonlyArray<ChatPendingInterviewState>,
   projection: InterviewLifecycleProjection,
 ): {
   readonly messages: ReadonlyArray<OpenMessage>;
@@ -27342,6 +27417,24 @@ function withInterviewLifecycleState(
         };
       }
     }
+  }
+  // Only delivery updates replay older settlements. A first answer can
+  // predate its question if the host clock stepped back.
+  if (
+    projection.delivery !== null &&
+    pendingInterviews.some(
+      (pending) =>
+        pending.blockId === projection.blockId &&
+        pending.requestedAt > projection.resolvedAt,
+    )
+  ) {
+    return {
+      messages,
+      liveAssistantMessage,
+      matchedOwner: false,
+      resolvedPendingOwner: false,
+      rewrittenMessageId: null,
+    };
   }
   if (liveAssistantMessage !== null) {
     const liveMatched =

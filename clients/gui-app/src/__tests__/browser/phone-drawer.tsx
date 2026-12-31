@@ -33,6 +33,8 @@ import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-naviga
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
 import { PhoneNavDrawer } from "@/components/layout/shell/phone-shell";
 import { MobileAppHeader } from "@/components/layout/header/mobile-app-header";
+import { systemBack } from "./system-back";
+import { useSystemBack } from "@/components/layout/shell/use-system-back";
 import { useShellStrip } from "@/components/layout/shell/use-shell-strip";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
@@ -141,6 +143,8 @@ const runnerHost = new MockRunnerHost({
   hasLocalHost: undefined,
   traycerCli: undefined,
 });
+
+if (params.get("app") === "1") Object.assign(runnerHost, { systemBack });
 
 const WINDOWS_BRIDGE = { bridge: null, hasHydrated: true } as const;
 
@@ -435,6 +439,7 @@ export function Fixture(): ReactNode {
 }
 
 function DrawerScene(): ReactNode {
+  useSystemBack();
   const underlay = HISTORY_UNDERLAY ? (
     <div data-testid="history-underlay" className="size-full">
       <EpicsListPanel

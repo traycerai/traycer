@@ -329,6 +329,7 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
+import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import {
@@ -728,17 +729,30 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
         >
           <SurfaceActivityProvider active>
             <TooltipProvider delayDuration={0}>
-              <SandboxComposerPicker
-                hostId={SANDBOX_HOST_ID}
-                target="resting"
-                pick={TRAYCER_PICK}
-              />
+              <ComposerCallContext
+                value={{
+                  epicId: "epic-1",
+                  chatId: "existing-chat",
+                  hostId: SANDBOX_HOST_ID,
+                }}
+              >
+                <SandboxComposerPicker
+                  hostId={SANDBOX_HOST_ID}
+                  target="resting"
+                  pick={TRAYCER_PICK}
+                />
+              </ComposerCallContext>
             </TooltipProvider>
           </SurfaceActivityProvider>
         </AsleepSandboxContext>,
       );
       act(() => {
-        expect(openActiveModelPickerForHarness("traycer", null)).toBe(true);
+        expect(
+          openActiveModelPickerForHarness(
+            "traycer",
+            "chat:epic-1:existing-chat",
+          ),
+        ).toBe(true);
       });
       await screen.findByRole("textbox", { name: /^Search/ });
 

@@ -201,6 +201,17 @@ export function takeBackHandedOver(draftId: string): void {
   if (box !== undefined) boxes.set(draftId, { ...box, handedOver: null });
 }
 
+/** A window that removed the draft already took its saved follow-up. */
+export function laterTextAfterRemoval(
+  delivered: ChatDraft,
+  local: JsonContent | null,
+): JsonContent | null {
+  return handedOver(delivered.id) !== null ||
+    jsonValuesEqual(local, delivered.later)
+    ? null
+    : local;
+}
+
 /** The box as it reads when the message did not go: the message, another window's edit, then what was typed since. */
 function unsentText(draftId: string): JsonContent | null {
   const box = boxes.get(draftId);

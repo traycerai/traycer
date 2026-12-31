@@ -27,6 +27,7 @@ vi.mock("@/hooks/host/use-host-provisioning-progress", () => ({
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SelectionIncompatibility } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { HostUpdateStatusSlotContext } from "@/components/host/host-update-status-slot-context";
 import { HostUpdateRequiredAction } from "@/components/settings/host-scope/host-update-required-action";
 
 /**
@@ -115,6 +116,25 @@ describe("<HostUpdateRequiredAction />", () => {
     expect(button.disabled).toBe(true);
     button.click();
     expect(olderHostUpdate.update).not.toHaveBeenCalled();
+  });
+
+  it("puts its text in the surface's slot, leaving only the button in place", () => {
+    appVersion.current = "1.5.0";
+    olderHostUpdate.writable = true;
+    olderHostUpdate.failure = { message: "The download failed", code: null };
+    const slot = document.createElement("div");
+    const { container } = render(
+      <HostUpdateStatusSlotContext value={slot}>
+        <HostUpdateRequiredAction
+          hostId="host-a"
+          detail={incompatibility("1.1.4")}
+          testId="host-scope-update-host"
+        />
+      </HostUpdateStatusSlotContext>,
+    );
+
+    expect(container.textContent).toBe("Update now");
+    expect(slot.textContent).toContain("The download failed");
   });
 
   it("replaces Update now with both pending lines for a remote pending row", () => {

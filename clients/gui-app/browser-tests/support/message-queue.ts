@@ -11,6 +11,13 @@ export async function openQueue(page: Page): Promise<void> {
   await expect(chip).toHaveAttribute("aria-pressed", "true");
 }
 
+/** Waits until the queue's chip counts `count` messages from people. */
+export async function expectQueued(page: Page, count: number): Promise<void> {
+  await expect(page.locator(QUEUE_CHIP)).toHaveAccessibleName(
+    `Message queue. ${count === 1 ? "1 message" : `${String(count)} messages`}.`,
+  );
+}
+
 /** Each page's script from `chooseQueueSize`. */
 const queueSizeScripts = new WeakMap<Page, Disposable>();
 

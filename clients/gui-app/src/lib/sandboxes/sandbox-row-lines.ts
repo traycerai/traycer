@@ -698,10 +698,7 @@ export function sandboxTodayCost(
   if (cost !== null && cost.todayMillicredits > 0) {
     return LESS_THAN_A_CENT_SO_FAR;
   }
-  if (
-    sandboxPublicState(summary) !== "awake" ||
-    summary.priceMcPerHour === null
-  ) {
+  if (!sandboxRowAwake(summary) || summary.priceMcPerHour === null) {
     return null;
   }
   const accrued = sandboxAccruedMc(
@@ -1740,9 +1737,14 @@ function matrixRowActions(input: SandboxRowActionInput): SandboxRowActions {
         return { primary: "stop", menu: ["rename", "destroy"] };
       }
       if (summary.guestConfigured === false || input.settingsFailed) {
+        const canSuspend =
+          summary.setupBuild !== true &&
+          awakePrimaryAction(summary) === "suspend";
         return {
           primary: "retry-applying",
-          menu: ["open-terminal", "rename", "stop", "destroy"],
+          menu: canSuspend
+            ? ["open-terminal", "rename", "suspend", "stop", "destroy"]
+            : ["open-terminal", "rename", "stop", "destroy"],
         };
       }
       return {
@@ -1924,7 +1926,7 @@ export function sandboxRowMenu(input: {
       ...(primary === null ? [] : [primary]),
       "open-terminal",
       "open-tab",
-      ...(setupFailed ? (["stop"] as const) : []),
+      ...(setupFailed ? (["suspend", "stop"] as const) : []),
       "choose-another-host",
     ]),
     take(["rename", "idle-settings", "start", "stop"]),

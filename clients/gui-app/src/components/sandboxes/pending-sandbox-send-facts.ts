@@ -1,3 +1,4 @@
+import { useSendInterest } from "@/hooks/host/use-send-interest";
 /**
  * What the worker (`pending-sandbox-sends-driver.tsx`) and the lines drawn for a
  * waiting message (`pending-sandbox-sends.tsx`) both read. Runs from the app's
@@ -61,6 +62,7 @@ import { useHostBinding } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   readStagedSandbox,
+  useStagedSandbox,
   stagedCreateNeedsFreshKey,
   stagedSandboxProvedGone,
   stagedSandboxRested,
@@ -324,6 +326,7 @@ export interface ConfirmedClaim {
  * on the line.
  */
 export interface PendingSandboxRowFacts {
+  readonly waitingRow: SandboxSummary | null;
   readonly readSequence: number | null;
   readonly row: SandboxSummary | null;
   readonly issuingRow: SandboxSummary | null;
@@ -473,6 +476,9 @@ export function usePendingSandboxRowFacts(
   const known = identityMatches && !(row && stale && setup.needsSetup(row));
   return {
     ...pendingSandboxRowProjection(send, row, observation, known),
+    // A stale Awake can keep a verified connection, but can never admit
+    // setup, start another dial, or supply account or delivery evidence.
+    waitingRow: identityMatches ? row : null,
     readSequence: sequence,
     refetch,
     readNow,
@@ -500,7 +506,10 @@ function pendingSandboxRowProjection(
   row: SandboxSummary | null,
   observation: PendingSandboxObservation,
   identityMatches: boolean,
-): Omit<PendingSandboxRowFacts, "refetch" | "readNow" | "readSequence"> {
+): Omit<
+  PendingSandboxRowFacts,
+  "refetch" | "readNow" | "readSequence" | "waitingRow"
+> {
   const host = identityMatches ? pendingRowHost(row) : "unknown";
   const observedHost =
     send === null
@@ -695,6 +704,60 @@ function useOpeningScope(
   };
 }
 
+function awaitingDestination(send: PendingSandboxSend | null): boolean {
+  return (
+    send !== null &&
+    send.delivery === null &&
+    !send.dispatch &&
+    !send.stopRequested &&
+    !send.ended &&
+    !send.returnRequested
+  );
+}
+
+function destinationObservation(
+  hostId: string | null,
+  facts: PendingSandboxRowFacts,
+) {
+  if (facts.waitingRow && !canWatchDestination(facts.waitingRow))
+    return "blocked";
+  const target = facts.row;
+  if (!target) return "unknown";
+  if (target.hostId !== hostId || !canWatchDestination(target))
+    return "blocked";
+  return target.phase === "attaching" ? "arriving" : "eligible";
+}
+
+function useWaitingDestination(
+  send: PendingSandboxSend | null,
+  stage: StagedSandbox | null,
+  sandboxId: string | null,
+  facts: PendingSandboxRowFacts,
+): void {
+  const waiting =
+    awaitingDestination(send) &&
+    stage?.failure === null &&
+    sandboxId !== null &&
+    sandboxId === stage.createdSandboxId;
+  const hostId =
+    waiting && stage.phase === "creating" ? stage.createdHostId : null;
+  const userId = send?.userId ?? null;
+  const observation = destinationObservation(hostId, facts);
+  useSendInterest({ hostId, userId, sendId: send?.id ?? null, observation });
+}
+
+function canWatchDestination(target: SandboxSummary): boolean {
+  return (
+    !target.capacityWait &&
+    !target.rateLimit &&
+    !target.frozen &&
+    (target.state === "creating" ||
+      target.state === "starting" ||
+      target.state === "resuming" ||
+      target.state === "awake")
+  );
+}
+
 export function useWatchedSandboxRow(
   sandboxId: string | null,
   surfaceKey: string,
@@ -707,13 +770,14 @@ export function useWatchedSandboxRow(
   readonly opening: PendingOpeningScope | null;
   readonly rowState: HostSandboxState | null;
 } {
-  const stage = readStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
+  const stage = useStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
   const row = usePendingSandboxRowFacts(
     sandboxId,
     send?.userId ?? null,
     stage?.createdHostId ?? null,
     send === null ? null : send.id,
   );
+  useWaitingDestination(send, stage, sandboxId, row);
   const settings = useSandboxSettingsStatus(row.row, true);
   const rowState = row.row?.state ?? null;
   const { stamp, proof } = useAdmission(row.row);

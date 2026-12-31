@@ -58,7 +58,10 @@ import type {
   RespondLinkLoginFetchResult,
 } from "../auth/link-login";
 import type { MintHostCredentialRequest } from "@traycer/protocol/auth/devices-sessions";
-import type { HostListFetchResult } from "../host-client/remote-fetcher";
+import type {
+  DirectoryRead,
+  HostListFetchResult,
+} from "../host-client/remote-fetcher";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/host-notifications";
 import type { LiveHostAvailability } from "../host-client/host-directory";
@@ -401,7 +404,7 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    */
   listRegisteredHosts(
     bearerToken: string,
-    read: ListRead | void,
+    read: DirectoryRead | void,
   ): Promise<HostListFetchResult>;
   /**
    * Trusts a computer's changed key once `code` matches the one it shows.

@@ -132,18 +132,3 @@ installCrossWindowRehydrate(
   useHostUpdateBannerStore,
   HOST_UPDATE_BANNER_PERSIST_KEY,
 );
-
-/**
- * Returns true when the banner should be hidden because the user snoozed it
- * for the currently-advertised `latestVersion`. A newer `latestVersion`
- * cleanly re-arms because its key isn't in the persisted map.
- */
-export function isHostUpdateBannerSnoozed(
-  snoozeUntilByVersion: Readonly<Record<string, number>>,
-  latestVersion: string,
-  nowMs: number,
-): boolean {
-  if (!Object.hasOwn(snoozeUntilByVersion, latestVersion)) return false;
-  const snoozedUntil = snoozeUntilByVersion[latestVersion];
-  return nowMs < snoozedUntil;
-}

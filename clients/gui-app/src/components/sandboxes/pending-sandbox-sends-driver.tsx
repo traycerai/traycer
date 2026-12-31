@@ -1,3 +1,4 @@
+import { usePendingTaskStatus } from "@/hooks/host/use-pending-task-status";
 /**
  * The background worker that delivers messages waiting for a sandbox. It runs
  * from the app's start, so this file and what it imports may draw nothing: an
@@ -995,6 +996,46 @@ function PendingMessageReturnDriver(props: {
   return null;
 }
 
+function ownsNewTask(send: PendingSandboxSend | null): boolean {
+  return (
+    !!send?.epicConfirmed &&
+    send.request.kind === "chat" &&
+    !send.ended &&
+    !send.stopRequested &&
+    !send.delivery &&
+    send.dispatch?.status !== "uncertain"
+  );
+}
+
+function canOpenTask(stage: StagedSandbox | null): stage is StagedSandbox {
+  return (
+    stage?.failure === null &&
+    stage.target.configuration.kind !== "team" &&
+    (stage.phase === "creating" || stage.phase === "handoff")
+  );
+}
+
+function useDestinationTask(
+  send: PendingSandboxSend | null,
+  stage: StagedSandbox | null,
+) {
+  const hostId = stage?.createdHostId ?? null;
+  const stamp = setup.useSetupAfter((rows) => {
+    const admission = rows.get(hostId ?? "");
+    return admission?.proof && admission.report?.id === stage?.createdSandboxId
+      ? (admission.stamp ?? null)
+      : null;
+  });
+  const current = ownsNewTask(send) && canOpenTask(stage) && stamp !== null;
+  usePendingTaskStatus({
+    epicId: send?.epicId ?? null,
+    userId: send?.userId ?? null,
+    hostId: current ? hostId : null,
+    waiting: !send?.dispatch && stage?.phase === "creating",
+    admission: stamp,
+  });
+}
+
 function ActivePendingSendDriver(props: { readonly id: string }): ReactNode {
   const send = usePendingSandboxSendStore(
     (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
@@ -1002,6 +1043,7 @@ function ActivePendingSendDriver(props: { readonly id: string }): ReactNode {
   const surfaceKey = pendingSendSurfaceKey(props.id);
   const observedStage = useStagedSandbox(surfaceKey);
   const stage = observedStage ?? send?.stopStage ?? null;
+  useDestinationTask(send, stage);
   usePendingSendRecovery(props.id, send, stage);
   usePendingStagedRun(send, stage, surfaceKey);
   const dispatch = send?.dispatch ?? null;

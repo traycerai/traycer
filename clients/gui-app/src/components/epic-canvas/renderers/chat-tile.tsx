@@ -1,4 +1,16 @@
 import {
+  localAttachmentEligible,
+  primaryHistory,
+  useLocalChatAttachmentLog,
+} from "./use-local-chat-attachment-log";
+import {
+  ChatComputerMoving,
+  useTaskOutcome,
+  TaskCanvasBlocked,
+} from "@/hooks/epic/use-task-computer-move";
+import { ChatWaitLine } from "../first-chat-wait";
+import { useMovingHost } from "@/stores/settings/move-activity";
+import {
   publicIdOfHeldChat,
   publicIdOfListedChat,
   statedCloudChatPublicId,
@@ -202,6 +214,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -432,6 +445,7 @@ import {
 } from "@/hooks/composer/use-workspace-mention-roots";
 import {
   type CopyOwnerRead,
+  legacyOwnerBaseline,
   useChatTileSessionBinding,
   useOwnerStreamVerdict,
   useRecordTileSession,
@@ -1331,6 +1345,39 @@ function sameChatOwner(
   );
 }
 
+function editorBinding(
+  recovery: {
+    readonly local: { readonly teamId: string | null } | null;
+    readonly keepShown: boolean;
+    readonly deferRelay: boolean;
+    readonly fallback: boolean;
+  },
+  ownerPoolState: ChatPeerState,
+  listed: boolean,
+) {
+  const { keepShown, deferRelay, fallback, local } = recovery;
+  const keepOwner = keepShown && (ownerPoolState !== "ready" || deferRelay);
+  const holdRelay = deferRelay || (fallback && local !== null);
+  // With no pool route, a missing local row cannot serve a fresh binding.
+  // The shown session owns a lease until the same computer can bind again.
+  const personal = local?.teamId === null;
+  const missingLocal = !listed && personal;
+  const waitForLocal = missingLocal && ownerPoolState === "legacy";
+  return {
+    keepOwner,
+    missingLocal,
+    // The same team's local row can still look remote when the deadline
+    // expires. Let the pool start, but keep the shown editor through the swap.
+    deferRelay: holdRelay,
+    canAcquire:
+      !deferRelay &&
+      !waitForLocal &&
+      (!keepOwner || listed || ownerPoolState !== "offline"),
+    // Acquisition happens in an effect after the directory row returns.
+    keepShown: keepShown || holdRelay || (personal && listed && !fallback),
+  };
+}
+
 // A cold tile never borrows a warm registry entry to postpone the copy.
 function useReturningChatOwner(
   servingKey: ChatServingKey,
@@ -1348,29 +1395,18 @@ function useReturningChatOwner(
     sameChatOwner(previous, servingKey, viewer) &&
     ownerPoolState !== "dropped";
   const ownerSession = liveOwner ? previous : null;
-  const { keepShown, deferRelay, fallback, local } = useRecoveringComputer(
+  const recovery = useRecoveringComputer(
     hostId,
     ownerSession,
     useOwnerStreamVerdict(ownerSession, viewer, undefined) === "snapshot",
   );
-  const keepOwner = keepShown && (ownerPoolState !== "ready" || deferRelay);
+  const binding = editorBinding(recovery, ownerPoolState, listed);
   const route = useReturningRoute(
     liveOwner ? hostId : null,
-    keepOwner,
-    fallback ? "offline" : ownerPoolState,
+    binding.keepOwner,
+    recovery.fallback ? "offline" : ownerPoolState,
   );
-  const holdRelay = deferRelay || (fallback && local !== null);
-  return {
-    keepOwner,
-    route,
-    // The same team's local row can still look remote when the deadline
-    // expires. Let the pool start, but keep the shown editor through the swap.
-    deferRelay: holdRelay,
-    canAcquire:
-      !deferRelay && (!keepOwner || listed || ownerPoolState !== "offline"),
-    // Acquisition happens in an effect after the directory row returns.
-    keepShown: keepShown || holdRelay,
-  };
+  return { ...binding, viewer, servingKey, route };
 }
 
 function useChatAcquisitionEnabled(
@@ -1398,13 +1434,16 @@ function mayProbeOwner(deferRelay: boolean, state: ChatPeerState) {
 }
 
 function computerAway(
-  keepOwner: boolean,
+  owner: { readonly keepOwner: boolean; readonly missingLocal: boolean },
   route: ChatPeerState,
   handle: ChatSessionStoreHandle | null,
   opensForDropped: boolean,
 ) {
+  // An editor held through a restart can be routed as connecting even when
+  // the personal computer is absent. Sending stays paused during that gap.
+  if (owner.missingLocal) return true;
   return (
-    !keepOwner &&
+    !owner.keepOwner &&
     (route === "offline" ||
       (handle?.servingHostId === POOL_HOST_ID && !opensForDropped))
   );
@@ -1452,8 +1491,13 @@ function useChatTileTranscript(
     sessionOwnerUserId,
   } = useChatTileOwnerScope(node, servingKey);
   const [previous, setPrevious] = useState<ChatSessionStoreHandle | null>(null);
-  const { keepOwner, route, canAcquire, keepShown, deferRelay } =
-    useReturningChatOwner(servingKey, previous, ownerPoolState, tile.parked);
+  const returning = useReturningChatOwner(
+    servingKey,
+    previous,
+    ownerPoolState,
+    tile.parked,
+  );
+  const { keepOwner, route, canAcquire, keepShown, deferRelay } = returning;
   const routedPoolState = useRoutingHeldWhileComposing(route, tile.composing);
   const { epicId } = servingKey;
   const enabled = useChatAcquisitionEnabled(
@@ -1462,11 +1506,17 @@ function useChatTileTranscript(
     tile.parked,
     routedPoolState,
   );
+  const ownerProbeReady = mayProbeOwner(deferRelay, ownerPoolState);
   const {
     binding: next,
+    ownerVerdict,
+    ownerEnabled,
+    ownerSessionAllowed,
+    ownerScope,
     ownerHandle,
     servingHostId,
     retryAcquisition,
+    retryComputer,
     retryOwnerProbe,
     hostRefuses,
     hostCannotOpen,
@@ -1478,7 +1528,7 @@ function useChatTileTranscript(
     ownerPoolState: routedPoolState,
     // A ready owner can seat its baseline while the visible reader is held
     // for composition. Only the display switch has to wait.
-    ownerProbeReady: mayProbeOwner(deferRelay, ownerPoolState),
+    ownerProbeReady,
     holdOwnerReturn: tile.composing,
     recordedOnceShown: true,
   });
@@ -1500,8 +1550,63 @@ function useChatTileTranscript(
   const handle = shown.binding?.handle ?? null;
   if (handle !== previous) setPrevious(handle);
   const address = shown.binding?.address ?? null;
+  function attachmentInput() {
+    const attachment = localAttachmentEligible(
+      returning,
+      tile.parked,
+      hostRefuses || hostCannotOpen,
+      ownerPoolState === "dropped" || routedPoolState === "dropped",
+    );
+    if (!attachment) return null;
+    const baseline =
+      routedPoolState === "legacy"
+        ? legacyOwnerBaseline(ownerHandle, ownerRead)
+        : ownerVerdict === "snapshot";
+    if (baseline === true) return "baseline" as const;
+    function tileVerdict() {
+      if (!ownerHandle) return "unbound";
+      if (baseline === "unknown") return "unknown";
+      if (typeof ownerVerdict === "object" || ownerVerdict === "failed")
+        return "failed";
+      return "unproven";
+    }
+    return {
+      tileVerdict: tileVerdict(),
+      shown: shown.binding?.servingHostId,
+      routed: routedPoolState,
+      enabled: ownerEnabled,
+      sessionAllowed: ownerSessionAllowed,
+      scope: ownerScope,
+      ownerProbeReady,
+      ownerState: ownerPoolState,
+      deferRelay,
+    };
+  }
+  const attachment = attachmentInput();
+  const history = useLocalChatAttachmentLog(
+    returning,
+    routingOwnerUserId,
+    ownerHandle,
+    attachment,
+  );
+  // Keep only the primary write record when this committed owner is released.
+  const captureOwner = useEffectEvent(() => {
+    if (!attachment || !handle || ownerHandle !== handle) return;
+    return primaryHistory(history, returning, routingOwnerUserId, {
+      source: "shown-release",
+      session: handle,
+      bound: ownerHandle,
+    }).remember;
+  });
   // The selected live binding alone can adopt an open recovery attempt.
-  useLayoutEffect(() => handle?.retainLiveView?.(), [handle]);
+  useLayoutEffect(() => {
+    const release = handle?.retainLiveView?.();
+    const remember = captureOwner();
+    return () => {
+      remember?.();
+      release?.();
+    };
+  }, [handle]);
   useChatTileLiveSurface({
     epicId: servingKey.epicId,
     chatId,
@@ -1530,12 +1635,19 @@ function useChatTileTranscript(
     [retryAcquisition],
   );
   return {
+    computerMoving: shown.computerMoving,
+    returnTimedOut: shown.returnTimedOut,
+    // The next visible session can still be a cloud copy.
+    retryComputer: (beginWait: () => void) => {
+      if (enabled) retryComputer();
+      else admission.retry?.(beginWait);
+    },
     handle: shown.handle,
     ownerHandle,
     snapshotLoaded: shown.snapshotLoaded,
     keepOwner,
     computerAway: computerAway(
-      keepOwner,
+      returning,
       routedPoolState,
       handle,
       opensForDropped,
@@ -2002,6 +2114,7 @@ function useTriggerSession({
 }
 
 function useLiveChatBanner(input: {
+  readonly computerMoving: boolean;
   readonly eviction: {
     readonly served: boolean;
     readonly hostRefuses: boolean;
@@ -2041,6 +2154,8 @@ function useLiveChatBanner(input: {
           input.lease,
           input.hasReadySession,
         );
+  if (input.computerMoving)
+    return { offline: strip === "offline", retryRowAction: null, banner: null };
   if (strip === "offline") {
     const retryAction = input.snapshotLoaded
       ? input.originalComputerRetry
@@ -2295,6 +2410,28 @@ function openChatRowsOrNull(
   return fatalClose === null ? rows : null;
 }
 
+function ChatReturnRetry({
+  timedOut,
+  retryComputer,
+}: {
+  readonly timedOut: boolean;
+  readonly retryComputer: () => void;
+}) {
+  const taskBlocked = use(TaskCanvasBlocked);
+  if (!timedOut || taskBlocked) return null;
+  return (
+    <div
+      role="status"
+      className="flex items-center justify-between gap-2 px-3 py-1.5 text-ui-sm text-muted-foreground"
+    >
+      {CHAT_COMPUTER_RETURN}
+      <Button size="xs" variant="outline" type="button" onClick={retryComputer}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
 function LiveChatTile(props: ChatTileProps) {
   const chipIdentityMismatch = useAgentChipIdentityMismatch(
     props.node.instanceId,
@@ -2353,6 +2490,9 @@ function LiveChatTile(props: ChatTileProps) {
     handle,
     snapshotLoaded,
     keptAutoLate,
+    computerMoving,
+    returnTimedOut,
+    retryComputer,
     keepOwner,
     computerAway,
     address,
@@ -2585,6 +2725,7 @@ function LiveChatTile(props: ChatTileProps) {
     retryRowAction,
     offline,
   } = useLiveChatBanner({
+    computerMoving,
     eviction,
     keepOwner,
     hasSandboxLine: sandbox.line !== null,
@@ -2615,7 +2756,8 @@ function LiveChatTile(props: ChatTileProps) {
     <SandboxLineActions chat={offerSource} sandbox={sandboxState} />,
   );
 
-  const hideCatchingUp = sandbox.line !== null || liveMoveActiveHere;
+  const hideCatchingUp =
+    computerMoving || sandbox.line !== null || liveMoveActiveHere;
   if (identityMismatch || chipIdentityMismatch) {
     return (
       <LiveChatIdentityMismatchNotice
@@ -2627,110 +2769,124 @@ function LiveChatTile(props: ChatTileProps) {
     );
   }
 
+  const recovery = (
+    <ChatReturnRetry
+      timedOut={returnTimedOut}
+      retryComputer={() => retryComputer(() => preContentFrame.restartWait(0))}
+    />
+  );
+
   if (handle === null) {
     return (
+      <ChatComputerMoving value={computerMoving}>
+        <div
+          ref={surfaceRef}
+          data-testid="chat-tile"
+          data-node-id={node.id}
+          className="flex h-full min-h-0 flex-col"
+        >
+          {recovery}
+          {deadTileBanner}
+          <ChatTileCatchingUpBanner
+            chat={servingKey}
+            sandboxSays={hideCatchingUp}
+          />
+          <ChatStateLineContext value={stateLine}>
+            <ChatTilePreContent
+              chatId={node.id}
+              testId={`chat-tile-pre-content-${node.id}`}
+              frame={preContentFrame}
+              session={null}
+              calmWait={drawnOpening ? "transcript" : "body"}
+            />
+          </ChatStateLineContext>
+          <ChatSandboxFooter
+            line={sandboxFooterLine(sandbox.line, !drawnOpening)}
+            typingStarts={false}
+            changeHost={<ChatFooterChangeHost chat={offerSource} />}
+          />
+        </div>
+      </ChatComputerMoving>
+    );
+  }
+
+  return (
+    <ChatComputerMoving value={computerMoving}>
+      {recovery}
       <div
         ref={surfaceRef}
-        data-testid="chat-tile"
-        data-node-id={node.id}
+        inert={computerMoving}
         className="flex h-full min-h-0 flex-col"
+        data-node-id={node.id}
       >
+        <ChatRecovery active={offline} />
         {deadTileBanner}
         <ChatTileCatchingUpBanner
           chat={servingKey}
           sandboxSays={hideCatchingUp}
         />
-        <ChatStateLineContext value={stateLine}>
-          <ChatTilePreContent
-            chatId={node.id}
-            testId={`chat-tile-pre-content-${node.id}`}
-            frame={preContentFrame}
-            session={null}
-            calmWait={drawnOpening ? "transcript" : "body"}
-          />
-        </ChatStateLineContext>
-        <ChatSandboxFooter
-          line={sandboxFooterLine(sandbox.line, !drawnOpening)}
-          typingStarts={false}
-          changeHost={<ChatFooterChangeHost chat={offerSource} />}
+        <ChatOriginalComputerRetryRow action={retryRowAction} />
+        <PendingSandboxSendForChat
+          epicId={epicId}
+          chatId={node.id}
+          tabId={viewTabId}
         />
-      </div>
-    );
-  }
-
-  return (
-    <div
-      ref={surfaceRef}
-      className="flex h-full min-h-0 flex-col"
-      data-node-id={node.id}
-    >
-      <ChatRecovery active={offline} />
-      {deadTileBanner}
-      <ChatTileCatchingUpBanner
-        chat={servingKey}
-        sandboxSays={hideCatchingUp}
-      />
-      <ChatOriginalComputerRetryRow action={retryRowAction} />
-      <PendingSandboxSendForChat
-        epicId={epicId}
-        chatId={node.id}
-        tabId={viewTabId}
-      />
-      <TileRemovedProfiles hostId={tabHostId}>
-        <ChatSandboxLineContext value={sandbox.line !== null}>
-          <ChatSandboxFooterBlocksComposerContext
-            value={footerReplacesBox(sandbox)}
-          >
-            <ChatStateLineContext value={stateLine}>
-              <PaneActivationFocusIntentContext value={loadFocusHold.intent}>
-                <ChatLoadAutofocusContext value={loadFocusHold.loadAutofocus}>
-                  <ChatTileSessionContext value={tileSession}>
-                    <TriggerProposalProvider
-                      hostId={tabHostId}
-                      surfaceId={viewTabId}
-                      {...proposals}
-                    >
-                      <ChatTileCompositionContext value={composition}>
-                        <TileChatRowsScope
-                          handle={handle}
-                          rows={openChatRowsOrNull(chatRows, fatalClose)}
-                        >
-                          <ChatTileSessionView
-                            titleOwner={titleOwner}
-                            statedChat={unrecordedChat.stated}
-                            statedChatAwaited={unrecordedChat.awaited}
-                            drawnBeforeStated={unrecordedChat.drawnBefore}
+        <TileRemovedProfiles hostId={tabHostId}>
+          <ChatSandboxLineContext value={sandbox.line !== null}>
+            <ChatSandboxFooterBlocksComposerContext
+              value={footerReplacesBox(sandbox)}
+            >
+              <ChatStateLineContext value={stateLine}>
+                <PaneActivationFocusIntentContext value={loadFocusHold.intent}>
+                  <ChatLoadAutofocusContext value={loadFocusHold.loadAutofocus}>
+                    <ChatTileSessionContext value={tileSession}>
+                      <TriggerProposalProvider
+                        hostId={tabHostId}
+                        surfaceId={viewTabId}
+                        {...proposals}
+                      >
+                        <ChatTileCompositionContext value={composition}>
+                          <TileChatRowsScope
                             handle={handle}
-                            node={node}
-                            viewTabId={viewTabId}
-                            tileId={props.tileId}
-                            isActive={isActive}
-                            currentEpicId={epicId}
-                            ownerHostId={tabHostId}
-                            restingSandbox={boxSandboxOf(sandbox)}
-                            onStartSandbox={startSandbox}
-                            sandboxLine={sandbox.line}
-                            evictedSend={evictedSend}
-                            awayDraft={awayDraft}
-                            readOnlyNotice={readOnlyNotice}
-                            isLiveSession
-                            keptAutoLate={keptAutoLate}
-                            onSandbox={onSandbox}
-                            liveMoveInPlace={liveMoveActiveHere}
-                            carriedMoveTranscript={carriedMoveTranscript}
-                            preContent={preContentFrame}
-                          />
-                        </TileChatRowsScope>
-                      </ChatTileCompositionContext>
-                    </TriggerProposalProvider>
-                  </ChatTileSessionContext>
-                </ChatLoadAutofocusContext>
-              </PaneActivationFocusIntentContext>
-            </ChatStateLineContext>
-          </ChatSandboxFooterBlocksComposerContext>
-        </ChatSandboxLineContext>
-      </TileRemovedProfiles>
-    </div>
+                            rows={openChatRowsOrNull(chatRows, fatalClose)}
+                          >
+                            <ChatTileSessionView
+                              titleOwner={titleOwner}
+                              statedChat={unrecordedChat.stated}
+                              statedChatAwaited={unrecordedChat.awaited}
+                              drawnBeforeStated={unrecordedChat.drawnBefore}
+                              handle={handle}
+                              node={node}
+                              viewTabId={viewTabId}
+                              tileId={props.tileId}
+                              isActive={isActive}
+                              currentEpicId={epicId}
+                              ownerHostId={tabHostId}
+                              restingSandbox={boxSandboxOf(sandbox)}
+                              onStartSandbox={startSandbox}
+                              sandboxLine={sandbox.line}
+                              evictedSend={evictedSend}
+                              awayDraft={awayDraft}
+                              readOnlyNotice={readOnlyNotice}
+                              isLiveSession
+                              keptAutoLate={keptAutoLate}
+                              onSandbox={onSandbox}
+                              liveMoveInPlace={liveMoveActiveHere}
+                              carriedMoveTranscript={carriedMoveTranscript}
+                              preContent={preContentFrame}
+                            />
+                          </TileChatRowsScope>
+                        </ChatTileCompositionContext>
+                      </TriggerProposalProvider>
+                    </ChatTileSessionContext>
+                  </ChatLoadAutofocusContext>
+                </PaneActivationFocusIntentContext>
+              </ChatStateLineContext>
+            </ChatSandboxFooterBlocksComposerContext>
+          </ChatSandboxLineContext>
+        </TileRemovedProfiles>
+      </div>
+    </ChatComputerMoving>
   );
 }
 
@@ -3193,6 +3349,8 @@ export function ChatDeadTileBannerContainer(
   });
   const ownerName = useCollaboratorDisplayName(props.epicId, sourceOwnerUserId);
   const cloneTargetLabel = useChatCloneTargetLabel();
+  const moving = useMovingHost(props.sourceHostId);
+  if (moving && !hostAnswered) return props.renderExtraActions?.(false) ?? null;
   // A sandbox's footer under the chat says its state, while any recovery
   // action or probe still mounts standalone so it is never dropped.
   if (sandbox.line?.place === "footer") {
@@ -5218,6 +5376,12 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                         value={view.waitingSend}
                                       >
                                         <ChatSessionMessagesSurface
+                                          waitingForTranscript={awaitsEmptyTranscript(
+                                            props.isLiveSession,
+                                            currentSnapshot,
+                                            hasMessages,
+                                            view,
+                                          )}
                                           readerSession={readerSession}
                                           canSwitchView={courierChat}
                                           historyState={historyState}
@@ -10294,7 +10458,33 @@ function useChatTileSessionViewModel(
   };
 }
 
+function awaitsEmptyTranscript(
+  live: boolean,
+  current: boolean,
+  hasMessages: boolean,
+  view: { readonly transcriptLoaded: boolean; readonly drawsOpening: boolean },
+) {
+  return (
+    live &&
+    !current &&
+    !hasMessages &&
+    view.transcriptLoaded &&
+    !view.drawsOpening
+  );
+}
+
+function useAwaitingTranscript(props: ChatSessionMessagesSurfaceProps) {
+  const moving = use(ChatComputerMoving);
+  const outcome = useTaskOutcome();
+  return (
+    moving &&
+    (outcome?.returningFromRefusal ||
+      (props.waitingForTranscript && !props.fatalClose))
+  );
+}
+
 export interface ChatSessionMessagesSurfaceProps {
+  readonly waitingForTranscript?: boolean;
   readonly canSwitchView?: boolean;
   readonly historyState?: ChatHistoryFact["state"];
   readonly readerSession?: ChatTranscriptReader | null;
@@ -10477,6 +10667,7 @@ export function ChatSessionMessagesSurface(
       onRetry: props.onRetry,
     },
   );
+  if (useAwaitingTranscript(props)) return <ChatWaitLine />;
   // Until the real `chat.subscribe` snapshot lands (~0.5s - the host is
   // local-first) the pre-content body owns this surface: the wait, the fatal
   // close the host will never follow with a snapshot, and the streak of failed

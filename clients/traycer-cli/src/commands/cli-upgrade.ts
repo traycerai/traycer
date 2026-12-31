@@ -1200,9 +1200,12 @@ async function refreshWellKnownSlot(
 }
 
 async function directoryWritable(dirPath: string): Promise<boolean> {
-  const probe = join(dirPath, `.traycer-upgrade-probe-${process.pid}`);
+  const probe = join(
+    dirPath,
+    `.traycer-upgrade-probe-${process.pid}-${randomUUID()}`,
+  );
   try {
-    await writeFile(probe, "");
+    await writeFile(probe, "", { flag: "wx" });
     await unlink(probe);
     return true;
   } catch {

@@ -347,7 +347,7 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
     hostId,
   } = history;
   const onScreen = useOnScreen() && props.shown;
-  useOnScreenHistoryRefresh({ onScreen, ticks: true, history });
+  useOnScreenHistoryRefresh({ onScreen, ticks: true, filtersOpen, history });
   const narrowed = hasActiveHistoryFilters(search);
   // Activity reorders the default list alone: a narrowed or re-sorted one
   // keeps the order the person asked for.

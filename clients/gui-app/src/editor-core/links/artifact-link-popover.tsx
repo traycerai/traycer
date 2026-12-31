@@ -850,9 +850,8 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
       // Cmd/Ctrl+K and create-mode opens are not promoted-from-read edits, so
       // Escape dismisses rather than reverting to a read card.
       revertTriggerRef.current = null;
-      if (nextTarget.mode === "edit" && nextTarget.editing) {
-        focusEditUrlRef.current = true;
-      }
+      focusEditUrlRef.current =
+        nextTarget.mode === "create" || nextTarget.editing;
       setLiveTarget(nextTarget);
       setHref(nextTarget.href);
       setDisplayText(nextTarget.text);
@@ -1432,7 +1431,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
   useLayoutEffect(() => {
     if (
       readEditorOverlayAnchor(editor, (view) => view) !== null &&
-      (target?.mode === "create" || focusEditUrlRef.current)
+      focusEditUrlRef.current
     ) {
       focusEditUrlRef.current = false;
       urlInputRef.current?.focus();

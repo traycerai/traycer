@@ -18,6 +18,7 @@ import {
   type CanvasElementPlace,
   type CanvasElement,
   type CanvasElementLocator,
+  type CanvasElementName,
   type CanvasImageState,
   type CanvasMode,
   type CanvasPageActivity,
@@ -640,8 +641,8 @@ export class SandboxBridgeHost {
   }
 
   /**
-   * Hears what a commentable html page reports while the app has it in Edit;
-   * returns the way to stop listening.
+   * Hears what a commentable html page reports while the app has it in Edit, and
+   * a change of sight from any page; returns the way to stop listening.
    */
   onPageActivity(listener: (activity: CanvasPageActivity) => void): () => void {
     this.pageActivityListeners.add(listener);
@@ -744,6 +745,30 @@ export class SandboxBridgeHost {
     locator: CanvasElementLocator,
   ): Promise<CanvasElementPlace | null> {
     return this.canvasRequest("element-box", locator).then(parseElementPlace);
+  }
+
+  /**
+   * As `elementPlace`, and the page watches from then on whether any of the
+   * element is to be seen, and reports a change of that as `sight`. It does so of
+   * one element, the last asked for, until `stopWatchingSight`.
+   */
+  watchElementPlace(
+    name: CanvasElementName,
+  ): Promise<CanvasElementPlace | null> {
+    return this.canvasRequest("element-box", {
+      ...name,
+      watchesSight: true,
+    }).then(parseElementPlace);
+  }
+
+  /** Wants no answer, so it goes out also while the page owes every one it may. */
+  stopWatchingSight(): void {
+    if (!this.canvasEnabled()) return;
+    this.post({
+      jsonrpc: "2.0",
+      method: "traycer/canvas/stop-watching-sight",
+      params: { nonce: this.options.document.nonce },
+    });
   }
 
   revealElement(locator: CanvasElementLocator): Promise<boolean> {
@@ -920,7 +945,12 @@ export class SandboxBridgeHost {
    * parsing is not rate-limited.
    */
   private receivePageActivity(activity: CanvasPageActivity): void {
-    if (this.isCanvasBoard() || this.requestedMode !== "edit") return;
+    // A change of sight only has the app ask again, whatever page says so.
+    if (
+      activity.kind !== "sight" &&
+      (this.isCanvasBoard() || this.requestedMode !== "edit")
+    )
+      return;
     this.pendingPageActivity.set(activity.kind, activity);
     if (this.pageActivityFrame !== null) return;
     this.pageActivityFrame = window.requestAnimationFrame(() => {
@@ -1916,7 +1946,9 @@ function parseElementPlace(
 ): CanvasElementPlace | null {
   if (result === null) return null;
   if (result.box === null) return "not-there";
-  return result.drawn === true ? parseCanvasBox(result.box) : "not-drawn";
+  if (result.drawn !== true) return "not-drawn";
+  const box = parseCanvasBox(result.box);
+  return box === null ? null : { ...box, isCutOff: result.cutOff === true };
 }
 
 /** `deltaMode` 1 is lines and 2 is pages; a page is read as a few lines. */

@@ -761,6 +761,7 @@ describe("a chat's place before across copies and viewers", () => {
         table.applyUnlistedRows({
           read: [row({ revision: 4 })],
           kept: [],
+          streamed: [],
           ended: [],
         }),
     },
@@ -1312,6 +1313,7 @@ describe("an external link no list has confirmed yet", () => {
       table.applyUnlistedRows({
         read: [row({ ...thread, revision })],
         kept: [],
+        streamed: [],
         ended: [],
       });
     };

@@ -271,6 +271,16 @@ export function createCursorThrottle<T>(
     },
   };
 }
+
+/**
+ * Radix returns focus to the trigger on a timer after the menu unmounts.
+ * A press in between can already have given the keyboard to a playing board
+ * or another control. Let the trigger take it back only if it is free.
+ */
+export function preserveFocusOnCanvasMenuClose(event: Event): void {
+  if (document.activeElement !== document.body) event.preventDefault();
+}
+
 export function isCanvasTextInput(
   target: EventTarget | null,
   surface: HTMLElement,

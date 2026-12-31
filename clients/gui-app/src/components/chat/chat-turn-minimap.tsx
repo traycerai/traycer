@@ -3,6 +3,7 @@ import { useRouter, type RouterHistory } from "@tanstack/react-router";
 import {
   useCallback,
   useEffect,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -15,6 +16,7 @@ import {
   CHAT_TURN_MINIMAP_KEYBOARD_OWNER_ATTRIBUTE,
   chatTurnMinimapItems,
   createChatTurnMinimapItemsCache,
+  createChatTurnMinimapPicturePlacer,
   type MinimapActivity,
   type ChatTurnMinimapItem,
   resolveChatTurnMinimapCurrentIndex,
@@ -69,13 +71,20 @@ function sameTurn(left: CurrentTurn, right: CurrentTurn): boolean {
 export interface ChatTurnMinimapProps {
   readonly ref?: Ref<HTMLDivElement>;
   /** Every row of the chat, so the rail lists every turn. On the windowed
-   *  line this includes placeholder rows. The list holds a slice of these
-   *  starting at `listStartRef`. */
+   *  line this includes placeholder rows. The list holds a slice of these,
+   *  or of `picture`, starting at `listStartRef`. */
   readonly rows: ReadonlyArray<TranscriptListRow>;
+  /**
+   * The saved rows the list draws in place of `rows` while the index is
+   * replaced, else `null`. They can be only the few on screen, so they place
+   * the marker and never name the turns.
+   */
+  readonly picture: ReadonlyArray<TranscriptListRow> | null;
   readonly activity?: MinimapActivity;
   /**
-   * Where the list's rows start in `rows`. A turn outside the list's slice has
-   * no position in it, and a turn inside it is asked for by its list index.
+   * Where the list's rows start in `picture ?? rows`. A turn outside the
+   * list's slice has no position in it, and a turn inside it is asked for by
+   * its list index.
    */
   readonly listStartRef: RefObject<number>;
   /**
@@ -146,6 +155,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     listRef,
     listStartRef,
     rows,
+    picture,
     activity,
     onRailDrawsChange,
     onSelect,
@@ -211,18 +221,39 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     });
   }, [open, router]);
 
+  // Read through a ref: both arrays can be new per streaming token, and
+  // `refreshCurrent` must keep its identity across those.
+  const drawnRef = useRef({ rows, picture });
+  useInsertionEffect(() => {
+    drawnRef.current = { rows, picture };
+  }, [rows, picture]);
+  const [placeInPicture] = useState(createChatTurnMinimapPicturePlacer);
+
   const refreshCurrent = useCallback((): void => {
     const rawState = listRef.current?.getState();
     if (rawState === undefined) return;
     const listStart = listStartRef.current;
+    const drawn = drawnRef.current;
+    const place =
+      drawn.picture === null
+        ? null
+        : placeInPicture(drawn.rows, drawn.picture, {
+            start: listStart,
+            end: listStart + rawState.data.length,
+          });
     const listIndex = (rowIndex: number): number | null => {
-      const index = rowIndex - listStart;
+      const at = place === null ? rowIndex : place.pictureIndex(rowIndex);
+      if (at === null) return null;
+      const index = at - listStart;
       return index >= 0 && index < rawState.data.length ? index : null;
     };
     const next = resolveChatTurnMinimapCurrentIndex(
       {
         ...rawState,
-        sliceRange: { start: listStart, end: listStart + rawState.data.length },
+        sliceRange:
+          place === null
+            ? { start: listStart, end: listStart + rawState.data.length }
+            : place.sliceRange,
         positionAtIndex: (rowIndex) => {
           const index = listIndex(rowIndex);
           return index === null ? undefined : rawState.positionAtIndex(index);
@@ -251,6 +282,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
     items,
     listRef,
     listStartRef,
+    placeInPicture,
     topOffsetAdjustmentRef,
   ]);
 
@@ -381,7 +413,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
 
   useEffect(() => {
     const region = regionRef.current;
-    if (region === null || !visible) return;
+    if (region === null || !drawsTurns) return;
     const handleMouseEnter = (): void => {
       if (isInert) return;
       setCursorIndex(resolvedCurrentIndex);
@@ -414,7 +446,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
       region.removeEventListener("focusout", handleFocusOut);
       region.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isInert, resolvedCurrentIndex, visible]);
+  }, [drawsTurns, isInert, resolvedCurrentIndex]);
 
   const openAtCurrent = useCallback((): void => {
     if (isInert) return;

@@ -4,6 +4,7 @@ import type { SelectionIncompatibility } from "@traycer-clients/shared/host-sele
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HostEnsureFailureMessage } from "@/components/host/host-ensure-failure-message";
+import { HostUpdateStatusText } from "@/components/host/host-update-status-text";
 import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
 import {
   useOlderHostUpdate,
@@ -87,20 +88,22 @@ function UpdateControls(props: HostUpdateActionProps): ReactNode {
           )}
         </div>
       )}
-      <RemoteUpdateNotice update={update} />
-      {localStatus ? (
-        <p className="text-ui-sm text-muted-foreground" role="status">
-          {localStatus}
-        </p>
-      ) : null}
-      {update.failure === null ? null : (
-        <div role="alert">
-          <HostEnsureFailureMessage
-            message={update.failure.message}
-            code={update.failure.code}
-          />
-        </div>
-      )}
+      <HostUpdateStatusText>
+        <RemoteUpdateNotice update={update} />
+        {localStatus ? (
+          <p className="text-ui-sm text-muted-foreground" role="status">
+            {localStatus}
+          </p>
+        ) : null}
+        {update.failure === null ? null : (
+          <div role="alert">
+            <HostEnsureFailureMessage
+              message={update.failure.message}
+              code={update.failure.code}
+            />
+          </div>
+        )}
+      </HostUpdateStatusText>
     </div>
   );
 }

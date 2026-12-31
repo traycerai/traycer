@@ -1264,6 +1264,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 
   const beginPathInsertion = useCallback((): PathInsertionCommit | null => {
     if (editor === null || editor.isDestroyed) return null;
+    const generation = composerDraftGeneration(editor);
     let position = editor.state.selection.to;
     const onTransaction = ({
       transaction,
@@ -1282,7 +1283,8 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       if (settled) return false;
       settled = true;
       unsubscribeFromTransactions();
-      if (editor.isDestroyed) return false;
+      if (editor.isDestroyed || composerDraftGeneration(editor) !== generation)
+        return false;
       if (paths.length > 0) {
         focusBeforeDroppedEdit(editor);
         authorComposerCommand(editor, () =>

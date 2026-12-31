@@ -344,6 +344,7 @@ const EXPECTED_PUBLIC_SURFACE: readonly ExpectedSurfaceEntry[] = [
       { flags: "--json", mandatory: false },
       { flags: "--no-progress", mandatory: false },
       { flags: "--quiet", mandatory: false },
+      { flags: "--to <destination>", mandatory: false },
       { flags: "--yes", mandatory: false },
     ],
     args: [],

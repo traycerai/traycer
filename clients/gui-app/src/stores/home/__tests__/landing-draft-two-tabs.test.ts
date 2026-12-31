@@ -188,27 +188,30 @@ beforeEach(() => {
     if (found === undefined) throw new Error("an unknown storage");
     return found;
   };
-  vi.spyOn(Storage.prototype, "setItem").mockImplementation(
-    function (this: Storage, key, value) {
-      if (writer === 1 && beforeWrite !== null) {
-        const run = beforeWrite;
-        beforeWrite = null;
-        run();
-      }
-      const before = this.getItem(key);
-      real(this).write(key, value);
-      if (before !== value && this === window.localStorage)
-        events.push({ key, newValue: value, from: writer });
-    },
-  );
-  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(
-    function (this: Storage, key) {
-      const before = this.getItem(key);
-      real(this).remove(key);
-      if (before !== null && this === window.localStorage)
-        events.push({ key, newValue: null, from: writer });
-    },
-  );
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    if (writer === 1 && beforeWrite !== null) {
+      const run = beforeWrite;
+      beforeWrite = null;
+      run();
+    }
+    const before = this.getItem(key);
+    real(this).write(key, value);
+    if (before !== value && this === window.localStorage)
+      events.push({ key, newValue: value, from: writer });
+  });
+  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(function (
+    this: Storage,
+    key,
+  ) {
+    const before = this.getItem(key);
+    real(this).remove(key);
+    if (before !== null && this === window.localStorage)
+      events.push({ key, newValue: null, from: writer });
+  });
 });
 
 afterEach(() => {

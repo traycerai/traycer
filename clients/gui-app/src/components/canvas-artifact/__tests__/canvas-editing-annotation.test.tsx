@@ -30,7 +30,7 @@ import {
 } from "@/stores/epics/new-conversation-modal-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import type { CanvasBox, CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { CanvasEditingOverlay } from "../canvas-editing-overlay";
@@ -901,6 +901,30 @@ describe("the selection bar and its keyboard", () => {
     expect(literalAncestor).toHaveBeenCalledOnce();
     expect(picked).toHaveBeenCalledOnce();
     expect(useCanvasSelectionStore.getState().selection?.textRange).toBeNull();
+  });
+
+  it("selects nothing where Shift+Enter is answered after the board has gone off show", async () => {
+    const bridge = mountOverlay();
+    let answer: (element: CanvasElement) => void = () => undefined;
+    vi.spyOn(bridge, "literalAncestor").mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    fireEvent.keyDown(shield(), { key: "Enter", shiftKey: true });
+    // As with the canvas turned to another of its pages.
+    act(() => registry.setView(viewOfPage("second")));
+
+    await act(() => {
+      answer(SECTION);
+      return Promise.resolve();
+    });
+
+    expect(useCanvasSelectionStore.getState().selection?.element.tid).toBe(
+      LITERAL.element.tid,
+    );
   });
 
   it("clears the selection when the ancestor is the page body", async () => {

@@ -128,6 +128,12 @@ const EXPECTED_SILENT: ReadonlyArray<SilentExemption> = [
     why: "the watched host has signed in Codex and Claude Code only, so every other provider draws no reading to hide",
   },
   {
+    id: "message-buttons-position",
+    matches: (entry) =>
+      entry.id.startsWith("region-style:messageButtons:position:"),
+    why: "The sample transcript has no Focused view hover actions and the task window mounts a placeholder chat body.",
+  },
+  {
     id: "model-reasoning-control",
     matches: (entry) =>
       entry.id.startsWith("region-style:model:reasoningControl"),
@@ -618,6 +624,10 @@ const NO_DISPLAY_CONTROL: ReadonlyArray<{
   readonly region: string;
   readonly why: string;
 }> = [
+  {
+    region: "messageButtons",
+    why: "Only the position changes. The actions cannot be hidden or resized.",
+  },
   {
     region: "model",
     why: "the model picker always draws (it also owns the picker shortcut): it has a Style and a Reasoning control and no Shown or size (G6)",

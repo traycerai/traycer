@@ -1,3 +1,5 @@
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { useWindowMove } from "@/hooks/host/use-window-move";
 import {
   useCallback,
   useLayoutEffect,
@@ -899,10 +901,12 @@ export function DefaultHostReadyGate(props: {
     signedIn: shellAdmission.admitted,
     bypassed: pathname.startsWith(GATE_BYPASS_PATH_PREFIX),
   };
+  const duringMove = useMovingWindowOpen(readiness);
   const sandboxBootstrap = useHostlessSandboxBootstrap(readiness);
   const inWhatsNew = useWhatsNewStore((state) => state.drawn);
-  if (sandboxBootstrap || !gateBlocksApp(predicateInput)) {
-    const cover = inWhatsNew ? null : gateCoverReadiness(predicateInput);
+  if (duringMove || sandboxBootstrap || !gateBlocksApp(predicateInput)) {
+    const cover =
+      inWhatsNew || duringMove ? null : gateCoverReadiness(predicateInput);
     // Settings, or a sandbox the person can start, keeps the app open with no
     // computer to hold a call.
     const openWithoutHost = gateBlocksApp({
@@ -1415,4 +1419,19 @@ function useHostDirectoryEntries(
   );
   const getSnapshot = useCallback(() => entriesRef.current, []);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+function useMovingWindowOpen(readiness: SurfaceReadiness): boolean {
+  const effective = useDerivedEffectiveHostId();
+  const target = useSelectionAuthorityStore((state) => state.targetHostId);
+  const local = useReactiveLocalHostId();
+  const moving = useWindowMove(effective ?? target ?? local);
+  return (
+    moving &&
+    (readiness.kind === "mobile-no-host" ||
+      readiness.kind === "loading-host" ||
+      readiness.kind === "unavailable-host" ||
+      readiness.kind === "provisioning-host" ||
+      readiness.kind === "provisioning-error")
+  );
 }

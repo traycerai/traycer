@@ -79,7 +79,7 @@ jobs:
           - platform: win32-x64
             runner: windows-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -143,7 +143,7 @@ jobs:
     # The proof builds the fixture, then runs two in-job and eleven armed rows.
     timeout-minutes: 165
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -157,7 +157,7 @@ jobs:
               $checkedOut -cne $env:EXPECTED_RESTORATION_HEAD -or $env:GITHUB_SHA -cne $checkedOut) {
             throw 'The Windows restoration proof checkout did not match the requested commit.'
           }
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 127bd7455858c1784eaf3062dd3bd9285163535e
           path: restoration-legacy-source
@@ -295,9 +295,8 @@ jobs:
         include:
           - project: "@traycer/protocol"
             name: "test (@traycer/protocol)"
-            # Naming a reporter replaces vitest's defaults on CI, so the two it
-            # would have chosen stay named. The report is what the budget step
-            # below reads, and the target's `outputs` restore it on a cache hit.
+            # Keep Vitest's two default CI reporters when adding the JUnit
+            # reporter. The budget step below reads this run's JUnit file.
             test_args: "-- --reporter=default --reporter=github-actions --reporter=junit --outputFile.junit=test-results/junit.xml"
             cache_key: "@traycer/protocol"
           - project: "@traycer/html-source"
@@ -490,7 +489,7 @@ jobs:
             test_args: ""
             cache_key: "scripts"
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch the host-v1.1.5 tag the schema oracle regenerates from
         if: matrix.project == '@traycer/protocol'
         run: git fetch --depth=1 origin tag host-v1.1.5
@@ -624,16 +623,14 @@ jobs:
       - name: Test file budget (gui-app)
         if: matrix.project == 'traycer-clients-gui-app' && matrix.test_args != '-- --react-compiler'
         run: bun protocol/scripts/test-budget.ts --project clients/gui-app test-junit.xml
-      # `always()`, so a red shard can be compared with a green one. vitest
-      # writes the file when the run ends: a fork's death still leaves a report,
-      # a killed vitest parent leaves an empty file. A replay from the Nx cache
-      # leaves none, so a missing file is not an upload failure. Kept for the
-      # repository's retention, the same seven days as the job log.
       - name: Restore GitHub access after acquisition proof
         if: always() && inputs.blackhole_github
         shell: bash
         run: node scripts/ci-cold.cjs restore
 
+      # Upload reports from failed shards too so they can be compared with
+      # passing ones. Vitest can still write a report after a fork dies, but
+      # the job can fail before Vitest starts or finishes writing the file.
       - name: Upload the JUnit report
         if: always() && matrix.project == 'traycer-clients-gui-app'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -769,7 +766,7 @@ jobs:
       run: ${{ steps.filter.outputs.run }}
       identity: ${{ steps.filter.outputs.identity }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
@@ -882,7 +879,7 @@ jobs:
     # Keep the previous default allowance for cold and blackhole dispatches.
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 360 || 15 }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Authenticate the private tools mirror for the outage check
@@ -1034,7 +1031,7 @@ jobs:
     outputs:
       run: ${{ steps.filter.outputs.run }}
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
@@ -1192,7 +1189,7 @@ jobs:
       && needs.macos-packaging-changes.outputs.run == 'true'
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Authenticate the private tools mirror for the outage check
@@ -1234,18 +1231,19 @@ jobs:
         run: echo "version=$(node -p "require('electron/package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Cache the Electron downloads
         if: ${{ !inputs.cold }}
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Library/Caches/electron
           key: electron-${{ runner.os }}-${{ steps.electron.outputs.version }}
       - name: Restore the compiled renderer modules
         if: ${{ !inputs.cold }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .nx/react-compiler-cache
           key: Linux-nx-build-${{ hashFiles('bun.lock') }}-${{ github.sha }}
           restore-keys: |
             Linux-nx-build-${{ hashFiles('bun.lock') }}-
+            Linux-nx-build-
       # Every file the suite marks darwin-only, and the files that reach a
       # production branch macOS takes and Linux does not without forcing
       # `process.platform`: the shortcut, window and preload branches, and the

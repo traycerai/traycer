@@ -552,6 +552,28 @@ describe("canvas requests", () => {
     expect(canvasRequests(harness)).toHaveLength(32);
   });
 
+  it("tells a page to stop watching while it owes every answer it may", () => {
+    const harness = createHarness({ canvas: true, ready: true });
+    for (let index = 0; index < 32; index += 1) {
+      void harness.host.elementBox({ marker: index });
+    }
+
+    harness.host.stopWatchingSight();
+
+    expect(canvasRequests(harness).slice(32)).toEqual([
+      notification("traycer/canvas/stop-watching-sight", { nonce: NONCE }),
+    ]);
+    // A watch asked for once there is room reaches the page after the stop.
+    harness.host.receive(
+      respond(canvasRequests(harness)[0], { box: BOX, nonce: NONCE }),
+    );
+    void harness.host.watchElementPlace({ tid: "row" });
+    expect(canvasRequests(harness).slice(32)).toMatchObject([
+      { method: "traycer/canvas/stop-watching-sight" },
+      { method: "traycer/canvas/element-box" },
+    ]);
+  });
+
   it("settles every request in flight when the host is disposed", async () => {
     const harness = createHarness({ canvas: true, ready: true });
     const box = harness.host.elementBox({ marker: 1 });
@@ -1430,6 +1452,27 @@ describe("page activity from a commentable html page", () => {
     expect(heard[0]).toMatchObject({ kind: "hover", element: { marker: 2 } });
     expect(heard[1]).toEqual({ kind: "pick", x: 12, y: 34 });
     expect(heard[2]).toEqual({ kind: "layout" });
+  });
+
+  it.each([
+    {
+      page: "a canvas board",
+      make: () => createHarness({ canvas: true, ready: true }),
+    },
+    { page: "a page the app has for reading", make: () => commentable(true) },
+  ])("hears of a change of sight from $page, and of no layout", ({ make }) => {
+    const harness = make();
+    const heard = listen(harness);
+
+    harness.host.receive(
+      notification("traycer/canvas/sight", { nonce: NONCE }),
+    );
+    harness.host.receive(
+      notification("traycer/canvas/layout", { nonce: NONCE }),
+    );
+    vi.advanceTimersToNextFrame();
+
+    expect(heard).toEqual([{ kind: "sight" }]);
   });
 
   it("drops a board's reports even after the app asked it to edit", () => {

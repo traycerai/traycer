@@ -100,9 +100,6 @@ vi.mock("@/providers/team-removal-tile-closer", () => ({
 vi.mock("@/components/layout/voice/call-outcome-notice", () => ({
   CallOutcomeNotice: () => null,
 }));
-vi.mock("@/providers/claimed-computer-notifier", () => ({
-  ClaimedComputerNotifier: () => null,
-}));
 vi.mock("@/components/layout/dialogs/window-host-modal-host", () => ({
   WindowHostModalHost: () => null,
 }));
