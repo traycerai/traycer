@@ -501,7 +501,11 @@ async function startSupervisorWorker(
   `;
   const child = spawn("bun", ["-e", source], {
     cwd: process.cwd(),
-    env: { ...process.env, HOME: home, USERPROFILE: home },
+    env: {
+      ...process.env,
+      HOME: home, // home-use HOME child host lifecycle subprocess
+      USERPROFILE: home, // home-use USERPROFILE child host lifecycle subprocess
+    },
     stdio: ["pipe", "pipe", "inherit"],
   });
   const lines = readWorkerReplies(child.stdout);

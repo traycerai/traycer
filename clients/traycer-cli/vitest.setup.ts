@@ -1,5 +1,6 @@
+import { useHome } from "../../scripts/test-home";
 import { mkdtempSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir read worker isolation checks
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach } from "vitest";
 
@@ -14,24 +15,18 @@ import { afterAll, afterEach, beforeEach } from "vitest";
 // Several did (`ensure`, `host-install`, `provision*`). Per-suite `node:os`
 // mocks cannot be trusted to cover it: replacing one `store/paths` export
 // leaves every helper that calls the module's own `hostHomeDir` on the real
-// home. `os.homedir()` answers from HOME (USERPROFILE on Windows) on every
-// call, so setting both here redirects every module, mocked or not; a
-// suite's own per-test isolation nests inside this one.
-//
-// Per test file, not per worker: setup files run before each file, and a
-// worker's environment carries over between them, so the ORIGINAL home is
-// kept in the environment on the first pass and never re-read from HOME.
+// home. The suite's per-test isolation nests inside the verified file home.
 // Keep the first home across file/module resets without trusting an inherited
 // environment marker or exposing it to children and assertion diffs.
 const originalHomeKey = Symbol.for("traycer.vitest.originalHome");
 const previousHome: unknown = Reflect.get(process, originalHomeKey);
 const originalHome =
-  typeof previousHome === "string" ? previousHome : homedir();
+  typeof previousHome === "string" ? previousHome : homedir(); // home-use homedir read initial worker home
 Reflect.set(process, originalHomeKey, originalHome);
 const testHome = mkdtempSync(join(tmpdir(), "traycer-cli-test-home-"));
-process.env.HOME = testHome;
-process.env.USERPROFILE = testHome;
-if (homedir() !== testHome || homedir() === originalHome) {
+useHome(testHome);
+const redirectedHome = homedir(); // home-use homedir read verify file sandbox
+if (redirectedHome !== testHome || redirectedHome === originalHome) {
   throw new Error(
     "vitest.setup: os.homedir() does not resolve to this file's temp home - refusing to run a suite against the developer's home",
   );
@@ -40,7 +35,8 @@ if (homedir() !== testHome || homedir() === originalHome) {
 afterEach(() => {
   // A test that restores a HOME it captured before this file ran would put
   // the rest of the file back on the developer's home.
-  if (homedir() === originalHome) {
+  const currentHome = homedir(); // home-use homedir read detect leaked restoration
+  if (currentHome === originalHome) {
     throw new Error(
       "vitest.setup: a test put os.homedir() back on the developer's home",
     );

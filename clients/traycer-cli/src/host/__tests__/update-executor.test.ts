@@ -31,6 +31,12 @@ import {
 import { commitExecutorAttemptMutation } from "@traycer-clients/shared/host-update/contender";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // The CLI's rollout fence (`decideUpdateExecutorCohort`) is intentionally
 // static release policy with NO shipped enable seam (see
 // `update-executor-cohort.test.ts`). To exercise the real

@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import {
   existsSync,
   mkdirSync,
@@ -188,8 +189,7 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 function fakeCtx(): CommandContext {
   return {
@@ -226,8 +226,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
       join(tmpdir(), "traycer-cli-finalize-upgrade-test-"),
     );
 
-    process.env.HOME = osHome.current;
-    process.env.USERPROFILE = osHome.current;
+    restoreHome = useHome(osHome.current);
     // `store/paths` captures `homedir()` once at module load - drop the
     // module cache so each test's dynamic import sees its own tmp HOME.
     vi.resetModules();
@@ -247,16 +246,7 @@ describe("cliFinalizeUpgradeCommand / runFinalizeUpgradeSwap", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(osHome.current, { recursive: true, force: true });
   });
 

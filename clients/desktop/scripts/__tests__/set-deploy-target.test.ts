@@ -1031,7 +1031,7 @@ describe.skipIf(process.platform === "win32")(
             env: {
               ...process.env,
               ...env,
-              HOME: home,
+              HOME: home, // home-use HOME child deploy target script
               BUN_OPTIONS: `--preload ${shim}`,
             },
           },

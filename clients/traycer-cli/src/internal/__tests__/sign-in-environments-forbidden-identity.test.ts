@@ -12,6 +12,12 @@ import {
 import { readSignInEnvironments } from "../sign-in-environments";
 import { nextCasePerson } from "./case-person-test-support";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 /**
  * The concurrent-refresh suite stubs `validateAuthTokenIdentityAccessOnly` and
  * returns a kind, so it cannot make a 403 a real HTTP status. This file leaves

@@ -1586,6 +1586,9 @@ describe("<SharingPanel /> My agents", () => {
     };
 
     fireEvent.click(screen.getByTestId("epic-sharing-my-agents-switch"));
+    expect(
+      screen.getByTestId("epic-sharing-my-agents-confirm").textContent,
+    ).toContain("1 of your agents");
     refresh(false);
     expect(share().hasAttribute("disabled")).toBe(true);
     fireEvent.click(share());

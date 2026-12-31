@@ -30,6 +30,12 @@ import {
 import { serviceLabelFor } from "../../label";
 import { withServiceInstallReport } from "../../registration-repair";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // R3 §D: `installService`/`refreshWindowsServiceDefinition` now stage the
 // task XML through `create.exec`'s new (read -> stage -> confirm-read ->
 // verb) TOCTOU loop rather than a single read used for the whole plan. These

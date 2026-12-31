@@ -26,6 +26,7 @@ const bakedConfig = {
 } satisfies TraycerMobileBakedConfig;
 
 export default defineConfig({
+  root: import.meta.dirname,
   plugins: [vitestRunTemp()],
   define: {
     __TRAYCER_MOBILE_CONFIG__: JSON.stringify(bakedConfig),

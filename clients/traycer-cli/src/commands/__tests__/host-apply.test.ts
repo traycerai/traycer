@@ -2,6 +2,12 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApplyHostOutcome } from "../../installer/apply";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `host apply`'s success contract: exit 0 means the staged bytes COMMITTED,
 // not that the host is running them. `activation` reports what happened to
 // the service afterwards, without ever claiming health - see the naming note

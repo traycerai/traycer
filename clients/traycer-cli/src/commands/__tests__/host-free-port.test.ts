@@ -1,4 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
 // Type-only, so it is erased before `vi.hoisted` runs. Annotating the fixture
 // with the PRODUCER's contract rather than a hand-copied structural twin is
 // what makes this mock fail to compile - instead of silently going stale -

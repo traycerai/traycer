@@ -16,6 +16,12 @@ import {
   vi,
 } from "vitest";
 import { extractExecStartTokens } from "@traycer-clients/shared/host-lifecycle";
+
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
 const cooperativeShutdown = vi.hoisted(() => vi.fn());
 const strictCooperativeShutdown = vi.hoisted(() => vi.fn());
 vi.mock("../desktop-agent-shutdown", () => ({

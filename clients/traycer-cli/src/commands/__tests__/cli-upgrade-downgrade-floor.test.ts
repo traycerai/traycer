@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -176,8 +177,7 @@ vi.mock("node:os", async (importOriginal) => {
 
 import type { CommandContext } from "../../runner/runner";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const LIVE_BYTES = "original-live-bytes";
 
 function fakeCtx(): CommandContext {
@@ -401,8 +401,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
       join(tmpdir(), "traycer-cli-upgrade-floor-test-"),
     );
 
-    process.env.HOME = osHome.current;
-    process.env.USERPROFILE = osHome.current;
+    restoreHome = useHome(osHome.current);
     vi.resetModules();
     mocks.versionsManifest = null;
     mocks.pinnedKey = null;
@@ -420,16 +419,7 @@ describe("buildCliUpgradeCommand downgrade floor", () => {
   });
 
   afterEach(() => {
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(osHome.current, { recursive: true, force: true });
     vi.restoreAllMocks();
   });
