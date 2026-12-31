@@ -1,6 +1,15 @@
 import { act } from "@testing-library/react";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
+/** The open task's connection, as its store reports it. */
+export function setConnection(epicId: string, status: "open" | "closed"): void {
+  const handle = __getOpenEpicRegistryForTests().peek(epicId);
+  if (handle === null) throw new Error(`${epicId} is not warm`);
+  act(() => {
+    handle.store.setState({ connectionStatus: status });
+  });
+}
+
 /** The open task's data update finishes with `ownerUserId`'s `chatIds` set aside. */
 export function setAsideChats(
   epicId: string,

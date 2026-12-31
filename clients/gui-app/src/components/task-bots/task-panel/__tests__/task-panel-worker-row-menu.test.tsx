@@ -35,7 +35,7 @@ import {
   worker,
 } from "./task-panel-bots-list-test-fixture";
 import { setCloudChats } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
-import { setAsideChats } from "./set-aside-chats";
+import { setAsideChats, setConnection } from "./open-task-state";
 import { SET_CLOUD_CHAT_VISIBILITY_METHOD } from "@/hooks/epic/use-chat-sharing-support";
 import { takeComposerMention } from "@/lib/composer/composer-mention-request";
 
@@ -469,6 +469,23 @@ describe("a worker row's menu", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("stop-children-dialog")).toBeNull(),
     );
+    expect(sends.stop).not.toHaveBeenCalled();
+  });
+
+  it("drops the question about workers underneath when the task's connection closes", async () => {
+    mountWorkers([...SEED, worker("w5", "w1", 700)]);
+    setWorking(["w1", "w5"]);
+    await openMenu("more", "w1");
+    await userEvent.setup().click(entry("Stop"));
+    await screen.findByTestId("stop-children-dialog");
+
+    setConnection(EPIC_ID, "closed");
+    await waitFor(() =>
+      expect(screen.queryByTestId("stop-children-dialog")).toBeNull(),
+    );
+    setConnection(EPIC_ID, "open");
+
+    expect(screen.queryByTestId("stop-children-dialog")).toBeNull();
     expect(sends.stop).not.toHaveBeenCalled();
   });
 

@@ -77,7 +77,7 @@ import {
   requestPrimaryFocus,
   resetPrimaryFocusCoordinatorForTests,
 } from "@/lib/focus/primary-focus-coordinator";
-import { setAsideChats } from "./set-aside-chats";
+import { setAsideChats, setConnection } from "./open-task-state";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { TaskPanelScrollerContext } from "../task-rail-context";
@@ -352,14 +352,6 @@ function setRole(role: "owner" | null): void {
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   act(() => {
     handle.store.setState({ permissionRole: role });
-  });
-}
-
-function setConnection(status: "open" | "closed"): void {
-  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-  act(() => {
-    handle.store.setState({ connectionStatus: status });
   });
 }
 
@@ -1469,7 +1461,7 @@ describe("an archived bot's menu", () => {
   it("shows Unarchive disabled while the task has no connection", async () => {
     showArchived(true);
     renderTab("bots", false);
-    setConnection("closed");
+    setConnection(EPIC_ID, "closed");
     await openMore(OLD_BOT);
 
     const unarchive = await screen.findByRole("menuitem", {
@@ -1717,7 +1709,7 @@ describe("an open delete confirmation in the bots tab", () => {
   it("closes when the connection closes, and sends no delete", async () => {
     await openConfirmation();
 
-    setConnection("closed");
+    setConnection(EPIC_ID, "closed");
 
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
