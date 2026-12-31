@@ -275,7 +275,8 @@ async function desktopAuthority(
       detach();
     },
     selectionSnapshot: undefined as
-      undefined | (() => SelectionAuthoritySnapshot),
+      | undefined
+      | (() => SelectionAuthoritySnapshot),
   };
   const ipc: { selectionSnapshot?: () => SelectionAuthoritySnapshot } = bridge;
   registerSelectionAuthorityIpc(

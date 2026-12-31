@@ -1501,7 +1501,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   // the local projection with its own batch, without changing the IPC event.
   private publishedLocal: HostLeaseSnapshot | undefined;
   private deliveredLeases:
-    SelectionRevisioned<readonly HostLeaseSnapshot[]> | undefined;
+    | SelectionRevisioned<readonly HostLeaseSnapshot[]>
+    | undefined;
 
   get emittedLocalLease() {
     return this.publishedLocal;

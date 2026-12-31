@@ -53,6 +53,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { fileDiffLoadFullIdentity } from "./git-diff-tile-shared";
 
 interface GitDiffHydration {
+  readonly ignoreWhitespace: boolean;
   readonly oldFile: FileContents | null;
   readonly newFile: FileContents;
   readonly comparisonIdentity: string;
@@ -121,6 +122,7 @@ export interface EditableDiffFiles {
 
 /** The `editSession` prop shape `DiffContentPrimitive`/`FileDiffContent` expect. */
 export interface GitDiffEditSession {
+  readonly ignoreWhitespace: boolean;
   readonly editorOptions: DiffEditorOptions;
   readonly oldFile: FileContents | null;
   readonly newFile: FileContents;
@@ -153,6 +155,7 @@ export interface GitDiffEditingModel {
 }
 
 interface UseGitDiffEditingArgs {
+  readonly ignoreWhitespace?: boolean;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string;
   readonly runningDir: string;
@@ -292,6 +295,7 @@ export function useGitDiffEditing(
       }
       const cacheKey = fileEditIdentityKey(identity);
       setHydration({
+        ignoreWhitespace: args.ignoreWhitespace === true,
         oldFile:
           contents.oldFile === null
             ? null
@@ -306,6 +310,7 @@ export function useGitDiffEditing(
     [
       args.currentComparisonIdentity,
       args.currentDiff,
+      args.ignoreWhitespace,
       args.file.stage,
       canOfferEdit,
       contentsQuery,
@@ -529,7 +534,7 @@ export function useGitDiffEditing(
 
   const gitDiffEditSession = computeGitDiffEditSession(
     active,
-    hydration !== null,
+    hydration,
     editableFiles,
     editAdapter.editorOptions,
   );
@@ -799,6 +804,7 @@ export function useEditableGitDiffSurface(args: {
     enabled: args.queryEnabled,
   });
   const editing = useGitDiffEditing({
+    ignoreWhitespace: args.ignoreWhitespace,
     client: args.client,
     hostId: args.hostId,
     runningDir: args.runningDir,
@@ -864,12 +870,13 @@ export function isGitDiffInteractionEnabled(args: {
 
 function computeGitDiffEditSession(
   active: boolean,
-  hydrated: boolean,
+  hydration: GitDiffHydration | null,
   editableFiles: EditableDiffFiles | null,
   editorOptions: DiffEditorOptions,
 ): GitDiffEditSession | undefined {
-  if (!active || !hydrated || editableFiles === null) return undefined;
+  if (!active || hydration === null || editableFiles === null) return undefined;
   return {
+    ignoreWhitespace: hydration.ignoreWhitespace,
     editorOptions,
     oldFile: editableFiles.oldFile,
     newFile: editableFiles.newFile,
