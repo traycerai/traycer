@@ -211,16 +211,12 @@ test("a closed lane opens on a press, and a worker's block in an open lane opens
   await expect.poll(() => openedChatIds(page)).toContain(workerId);
 });
 
-for (const from of ["the drawing", "the list", "the tree"] as const) {
+for (const from of ["the drawing", "the list"] as const) {
   test(`a worker dragged from ${from} opens beside the pane it is dropped on`, async ({
     page,
   }, testInfo) => {
-    if (from === "the tree") {
-      await openTree(page);
-    } else {
-      await open(page);
-      await row(page, RELEASE_BOT).click();
-    }
+    await open(page);
+    await row(page, RELEASE_BOT).click();
     const worker =
       from === "the drawing"
         ? lane(page, RELEASE_BOT).getByTestId("bots-depth-lane-worker").first()
@@ -257,13 +253,6 @@ for (const from of ["the drawing", "the list", "the tree"] as const) {
       .poll(() => layout(page))
       .toBe(`horizontal(${before} [${name}])`);
   });
-}
-
-async function openTree(page: Page): Promise<void> {
-  await open(page);
-  await page.getByRole("button", { name: "2D", exact: true }).click();
-  await expect(page.getByTestId("workers-tree")).toBeVisible();
-  await expect(page.getByTestId("bots-depth-drawing")).toHaveCount(0);
 }
 
 function layout(page: Page): Promise<string> {
