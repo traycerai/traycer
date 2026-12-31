@@ -1,6 +1,5 @@
 import { APP_DATA_PERSON_KEY } from "@traycer-clients/shared/auth/web-session/app-data-person";
 import { removeWebConnectorAttempts } from "@traycer-clients/shared/auth/web-session/connector-attempts";
-import { emptyEndedSlot } from "@traycer-clients/shared/auth/web-session/slot";
 import { shownAlertsKey } from "@traycer-clients/shared/notifications/shown-alerts";
 import type { ITokenStore } from "@traycer-clients/shared/platform/runner-host";
 import { clearTranscriptImageBytesFor } from "@/lib/attachments/transcript-image-bytes-store";
@@ -192,10 +191,9 @@ export async function cleanUpAfterSignOut(
       localStorage.getItem(APP_DATA_PERSON_KEY),
     ].filter((userId) => userId !== null),
   );
-  const cleanUp = Promise.all([
-    emptyEndedSlot(),
-    ...[...people].map((userId) => removeAppDataAndNoteOf(userId, tokenStore)),
-  ]).catch(reportFailure);
+  const cleanUp = Promise.all(
+    [...people].map((userId) => removeAppDataAndNoteOf(userId, tokenStore)),
+  ).catch(reportFailure);
   await Promise.race([
     cleanUp,
     new Promise((resolve) => setTimeout(resolve, LONGEST_WAIT_MS)),

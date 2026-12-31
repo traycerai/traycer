@@ -1,6 +1,5 @@
 // The browser globals the stored sign-in needs, for a node test: storage, a
 // window that hears `storage` events, and Web Locks.
-import { AsyncLocalStorage } from "node:async_hooks";
 import { vi } from "vitest";
 
 class MemoryStorage {
@@ -23,9 +22,6 @@ class MemoryStorage {
   get length(): number {
     return this.values.size;
   }
-  entries(): Map<string, string> {
-    return new Map(this.values);
-  }
 }
 
 export function serializedSignIn(userId: string | null): string {
@@ -41,89 +37,6 @@ export function serializedSignIn(userId: string | null): string {
             user: { id: userId, email: "a@b.invalid", name: "A" },
             rotationCode: null,
           },
-  });
-}
-
-/**
- * One tab with its own view of `localStorage`, as in a browser with a process
- * for each tab: its own writes show at once, those of other tabs only while it
- * is not `behind`. What it writes lands in the shared storage at once, on top of
- * whatever is there. Code belongs to the tab whose `run` started it.
- */
-export class Tab {
-  private seen: Map<string, string> | null = null;
-  readonly window = Object.assign(new EventTarget(), { location: { reload } });
-  /** Throws for a write that this browser refuses. */
-  refuse: (key: string, value: string) => void = () => undefined;
-  /** A closed tab is granted nothing it still waits for. */
-  isClosed = false;
-
-  run<T>(code: () => T): T {
-    return runningTab.run(this, code);
-  }
-
-  /** From now on other tabs' writes do not show, until `catchUp`. */
-  fallBehind(): void {
-    this.seen = local.entries();
-  }
-
-  /** Other tabs' writes arrive, with their `storage` events. */
-  catchUp(): void {
-    const before = this.seen ?? local.entries();
-    this.seen = null;
-    const now = local.entries();
-    this.run(() => {
-      for (const key of new Set([...before.keys(), ...now.keys()])) {
-        if (before.get(key) === now.get(key)) continue;
-        this.window.dispatchEvent(Object.assign(new Event("storage"), { key }));
-      }
-    });
-  }
-
-  private get view(): Map<string, string> {
-    return this.seen ?? local.entries();
-  }
-  getItem(key: string): string | null {
-    return this.view.get(key) ?? null;
-  }
-  setItem(key: string, value: string): void {
-    this.refuse(key, value);
-    this.seen?.set(key, value);
-    local.setItem(key, value);
-  }
-  removeItem(key: string): void {
-    this.seen?.delete(key);
-    local.removeItem(key);
-  }
-  key(index: number): string | null {
-    return [...this.view.keys()][index] ?? null;
-  }
-  get length(): number {
-    return this.view.size;
-  }
-}
-
-const runningTab = new AsyncLocalStorage<Tab>();
-
-/** After `installWebPage`: gives each `Tab` its own storage view and window. */
-export function installTabs(): void {
-  const page = new Tab();
-  const current = (): Tab => runningTab.getStore() ?? page;
-  vi.stubGlobal("localStorage", {
-    getItem: (key: string) => current().getItem(key),
-    setItem: (key: string, value: string) => current().setItem(key, value),
-    removeItem: (key: string) => current().removeItem(key),
-    key: (index: number) => current().key(index),
-    get length() {
-      return current().length;
-    },
-  });
-  vi.stubGlobal("window", {
-    addEventListener: (type: string, heard: EventListener) =>
-      current().window.addEventListener(type, heard),
-    removeEventListener: (type: string, heard: EventListener) =>
-      current().window.removeEventListener(type, heard),
-    location: { reload },
   });
 }
 
@@ -144,12 +57,11 @@ export function installWebLocks(): void {
     configurable: true,
     value: {
       request(name: string, callback: () => Promise<unknown>) {
-        const tab = runningTab.getStore();
         const waiting = { name };
         pending.push(waiting);
         const held = (tails.get(name) ?? Promise.resolve()).then(() => {
           pending.splice(pending.indexOf(waiting), 1);
-          return tab?.isClosed === true ? undefined : callback();
+          return callback();
         });
         tails.set(
           name,

@@ -300,7 +300,6 @@ function open(store: WebTokenStore) {
 beforeEach(() => {
   left.mockClear();
   localStorage.clear();
-  indexedDB.deleteDatabase("traycer-browser-key");
   sessionStorage.clear();
   useAuthStore.setState(useAuthStore.getInitialState());
   // As the website starts: it is the web app, with its own sign-in page.
@@ -456,15 +455,12 @@ describe("a stored sign-in that cannot be checked", () => {
 
   it.each([
     {
-      write: "a new sign-in of the same person",
+      write: "a renewal",
       start: (other: WebTokenStore) =>
-        other.signIn(
-          { token: "token-2", refreshToken: "token-2-refresh" },
-          { id: USER.user.id, email: "", name: "" },
-        ),
+        other.rotate({ userId: USER.user.id, token: "token-1" }),
     },
     {
-      write: "another person's sign-in",
+      write: "a new sign-in",
       start: (other: WebTokenStore) =>
         other.signIn(
           { token: "token-2", refreshToken: "token-2-refresh" },
@@ -489,11 +485,27 @@ describe("a stored sign-in that cannot be checked", () => {
         SLOW,
       );
 
+      // The other tab holds the lock; the renewal waits for this answer.
+      let answer: (response: Response) => void = () => undefined;
+      const answered = new Promise<Response>((resolve) => {
+        answer = resolve;
+      });
+      authn = (url) =>
+        url.endsWith("/auth/refresh") ? answered : unreachable(url);
       const caughtUp = readsTrailTheWriteOf("token-2");
       const saving = start(new WebTokenStore(AUTHN));
       vi.spyOn(window, "confirm").mockReturnValue(true);
       fireEvent.click(button);
       await vi.waitFor(() => expect(deletion).toHaveBeenCalled(), SLOW);
+      answer(
+        new Response(
+          JSON.stringify({
+            token: "token-2",
+            refreshToken: "token-2-refresh",
+          }),
+          { headers: { "content-type": "application/json" } },
+        ),
+      );
       await saving;
       await deletion.mock.results[0].value;
       await caughtUp;
@@ -1131,32 +1143,6 @@ describe("a sign-out while a renewal is under way", () => {
     expect(await new WebTokenStore(AUTHN).get()).toBeNull();
     expect(revoked).toHaveLength(1);
     await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), SLOW);
-  }, 40_000);
-
-  it("adopts a new sign-in that another tab stores while it signs out", async () => {
-    const token = tokenEndingIn(9_000);
-    await openWithHeldRefresh(token);
-    const service = mountedAuth();
-    const next = unsignedJwt({
-      exp: Math.floor(Date.now() / 1000) + 9_000,
-      familyId: "family-b",
-    });
-    const signIn = new WebTokenStore(AUTHN).signIn(
-      { token: next, refreshToken: "refresh-b" },
-      { id: USER.user.id, email: "", name: "" },
-    );
-
-    expect(await service.prepareSignOut()()).toBe(true);
-    await signIn;
-
-    await vi.waitFor(
-      () =>
-        expect(service.getRequestContextProvider().current()).not.toBeNull(),
-      SLOW,
-    );
-    expect((await new WebTokenStore(AUTHN).get())?.token).toBe(next);
-    expect(useAuthStore.getState().status).toBe("signed-in");
-    expect(left).not.toHaveBeenCalled();
   }, 40_000);
 
   it("ends the tab that is renewing before its renewal is answered", async () => {

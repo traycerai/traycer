@@ -12,8 +12,6 @@ import { isRecord } from "../refresh-request";
 const DATABASE = "traycer-browser-key";
 const STORE = "keys";
 const KEY_ID = "sign-in";
-const SLOT_OWNER_ID = "slot-owner";
-const SLOT_OWNER_WAIT_MS = 1_000;
 
 /** The browser does not keep the key. The message is shown to the person. */
 export class BrowserKeyUnavailableError extends Error {
@@ -69,58 +67,6 @@ export async function ensureBrowserKey(): Promise<CryptoKeyPair> {
 export async function newSignInVersion(): Promise<1 | 2> {
   const key = await readBrowserKey().catch(() => null);
   return key === null ? 1 : 2;
-}
-
-/** Which sign-in the shared slot belongs to, and since when (epoch ms). */
-export interface SlotOwner {
-  /** Its session family. `null`: nobody is signed in. */
-  readonly family: string | null;
-  readonly at: number;
-}
-
-/**
- * Kept here because this database is ordered: once a write is committed, every
- * tab reads it, which `localStorage` does not promise. `null` when nothing is
- * noted, or the browser gives no answer.
- */
-export function readSlotOwner(): Promise<SlotOwner | null> {
-  return inTime(
-    inStore<SlotOwner | null>("readonly", (store, done) => {
-      const read = store.get(SLOT_OWNER_ID);
-      read.onsuccess = () =>
-        done(isSlotOwner(read.result) ? read.result : null);
-    }),
-  );
-}
-
-export async function writeSlotOwner(owner: SlotOwner): Promise<void> {
-  await inTime(
-    inStore<null>("readwrite", (store, done) => {
-      store.put(owner, SLOT_OWNER_ID);
-      done(null);
-    }),
-  );
-}
-
-/** The slot's lock is held meanwhile: no answer must not hold every tab up. */
-async function inTime<T>(answer: Promise<T>): Promise<T | null> {
-  const late = Promise.withResolvers<null>();
-  const timer = setTimeout(() => late.resolve(null), SLOT_OWNER_WAIT_MS);
-  try {
-    return await Promise.race([answer, late.promise]);
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function isSlotOwner(value: unknown): value is SlotOwner {
-  return (
-    isRecord(value) &&
-    (value.family === null || typeof value.family === "string") &&
-    typeof value.at === "number"
-  );
 }
 
 /**

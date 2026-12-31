@@ -4,7 +4,7 @@ import type { WebSession } from "./record";
 import {
   isEndedByPerson,
   readWebSessionRecord,
-  subscribeFamilyEnd,
+  subscribeWebSession,
   withWebSessionRecord,
 } from "./slot";
 
@@ -22,8 +22,8 @@ export type WebSessionRotation =
  * two tabs never spend one refresh token. The retry code is saved before the
  * request and cleared only with the new pair, so an attempt whose answer was
  * lost, even with its whole tab, is sent again as the same attempt. Back off
- * between attempts outside this call: a sign-out must not wait for one. A
- * sign-out also ends an attempt under way, so it does not wait for that either.
+ * between attempts outside this call: a sign-out must not wait for one. Another
+ * tab's sign-out ends an attempt under way, so it does not wait for that either.
  */
 export function rotateWebSessionOnce(args: {
   readonly authnBaseUrl: string;
@@ -41,7 +41,7 @@ export function rotateWebSessionOnce(args: {
         publish({ ...record, session: { ...session, rotationCode } });
       }
       const signedOut = new AbortController();
-      const stopListening = subscribeFamilyEnd(() => {
+      const stopListening = subscribeWebSession(() => {
         if (isEndedByPerson(session)) signedOut.abort();
       });
       const answer = await requestAuthRefresh({
