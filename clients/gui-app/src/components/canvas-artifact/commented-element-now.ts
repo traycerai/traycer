@@ -1,5 +1,8 @@
 import { frameCommentScreenRect } from "@/lib/comments/frame-comment-anchor";
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import type {
+  CanvasBox,
+  CanvasPlaceInPicture,
+} from "@/lib/sandbox/canvas-bridge";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 import type { CanvasAnnotationCapture } from "./canvas-annotation-send";
 import { frameLocator } from "./canvas-element-locator";
@@ -10,12 +13,8 @@ import {
 } from "./canvas-selection-geometry";
 import { commentedOnPage } from "./commented-in-page";
 
-export interface CommentedElementNow {
+export interface CommentedElementNow extends CanvasPlaceInPicture {
   readonly frame: HTMLIFrameElement;
-  readonly whole: CanvasBox;
-  /** The part of it that shows in its page. */
-  readonly shown: CanvasBox;
-  readonly isClipped: boolean;
   /** Whether the page that said so is still the one that the window shows. */
   readonly isOnShow: () => boolean;
 }
@@ -62,12 +61,31 @@ export async function commentedElementNow(
     );
   };
   const place = await bridge.placeInNextPicture(locator);
-  if (place === null || !isOnShow()) return null;
-  const { box, view, isClipped } = place;
+  return place !== null && isOnShow() ? { ...place, frame, isOnShow } : null;
+}
+
+/**
+ * Whether enough of the element is in a photograph of `rect`: a whole pixel, as
+ * any two hold one, or all of it if it is thinner. Under a clip it takes all,
+ * as what that leaves of a part is not known.
+ */
+function isInPicture(
+  { frame, box, shown, isClipped }: CommentedElementNow,
+  rect: CanvasBox,
+): boolean {
+  const whole = frameCommentScreenRect(frame, box);
   // One of no size counts as a pixel, as it does for the rectangle.
-  const whole = { ...box, width: box.width || 1, height: box.height || 1 };
-  const shown = clipCanvasBox(whole, view);
-  return shown && { frame, whole, shown, isClipped, isOnShow };
+  const counted = { width: shown.width || 1, height: shown.height || 1 };
+  const part = clipCanvasBox(
+    frameCommentScreenRect(frame, { ...shown, ...counted }),
+    rect,
+  );
+  const enough = (size: number) => (isClipped ? size : Math.min(size, 2)) - 0.1;
+  return (
+    part !== null &&
+    part.width >= enough(whole.width) &&
+    part.height >= enough(whole.height)
+  );
 }
 
 /** How the element that a comment is on is photographed. */
@@ -81,15 +99,7 @@ export function commentedElementCapture(
       now = await commentedElementNow(registry, draft);
       if (now === null) return null;
       const rect = canvasSelectionCaptureRect(now.frame, now.shown);
-      if (rect === null || !now.isClipped) return rect;
-      // What a clip leaves of a part is not known, so it takes all of the element.
-      const whole = frameCommentScreenRect(now.frame, now.whole);
-      const shown = frameCommentScreenRect(now.frame, now.shown);
-      const part = clipCanvasBox(shown, rect);
-      return part !== null &&
-        Math.max(whole.width - part.width, whole.height - part.height) < 0.5
-        ? rect
-        : null;
+      return rect !== null && isInPicture(now, rect) ? rect : null;
     },
     isStillOnShow: () => now?.isOnShow() === true,
   };

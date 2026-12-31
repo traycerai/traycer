@@ -795,45 +795,52 @@ export function canvasBootstrap(
       cutOff: watched?.isCutOff === true,
     };
   };
-  // `placeOf`, with the area that the lists around the element and the page's own
-  // edge leave it to show in. The browser says so with the next picture it draws,
-  // so a page that is not drawn gives no answer.
-  const placeInNextPicture = async (params: Record<string, unknown>) => {
-    const element = locate(params);
-    let isClipped = false;
-    for (let clip = element; clip !== null; clip = clip.parentElement)
-      isClipped ||= getComputedStyle(clip).clipPath !== "none";
-    // One without an area to look at goes by the nearest around it that has one,
-    // and what lies in a drawing that clips goes by the drawing.
-    let looked: Element | null = null;
-    let around = element;
-    while (around !== null && looked === null) {
-      const { width, height } = rectOf(around);
-      if (hasOwnBox(around) && width > 0 && height > 0)
-        looked = sightBoxOf(around) ?? around;
-      around = around.parentElement;
-    }
-    const view =
-      looked === null
-        ? new DOMRect(0, 0, window.innerWidth, window.innerHeight)
-        : await new Promise<DOMRectReadOnly>((resolve) => {
-            const look = new IntersectionObserver(
-              ([{ intersectionRect }]) => {
-                look.disconnect();
-                resolve(intersectionRect);
-              },
-              { root: document },
-            );
-            look.observe(looked);
-            // By then the app waits no more. Nothing is seen of an element that
-            // is taken out of the page, nor of a page that is not drawn.
-            window.setTimeout(() => look.disconnect(), 500);
+  // Where an element is in the next picture that the browser draws, and what the
+  // lists, drawings and edges around it leave of it, all from one look of the
+  // browser at the element. A page that is not drawn gives no answer.
+  const placeInNextPicture = (
+    params: Record<string, unknown>,
+  ): Promise<Answer> =>
+    new Promise((resolve) => {
+      const element = locate(params);
+      if (element === null) {
+        resolve({ drawn: false });
+        return;
+      }
+      let isSecond = false;
+      const look = new IntersectionObserver(
+        ([seen]) => {
+          look.disconnect();
+          // The page can change what the first look saw before that is told, as
+          // in an observer of its own.
+          if (!isSecond) {
+            isSecond = true;
+            look.observe(element);
+            return;
+          }
+          let isClipped = false;
+          let around: Element | null = element;
+          while (around !== null) {
+            isClipped ||= getComputedStyle(around).clipPath !== "none";
+            around = around.parentElement;
+          }
+          resolve({
+            box: boxOf(seen.boundingClientRect),
+            // One that only touches the edge has a rectangle too, without area.
+            shown:
+              seen.intersectionRatio > 0 ? boxOf(seen.intersectionRect) : null,
+            // A script can have put another in its place.
+            drawn: locate(params) === element && isDrawn(element),
+            isClipped,
           });
-    // Another one that a script has put there since was not looked at.
-    return locate(params) === element
-      ? { ...placeOf(params), view: boxOf(view), isClipped }
-      : null;
-  };
+        },
+        { root: document },
+      );
+      look.observe(element);
+      // The app waits no longer. Nothing is seen of an element that is taken out
+      // of the page, nor of a page that is not drawn.
+      window.setTimeout(() => look.disconnect(), 500);
+    });
   /** Answers with the element's place as that has left it. */
   const keepElementInView = (params: Record<string, unknown>) => {
     const commented = locate(params);

@@ -1048,8 +1048,8 @@ describe("the canvas bootstrap in a running page", () => {
   describe("the look it takes at an element for a picture", () => {
     const SIZE = new DOMRect(0, 0, 100, 20);
 
-    /** A page with a paragraph of a size, asked where it shows. */
-    function asked(markup: string) {
+    /** A page with a paragraph of a size, asked where the one named shows. */
+    function asked(markup: string, tid: string) {
       const page = runCanvasPage(markup);
       loaded(page);
       const element = page.window.document.querySelector("p");
@@ -1064,7 +1064,7 @@ describe("the canvas bootstrap in a running page", () => {
           Reflect.apply(handler, page.window, []);
         });
       };
-      page.deliver(request(1, "place-in-next-picture", { tid: "hero" }));
+      page.deliver(request(1, "place-in-next-picture", { tid }));
       const answers = () => page.canvasPosts().filter(({ id }) => id === 1);
       const giveUp = (): void => {
         for (const limit of limits.splice(0)) limit();
@@ -1074,32 +1074,74 @@ describe("the canvas bootstrap in a running page", () => {
 
     const HERO = `<p data-tid="hero">one</p>`;
 
-    it("answers with what the browser saw, and lets go of the element", async () => {
-      const { page, element, answers } = asked(HERO);
+    it("looks twice, and takes all it answers from the second look", async () => {
+      const { page, element, answers } = asked(HERO, "hero");
+      page.see(element, 1);
       expect(page.watched()).toEqual([element]);
 
-      page.see(element, 1);
+      // Everything the first look saw has changed by the second.
+      element.getBoundingClientRect = () => new DOMRect(0, 40, 100, 20);
+      element.setAttribute("style", "clip-path: inset(0); visibility: hidden");
+      page.see(element, 0.5);
 
       await vi.waitFor(() => expect(answers()).toHaveLength(1));
-      expect(answers()[0].result).toMatchObject({
-        drawn: true,
-        box: { width: 100, height: 20 },
-        view: { width: 100, height: 20 },
+      expect(answers()[0].result).toEqual({
+        box: { x: 0, y: 40, width: 100, height: 20 },
+        shown: { x: 0, y: 40, width: 100, height: 10 },
+        drawn: false,
+        isClipped: true,
+        nonce: NONCE,
       });
       expect(page.watched()).toEqual([]);
     });
 
-    it.each<readonly [string, (element: Element) => void]>([
+    it("answers no part shown where the second look sees none", async () => {
+      const { page, element, answers } = asked(HERO, "hero");
+
+      page.see(element, 1);
+      page.see(element, 0);
+
+      await vi.waitFor(() => expect(answers()).toHaveLength(1));
+      expect(answers()[0].result).toMatchObject({ drawn: true, shown: null });
+    });
+
+    it("says an element is not drawn once a script has put another in its place", async () => {
+      const { page, element, answers } = asked(HERO, "hero");
+      page.see(element, 1);
+
+      element.replaceWith(element.cloneNode(true));
+      page.see(element, 1);
+
+      await vi.waitFor(() => expect(answers()).toHaveLength(1));
+      expect(answers()[0].result?.drawn).toBe(false);
+    });
+
+    it("answers a missing element at once", async () => {
+      const { page, answers } = asked(HERO, "gone");
+
+      await vi.waitFor(() =>
+        expect(answers().map(({ result }) => result)).toEqual([
+          { drawn: false, nonce: NONCE },
+        ]),
+      );
+      expect(page.watched()).toEqual([]);
+    });
+
+    it.each<readonly [string, (page: Page, element: Element) => void]>([
       [
         "the element is taken out before the browser has looked",
-        (element) => element.remove(),
+        (_, element) => element.remove(),
       ],
       ["the page is not drawn", () => undefined],
+      [
+        "the limit comes between the two looks",
+        (page, element) => page.see(element, 1),
+      ],
     ])("lets go of the element at its limit where %s", (_, happens) => {
-      const { page, element, answers, giveUp } = asked(HERO);
+      const { page, element, answers, giveUp } = asked(HERO, "hero");
       expect(page.watched()).toEqual([element]);
 
-      happens(element);
+      happens(page, element);
       giveUp();
 
       expect({ watched: page.watched(), answers: answers() }).toEqual({
@@ -1121,8 +1163,9 @@ describe("the canvas bootstrap in a running page", () => {
       ],
       ["no clip-path", HERO, false],
     ])("tells of %s", async (_, markup, isClipped) => {
-      const { page, element, answers } = asked(markup);
+      const { page, element, answers } = asked(markup, "hero");
 
+      page.see(element, 1);
       page.see(element, 1);
 
       await vi.waitFor(() => expect(answers()).toHaveLength(1));

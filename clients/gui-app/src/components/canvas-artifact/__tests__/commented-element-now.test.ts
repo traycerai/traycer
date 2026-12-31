@@ -1,6 +1,6 @@
 // The one read of a commented element's place that its picture is taken by:
 // what a page says is used only while the window still shows the page asked,
-// and only for the part of the element that shows.
+// and for a picture only where enough of the element would be in it.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "@/components/comments/__tests__/comment-submit-test-support";
 import { pendingDraft } from "@/lib/comments/__tests__/pending-comment-test-support";
@@ -36,10 +36,9 @@ const OFF_SCREEN = new DOMRect(-700, 50, PAGE.width, PAGE.height);
 /** A list leaves the element's lower 14px to show in. */
 const PLACE: CanvasPlaceInPicture = {
   box: { x: 40, y: 100, width: 200, height: 24 },
-  view: { x: 0, y: 110, width: 640, height: 300 },
+  shown: { x: 40, y: 110, width: 200, height: 14 },
   isClipped: false,
 };
-const SHOWN = { x: 40, y: 110, width: 200, height: 14 };
 /** The revision `textSelection` picks on. */
 const PICKED_ON = "sha-served";
 
@@ -168,27 +167,14 @@ async function readOf(board: Board): Promise<CommentedElementNow> {
   return now;
 }
 
-/** Reads where the element is, the page answering with this. */
-function readAnswered(
-  board: Board,
-  place: CanvasPlaceInPicture | null,
-): Promise<CommentedElementNow | null> {
-  const read = commentedElementNow(board.registry, draftOn("t"));
-  board.answer(place);
-  return read;
-}
-
 describe("where a commented element is, asked of its page", () => {
-  it("is the frame and the part that shows, when nothing changes", async () => {
+  it("is the frame and what the page answered, when nothing changes", async () => {
     const board = mountedBoard();
 
-    const now = await readOf(board);
+    const { isOnShow, ...read } = await readOf(board);
 
-    expect({ frame: now.frame, shown: now.shown }).toEqual({
-      frame: board.frame,
-      shown: SHOWN,
-    });
-    expect(now.isOnShow()).toBe(true);
+    expect(read).toEqual({ ...PLACE, frame: board.frame });
+    expect(isOnShow()).toBe(true);
     expect(board.asked()).toBe(1);
   });
 
@@ -223,24 +209,13 @@ describe("where a commented element is, asked of its page", () => {
       expect(now.isOnShow()).toBe(false);
     },
   );
-  it.each<readonly [string, CanvasPlaceInPicture | null]>([
-    ["has none to show", null],
-    [
-      "can show none of the element's box",
-      { ...PLACE, view: { x: 0, y: 0, width: 640, height: 100 } },
-    ],
-  ])("is nothing when the page %s", async (_, place) => {
-    await expect(readAnswered(mountedBoard(), place)).resolves.toBeNull();
-  });
+  it("is nothing when the page has none to show", async () => {
+    const board = mountedBoard();
+    const read = commentedElementNow(board.registry, draftOn("t"));
 
-  it("counts a box of no size as one pixel", async () => {
-    const now = await readAnswered(mountedBoard(), {
-      box: { x: 40, y: 100, width: 0, height: 0 },
-      view: PAGE,
-      isClipped: false,
-    });
+    board.answer(null);
 
-    expect(now?.shown).toEqual({ x: 40, y: 100, width: 1, height: 1 });
+    await expect(read).resolves.toBeNull();
   });
 
   it.each<readonly [string, string | null, (board: Board) => void]>([
@@ -271,14 +246,35 @@ describe("where a commented element is, asked of its page", () => {
   );
 });
 
+/** The picture of a commented element, its page answering with this. */
+function pictureRect(place: CanvasPlaceInPicture) {
+  const board = mountedBoard();
+  const capture = commentedElementCapture(board.registry, draftOn("t"));
+  if (capture.captureRect === null) throw new Error("it takes no picture");
+  const read = capture.captureRect();
+  board.answer(place);
+  return Promise.resolve(read);
+}
+
+/** A part of an element 200 by 24, or all of one of another size. */
+const showing = (
+  box: { readonly width: number; readonly height: number },
+  shown: { readonly width: number; readonly height: number },
+): CanvasPlaceInPicture => ({
+  box: { x: 40, y: 100, ...box },
+  shown: { x: 40, y: 100, ...shown },
+  isClipped: false,
+});
+const WHOLE = { width: 200, height: 24 };
+
 /** The lower 14px of the element with 20px around, on screen. */
 const AROUND_SHOWN = { x: 120, y: 140, width: 240, height: 54 };
 
-describe("the rectangle a commented element's picture is taken by", () => {
+describe("the picture of a commented element", () => {
   it.each<readonly [string, CanvasPlaceInPicture, typeof AROUND_SHOWN | null]>([
     [
       "takes all of a clipped element that shows in full",
-      { ...PLACE, view: PAGE, isClipped: true },
+      { ...PLACE, shown: PLACE.box, isClipped: true },
       { x: 120, y: 130, width: 240, height: 64 },
     ],
     [
@@ -288,13 +284,34 @@ describe("the rectangle a commented element's picture is taken by", () => {
     ],
     ["takes the part left of an element with no clip", PLACE, AROUND_SHOWN],
   ])("%s", async (_, place, rect) => {
-    const board = mountedBoard();
-    const capture = commentedElementCapture(board.registry, draftOn("t"));
-    if (capture.captureRect === null) throw new Error("it takes no picture");
-    const read = capture.captureRect();
+    await expect(pictureRect(place)).resolves.toEqual(rect);
+  });
 
-    board.answer(place);
-
-    await expect(Promise.resolve(read)).resolves.toEqual(rect);
+  // The frame is drawn at its own size, so a pixel of the page is one of the
+  // screen.
+  it.each<readonly [string, CanvasPlaceInPicture, boolean]>([
+    ["2px of it down", showing(WHOLE, { width: 200, height: 2 }), true],
+    ["1.95px of it down", showing(WHOLE, { width: 200, height: 1.95 }), true],
+    ["1.85px of it down", showing(WHOLE, { width: 200, height: 1.85 }), false],
+    ["1.85px of it across", showing(WHOLE, { width: 1.85, height: 24 }), false],
+    [
+      "all of a line 1px thick",
+      showing({ width: 200, height: 1 }, { width: 200, height: 1 }),
+      true,
+    ],
+    [
+      "half of a line 1px thick",
+      showing({ width: 200, height: 1 }, { width: 200, height: 0.5 }),
+      false,
+    ],
+    [
+      "an element of no height",
+      showing({ width: 200, height: 0 }, { width: 200, height: 0 }),
+      true,
+    ],
+  ])("with %s in view, is taken: $2", async (_, place, isTaken) => {
+    await expect(
+      pictureRect(place).then((rect) => rect !== null),
+    ).resolves.toBe(isTaken);
   });
 });

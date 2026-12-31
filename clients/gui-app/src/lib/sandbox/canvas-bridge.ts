@@ -185,8 +185,9 @@ export type CanvasElementPlace = CanvasElementBox | "not-drawn" | "not-there";
 
 export interface CanvasPlaceInPicture {
   readonly box: CanvasBox;
-  readonly view: CanvasBox;
-  /** A `clip-path` can hide any part of it, which `view` tells only roughly. */
+  /** What the lists, drawings and edges around it leave of the box. */
+  readonly shown: CanvasBox;
+  /** A `clip-path` can hide any part of it, which `shown` tells only roughly. */
   readonly isClipped: boolean;
 }
 

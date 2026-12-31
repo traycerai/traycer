@@ -109,7 +109,8 @@ export function installSightObserver(
   type Entry = {
     readonly target: Element;
     readonly intersectionRatio: number;
-    /** All of the target where any of it is in view, else empty. */
+    readonly boundingClientRect: DOMRect;
+    /** The top of the target, as much of it as is in view. */
     readonly intersectionRect: DOMRect;
   };
   type Observed = {
@@ -139,10 +140,20 @@ export function installSightObserver(
   return {
     queueSight: (target, intersectionRatio) => {
       const watching = observers.filter(({ targets }) => targets.has(target));
-      const intersectionRect =
-        intersectionRatio > 0 ? target.getBoundingClientRect() : new DOMRect();
+      const rect = target.getBoundingClientRect();
+      const inView = new DOMRect(
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height * intersectionRatio,
+      );
       for (const { queued } of watching)
-        queued.push({ target, intersectionRatio, intersectionRect });
+        queued.push({
+          target,
+          intersectionRatio,
+          boundingClientRect: rect,
+          intersectionRect: inView,
+        });
       return () => {
         for (const { report, queued } of watching) {
           const entries = queued.splice(0);

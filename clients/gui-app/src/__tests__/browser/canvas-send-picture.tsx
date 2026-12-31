@@ -71,7 +71,9 @@ import "@/index.css";
  * whose element is in a list that scrolls. `?rows` and `?drawing` give it a list
  * under a block of the page, holding a row or a drawing with a shape, and
  * `?spilling` one whose shape is painted outside its box. `?badge` gives it a
- * page that scrolls, whose element a clip leaves a triangle of. The HTML
+ * page that scrolls, whose element a clip leaves a triangle of. `?nested` gives
+ * it a shape in a drawing in a drawing, `?stroke` a level line painted under its
+ * drawing, and `?boxed` an element placed outside the box around it. The HTML
  * artifact is one tab of two, the other a plain colour.
  */
 const EPIC_ID = "send-epic";
@@ -106,17 +108,6 @@ const NEWER_PAGE = scrollingPage(36, 256, 2);
 const NEWER_PAGE_SHA = "e".repeat(64);
 /** The element in a list of the page's own, with the block under it there. */
 const LISTED_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>${PAGE_STYLE}div{position:absolute;left:100px;top:256px;width:583px;height:200px;overflow:auto}section{height:200px}aside{height:400px}</style></head><body><div data-list><section aria-label="Profiles">Profiles</section><aside aria-label="Billing">Billing</aside></div></body></html>`;
-
-/** Alike but for a small line at the foot. */
-function boardHtml(name: string): string {
-  if (name === "first" && QUERY.has("scrolls")) return SCROLLING_PAGE;
-  if (name === "first" && QUERY.has("listed")) return LISTED_PAGE;
-  if (name === "first" && QUERY.has("rows")) return ROW_PAGE;
-  if (name === "first" && QUERY.has("drawing")) return DRAWING_PAGE;
-  if (name === "first" && QUERY.has("spilling")) return SPILLING_PAGE;
-  if (name === "first" && QUERY.has("badge")) return BADGE_PAGE;
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #333}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles</section><footer>${name}</footer></body></html>`;
-}
 
 interface ServedFile {
   readonly status: number;
@@ -166,6 +157,41 @@ const SPILLING_PAGE = underBlock(
 
 /** The element is a triangle: its box's top left half, by a clip. */
 const BADGE_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>${PAGE_STYLE}section{position:absolute;left:100px;top:476px;width:200px;height:200px;clip-path:polygon(0 0,100% 0,0 100%)}</style></head><body><section data-tid="badge" aria-label="Badge"></section></body></html>`;
+
+const plainPage = (held: string): string =>
+  `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{background:#111111}svg{display:block}</style></head><body>${held}</body></html>`;
+/** The element is a shape in a drawing that lies in another. */
+const NESTED_PAGE = plainPage(
+  `<svg width="583" height="500" style="position:absolute;left:100px;top:56px;overflow:hidden;background:#885522"><svg id="inner" y="300" width="583" height="100" viewBox="0 0 583 100" style="overflow:hidden"><rect data-tid="profiles" width="583" height="100" fill="#00aa77"/></svg></svg>`,
+);
+/** The element is a level line, a box of no height, painted under its drawing. */
+const STROKE_PAGE = plainPage(
+  `<svg width="100" height="50" style="position:absolute;left:100px;top:256px;overflow:visible"><line data-tid="profiles" x1="0" y1="150" x2="500" y2="150" stroke="#00aa77" stroke-width="20"/></svg>`,
+);
+/** The element is placed under the box around it, which does not clip. */
+const BOXED_PAGE = plainPage(
+  `<div style="position:absolute;left:100px;top:56px;width:583px;height:200px"><section data-tid="profiles" style="position:absolute;top:200px;width:583px;height:200px;background:#00aa77"></section></div>`,
+);
+
+/** The first board's page where the address asks for one of its own. */
+const FIRST_BOARD_PAGES: ReadonlyArray<readonly [string, string]> = [
+  ["scrolls", SCROLLING_PAGE],
+  ["listed", LISTED_PAGE],
+  ["rows", ROW_PAGE],
+  ["drawing", DRAWING_PAGE],
+  ["spilling", SPILLING_PAGE],
+  ["badge", BADGE_PAGE],
+  ["nested", NESTED_PAGE],
+  ["stroke", STROKE_PAGE],
+  ["boxed", BOXED_PAGE],
+];
+
+/** Alike but for a small line at the foot. */
+function boardHtml(name: string): string {
+  const own = FIRST_BOARD_PAGES.find(([query]) => QUERY.has(query));
+  if (name === "first" && own !== undefined) return own[1];
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #333}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles</section><footer>${name}</footer></body></html>`;
+}
 
 const htmlBySha = new Map([
   ...BOARDS.map((board) => [board.sha, boardHtml(board.name)] as const),

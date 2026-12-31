@@ -43,7 +43,7 @@ const UNDER_PANEL = 640;
 const ACROSS_EDGE = 480;
 const COMMENT = "This looks like a profile.";
 /** The commented element in a fixture's page. */
-const ELEMENT = "section, rect";
+const ELEMENT = "section, rect, line";
 /** Who asks a board's page where the commented element is, while a box is open. */
 const ASKERS = 1;
 /** And how many ask an HTML page where its elements are meanwhile. */
@@ -96,6 +96,9 @@ async function openShowing(
     | "?drawing"
     | "?spilling"
     | "?badge"
+    | "?nested"
+    | "?stroke"
+    | "?boxed"
     | "?page",
   frame: string,
 ): Promise<void> {
@@ -111,7 +114,10 @@ async function openShowing(
   );
   await page.goto(`${fixture("canvas-send-picture")}${query}`);
   await expect(
-    page.frameLocator(`iframe[title="${frame}"]`).locator(ELEMENT),
+    page
+      .frameLocator(`iframe[title="${frame}"]`)
+      .locator("section, svg")
+      .first(),
   ).toBeVisible();
 }
 
@@ -1285,6 +1291,191 @@ test("a clipped element that its list cuts by a little is sent without a picture
       section.style.clipPath = "polygon(0 0,100% 0,0 100%)";
     });
   await scrollList(page, 15);
+
+  await send(page);
+
+  await expectSentWithoutAnyPicture(page, "boards/first.html");
+});
+
+// A shape whose drawing, inside another, clips it away: its box stays in the
+// outer drawing, where nothing of it is drawn.
+test("a shape that the drawing around it is panned away from is sent without a picture", async ({
+  page,
+}) => {
+  await openShowing(page, "?nested", "first");
+  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
+  const picked = (await elementNow(page, "first")).element;
+  await page
+    .frameLocator('iframe[title="first"]')
+    .locator("#inner")
+    .evaluate((inner) => inner.setAttribute("viewBox", "0 130 583 100"));
+  const { element } = await elementNow(page, "first");
+  await expectBoxUnder(page, element);
+  const pane = await boxOf(page.locator("[data-fixture-pane]"));
+
+  // Takes the place the shape was picked at just past the pane's bottom edge,
+  // and leaves the box it has now in the pane.
+  await panBy(page, 0, pane.y + pane.height - picked.y + 1);
+  const panned = (await elementNow(page, "first")).element;
+  expect(panned.y + panned.height).toBeLessThan(pane.y + pane.height);
+  await waitForRepaint(page);
+
+  await send(page);
+
+  await expectSentWithoutAnyPicture(page, "boards/first.html");
+});
+
+test("a level stroke painted under its drawing is photographed", async ({
+  page,
+}) => {
+  await openShowing(page, "?stroke", "first");
+  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
+  const { element, scale } = await elementNow(page, "first");
+
+  await send(page);
+
+  await expectSent(page);
+  const { captures, cards } = await sent(page);
+  expect(captures).toHaveLength(1);
+  const [{ base64 }] = captures;
+  expect(cards.map((card) => card.imageHash)).toEqual([pictureHash(base64)]);
+  // The stroke is 20px of the page wide, over the whole length of its line.
+  expect(await countPixels(page, base64, ELEMENT_COLOUR)).toBeGreaterThan(
+    0.9 * element.width * 20 * scale,
+  );
+});
+
+interface LookWindow extends Window {
+  /** What the page writes to a style as it hears the picture's question. */
+  __atTheLook?: LookChange | null;
+}
+
+interface LookChange {
+  readonly on: "element" | "around";
+  readonly style: string;
+}
+
+/**
+ * Lets a test have a page change in the very round in which the app's script
+ * looks at its element: an observer of the page's own, there first, makes the
+ * change as it is told of the element. Before `open`: it has to hear before the
+ * app's script does.
+ */
+async function canChangeAtTheLook(page: Page): Promise<void> {
+  await page.addInitScript((selector) => {
+    const framed: LookWindow = window;
+    window.addEventListener(
+      "message",
+      (event: MessageEvent<{ readonly method?: unknown } | null>) => {
+        const change = framed.__atTheLook;
+        if (
+          !change ||
+          event.data?.method !== "traycer/canvas/place-in-next-picture"
+        )
+          return;
+        framed.__atTheLook = null;
+        const element = document.querySelector<HTMLElement>(selector);
+        const changed =
+          change.on === "around" ? element?.parentElement : element;
+        if (!element || !changed) return;
+        const own = new IntersectionObserver(
+          () => {
+            own.disconnect();
+            changed.style.cssText += change.style;
+            changed.setAttribute("data-changed", "");
+          },
+          { root: document },
+        );
+        own.observe(element);
+      },
+      true,
+    );
+  }, ELEMENT);
+}
+
+const changeAtTheLook = (page: Page, change: LookChange): Promise<void> =>
+  boardPage(page).evaluate((_, next) => {
+    (window as LookWindow).__atTheLook = next;
+  }, change);
+
+/** The page did make its change. */
+const expectChanged = (page: Page): Promise<void> =>
+  expect(
+    page.frameLocator('iframe[title="first"]').locator("[data-changed]"),
+  ).toHaveCount(1);
+
+test("an element that its page clips as the look is taken, its empty corner in the pane, is sent without a picture", async ({
+  page,
+}) => {
+  await canChangeAtTheLook(page);
+  await openShowing(page, "?scrolls&named", "first");
+  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
+  const { element } = await elementNow(page, "first");
+  const pane = await boxOf(page.locator("[data-fixture-pane]"));
+  // The pane's top left corner goes to where the clip will leave nothing.
+  await panBy(
+    page,
+    pane.x - (element.x + element.width * 0.75),
+    pane.y - (element.y + element.height * 0.75),
+  );
+  await waitForRepaint(page);
+  await changeAtTheLook(page, {
+    on: "element",
+    style: "clip-path:polygon(0 0,100% 0,0 100%)",
+  });
+
+  await send(page);
+
+  await expectSentWithoutAnyPicture(page, "boards/first.html");
+  await expectChanged(page);
+});
+
+test("an element that the box around it hides as the look is taken is sent without a picture", async ({
+  page,
+}) => {
+  await canChangeAtTheLook(page);
+  await openShowing(page, "?boxed", "first");
+  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
+  await changeAtTheLook(page, { on: "around", style: "overflow:hidden" });
+
+  await send(page);
+
+  await expectSentWithoutAnyPicture(page, "boards/first.html");
+  await expectChanged(page);
+});
+
+test("an element that its page moves as the look is taken is photographed where it went", async ({
+  page,
+}) => {
+  await canChangeAtTheLook(page);
+  await openShowing(page, "?scrolls&named", "first");
+  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
+  await changeAtTheLook(page, { on: "element", style: "top:36px" });
+
+  await send(page);
+
+  await expectSent(page);
+  await expectChanged(page);
+  const { element, scale } = await elementNow(page, "first");
+  await expectPictureWhereItIs(page, element, scale);
+});
+
+test("a row with half a pixel left in the box that cuts it is sent without a picture", async ({
+  page,
+}) => {
+  await openShowing(page, "?boxed", "first");
+  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
+  // Not a list that scrolls, where the browser rounds to whole pixels.
+  await page
+    .frameLocator('iframe[title="first"]')
+    .locator("section")
+    .evaluate((section) => {
+      section.style.top = "199.5px";
+      if (section.parentElement)
+        section.parentElement.style.overflow = "hidden";
+    });
+  const { element } = await elementNow(page, "first");
+  await expectBoxUnder(page, element);
 
   await send(page);
 

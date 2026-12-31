@@ -295,7 +295,7 @@ export const PING_TIMEOUT_MS = 5_000;
 const SCROLL_POSITION_TIMEOUT_MS = 500;
 /** Nor a press on what is in it. */
 const KEEP_IN_VIEW_TIMEOUT_MS = 500;
-/** Nor a send, whose picture waits for it: pages answer within 40 ms. */
+/** Nor a send, whose picture waits for it: pages answer within 60 ms. */
 const NEXT_PICTURE_TIMEOUT_MS = 500;
 /**
  * A later page's ready follows its load within milliseconds. A load with no
@@ -749,9 +749,8 @@ export class SandboxBridgeHost {
   }
 
   /**
-   * An element's box in the next picture that the browser draws of its page, and
-   * the area it can show in there. `null` where the page has or draws no such
-   * element, or is not drawn itself.
+   * Where an element shows in the next picture that the browser draws of its
+   * page. `null` where none of it does, or the page is not drawn itself.
    */
   placeInNextPicture(
     name: CanvasElementName,
@@ -762,9 +761,9 @@ export class SandboxBridgeHost {
       NEXT_PICTURE_TIMEOUT_MS,
     ).then((result) => {
       const box = result?.drawn === true ? parseCanvasBox(result.box) : null;
-      const view = parseCanvasBox(result?.view);
-      if (box === null || view === null) return null;
-      return { box, view, isClipped: result?.isClipped === true };
+      const shown = parseCanvasBox(result?.shown);
+      if (box === null || shown === null) return null;
+      return { box, shown, isClipped: result?.isClipped === true };
     });
   }
 

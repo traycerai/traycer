@@ -262,14 +262,15 @@ describe("canvas requests", () => {
     harness.host.receive(respond(request, { ...answer, nonce: NONCE }));
     return place;
   };
-  const DRAWN = { box: BOX, drawn: true, view: BOX };
+  const SHOWN = { ...BOX, height: 9 };
+  const DRAWN = { box: BOX, drawn: true, shown: SHOWN };
 
   it.each([true, false])(
     "asks where an element is in the next picture, clipped %s",
     async (isClipped) => {
       await expect(askNextPicture({ ...DRAWN, isClipped })).resolves.toEqual({
         box: BOX,
-        view: BOX,
+        shown: SHOWN,
         isClipped,
       });
     },
@@ -278,7 +279,7 @@ describe("canvas requests", () => {
   it.each<readonly [string, Record<string, unknown>]>([
     ["is not drawn", { ...DRAWN, drawn: false }],
     ["has no box", { ...DRAWN, box: null }],
-    ["comes with no view", { box: BOX, drawn: true }],
+    ["shows no part", { ...DRAWN, shown: null }],
   ])(
     "has no place in the next picture for an element that %s",
     async (_, answer) => {
