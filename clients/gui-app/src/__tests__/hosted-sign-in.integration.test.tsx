@@ -110,7 +110,7 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   createChatDraft,
   readChatDraft,
-  useChatDrafts,
+  readReleasedChatDrafts,
 } from "@/stores/task-bots/chat-draft-store";
 
 const left = vi.hoisted(() => vi.fn());
@@ -915,12 +915,15 @@ describe("unsent text across a sign-out and back", () => {
     }, SLOW);
     expect(localStorage.getItem(alerts)).toBeNull();
 
-    // A new chat no tab shows: the first load removes it, which tells when
-    // that clean-up of unsent chats is done.
+    // A new chat of a tab with no saved layout: the first load releases it,
+    // which tells when it has looked at the unsent chats.
     const unshown = await newChat("nobody shows this");
     writtenByAnotherTab("token-2");
     await vi.waitFor(
-      () => expect(useChatDrafts.getState().has(unshown.id)).toBe(false),
+      async () =>
+        expect(
+          (await readReleasedChatDrafts(USER_ID, "epic-1")).map(({ id }) => id),
+        ).toContain(unshown.id),
       SLOW,
     );
 

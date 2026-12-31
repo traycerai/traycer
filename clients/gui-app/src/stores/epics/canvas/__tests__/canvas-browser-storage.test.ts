@@ -296,6 +296,8 @@ async function rowsOf(userId: string, windowId: string): Promise<unknown[]> {
   ];
 }
 
+const releaseNone = (): Promise<void> => Promise.resolve();
+
 describe("the website's window rows", () => {
   it("copies every row of the window used last into a new one, in one transaction", async () => {
     await seedWindow("u", "older");
@@ -305,15 +307,17 @@ describe("the website's window rows", () => {
       ["last", 1],
     ]);
     const storage = await loadStorage();
-    const transactions = vi.spyOn(IDBDatabase.prototype, "transaction");
+    const puts = vi.spyOn(IDBObjectStore.prototype, "put");
 
-    await storage.prepareWindowRows("u", "new");
+    await storage.prepareWindowRows("u", "new", releaseNone);
 
     expect(
-      transactions.mock.contexts.filter(
-        (db) => db instanceof IDBDatabase && db.name === DATABASE,
-      ),
-    ).toHaveLength(1);
+      new Set(
+        puts.mock.contexts.map((store) =>
+          store instanceof IDBObjectStore ? store.transaction : null,
+        ),
+      ).size,
+    ).toBe(1);
     expect(await rowsOf("u", "new")).toEqual([
       "canvas of last",
       "strip of last",
@@ -331,8 +335,8 @@ describe("the website's window rows", () => {
     ]);
     const storage = await loadStorage();
 
-    await storage.prepareWindowRows("u", "mine");
-    await storage.prepareWindowRows("u", "empty");
+    await storage.prepareWindowRows("u", "mine", releaseNone);
+    await storage.prepareWindowRows("u", "empty", releaseNone);
 
     expect(await rowsOf("u", "mine")).toEqual([
       "canvas of mine",
@@ -351,7 +355,7 @@ describe("the website's window rows", () => {
     await set(epicCanvasKey("u"), "the one-window canvas", peerStore());
     const storage = await loadStorage();
 
-    await storage.prepareWindowRows("u", "new");
+    await storage.prepareWindowRows("u", "new", releaseNone);
 
     expect(await rowsOf("u", "new")).toEqual([undefined, undefined, undefined]);
     expect(window.localStorage.getItem(persistKey("tabs"))).toBe(
@@ -369,7 +373,7 @@ describe("the website's window rows", () => {
     const storage = await loadStorage();
     const history = await import("@/lib/tab-recovery/history");
 
-    await storage.prepareWindowRows("u", "w0");
+    await storage.prepareWindowRows("u", "w0", releaseNone);
     await history.flushTabRecoveryHistory();
 
     expect(await rowsOf("u", "stale")).toEqual([
@@ -499,7 +503,7 @@ describe("a page left for the back/forward cache", () => {
         return this.getKey(key);
       },
     );
-    const prepared = storage.prepareWindowRows("u", "new");
+    const prepared = storage.prepareWindowRows("u", "new", releaseNone);
     await started.promise;
 
     leavePage(true);
@@ -555,7 +559,7 @@ describe("a page left for the back/forward cache", () => {
     await seedIndex("u", [["last", 1]]);
     const storage = await loadStorage();
 
-    const prepared = storage.prepareWindowRows("u", "new");
+    const prepared = storage.prepareWindowRows("u", "new", releaseNone);
     leavePage(false);
     await prepared;
 

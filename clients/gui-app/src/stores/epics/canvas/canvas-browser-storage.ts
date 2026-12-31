@@ -417,13 +417,34 @@ async function readWindowIndex(
  * copy of the account's window used last. Then files it as the one used last,
  * and drops windows nobody used for 30 days. There is no other limit: a tab
  * can be frozen, or waiting to be reopened.
+ *
+ * A window whose own rows are gone does not show that its drafts were closed: a
+ * sign-out can delete the rows and end before the drafts are released. So
+ * `releaseDrafts` saves that first, for the window or, with no window left,
+ * for all (`null`). Once the window is filed, its drafts can be swept.
  */
 export async function prepareWindowRows(
   userId: string,
   windowId: string,
+  releaseDrafts: (windowId: string | null) => Promise<void>,
 ): Promise<void> {
   const opened = openWindow;
-  const dropped = await enqueue(() =>
+  const lost = await fileWindowRows(userId, windowId, {
+    opened,
+    released: false,
+  });
+  if (lost === null) return;
+  await releaseDrafts(lost.everyWindow ? null : windowId);
+  await fileWindowRows(userId, windowId, { opened, released: true });
+}
+
+/** Files nothing, and says so, while rows are gone whose drafts are not `released`. */
+async function fileWindowRows(
+  userId: string,
+  windowId: string,
+  { opened, released }: { opened: WindowRows | null; released: boolean },
+): Promise<{ readonly everyWindow: boolean } | null> {
+  const { lost, dropped } = await enqueue(() =>
     inWindowTransaction("readwrite", async (store) => {
       const index = await readWindowIndex(store, userId);
       const own = await Promise.all(
@@ -433,6 +454,8 @@ export async function prepareWindowRows(
       );
       const last = [...index].sort((left, right) => right[1] - left[1]).at(0);
       const known = index.has(windowId) || own.some((key) => key !== undefined);
+      if (!known && !released)
+        return { lost: { everyWindow: last === undefined }, dropped: [] };
       const copied =
         known || last === undefined
           ? []
@@ -444,7 +467,7 @@ export async function prepareWindowRows(
                 ),
               })),
             );
-      if (openWindow !== opened) return [];
+      if (openWindow !== opened) return { lost: null, dropped: [] };
       for (const { name, value } of copied) {
         if (value !== undefined) store.put(value, name);
       }
@@ -458,11 +481,12 @@ export async function prepareWindowRows(
         for (const rowKey of WINDOW_ROW_KEYS) store.delete(rowKey(userId, id));
       }
       store.put(index, windowIndexKey(userId));
-      return unused;
+      return { lost: null, dropped: unused };
     }),
   );
   for (const id of dropped)
     void deleteTabRecoveryHistories(userId, id).catch(() => undefined);
+  return lost;
 }
 
 /**

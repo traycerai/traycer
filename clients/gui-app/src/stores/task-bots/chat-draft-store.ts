@@ -632,10 +632,15 @@ const RELEASED = "";
  * every record of what its windows had open, and a browser tab keeps its id
  * through the sign-in page: without this, its next sweep would take each of
  * its drafts for one that was closed. The task opens it again
- * (`reopenReleasedDrafts`). A sent draft that owes nothing goes.
+ * (`reopenReleasedDrafts`). A sent draft that owes nothing goes. `windowId`
+ * names the one window whose drafts these are, `null` every window.
  */
-export function releaseChatDrafts(userId: string): Promise<void> {
+export function releaseChatDrafts(
+  userId: string,
+  windowId: string | null,
+): Promise<void> {
   return visitDrafts(userId, (draft, entry) => {
+    if (windowId !== null && draft.windowId !== windowId) return true;
     if (draft.destination === null || keepClosedDraft(draft))
       entry.update({ ...draft, windowId: RELEASED });
     else entry.delete();

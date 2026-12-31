@@ -1169,7 +1169,7 @@ describe("a box two website tabs show", () => {
     const { browserTabId } = await import("@/lib/browser-tab-identity");
     const { epicCanvasWindowKey: rowKey } = await import("@/lib/persist/keys");
     const storage = rows.openWindowRows(USER, browserTabId());
-    await rows.prepareWindowRows(USER, browserTabId());
+    await rows.prepareWindowRows(USER, browserTabId(), () => Promise.resolve());
     rows.startSavingWindowRows();
     const layout = JSON.stringify({
       state: {
@@ -1360,7 +1360,7 @@ describe("a website sign-out", () => {
       later: { type: "doc", content: [{ type: "paragraph" }] },
     }));
 
-    await releaseChatDrafts(USER);
+    await releaseChatDrafts(USER, null);
 
     expect(await readChatDraft(USER, done.id)).toBeUndefined();
     expect(await readChatDraft(USER, owes.id)).toBeDefined();

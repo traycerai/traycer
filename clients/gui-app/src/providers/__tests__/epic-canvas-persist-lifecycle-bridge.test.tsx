@@ -25,6 +25,7 @@ import { serializeEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
 import {
   createChatDraft,
   readChatDraft,
+  readReleasedChatDrafts,
   sweepClosedChatDrafts,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
@@ -469,6 +470,7 @@ describe("<EpicCanvasPersistLifecycleBridge /> on the website", () => {
 
   beforeEach(async () => {
     await clear(rows());
+    await clear(createStore("traycer-chat-drafts", "drafts"));
     setWebApp(true);
     browserTab.id = "w1";
     browserCanvasHydrated.value = false;
@@ -753,6 +755,48 @@ describe("<EpicCanvasPersistLifecycleBridge /> on the website", () => {
     await drainCanvasBrowserStorage();
     expect(await entries(rows())).toEqual([]);
   });
+
+  it.each([
+    { release: "failed", next: "w1" },
+    { release: "failed", next: "w2" },
+    { release: "not over when the page left", next: "w1" },
+  ])(
+    "keeps an unsent chat for its task to open after a sign-out whose release of it was $release (signs in: $next)",
+    async ({ release, next }) => {
+      resetAuth("signed-in", ALICE_EMAIL);
+      const draft = await unsentChat();
+      await set(
+        epicCanvasWindowKey(ALICE_ID, "w1"),
+        savedCanvasShowing(draft.id),
+        rows(),
+      );
+      const view = await openBrowserTab("w1", ALICE_EMAIL);
+      const drafts = createStore("traycer-chat-drafts", "drafts");
+      const end =
+        release === "failed" ? () => undefined : await holdStore(drafts);
+      const cut = vi
+        .spyOn(IDBObjectStore.prototype, "openCursor")
+        .mockImplementationOnce(() => {
+          throw new DOMException("the browser ended it", "UnknownError");
+        });
+
+      act(() => signOut());
+      await waitFor(async () => expect(await entries(rows())).toEqual([]));
+      view.unmount();
+      end();
+      await waitFor(() => expect(cut).toHaveBeenCalled());
+      cut.mockRestore();
+      expect((await readChatDraft(ALICE_ID, draft.id))?.windowId).toBe("w1");
+
+      await openBrowserTab(next, ALICE_EMAIL);
+      // Takes the steps of the clean-up the load began, so that one is done.
+      await sweepClosedChatDrafts(ALICE_ID, new Set());
+
+      expect(await readReleasedChatDrafts(ALICE_ID, "epic-a")).toMatchObject([
+        { id: draft.id, content: draft.content },
+      ]);
+    },
+  );
 
   it("saves the screen again on focus after its rows were deleted elsewhere", async () => {
     await openBrowserTab("w1", ALICE_EMAIL);
