@@ -68,6 +68,16 @@ export interface WebhookServer {
   webhooks: ReadonlyArray<ConnectorWebhook>;
   /** Recent requests by webhook. */
   requests: Partial<Record<string, ReadonlyArray<ConnectorWebhookRequest>>>;
+  requestPages: Partial<
+    Record<
+      string,
+      ReadonlyArray<{
+        readonly before?: string;
+        readonly requests: ReadonlyArray<ConnectorWebhookRequest>;
+        readonly nextCursor?: string;
+      }>
+    >
+  >;
   failures: Partial<Record<WebhookOp, BotConnectorSettingsFailure>>;
   answers: Partial<Record<WebhookOp, BotConnectorSettingsResult>>;
   holds: Partial<Record<WebhookOp, Promise<void>>>;
@@ -85,6 +95,7 @@ export function webhookServer(
   return {
     webhooks,
     requests: {},
+    requestPages: {},
     failures: {},
     answers: {},
     holds: {},
@@ -315,6 +326,17 @@ function answerOne(
         lastTest: new Date().toISOString(),
       });
     case "webhooks.requests":
+      {
+        const page = state.requestPages[bindingId]?.find(
+          (candidate) => candidate.before === request.before,
+        );
+        if (page !== undefined) {
+          return {
+            kind: "ok",
+            answer: { op: request.op, ...page },
+          };
+        }
+      }
       return {
         kind: "ok",
         answer: { op: request.op, requests: state.requests[bindingId] ?? [] },

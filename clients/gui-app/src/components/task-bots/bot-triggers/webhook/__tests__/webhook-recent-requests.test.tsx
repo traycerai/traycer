@@ -1,7 +1,7 @@
 import { placeFixtureChat } from "@/__tests__/posted-transcript-jump";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorWebhookRequest } from "@traycer/protocol/environment/connector-webhooks";
 import {
   BOT_ID,
@@ -102,6 +102,12 @@ function lines(): HTMLElement[] {
   ).getAllByRole("listitem");
 }
 
+function lineAt(index: number): HTMLElement {
+  const line = lines().at(index);
+  if (line === undefined) throw new Error(`no request line at ${index}`);
+  return line;
+}
+
 async function settled(): Promise<void> {
   await waitFor(() => {
     expect(dialogState.queryClient.isMutating()).toBe(0);
@@ -134,6 +140,232 @@ describe("what became of each request", () => {
     expect(lines()).toHaveLength(1);
     expect(within(lines()[0]).getByText("3 requests")).not.toBeNull();
     expect(within(lines()[0]).getByText("Wrong key")).not.toBeNull();
+  });
+});
+
+describe("older webhook requests", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function pagedServer() {
+    const newest = Array.from({ length: 50 }, (_, index) => ({
+      ...request(`r-${index}`, `Request ${index}`, "delivered"),
+      at: new Date(
+        Date.parse("2026-12-20T10:00:00.000Z") - index * 1_000,
+      ).toISOString(),
+    }));
+    const boundary = newest.at(-1);
+    if (boundary === undefined)
+      throw new Error("request page fixture is empty");
+    const nextCursor = `${Date.parse(boundary.at)}.${boundary.id}`;
+    const webhooks = webhookServer([ALERTS]);
+    webhooks.requests = { [ALERTS_ID]: newest };
+    webhooks.requestPages[ALERTS_ID] = [
+      { requests: newest, nextCursor },
+      {
+        before: nextCursor,
+        requests: [request("r-50", "Request 50", "delivered")],
+      },
+    ];
+    return {
+      newest,
+      boundary,
+      nextCursor,
+      server: createServer({ channels: [], webhooks }),
+    };
+  }
+
+  it("appends the next page from Show older without repeating the boundary row", async () => {
+    const { newest, boundary, nextCursor, server } = pagedServer();
+    server.state.webhooks.requestPages[ALERTS_ID] = [
+      { requests: newest, nextCursor },
+      {
+        before: nextCursor,
+        requests: [request("r-50", "Request 50", "delivered"), boundary],
+      },
+    ];
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "More for Alerts" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Recent requests" }));
+    await screen.findByRole("list");
+
+    await user.click(screen.getByRole("button", { name: "Show older" }));
+
+    await waitFor(() => expect(lines()).toHaveLength(51));
+    expect(opsOf(server, "webhooks.requests")).toHaveLength(2);
+    expect(screen.getAllByText("Request 49", { exact: true })).toHaveLength(1);
+    expect(screen.getByText("Request 50", { exact: true })).not.toBeNull();
+  });
+
+  it("retries a failed append from the same Show older button", async () => {
+    const { server } = pagedServer();
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "More for Alerts" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Recent requests" }));
+    await screen.findByRole("list");
+
+    server.state.webhooks.failures["webhooks.requests"] = {
+      kind: "unavailable",
+    };
+    await user.click(screen.getByRole("button", { name: "Show older" }));
+    await waitFor(() => {
+      expect(opsOf(server, "webhooks.requests")).toHaveLength(2);
+      expect(lines()).toHaveLength(50);
+    });
+
+    server.state.webhooks.failures["webhooks.requests"] = undefined;
+    await user.click(screen.getByRole("button", { name: "Show older" }));
+
+    await waitFor(() => expect(lines()).toHaveLength(51));
+    expect(opsOf(server, "webhooks.requests")).toHaveLength(3);
+    expect(screen.getByText("Request 50", { exact: true })).not.toBeNull();
+  });
+
+  it("sends an appended request and refreshes that older page to Delivered", async () => {
+    const { newest, nextCursor, server } = pagedServer();
+    const held = request("r-50", "Older request", "paused");
+    server.state.webhooks.requests = { [ALERTS_ID]: [...newest, held] };
+    server.state.webhooks.requestPages[ALERTS_ID] = [
+      { requests: newest, nextCursor },
+      { before: nextCursor, requests: [held] },
+    ];
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "More for Alerts" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Recent requests" }));
+    await screen.findByRole("list");
+    await user.click(screen.getByRole("button", { name: "Show older" }));
+    await screen.findByRole("button", { name: "Send to bot: Older request" });
+
+    const gate = deferred();
+    server.state.webhooks.holds["webhooks.requests.send"] = gate.promise;
+    server.state.webhooks.answers["webhooks.requests.send"] = {
+      kind: "ok",
+      answer: {
+        op: "webhooks.requests.send",
+        request: {
+          ...held,
+          outcome: "delivered",
+          canSend: false,
+          landed: { chatId: BOT_ID, messageId: null },
+        },
+      },
+    };
+    await user.click(
+      screen.getByRole("button", { name: "Send to bot: Older request" }),
+    );
+    server.state.webhooks.requestPages[ALERTS_ID] = [
+      { requests: newest, nextCursor },
+      {
+        before: nextCursor,
+        requests: [
+          {
+            ...held,
+            outcome: "delivered",
+            canSend: false,
+            landed: { chatId: BOT_ID, messageId: null },
+          },
+        ],
+      },
+    ];
+    gate.resolve();
+
+    await waitFor(() => {
+      expect(within(lineAt(50)).getByText("Delivered")).not.toBeNull();
+    });
+    expect(opsOf(server, "webhooks.requests")).toHaveLength(4);
+  });
+
+  it("keeps the displaced 50th row when a head poll adds a new arrival", async () => {
+    const { newest, nextCursor, server } = pagedServer();
+    const older = request("r-50", "Request 50", "delivered");
+    const number51 = request("r-51", "Request 51", "delivered");
+    server.state.webhooks.requests = {
+      [ALERTS_ID]: [...newest, older, number51],
+    };
+    server.state.webhooks.requestPages[ALERTS_ID] = [
+      { requests: newest, nextCursor },
+      { before: nextCursor, requests: [older, number51] },
+    ];
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "More for Alerts" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Recent requests" }));
+    await screen.findByRole("list");
+    await user.click(screen.getByRole("button", { name: "Show older" }));
+    await waitFor(() => expect(lines()).toHaveLength(52));
+
+    const newHead = {
+      ...request("r-new", "Newest arrival", "delivered"),
+      at: "2026-12-20T10:00:01.000Z",
+    };
+    const refreshedHead = [newHead, ...newest.slice(0, 49)];
+    const refreshedBoundary = refreshedHead.at(-1);
+    if (refreshedBoundary === undefined)
+      throw new Error("refreshed request page is empty");
+    const refreshedCursor = `${Date.parse(refreshedBoundary.at)}.${refreshedBoundary.id}`;
+    server.state.webhooks.requests = {
+      [ALERTS_ID]: [...refreshedHead, older, number51],
+    };
+    server.state.webhooks.requestPages[ALERTS_ID] = [
+      { requests: refreshedHead, nextCursor: refreshedCursor },
+      {
+        before: nextCursor,
+        requests: [older, number51],
+      },
+    ];
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    await waitFor(() => expect(lines()).toHaveLength(53));
+    expect(screen.getByText("Newest arrival", { exact: true })).not.toBeNull();
+    expect(screen.getByText("Request 49", { exact: true })).not.toBeNull();
+    expect(screen.getByText("Request 50", { exact: true })).not.toBeNull();
+    expect(screen.getByText("Request 51", { exact: true })).not.toBeNull();
+    expect(screen.getAllByText("Request 50", { exact: true })).toHaveLength(1);
+    expect(opsOf(server, "webhooks.requests")).toHaveLength(3);
+  });
+
+  it("drops both expanded pages when a head refresh loses access", async () => {
+    const { server } = pagedServer();
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "More for Alerts" }),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Recent requests" }));
+    await screen.findByRole("list");
+    await user.click(screen.getByRole("button", { name: "Show older" }));
+    await waitFor(() => expect(lines()).toHaveLength(51));
+
+    server.state.webhooks.failures["webhooks.requests"] = { kind: "forbidden" };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    expect(
+      await screen.findByText("Couldn’t load recent requests."),
+    ).not.toBeNull();
+    expect(screen.queryByText("Request 0", { exact: true })).toBeNull();
+    expect(screen.queryByText("Request 50", { exact: true })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
   });
 });
 

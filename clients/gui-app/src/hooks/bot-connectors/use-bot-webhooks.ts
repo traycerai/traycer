@@ -1,8 +1,11 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   queryOptions,
   useQuery,
+  useQueries,
   useQueryClient,
+  type Query,
+  type QueryFunction,
   type QueryClient,
   type UseMutationResult,
   type UseQueryResult,
@@ -17,6 +20,7 @@ import { useLiveFlag } from "@/components/settings/environment/configuration-sou
 import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
+  isBotConnectorOutage,
   refreshBotConnectorReads,
   retryBotConnectorRead,
   sendBotConnectorCall,
@@ -30,6 +34,7 @@ import {
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   botConnectorMutationKeys,
@@ -115,48 +120,212 @@ function stoppedWaiting(
   );
 }
 
-/**
- * `GET /api/connector-bindings/webhooks/:bindingId/requests`: Recent requests.
- * `awaited` is read often until the bot has it. Any other that waits may wait
- * for a computer that is off, and keeps the usual pace. Once one waits no
- * longer, the webhook's card and row, which count those that do, are read
- * again too.
- */
+interface RequestPage {
+  readonly denied?: boolean;
+  readonly requests: ReadonlyArray<ConnectorWebhookRequest>;
+  readonly nextCursor?: string;
+}
+
+export interface WebhookRequestList {
+  readonly first: UseQueryResult<RequestPage>;
+  readonly denied: boolean;
+  readonly rows: ReadonlyArray<ConnectorWebhookRequest>;
+  readonly showOlder: (() => void) | null;
+  readonly loadingOlder: boolean;
+}
+
+/** Keep the cursor a person followed. A poll can push rows off the first
+ * page. Read through that boundary so none disappear between the pages. */
 export function useBotWebhookRequestsQuery(
   bot: ConnectorBotKey,
   bindingId: string,
   awaited: AwaitedWebhookRequest | null,
-): UseQueryResult<ReadonlyArray<ConnectorWebhookRequest>> {
+): WebhookRequestList {
   const viewer = useBotConnectorViewer();
-  return useQuery(
-    queryOptions<ReadonlyArray<ConnectorWebhookRequest>>({
-      queryKey: botConnectorQueryKeys.webhookRequests(viewer, bot, bindingId),
-      meta: signInReadMeta(viewer.userId, null),
-      queryFn: async ({ client, queryKey }) => {
-        const { requests } = await sendBotConnectorRead(viewer, {
-          op: "webhooks.requests",
-          bindingId,
-          bot,
+  const queryClient = useQueryClient();
+  const key = botConnectorQueryKeys.webhookRequests(viewer, bot, bindingId);
+  const scope = hashAppQueryKey(key);
+  const [expanded, setExpanded] = useState<{
+    scope: string;
+    cursors: string[];
+  } | null>(null);
+  const cursors = expanded?.scope === scope ? expanded.cursors : [];
+  // The start cursor identifies a page. Its lower boundary and the request
+  // being watched only determine how far to refresh that same cache entry.
+  const loadPage =
+    (
+      start: string | undefined,
+      boundary: string | undefined,
+    ): QueryFunction<RequestPage> =>
+    async ({ client, queryKey }) => {
+      const previous = client.getQueryData<RequestPage>(queryKey);
+      const refresh =
+        client.getQueryState(queryKey)?.isInvalidated ||
+        previous?.requests.some(
+          (row) => row.id === awaited?.id && row.outcome === "waiting",
+        );
+      const page = await readRequestPage(
+        start,
+        boundary,
+        refresh ? undefined : previous?.requests,
+        (before) =>
+          sendBotConnectorRead(viewer, {
+            op: "webhooks.requests",
+            bindingId,
+            bot,
+            ...(before !== undefined && { before }),
+          }).catch((error: unknown) => {
+            if (isBotConnectorOutage(error)) throw error;
+            // Lost access or the webhook went away. Discard every page,
+            // including those we no longer poll, before offering Retry.
+            client.setQueriesData<RequestPage>({ queryKey: key }, () => ({
+              requests: [],
+              denied: true,
+            }));
+            setExpanded((current) =>
+              current?.scope === scope ? null : current,
+            );
+            throw error;
+          }),
+      );
+      if (stoppedWaiting(previous?.requests, page.requests)) {
+        void refreshBotConnectorReads(client, {
+          queryKey: botConnectorQueryKeys.webhooks(viewer, bot),
+          exact: true,
         });
-        const before =
-          client.getQueryData<ReadonlyArray<ConnectorWebhookRequest>>(queryKey);
-        if (stoppedWaiting(before, requests)) {
-          void refreshBotConnectorReads(client, {
-            queryKey: botConnectorQueryKeys.webhooks(viewer, bot),
-            exact: true,
-          });
-        }
-        return requests;
-      },
-      enabled: viewer.ready,
-      retry: retryBotConnectorRead,
-      staleTime: 0,
-      refetchInterval: ({ state }) =>
-        isStillAwaited(awaited, state.data)
-          ? AWAITED_POLL_MS
-          : WEBHOOKS_POLL_MS,
-    }),
+      }
+      return page;
+    };
+  const pages = useQueries({
+    queries: [undefined, ...cursors].map((start, index) =>
+      queryOptions<RequestPage>({
+        gcTime: 0,
+        queryKey: start === undefined ? key : [...key, start],
+        meta: signInReadMeta(viewer.userId, null),
+        queryFn: loadPage(start, cursors[index]),
+        enabled: viewer.ready,
+        retry: index === 0 ? retryBotConnectorRead : false,
+        staleTime: 0,
+        refetchOnWindowFocus: index === 0,
+        refetchInterval: ({ state }) => {
+          if (
+            (index === 0 || awaited?.id !== null) &&
+            isStillAwaited(awaited, state.data?.requests)
+          )
+            return AWAITED_POLL_MS;
+          return index === 0 ||
+            state.data?.requests.some(
+              (row) => row.id === awaited?.id && row.outcome === "waiting",
+            )
+            ? WEBHOOKS_POLL_MS
+            : false;
+        },
+      }),
+    ),
+  });
+  const denied = pages.find(
+    (page) =>
+      page.data?.denied || (page.isError && !isBotConnectorOutage(page.error)),
   );
+  if (denied)
+    return {
+      first: denied,
+      denied: true,
+      rows: [],
+      showOlder: null,
+      loadingOlder: false,
+    };
+  const first = pages[0];
+  const last = pages[pages.length - 1];
+  const next = last.data?.nextCursor;
+  const rows = new Map<string, ConnectorWebhookRequest>();
+  for (const page of pages) {
+    for (const row of page.data?.requests ?? []) {
+      if (!rows.has(row.id)) rows.set(row.id, row);
+    }
+  }
+  let showOlder: (() => void) | null = null;
+  if (next !== undefined && !cursors.includes(next)) {
+    showOlder = () => {
+      // A poll begun before the click does not yet know which boundary
+      // must survive. Keep the page the person actually followed.
+      void queryClient.cancelQueries({ queryKey: key, exact: true });
+      setExpanded({ scope, cursors: [...cursors, next] });
+    };
+  } else if (last !== first && !last.data) {
+    showOlder = () => {
+      void last.refetch();
+    };
+  }
+  return {
+    first,
+    denied: false,
+    rows: [...rows.values()],
+    showOlder,
+    loadingOlder: last !== first && last.isFetching && !last.data,
+  };
+}
+
+function cursorOf(row: ConnectorWebhookRequest): string {
+  return `${Date.parse(row.at)}.${row.id}`;
+}
+
+/** When a poll displaces a line, retain the rest of the page from the
+ * overlap to the cursor already followed. A Send needs the fresh line even
+ * if it is in that tail, so read through the boundary again. */
+async function readRequestPage(
+  start: string | undefined,
+  boundary: string | undefined,
+  tail: ReadonlyArray<ConnectorWebhookRequest> | undefined,
+  read: (before: string | undefined) => Promise<RequestPage>,
+): Promise<RequestPage> {
+  const requests: ConnectorWebhookRequest[] = [];
+  let before: string | undefined = start;
+  do {
+    const page = await read(before);
+    requests.push(...page.requests);
+    if (
+      boundary !== undefined &&
+      page.nextCursor &&
+      newerThan(page.nextCursor, boundary) &&
+      tail &&
+      page.requests.some(
+        (row) =>
+          row.outcome !== "repeat" &&
+          row.outcome !== "refused" &&
+          tail.some((old) => old.id === row.id),
+      )
+    ) {
+      // A poll pushed rows below the fold. Keep that tail without
+      // fetching the entire expanded history again on each poll.
+      const edge = page.nextCursor;
+      requests.push(...tail.filter((row) => newerThan(edge, cursorOf(row))));
+      before = boundary;
+      break;
+    }
+    if (page.nextCursor === before) {
+      before = undefined;
+      break;
+    }
+    before = page.nextCursor;
+  } while (
+    before !== undefined &&
+    boundary !== undefined &&
+    newerThan(before, boundary)
+  );
+  return {
+    requests:
+      boundary === undefined
+        ? requests
+        : requests.filter((row) => !newerThan(boundary, cursorOf(row))),
+    nextCursor: before,
+  };
+}
+
+function newerThan(cursor: string, boundary: string): boolean {
+  const [time, id] = cursor.split(".");
+  const [endTime, endId] = boundary.split(".");
+  return time === endTime ? id > endId : Number(time) > Number(endTime);
 }
 
 /** Asks the bot's reads again, for a request of a webhook seen in the chat. */
@@ -369,6 +538,14 @@ async function sendWebhookRequest(
     pressed.bot,
     bindingId,
   );
+  const affected = {
+    queryKey,
+    predicate: (query: Query) =>
+      query.queryKey.length === queryKey.length ||
+      pressed.queryClient
+        .getQueryData<RequestPage>(query.queryKey)
+        ?.requests.some((row) => row.id === requestId) === true,
+  };
   try {
     const { request } = await sendBotConnectorCall(
       pressed.client,
@@ -380,18 +557,24 @@ async function sendWebhookRequest(
       },
       pressed.origin,
     );
-    await pressed.queryClient.cancelQueries({ queryKey, exact: true });
-    pressed.queryClient.setQueryData<ReadonlyArray<ConnectorWebhookRequest>>(
-      queryKey,
-      (requests) =>
-        requests?.map((entry) => (entry.id === request.id ? request : entry)),
+    await pressed.queryClient.cancelQueries(affected);
+    pressed.queryClient.setQueriesData<RequestPage>(
+      affected,
+      (page) =>
+        page && {
+          ...page,
+          requests: page.requests.map((entry) =>
+            entry.id === request.id ? request : entry,
+          ),
+        },
     );
     return request;
   } finally {
-    void refreshBotConnectorReads(
-      pressed.queryClient,
-      botConnectorReadsOf(scope, pressed.bot),
-    );
+    void refreshBotConnectorReads(pressed.queryClient, affected);
+    void refreshBotConnectorReads(pressed.queryClient, {
+      queryKey: botConnectorQueryKeys.webhooks(scope, pressed.bot),
+      exact: true,
+    });
   }
 }
 
