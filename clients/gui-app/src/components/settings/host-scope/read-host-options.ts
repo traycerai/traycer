@@ -122,6 +122,7 @@ export function readHostOptions(input: {
     ),
     sandboxes: sandboxes?.sandboxes ?? null,
     sandboxListFailed: queryClient.getQueryState(listKey)?.status === "error",
+    teams: useAuthStore.getState().shareableTeams,
     nowMs,
   });
 }

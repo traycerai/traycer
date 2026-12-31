@@ -17,6 +17,7 @@ import {
   isSandboxFrozenInEffect,
   sandboxCapacityWait,
 } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { EpicShareableTeam } from "@/stores/auth/auth-store";
 import type { ServiceStatusSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
@@ -143,6 +144,11 @@ export interface HostScopeSandbox {
   readonly teamOwned: boolean;
   /** Absent ownership metadata cannot establish a personal sandbox. */
   readonly ownerKind: "user" | "team" | "unknown";
+  /**
+   * The name of the team that pays for a person's own sandbox, where the row
+   * names one the app knows.
+   */
+  readonly payerTeamName?: string;
 }
 
 export interface BuildHostScopeOptionsInput {
@@ -197,6 +203,11 @@ export interface BuildHostScopeOptionsInput {
    * rows keep only the facts the registry does not carry.
    */
   readonly sandboxListFailed: boolean;
+  /**
+   * The person's teams, which name the one that pays for a sandbox of theirs;
+   * absent names none.
+   */
+  readonly teams?: readonly EpicShareableTeam[];
   readonly nowMs: number;
 }
 
@@ -240,12 +251,7 @@ export function buildHostScopeOptions(
       updateState: item?.status.updateState ?? null,
       entry,
       item,
-      ...sandboxFactsOf(
-        entry,
-        item,
-        sandboxes?.get(hostId) ?? null,
-        input.sandboxListFailed,
-      ),
+      ...sandboxFactsOf(entry, item, sandboxes?.get(hostId) ?? null, input),
     };
     return withComputerVersion(host, input.nowMs, route === "update-required");
   });
@@ -348,9 +354,20 @@ function unenrolledSandboxOption(
       frozen: isSandboxFrozenInEffect(summary.state, summary.frozen),
       summary,
       ...(input.sandboxListFailed ? { cachedListOnly: true as const } : {}),
+      ...payingTeamName(summary, input.teams ?? []),
       ...sandboxOwnership(undefined, null, summary),
     },
   };
+}
+
+function payingTeamName(
+  summary: SandboxSummary | null,
+  teams: readonly EpicShareableTeam[],
+): Pick<HostScopeSandbox, "payerTeamName"> {
+  const teamId = summary?.payerTeamId ?? null;
+  if (teamId === null) return {};
+  const team = teams.find((entry) => entry.teamId === teamId);
+  return team === undefined ? {} : { payerTeamName: team.slug };
 }
 
 /**
@@ -374,7 +391,7 @@ function scopeSandboxRow(
   known: Pick<RemoteHostSandboxFacts, "state" | "frozen"> | null,
   summary: SandboxSummary | null,
   listFailed: boolean,
-  ownership: Pick<HostScopeSandbox, "ownerKind" | "teamOwned">,
+  payer: Pick<HostScopeSandbox, "ownerKind" | "teamOwned" | "payerTeamName">,
 ): HostScopeSandbox {
   const record = listFailed ? null : summary;
   const state = record === null ? (known?.state ?? null) : record.state;
@@ -387,7 +404,7 @@ function scopeSandboxRow(
     ...(listFailed && summary !== null
       ? { lifecycleFromRegistry: true as const }
       : {}),
-    ...ownership,
+    ...payer,
   };
 }
 
@@ -395,7 +412,7 @@ function sandboxFactsOf(
   entry: HostDirectoryEntry | null,
   item: HostListItem | null,
   summary: SandboxSummary | null,
-  listFailed: boolean,
+  input: BuildHostScopeOptionsInput,
 ): Pick<HostScopeOption, "kind" | "sandbox"> {
   const entryFacts =
     entry !== null && isRemoteHostDirectoryEntry(entry) ? entry.sandbox : null;
@@ -406,16 +423,14 @@ function sandboxFactsOf(
   const known = knownSandboxFacts(entry, item);
   return {
     kind,
-    sandbox: scopeSandboxRow(
-      known,
-      summary,
-      listFailed,
-      sandboxOwnership(
+    sandbox: scopeSandboxRow(known, summary, input.sandboxListFailed, {
+      ...payingTeamName(summary, input.teams ?? []),
+      ...sandboxOwnership(
         item?.owner?.kind ?? entry?.owner?.kind,
         entryFacts,
         summary,
       ),
-    ),
+    }),
   };
 }
 

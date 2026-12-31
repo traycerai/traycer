@@ -8,6 +8,7 @@ import {
   awakeHourlyRate,
   formatSandboxCost,
   shortAwakePriceLabel,
+  TEAM_ACCOUNT_UNAVAILABLE,
   UNPRICED_AWAKE_RATE,
   usesCreditsClause,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -56,13 +57,24 @@ function ownerWhenUnlabeled(host: HostScopeOption): HostChoiceOwner {
   };
 }
 
-/** The owning configuration also pays for a sandbox, whoever woke it last. */
+/**
+ * Whose sandbox it is. The owning configuration also pays for it, whoever woke
+ * it last, unless its row names a team that does (`hostChoicePayer`).
+ */
 export function hostChoiceOwner(host: HostScopeOption): HostChoiceOwner {
   return (
     ownerFromPrincipal(host) ??
     ownerFromDirectoryTeam(host) ??
     ownerWhenUnlabeled(host)
   );
+}
+
+/** Who pays for a sandbox; `unavailable` is a team the app cannot name. */
+type HostChoicePayer = HostChoiceOwner | { readonly kind: "unavailable" };
+
+/** A person's own sandbox that a team pays for: its row says so, not its owner. */
+export function hostChoiceSponsored(sandbox: HostScopeSandbox): boolean {
+  return Boolean(sandbox.summary?.payerTeamId);
 }
 
 /**
@@ -73,7 +85,12 @@ export function hostChoiceOwner(host: HostScopeOption): HostChoiceOwner {
 export function hostChoicePayer(
   host: HostScopeOption,
   sandbox: HostScopeSandbox,
-): HostChoiceOwner | null {
+): HostChoicePayer | null {
+  if (hostChoiceSponsored(sandbox)) {
+    return sandbox.payerTeamName === undefined
+      ? { kind: "unavailable" }
+      : teamOwner(null, sandbox.payerTeamName);
+  }
   const payer = hostChoiceOwner(host);
   return sandbox.summary?.kind === "automation" &&
     sandbox.summary.priceMcPerHour === null &&
@@ -82,7 +99,7 @@ export function hostChoicePayer(
     : payer;
 }
 
-function compactPayer(payer: HostChoiceOwner): string {
+function compactPayer(payer: HostChoicePayer): string {
   switch (payer.kind) {
     case "user":
       return "Your credits";
@@ -90,6 +107,8 @@ function compactPayer(payer: HostChoiceOwner): string {
       return payer.name ?? "Your team";
     case "unknown":
       return "Payer unknown";
+    case "unavailable":
+      return TEAM_ACCOUNT_UNAVAILABLE;
   }
 }
 
@@ -121,7 +140,8 @@ export function hostChoiceWakeCost(
     price === null
       ? UNPRICED_AWAKE_RATE
       : `${awakeHourlyRate(price.awakeMc, price.offer ?? null)} while awake`;
-  if (payer.kind === "unknown") return `${rate} · Payer unknown`;
+  if (payer.kind === "unknown" || payer.kind === "unavailable")
+    return `${rate} · ${compactPayer(payer)}`;
   const credits = usesCreditsClause(
     payer.kind === "team"
       ? { kind: "team", teamName: payer.name ?? "your team" }
@@ -165,6 +185,7 @@ export function hostChoiceWakeTermsKey(host: HostScopeOption): string | null {
     summary?.id,
     summary?.kind,
     summary?.environmentId,
+    summary?.payerTeamId ?? null,
     payer.kind,
     payer.id,
     payer.name,

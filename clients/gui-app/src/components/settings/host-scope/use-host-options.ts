@@ -282,6 +282,8 @@ export function useHostOptions(): HostOptions {
   const sandboxes = sandboxListQuery.data ?? null;
   const sandboxListFailed = sandboxListQuery.isError;
 
+  const teams = useAuthStore((state) => state.shareableTeams);
+
   const listed = useMemo(
     () =>
       sharedHostScopeOptions(
@@ -299,6 +301,7 @@ export function useHostOptions(): HostOptions {
           localHostTerminalRunNote,
           sandboxes,
           sandboxListFailed,
+          teams,
         },
         nowMs,
       ),
@@ -316,6 +319,7 @@ export function useHostOptions(): HostOptions {
       localHostTerminalRunNote,
       sandboxes,
       sandboxListFailed,
+      teams,
       nowMs,
     ],
   );

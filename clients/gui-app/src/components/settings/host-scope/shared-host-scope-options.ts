@@ -61,7 +61,8 @@ function sameSources(a: HostScopeSources, b: HostScopeSources): boolean {
     a.localHostSettingUp === b.localHostSettingUp &&
     a.localHostTerminalRunNote === b.localHostTerminalRunNote &&
     a.sandboxes === b.sandboxes &&
-    a.sandboxListFailed === b.sandboxListFailed
+    a.sandboxListFailed === b.sandboxListFailed &&
+    a.teams === b.teams
   );
 }
 

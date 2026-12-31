@@ -12,11 +12,13 @@ import {
   formatSandboxCost,
   formatSandboxDollars,
   sandboxSizeLabel,
+  teamPaysValue,
   teamPossessive,
 } from "@/lib/sandboxes/sandbox-strings";
 import {
   hostChoiceOwner,
   hostChoicePayer,
+  hostChoiceSponsored,
   hostChoiceWakeCost,
 } from "./host-choice-consequence";
 import type { HostChoice } from "./host-choice-model";
@@ -141,7 +143,9 @@ function sandboxFacts(
     facts.push(
       ["While awake", awakeRate(price)],
       ...storageRate(sandbox, price),
-      ["Paid from", credits],
+      hostChoiceSponsored(sandbox)
+        ? ["Paid by", teamPaysValue(sandbox.payerTeamName ?? null)]
+        : ["Paid from", credits],
     );
   }
   if (summary) {
