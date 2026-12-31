@@ -33,14 +33,9 @@ import {
   type TouchLoginMutation,
 } from "@/components/settings/panels/use-provider-profile-login-flow";
 
-// This suite is the fix's central claim: whoever stops asking (a Cancel
-// press, or the flow's own hook unmounting) releases a login child the host
-// is still holding open, and a newer attempt's own answer is never mistaken
-// for a stale one's. It drives the REAL hook against real `useMutation`
-// instances (per `host-overview-notices.test.tsx`'s fixture pattern) rather
-// than a hand-cast `UseMutationResult` - the type is a large TanStack shape
-// this file has no business re-typing - with `mutationFn`s this file fully
-// controls, so every race below is driven by the test, not by chance timing.
+// Cancel and unmount request release if the host still holds a login.
+// Keep newer answers valid. Control when the real hook's mutations
+// settle to reproduce each race without relying on timing.
 
 type StartLoginRequest = RequestOfMethod<
   HostRpcRegistry,
@@ -171,6 +166,8 @@ function LoginFlowHarness(props: {
     request: StartLoginRequest,
   ) => Promise<StartLoginResponse>;
   readonly cancelLoginImpl: (request: CancelLoginRequest) => void;
+  readonly startHeld: boolean;
+  readonly ensurePackImpl: () => Promise<EnsurePackResponse>;
 }): ReactNode {
   const startLogin: StartLoginMutation = useMutation<
     StartLoginResponse,
@@ -224,7 +221,7 @@ function LoginFlowHarness(props: {
     EnsurePackRequest,
     { readonly hostId: string | null }
   >({
-    mutationFn: () => Promise.resolve({ managedInstallState: null }),
+    mutationFn: props.ensurePackImpl,
     onMutate: () => ({ hostId: null }),
   });
 
@@ -234,6 +231,7 @@ function LoginFlowHarness(props: {
     providerId: PROVIDER_ID,
     existingProfileId: props.existingProfileId,
     loginCapability: props.loginCapability,
+    startHeld: props.startHeld,
     hostBlock: null,
     startLogin,
     awaitLogin,
@@ -266,6 +264,9 @@ function LoginFlowHarness(props: {
     </div>
   );
 }
+
+const packAnswered = (): Promise<EnsurePackResponse> =>
+  Promise.resolve({ managedInstallState: null });
 
 /** Records every `startLoginImpl` call as its own deferred answer, so a test
  *  resolves calls in whatever order it is exercising rather than the order
@@ -302,6 +303,8 @@ describe("useProviderProfileLoginFlow - releasing a login the host is still hold
         loginCapability={null}
         startLoginImpl={recorder.impl}
         cancelLoginImpl={cancelLoginImpl}
+        startHeld={false}
+        ensurePackImpl={packAnswered}
       />,
       { wrapper: queryClientWrapper() },
     );
@@ -356,6 +359,8 @@ describe("useProviderProfileLoginFlow - releasing a login the host is still hold
         loginCapability={null}
         startLoginImpl={recorder.impl}
         cancelLoginImpl={cancelLoginImpl}
+        startHeld={false}
+        ensurePackImpl={packAnswered}
       />,
       { wrapper: queryClientWrapper() },
     );
@@ -404,6 +409,8 @@ describe("useProviderProfileLoginFlow - releasing a login the host is still hold
         loginCapability={null}
         startLoginImpl={recorder.impl}
         cancelLoginImpl={cancelLoginImpl}
+        startHeld={false}
+        ensurePackImpl={packAnswered}
       />,
       { wrapper: queryClientWrapper() },
     );
@@ -445,6 +452,8 @@ describe("useProviderProfileLoginFlow - releasing a login the host is still hold
         loginCapability={GUI_OPENS_BROWSER}
         startLoginImpl={recorder.impl}
         cancelLoginImpl={cancelLoginImpl}
+        startHeld={false}
+        ensurePackImpl={packAnswered}
       />,
       { wrapper: queryClientWrapper() },
     );
@@ -488,6 +497,8 @@ describe("useProviderProfileLoginFlow - releasing a login the host is still hold
         loginCapability={SELF_OPENS_BROWSER}
         startLoginImpl={recorder.impl}
         cancelLoginImpl={cancelLoginImpl}
+        startHeld={false}
+        ensurePackImpl={packAnswered}
       />,
       { wrapper: queryClientWrapper() },
     );
@@ -523,6 +534,8 @@ describe("useProviderProfileLoginFlow - releasing a login the host is still hold
         loginCapability={null}
         startLoginImpl={recorder.impl}
         cancelLoginImpl={cancelLoginImpl}
+        startHeld={false}
+        ensurePackImpl={packAnswered}
       />,
       { wrapper: queryClientWrapper() },
     );
@@ -604,6 +617,8 @@ describe("useProviderProfileLoginFlow - cancelling an ambient reauth while the p
         loginCapability={GUI_OPENS_BROWSER}
         startLoginImpl={recorder.impl}
         cancelLoginImpl={cancelLoginImpl}
+        startHeld={false}
+        ensurePackImpl={packAnswered}
       />,
       { wrapper: queryClientWrapper() },
     );
@@ -664,5 +679,106 @@ describe("useProviderProfileLoginFlow - cancelling an ambient reauth while the p
       profileId: null,
       holderId: null,
     });
+  });
+});
+
+describe("useProviderProfileLoginFlow - a start held back while the host is still being asked", () => {
+  async function startThenHold(
+    ensurePackImpl: () => Promise<EnsurePackResponse>,
+  ): Promise<{
+    readonly calls: Deferred<StartLoginResponse>[];
+    readonly cancelLoginImpl: Mock<(request: CancelLoginRequest) => void>;
+    readonly press: () => Promise<void>;
+    readonly hold: () => void;
+  }> {
+    vi.useFakeTimers();
+    const recorder = startLoginRecorder();
+    const cancelLoginImpl = vi.fn<(request: CancelLoginRequest) => void>();
+    const harness = (startHeld: boolean): ReactNode => (
+      <LoginFlowHarness
+        mode="create"
+        existingProfileId={null}
+        loginCapability={GUI_OPENS_BROWSER}
+        startLoginImpl={recorder.impl}
+        cancelLoginImpl={cancelLoginImpl}
+        startHeld={startHeld}
+        ensurePackImpl={ensurePackImpl}
+      />
+    );
+    const view = render(harness(false), { wrapper: queryClientWrapper() });
+    const press = async (): Promise<void> => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "start" }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    };
+    await press();
+    expect(recorder.calls).toHaveLength(1);
+    return {
+      calls: recorder.calls,
+      cancelLoginImpl,
+      press,
+      hold: () => view.rerender(harness(true)),
+    };
+  }
+
+  it("does not ask again once the provider's download wait ends", async () => {
+    const flow = await startThenHold(packAnswered);
+    await act(async () => {
+      flow.calls[0].resolve(PACK_PREPARING_ANSWER);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    flow.hold();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(PROVIDER_LOGIN_PACK_POLL_MS);
+    });
+
+    expect(flow.calls).toHaveLength(1);
+    expect(screen.getByTestId("flow-state").textContent).toBe("failed");
+    expect(flow.cancelLoginImpl).not.toHaveBeenCalled();
+  });
+
+  it("releases a login that was still starting instead of asking again", async () => {
+    const flow = await startThenHold(packAnswered);
+    flow.hold();
+    await act(async () => {
+      flow.calls[0].resolve(
+        startLoginAnswer({ pending: "starting", profileId: "p-new" }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(flow.calls).toHaveLength(1);
+    expect(screen.getByTestId("flow-state").textContent).toBe("failed");
+    expect(flow.cancelLoginImpl).toHaveBeenCalledExactlyOnceWith({
+      providerId: PROVIDER_ID,
+      profileId: "p-new",
+      holderId: null,
+    });
+  });
+
+  it("does not ask at all when held while a failed install is fetched again", async () => {
+    const pack = deferred<EnsurePackResponse>();
+    const ensurePackImpl = vi.fn(() => pack.promise);
+    const flow = await startThenHold(ensurePackImpl);
+    await act(async () => {
+      flow.calls[0].resolve(
+        startLoginAnswer({
+          pack: { percent: null, reason: "network", retryAtMs: null },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await flow.press();
+    expect(ensurePackImpl).toHaveBeenCalledTimes(1);
+    flow.hold();
+    await act(async () => {
+      pack.resolve({ managedInstallState: null });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(flow.calls).toHaveLength(1);
+    expect(screen.getByTestId("flow-state").textContent).toBe("failed");
+    expect(flow.cancelLoginImpl).not.toHaveBeenCalled();
   });
 });

@@ -57,13 +57,13 @@ export function MobileTerminalKeyBar(props: MobileTerminalKeyBarProps) {
   // One row has no Shift to show it latched or to cancel it, and a latch nobody
   // can see would turn the next Tab into a back-tab.
   useEffect(() => {
-    if (oneRow && getTerminalKeyBarModifiers().shift) {
-      toggleTerminalKeyBarModifier("shift");
+    if (oneRow && getTerminalKeyBarModifiers(instanceId).shift) {
+      toggleTerminalKeyBarModifier(instanceId, "shift");
     }
-  }, [oneRow]);
+  }, [oneRow, instanceId]);
   const latchedModifiers = useSyncExternalStore(
     subscribeTerminalKeyBarModifiers,
-    getTerminalKeyBarModifiers,
+    () => getTerminalKeyBarModifiers(instanceId),
   );
 
   // iOS decides "tap outside the focused field -> blur it and dismiss the
@@ -90,7 +90,7 @@ export function MobileTerminalKeyBar(props: MobileTerminalKeyBarProps) {
       if (target === null) return;
       // Consume even when the encoder ignores the latch (e.g. Esc), so a
       // stale modifier can never leak onto a later key.
-      const modifiers = consumeTerminalKeyBarModifiers();
+      const modifiers = consumeTerminalKeyBarModifiers(instanceId);
       target.input(
         encodeTerminalKeyBarKey(key, modifiers, target.getCursorKeyMode()),
       );
@@ -120,12 +120,9 @@ export function MobileTerminalKeyBar(props: MobileTerminalKeyBarProps) {
   useEffect(
     () => () => {
       stopRepeat();
-      // The latch module is global and its only indicator is this bar; a
-      // modifier left armed at unmount would invisibly transform the next
-      // character typed into ANY terminal.
-      consumeTerminalKeyBarModifiers();
+      consumeTerminalKeyBarModifiers(instanceId);
     },
-    [stopRepeat],
+    [instanceId, stopRepeat],
   );
 
   const handleActionPointerDown = useCallback(
@@ -223,13 +220,11 @@ export function MobileTerminalKeyBar(props: MobileTerminalKeyBarProps) {
               onPointerDown={(event) => {
                 if (event.button !== 0) return;
                 event.preventDefault();
-                toggleTerminalKeyBarModifier(def.key);
+                toggleTerminalKeyBarModifier(instanceId, def.key);
               }}
               onClick={(event) => {
-                // detail === 0 identifies keyboard/AT activation, which fires
-                // click without a preceding pointerdown.
                 if (event.detail !== 0) return;
-                toggleTerminalKeyBarModifier(def.key);
+                toggleTerminalKeyBarModifier(instanceId, def.key);
               }}
             >
               {def.label}

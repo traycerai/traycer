@@ -271,8 +271,6 @@ function simulatorSwitch(
 ): SimulatorSwitch {
   return {
     enabled: config.data?.enabled === true,
-    // Unread, unreadable, read-only Viewer, mid-write or mid-removal: the
-    // switch cannot be flipped.
     locked:
       !canEdit ||
       config.isPending ||
@@ -288,16 +286,8 @@ function simulatorSwitch(
   };
 }
 
-/**
- * Where the `simulator.status` read stands: not advertised by this host,
- * in flight, failed, or answered (the answer itself travels beside it).
- */
 type SimulatorStatusPhase = "unadvertised" | "checking" | "failed" | "read";
 
-/**
- * The status read's phase, and its answer for the rows - none from a host
- * that does not advertise the read.
- */
 function simulatorStatusRead(
   statusSupported: boolean,
   status: UseQueryResult<SimulatorStatusResponse, HostRpcError>,
@@ -487,10 +477,6 @@ function SimulatorToolsRow(props: {
   );
 }
 
-/**
- * The Simulator tools row's one action: Try again after a failed install,
- * Remove for downloaded tools the switch no longer needs, nothing otherwise.
- */
 function SimulatorToolsControl(props: {
   readonly packState: SimulatorPackState;
   readonly removable: boolean;

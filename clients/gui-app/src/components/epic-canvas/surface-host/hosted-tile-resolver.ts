@@ -3,16 +3,9 @@
  * mapping pane/instance ownership across the hosted DOM identity
  * (`hosted-tile-dom.ts`) instead of physical pane ancestry.
  *
- * Models the two lookup shapes the four broken call sites need once they
- * are wired in:
- *
- * - forward, instanceId -> element (command-to-composer focus, route focus:
- *   "find `[data-group-id]`, then query its selected-tab descendant" becomes
- *   `findHostedTileElement` then the caller's own descendant query);
- * - reverse, event target -> owning instance/pane (chat keyboard scrolling's
- *   "walk to `[data-group-id]`", deferred pane-activation's
- *   `paneRoot.contains(target)` becomes `resolveHostedTileOwnership` /
- *   `isTargetInsideHostedTile`).
+ * For focus, find the instance with `findHostedTileElement` before querying
+ * its descendants. For events, use `resolveHostedTileOwnership` to map the
+ * target back to its pane, or `isTargetInsideHostedTile` for containment.
  */
 import { cssEscape } from "@/lib/dom/css-escape";
 import type { TabRef } from "@/stores/tabs/types";
@@ -43,8 +36,6 @@ export function findHostedTileElement(
 /**
  * Walks up from `target` to the nearest hosted-record ancestor and returns
  * its identity, or `null` if `target` is not inside any hosted record.
- * Mirrors the existing `[data-group-id]`-closest idiom for physical panes,
- * applied to the hosted plane's own identity attributes instead.
  */
 export function resolveHostedTileOwnership(
   target: Element | null,

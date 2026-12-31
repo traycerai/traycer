@@ -1,3 +1,7 @@
+import {
+  useConnectorArrivalPending,
+  useSupportsConnectorArrival,
+} from "@/hooks/providers/use-connector-arrival";
 import { ToolsUnavailableState } from "../panels/mcp-tools-unavailable";
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { useProvidersMcpDiscover } from "@/hooks/providers/use-providers-mcp-discover-mutation";
@@ -19,6 +23,7 @@ import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { ConnectorLine } from "./connector-list-row";
 import { connectionReason, type ToolListQuery } from "./connector-reach";
 import { McpToolReads } from "./connector-tool-reads";
+import { useConnectorFailurePrefix } from "./use-connector-failure-prefix";
 import { providersUsing, type McpToolToggles } from "./mcp-servers-model";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { useConnectorToolSaves } from "./use-connector-tool-saves";
@@ -39,7 +44,7 @@ function ToolsPanelFrame(props: {
       data-connector-panel=""
       role="group"
       aria-label={COPY.tools}
-      className="flex min-w-0 flex-col gap-2.5 outline-none"
+      className="flex min-w-0 flex-col gap-2.5 wrap-anywhere outline-none"
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <h3 className="flex items-center gap-1 text-ui-sm font-semibold">
@@ -112,7 +117,11 @@ export function ConnectorToolsPanel(
   if (disabled) return unlisted;
   return (
     <TeamViewingHostBinding unavailable={unlisted}>
-      <McpToolReads providers={using} lists={[]} polls>
+      <McpToolReads
+        providers={using}
+        lists={[]}
+        polls={server.item ? [server.item.key] : false}
+      >
         {(lists) => <ListedTools {...props} using={using} lists={lists} />}
       </McpToolReads>
     </TeamViewingHostBinding>
@@ -177,6 +186,7 @@ function ListedTools(
             <EmptyTools
               lists={lists}
               providers={using}
+              serverId={shown.serverId}
               name={shown.item?.key}
             />
           ) : null
@@ -212,12 +222,16 @@ function ListedTools(
 }
 
 function EmptyTools(props: {
+  readonly serverId: string;
   readonly lists: readonly ToolListQuery[];
   readonly providers: readonly ProviderId[];
   readonly name: string | undefined;
 }): ReactNode {
+  const prefix = useConnectorFailurePrefix();
   const catalog = useProvidersList({ enabled: true, subscribed: true });
   const discover = useProvidersMcpDiscover();
+  const arriving = useConnectorArrivalPending(props.serverId, props.name);
+  const arrival = useSupportsConnectorArrival();
   const rows = props.lists.flatMap((list, index) => {
     const server = list.data?.servers.find((row) => row.name === props.name);
     const providerId = props.providers.at(index);
@@ -229,9 +243,12 @@ function EmptyTools(props: {
     const answers = props.lists.flatMap((list) =>
       list.data ? [list.data] : [],
     );
-    if (answers.length > 0 && answers.every((list) => list.missingNativeList))
-      return <ConnectorLine tone="plain">Not checked yet</ConnectorLine>;
-    return <ConnectorLine tone="plain">{COPY.notConnected}</ConnectorLine>;
+    if (answers.length === 0)
+      return <ConnectorLine tone="plain">{COPY.notConnected}</ConnectorLine>;
+    const reason = answers.every((list) => list.missingNativeList)
+      ? "Not checked yet"
+      : COPY.notConnected;
+    return <ConnectorLine tone="plain">{`${prefix}${reason}`}</ConnectorLine>;
   }
   if (enabled.length === 0)
     return <ConnectorLine tone="plain">{ENABLE_TOOLS}</ConnectorLine>;
@@ -239,6 +256,7 @@ function EmptyTools(props: {
   // One provider may still find tools when another has already failed.
   const checking = enabled.find(
     ({ server, providerId, list }) =>
+      arriving ||
       (providerId === "antigravity" && list.isFetching) ||
       server.discoveryPending ||
       server.status === "connecting" ||
@@ -263,15 +281,15 @@ function EmptyTools(props: {
   const canDiscover = catalog.data?.providers
     .find((row) => row.providerId === providerId)
     ?.nativeCapabilities.mcp?.actionScopes.discover.includes("global");
-  // Native Antigravity discovery targets an account. Only the environment
-  // list can refresh this connector without selecting one.
+  // Older Antigravity hosts discover through the list itself.
   const refresh = (): void => {
-    if (providerId === "antigravity") {
+    if (!arrival && providerId === "antigravity") {
       void list.refetch();
       return;
     }
     discover.mutate({
       providerId,
+      account: arrival ? "environment" : null,
       scope: "global",
       workspaceRoot: null,
       serverName: server.name,
@@ -280,7 +298,9 @@ function EmptyTools(props: {
   };
   return (
     <ToolsUnavailableState
-      message={checking ? "Connecting…" : connectionReason(server)}
+      message={
+        checking ? "Connecting…" : `${prefix}${connectionReason(server)}`
+      }
       status={server.status}
       pending={checking !== undefined}
       onLogin={null}

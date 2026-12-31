@@ -1,3 +1,9 @@
+import {
+  checkFirstPageCommit,
+  commitFirstPageFacets,
+  firstPageHeld,
+  trackFirstPageRead,
+} from "@/lib/cloud-epic-tasks-query/first-page-refresh";
 import type {
   CloudListTasksRequest,
   CloudListTasksResponse,
@@ -11,6 +17,7 @@ import {
 import {
   queryOptions,
   replaceEqualDeep,
+  type Query,
   type QueryClient,
 } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -51,6 +58,8 @@ import {
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
 import {
   answerReplacing,
+  beginFacetRead,
+  type FacetRead,
   unaskedReaderOf,
 } from "@/lib/cloud-epic-tasks-query/unasked-first-page-read";
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
@@ -71,10 +80,12 @@ import {
 } from "@/lib/cloud-epic-tasks-query/task-kinds-filter-admission";
 import {
   admitCloudEpicTasksFirstPage,
+  cloudEpicTasksRequestKeepsPages,
   followUpUncoveredHistoryInvalidation,
   hasOrganizationFilters,
   removeDeletedEpicsFromCloudTaskCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
+import { beginTabTitleRead } from "@/lib/cloud-epic-tasks-query/tab-titles";
 import { rememberHistoryFirstPage } from "@/lib/view-replica/history-replica";
 import {
   ownedCloudHistoryRow,
@@ -196,6 +207,7 @@ class HistoryPagePeerChangedError extends Error {
 type LocalFirstPhase = "initial" | "revalidate";
 
 interface FetchCloudEpicTasksScopedPageOptions {
+  readonly facetRead?: FacetRead | undefined;
   readonly expectedUserId: string;
   readonly request: ListCloudTasksRequest;
   readonly cursor: string | undefined;
@@ -268,6 +280,7 @@ function fetchCloudEpicTasksScopedPageByHostId(
 }
 
 interface FetchCloudEpicTasksFirstPageOptions {
+  readonly facetRead?: FacetRead | undefined;
   readonly request: ListCloudTasksRequest;
   readonly abortSignal: AbortSignal | undefined;
   readonly localFirstPhase: LocalFirstPhase | undefined;
@@ -283,8 +296,19 @@ function offlineFirstPage(
   { hostId, userId }: { readonly hostId: string; readonly userId: string },
   options: FetchCloudEpicTasksFirstPageOptions,
   composition: Omit<ComposeHistoryPageInput, "page">,
-  local: ListTasksResponse,
+  reason: unknown,
 ): ListTasksResponse {
+  const local = composeHistoryPageWithoutPool(composition);
+  // A session without a verdict never sends the pool leg, so the host's
+  // answer is the whole page it can have - an empty one included. Any
+  // other pool failure with nothing local to show is the page's error.
+  if (
+    local === null ||
+    (local.tasks.length === 0 &&
+      !(reason instanceof CloudEpicTasksVerdictWithdrawnError))
+  ) {
+    throw reason;
+  }
   const cached =
     options.request.filters === null
       ? options.queryClient.getQueryData<ListTasksResponse>(
@@ -333,6 +357,8 @@ export function fetchCloudEpicTasksFirstPageByHostId(
   userId: string,
   options: FetchCloudEpicTasksFirstPageOptions,
 ): Promise<ListTasksResponse> {
+  const applyTitles =
+    options.request.filters === null ? beginTabTitleRead(userId) : null;
   const readSequence = historyReadSequence(options.queryClient);
   const observedAt = Date.now();
   const localTarget = historyLocalTarget(hostId);
@@ -344,6 +370,7 @@ export function fetchCloudEpicTasksFirstPageByHostId(
   const pool = fetchCloudEpicTasksScopedPageByHostId(hostId, {
     expectedUserId: userId,
     request: options.request,
+    facetRead: options.facetRead,
     cursor: undefined,
     abortSignal: options.abortSignal,
     localFirstPhase: options.localFirstPhase,
@@ -376,22 +403,11 @@ export function fetchCloudEpicTasksFirstPageByHostId(
         if (poolResult.reason instanceof HistoryPagePeerChangedError) {
           throw poolResult.reason;
         }
-        const local = composeHistoryPageWithoutPool(composition);
-        // A session without a verdict never sends the pool leg, so the host's
-        // answer is the whole page it can have - an empty one included. Any
-        // other pool failure with nothing local to show is the page's error.
-        if (
-          local === null ||
-          (local.tasks.length === 0 &&
-            !(poolResult.reason instanceof CloudEpicTasksVerdictWithdrawnError))
-        ) {
-          throw poolResult.reason;
-        }
         const fallback = offlineFirstPage(
           { hostId, userId },
           options,
           composition,
-          local,
+          poolResult.reason,
         );
         return trackHistoryRead(
           options.queryClient,
@@ -415,27 +431,28 @@ export function fetchCloudEpicTasksFirstPageByHostId(
         queryClient: options.queryClient,
         firstRead: composition.contribution,
       });
-      rememberHistoryFirstPage({
+      rememberAfterAdmission(options, {
         accountId: userId,
         hostId: answeringHostId,
         request: options.request,
         page,
         observedAt,
       });
-      // The pool key can stay current while the computer supplying local
-      // History changes. Keep the account page independent of that computer.
-      if (hostId === POOL_HOST_ID) return page;
-      return trackHistoryRead(
-        options.queryClient,
-        readSequence,
-        admitCloudEpicTasksFirstPage(
-          composeComputerPage(
-            { ...composition, page: historyPageFromAddress(page, hostId) },
-            kept !== null,
-          ),
-          { hostId, userId },
+      // Only a fresh, unfiltered local read can rule out a local home whose
+      // cloud copy still carries an older title. Keep the pool cache independent.
+      const updateTabs =
+        applyTitles !== null && contributionResult.value.kind === "contributed";
+      if (hostId === POOL_HOST_ID && !updateTabs) return page;
+      const composed = admitCloudEpicTasksFirstPage(
+        composeComputerPage(
+          { ...composition, page: historyPageFromAddress(page, hostId) },
+          kept !== null,
         ),
+        { hostId, userId },
       );
+      if (updateTabs) applyTitles(composed);
+      if (hostId === POOL_HOST_ID) return page;
+      return trackHistoryRead(options.queryClient, readSequence, composed);
     },
   );
 }
@@ -570,13 +587,13 @@ function historyLocalTarget(listHostId: string): HistoryLocalTarget | null {
 }
 
 /**
- * For each first page read that gives way to cursor reads, whether one of them
- * has started or ended on its page since it began.
+ * The local contribution can arrive before its cloud page. Check the same
+ * holds before it can independently replace rows in the list.
  */
-const cursorReadCrossings = new WeakMap<AbortSignal, () => boolean>();
+const firstPageBlocks = new WeakMap<AbortSignal, () => boolean>();
 
-function wasCrossedByCursorRead(signal: AbortSignal | undefined): boolean {
-  return signal !== undefined && cursorReadCrossings.get(signal)?.() === true;
+function firstPageBlocked(signal: AbortSignal | undefined): boolean {
+  return signal !== undefined && firstPageBlocks.get(signal)?.() === true;
 }
 
 /**
@@ -653,7 +670,7 @@ async function readHistoryContributionForPage(
         : null,
     });
     // Its page will be dropped, and these rows would change the list alone.
-    if (wasCrossedByCursorRead(options.abortSignal)) return contribution;
+    if (firstPageBlocked(options.abortSignal)) return contribution;
     if (contribution.kind === "absent" && keepsLast()) return contribution;
     if (unfiltered || readProcessHostRpcTierPlan().pool !== null) {
       noteHistoryContribution(userId, hostId, {
@@ -808,7 +825,26 @@ export function filteredHistoryContributionQueryOptions(input: {
   });
 }
 
+// A cancelled or refused answer must not come back through the replica.
+// A carried count has no freshness record outside its query.
+const pendingReplicas = new WeakMap<
+  AbortSignal,
+  Parameters<typeof rememberHistoryFirstPage>[0]
+>();
+
+function rememberAfterAdmission(
+  options: FetchCloudEpicTasksFirstPageOptions,
+  snapshot: Parameters<typeof rememberHistoryFirstPage>[0],
+): void {
+  if (options.facetRead?.mode === "rows") return;
+  if (options.facetRead && options.abortSignal)
+    pendingReplicas.set(options.abortSignal, snapshot);
+  else rememberHistoryFirstPage(snapshot);
+}
+
 interface PendingFirstPageCommit {
+  readonly signal: AbortSignal;
+  readonly facetRead: FacetRead | undefined;
   readonly queryClient: QueryClient;
   readonly queryKey: readonly unknown[];
   readonly identity: string;
@@ -839,6 +875,25 @@ function applyPendingFirstPageCommit(
   const pending = pendingFirstPageCommits.get(incoming);
   if (pending === undefined) return;
   pendingFirstPageCommits.delete(incoming);
+  const query = pending.queryClient
+    .getQueryCache()
+    .find({ queryKey: pending.queryKey, exact: true });
+  if (query && firstPageBlocks.has(pending.signal)) {
+    checkFirstPageCommit(
+      pending.identity,
+      query,
+      firstPageBlocked(pending.signal),
+    );
+  }
+  const snapshot = pendingReplicas.get(pending.signal);
+  if (snapshot) rememberHistoryFirstPage(snapshot);
+  if (pending.facetRead) {
+    commitFirstPageFacets(
+      query,
+      pending.facetRead,
+      incoming.completeness?.cloudPage,
+    );
+  }
   completeCloudEpicTasksFirstPageFetch(pending.identity, {
     coveredReopenSeq: pending.pendingReopenSeq,
     kept: pending.keptPages !== null,
@@ -860,6 +915,25 @@ function applyPendingFirstPageCommit(
       );
     });
   }
+}
+
+/** Omit only on orders which can still replace page one after Show more. */
+function facetReadForPage(
+  query: Query | undefined,
+  identity: string,
+  request: ListCloudTasksRequest,
+  heldForTick: ListTasksResponse | null,
+): FacetRead | undefined {
+  if (!query) return undefined;
+  const counts =
+    heldForTick?.completeness?.cloudPage === "settled" &&
+    request.filters === null &&
+    cloudEpicTasksRequestKeepsPages(request) &&
+    !query.state.isInvalidated &&
+    !cloudEpicTasksHasPendingReopen(identity)
+      ? heldForTick.facets
+      : undefined;
+  return beginFacetRead(query, counts);
 }
 
 export function cloudEpicTasksFirstPageQueryOptions(
@@ -903,11 +977,18 @@ export function cloudEpicTasksFirstPageQueryOptions(
       // A read nobody asked for waits for the whole answer: the local half
       // alone is less than the page on screen, and its cloud half can fail.
       const unaskedReader = unaskedReaderOf(signal);
-      if (unaskedReader === "list") {
+      // Keep explicit refetches (including invalidations after a mutation)
+      // on their existing replacement path. Holds govern automatic reads.
+      if (held !== undefined && unaskedReader !== null) {
+        const yieldsToCursor =
+          unaskedReader === "list" || unaskedReader === "tick";
         const steps = cloudEpicTasksCursorReadSteps(identity);
-        cursorReadCrossings.set(
+        firstPageBlocks.set(
           signal,
-          () => cloudEpicTasksCursorReadSteps(identity) !== steps,
+          () =>
+            firstPageHeld(identity, yieldsToCursor) ||
+            (yieldsToCursor &&
+              cloudEpicTasksCursorReadSteps(identity) !== steps),
         );
       }
       const keptUnlessReplaced =
@@ -916,8 +997,18 @@ export function cloudEpicTasksFirstPageQueryOptions(
         held.completeness?.cloudPage !== "pending"
           ? held
           : null;
+      const cache = client.getQueryCache();
+      const pageQuery = cache.find({ queryKey, exact: true });
+      if (pageQuery) trackFirstPageRead(cache, pageQuery, unaskedReader);
+      const facetRead = facetReadForPage(
+        pageQuery,
+        identity,
+        request,
+        unaskedReader === "tick" ? keptUnlessReplaced : null,
+      );
       const answer = fetchCloudEpicTasksFirstPageByHostId(hostId, userId, {
         request,
+        facetRead,
         abortSignal: signal,
         localFirstPhase: keptUnlessReplaced === null ? "initial" : "revalidate",
         requestContextPolicy: "wait",
@@ -928,7 +1019,6 @@ export function cloudEpicTasksFirstPageQueryOptions(
           ? answer
           : answerReplacing(keptUnlessReplaced, answer, {
               signal,
-              wasExtended: () => wasCrossedByCursorRead(signal),
               isStale: () =>
                 client.getQueryState(queryKey)?.isInvalidated === true,
             });
@@ -938,6 +1028,8 @@ export function cloudEpicTasksFirstPageQueryOptions(
         // aborted fetch that reverted before committing.
         const taggedPage: ListTasksResponse = { ...page };
         pendingFirstPageCommits.set(taggedPage, {
+          signal,
+          facetRead,
           queryClient: client,
           queryKey,
           identity,
@@ -1150,6 +1242,18 @@ function waitForMatchingRequestContext(
   });
 }
 
+// Negotiate after the context wait, against the actual answering tier.
+function omitFacetsForPeer(
+  read: FacetRead | undefined,
+  peerId: string,
+): boolean {
+  if (read?.mode !== "eligible") return false;
+  const version = getNegotiatedHostMethodVersion(peerId, "epic.listTasks");
+  const omit = version?.major === 1 && version.minor >= 13;
+  read.mode = omit ? "rows" : "full";
+  return omit;
+}
+
 /**
  * Couples the final RequestContext check and HostClient capture in one stack.
  * Both request policies converge here: `wait` may resume after an identity
@@ -1186,15 +1290,28 @@ async function dispatchScopedPageWithCurrentRequestContext(
     return fetchOrganizationHistory(client, hostId, options);
   }
   const request = buildListTasksRequest(options.request, options.cursor);
+  const rowsOnly = omitFacetsForPeer(options.facetRead, answeringHostId);
   const response = await client.requestWithSignal(
     "epic.listTasks",
-    options.localFirstPhase === undefined
-      ? request
-      : { ...request, localFirstPhase: options.localFirstPhase },
+    {
+      ...request,
+      ...(options.localFirstPhase === undefined
+        ? {}
+        : { localFirstPhase: options.localFirstPhase }),
+      ...(rowsOnly ? { omitFacets: "all" } : {}),
+    },
     options.abortSignal,
   );
+  if (options.facetRead && response.facets !== undefined)
+    options.facetRead.mode = "full";
+  const page =
+    rowsOnly &&
+    response.facets === undefined &&
+    response.completeness?.cloudPage === "settled"
+      ? { ...response, facets: options.facetRead?.counts }
+      : response;
   return {
-    response: historyPageFromAddress(response, answeringHostId),
+    response: historyPageFromAddress(page, answeringHostId),
     answeringHostId,
   };
 }

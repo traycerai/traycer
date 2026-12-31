@@ -175,11 +175,7 @@ export function LayoutEditor(props: LayoutEditorProps): ReactNode {
       }
       className="h-safe-dvh"
     >
-      {/* Which host is drawing the form, published ONCE at the root of it
-        (L-03) - the same place and the same way `appearance-settings-panel.tsx`
-        publishes `"page"`. It used to ride on `RegionSection`'s own `host`
-        prop, which only ever arrived here and only ever said `"inspector"`,
-        so the prop carried a branch the page never took. */}
+      {/* The matching page provider lives in appearance-settings-panel.tsx. */}
       {/* The panel's own controls are real controls, so their hover labels
         open. `SampleSceneProvider` suppresses tooltips for the whole shell
         while a session is live - the canvas is a picture of the app and a

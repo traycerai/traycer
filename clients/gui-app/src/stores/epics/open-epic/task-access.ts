@@ -25,3 +25,7 @@ export function taskRefusesAccess(
     (state.snapshotLoaded && actingPermissionRole(state) === null)
   );
 }
+
+export function isTaskRefusal(code: string): boolean {
+  return code === "FORBIDDEN" || code === "EPIC_ACCESS_DENIED";
+}

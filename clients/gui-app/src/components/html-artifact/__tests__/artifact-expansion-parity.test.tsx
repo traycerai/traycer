@@ -23,6 +23,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { createStore } from "zustand/vanilla";
@@ -103,6 +104,8 @@ import { HtmlArtifactCommentSurface } from "../html-artifact-comment-surface";
 import { HtmlArtifactFrame } from "../html-artifact-frame";
 import { HtmlArtifactVersionPicker } from "../html-artifact-version-picker";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
+import { SAVE_COMMENT_FAILED } from "@/lib/comments/pending-comment-text";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 const route = vi.hoisted(() => vi.fn());
 // Where a call's Return goes; here only whether it was let through.
@@ -111,13 +114,8 @@ vi.mock("@/lib/notifications", async (importOriginal) => ({
   routeNotificationForHost: route,
 }));
 
-/**
- * Expanding an html artifact raises the instance the tile rendered. These
- * tests expand the REAL tile wiring - the comment surface with the version
- * picker as its toolbar control and a caller row in its More actions menu,
- * which is what the object tile passes - and look at what the reader can do
- * from the expanded surface. Only the sandboxed iframe is a stand-in.
- */
+// Expansion raises the existing tile instance. Exercise the comment surface,
+// version picker and caller menu item with a stand-in for the sandbox frame.
 
 const frames = vi.hoisted(() => ({
   latest: null as SandboxFrameProps | null,
@@ -250,7 +248,6 @@ const historyOptions = queryOptions<
   initialData: HISTORY,
 });
 
-/** The real picker over a real query result, holding its own selection. */
 function PickerControl(props: {
   readonly initiallyOn: HtmlArtifactVersion | null;
 }) {
@@ -262,12 +259,8 @@ function PickerControl(props: {
     manifest: null,
     entryPath: null,
     selectedVersion: selected,
-    // What the hook's own `numberForHtmlSelection` answers first: a selection
-    // carries its number. The picker only ever hands back a whole
-    // `HtmlArtifactVersion` it found in this history, and `initiallyOn` is one
-    // too, so that is every selection this fixture can hold. The hook's other
-    // branch - matching a selection by identity - is for a STAMPED selection,
-    // which a chat card builds without a number and this surface never makes.
+    // Both the initial selection and picker use numbered history entries.
+    // Chat cards can need identity lookup for unnumbered stamped selections.
     selectedVersionNumber: selected?.versionNumber ?? null,
     currentVersionNumber: 3,
     undecided: false,
@@ -283,8 +276,9 @@ function PickerControl(props: {
 }
 
 function Providers(props: { readonly children: ReactNode }) {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <EpicSessionHostClientContext.Provider value={host.client}>
         <TooltipProvider>{props.children}</TooltipProvider>
       </EpicSessionHostClientContext.Provider>
@@ -332,9 +326,6 @@ function commentTile(
         viewTabId={viewTabId}
         source={sourceNamed("html-1")}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={() => undefined}
         onStatus={() => undefined}
         toolbarControls={<PickerControl initiallyOn={null} />}
         menuItems={
@@ -641,9 +632,8 @@ describe("one expansion at a time", () => {
     fireEvent.click(firstExpand);
     expect(screen.getByRole("dialog", { name: "First" })).toBeTruthy();
 
-    // A reader cannot reach this press in a browser - the document behind a
-    // modal surface is inert - so what it exercises is the window's one claim:
-    // it moves to the second artifact in this press and is never held twice.
+    // A synthetic click bypasses modal inertness to test that the window's
+    // single expansion transfers without ever raising two artifacts.
     fireEvent.click(secondExpand);
 
     const raised = screen.getByRole("dialog", { name: "Second" });
@@ -770,9 +760,8 @@ describe("the comment draft of an expanded html artifact", () => {
       });
       const mention = screen.getByRole("listbox", { hidden: true });
       expect(root.contains(document.activeElement)).toBe(true);
-      // What conceals them is whatever sits ABOVE them, so each is asked for
-      // its own ancestry: a concealed host with the draft elsewhere proves
-      // nothing.
+      // Check each node's ancestors. A hidden host alone proves nothing
+      // if the draft or mention rendered elsewhere.
       for (const node of [draft, mention]) {
         expect(
           node.closest('[data-slot="artifact-comment-host"]'),
@@ -819,9 +808,7 @@ describe("Escape in a pane that holds two cards", () => {
         viewTabId="tab-1"
         source={sourceNamed("html-a")}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={() => undefined}
+        preview={{ open: null }}
         onStatus={() => undefined}
         toolbarControls={null}
         menuItems={undefined}
@@ -941,9 +928,7 @@ describe("the comment draft of a card that comments only while raised", () => {
               viewTabId="tab-1"
               source={sourceNamed("html-1")}
               caption={null}
-              height={null}
-              className="h-full w-full"
-              onSize={() => undefined}
+              preview={{ open: null }}
               onStatus={() => undefined}
               toolbarControls={null}
               menuItems={undefined}
@@ -1024,9 +1009,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
           viewTabId="tab-1"
           source={sourceNamed("html-1")}
           caption={null}
-          height={null}
-          className="h-full w-full"
-          onSize={() => undefined}
+          preview={{ open: null }}
           onStatus={() => undefined}
           toolbarControls={null}
           menuItems={undefined}
@@ -1093,7 +1076,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
       await Promise.resolve();
     });
 
-    expect(screen.getByRole("alert").textContent).toBe("host unreachable");
+    expect(screen.getByRole("alert").textContent).toBe(SAVE_COMMENT_FAILED);
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId).toBe(
       "draft-1",
     );
@@ -1166,9 +1149,7 @@ describe("a card whose draft a blocker has parked", () => {
         viewTabId="tab-1"
         source={sourceNamed(artifactId)}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={() => undefined}
+        preview={{ open: null }}
         onStatus={() => undefined}
         toolbarControls={null}
         menuItems={undefined}
@@ -1202,10 +1183,7 @@ describe("a card whose draft a blocker has parked", () => {
     );
   }
 
-  /**
-   * The first card is raised, a draft opened on it and typed into, and a
-   * blocker lowers it: the draft is parked, answering no Escape or press.
-   */
+  // A blocker parks the draft so it ignores Escape and presses.
   function parkFirstCardsDraft(text: string | null, second: ReactNode): void {
     raiseFirstCard(second);
     act(() =>
@@ -1251,7 +1229,6 @@ describe("a card whose draft a blocker has parked", () => {
           boardPath: "index.html",
         },
         bridge: realBridge(),
-        frame: document.createElement("iframe"),
         board: { adoptedText: null, source: null },
         registry: new CanvasFrameRegistry(),
         queryClient: new QueryClient(),
@@ -1260,7 +1237,6 @@ describe("a card whose draft a blocker has parked", () => {
     });
   }
 
-  /** The second card's pick. */
   function startSecondCardsComment(): Promise<void> {
     return pickElement({
       tileId: SECOND_TILE,
@@ -1425,8 +1401,9 @@ describe("a card whose draft a blocker has parked", () => {
       expect(openDraftId()).toBe("draft-x");
     });
 
-    it("still asks about a press on the frame when only the guest's own document carries the mark", () => {
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    // A page cannot mark itself as an opener, which would keep a draft open at
+    // every press inside it.
+    it("closes an empty draft at a press on the frame when only the guest's own document carries the mark", () => {
       render(pane(null));
       fireEvent.click(screen.getByRole("button", { name: "Expand" }));
       const frame = frameElement();
@@ -1446,11 +1423,11 @@ describe("a card whose draft a blocker has parked", () => {
           retargeted: false,
         }),
       );
-      typeIntoEditor(composerEditorAt(0), "unsent words");
+      expect(openDraftId()).toBe("draft-x");
 
       pressInFrame();
 
-      expect(confirm).toHaveBeenCalledExactlyOnceWith(DISCARD_QUESTION);
+      expect(openDraftId()).toBeUndefined();
     });
   });
 
@@ -1524,6 +1501,9 @@ describe("a card whose draft a blocker has parked", () => {
         if (!(action instanceof HTMLElement))
           throw new Error("the Comment action is not an element");
 
+        // The box takes the keyboard a frame after it opens. A reader reaches the
+        // action after that, and a key pressed before it lands in the box.
+        await waitFor(() => expect(composerEditorAt(0).isFocused).toBe(true));
         action.focus();
         await user.keyboard(keys);
         await settle();
@@ -1591,7 +1571,7 @@ describe("a card whose draft a blocker has parked", () => {
       useEffect(() => {
         pin.events = events;
       }, [events]);
-      return events?.renderCommentDraft?.() ?? null;
+      return events?.renderCommentDraft?.(STILL_COMMENT_SURFACE) ?? null;
     }
 
     function paneCommentHandler(): CanvasFrameEvents["onPaneComment"] {
@@ -1620,7 +1600,6 @@ describe("a card whose draft a blocker has parked", () => {
         throw new Error("no pane comment handler");
       act(() =>
         onPaneComment({
-          screen: { x: 300, y: 200 },
           canvas: { x: 40, y: -12 },
           page: "flow",
           on: null,
@@ -1766,7 +1745,6 @@ describe("a card whose draft a blocker has parked", () => {
       if (pinAgain === undefined) throw new Error("no pane comment handler");
       act(() => {
         pinAgain({
-          screen: { x: 10, y: 20 },
           canvas: { x: 5, y: 6 },
           page: "other",
           on: null,

@@ -47,11 +47,6 @@ export function useConfigurationSource(): ConfigurationSource {
   return useContext(ConfigurationSourceContext);
 }
 
-/**
- * A team's id on its pages, else null. Only the provider link dialog's
- * team-or-Personal branch reads it; the calls themselves name their
- * environment through `useAddressedEnvironment`.
- */
 export function useConfigurationEnvironmentId(): string | null {
   const source = useConfigurationSource();
   return source.kind === "pool" ? source.environmentId : null;
@@ -179,4 +174,11 @@ export function configurationSourceOf(
       read.onTeamComputer,
     ),
   };
+}
+
+export function useHostSelectionKey(): string {
+  const source = useConfigurationSource();
+  return source.kind === "pool" && source.configuration === "team"
+    ? `team:${source.environmentId}`
+    : "personal";
 }

@@ -1,3 +1,5 @@
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import "./team-provider-profiles-test-support";
 import {
   act,
@@ -9,7 +11,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import { ANTIGRAVITY_NATIVE_MUTATE_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
@@ -364,10 +366,14 @@ describe("an environment's Providers page follows cloud items and the viewed com
       ).toBe("active");
 
       act(() => {
-        useProvidersFocusStore.setState({
-          focusHarnessId: "claude",
-          focusTab: "general",
-          startSignIn: false,
+        useSettingsScopeStore.getState().open("providers");
+        useSettingsHostScopeStore.setState({
+          providerRequest: {
+            hostId: null,
+            harnessId: "claude",
+            tab: "general",
+            startSignIn: false,
+          },
         });
       });
 
@@ -525,14 +531,17 @@ async function mountReadOnlyPersonal(
 
 /** Asks for the computer's own sign-in, as a chat's Sign in does. */
 function requestLocalSignIn(): void {
-  act(() =>
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "claude",
-      hostId: LOCAL_SIGN_IN_HOST.hostId,
-      profileId: AMBIENT_PROFILE_ID_SENTINEL,
-      startSignIn: true,
-    }),
-  );
+  act(() => {
+    useSettingsScopeStore.getState().open("providers");
+    useSettingsHostScopeStore.setState({
+      providerRequest: {
+        harnessId: "claude",
+        hostId: LOCAL_SIGN_IN_HOST.hostId,
+        profileId: AMBIENT_PROFILE_ID_SENTINEL,
+        startSignIn: true,
+      },
+    });
+  });
 }
 
 describe("a local sign-in on an environment's Providers page", () => {
@@ -691,9 +700,8 @@ describe("a local sign-in on an environment's Providers page", () => {
     await screen.findByText("not signed in");
     requestLocalSignIn();
 
-    // The request is consumed, and opens nothing.
     await waitFor(() => {
-      expect(useProvidersFocusStore.getState().startSignIn).toBe(false);
+      expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
     });
     expect(
       screen.queryByRole("dialog", { name: "Sign in on Mac mini" }),

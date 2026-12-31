@@ -11,6 +11,7 @@ const MAX_FILTER_PRIMITIVES = 128;
 const FORBIDDEN_DECLARATION = /<!\s*entity\b|<!\s*doctype\b[^>]*\[/i;
 const CSS_URL = /url\s*\(/i;
 const LOCAL_FRAGMENT_URL = /^url\(#[\w.:-]+\)$/;
+const NUMERIC_PAINT = /^(?:rgba?|hsla?)\([0-9.,%+\s/-]+\)$/i;
 const URL_PRESENTATION_ATTRIBUTES = new Set([
   "fill",
   "stroke",
@@ -138,6 +139,10 @@ function stripNetworkReferences(root: Element): void {
       const unsafePresentationUrl =
         presentationUrl &&
         !LOCAL_FRAGMENT_URL.test(value) &&
+        !(
+          (name === "fill" || name === "stroke") &&
+          NUMERIC_PAINT.test(value)
+        ) &&
         (value.includes("\\") || value.includes("("));
       if (
         name === "href" ||

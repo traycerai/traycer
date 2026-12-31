@@ -115,9 +115,7 @@ export function TileFindBar(props: TileFindBarProps) {
     (event: ChangeEvent<HTMLInputElement>) => {
       const nextQuery = event.target.value;
       setQuery(tileInstanceId, nextQuery);
-      // Always cancel any in-flight debounce so the latest query wins. Chat
-      // debounces non-empty queries; every other tile kind (and an emptied
-      // query, which clears instantly) searches immediately.
+      // Always cancel any in-flight debounce so the latest query wins.
       cancelPendingSearch();
       if (debounceSearch && nextQuery.length > 0) {
         searchDebounceRef.current = window.setTimeout(() => {
@@ -183,6 +181,7 @@ export function TileFindBar(props: TileFindBarProps) {
         handleClose();
         return;
       }
+      if (event.currentTarget !== inputRef.current) return;
       if (event.key === "Enter") {
         event.preventDefault();
         event.stopPropagation();
@@ -309,6 +308,7 @@ export function TileFindBar(props: TileFindBarProps) {
               query={ui.query}
               replaceText={ui.replaceText}
               replaceAllEnabled={replaceAllEnabled}
+              onKeyDown={handleKeyDown}
               onReplaceTextChange={handleReplaceTextChange}
               onReplaceCurrent={handleReplaceCurrent}
               onReplaceAll={handleReplaceAll}
@@ -350,6 +350,7 @@ function TileFindReplaceRow(props: {
   readonly query: string;
   readonly replaceText: string;
   readonly replaceAllEnabled: boolean;
+  readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   readonly onReplaceTextChange: (event: ChangeEvent<HTMLInputElement>) => void;
   readonly onReplaceCurrent: () => void;
   readonly onReplaceAll: () => void;
@@ -363,6 +364,7 @@ function TileFindReplaceRow(props: {
         type="text"
         value={props.replaceText}
         onChange={props.onReplaceTextChange}
+        onKeyDown={props.onKeyDown}
         placeholder="Replace"
         aria-label="Replace with"
         autoComplete="off"

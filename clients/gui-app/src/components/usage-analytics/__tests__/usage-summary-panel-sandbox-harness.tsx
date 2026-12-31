@@ -72,6 +72,7 @@ export function destroyedSandboxReport(amountMc: number): SandboxResponse {
         settledAmountMc: amountMc,
         awakeMinutes: 35,
         suspendedMinutes: 8,
+        label: null,
         lifetimeAwakeMinutes: 900,
         days: [],
       },
@@ -173,10 +174,8 @@ function initialFixture(): SandboxPanelFixture {
   };
 }
 
-/** What a test sets before it renders; every test starts from the same one. */
 export const fixture = initialFixture();
 
-/** For each file's `beforeEach`. */
 export function resetSandboxPanelFixture(): void {
   Object.assign(fixture, initialFixture());
   // The resources read runs only in a focused window.
@@ -188,7 +187,6 @@ export function resetSandboxPanelFixture(): void {
   });
 }
 
-/** For each file's `afterEach`. */
 export function cleanUpSandboxPanel(): void {
   setMobileApp(false);
   vi.restoreAllMocks();
@@ -237,6 +235,7 @@ export function renderPanel(plane: "local-only" | null): RenderedPanel {
         settledAmountMc: 1250,
         awakeMinutes: 35,
         suspendedMinutes: 8,
+        label: null,
         lifetimeAwakeMinutes: 900,
         days: [],
       },

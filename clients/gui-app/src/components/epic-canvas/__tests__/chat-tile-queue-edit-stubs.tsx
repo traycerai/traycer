@@ -43,6 +43,9 @@ vi.mock(
 );
 
 const MOCK_HOST_CLIENT = {
+  createRequesterForHostId() {
+    return this;
+  },
   request: () => new Promise(() => {}),
   requestWithOptions: () => Promise.reject(new Error("not answered here")),
   getActiveHostId: () => "host-test",
@@ -98,7 +101,6 @@ vi.mock("@/lib/host", () => ({
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
   }),
   useHostClient: () => MOCK_HOST_CLIENT,
-  // The SPINE, a separate export.
   useHostRuntimeClient: () => MOCK_HOST_CLIENT,
 }));
 

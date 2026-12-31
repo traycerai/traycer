@@ -34,31 +34,14 @@ import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 const LINE_CLASSNAME = "text-ui-sm text-muted-foreground";
 
 /**
- * Who reviews one provider's commands in Auto mode: Traycer's judge, or the
- * provider's own built-in classifier. Providers ▸ {provider} ▸ Permissions is
- * its only home; Settings ▸ Permissions ▸ Judge carries a pointer line to it
- * (`BuiltInReviewerPointer`) and no switch of its own.
+ * Provider Permissions owns the switch. Judge only points here.
+ * Read and write through the same Settings host binding. Wait for the
+ * catalog and write verdict to avoid flashing a read-only message.
  *
- * A SWITCH only for a provider whose catalog row reports `nativeAutoJudge`; a
- * switch with one option is not a switch, so every other provider gets one
- * line naming Traycer's judge. Under the switch, one line says what the
- * selected reviewer does: Traycer's judge checks commands against your rules;
- * the classifier is faster and free, but your rules don't apply to it.
- *
- * **Two gates, and the second is the write's own.** `nativeAutoJudge` rides
- * the catalog's minor, and `providers.setAutoJudge` is registered `degrade:
- * unsupported`, so a host can answer the catalog and not the write; the cost
- * of inferring one from the other is a live-looking selector whose every write
- * fails. The READ half is a third fact: `providers.list` older than the line
- * that reports `autoJudge` answers `"traycer"` for every provider whatever is
- * stored, and printing that would state a guess as the current setting. Each
- * of those is one line of its own. Every gate holds its render until it can
- * answer, so the control never flashes a read-only line at a provider about to
- * get the switch.
- *
- * Reads through the SURFACE's host - the re-provided binding of whichever
- * Settings page renders it - so the catalog it gates on and the host it writes
- * to are the same machine.
+ * Check native support, read and write independently. A catalog can report
+ * `nativeAutoJudge` without `providers.setAutoJudge` support. Older
+ * `providers.list` versions default to `traycer` regardless of the stored
+ * choice, so displaying that default could mislead.
  */
 export function ProviderJudgeSwitch(props: {
   readonly state: ProviderCliState;
@@ -82,11 +65,9 @@ export function ProviderJudgeSwitch(props: {
   const harnessId = providerIdToGuiHarnessId(providerId);
   const setAutoJudge = useProvidersSetAutoJudge(harnessId);
   const stored = providerAutoJudgeFor(props.state);
-  // The choice this window just made, held until the host's own echo of it
-  // comes back through `providers.list` (the mutation invalidates that read).
-  // It expires by DERIVATION, not by an effect: the moment `stored` moves off
-  // the value it was echoing against, or the authoritative read completes a
-  // fetch (`dataUpdatedAt` advances even on identical data), the host wins.
+  // Derive the echo during render so the host wins as soon as the stored
+  // value changes or providers.list advances dataUpdatedAt, even with
+  // identical data. A rejected write clears the echo directly.
   const [echo, setEcho] = useState<{
     readonly chosen: AutoJudgeKind;
     readonly against: AutoJudgeKind;
@@ -103,8 +84,6 @@ export function ProviderJudgeSwitch(props: {
   // reports success while the `providers.list` refetch it triggered is still
   // in flight, and a second pick in that window lets the first write's read
   // retire the second's echo and present the superseded choice as current.
-  // This is a two-value switch whose value is moving, unlike the Judge tab's
-  // model controls, which hold no echo and never lock.
   const settling = setAutoJudge.isPending || providersQuery.isFetching;
   const value =
     echo !== null &&

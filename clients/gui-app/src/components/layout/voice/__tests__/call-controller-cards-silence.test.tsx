@@ -51,7 +51,6 @@ afterEach(tearDownCall);
 
 const SENT_NOTHING: ReadonlyArray<never> = [];
 
-/** The voice begins a line: it sounds, and `words` of it are transcribed. */
 function begins(words: string): void {
   remoteSpeaking(true);
   voiceSays(words);
@@ -259,7 +258,6 @@ describe("the player of a session that was lost", () => {
 });
 
 describe("a hold line being said when a card is settled on screen", () => {
-  /** The voice goes on with the hold line, and ends it. */
   async function ends(): Promise<void> {
     voiceSays(" working on it.");
     await advance(2_000);

@@ -129,13 +129,9 @@ export const artifactLinkExtension = Link.extend({
 /**
  * The Markdown extension configured with its own private `marked`.
  *
- * `@tiptap/markdown` registers one tokenizer per extension into whatever
- * `marked` it is given and never unregisters them, and its default is the
- * module-level singleton - so every editor built on the bare extension stayed
- * reachable for the life of the window (see `createIsolatedMarked`). Anything
- * that creates an editor or a manager must call this and get a FRESH instance;
- * the shared `extensions` array below is a schema template, not an editor
- * configuration.
+ * Tiptap seeds its default lexer from the module's registrations. Start
+ * each editor with only its own tokenizers, even if other renderers have
+ * already installed theirs. The shared extensions below are a schema template.
  */
 export function createArtifactMarkdownExtension(): AnyExtension {
   return Markdown.configure({ marked: createIsolatedMarked() });
@@ -173,8 +169,7 @@ const extensions: AnyExtension[] = [
 
 const schema = getSchema(extensions);
 
-// One long-lived manager for export/import; its private `marked` keeps its
-// tokenizer registrations off the module singleton like the editors do.
+// Isolate marked per editor and manager to avoid global tokenizer buildup.
 const markdownManager = new MarkdownManager({
   extensions,
   marked: createIsolatedMarked(),
@@ -189,29 +184,35 @@ function isJsonContent(value: unknown): value is JSONContent {
   return Array.isArray(value.content) && value.content.every(isJsonContent);
 }
 
+function snapshot(fragment: Y.XmlFragment): JSONContent {
+  let json: unknown;
+  try {
+    json = readArtifactDocument(fragment, schema, {
+      trackNode: undefined,
+      // The schema has a node for every element the host writes, the
+      // reference included, so export writes each one out.
+      omitElements: new Set(),
+    }).toJSON();
+  } catch (cause: unknown) {
+    throw new Error("Artifact document could not be serialized.", {
+      cause,
+    });
+  }
+  if (!isJsonContent(json)) {
+    throw new Error("Artifact document could not be serialized.");
+  }
+  return json;
+}
+
 export const artifactDocumentBundle = {
   extensions,
   schema,
   markdownManager,
+  snapshot,
+  isJsonContent,
   markdown: {
     serialize(fragment: Y.XmlFragment): string {
-      let json: unknown;
-      try {
-        json = readArtifactDocument(fragment, schema, {
-          trackNode: undefined,
-          // The schema has a node for every element the host writes, the
-          // reference included, so export writes each one out.
-          omitElements: new Set(),
-        }).toJSON();
-      } catch (cause: unknown) {
-        throw new Error("Artifact document could not be serialized.", {
-          cause,
-        });
-      }
-      if (!isJsonContent(json)) {
-        throw new Error("Artifact document could not be serialized.");
-      }
-      return markdownManager.serialize(json);
+      return markdownManager.serialize(snapshot(fragment));
     },
   },
 };

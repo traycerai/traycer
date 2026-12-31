@@ -1,0 +1,41 @@
+---
+title: "Pause, archive, or delete"
+description: "Stop new work for a while, put a bot away, or remove it for good."
+---
+
+To take a break from incoming work, pause the trigger or channel. Archiving a bot also archives its threads and workers, and removes its connections.
+
+## Pause new work
+
+Open the bot's **…** menu in **Bots** and choose **Edit bot**.
+
+- **Triggers.** Turn off the trigger's switch. The row shows **Paused**.
+- **Channels.** Use the service's pause action, such as **More for Slack** (…) › **Pause in Slack**.
+
+Pausing doesn't interrupt work already running. To do that, open the conversation and use **Stop**, then check its [workers](/bots/threads-and-workers).
+
+## Archive a bot
+
+<Warning>
+  Archiving removes the bot's channels and triggers for good. Bringing the bot back doesn't restore them.
+</Warning>
+
+1. Open the bot's **…** menu and choose **Archive**.
+2. Check **Archived with it** and **Removed for good**.
+3. Choose **Archive**, or **Stop & archive** if work is running.
+
+To bring the bot back, turn on **Show archived** in the **Bots** filter, open its **…** menu and choose **Unarchive**. Its threads and workers stay archived until you unarchive them too.
+
+## Delete a bot
+
+<Warning>
+  Deleting a bot permanently removes its threads, workers, channels and triggers. You can't undo it.
+</Warning>
+
+Stop any running work first. Then open the bot's **…** menu, choose **Delete**, check **Deleted with it**, and confirm.
+
+## Skip or restore the confirmation
+
+**Don't ask again** makes the next press archive or delete at once. To be asked again, open **Settings › General** and turn on **Ask before archiving a bot** or **Ask before deleting a bot**.
+
+You can archive or delete only bots you own, in Tasks you can edit. [Tracy](/bots/tracy) can't be archived or deleted.

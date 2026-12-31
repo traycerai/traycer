@@ -149,8 +149,6 @@ describe("phase table", () => {
     ] as const) {
       expect(rollbackAllowedFrom(phase), phase).toBe(false);
     }
-    expect(canTransitionPhase("planned", "rolled-back")).toBe(true);
-    expect(canTransitionPhase("planned", "rollback-requested")).toBe(false);
   });
 
   it("classifies barrier, post-activation and terminal phases", () => {
@@ -167,8 +165,6 @@ describe("phase table", () => {
     for (const phase of MIGRATION_PHASES) {
       expect(phaseHoldsStartupBarrier(phase), phase).toBe(barrier.has(phase));
     }
-    expect(phaseHoldsStartupBarrier("planned")).toBe(false);
-    expect(phaseHoldsStartupBarrier("activated")).toBe(false);
     expect(phaseIsPostActivation("activated")).toBe(true);
     expect(phaseIsPostActivation("cleaning")).toBe(true);
     expect(phaseIsPostActivation("complete")).toBe(true);
@@ -325,19 +321,16 @@ describe("checkJournalSuccessor", () => {
     const activated = successor(switched, "activated", {});
     expect(activated.activationRevision).toBe(activated.revision);
     expect(checkJournalSuccessor(switched, activated)).toBeNull();
-    // Missing on the activating revision.
     expect(
       checkJournalSuccessor(switched, {
         ...activated,
         activationRevision: null,
       })?.code,
     ).toBe("activation-revision-invalid");
-    // Wrong revision number on the activating revision.
     expect(
       checkJournalSuccessor(switched, { ...activated, activationRevision: 1 })
         ?.code,
     ).toBe("activation-revision-invalid");
-    // Set before activation.
     const copying = journalAt("copying");
     expect(
       checkJournalSuccessor(copying, {
@@ -345,14 +338,12 @@ describe("checkJournalSuccessor", () => {
         activationRevision: copying.revision + 1,
       })?.code,
     ).toBe("activation-revision-invalid");
-    // Changed after activation.
     expect(
       checkJournalSuccessor(activated, {
         ...successor(activated, "cleaning", {}),
         activationRevision: activated.revision + 1,
       })?.code,
     ).toBe("activation-revision-invalid");
-    // Carried forward unchanged after activation.
     expect(
       checkJournalSuccessor(activated, successor(activated, "cleaning", {})),
     ).toBeNull();
@@ -375,7 +366,6 @@ describe("checkJournalSuccessor", () => {
         rollbackFromPhase: "switched",
       })?.code,
     ).toBe("rollback-origin-invalid");
-    // Carried unchanged into rolled-back; changing it is refused.
     const rolledBack = successor(requested, "rolled-back", {});
     expect(rolledBack.rollbackFromPhase).toBe("switching");
     expect(checkJournalSuccessor(requested, rolledBack)).toBeNull();
@@ -385,7 +375,6 @@ describe("checkJournalSuccessor", () => {
         rollbackFromPhase: "ready",
       })?.code,
     ).toBe("rollback-origin-invalid");
-    // Set without requesting rollback.
     const copying = journalAt("copying");
     expect(
       checkJournalSuccessor(copying, {

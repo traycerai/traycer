@@ -16,6 +16,10 @@ import {
 import { runCommandItem } from "@/lib/commands/dispatch";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
 import { useCommandPaletteStore } from "@/stores/command-palette/command-palette-store";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import { epicPathname } from "@/lib/routes";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 function resetStore(): void {
   useCommandPaletteStore.setState({
@@ -45,8 +49,12 @@ function noopRouter(pathname: string): KeybindingRouter {
 }
 
 function wrap(children: ReactNode): ReactNode {
+  return wrapAt("/", children);
+}
+
+function wrapAt(pathname: string, children: ReactNode): ReactNode {
   return (
-    <CommandPaletteRoot adapter={noopRouter("/")}>
+    <CommandPaletteRoot adapter={noopRouter(pathname)}>
       {children}
     </CommandPaletteRoot>
   );
@@ -87,7 +95,33 @@ describe("<CommandPalette />", () => {
   afterEach(() => {
     cleanup();
     resetStore();
+    useAuthStore.getState().setSignedOut();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     vi.useRealTimers();
+  });
+
+  const assistantId = assistantTaskIdFor("user-1");
+  it.each([
+    ["none in the assistant's task", assistantId, false, 0],
+    ["one in an ordinary task", "epic-ordinary", false, 1],
+    ["one on Home, after the assistant's task", assistantId, true, 1],
+  ])("lists Duplicate tab rows: %s", async (_name, epicId, onHome, rows) => {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "Person", email: "person@example.test" },
+        { userId: "user-1", username: "Person" },
+        [],
+      );
+    useEpicCanvasStore.getState().openEpicTabWithId("tab-1", epicId, "Task");
+    const pathname = onHome ? "/" : epicPathname({ epicId, tabId: "tab-1" });
+    render(wrapAt(pathname, <div>app</div>));
+    act(() => {
+      useCommandPaletteStore.getState().setOpen(true);
+    });
+
+    expect(await screen.findByText("Open App Settings")).not.toBeNull();
+    expect(screen.queryAllByText("Duplicate tab")).toHaveLength(rows);
   });
 
   it("is closed by default and the list is not in the DOM", () => {
@@ -226,8 +260,6 @@ describe("<CommandPalette />", () => {
   });
 
   it("the global palette never shows the in-pane opener categories", async () => {
-    // The opener now renders inline in empty panes (pane-opener.tsx), never in
-    // the modal ⌘K palette.
     render(wrap(<div>app</div>));
     act(() => {
       useCommandPaletteStore.getState().setOpen(true);

@@ -234,7 +234,7 @@ export function RoutingDestinationPicker(props: {
   const { store, dropEdits, isSeeded } = useRoutingStore(seed);
   const countdown = entry.kind === "countdown" ? entry.pending : null;
   const lease = useRoutingLease({ epicId, chatId, hostId, countdown, open });
-  const [refusal, setRefusal] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<RoutingRefusal | null>(null);
   const closeRef = useRef<(() => void) | null>(null);
   const openRef = useRef<(() => void) | null>(null);
   const followSelectionRef = useRef<(() => void) | null>(null);
@@ -264,7 +264,7 @@ export function RoutingDestinationPicker(props: {
   const hostLabel = useHostDirectoryEntry(hostId)?.label ?? null;
   const chatKind = useChatTitleKind(chatId);
   const onAnswer = useCallback(
-    (answer: RoutingAnswer) => {
+    (answer: RoutingAnswer, target: ChatRunSettings) => {
       if (answer.outcome === "applied") {
         // The frame that follows is the feedback, and the traversal has
         // advanced - there is no frozen remainder left to hand back.
@@ -272,13 +272,17 @@ export function RoutingDestinationPicker(props: {
         closeRef.current?.();
         return;
       }
-      setRefusal(answerRefusalText(answer, hostLabel, chatKind));
+      const text = answerRefusalText(answer, hostLabel, chatKind);
+      setRefusal(text === null ? null : { target, text });
     },
     [chatKind, hostLabel, skipNextRelease],
   );
-  const onTransportError = useCallback(() => {
-    setRefusal(hostUnreachableLabel(chatKind));
-  }, [chatKind]);
+  const onTransportError = useCallback(
+    (target: ChatRunSettings) => {
+      setRefusal({ target, text: hostUnreachableLabel(chatKind) });
+    },
+    [chatKind],
+  );
   const verbs = useRoutingVerbs({
     client,
     epicId,
@@ -310,8 +314,6 @@ export function RoutingDestinationPicker(props: {
     confirmRef.current();
   }, []);
 
-  const footerRefusal =
-    refusal ?? (lease.refused ? COUNTDOWN_NOT_PAUSED_LABEL : null);
   const footer = useMemo(
     () => (
       <RoutingConfirmFooter
@@ -322,7 +324,8 @@ export function RoutingDestinationPicker(props: {
         labelFor={labelFor}
         sameAccount={sameAccount}
         modelLabelFor={modelLabelFor}
-        refusal={footerRefusal}
+        attemptRefusal={refusal}
+        leaseRefused={lease.refused}
         canAct={canAct}
         countdownReady={lease.ready}
         busy={verbs.busy}
@@ -334,7 +337,8 @@ export function RoutingDestinationPicker(props: {
       data,
       failedTuple,
       failedTierName,
-      footerRefusal,
+      refusal,
+      lease.refused,
       labelFor,
       lease.ready,
       modelLabelFor,
@@ -563,6 +567,26 @@ function skipIsCurrentDeadEvidence(skip: FallbackTargetSkip | null): boolean {
 /* Verbs                                                                     */
 /* ------------------------------------------------------------------------- */
 
+interface RoutingRefusal {
+  readonly target: ChatRunSettings;
+  readonly text: string;
+}
+
+function refusalForTarget(
+  attempt: RoutingRefusal | null,
+  target: ChatRunSettings | null,
+  leaseRefused: boolean,
+): string | null {
+  if (
+    attempt !== null &&
+    target !== null &&
+    sameRunSettings(attempt.target, target)
+  ) {
+    return attempt.text;
+  }
+  return leaseRefused ? COUNTDOWN_NOT_PAUSED_LABEL : null;
+}
+
 /** What Switch sends, by entry. */
 type RoutingRequest =
   | {
@@ -658,9 +682,9 @@ function useRoutingVerbs(input: {
   readonly chatId: string;
   readonly hostId: string;
   readonly open: boolean;
-  readonly onAnswer: (answer: RoutingAnswer) => void;
+  readonly onAnswer: (answer: RoutingAnswer, target: ChatRunSettings) => void;
   /** A request that got no response at all - every `outcome` is a response. */
-  readonly onTransportError: () => void;
+  readonly onTransportError: (target: ChatRunSettings) => void;
 }) {
   const { client, epicId, chatId, hostId, open, onAnswer, onTransportError } =
     input;
@@ -704,14 +728,17 @@ function useRoutingVerbs(input: {
           },
           {
             onSuccess: (response) => {
-              onAnswer({
-                verb: "manual",
-                outcome: response.outcome,
-                detail: response.detail,
-                rung: "switch",
-              });
+              onAnswer(
+                {
+                  verb: "manual",
+                  outcome: response.outcome,
+                  detail: response.detail,
+                  rung: "switch",
+                },
+                request.target,
+              );
             },
-            onError: onTransportError,
+            onError: () => onTransportError(request.target),
           },
         );
         return;
@@ -727,9 +754,12 @@ function useRoutingVerbs(input: {
           },
           {
             onSuccess: (response) => {
-              onAnswer({ verb: "choose", outcome: response.outcome });
+              onAnswer(
+                { verb: "choose", outcome: response.outcome },
+                request.target,
+              );
             },
-            onError: onTransportError,
+            onError: () => onTransportError(request.target),
           },
         );
         return;
@@ -972,7 +1002,7 @@ function RoutingCatalogSync({
 /**
  * The countdown's hold, as the chooser drives it: hold on open, release on
  * close (unless the pick applied), re-ask when a frame retires it, release on
- * unmount. Lifted from the countdown card's old menu. For the waiting card
+ * unmount. For the waiting card
  * and the error row every verb here is a no-op and `ready` is true - there is
  * no clock to stop.
  *
@@ -1211,7 +1241,8 @@ function RoutingConfirmFooter({
   labelFor,
   sameAccount,
   modelLabelFor,
-  refusal,
+  attemptRefusal,
+  leaseRefused,
   canAct,
   countdownReady,
   busy,
@@ -1224,7 +1255,8 @@ function RoutingConfirmFooter({
   readonly labelFor: FallbackProfileLabelResolver;
   readonly sameAccount: SameAccountResolver;
   readonly modelLabelFor: FallbackModelLabelResolver;
-  readonly refusal: string | null;
+  readonly attemptRefusal: RoutingRefusal | null;
+  readonly leaseRefused: boolean;
   readonly canAct: boolean;
   readonly countdownReady: boolean;
   readonly busy: boolean;
@@ -1248,6 +1280,7 @@ function RoutingConfirmFooter({
     target === null
       ? null
       : switchLine({ target, selectedModel, labelFor, modelLabelFor });
+  const refusal = refusalForTarget(attemptRefusal, target, leaseRefused);
   const line = refusal ?? destinationLine;
   const speedNotice = fallbackSpeedNotice(
     failedTuple,

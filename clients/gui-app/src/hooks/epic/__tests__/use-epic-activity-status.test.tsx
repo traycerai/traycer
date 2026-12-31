@@ -1,10 +1,9 @@
 /**
- * Task-level activity aggregation, with the layering that survived the move to
- * per-user activity: an open chat session that reads some activity is
+ * An open chat session that reads activity is
  * authoritative for its own tier, and host-published activity backfills
  * everything else.
  *
- * The load-bearing case is the last pair: activity for an epic this window has
+ * Activity for an epic this window has
  * NEVER opened must show through (no projection to check it against), while
  * activity naming an agent a LIVE projection no longer holds must be filtered
  * out. Both look like "an empty candidate set" if you only count ids, which is
@@ -13,6 +12,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
+import { runningShell } from "@/stores/chats/test-support/running-shell";
 import {
   chatSessionWaitingReason,
   epicWaitingReasonFromSessions,
@@ -73,7 +73,6 @@ function registerSessionHoldingAgents(agentIds: readonly string[]): void {
  *  handle, so one host id serves the whole fixture set. */
 const ACTIVITY_HOST_ID = "host-1";
 
-/** A live chat session for `chatId`, owning `managedCommands`. */
 function registerChatSession(
   chatId: string,
   managedCommands: readonly ManagedCommand[],
@@ -108,22 +107,6 @@ function registerChatSession(
       }),
   );
   handle.store.setState({ managedCommands: [...managedCommands] });
-}
-
-function runningShell(chatId: string): ManagedCommand {
-  return {
-    id: `cmd-${chatId}`,
-    monitoring: false,
-    description: "dev server",
-    command: "tail -f deploy.log",
-    cwd: "/work/repo",
-    cadence: { debounceMs: 500, maxWaitMs: 15_000, throttleMs: 5_000 },
-    status: { state: "running", pid: 4242, startedAtMs: 1 },
-    chatId,
-    relaunchOnHostRestart: false,
-    createdAtMs: 1,
-    updatedAtMs: 1,
-  };
 }
 
 function publishWorking(

@@ -1,3 +1,4 @@
+import type { PassagePlace } from "@traycer/html-source";
 import {
   parseCanvasPanGesture,
   parseCanvasZoomGesture,
@@ -14,8 +15,10 @@ import {
   parseCanvasScroll,
   parseCanvasTextSelection,
   type CanvasBox,
+  type CanvasElementPlace,
   type CanvasElement,
   type CanvasElementLocator,
+  type CanvasElementName,
   type CanvasImageState,
   type CanvasMode,
   type CanvasPageActivity,
@@ -113,6 +116,8 @@ export interface SandboxHostContext {
 export type SandboxStatus = "loading" | "ready" | "crashed" | "disposed";
 
 export interface SandboxSize {
+  /** Whether the artifact can scroll vertically at the current zoom. */
+  readonly overflows?: boolean;
   readonly width: number | null;
   readonly height: number | null;
 }
@@ -286,9 +291,13 @@ export const MAX_IN_FLIGHT_APP_REQUESTS = 16;
 const MAX_OPEN_CANVAS_REQUESTS = 32;
 /** From mount until the written page proves itself with its nonce. */
 export const LOAD_TIMEOUT_MS = 15_000;
+/** A shell request can hold up load for at most five active minutes. */
+const MAX_DOCUMENT_LOAD_MS = 5 * 60_000;
 export const PING_TIMEOUT_MS = 5_000;
 /** A page that hangs must not hold up the one that replaces it. */
 const SCROLL_POSITION_TIMEOUT_MS = 500;
+/** Nor a press on what is in it. */
+const KEEP_IN_VIEW_TIMEOUT_MS = 500;
 /**
  * A later page's ready follows its load within milliseconds. A load with no
  * ready after this long is a document without the prelude: a child
@@ -329,6 +338,7 @@ const APP_METHODS: ReadonlySet<string> = new Set([
 
 const BEFORE_DOCUMENT_PROOF: ReadonlySet<string> = new Set([
   "traycer/notifications/document-ready",
+  "traycer/notifications/document-loading",
   "traycer/notifications/early-error",
   "ping",
 ]);
@@ -568,6 +578,8 @@ export class SandboxBridgeHost {
   private linkDeclinedAt: number | null = null;
   /** This frame's claim on {@link linkConfirmOwner}. */
   private readonly linkConfirmKey = {};
+  private loadDeadline = 0;
+  private loadPausedAt: number | null = null;
   private loadWatchdog: number | null = null;
   private waitingOffScreen = false;
   private connectionAway = false;
@@ -620,8 +632,8 @@ export class SandboxBridgeHost {
   }
 
   /**
-   * Hears what a commentable html page reports while the app has it in Edit;
-   * returns the way to stop listening.
+   * Hears what a commentable html page reports while the app has it in Edit, and
+   * a change of sight from any page; returns the way to stop listening.
    */
   onPageActivity(listener: (activity: CanvasPageActivity) => void): () => void {
     this.pageActivityListeners.add(listener);
@@ -681,21 +693,35 @@ export class SandboxBridgeHost {
   }
 
   literalAncestor(
-    locator: CanvasElementLocator | { readonly selector: string },
+    locator: CanvasElementLocator,
   ): Promise<CanvasElement | null> {
     return this.canvasRequest("literal-ancestor", locator).then((result) =>
       canvasRecord(result) ? parseCanvasElement(result.element) : null,
     );
   }
 
-  textRangeRect(params: {
-    readonly tid: string;
-    readonly start: number;
-    readonly end: number;
-    readonly quotedText?: string;
-  }): Promise<CanvasBox | null> {
+  textRangeRect(
+    params: CanvasElementLocator & {
+      readonly start: number;
+      readonly end: number;
+      readonly quotedText?: string;
+    },
+  ): Promise<CanvasBox | null> {
     return this.canvasRequest("text-range-rect", params).then((result) =>
       canvasRecord(result) ? parseCanvasBox(result.box) : null,
+    );
+  }
+
+  /**
+   * Where a passage of the page's file is on show, brought into view with
+   * `reveal`. Null once the page has changed its element or the words beside it.
+   */
+  passageBox(
+    passage: PassagePlace,
+    reveal: boolean,
+  ): Promise<CanvasBox | null> {
+    return this.canvasRequest("passage-box", { ...passage, reveal }).then(
+      (result) => parseCanvasBox(result?.box),
     );
   }
 
@@ -705,15 +731,55 @@ export class SandboxBridgeHost {
     );
   }
 
+  /** `null` where the page gives no answer, which says nothing of the element. */
+  elementPlace(
+    locator: CanvasElementLocator,
+  ): Promise<CanvasElementPlace | null> {
+    return this.canvasRequest("element-box", locator).then(parseElementPlace);
+  }
+
+  /**
+   * As `elementPlace`, and the page watches from then on whether any of the
+   * element is to be seen, and reports a change of that as `sight`. It does so of
+   * one element, the last asked for, until `stopWatchingSight`.
+   */
+  watchElementPlace(
+    name: CanvasElementName,
+  ): Promise<CanvasElementPlace | null> {
+    return this.canvasRequest("element-box", {
+      ...name,
+      watchesSight: true,
+    }).then(parseElementPlace);
+  }
+
+  /** Wants no answer, so it goes out also while the page owes every one it may. */
+  stopWatchingSight(): void {
+    if (!this.canvasEnabled()) return;
+    this.post({
+      jsonrpc: "2.0",
+      method: "traycer/canvas/stop-watching-sight",
+      params: { nonce: this.options.document.nonce },
+    });
+  }
+
   revealElement(locator: CanvasElementLocator): Promise<boolean> {
     return this.canvasRequest("reveal-element", locator).then(
       (result) => result?.revealed === true,
     );
   }
 
-  /** Brings an element into view only if some of it is out of it. */
-  async keepElementInView(locator: CanvasElementLocator): Promise<void> {
-    await this.canvasRequest("keep-element-in-view", locator);
+  /**
+   * Brings an element into view only if some of it is out of it, and answers
+   * with its place then. `null` where the page has not answered in time.
+   */
+  keepElementInView(
+    locator: CanvasElementLocator,
+  ): Promise<CanvasElementPlace | null> {
+    return this.canvasRequestWithin(
+      "keep-element-in-view",
+      locator,
+      KEEP_IN_VIEW_TIMEOUT_MS,
+    ).then(parseElementPlace);
   }
 
   /** Writes a source-inserted tid onto the live element, avoiding a reload. */
@@ -870,7 +936,12 @@ export class SandboxBridgeHost {
    * parsing is not rate-limited.
    */
   private receivePageActivity(activity: CanvasPageActivity): void {
-    if (this.isCanvasBoard() || this.requestedMode !== "edit") return;
+    // A change of sight only has the app ask again, whatever page says so.
+    if (
+      activity.kind !== "sight" &&
+      (this.isCanvasBoard() || this.requestedMode !== "edit")
+    )
+      return;
     this.pendingPageActivity.set(activity.kind, activity);
     if (this.pageActivityFrame !== null) return;
     this.pageActivityFrame = window.requestAnimationFrame(() => {
@@ -1019,6 +1090,12 @@ export class SandboxBridgeHost {
     this.options = options;
     this.hostContext = options.hostContext;
     if (options.document.kind === "served") this.phase = "delivered";
+    this.startLoadWatchdog();
+  }
+
+  private startLoadWatchdog(): void {
+    this.loadPausedAt = null;
+    this.loadDeadline = Date.now() + MAX_DOCUMENT_LOAD_MS;
     this.armLoadWatchdog();
   }
 
@@ -1028,12 +1105,26 @@ export class SandboxBridgeHost {
    */
   private armLoadWatchdog(): void {
     this.clearTimer(this.loadWatchdog);
-    if (this.waitingOffScreen || this.connectionAway) return;
-    const timer = window.setTimeout(() => {
-      this.timers.delete(timer);
-      this.loadWatchdog = null;
-      this.markCrashed();
-    }, LOAD_TIMEOUT_MS);
+    const now = Date.now();
+    if (this.waitingOffScreen || this.connectionAway) {
+      // One pause spans both blockers, even if the page keeps signalling.
+      this.loadPausedAt ??= now;
+      return;
+    }
+    if (this.loadPausedAt !== null) {
+      this.loadDeadline += now - this.loadPausedAt;
+      this.loadPausedAt = null;
+    }
+    const timer = window.setTimeout(
+      () => {
+        this.timers.delete(timer);
+        this.loadWatchdog = null;
+        this.markCrashed();
+      },
+      this.options.document.kind === "served"
+        ? Math.min(LOAD_TIMEOUT_MS, this.loadDeadline - now)
+        : LOAD_TIMEOUT_MS,
+    );
     this.loadWatchdog = timer;
     this.timers.add(timer);
   }
@@ -1077,7 +1168,7 @@ export class SandboxBridgeHost {
       settle(null);
     }
     this.canvasResponses.clear();
-    this.armLoadWatchdog();
+    this.startLoadWatchdog();
     this.options.events.onStatus("loading");
   }
 
@@ -1114,18 +1205,10 @@ export class SandboxBridgeHost {
   }
 
   /**
-   * Clearing the two timers is what keeps a stand-in an ANSWER rather than a
-   * hang: the page proved itself and said what it is, so neither the page
-   * handshake nor the load watchdog may go on to call it a crash.
-   *
-   * With no page port there is nobody to tell, and a stand-in must NOT be left
-   * standing as a healthy load: it proves its nonce and reports ready like any
-   * document, so `onDocumentReady` has already cleared the watchdog that used
-   * to catch this. Every surface that renders an artifact without page
-   * navigation - a canvas board, an MCP App row, a wireframe - has a crashed
-   * path with an affordance, and a document that draws nothing is a crash by
-   * any reading. Without this a refused board read would be a blank board the
-   * app called healthy, with no way back.
+   * Clear both timers so neither the handshake nor the watchdog can turn an
+   * answered page into a crash. Without a page port, report a crash explicitly.
+   * A stand-in can prove its nonce and clear the watchdog while leaving the
+   * surface blank with no way to retry.
    */
   private reportPageAnswer(tell: (pages: SandboxServedPages) => void): void {
     if (this.phase === "disposed") return;
@@ -1210,21 +1293,21 @@ export class SandboxBridgeHost {
    * screen.
    */
   setWaitingOffScreen(waiting: boolean): void {
+    if (waiting === this.waitingOffScreen) return;
     this.waitingOffScreen = waiting;
-    if (waiting) this.clearTimer(this.loadWatchdog);
-    else if (this.status === "ready") this.checkHealth();
+    if (this.status === "loading") this.armLoadWatchdog();
+    else if (!waiting && this.status === "ready") this.checkHealth();
   }
 
   /**
    * A page can't get its files while the connection to their computer is away,
-   * so that time doesn't count against its load. The time starts over once the
-   * connection is back, since a file may have to be asked for again.
+   * so that time doesn't count against its load. A new check on return can
+   * use only the time left for this document.
    */
   setConnectionAway(away: boolean): void {
     if (away === this.connectionAway) return;
     this.connectionAway = away;
-    if (away) this.clearTimer(this.loadWatchdog);
-    else if (this.status === "loading") this.armLoadWatchdog();
+    if (this.status === "loading") this.armLoadWatchdog();
   }
 
   /**
@@ -1244,7 +1327,6 @@ export class SandboxBridgeHost {
     return this.phase === "disposed" ? null : this.documents;
   }
 
-  /** The frame element fired `load`. */
   frameLoaded(): void {
     if (this.phase === "disposed") return;
     this.loads += 1;
@@ -1540,9 +1622,36 @@ export class SandboxBridgeHost {
     }
   }
 
+  private onDocumentLoading(params: unknown): void {
+    const { document } = this.options;
+    if (
+      document.kind === "served" &&
+      this.status === "loading" &&
+      // A tick due with the watchdog must leave its timer in place.
+      Date.now() < this.loadDeadline &&
+      isRecord(params) &&
+      params.nonce === document.nonce
+    )
+      this.armLoadWatchdog();
+  }
+
+  private relaySize(params: unknown): void {
+    if (isRecord(params)) {
+      this.options.events.onSize({
+        width: finiteSize(params.width),
+        height: finiteSize(params.height),
+        overflows:
+          typeof params.overflows === "boolean" ? params.overflows : undefined,
+      });
+    }
+  }
+
   private dispatch(message: InboundMessage): void {
     const { method, id, params } = message;
     switch (method) {
+      case "traycer/notifications/document-loading":
+        this.onDocumentLoading(params);
+        return;
       case "traycer/notifications/document-ready":
         this.onDocumentReady(params);
         return;
@@ -1562,12 +1671,7 @@ export class SandboxBridgeHost {
         this.relayShortcut(params);
         return;
       case "ui/notifications/size-changed":
-        if (isRecord(params)) {
-          this.options.events.onSize({
-            width: finiteSize(params.width),
-            height: finiteSize(params.height),
-          });
-        }
+        this.relaySize(params);
         return;
       case "traycer/notifications/html-view":
         this.relayHtmlView(params);
@@ -1848,6 +1952,16 @@ export class SandboxBridgeHost {
     if (this.phase === "disposed") return;
     this.options.post(message);
   }
+}
+
+function parseElementPlace(
+  result: Record<string, unknown> | null,
+): CanvasElementPlace | null {
+  if (result === null) return null;
+  if (result.box === null) return "not-there";
+  if (result.drawn !== true) return "not-drawn";
+  const box = parseCanvasBox(result.box);
+  return box === null ? null : { ...box, isCutOff: result.cutOff === true };
 }
 
 /** `deltaMode` 1 is lines and 2 is pages; a page is read as a few lines. */

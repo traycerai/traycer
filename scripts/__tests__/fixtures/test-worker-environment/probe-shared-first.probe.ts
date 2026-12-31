@@ -1,13 +1,13 @@
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, inject, it } from "vitest";
 
 const scratch = tmpdir();
-const home = process.env.HOME;
-if (home === undefined) throw new Error("missing probe home");
 writeFileSync(join(scratch, "shared-litter"), "");
-writeFileSync(join(home, "shared-temp"), scratch);
+writeFileSync(join(inject("probeOutput"), "shared-temp"), scratch, {
+  flag: "wx",
+});
 
 const absentAtModuleEvaluation =
   process.env.TRAYCER_ENV_GUARD_PROBE === undefined;

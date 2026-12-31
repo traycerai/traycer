@@ -612,11 +612,7 @@ const PROP_MAPS: Readonly<Record<OfficeSpriteName, SpriteMap>> = {
 /**
  * The sprites whose `left` facing is drawn by MIRRORING their `right`.
  *
- * `character` has always done this (see `selectCharacterMap`); vehicles are the
- * first props to, because a road runs both ways and authoring a second copy of
- * each van is the drift `officeHairMap` was built to avoid. Every other prop
- * ignores a ref's `facing` entirely and resolves `mirror: false`, which is what
- * keeps this a named exception rather than a new rule for props at large.
+ * Mirror vehicles so the two road directions share one source of art.
  */
 const MIRRORED_PROP_NAMES: ReadonlySet<string> = new Set<OfficeSpriteName>([
   "ambulance",
@@ -634,15 +630,8 @@ const MIRRORED_PROP_NAMES: ReadonlySet<string> = new Set<OfficeSpriteName>([
 ]);
 
 /**
- * WHICH VEHICLE ART A VIEW USES.
- *
- * A view draws its vans the way it draws everything else, and the two answers
- * are the two projections the office has: a side view for the views whose
- * ground is axis-aligned, a three-quarter view for the two that are seen from
- * the corner. Mission control has no road at all and its entry is
- * therefore never read - it is here because the record is exhaustive over the
- * view union, which is what makes adding a seventh view a compile error rather
- * than a silently missing sprite.
+ * Use side views on axis-aligned ground and three-quarter views on isometric
+ * ground. Roadless Mission Control has an entry to keep the record exhaustive.
  */
 export type OfficeVehicleArt = "oblique" | "isometric";
 
@@ -690,9 +679,7 @@ function isPropSpriteName(name: string): name is OfficeSpriteName {
 /**
  * Every name that has a single authored map, i.e. everything but `character`.
  *
- * DERIVED from the maps rather than listed beside them. The art-shape test
- * reads this list, so a hand-written copy meant a new sprite could be authored,
- * drawn, shipped and never once checked - the test would pass by not looking.
+ * Derive the list so the art-shape test covers every new prop.
  */
 const PROP_SPRITE_NAMES: ReadonlyArray<OfficeSpriteName> = Object.keys(
   PROP_MAPS,
@@ -713,10 +700,7 @@ export function officeSpriteSize(ref: OfficeSpriteRef): OfficeSize {
  * plate, a pod plate) sits down on it, which is where a small thing on the
  * floor actually is.
  *
- * Lives with the sprite sizes rather than with any one caller: the painter
- * places props by it, the scene hangs the clock hands off it, and the renderer
- * mounts a sign with it. Three copies of this arithmetic is three chances for
- * one of them to disagree about where a sign is.
+ * Keep the anchor calculation with sprite sizes so callers agree on placement.
  */
 export function officeSpriteFootY(
   ref: OfficeSpriteRef,
@@ -950,13 +934,9 @@ function selectCharacterMap(ref: OfficeSpriteRef): SelectedMap {
 /**
  * Whether this ref draws a prop flipped.
  *
- * ONE ANSWER, because two would drift - and did. `selectMap` decides what is
- * drawn and `officeSpriteCacheKey` decides what that drawing is filed under,
- * and a cache key that disagreed with the drawing about whether `facing`
- * mattered handed back the wrong surface without ever calling `selectMap`.
- *
- * A prop outside the set ignores `facing` however it is set, so a stray
- * `facing: "left"` on a desk can neither flip it nor give it a second entry.
+ * `selectMap` and `officeSpriteCacheKey` must use the same mirror decision
+ * or the cache can return a vehicle facing the wrong way. Props outside
+ * the set ignore facing for both drawing and caching.
  */
 function isMirroredProp(ref: OfficeSpriteRef): boolean {
   return MIRRORED_PROP_NAMES.has(ref.name) && ref.facing === "left";
@@ -1330,11 +1310,8 @@ function botMascotOpaqueAt(
  * every other letter is a colour the palette resolves (the map guard asserts
  * that, so a letter is paint).
  *
- * Used by overlap hit resolution and the hit-ordering cases, which have to take
- * their witness point from a pixel somebody can actually see: a point in the
- * transparent corner of a box proves nothing about what a click there should
- * name. The same composition the renderer draws is used, poses, hair, bot
- * mascots and mirroring included.
+ * Overlap hit tests need a visible pixel from the rendered composition,
+ * including poses, hair, bot mascots and mirroring.
  */
 export function officeSpriteOpaqueAt(
   ref: OfficeSpriteRef,
@@ -1372,12 +1349,9 @@ const surfaceCache = new Map<string, SpriteSurface | null>();
  * bounded enough that a long session cannot grow without limit.
  *
  * The densest view's working set at office zoom is about 850 surfaces in a
- * 1280 x 700 tile - one per distinct look of every visible seated agent, plus
- * the walkers - and the four new poses and the front-facing seated maps
- * multiply the KEYS over that. 1,024 was within thrashing distance of it:
- * evicting a sprite the same frame asks for again is the one failure mode a
- * cap can have. A seated surface is under 2 KB of pixels, so 4,096 of them
- * stay under 32 MB worst case, shared by every canvas in the tab, once.
+ * 1280 x 700 tile including walkers. Extra poses and front-facing seated
+ * maps need headroom to prevent eviction within a frame. At under 2 KB
+ * per seated surface, 4,096 fit within 32 MB shared by all canvases per tab.
  */
 export const OFFICE_SPRITE_CACHE_LIMIT = 4096;
 
@@ -1444,17 +1418,6 @@ export function officeSpriteCacheKey(
   theme: OfficeTheme,
 ): string {
   if (ref.name !== "character") {
-    // THE KEY VARIES EXACTLY WHERE THE PIXELS DO. `facing` became a
-    // pixel-varying input for the mirrored names when `selectMap` started
-    // honouring it, and a key that ignored it meant the first facing drawn
-    // won for that name across every canvas: a van drawn facing right, then
-    // the same name and theme facing left, got the cached right-facing
-    // surface back without `selectMap` being consulted at all.
-    //
-    // What is appended is the MIRROR DECISION rather than the raw facing,
-    // which is the same thing `selectMap` computes. Every other prop's key is
-    // therefore byte-identical to what it was - a pin says so - and a facing
-    // that does not mirror (a desk's, or a van's `right`) adds no entry.
     const mirrored = isMirroredProp(ref);
     return `${ref.name}|${theme}|${ref.tint ?? ""}${mirrored ? "|left" : ""}`;
   }

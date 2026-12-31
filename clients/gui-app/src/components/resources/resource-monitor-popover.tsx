@@ -534,10 +534,8 @@ const REFRESH_NAMES_ON_APPROACH = {
  * `managedCommand.stop`), and the host directory the picker itself reads is
  * app-wide.
  *
- * `useScopedStreamBinding` returns null while the pick is the active host, or
- * while it has not resolved to its own client — in both cases the value below
- * falls back to the AMBIENT binding, which is exactly what this subtree read
- * before there was a picker at all.
+ * For the active host or a pick without a resolved client, the scoped
+ * binding is null and the provider falls back to the ambient binding.
  *
  * The provider is rendered unconditionally, and that is load-bearing rather
  * than tidiness: mounting it only when a scoped binding exists changes the
@@ -580,10 +578,6 @@ function ScopedResourceMonitorPopover(props: {
 }) {
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  // See `ResourceMonitorPopoverOwnProps`: one slot, several possible mounts,
-  // and an unregister that clears only its own handler. A mount that is not
-  // the owner registers nothing rather than registering and hoping to lose the
-  // race - its own `PopoverTrigger` still opens this panel on a click.
   const claimsOpenAction = props.claimsOpenAction;
   useEffect(() => {
     if (!claimsOpenAction) return;
@@ -1031,13 +1025,8 @@ function ResourceMonitorContent(props: {
 }
 
 /**
- * Which of the card's three mutually exclusive bodies is showing. Split out so
- * the choice reads as the ordered set of questions it is — can this scope be
- * read at all, then can its host serve this stream, then show it — rather than
- * as nested ternaries in the middle of the card.
- *
- * The order matters: an unreachable host has no negotiated stream to judge, so
- * asking about compatibility first would report an old host as merely offline.
+ * Check the selected host's scope first. Until its stream is bound,
+ * the compatibility check may describe the ambient host.
  */
 function ResourceMonitorBody(props: {
   readonly searchQuery: string;
@@ -1331,16 +1320,6 @@ function ResourceMonitorPanel(props: {
     () => buildRecordByOwner(canvas, liveAgentByOwner),
     [canvas, liveAgentByOwner],
   );
-  const titleKindByOwner = useMemo(
-    () =>
-      new Map(
-        [...liveAgentByOwner].map(([key, live]): [string, ChatTitleKind] => [
-          key,
-          live.agent.titleKind,
-        ]),
-      ),
-    [liveAgentByOwner],
-  );
   const epicTitleById = useMemo(() => buildEpicTitleById(tasks), [tasks]);
   const taskRows = useMemo(
     () =>
@@ -1349,7 +1328,7 @@ function ResourceMonitorPanel(props: {
         canvas,
         canvasIndex,
         recordByOwner,
-        titleKindByOwner,
+        liveAgentByOwner,
         epicTitleById,
         sortOption,
         memoryMetric,
@@ -1360,7 +1339,7 @@ function ResourceMonitorPanel(props: {
       epicTitleById,
       projection.entries,
       recordByOwner,
-      titleKindByOwner,
+      liveAgentByOwner,
       sortOption,
       memoryMetric,
     ],
@@ -2450,6 +2429,7 @@ function ConfirmableRowAction(props: {
   const [armed, setArmed] = useState(false);
   const confirmRef = useRef<HTMLButtonElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
+  const triggerRef = useRef<HTMLSpanElement | null>(null);
   const verb = isStopTarget(props.target) ? "stop" : "kill";
   const arm = (): void => {
     returnFocusRef.current =
@@ -2460,7 +2440,11 @@ function ConfirmableRowAction(props: {
   };
   const disarm = (): void => {
     setArmed(false);
-    window.requestAnimationFrame(() => returnFocusRef.current?.focus());
+    window.requestAnimationFrame(() => {
+      const previous = returnFocusRef.current;
+      if (previous?.isConnected) previous.focus();
+      else triggerRef.current?.querySelector("button")?.focus();
+    });
   };
   useLayoutEffect(() => {
     if (armed) confirmRef.current?.focus();
@@ -2549,7 +2533,10 @@ function ConfirmableRowAction(props: {
     );
   }
   return (
-    <span {...{ [RESOURCE_ACTION_KEY_ATTRIBUTE]: props.target.key }}>
+    <span
+      ref={triggerRef}
+      {...{ [RESOURCE_ACTION_KEY_ATTRIBUTE]: props.target.key }}
+    >
       <RowActionTrigger
         target={props.target}
         label={props.label}
@@ -2564,15 +2551,8 @@ function ConfirmableRowAction(props: {
  * The un-armed affordance for one row, in the verb that row's action actually
  * performs.
  *
- * Three branches rather than two since terminal owners stop. The two stop
- * kinds deliberately look ALIKE and differ from Kill: "stop" leaves something
- * that can be started again - a shell stays listed and restartable, an agent
- * goes to sleep and resumes on the next message - and only the kill arm ends
- * something. Painting an agent's Stop in the destructive tone would say the
- * opposite of what the act now does.
- *
- * Split out of {@link ConfirmableRowAction} so that component keeps one job
- * (the two-step confirm) and this one keeps the other (what the row offers).
+ * Reserve destructive styling for Kill. Stopped shells can restart,
+ * and stopped agents resume on the next message.
  */
 function RowActionTrigger(props: {
   readonly target: RowActionTarget;
@@ -2863,11 +2843,7 @@ function ownerRowClickHandler(
  * harness-less owner. Subscript-scale (`size-3`) so it reads as part of the
  * secondary text line, not a second row element.
  *
- * A shell has no provider at all, and the generic `Server` glyph told a viewer
- * nothing that the row did not already say. It gets the shell glyph instead -
- * the same one the sidebar, the strip and the chip use - so the row is
- * recognisable as the shell it is, watching or not. The noun is still in the
- * row's title in words, so the glyph stays decorative.
+ * The shared shell glyph is decorative because the title names the shell.
  */
 function OwnerProviderIcon(props: {
   readonly harnessId: string | null;
@@ -3516,8 +3492,8 @@ interface TaskRowBuildInput {
   readonly canvas: CanvasResourceSnapshot;
   readonly canvasIndex: CanvasResourceIndex;
   readonly recordByOwner: ReadonlyMap<string, EpicNodeRecord>;
-  /** A live chat's kind, only where its projection names the row's host. */
-  readonly titleKindByOwner: ReadonlyMap<string, ChatTitleKind>;
+  /** Use the live title only when its projection names the row's host. */
+  readonly liveAgentByOwner: ReadonlyMap<string, LiveOwnerAgent>;
   readonly epicTitleById: ReadonlyMap<string, string>;
   readonly sortOption: ResourceSortOption;
   readonly memoryMetric: ResourceMemoryMetric;
@@ -3580,7 +3556,8 @@ function buildOwnerRow(
   const location = input.canvasIndex.locationByOwner.get(key) ?? null;
   const closedTile = input.canvasIndex.closedTileByOwner.get(key) ?? null;
   const record = input.recordByOwner.get(key) ?? null;
-  const titleKind = input.titleKindByOwner.get(key) ?? "chat";
+  const agent = input.liveAgentByOwner.get(key)?.agent;
+  const titleKind = agent?.titleKind ?? "chat";
   const processRows = buildProcessRows({
     processes: snapshot.processes,
     expandedKeys: NO_EXPANDED_PROCESSES,
@@ -3595,7 +3572,7 @@ function buildOwnerRow(
       ref: ownerTileRef(location, closedTile),
       record,
       titleKind,
-      liveArtifactTitle: null,
+      liveArtifactTitle: agent?.title ?? null,
     }),
     canOpen: canOpenOwner(snapshot, location, closedTile, record),
     tabOrder:
@@ -3704,7 +3681,8 @@ function buildSyntheticAgentRow(
     const closedTile = input.canvasIndex.closedTileByOwner.get(key) ?? null;
     const record = input.recordByOwner.get(key) ?? null;
     if (location === null && closedTile === null && record === null) continue;
-    const titleKind = input.titleKindByOwner.get(key) ?? "chat";
+    const agent = input.liveAgentByOwner.get(key)?.agent;
+    const titleKind = agent?.titleKind ?? "chat";
     const snapshot: OwnerResourceSnapshotWireV15 = {
       owner: {
         kind,
@@ -3731,7 +3709,7 @@ function buildSyntheticAgentRow(
         ref: ownerTileRef(location, closedTile),
         record,
         titleKind,
-        liveArtifactTitle: null,
+        liveArtifactTitle: agent?.title ?? null,
       }),
       canOpen: canOpenOwner(snapshot, location, closedTile, record),
       tabOrder:
@@ -4957,11 +4935,7 @@ function isOwnerNodeRef(ref: EpicCanvasTileRef): ref is EpicNodeRef {
 }
 
 function ownerKindLabel(kind: ResourceOwnerKindWireV14): string {
-  // Several owner kinds render side by side here, so a raw Terminal has to stay
-  // distinguishable from an Agent using the Terminal interface - qualification
-  // is warranted. It uses the interface axis rather than coining "Chat agent" /
-  // "Terminal agent" as sibling nouns, which would restate the entity model the
-  // rename removes.
+  // Distinguish a terminal from an agent using the terminal interface.
   if (kind === "terminal") return "Terminal";
   if (kind === "terminal-agent") return "Agent (Terminal)";
   if (kind === "managed-command") {
@@ -5197,8 +5171,6 @@ function processRowComparator(
 function buildProcessRows(input: {
   readonly processes: readonly ResourceProcessSnapshotWireV15[];
   readonly expandedKeys: ReadonlySet<string>;
-  // Every call site passes a whole `@1.5` aggregate, so name the reading shape
-  // the metric selector already takes rather than a narrower structural echo.
   readonly fallback: ResourceMemoryUsage & { readonly cpuPercent: number };
   readonly sortOption: ResourceSortOption;
   readonly memoryMetric: ResourceMemoryMetric;

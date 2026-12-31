@@ -6,7 +6,11 @@ import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
+import {
+  hostListKeyIdentity,
+  unsettledHosts,
+  useUnsettledHosts,
+} from "@/hooks/environment/environment-host-list-key";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -79,22 +83,50 @@ export function useHostsRunningConfiguration(
   return useHostsRunningConfigurationRead(target, enabled).membership;
 }
 
+function hostListChanges(client: QueryClient, hash: string | null) {
+  return unsettledHosts(
+    hash === null ? undefined : client.getQueryCache().get(hash),
+  );
+}
+
+function pendingArrival(
+  changes: ReadonlyMap<string, "leaving" | "arriving"> | undefined,
+  state: HostsRunningConfiguration["state"],
+) {
+  return changes &&
+    state === "ready" &&
+    [...changes.values()].includes("arriving")
+    ? "loading"
+    : state;
+}
+
+function visibleList(
+  data: EnvironmentHostSummaries | undefined,
+  changes: ReadonlyMap<string, "leaving" | "arriving"> | undefined,
+  scope: readonly HostScopeOption[],
+) {
+  if (!data || !changes) return data;
+  const hosts = data.hosts.filter(
+    ({ hostId }) =>
+      changes.get(hostId) !== "leaving" ||
+      scope.some(
+        (host) => host.hostId === hostId && host.movingFrom !== undefined,
+      ),
+  );
+  return { ...data, hosts };
+}
+
 /** A configuration's members, with the host list read they come from. */
 export interface HostsRunningConfigurationRead {
   readonly membership: LiveConfigurationMembership;
+  /** The directory alone, before adding computers known only by status. */
+  readonly listed: EnvironmentHostSummaries | undefined;
   /**
    * The host list's query entry (its `queryHash`), or `null` while no
    * environment is known to read. A reader that must act only on an answer
    * given after it asked watches this entry's successes.
    */
   readonly listEntryHash: string | null;
-  /**
-   * `listEntryHash` while the list can be read: the entry counts its refusals
-   * on that one entry, and starts over when it changes.
-   */
-  readonly refusalIdentity: string | null;
-  /** Authority refusals the read has recorded; the entry ends a wait on a new one. */
-  readonly refusalCount: number;
 }
 
 /** {@link useHostsRunningConfiguration}, with the read behind it. */
@@ -150,7 +182,22 @@ export function useHostsRunningConfigurationRead(
       )
       .map((host) => host.hostId),
   );
-  const data = environmentReadData(list);
+  // Hashed by the client, as the cache files it: the app replaces
+  // TanStack's `queryKeyHashFn`.
+  const listEntryHash =
+    environmentId === null
+      ? null
+      : queryClient.defaultQueryOptions({
+          queryKey: environmentCloudQuery(
+            "environment.host.list",
+            { environmentId },
+            viewerId,
+            hostListKeyIdentity("left-out"),
+          ).queryKey,
+        }).queryHash;
+  const changes = useUnsettledHosts(queryClient, listEntryHash);
+  const data = visibleList(environmentReadData(list), changes, scope.hosts);
+
   const unreadListedHostId = unreadPersonalListedHostId({
     personal: personalTarget,
     data,
@@ -178,22 +225,10 @@ export function useHostsRunningConfigurationRead(
     (personalTarget && personal.resolved && environmentId === null)
   )
     state = "failed";
-  // Hashed by the client, as the cache files it: the app replaces
-  // TanStack's `queryKeyHashFn`.
-  const listEntryHash =
-    environmentId === null
-      ? null
-      : queryClient.defaultQueryOptions({
-          queryKey: environmentCloudQuery(
-            "environment.host.list",
-            { environmentId },
-            viewerId,
-            hostListKeyIdentity("left-out"),
-          ).queryKey,
-        }).queryHash;
   // A click can precede React's notification of a cache write. Keep the
   // rendered membership only while its evidence for this row still holds.
   const isMemberAtDispatch = (hostId: string): boolean => {
+    if (hostListChanges(queryClient, listEntryHash)?.has(hostId)) return false;
     if (!model.hosts.some((host) => host.hostId === hostId)) return false;
     const latest =
       listEntryHash === null
@@ -218,6 +253,7 @@ export function useHostsRunningConfigurationRead(
   };
   const isUnreachableListedAtDispatch = (hostId: string): boolean => {
     if (hostId !== unreadListedHostId || listEntryHash === null) return false;
+    if (hostListChanges(queryClient, listEntryHash)?.has(hostId)) return false;
     const latest = queryClient
       .getQueryCache()
       .get<EnvironmentHostSummaries, HostRpcError>(listEntryHash)?.state;
@@ -236,12 +272,12 @@ export function useHostsRunningConfigurationRead(
       isUnreachableListedAtDispatch,
       unreadListedHostId,
       thisComputerUnread: unreadHostIds.size > 0,
-      state,
+      state: pendingArrival(changes, state),
       readFailed: list.isError && !list.isFetching,
       retry,
     },
+    listed: data,
     listEntryHash,
-    ...listRefusals(list, listEntryHash),
   };
 }
 
@@ -321,32 +357,6 @@ function personalComputerStillIncluded(
   );
 }
 
-/**
- * Only a read the query can make answers: with its cloud gate closed, a
- * cached refusal is not a new one.
- */
-function listRefusals(
-  list: {
-    readonly isEnabled: boolean;
-    readonly error: HostRpcError | null;
-    readonly errorUpdateCount: number;
-  },
-  listEntryHash: string | null,
-): Pick<HostsRunningConfigurationRead, "refusalIdentity" | "refusalCount"> {
-  if (!list.isEnabled) return { refusalIdentity: null, refusalCount: 0 };
-  const refused =
-    list.error !== null &&
-    environmentReadData({ data: true, error: list.error }) === undefined;
-  return {
-    refusalIdentity: listEntryHash,
-    refusalCount: refused ? list.errorUpdateCount : 0,
-  };
-}
-
-/**
- * The computers and sandboxes running Personal
- * ({@link useHostsRunningConfiguration}).
- */
 export function useHostsRunningPersonal(
   enabled: boolean,
 ): LiveConfigurationMembership {

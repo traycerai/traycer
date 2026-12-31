@@ -239,7 +239,6 @@ const SECRET_PASTES: readonly (readonly [string, string | null])[] = [
     `claude mcp add pw -e TOKEN=${KEY} -- npx -y @playwright/mcp`,
     "TOKEN not saved",
   ],
-  // The walk-throughs' own pastes that are not above.
   [`${ADDRESS}\nLive key: ${LIVE_KEY}\nTest key: ${TEST_KEY}`, "2 keys found"],
   [`https://mcp.linear.app/mcp\nAPI key: lin_api_${TOKEN}`, "Key not used"],
   [`GITHUB_TOKEN=${KEY} npx -y @acme/mcp`, "GITHUB_TOKEN not saved"],
@@ -316,16 +315,162 @@ function submit(form: CustomConnectorForm) {
   return submitCustomConnector(form, []);
 }
 
+describe("an invalid connector address", () => {
+  const addresses = [
+    "https://wrong address.invalid",
+    "https://",
+    "https://[::1",
+    "https://mcp.linear.app:bad/mcp",
+    "https://mcp.acme.com:65536",
+    "https://bad%host.test",
+    "https://256.0.0.1",
+    "https:/example.com/mcp",
+    "https:///example.com",
+    "https://example.com\\mcp",
+    "ftp://example.com/mcp",
+    "localhost:99999/mcp",
+    "tools.acme.example:bad/mcp",
+  ];
+
+  it.each(addresses)(
+    "keeps a key on the next line after %s out of sight",
+    (address) => {
+      const key = "acme-test-123";
+      const form = pasted(`${address}\n${key}`);
+      expect(
+        [...readable(form), ...readable(submit(form).form)].join("\n"),
+      ).not.toContain(key);
+      expect(form.key).toMatchObject({ kind: "typed", value: key });
+    },
+  );
+
+  it.each(addresses)(
+    "keeps %s in the box without checking or saving it",
+    (text) => {
+      for (const form of [
+        pasted(text),
+        typedByLetter(text),
+        typed(openAddForm(SERVICES), text),
+      ]) {
+        expect(addressToCheck(form)).toBeNull();
+        const result = submit(form);
+        expect(result.step).toBe("stopped");
+        expect(boxText(result.form)).toBe(text);
+        expect(result.form.errors.box).toBe("Enter a valid address");
+        expect(result.form.boxOffer).toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    'address.invalid Use "acme-test-123" as your API key',
+    "address.invalid Use acme-test-123 as your API key",
+    "address.invalid\nUse acme-test-123 as your API key",
+    "address.invalid here",
+    "instructions",
+    '"address.invalid"',
+    "[address.invalid]",
+    "(address.invalid)",
+    "address.invalid\nmore",
+  ])("keeps the reader's address when refusing prose: %j", (rest) => {
+    const form = pasted(`https://wrong ${rest}`);
+    const result = submit(form);
+    expect(result.step).toBe("stopped");
+    for (const state of [form, result.form]) {
+      expect(state.box).toBe("https://wrong");
+      expect(state.errors.box).toBe("Enter a valid address");
+      expect(addressToCheck(state)).toBeNull();
+      expect(readable(state).join("\n")).not.toContain("acme-test-123");
+    }
+    expect(addressToCheck(typed(result.form, ADDRESS))).toBe(ADDRESS);
+  });
+
+  it("keeps a quoted key following its label out of the address", () => {
+    const form = pasted(
+      'https://wrong address.invalid API key: "acme-test-123"',
+    );
+    expect(form.box).toBe("https://wrong");
+    expect(form.key).toMatchObject({ kind: "typed", value: "acme-test-123" });
+    expect(form.errors.box).toBeUndefined();
+  });
+
+  it.each([
+    "address.invalid",
+    "tools/mcp",
+    "address.invalid:8080/svc?ver=1&x=2#api",
+  ])("leaves a split address ending in %s visible", (rest) => {
+    const text = `https://wrong ${rest}`;
+    expect(pasted(text).box).toBe(text);
+  });
+
+  it("does not turn a broken address into a command during an edit", () => {
+    const saved = savedConnector(
+      { url: null, command: "npx", args: ["tools"] },
+      {},
+    );
+    const stopped = submit(
+      typed(openEditForm(saved), "https://wrong address.invalid"),
+    );
+    expect(stopped.step).toBe("stopped");
+    expect(stopped.form.errors.box).toBe("Enter a valid address");
+    expect(addressToCheck(typed(stopped.form, ADDRESS))).toBe(ADDRESS);
+  });
+});
+
 function lineTexts(form: CustomConnectorForm) {
   return boxLines(form).map((line) => line.text);
 }
 
-/** An address that was checked and asks for this sign-in. */
 function atAddress(signIn: "browser" | "key" | "none" | null) {
   return answered(pasted(ADDRESS), signIn);
 }
 
 describe("adding from a paste", () => {
+  it.each([
+    [
+      "https://mcp.acme.com/mcp Bearer sk-test-123456789",
+      "https://mcp.acme.com/mcp",
+      "sk-test-123456789",
+    ],
+    [
+      "https://mcp.acme.com/mcp?key=abc (use OAuth)",
+      "https://mcp.acme.com/mcp?key=abc",
+      "",
+    ],
+    [
+      "mcp.acme.com/mcp key: sk-test-123456789",
+      "https://mcp.acme.com/mcp",
+      "sk-test-123456789",
+    ],
+    [
+      "https://mcp.acme.com/mcp is the server to use.",
+      "https://mcp.acme.com/mcp",
+      "",
+    ],
+    [
+      "mcp.acme.com: Bearer sk-test-123456789",
+      "https://mcp.acme.com",
+      "sk-test-123456789",
+    ],
+    ["mcp.acme.com: use OAuth", "https://mcp.acme.com", ""],
+    ["tools.acme.example/bad path", "https://tools.acme.example/bad", ""],
+    ["http://localhost:3000/a b", "http://localhost:3000/a", ""],
+    [
+      "https://wrong Bearer sk-test-123456789",
+      "https://wrong",
+      "sk-test-123456789",
+    ],
+  ])(
+    "reads a leading address and any separate key from %s",
+    (text, address, key) => {
+      const form = pasted(text);
+      expect(form.box).toBe(address);
+      expect(boxText(form)).toBe(address);
+      expect(form.key).toMatchObject({ kind: "typed", value: key });
+      expect(form.errors.box).toBeUndefined();
+    },
+  );
+
   it("chooses the key sign-in for a pasted key, whatever the address asks for", () => {
     const form = answered(
       pasted(`Server: ${ADDRESS}\nYour API key: ${KEY}`),
@@ -484,7 +629,6 @@ describe("trying a key", () => {
 
   it("keeps the address when a new key is pasted over the refused one", () => {
     const next = pasteIntoBox(refused().form, TEST_KEY, false);
-    expect(next).not.toBeNull();
     expect(next?.box).toBe(ADDRESS);
     expect(next?.key).toMatchObject({ value: TEST_KEY });
     expect(next === null ? "" : anywayLabel(next)).toBeNull();
@@ -1006,7 +1150,6 @@ function editCommand(
   );
 }
 
-/** What a press on Save sends of a form it lets through at once. */
 function savedAtOnce(form: CustomConnectorForm) {
   const { step, form: sent } = submit(form);
   expect(step).toBe("save");
@@ -1342,8 +1485,7 @@ describe("an erased part of a hidden value", () => {
 });
 
 describe("a variable in a saved command", () => {
-  const notSaved = (name: string) =>
-    `${name} not saved: commands can’t use keys`;
+  const notSaved = "ACME_TOKEN not saved: commands can’t use keys";
 
   it.each<[string, string, readonly string[], string, readonly string[]]>([
     [
@@ -1414,11 +1556,11 @@ describe("a variable in a saved command", () => {
     (_where, command, args, text, sent) => {
       const form = typed(editCommand(command, args), text);
       expect(form.box).not.toContain(KEY);
-      expect(form.warnings).toEqual([notSaved("ACME_TOKEN")]);
+      expect(form.warnings).toEqual([notSaved]);
 
       const { step, form: ready } = submit(form);
       expect(step).toBe("save");
-      expect(ready.warnings).toEqual([notSaved("ACME_TOKEN")]);
+      expect(ready.warnings).toEqual([notSaved]);
       expect(customConnectorDefinition(ready)).toMatchObject({
         transport: "stdio",
         command,
@@ -1459,7 +1601,7 @@ describe("a variable in a saved command", () => {
     (_where, script, text) => {
       const form = typed(editCommand("sh", ["-c", script]), text);
       expect(form.box).not.toContain(KEY);
-      expect(form.warnings).toEqual([notSaved("ACME_TOKEN")]);
+      expect(form.warnings).toEqual([notSaved]);
       expect(savedAtOnce(form)).toMatchObject({
         command: "sh",
         args: ["-c", script],
@@ -1474,7 +1616,7 @@ describe("a variable in a saved command", () => {
     );
     const { step, form } = submit(live);
     expect(step).toBe("stopped");
-    expect(form.warnings).toEqual([notSaved("ACME_TOKEN")]);
+    expect(form.warnings).toEqual([notSaved]);
     expect(savedAtOnce(form)).toMatchObject({
       command: "npx",
       args: ["-y", "acme-mcp"],
@@ -1588,7 +1730,6 @@ describe("a service that takes only a key", () => {
   });
 });
 
-/** The address answered for, then the sign-in chosen by hand. */
 function signingIn(url: string, signIn: "browser" | "key" | "none") {
   return chooseSignIn(answered(pasted(url), "none"), signIn);
 }
@@ -1775,7 +1916,6 @@ it("does not read a box whose hidden secret was half erased", () => {
 const NEW_SITE = "https://new.other.example/mcp";
 const NEW_SITE_CLEARED = /^New address, .+ cleared$/;
 
-/** What an edit holds on to of the saved connector's values. */
 function savedValues(form: CustomConnectorForm) {
   return {
     key: form.key,
@@ -2636,7 +2776,6 @@ it("stops Add once when reading a web address left a key out", () => {
   expect(submit(answered(first.form, "none")).step).toBe("save");
 });
 
-/** Everything of a paste that the form would send or offer. */
 function held(form: CustomConnectorForm): string {
   return JSON.stringify([form.key, form.headers, form.keys]);
 }
@@ -2743,7 +2882,6 @@ describe("a connector signed in through the browser", () => {
     );
   }
 
-  /** Where a refusal can be read on the form. */
   function refusals(form: CustomConnectorForm) {
     return [form.formError, ...Object.values(form.errors)];
   }
@@ -2843,7 +2981,6 @@ describe("the sign-in an address answers", () => {
   );
 });
 
-/** A form that submit lets through, or the errors that stopped it. */
 function outcomeOf(form: CustomConnectorForm) {
   const { step, form: next } = submit(form);
   return step === "save" ? "save" : next.errors;

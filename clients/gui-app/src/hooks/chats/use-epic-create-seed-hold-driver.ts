@@ -1,3 +1,4 @@
+import { setupEventsForActions } from "@/stores/chats/chat-event-facts";
 import { useEffect } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -84,6 +85,7 @@ export function useEpicCreateSeedHoldDriver(
     handle.store,
     useShallow((state) => ({
       events: state.events,
+      facts: state.setupFacts,
       windows: state.transcriptDerived?.setupCardWindows,
       spans: state.transcriptWindow.spans,
       staleSpans: state.transcriptWindow.staleSpans,
@@ -104,7 +106,7 @@ export function useEpicCreateSeedHoldDriver(
         chatId,
         messageDelivery,
         queue,
-        events: setup.events,
+        events: setupEventsForActions(setup.events, setup.facts),
         setupCardWindows: setupCardWindowsWithOwnedEvents(
           setup.windows ?? EMPTY_SETUP_CARD_WINDOWS,
           chatId,
@@ -132,10 +134,8 @@ interface StillProvisioningInput {
  * The hold condition: the seeded message is STILL WAITING TO RUN and its setup
  * card has not reached an outcome.
  *
- * Both conjuncts are needed and neither is redundant:
- *
- *  - {@link seededOpeningStillWaiting}, the host's own answer for whether the
- *    opening has run.
+ *  - {@link seededOpeningStillWaiting} checks for a waiting delivery or queued
+ *    prompt. Withdrawal ends the wait without a run.
  *  - the card row is `creating` or does not exist yet. `setting-up` and `ready`
  *    both mean the add is done, even while the delivery is still `preparing`;
  *    `failed` means the rows stay the source folders - which is what the seed

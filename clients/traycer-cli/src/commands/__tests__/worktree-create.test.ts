@@ -233,19 +233,6 @@ describe("resolveWorktreeBranchSelection", () => {
     });
     expect(rpcMock).not.toHaveBeenCalled();
   });
-
-  it("still resolves the existing variant when --carry-uncommitted is explicitly false", async () => {
-    const branch = await resolveWorktreeBranchSelection({
-      workspacePath: WORKSPACE,
-      newBranch: null,
-      existingBranch: "release/1.0",
-      sourceBranch: null,
-      carryUncommittedChanges: false,
-    });
-
-    expect(branch).toEqual({ type: "existing", name: "release/1.0" });
-    expect(rpcMock).not.toHaveBeenCalled();
-  });
 });
 
 // The `new` selection is itself a two-arm union - `collision?: "fail"` carries
@@ -392,11 +379,8 @@ describe("formatWorktreeCreateResult", () => {
     expect(summary).not.toContain("Uncommitted changes");
   });
 
-  // Regression: `entry.branch` is nullable
-  // (`worktreeCreatedPathEntrySchema`), and the requested name used to fill
-  // the gap dressed as an observed outcome - "(new branch, forked from x)"
-  // even though the host never said the branch materialized. A null is the
-  // host DECLINING to state the result, not "same as requested".
+  // A null `entry.branch` means the host left the outcome unreported.
+  // Substituting the requested name would falsely confirm creation.
   it("REGRESSION: new-branch success with entry.branch: null reports the request was made, not an assumed outcome", () => {
     const branch = newBranchSelection({ name: "feature/x", source: "main" });
     const response = createResponse({

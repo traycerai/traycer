@@ -95,7 +95,10 @@
  * released floor (`released-floor.ts`), which is fail-closed on the name set.
  */
 import { z } from "zod";
-import { defineRpcContract } from "@traycer/protocol/framework/index";
+import {
+  defineRpcContract,
+  defineUpgradePath,
+} from "@traycer/protocol/framework/index";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
@@ -308,22 +311,9 @@ export const epicCommunicationGraphSubscribeServerFrameSchema = lazySchema(() =>
      * Exactly one per subscription, emitted first: the INITIAL BATCH of rows
      * above the open's `sinceCursor`, ordered by `id` ascending.
      *
-     * BOUNDED, and therefore NOT a completeness claim. The host caps how many
-     * rows one snapshot carries (an implementation-defined limit it may change
-     * without a schema version), so on a large backlog this frame is a prefix
-     * of the gap, not the whole gap - the remainder follows as `event` frames.
-     * The bound exists because an unbounded snapshot would let one enormous
-     * epic starve the connection and balloon host memory. Treat this frame as
-     * a transport batching optimization - "here are the first N rows in one
-     * message instead of N messages" - and nothing more.
-     *
-     * Consequences a consumer must respect:
-     *
-     *   - Do NOT treat the end of the snapshot as "caught up to now". A
-     *     quiescent epic with a long backlog legally delivers pre-existing
-     *     rows as `event` frames long after the snapshot lands.
-     *   - Do NOT gate first paint on it if you need the full history; gate on
-     *     row content instead.
+     * The host may change its batch limit to bound memory and avoid starving
+     * the connection. Older rows can follow as event frames. If first paint
+     * needs complete history, wait for rows through the opening headId.
      *
      * Empty when there is nothing above the cursor - either a caught-up resume
      * or an epic with no captured events (one that predates the feature stays
@@ -335,13 +325,8 @@ export const epicCommunicationGraphSubscribeServerFrameSchema = lazySchema(() =>
       events: z.array(epicCommunicationGraphEventSchema),
       /**
        * Highest row id this host's log held when the subscription OPENED, or
-       * null when the log was empty. This - not the snapshot's own last row -
-       * is the arrival boundary: because the snapshot is bounded, backlog
-       * PAST its bound legally arrives as `event` frames, and a client that
-       * classes "id above the snapshot's last row" as new would animate that
-       * day-old overflow as live traffic. Rows at or below `headId` are
-       * history the client is merely learning, however they were framed;
-       * rows above it were captured after the subscription opened.
+       * null for an empty log. Rows through headId are history, including
+       * snapshot overflow. Higher IDs arrived after open.
        */
       headId: z.number().int().positive().nullable(),
       ...textFrameFields,
@@ -351,17 +336,9 @@ export const epicCommunicationGraphSubscribeServerFrameSchema = lazySchema(() =>
      * `id`-ascending sequence. Never a replay and never a correction: rows are
      * immutable, so a client applies these by appending, never by reconciling.
      *
-     * NOT a liveness signal. A row arrives here for any of three reasons the
-     * client cannot tell apart and must not try to:
-     *
-     *   - it was just captured (genuinely live);
-     *   - it is backlog past the snapshot's bound (pre-existing, possibly
-     *     hours or days old);
-     *   - it is a reconnect gap-fill.
-     *
-     * So "animate on `event`" is wrong - it would flash a day-old backlog as
-     * if the agents were working right now. Drive newness off `timestamp` and
-     * the client's own notion of where its cursor sits.
+     * An event can be live, snapshot overflow or reconnect gap-fill. Check
+     * the row id against the host's first headId to distinguish arrivals
+     * from history. Use timestamps to order arrivals across hosts.
      */
     z.object({
       kind: z.literal("event"),
@@ -437,13 +414,9 @@ export const epicCommunicationGraphSubscribeV11 = defineStreamRpcContract({
  * signed into, not just the one that captured the rows) rather than this
  * host's own local event log.
  *
- * Shape follows `epic.communicationGraph.subscribe`'s cursor/snapshot/event
- * pattern, NOT `host.notifications.cloudFeed.subscribe`'s whole-snapshot
- * pattern: the cloud graph is a per-epic append-only log the same way the
- * local one is, so resuming above a retained cursor - never re-reading the
- * whole feed on every open - is both possible and required (a head change
- * must never become a bootstrap/full read; see the governing plan's design
- * invariants). The two differences from the local contract:
+ * Resume this append-only log above the retained cursor even when the head
+ * changes. Never bootstrap the whole feed on a head change. Two details differ
+ * from the local contract.
  *
  *   - the cursor is the cloud's compound `{ ingestVersion, eventId }` pair,
  *     not a local autoincrement id - it names a position in the CLOUD's
@@ -466,12 +439,9 @@ export const epicCommunicationGraphSubscribeV11 = defineStreamRpcContract({
  * which frame kind carries it (frame kind carries no activity semantics
  * here either, for the same reason as the local contract above).
  *
- * COMPAT POSTURE - additive, post-v1.0.0 OPTIONAL stream method, same
- * posture as `epic.communicationGraph.subscribe`: a host that predates it
- * (or was built without cloud replication) simply does not advertise it, a
- * client's subscription resolves to `onMethodSupport(method, "unsupported")`,
- * and this must never be added to the unary released floor
- * (`released-floor.ts`), which is fail-closed on the name set.
+ * Like the local stream, this method is optional. Hosts without cloud
+ * replication may omit it. Handle unsupported subscriptions per method and
+ * keep it off the fail-closed unary released floor.
  */
 export const hostCommunicationGraphCloudFeedCursorSchema = lazySchema(() =>
   z.object({
@@ -817,6 +787,28 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
  *   for one cloud reply alone, the enveloped 404 `ROUTE_NOT_FOUND`. The three
  *   others are the cloud's own answer, handed on as they are. Any other 404, a
  *   denial, and a transient failure stay errors.
+ *
+ * ## Host 2.1 and environment 1.1
+ *
+ * `after` reads strictly newer messages and `around` centers one page on a
+ * receipt or stored position. Set at most one of `before`, `after` and
+ * `around`. Events are oldest first in every mode.
+ *
+ * Set the dispatch floor to host 2.1 or environment 1.1 for `after` and
+ * `around`. A lower minor can discard the new fields and return the newest
+ * page.
+ *
+ * A receipt identifies a sender, receiver and transcript message ID. The
+ * lookup is limited to that directed pair within the requested sides. The
+ * surrounding page covers the full requested sides. A receipt that cannot
+ * be resolved yields `not-found` without a reason. A supported, authorized
+ * position read always yields a page, including when the position has no
+ * message.
+ *
+ * Use `next` as the next `before` and `newer` as the next `after`.
+ * Either bound can name a message that was removed or could no longer be
+ * given when its payload was read. A page can be empty and still go on in
+ * either direction.
  */
 
 /**
@@ -936,6 +928,124 @@ export const environmentCommunicationGraphReadPairPageV10 = defineRpcContract({
   requestSchema: environmentCommunicationGraphPairPageRequestSchemaV10,
   responseSchema: hostCommunicationGraphPairPageResponseSchemaV20,
 });
+
+export const hostCommunicationGraphPairPageAnchorSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("receipt"),
+      senderAgentId: z.string().min(1).max(191),
+      receiverAgentId: z.string().min(1).max(191),
+      messageId: z.string().min(1).max(16_383),
+    }),
+    hostCommunicationGraphFeedPagePositionSchemaV10.extend({
+      kind: z.literal("position"),
+    }),
+  ]),
+);
+export type HostCommunicationGraphPairPageAnchor = z.infer<
+  typeof hostCommunicationGraphPairPageAnchorSchema
+>;
+
+export const hostCommunicationGraphPairPageRequestSchemaV21 = lazySchema(() =>
+  hostCommunicationGraphPairPageRequestSchemaV20
+    .extend({
+      /** Exclusive. Starts at the nearest message strictly newer than this position. */
+      after: hostCommunicationGraphFeedPagePositionSchemaV10
+        .nullable()
+        .optional(),
+      /** Centers one page on a receipt or stored position, within the same budgets. */
+      around: hostCommunicationGraphPairPageAnchorSchema.nullable().optional(),
+    })
+    .refine(
+      ({ before, after, around }) =>
+        Number(before !== null) +
+          Number(after != null) +
+          Number(around != null) <=
+        1,
+      "Specify at most one of before, after, and around",
+    ),
+);
+export type HostCommunicationGraphPairPageRequestV21 = z.infer<
+  typeof hostCommunicationGraphPairPageRequestSchemaV21
+>;
+
+export const hostCommunicationGraphPairPageResponseSchemaV21 = lazySchema(() =>
+  z.discriminatedUnion("result", [
+    hostCommunicationGraphPairPageResponseSchemaV20.options[0].extend({
+      /** The next older page's before on newest, before and around pages, or
+       * null once the reader has reached the older end in those modes.
+       * Always null on after pages, even if older messages exist. */
+      next: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
+      /** The next newer page's after on after and around pages, or null once
+       * the reader has reached the newer end in those modes. Always null on
+       * newest and before pages, including upgrades from the previous minor,
+       * even if newer messages exist. */
+      newer: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
+      /** The position of the receipt or requested position for around. */
+      anchor: hostCommunicationGraphFeedPagePositionSchemaV10.nullable(),
+    }),
+    hostCommunicationGraphPairPageResponseSchemaV20.options[1],
+    /** The receipt did not resolve to a readable message in its directed pair. */
+    z.object({ result: z.literal("not-found") }),
+  ]),
+);
+export type HostCommunicationGraphPairPageResponseV21 = z.infer<
+  typeof hostCommunicationGraphPairPageResponseSchemaV21
+>;
+
+export const hostCommunicationGraphReadPairPageV21 = defineRpcContract({
+  method: "host.communicationGraph.readPairPage",
+  schemaVersion: { major: 2, minor: 1 } as const,
+  requestSchema: hostCommunicationGraphPairPageRequestSchemaV21,
+  responseSchema: hostCommunicationGraphPairPageResponseSchemaV21,
+});
+
+function upgradePairPageResponse(
+  response: HostCommunicationGraphPairPageResponseV20,
+): HostCommunicationGraphPairPageResponseV21 {
+  return response.result === "page"
+    ? { ...response, newer: null, anchor: null }
+    : response;
+}
+
+export const hostCommunicationGraphReadPairPageUpgradeV20ToV21 =
+  defineUpgradePath<
+    typeof hostCommunicationGraphReadPairPageV20,
+    typeof hostCommunicationGraphReadPairPageV21
+  >({
+    from: hostCommunicationGraphReadPairPageV20.schemaVersion,
+    to: hostCommunicationGraphReadPairPageV21.schemaVersion,
+    upgradeRequest: (request) => request,
+    upgradeResponse: upgradePairPageResponse,
+  });
+
+export const environmentCommunicationGraphPairPageRequestSchemaV11 = lazySchema(
+  () =>
+    hostCommunicationGraphPairPageRequestSchemaV21.safeExtend({
+      environmentId: z.string().min(1).max(36),
+    }),
+);
+export type EnvironmentCommunicationGraphPairPageRequestV11 = z.infer<
+  typeof environmentCommunicationGraphPairPageRequestSchemaV11
+>;
+
+export const environmentCommunicationGraphReadPairPageV11 = defineRpcContract({
+  method: "environment.communicationGraph.readPairPage",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: environmentCommunicationGraphPairPageRequestSchemaV11,
+  responseSchema: hostCommunicationGraphPairPageResponseSchemaV21,
+});
+
+export const environmentCommunicationGraphReadPairPageUpgradeV10ToV11 =
+  defineUpgradePath<
+    typeof environmentCommunicationGraphReadPairPageV10,
+    typeof environmentCommunicationGraphReadPairPageV11
+  >({
+    from: environmentCommunicationGraphReadPairPageV10.schemaVersion,
+    to: environmentCommunicationGraphReadPairPageV11.schemaVersion,
+    upgradeRequest: (request) => request,
+    upgradeResponse: upgradePairPageResponse,
+  });
 
 /**
  * # `host.communicationGraph.readPage@1.0` - one page of a task's history

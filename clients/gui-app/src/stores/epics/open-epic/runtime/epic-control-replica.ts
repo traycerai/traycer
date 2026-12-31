@@ -1,3 +1,4 @@
+import { isTaskRefusal } from "../task-access";
 import type {
   EpicArtifactSync,
   EpicConversionLoss,
@@ -77,6 +78,24 @@ function isFatalClose(
   return status === "closed" && reason !== null && reason.kind === "fatalError";
 }
 
+// Preserve the transport verdict for normal sign-in recovery. Only a task
+// waiting for a committed move interprets an admitted stream's rejection.
+function signInFailure(
+  reason: FatalStreamCloseReason,
+  admitted: boolean,
+): SnapshotFetchError {
+  const { details } = reason;
+  const failure = snapshotFetchErrorFrom(details);
+  if (
+    !admitted ||
+    reason.signInVerdict !== null ||
+    details.retryable ||
+    failure.hostAccessRevoked
+  )
+    return failure;
+  return { ...failure, rejectedAfterAdmission: true };
+}
+
 function isUnavailableFatal(details: FatalErrorDetails): boolean {
   return isUnavailableEpicCode(details.code);
 }
@@ -84,6 +103,9 @@ function isUnavailableFatal(details: FatalErrorDetails): boolean {
 // Older hosts can put internal lookup details in a sign-in refusal.
 function terminalCloseMessage(details: FatalErrorDetails): string {
   switch (details.code) {
+    case "FORBIDDEN":
+    case "EPIC_ACCESS_DENIED":
+      return "You no longer have access to this task.";
     case "UNAUTHORIZED":
       return "This computer couldn't verify your sign-in. Try again.";
     case "ROOM_UNINITIALIZED":
@@ -138,10 +160,8 @@ export interface EpicControlReplicaSources {
   readonly sink: ProjectionSink<EpicControlProjection>;
   /**
    * The cross-plane follow-ups, supplied by the runtime because the runtime is
-   * what sequences planes against each other. Called in the exact order the
-   * closure called them, which is the part of this that is not free to move: a
-   * queue cleared after the role has already been published is a queue that was
-   * briefly drainable under the new role.
+   * what sequences planes against each other. Clear revoked writes before
+   * publishing the role so the queue cannot drain under a changed role.
    */
   readonly effects: EpicControlEffects;
   /**
@@ -212,8 +232,7 @@ export interface EpicControlReplica extends Replica<
    * connected-once latch exactly as the sessions last reported them. A
    * `StreamSession` never reports `connecting` and an already-open one never
    * re-reports `open`, so a leg this method reset to `connecting` would have
-   * nothing left to move it: the pill read "Still reconnecting…" over a
-   * healthy link for hours (staging, 2026-09-04).
+   * nothing left to move it, leaving the pill stuck on reconnecting.
    *
    * `rowsAlreadyFromIt`: the rows held already belong to the state this cycle
    * begins, so it starts no new {@link EpicControlProjection.statusCycle}. The
@@ -292,13 +311,9 @@ export function createEpicControlReplica(
    * The session's transport leg: the WORST of the required legs below, never
    * the last one to report.
    *
-   * Last-writer-wins was the bug. The lane arm opens two sockets that
-   * reconnect independently, so a status lane coming back under a records lane
-   * that is still closed set this to `open` for the whole session - and once
-   * the control snapshot restored `hasFreshRootSnapshotForOpenCycle`, the
-   * session rendered as connected and `canSendBodyWrites` admitted writes
-   * while no artifact record was arriving. `@1` is unaffected: one socket
-   * reports as both legs, so the aggregate is that socket's own value.
+   * Status and records reconnect independently. A status snapshot can
+   * restore freshness while records are down, so reporting open too early
+   * would admit body writes.
    */
   let transportStatus: StreamConnectionStatus = "connecting";
   /**
@@ -307,8 +322,6 @@ export function createEpicControlReplica(
    * aggregate above can be recomputed rather than overwritten.
    */
   let controlTransportStatus: StreamConnectionStatus = "connecting";
-  // Same initial value as the blended slot: before any lane reports, neither
-  // is open and both say so.
   let recordsTransportStatus: StreamConnectionStatus = "connecting";
   // Keep the historical optimistic value for functional users of the blended
   // connection status. The sync pill must instead consult
@@ -547,15 +560,6 @@ export function createEpicControlReplica(
   /**
    * Move the reporting lane's leg and re-derive the session's aggregate.
    *
-   * Extracted from `applyTransportStatus` so that handler stays under the
-   * complexity ceiling, and because this IS one decision: which leg moved, and
-   * what the session therefore reports.
-   *
-   * AGGREGATED, not assigned. "A required lane going away is the session's
-   * problem whichever lane it was" was always the intent; taking the last
-   * report satisfied it only for the lane that happened to report last, and a
-   * reconnect is precisely when the two disagree.
-   *
    * The fallback keeps a hypothetical third lane that claims neither role from
    * silently ceasing to move the session's status: it reports for itself,
    * exactly as before. No arm emits that shape today.
@@ -624,10 +628,13 @@ export function createEpicControlReplica(
     };
   }
 
+  function wasAdmitted(control: boolean) {
+    return (
+      (control ? controlTransportStatus : recordsTransportStatus) === "open"
+    );
+  }
+
   /**
-   * `ownsControlCycle` splits this handler in two, and the split is the whole
-   * point of the parameter.
-   *
    * CONNECTION facts - `transportStatus`, the published slice, and the policy
    * that follows a fatal close - belong to every lane that reports one: a
    * required lane going away is the session's problem whichever lane it was.
@@ -645,6 +652,7 @@ export function createEpicControlReplica(
   ): void {
     const { status, reason, ownsControlCycle, carriesRecords, continuity } =
       event;
+    const admitted = wasAdmitted(ownsControlCycle);
     const previousTransportStatus = transportStatus;
     recordLegTransportStatus(status, ownsControlCycle, carriesRecords);
     const cycleDurabilityState = startSubscriptionCycle(
@@ -695,7 +703,7 @@ export function createEpicControlReplica(
         // required). Surface the error so the user isn't stranded on a silent
         // "closed"; keep the revalidate as the sign-out cascade's net
         // (single-flight, a no-op once already settled).
-        publish({ snapshotFetchError: snapshotFetchErrorFrom(details) });
+        publish({ snapshotFetchError: signInFailure(reason, admitted) });
         onAuthError?.();
         return;
       }
@@ -805,9 +813,8 @@ export function createEpicControlReplica(
   }
 
   function applyPermissionChanged(role: PermissionRole | null): void {
-    // The clears run BEFORE the role moves and before anything is published,
-    // exactly as the closure ordered them. A queue cleared afterwards is a
-    // queue that was briefly drainable under a role that had already changed.
+    // On revocation, clear writes before changing or publishing the role so
+    // the queue cannot drain under the new role.
     if (role === null) {
       effects.clearLocalWritePaths();
       currentRole = null;
@@ -866,7 +873,10 @@ export function createEpicControlReplica(
               permissionRole: event.role,
               confirmedPermissionRole: event.role,
               accessLost: false,
-              ...(snapshotFetchError?.code === "INCOMPATIBLE"
+              ...(snapshotFetchError &&
+              (snapshotFetchError.code === "INCOMPATIBLE" ||
+                isTaskRefusal(snapshotFetchError.code) ||
+                snapshotFetchError.code === "UNAUTHORIZED")
                 ? { snapshotFetchError: null }
                 : null),
             });
@@ -929,9 +939,8 @@ export function createEpicControlReplica(
      * reissuing an epoch - a replacement that resurrected access would hand the
      * user an epic they have been told they no longer have.
      *
-     * Nothing calls this today: `requestFreshSnapshot` is client-initiated and
-     * routes through `beginFreshCycle` instead. It is the seam's contract, and
-     * the lane adapters are what will exercise it.
+     * When `requestFreshSnapshot` starts a fresh client cycle, it calls
+     * `beginFreshCycle` instead.
      */
     reset(_cause: ReplicaResetCause): void {
       transportStatus = "connecting";
@@ -1147,21 +1156,9 @@ export function createEpicControlReplica(
     },
 
     noteTransportDetached(): void {
-      // The PUBLISHED leg only. `isClean()` and the sync pill read it, and the
-      // handle is unreachable from the transport now, so leaving the last live
-      // reading in place would lie. (The registry's cap predicate no longer
-      // reads the transport; a retained buffer is protected from the cap
-      // structurally - it lives outside the registry's walk - and by being
-      // dirty by construction.)
-      //
-      // The internal `transportStatus` is deliberately NOT moved, and that is
-      // not an oversight. A retained handle's projected state freezes at its
-      // retention-time values - that is the contract the unsynced-edits
-      // projection reports against - and the internal leg is what
-      // `applyLocalUpdate` gates on. Flipping it to `"closed"` would start
-      // QUEUEING post-detach edits into a buffer nothing will ever drain,
-      // growing `unsyncedQueueSize` on a handle whose whole promise is that it
-      // takes no further input.
+      // Publish closed for the detached transport without changing internal
+      // transport state. The runtime fences writes separately so it can keep
+      // the replica and its unsynced work.
       publish({
         hostTransportStatus: "closed",
         controlTransportStatus: "closed",

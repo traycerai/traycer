@@ -13,6 +13,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -29,7 +30,7 @@ import {
 } from "@/stores/epics/new-conversation-modal-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import type { CanvasBox, CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { CanvasEditingOverlay } from "../canvas-editing-overlay";
@@ -37,6 +38,7 @@ import { CanvasFrameRegistry } from "../canvas-frame-registry";
 import { CanvasSelectionOverlay } from "../canvas-selection-overlay";
 import { LiveBoardRevisions } from "../live-board-revisions";
 import {
+  subscribeToCanvasPicks,
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "../canvas-selection-store";
@@ -44,6 +46,7 @@ import {
   BOARD_PATH,
   disposeBridges,
   pendingSaves,
+  canvasCommentView,
   canvasElement,
   quotedSelection,
   realBridge,
@@ -140,16 +143,25 @@ let stage: HTMLElement | null = null;
 /** What the mounted overlay reads its board and the canvas view from. */
 let registry = new CanvasFrameRegistry();
 
-/** The main part of the button, which names the one bot the task holds. */
 const SEND_TO_CHAT_ONE = { name: /^Send to\s*Chat one$/ };
 const CHOOSE_WHO = { name: "Choose who to send to" };
 
-/** A task holding one bot, the recipient every pick below names. */
 const CHAT_ONE: ChatProjection = chatProjection("chat-1", {
   chatKind: "bot",
   title: "Chat one",
   hostId: SCOPE.hostId,
 });
+
+/** A canvas view on `page`, for a canvas that places the board on its first. */
+function viewOfPage(page: string) {
+  return {
+    ...canvasCommentView(false, () => undefined, []),
+    page,
+    placedBoards: new Map([
+      [BOARD_PATH, { page: "first", frame: { x: 0, y: 0, w: 1, h: 1 } }],
+    ]),
+  };
+}
 
 function mountOverlay() {
   return mountOverlayOver([CHAT_ONE]);
@@ -434,13 +446,16 @@ describe("a change that only the registry tells", () => {
           playedBoard: null,
           commenting,
           setCommenting: () => undefined,
+          outlinesSelection: true,
           order: [BOARD_PATH],
           drawn: { pages: [""], boards: [] },
           sourceForBoard: () => null,
           revealBoard: () => true,
           notePages: new Map(),
-          placedNotesOn: () => new Map(),
+          placedBoards: new Map(),
+          placedOn: () => ({ notes: new Map(), boards: new Map() }),
           revealCanvasPin: () => true,
+          page: null,
           clearNodeSelection: () => undefined,
         }),
       );
@@ -517,6 +532,15 @@ describe("attaching a selected range to a chat", () => {
       expect(screen.queryByRole("menuitem", { name: "Chat one" })).toBeNull();
     });
   }
+  /** Puts each card in its chat's draft, where the app looks for one unsent. */
+  function attachIntoDrafts(): void {
+    outside.attach.mockImplementation((input) => {
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(input.address, input.record);
+      return Promise.resolve(input.record);
+    });
+  }
   function attachedRecord(): CanvasAnnotationRecord {
     expect(outside.attach).toHaveBeenCalledOnce();
     return outside.attach.mock.calls[0][0].record;
@@ -566,12 +590,7 @@ describe("attaching a selected range to a chat", () => {
     // The attached card lives in the chat's composer draft; the bar remembers
     // it so a second send moves the card instead of adding another. Working in
     // the draft box (a press outside the bar) must not make the bar forget.
-    outside.attach.mockImplementation((input) => {
-      useComposerDraftStore
-        .getState()
-        .addBrowserAnnotation(input.address, input.record);
-      return Promise.resolve(input.record);
-    });
+    attachIntoDrafts();
     mountOverlay();
     select(LITERAL);
     await screen.findByRole("button", SEND_TO_CHAT_ONE);
@@ -611,6 +630,24 @@ describe("attaching a selected range to a chat", () => {
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("chat-1"))]
         ?.browserAnnotations,
     ).toHaveLength(1);
+  });
+
+  // The bar is only hidden meanwhile: it alone knows where the card went.
+  it("still knows where it sent the card once the board has gone off show and come back", async () => {
+    attachIntoDrafts();
+    mountOverlay();
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    await addToChat();
+
+    act(() => registry.setView(viewOfPage("second")));
+    act(() => registry.setView(viewOfPage("first")));
+    await chooseChatOneFromList();
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledTimes(2);
+    });
+    expect(outside.attach).toHaveBeenCalledOnce();
   });
 
   it("screenshots the window only once the list is gone and the selection chrome is hidden", async () => {
@@ -840,13 +877,15 @@ describe("the selection bar and its keyboard", () => {
     ).toBeNull();
   });
 
-  it("selects the literal ancestor on Shift+Enter and ignores a plain Enter", async () => {
+  it("selects the literal ancestor on Shift+Enter, as a person's pick, and ignores a plain Enter", async () => {
     const bridge = mountOverlay();
     const literalAncestor = vi
       .spyOn(bridge, "literalAncestor")
       .mockResolvedValue(SECTION);
     select(LITERAL);
     await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    const picked = vi.fn();
+    onTestFinished(subscribeToCanvasPicks(picked));
 
     fireEvent.keyDown(shield(), { key: "Enter" });
     expect(literalAncestor).not.toHaveBeenCalled();
@@ -858,7 +897,32 @@ describe("the selection bar and its keyboard", () => {
       );
     });
     expect(literalAncestor).toHaveBeenCalledOnce();
+    expect(picked).toHaveBeenCalledOnce();
     expect(useCanvasSelectionStore.getState().selection?.textRange).toBeNull();
+  });
+
+  it("selects nothing where Shift+Enter is answered after the board has gone off show", async () => {
+    const bridge = mountOverlay();
+    let answer: (element: CanvasElement) => void = () => undefined;
+    vi.spyOn(bridge, "literalAncestor").mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    fireEvent.keyDown(shield(), { key: "Enter", shiftKey: true });
+    // As with the canvas turned to another of its pages.
+    act(() => registry.setView(viewOfPage("second")));
+
+    await act(() => {
+      answer(SECTION);
+      return Promise.resolve();
+    });
+
+    expect(useCanvasSelectionStore.getState().selection?.element.tid).toBe(
+      LITERAL.element.tid,
+    );
   });
 
   it("clears the selection when the ancestor is the page body", async () => {

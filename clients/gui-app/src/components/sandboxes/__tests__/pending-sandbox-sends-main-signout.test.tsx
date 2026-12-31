@@ -68,7 +68,6 @@ async function settlePairSession(
   await activePair.main.service.flush();
 }
 
-/** A closed landing main stays drained and schedules no further window-file write. */
 function expectRetiredDiskQuiet(
   retired: LandingSendsTestMain,
   changeCount: number,

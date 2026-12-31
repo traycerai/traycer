@@ -117,7 +117,7 @@ export function TriggerProposalLive(props: CardProps) {
   if (props.proposal.dismissed || session === null || !canEdit) {
     return (
       <ProposalCard
-        bot={session?.bot ?? null}
+        bot={session?.threadBot?.key ?? session?.bot ?? null}
         installKey={soleInstallKey(props.proposal)}
         replaced={replacedWhenAsked(props.proposal)}
         blockId={props.blockId}
@@ -534,14 +534,9 @@ interface AlwaysAllow {
   } | null;
 }
 
-/**
- * Lets the bot set up triggers of this service without asking. Both null where
- * that isn't what the bot waits for. Not offered where it may already, where
- * that can't be read, and on a server that keeps no such list. In PagerDuty it
- * is a yes for the account the card is for, and a yes for another one doesn't
- * hide it. A yes to a trigger of the person's own notifications covers the
- * bot's later ones, whatever this one was held for.
- */
+// On approval, try to grant permission for later Traycer notifications once
+// the trigger exists. For other services held for approval, offer a separate
+// grant only when the list loads and lacks a match. Match PagerDuty by account.
 function useAlwaysAllow(
   bot: ConnectorBotKey,
   proposal: TriggerProposalStamp,

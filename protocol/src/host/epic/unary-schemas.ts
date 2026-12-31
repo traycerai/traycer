@@ -441,11 +441,8 @@ export type DeleteEpicResponse = z.infer<typeof deleteEpicResponseSchema>;
  * device's host. Cloud tooling (platform UI, support reports, server
  * listTasks) cannot see them until promotion flips home to cloud.
  *
- * Declared HERE, well above its first use, because three surfaces now carry
- * it and the earliest (`epic.batchDelete@1.1`'s row) is declared above where
- * this used to sit - a const referenced before its initializer is a
- * module-load throw, not a type error. One vocabulary for one fact: do not
- * spell a second `z.enum(["local","cloud"])` anywhere in this file.
+ * Share this enum across surfaces. Initialize it before any dependent
+ * schema is built to avoid a read before initialization.
  */
 export const epicListHomeSchema = lazySchema(() => z.enum(["local", "cloud"]));
 export type EpicListHome = z.infer<typeof epicListHomeSchema>;
@@ -657,13 +654,9 @@ export type EpicCreateRefusalKind = z.infer<typeof epicCreateRefusalKindSchema>;
 /**
  * A create the host declined to attempt, carried as DATA.
  *
- * The host already knew all three of these facts and was flattening them into
- * a thrown `RPC_ERROR` string - `LOCAL_STORE_UNAVAILABLE` is not an
- * `RPC_ERROR_CODES` member, so the client could not recover the remedy from
- * the prose and could only show the sentence. The open path has carried the
- * same fact as data for a while (`SnapshotFetchError.localStoreRemedy`), and
- * `host.rebindLocalStore` already answers with a `status: "refused"` arm
- * carrying `message` + `remedy`; this is that shape, one method over.
+ * `LOCAL_STORE_UNAVAILABLE` is absent from `RPC_ERROR_CODES`. Carry the
+ * remedy separately so the client can offer an action without parsing
+ * an error message.
  */
 export const epicCreateRefusalSchema = lazySchema(() =>
   z.object({
@@ -687,11 +680,9 @@ export type EpicCreateRefusal = z.infer<typeof epicCreateRefusalSchema>;
  * downgrade failure. An optional key keeps the whole thing inside minor
  * `@1.1`, where a `@1.0` peer's frozen schema simply strips it.
  *
- * Stripping is why the HOST gates emission on the negotiated minor instead of
- * relying on the parse: a stripped refusal would reach a `@1.0` client as
- * `{ roomInfo: null }`, i.e. a SUCCESSFUL create with no room - the one
- * reading of this payload that is a lie. Below `@1.1` the host still throws,
- * so a legacy peer keeps exactly today's error and never sees this key.
+ * For peers negotiating below `@1.1`, the host must throw on refusal.
+ * Stripping `refusal` would leave `{ roomInfo: null }`, which looks like
+ * a successful create.
  *
  * `refusal` present and `roomInfo` non-null is therefore not a state the host
  * ever emits; the two are mutually exclusive by construction at the emitter,
@@ -778,11 +769,6 @@ export const createChatInitialMessageSchemaV12 = lazySchema(() =>
      * placed on the machine the message was sent from. `null` from web and
      * mobile and from an app with no local host; filled `null` for a `@1.1`
      * caller by the upgrade path, since it names no machine.
-     *
-     * Grown on the `@1.2` leaf in place: `epic.create@1.2` and
-     * `epic.createChat@1.2` are unreleased (`host-v1.3.1` registers `@1.0`
-     * and `@1.1`), and the released `@1.0`/`@1.1` initial message above is
-     * untouched.
      */
     sentFromHostId: z.string().nullable().default(null),
   }),
@@ -856,13 +842,8 @@ export type CreateEpicRequestV13 = z.infer<typeof createEpicRequestSchemaV13>;
  * `@1.2`'s refusal kinds - a NEW enum instance, never a value added to
  * `epicCreateRefusalKindSchema`.
  *
- * The released enum's own doc spells out why: a `z.enum` REFUSES a value it
- * does not know, that failure propagates out of the enclosing `refusal` object,
- * and a present-but-invalid `refusal` fails the whole response parse. So every
- * client already on `@1.1` would turn a `missing-attachment-bytes` refusal into
- * a parse error rather than a message it could render. Adding the kind costs
- * its own minor, and the minor costs its own instance - the released one stays
- * a one-value enum, which the instance-identity test pins.
+ * See {@link epicCreateRefusalKindSchema}. An `@1.1` parser rejects the
+ * whole response for an unknown refusal kind. Keep its enum frozen.
  *
  * `missing-attachment-bytes`: the host could not find bytes for a hash the
  * request's content referenced, in the epic store or in the requester's
@@ -1127,15 +1108,12 @@ export const listTaskLightSchemaPre15 = lazySchema(() =>
 export type ListTaskLightPre15 = z.infer<typeof listTaskLightSchemaPre15>;
 
 /**
- * Why a row survived a deletion, on a row the client would otherwise never
- * see - `s5-orphaned-epic-recovery`.
+ * Why a local row survives a cloud deletion.
  *
  * `orphaned-local-edits` is the listable half of
  * `orphaned-local-edits-after-cloud-delete`: completion was refused to protect
  * never-uploaded bytes, so the epic is cloud-homed, absent from the server's
- * own list, and 404s on a known-id cloud open. Before this marker there was no
- * surface a pause badge could render on - the epic was durably recorded and
- * permanently unreachable.
+ * own list, and 404s on a known-id cloud open.
  *
  * A closed enum with one member on purpose. The other two `@1.6` delete-path
  * pause reasons are informational states of an epic the user can already see;
@@ -1245,9 +1223,16 @@ export type ListTasksRequestPre110 = z.infer<
   typeof listTasksRequestSchemaPre110
 >;
 
-export const listTasksRequestSchema = lazySchema(() =>
+export const listTasksRequestSchemaPre113 = lazySchema(() =>
   listTasksRequestSchemaPre110.extend({
     sort: listTasksSortSchema.optional(),
+  }),
+);
+
+/** A background refresh can keep the counts already shown for this page. */
+export const listTasksRequestSchema = lazySchema(() =>
+  listTasksRequestSchemaPre113.extend({
+    omitFacets: z.literal("all").optional(),
   }),
 );
 export type ListTasksRequest = z.infer<typeof listTasksRequestSchema>;
@@ -1338,14 +1323,8 @@ export type ListTasksResponsePre15 = z.infer<
 >;
 
 /**
- * How complete this page actually is - `s5-offline-history` C6.
- *
- * Through `@1.4` a page that had lost its cloud leg was indistinguishable from
- * a complete one: the host swallowed the failure, fell back to an empty body,
- * prepended the local rows, and the client rendered the result under whatever
- * filter chips and sort the user had picked. There was no key on the wire that
- * could say otherwise, so the renderer's only honest option was one it had no
- * evidence for.
+ * Through `@1.4` a page of local rows cannot tell the client whether
+ * the cloud read failed. Missing completeness data leaves that unknown.
  *
  * Each member is a POSITIVE statement, not a flag:
  *
@@ -1417,20 +1396,9 @@ export const listTasksCompletenessSchema = lazySchema(() =>
 );
 export type ListTasksCompleteness = z.infer<typeof listTasksCompletenessSchema>;
 
-// `epic.listTasks@1.5` row alias - FROZEN, and NOT a redundant second name for
-// the live row.
-//
-// The bare `listTaskLightSchema` is a MOVING TARGET by this file's own
-// convention: the unsuffixed name always means the latest row, so the minor
-// that adds the next row key REBINDS it, and every site that named it by
-// identifier adopts the new shape without anyone editing that site. The two
-// values are the same object today; the alias is what keeps them from
-// diverging silently tomorrow.
-//
-// That is not hypothetical here - it is how `taskContextResolutionSchema`
-// below picked up `home` and `preservation` at an ALREADY-RELEASED `@1.2`,
-// with nobody touching a getTaskContexts schema, and the released-baseline
-// gate reported it as a BREAKING structural change at a shipped version.
+// `@1.5` and `@1.6` share the frozen Pre17 row. Never alias the live
+// `listTaskLightSchema` here. New fields would silently change released
+// contracts and fail the baseline compatibility check.
 export const listTaskLightSchemaPre16 = listTaskLightSchemaPre17;
 export type ListTaskLightPre16 = z.infer<typeof listTaskLightSchemaPre16>;
 
@@ -1447,11 +1415,8 @@ export type ListTasksResponsePre16 = z.infer<
   typeof listTasksResponseSchemaPre16
 >;
 
-// Latest listTasks response: `@1.6` adds the negotiated local-first
-// `pending` completeness value. Both keys stay optional so an older HOST on
-// this line simply omits them; absence remains "this host cannot say", never
-// "complete". The `tasks` redeclaration below carries the LIVE row and is the
-// one place on this line that should.
+// `@1.6` adds `pending` for local-first pages. Older hosts may omit
+// completeness. Absence means unknown.
 export const listTasksResponseSchemaPre17 = lazySchema(() =>
   listTasksResponseSchemaPre16.extend({
     tasks: z.array(listTaskLightSchemaPre17),
@@ -1497,11 +1462,8 @@ export const setEpicPinnedRequestSchema = lazySchema(() =>
 );
 export type SetEpicPinnedRequest = z.infer<typeof setEpicPinnedRequestSchema>;
 
-// `epic.setPinned@1.0` response - FROZEN. Written as its own literal object
-// rather than aliasing the live schema below: an alias over a moving target is
-// not a freeze, and this file has already been bitten by one
-// (see `listTaskLightSchemaPre16`'s note). Adding a key here is editing a
-// released line, and should read that way at the call site.
+// Keep `epic.setPinned@1.0` frozen as a literal. An alias to the live
+// schema would pick up later fields.
 export const setEpicPinnedResponseSchemaPre11 = lazySchema(() =>
   z.object({
     pinned: z.boolean(),
@@ -2015,6 +1977,18 @@ export const createArtifactRequestSchema = lazySchema(() =>
 );
 export type CreateArtifactRequest = z.infer<typeof createArtifactRequestSchema>;
 
+/**
+ * The final Records sequence of the batch this call sent that changed the
+ * list, whether this call or an earlier attempt at the same batch wrote it.
+ * A page whose published revision reaches it contains that change or a newer
+ * one for the same field. A deletion covers the artifact and its descendants.
+ * Null covers a repeat of a completed write, a delete that finds nothing,
+ * other writes that changed nothing, queued writes, and writes on a computer.
+ */
+const artifactWriteCommittedSequenceSchema = lazySchema(() =>
+  z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+);
+
 export const createArtifactResponseSchema = lazySchema(() =>
   z.object({
     artifactId: z.string(),
@@ -2023,6 +1997,12 @@ export const createArtifactResponseSchema = lazySchema(() =>
 export type CreateArtifactResponse = z.infer<
   typeof createArtifactResponseSchema
 >;
+
+export const createArtifactResponseSchemaV12 = lazySchema(() =>
+  createArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 export const deleteArtifactRequestSchema = lazySchema(() =>
   z.object({
@@ -2038,6 +2018,12 @@ export const deleteArtifactResponseSchema = lazySchema(() =>
 export type DeleteArtifactResponse = z.infer<
   typeof deleteArtifactResponseSchema
 >;
+
+export const deleteArtifactResponseSchemaV11 = lazySchema(() =>
+  deleteArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 // `updateArtifactStatus` is only valid for ticket and story artifacts - specs
 // and reviews have no status field.
@@ -2066,6 +2052,12 @@ export type UpdateArtifactStatusResponse = z.infer<
   typeof updateArtifactStatusResponseSchema
 >;
 
+export const updateArtifactStatusResponseSchemaV11 = lazySchema(() =>
+  updateArtifactStatusResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
+
 export const renameArtifactRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string(),
@@ -2081,6 +2073,12 @@ export const renameArtifactResponseSchema = lazySchema(() =>
 export type RenameArtifactResponse = z.infer<
   typeof renameArtifactResponseSchema
 >;
+
+export const renameArtifactResponseSchemaV11 = lazySchema(() =>
+  renameArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 export const reparentArtifactRequestSchema = lazySchema(() =>
   z.object({
@@ -2101,6 +2099,12 @@ export const reparentArtifactResponseSchema = lazySchema(() =>
 export type ReparentArtifactResponse = z.infer<
   typeof reparentArtifactResponseSchema
 >;
+
+export const reparentArtifactResponseSchemaV11 = lazySchema(() =>
+  reparentArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 // ─── Chat CRUD (epic.createChat / renameChat / deleteChat) ───────────────────
 
@@ -2127,11 +2131,9 @@ export type CreateChatForkSource = z.infer<typeof createChatForkSourceSchema>;
  * `epicCreateChatV11`'s own doc in `contracts.ts` for why this is a new
  * minor rather than an in-place edit).
  *
- * Carries the same `sourceOwnerUserId` hint the latest-checkpoint variant
- * below has had since ticket 37, for the CROSS-HOST fork: the target host of
- * a cross-host fork holds no local registry facts about the source chat, so
- * the cloud tier's anti-squatting guard (ticket 34 B2) has nothing to check
- * the resolved publication's owner against and refuses to seed.
+ * When a cross-host fork lacks local source registry facts and a
+ * `sourceOwnerUserId` hint, the target cannot verify the publication’s
+ * owner and must refuse to seed from the cloud.
  *
  * A HINT, never an authority, with UNLOCK-ONLY semantics: the host prefers
  * its own registry facts and REFUSES the cloud tier outright when the two
@@ -2164,14 +2166,9 @@ export type CreateChatForkSourceAssistantBoundary = z.infer<
 >;
 
 /**
- * v1.1's other fork source: fork through the source chat's LATEST available
- * assistant checkpoint, naming only the chat. Exists because a client that
- * cannot READ the source (an unreachable-owner chat viewed through the
- * doc-replica fallback, ticket 34A) cannot name a specific
- * `assistantMessageId` the way the precise-boundary variant requires - it
- * can only say "this chat, whatever it last landed on". The host resolves the
- * boundary itself via `buildLatestCheckpointForkSeed` against the
- * best-available transcript (store first, doc second - see `chat-fork-seed.ts`).
+ * A client without access to the source transcript cannot name a specific
+ * `assistantMessageId`. For `latest`, `buildLatestCheckpointForkSeed`
+ * chooses the boundary from the resolved store or cloud transcript.
  */
 export const createChatForkSourceLatestCheckpointBoundarySchema = lazySchema(
   () =>
@@ -2180,16 +2177,12 @@ export const createChatForkSourceLatestCheckpointBoundarySchema = lazySchema(
       sourceChatId: z.string(),
       /**
        * The owner the CLIENT was showing for this chat when the user clicked
-       * Clone (chat-sync-v2 ticket 37).
+       * Clone.
        *
-       * The clone's cloud tier refuses to seed unless the host can check the
-       * resolved publication's owner against an expectation it holds locally -
-       * the anti-squatting guard from ticket 34 B2, which stops a caller
-       * naming somebody else's `chatId` and being handed their transcript.
-       * When local registry facts are absent (a post-restart swept chat, a
-       * fresh identity) the guard refuses correctly and the clone degrades to
-       * settings-only, losing the history. But the client knew the owner all
-       * along: it is on the sidebar row / published ref it just rendered.
+       * To prevent a chat id collision from exposing the wrong transcript,
+       * the cloud tier checks the published owner against the expected one.
+       * The client hint can supply that expectation when the host has no
+       * usable local owner. Without an expectation the cloud tier refuses.
        *
        * A HINT, never an authority. The host prefers its own registry facts and
        * REFUSES the cloud tier outright when the two disagree - the registry
@@ -3156,9 +3149,19 @@ const canvasPointAnchorSchemaPreNoteId = lazySchema(() =>
  * canvas's layout. `x` and `y` stay the spot that was clicked, which is all a
  * reader without the item, or without this field, has to go by.
  */
-const canvasPointAnchorSchema = lazySchema(() =>
+const canvasPointAnchorSchemaPreBoardSpot = lazySchema(() =>
   canvasPointAnchorSchemaPreNoteId.extend({ noteId: z.string().optional() }),
 );
+/**
+ * A spot on a board: its key under `boards` in the canvas's layout, and the
+ * offset from its top left corner, so that the spot moves with the board. `x`
+ * and `y` stay the spot that was clicked, for a reader without these fields.
+ */
+const boardSpotShape = {
+  board: z.string().optional(),
+  boardX: z.number().finite().optional(),
+  boardY: z.number().finite().optional(),
+};
 /**
  * 1.3 adds `canvas-point`: a spot pinned on a canvas page outside every
  * board, in canvas-space coordinates. 1.2 keeps its frozen anchor union.
@@ -3171,11 +3174,24 @@ const commentAnchorSchemaPreNoteId = lazySchema(() =>
     textAnchorSchema,
   ]),
 );
-/** The anchor a thread stores, with the drawn item a point is on. */
+/** The words on each side of a quote, "" at an end of the page. */
+const besideQuoteShape = {
+  before: z.string().optional(),
+  after: z.string().optional(),
+};
+/**
+ * The anchor a thread stores, with the drawn item or board a point is on. A comment on
+ * no element can name the HTML page it is about as `artboard`. With the words
+ * beside its quote it is marked there, for as long as the page has them once.
+ */
 export const commentAnchorSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("artifact") }),
-    canvasPointAnchorSchema,
+    z.object({
+      kind: z.literal("artifact"),
+      artboard: z.string().optional(),
+      ...besideQuoteShape,
+    }),
+    canvasPointAnchorSchemaPreBoardSpot.extend(boardSpotShape),
     elementAnchorSchema,
     textAnchorSchema,
   ]),
@@ -3281,13 +3297,14 @@ const createCommentThreadAnchorSchemaPreNoteId = lazySchema(() =>
   ]),
 );
 /**
- * The anchor a create sends: {@link commentAnchorSchema} plus `insert`.
+ * The anchor a create sends: {@link commentAnchorSchema} plus `insert`, and
+ * without the places that only a comment from the shared page has.
  * `insert` is an instruction for the call, never part of the stored anchor.
  */
 export const createCommentThreadAnchorSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("artifact") }),
-    canvasPointAnchorSchema,
+    canvasPointAnchorSchemaPreBoardSpot,
     insertableElementAnchorSchema,
     insertableTextAnchorSchema,
   ]),
@@ -3549,8 +3566,16 @@ const commentThreadDataSchemaPreNoteId = lazySchema(() =>
   }),
 );
 /** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
-export const commentThreadDataSchema = lazySchema(() =>
+const commentThreadDataSchemaPreBesideQuote = lazySchema(() =>
   commentThreadDataSchemaPreNoteId.extend({ noteId: z.string().optional() }),
+);
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+const commentThreadDataSchemaPreBoardSpot = lazySchema(() =>
+  commentThreadDataSchemaPreBesideQuote.extend(besideQuoteShape),
+);
+/** 1.6 adds the board a canvas-point anchor is on; 1.5 stays frozen. */
+export const commentThreadDataSchema = lazySchema(() =>
+  commentThreadDataSchemaPreBoardSpot.extend(boardSpotShape),
 );
 
 export const commentThreadWireSchemaPreAnchor = lazySchema(() =>
@@ -3570,6 +3595,16 @@ export const commentThreadWireSchemaPreCanvasPoint = lazySchema(() =>
 export const commentThreadWireSchemaPreNoteId = lazySchema(() =>
   commentThreadWireSchemaPreAnchor.extend({
     data: commentThreadDataSchemaPreNoteId,
+  }),
+);
+export const commentThreadWireSchemaPreBesideQuote = lazySchema(() =>
+  commentThreadWireSchemaPreAnchor.extend({
+    data: commentThreadDataSchemaPreBesideQuote,
+  }),
+);
+export const commentThreadWireSchemaPreBoardSpot = lazySchema(() =>
+  commentThreadWireSchemaPreAnchor.extend({
+    data: commentThreadDataSchemaPreBoardSpot,
   }),
 );
 export const commentThreadWireSchema = lazySchema(() =>
@@ -3611,6 +3646,18 @@ export const listCommentThreadsResponseSchemaPreNoteId = lazySchema(() =>
   }),
 );
 /** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+export const listCommentThreadsResponseSchemaPreBesideQuote = lazySchema(() =>
+  listCommentThreadsResponseSchemaPreAnchor.extend({
+    threads: z.array(commentThreadWireSchemaPreBesideQuote),
+  }),
+);
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+export const listCommentThreadsResponseSchemaPreBoardSpot = lazySchema(() =>
+  listCommentThreadsResponseSchemaPreAnchor.extend({
+    threads: z.array(commentThreadWireSchemaPreBoardSpot),
+  }),
+);
+/** 1.6 adds the board a canvas-point anchor is on; 1.5 stays frozen. */
 export const listCommentThreadsResponseSchema = lazySchema(() =>
   listCommentThreadsResponseSchemaPreAnchor.extend({
     threads: z.array(commentThreadWireSchema),

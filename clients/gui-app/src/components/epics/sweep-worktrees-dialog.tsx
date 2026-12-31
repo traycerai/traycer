@@ -1,4 +1,3 @@
-import type { UseMutateFunction } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
@@ -175,9 +174,6 @@ const NOTE_COPY: Record<NonNullable<EpicSweepWorktreeRow["note"]>, string> = {
  * call — while still-checking rows are disabled. Selecting an in-use row
  * surfaces the shared holder disclosure; confirm carries stopOwners for those
  * paths.
- *
- * Self-contained: the History row, History's bulk selection, and the Epic
- * status row all render it with just a list of epic ids.
  */
 export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
   const { epicIds, taskTitle, onOpenChange } = props;
@@ -254,6 +250,7 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
     setSessionOutcomes,
   });
   applyInUseConsentDrop({
+    selectionKey,
     previousInUseByPath,
     rows,
     checkOverrides,
@@ -335,7 +332,7 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
       hostId,
       epicId: epicIds?.length === 1 ? epicIds[0] : undefined,
       targets,
-      mutate: sweepMutation.mutate,
+      mutateAsync: sweepMutation.mutateAsync,
       onSweepOutcome: (result) => {
         if (!isActiveSession(selectionKey)) return;
         setCheckOverrides((current) =>
@@ -727,8 +724,8 @@ function sweepSessionHost(
  * change with the same Task set is a retarget, so host A's uncertain/
  * failed map cannot attach to host B's identically named path.
  *
- * `null` means CLOSED — no session at all. An open dialog always has one,
- * including one that has yet to be pointed at a machine.
+ * Return `null` with no tasks or while a chosen host's ID is unresolved.
+ * Waiting for the fleet or a host choice gets a distinct hostless key.
  */
 function sweepSessionKey(
   host: SweepSessionHost,
@@ -765,6 +762,7 @@ function applySelectionRetarget(input: {
 }
 
 function applyInUseConsentDrop(input: {
+  readonly selectionKey: string | null;
   readonly previousInUseByPath: ReadonlyMap<string, boolean>;
   readonly rows: ReadonlyArray<EpicSweepWorktreeRow>;
   readonly checkOverrides: ReadonlyMap<string, boolean>;
@@ -773,6 +771,7 @@ function applyInUseConsentDrop(input: {
   readonly setPreviousInUseByPath: (next: ReadonlyMap<string, boolean>) => void;
   readonly setCheckOverrides: (next: ReadonlyMap<string, boolean>) => void;
 }): void {
+  if (input.selectionKey === null) return;
   const inUseTransition = takeInUseFalseToTrueTransition({
     previousInUseByPath: input.previousInUseByPath,
     rows: input.rows,
@@ -902,16 +901,14 @@ function startSweepKickoff(input: {
   readonly hostId: string | null;
   readonly epicId: string | undefined;
   readonly targets: ReadonlyArray<EpicSweepWorktreeRow>;
-  readonly mutate: UseMutateFunction<
-    SweepWorktreesResult,
-    Error,
-    SweepWorktreesVariables
-  >;
+  readonly mutateAsync: (
+    variables: SweepWorktreesVariables,
+  ) => Promise<SweepWorktreesResult>;
   readonly onSweepOutcome: (result: SweepWorktreesResult) => void;
 }): void {
   if (input.hostId === null) return;
-  input.mutate(
-    {
+  void input
+    .mutateAsync({
       hostId: input.hostId,
       epicId: input.epicId,
       worktrees: input.targets.map((row) => ({
@@ -920,13 +917,8 @@ function startSweepKickoff(input: {
         repoIdentifier: row.entry.repoIdentifier,
         stopOwners: row.entry.inUse,
       })),
-    },
-    {
-      onSuccess: (result) => {
-        input.onSweepOutcome(result);
-      },
-    },
-  );
+    })
+    .then(input.onSweepOutcome, () => undefined);
 }
 
 function toggleSweepSelectAll(input: {
@@ -1715,11 +1707,6 @@ function SweepTierPill(props: { readonly row: EpicSweepWorktreeRow }) {
   );
 }
 
-/**
- * The per-row caution line: the row's note, plus the classifier's specific
- * Review blockers (uncommitted counts, unmerged commits, submodule branches)
- * so an unchecked row names exactly what checking it would lose.
- */
 function sessionOutcomeHint(
   outcome: SweepSessionOutcome | undefined,
 ): ReactNode {

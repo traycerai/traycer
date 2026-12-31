@@ -171,7 +171,7 @@ export function useSandboxUsagePages(input: {
     }),
     [epicId, owner, windowDays, sortBy, pageRows, localDay.timezone],
   );
-  const query = useHostInfiniteQuery<
+  const { query } = useHostInfiniteQuery<
     HostRpcRegistry,
     typeof METHOD,
     HostSandboxUsageSummaryResponse
@@ -185,7 +185,10 @@ export function useSandboxUsagePages(input: {
       page: { limit: pageRows, cursor, sortBy },
     }),
     nextCursor: (page) => page.nextCursor,
-    checkPage: refuseUnavailableLaterPage,
+    acceptPage: (page, cursor) => {
+      refuseUnavailableLaterPage(page, cursor);
+      return page;
+    },
     select: joinedPages,
     preflight: refuseWithoutVerdict,
     responseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,

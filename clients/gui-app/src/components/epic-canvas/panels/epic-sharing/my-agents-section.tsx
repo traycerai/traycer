@@ -176,8 +176,15 @@ function MyAgentsSharingSectionBody(props: {
         actionLabel={confirm?.actionLabel ?? ""}
         destructive={confirm?.destructive ?? false}
         isPending={sharingInFlight}
+        confirmDisabled={!cloudChats.isSuccess}
         onConfirm={() => {
-          if (pendingDirection === null || sharingInFlight) return;
+          if (
+            pendingDirection === null ||
+            sharingInFlight ||
+            !cloudChats.isSuccess
+          ) {
+            return;
+          }
           // The dialog may have been opened before a demotion.
           if (!authorizesCloudCapability(useAuthStore.getState().status)) {
             setPendingDirection(null);
@@ -237,9 +244,8 @@ function SharingDefaultOverrideRow(props: {
 }
 
 /**
- * Where the task's default is known and some of the person's agents differ
- * from it, the way to bring them all in line: the switch only changes the
- * default, so it cannot apply the value it already shows.
+ * Changing the default also updates existing agents. Offer a separate
+ * action to apply the current value without toggling the switch.
  */
 function sharingDefaultOverride(
   sharingDefault: CloudChatVisibility | undefined,
@@ -297,8 +303,7 @@ function shareConfirmDescription(privateCount: number): string {
   if (privateCount === 0) {
     return "Collaborators will be able to view and clone future agents you create on this task, but never act in them.";
   }
-  const noun = privateCount === 1 ? "agent" : "agents";
-  return `Collaborators will be able to view and clone ${String(privateCount)} of your ${noun}, but never act in them.`;
+  return `Collaborators will be able to view and clone ${String(privateCount)} of your agents, but never act in them.`;
 }
 
 function SharingDefaultConfirmDialog(props: {
@@ -309,6 +314,7 @@ function SharingDefaultConfirmDialog(props: {
   readonly actionLabel: string;
   readonly destructive: boolean;
   readonly isPending: boolean;
+  readonly confirmDisabled: boolean;
   readonly onConfirm: () => void;
 }): ReactNode {
   return (
@@ -347,7 +353,7 @@ function SharingDefaultConfirmDialog(props: {
             type="button"
             variant={props.destructive ? "destructive" : "default"}
             size="sm"
-            disabled={props.isPending}
+            disabled={props.isPending || props.confirmDisabled}
             onClick={props.onConfirm}
             data-testid="epic-sharing-my-agents-confirm-action"
           >

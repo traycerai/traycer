@@ -118,6 +118,10 @@ describe("CommandPalette dispatch", () => {
     });
     expect(useSettingsStore.getState().theme).toBe("dark");
     expect(useCommandPaletteStore.getState().open).toBe(false);
+    act(() => {
+      useCommandPaletteStore.getState().setOpen(true);
+    });
+    expect(await screen.findByText("New task")).not.toBeNull();
   });
 
   it("selecting the Open Tasks nav item calls navigateToEpicList", async () => {
@@ -157,7 +161,6 @@ describe("CommandPalette dispatch", () => {
     act(() => {
       useCommandPaletteStore.getState().setOpen(true);
     });
-    // Heading text comes from the "Recent" group label.
     expect(await screen.findByText("Recent")).not.toBeNull();
   });
 });

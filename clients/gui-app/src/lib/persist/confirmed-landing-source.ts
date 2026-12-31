@@ -83,7 +83,8 @@ export function captureSentLanding(
     accountId,
     landing: {
       operationId: crypto.randomUUID(),
-      route,
+      // The desktop compares this proof with its JSON round trip before issuing.
+      ...(route === undefined ? {} : { route }),
       contentDigest: localLandingAuthoredDigest(row),
       contentFingerprint: landingDraftContentFingerprint(row.content),
       ...(evidence ?? { storeId: null, expectedRevision: null }),

@@ -2,7 +2,6 @@ import { expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
 import type { ChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
-import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   harness,
   mirroredDraft,
@@ -141,11 +140,9 @@ function acks(renderer: Renderer): number {
 async function durableRow(
   main: DesktopStateTestMain,
   ledger: LandingSendsTestMain,
-  windowId: string,
-  at: ChatDraftAddress,
 ) {
-  const reader = await openRenderer(main, ledger, windowId);
-  return reader.composer.readComposerDraftSnapshot(at);
+  const reader = await openRenderer(main, ledger, "reader");
+  return reader.composer.readComposerDraftSnapshot(address);
 }
 
 it("restores a withdrawn opening onto the exact lease the send left, merges over a later draft, and acknowledges once", async () => {
@@ -166,7 +163,7 @@ it("restores a withdrawn opening onto the exact lease the send left, merges over
   expect(
     w1.renderer.session.handle.store.getState().errorNotices,
   ).toMatchObject([{ code: "SEND_RESTORED" }]);
-  const durable = await durableRow(main, ledger, "reader", address);
+  const durable = await durableRow(main, ledger);
   expect(durable).toMatchObject({ content: RESTORED, draftId: freshId });
 });
 
@@ -234,7 +231,7 @@ it("merges over a sibling's typing that reached Main after the restore read the 
   });
   expect(row.draftId).toBe(freshId);
   expect(acks(w1.renderer)).toBe(1);
-  const durable = await durableRow(main, ledger, "reader", address);
+  const durable = await durableRow(main, ledger);
   expect(durable.content).toEqual(row.content);
 });
 

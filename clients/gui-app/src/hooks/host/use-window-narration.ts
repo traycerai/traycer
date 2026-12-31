@@ -1,3 +1,4 @@
+import { useWindowMove } from "./use-window-move";
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { useMemo, useState, useSyncExternalStore } from "react";
@@ -74,11 +75,8 @@ export function useWindowNarration(): WindowNarrationReading {
   const updateCandidate = useHostDirectoryEntry(
     effectiveHostId ?? targetHostId,
   );
-  // The NULL-TOLERANT read, deliberately: this hook mounts at the app root,
-  // and the throwing `useRunnerHost` is exactly the RunnerHostProvider
-  // coupling that once cost two root-route suites their whole tree (see
-  // `NarratingWindowHostModal`'s doc). Outside a provider - web, harnesses -
-  // there is no local host to expect, which is also the correct answer.
+  // This mounts at the root, where useRunnerHost can throw. Outside
+  // RunnerHostProvider, assume no local host is expected.
   const localHostExpected = useRunnerHostOrNull()?.hasLocalHost ?? false;
   // WHICH host is this machine's, which `hasLocalHost` cannot answer: it is a
   // statement about the SHELL and stays true while the target is a remote. The
@@ -90,6 +88,7 @@ export function useWindowNarration(): WindowNarrationReading {
   // local host looks like, so the entry answers null for exactly the interval
   // this arm is about and the grace would collapse in the state it exists for.
   const localHostId = useReactiveLocalHostId();
+  const moving = useWindowMove(effectiveHostId ?? targetHostId ?? localHostId);
   const doorState = useHostDoorState(effectiveHostId ?? targetHostId);
   const previousAccount = useHostPreviousAccount(
     attached ? (effectiveHostId ?? targetHostId) : null,
@@ -146,6 +145,14 @@ export function useWindowNarration(): WindowNarrationReading {
         doorCoverHostId: updateCandidate.hostId,
       };
     }
+    if (
+      moving &&
+      hostClaim === null &&
+      !discoveryFailed &&
+      !poolRefusesThisApp
+    ) {
+      return { narration: { kind: "silent" }, doorCoverHostId: null };
+    }
     const input = {
       attached,
       discoveryFailed,
@@ -169,6 +176,7 @@ export function useWindowNarration(): WindowNarrationReading {
       doorCoverHostId: doorCoverHostOf(input),
     };
   }, [
+    moving,
     attached,
     discoveryConcluded,
     discoveryFailed,

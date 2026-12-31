@@ -341,6 +341,51 @@ describe("estimated chat-window eviction units", () => {
 });
 
 describe("evictChatWindowForAccountant", () => {
+  it("charges the last drawn Focused row as tail and reclaims cold history", () => {
+    const base = windowWithSkeleton(5);
+    const cold = userMessage("row-0", 0);
+    const tail = userMessage("row-2", 2);
+    let window = applyRangeResponse(
+      {
+        ...base,
+        focused: { ruleVersion: 1 },
+        skeleton: [
+          ...base.skeleton.slice(0, 3),
+          {
+            ...skeletonEntry("row-3", 3),
+            focusedClass: "exchange",
+            focusedExchangeAgentIds: ["worker"],
+          },
+          { ...skeletonEntry("row-4", 4), focusedClass: "none" },
+        ],
+      },
+      rangeOf(0, ["row-0"], [cold]),
+      null,
+      null,
+    );
+    window = applyRangeResponse(
+      window,
+      rangeOf(2, ["row-2"], [tail]),
+      null,
+      null,
+    );
+
+    const { window: next, outcome } = evictChatWindowForAccountant(
+      window,
+      0,
+      null,
+      [],
+    );
+    expect(next.spans.map((span) => span.rowIds)).toEqual([["row-2"]]);
+    expect(outcome.protectedBytesByKind).toEqual([
+      {
+        kind: "tail",
+        bytes:
+          recordByteLength(tail) + CHAT_TRANSCRIPT_RECORD_HEAP_OVERHEAD_BYTES,
+      },
+    ]);
+  });
+
   it("includes stale carry bytes in process charge and protected reporting", () => {
     let window = applyRangeResponse(
       windowWithSkeleton(4),
@@ -603,8 +648,7 @@ describe("createChatWindowBudgetBook", () => {
   });
 
   it("chatHolderId is injective - a `:` inside one segment must not fold two distinct tuples onto the same id", () => {
-    // THE REDDENING ONE - `:`-joining is not injective: "host:a" + "b" + "chat-1"
-    // and "host" + "a:b" + "chat-1" both stringify to "host:a:b:chat-1" today.
+    // Joining with colons would give both tuples "host:a:b:chat-1".
     expect(chatHolderId("host:a", "b", "chat-1")).not.toBe(
       chatHolderId("host", "a:b", "chat-1"),
     );

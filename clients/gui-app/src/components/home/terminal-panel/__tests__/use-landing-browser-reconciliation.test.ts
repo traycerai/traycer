@@ -223,11 +223,9 @@ describe("reconcileLandingBrowserTabs", () => {
       }),
     );
 
-    // Correctly gone: no independent, same-host session actually has it.
     expect(result.tabs).toEqual([]);
     expect(result.removedInstanceIds).toEqual(["existing-instance"]);
     expect(result.collapseWhenEmpty).toBe(true);
-    // Neither the foreign-host nor the epic-scoped session contributed one.
     expect(result.adoptedTabs).toEqual([]);
   });
 

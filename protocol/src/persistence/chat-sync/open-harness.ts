@@ -59,11 +59,9 @@ import { openHarnessIdSchema } from "@traycer/protocol/persistence/epic/open-har
  * | `blocks[].steer.sender` | `snapshotSteerBlockSchema` |
  * | `events[].actor` | `snapshotChatEventSchema` |
  *
- * Two NON-harness leaves are reopened here too, on identical reasoning:
- * `blocks[].text.providerNotice.noticeKind` (see the note on
- * `snapshotProviderNoticeMetadataSchema`) and `core.settings.permissionMode`
- * (see `openPermissionModeSchema`). Both are out of the table above because the
- * sweep test that backs the table is specifically a harness-id sweep.
+ * The table and its sweep cover harness ids only. See the individual schemas
+ * for other widened fields, including noticeKind, permissionMode and artifact
+ * kind.
  *
  * `messages[].sessionAnchor` is not in this table because it is no longer in
  * the presentation core at all. Its harness id is a per-variant discriminator
@@ -153,14 +151,6 @@ export type SnapshotChatRunSettings = z.infer<
 
 // ---- Content blocks ---------------------------------------------------- //
 
-// Spread from the base's live shape rather than `.extend()`: Zod refuses
-// `.extend()` / `.omit()` on a schema carrying refinements, and
-// `.safeExtend()` only accepts a REPLACEMENT that narrows - widening an enum
-// to a string is exactly what it rejects. Spreading `.shape` keeps every other
-// field bound to the base's live schema (its type, not just its name), so an
-// upstream change lands here with no edit; only the check has to be re-applied
-// by hand.
-//
 // `noticeKind` is reopened for the SAME reason as the harness id beside it, and
 // the reasoning transfers exactly: the kind roster grows whenever a harness
 // gains a notice worth persisting, the block's `type` is `"text"` and therefore

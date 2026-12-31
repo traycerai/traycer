@@ -6,13 +6,9 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * ## Why this is not part of the cloud-chat byte pipe
  *
- * `epic/cloud-chat.ts` is a pass-through: the host forwards cloud bytes it is
- * not allowed to interpret. This is the opposite kind of read - it answers from
- * the host's OWN durable fork-redirect state and never touches the cloud - so it
- * lives beside that surface rather than inside it, and it is registered
- * separately: the byte pipe is unconditional (every host has a bearer), while
- * this needs an installed chat-sync publisher and is therefore absent on the
- * RPC-only path.
+ * The cloud-chat RPCs forward opaque bytes. This separate read uses local
+ * fork redirects and continuation targets. Register it when the publisher's
+ * identity lookup is available.
  *
  * ## What the mapping is for
  *
@@ -38,16 +34,9 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * ## Degradation
  *
- * OPTIONAL, and released - the two are independent, which is the reading this
- * line used to blur by saying "optional and unreleased". It sits in
- * `released-baseline-surface.json` under `optionalUnary` at canonical `@1.0`,
- * so `@1.0` is frozen; what "optional" buys is that a host may not implement
- * it at all, not that its shape is still free to move.
- * A host without it answers `E_HOST_UNSUPPORTED`, and
- * the client's contract is to fall back to folding on `chatId` equality - the
- * behaviour it had before this method existed. That is wrong only for a chat
- * that has actually forked, which is the case this method exists to fix, and
- * being wrong the old way beats rendering nothing.
+ * The released optionalUnary entry freezes @1.0 but permits absent support.
+ * On E_HOST_UNSUPPORTED, match by chatId to keep rendering. That fallback
+ * misses fork redirects.
  */
 
 export const listChatPublicationTargetsRequestSchema = lazySchema(() =>

@@ -12,7 +12,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
-  HostNotificationsCloudFeedRowV116,
+  HostNotificationsCloudFeedRowV117,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   __resetAppLocalNotificationsStoreForTests,
@@ -74,18 +74,11 @@ interface StubHostClient {
   readonly request: (method: string, params: unknown) => Promise<unknown>;
   readonly getActiveHostId: () => string | null;
   /**
-   * The spine resolves a host id into a client (redesign P4.2); production
-   * calls this instead of reading a bound host off the client itself.
+   * Resolve a client for the requested host id.
    */
   readonly createRequesterForHostId: (hostId: string | null) => StubHostClient;
   /**
    * The dispatch a `requiredHostMethodVersion` takes (`use-host-query.ts`).
-   *
-   * It has to exist here for the same reason the note above gives, and the
-   * reason is not hypothetical: this stub HAD no such method, so the moment
-   * `clearHostAll` began claiming a floor every cloud-mode clear died on
-   * "not a function" and read exactly like a request that was never sent -
-   * an under-provisioned mock wearing the shape of a missing feature.
    */
   readonly requestWithSignalRequiringHostMethodVersion: (
     method: string,
@@ -138,9 +131,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
 }));
 
 // The notification centre reads its host from `useNotificationResolveHost` (the local
-// host that owns the streams), not from the app-wide active host. Projected
-// from this suite's existing host ref so the scenario it was already
-// describing is unchanged.
+// host that owns the streams), not from the app-wide active host.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () =>
     hostBindingState.current?.hostClient.getActiveHostId() ?? null,
@@ -321,7 +312,7 @@ function resetCloudStore(): void {
 /** A team's waiting review count: ended only by the cloud, never by a client. */
 function cloudReviewPending(
   entryId: string,
-): HostNotificationsCloudFeedRowV116 {
+): HostNotificationsCloudFeedRowV117 {
   return {
     entryId,
     originHostId: "00000000-0000-0000-0000-000000000000",

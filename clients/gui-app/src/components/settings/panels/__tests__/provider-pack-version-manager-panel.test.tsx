@@ -579,7 +579,6 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     });
     expect(downloadingButton.hasAttribute("disabled")).toBe(true);
     // Row meta should describe progress, not a permanent/destructive failure.
-    // textContent is typed non-null on HTMLElement; assert the real string.
     const row = screen.getByTestId("provider-pack-version-row-1.4.0");
     expect(row.textContent).not.toMatch(
       /failed permanently|Install failed permanently/i,
@@ -590,10 +589,6 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
   });
 
   it("hides Retry/Download for a condemned install and states the reason inline", () => {
-    // The row used to carry a `condemned-no-retry` sentence that repeated the
-    // meta line directly above it, then later a hover-card detail. Both are
-    // gone; the reason is now the row's own trouble line, and "no retry" is
-    // still carried by the ABSENCE of the button.
     renderPanel({
       hostId: "host-1",
       available: [
@@ -618,10 +613,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
   });
 
   it("wears ONE chip — Current outranks Recommended rather than stacking", () => {
-    // Both flags are set. The row used to render both badges plus a meta line
-    // that said "pairs with this Traycer release" a third time; both the
-    // second badge and the meta line are gone now, with no replacement
-    // surface — a current row simply does not say "recommended" anywhere.
+    // When both flags are set, the entire row must omit Recommended.
     renderPanel({
       hostId: "host-1",
       available: [
@@ -738,7 +730,6 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     await user.click(clear);
 
     expect(mocks.useMutate).toHaveBeenCalledTimes(1);
-    // Typed mock: first arg is UsePackVersionVariables (not any).
     expect(mocks.useMutate.mock.calls[0]?.[0]).toEqual({
       packId: "opencode",
       version: null,
@@ -802,12 +793,8 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     expect(screen.getByTestId("provider-pack-use-latest")).toBeTruthy();
   });
 
-  // The regression this exists for: a clear-pin refusal used to be reported
-  // through a notice keyed by the PINNED VERSION and rendered inside
-  // `VersionRow`, so it vanished whenever that version had no row - and then
-  // through the update banner, which only mounts when an update is pending.
-  // Both dropped the message in the case that matters most, and the user saw a
-  // click that did nothing. `updateAvailable` is deliberately null here.
+  // Neither the pinned version's row nor the update banner can show the
+  // refusal when both are absent. Keep `updateAvailable` null here.
   it("shows a clear-pin refusal even with no update pending and no row for the pinned version", async () => {
     const user = userEvent.setup();
     mocks.useMutate.mockImplementation((_variables, options) => {
@@ -947,10 +934,8 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
   });
 
   it("offers Use on an installed non-current version even offline with no recommended row (D1 as revised 2026-08-12)", () => {
-    // Formerly this failed closed on the missing baseline. The client no
-    // longer does baseline math: the host refuses the signed ineligibilities
-    // server-side, and those arrive as row certification - absent here, so
-    // the installed retained version is honestly selectable.
+    // The host reports signed eligibility refusals via row certification.
+    // With no refusal, a missing baseline alone must not prevent Use.
     renderPanel({
       hostId: "host-1",
       available: [
@@ -1691,7 +1676,6 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
       await user.click(screen.getByRole("button", { name: CHECK_BUTTON_NAME }));
 
-      // What the panel actually sent, not just what happens after.
       expect(mocks.checkMutate.mock.calls[0]?.[0]).toEqual({
         packId: "opencode",
       });
@@ -1797,11 +1781,8 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 });
 
 /**
- * The list is a list. Everything a version says about itself beyond "here I
- * am, here is my one state, here is the button" lives in its hover card.
- *
- * Reported from the running app: the dropdown carried version + three badges +
- * a meta line repeating two of them + a Delete, per row.
+ * Keep the version row compact. Show at most one status chip alongside
+ * any selection indicator. Progress and notices appear below the actions.
  */
 describe("ProviderPackVersionManagerPanel: row density", () => {
   // This file's other `afterEach(cleanup)` is scoped INSIDE its describe, so a
@@ -1857,10 +1838,8 @@ describe("ProviderPackVersionManagerPanel: row density", () => {
   });
 
   it("gives a non-current uncertified version its Unpublished chip, outranking Recommended", () => {
-    // `uncertified` used to earn no chip at all (informational, stays
-    // installed and usable). It earns one now: it is the one state that
-    // decides whether a delete can be undone, which outranks a mere
-    // suggestion.
+    // An uncertified copy may still work. Unpublished warns that deletion
+    // cannot be undone, which takes priority over a recommendation.
     renderPanel({
       hostId: "host-1",
       available: [
@@ -1881,7 +1860,7 @@ describe("ProviderPackVersionManagerPanel: row density", () => {
   });
 
   it("suppresses the Unpublished chip on the current row (states Current instead)", () => {
-    // THE REPORTED ROW. On a current row the reversibility question the
+    // On a current row the reversibility question the
     // Unpublished chip exists to flag does not apply — delete is already
     // disabled for the current version — so the chip goes unsaid.
     renderPanel({
@@ -2097,7 +2076,6 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
     ).textContent;
     expect(rowText).toContain("Needs macOS 15.0");
     expect(rowText).not.toContain("14.0");
-    // The first-refusal string was not rewritten by the new state.
     expect(screen.getByTestId("version-row-notice").textContent).toBe(
       NOTICE_13_6,
     );

@@ -27,11 +27,8 @@ import {
  * reader's own passive read - mocked here to the two shapes that matter, a
  * provider with limits and a provider nobody has read yet.
  *
- * Mocked at `ProviderLimitWindowsReader` rather than at the `useProviderLimitWindows`
- * hook it used to be: the reader's OWN routing (credit-only bypass, an
- * unusable explicit pick) is proved for real against its real dependencies in
- * `provider-limit-windows.test.tsx` / `provider-limit-windows-scoped-cache.test.tsx` -
- * this mock always calls through to `children`, which is what lets the tests
+ * The provider-limit-windows and scoped-cache suites cover reader routing.
+ * This mock always calls through to `children`, which is what lets the tests
  * below prove `provider-limits.tsx`'s OWN independent guard (the credit-only
  * `isWindowedRateLimitProvider` check inside `ProviderLimitsPick`) holds even
  * when fed live windows, rather than only because the reader withheld them.
@@ -274,6 +271,31 @@ describe('the provider row\'s "Choose..." checklist (L-96, I-14)', () => {
       [...list.querySelectorAll("label")].map((row) => row.textContent),
     ).toEqual(["5h", "Weekly"]);
     expect(selection()).toEqual({ limitKeys: ["5h", "week"] });
+  });
+
+  it("counts only visible stored limits when deciding whether Choose is active", () => {
+    useLayoutStore.getState().setArrangement({
+      ...useLayoutStore.getState().arrangement,
+      providerLimits: { [PROVIDER]: { limitKeys: ["5h", "7d"] } },
+    });
+    live.windows = [limitWindow("5h", "5h"), limitWindow("week", "Weekly")];
+    live.drawnKeys = ["5h"];
+    const { rerender } = render(
+      <ProviderLimitsControl providerId={PROVIDER} />,
+    );
+
+    expect(limitsMode()).toBe("Choose...");
+    expect(
+      screen.getByRole("checkbox", { name: "5h" }).hasAttribute("disabled"),
+    ).toBe(true);
+    live.windows = [limitWindow("week", "Weekly")];
+    live.drawnKeys = [];
+    rerender(<ProviderLimitsControl providerId={PROVIDER} />);
+
+    expect(limitsMode()).toBe("Automatic (recommended)");
+    expect(selection()).toEqual({ limitKeys: ["5h", "7d"] });
+    fireEvent.click(screen.getByRole("radio", { name: "Choose..." }));
+    expect(selection().limitKeys).toEqual(["week", "5h", "7d"]);
   });
 });
 

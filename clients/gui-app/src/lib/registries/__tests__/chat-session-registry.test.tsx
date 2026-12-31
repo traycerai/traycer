@@ -1,3 +1,15 @@
+import { transcriptPendingRows } from "@/components/chat/transcript-queue";
+import { openingScreenOrdinals } from "@/stores/chats/opening-screen";
+import { turnEvent } from "@/stores/chats/__tests__/range-record-fixtures";
+import { steer } from "@/components/courier/__tests__/courier-webhook-folds-support";
+import { useFirstScreenLoaded } from "@/stores/chats/use-first-screen-loaded";
+import {
+  userMessage as steerUser,
+  runningTurn,
+  assistantWithBlocks,
+} from "@/stores/chats/__tests__/windowed-session-fixtures";
+import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { readTurnSchema } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import {
   IDS,
   eventAppendedEnvelope,
@@ -5,7 +17,10 @@ import {
   snapshotEnvelope,
 } from "@traycer-clients/shared/host-transport/__tests__/chat-stream-client-test-support";
 import { assistantRow } from "@traycer/protocol/host/agent/gui/__tests__/chat-subscribe-frame-fixtures";
-import { CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import {
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+  CHAT_SUBSCRIBE_RECORDS_MINOR,
+} from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import {
   chatLoadRangeRequestSchema,
@@ -315,6 +330,13 @@ import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-pro
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { scopedPersistKey } from "@/lib/persist/keys";
+import {
+  beginMove,
+  updateMove,
+  useMoveActivityBridge,
+  type MoveActivity,
+} from "@/stores/settings/move-activity";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   applyEpicCanvasDesktopProjection,
@@ -809,16 +831,7 @@ describe("useChatSessionHandle owner identity (R-1)", () => {
 });
 
 /**
- * The actual user-visible failure, composed end to end.
- *
- * The isolated tests all passed while this was broken, which is the point of
- * putting it here: the mapper collapsed `unknown` into a non-dialable entry,
- * `hostTransportKey` refused anything non-dialable, THIS registry released the
- * handle on the changed key, and `chat-tile` rendered its loading state
- * forever — while `useHostReachability` one layer up had just decided the same
- * host was reachable. Every layer was individually defensible.
- *
- * So the entry is built by the REAL mapper from a REAL registry row, and the
+ * Use the real mapper on a registry row so the
  * only thing that changes between the two renders is the cloud's connectivity
  * verdict. A synthetic literal would not do: it carries no `remoteStatus`, so
  * `hostUnavailability` falls to "offline" and the case under test cannot be
@@ -939,12 +952,8 @@ describe("a live chat session survives a degraded liveness read", () => {
   });
 
   it("keeps the handle when the cloud CONFIRMS the host is offline but a ready session is open", async () => {
-    // The single transport-survival rule, from the registry's side: a ready
-    // live session keeps the transport alive under ANY verdict, including a
-    // confirmed `offline` refusal - confirmed refusals gate NEW dials only.
-    // Without this the registry released the very handle the session was
-    // still using (`use-host-reachability.test.tsx` pins the hook's side of
-    // the same rule).
+    // The cloud's offline verdict gates new dials. A ready session
+    // keeps its transport.
     useAuthStore.setState({
       status: "signed-in",
       profile: {
@@ -1074,9 +1083,7 @@ describe("a live chat session survives a degraded liveness read", () => {
  * A local host restart keeps the chat's store. The scope is the chat's
  * identity (host id, kind and owner identity), so neither the websocket URL
  * nor the host version is part of it, and the handle is held while the host is
- * coming back. Before this, every restart disposed the store and its
- * transcript: the scope moved with the port, and the booting entry's null URL
- * released the handle outright.
+ * coming back.
  */
 describe("useChatSessionHandle through a local host restart (G1)", () => {
   afterEach(() => {
@@ -1462,6 +1469,23 @@ const STORE_READS: Record<
     h.transcripts?.ready("focused") === false,
 };
 
+/** An ordinary send from the composer, on the wire and not yet answered. */
+function sendTypedMessage(handle: ChatSessionStoreHandle | null): string {
+  act(() => {
+    handle?.store.getState().sendMessage({
+      content: sendable(CONTENT),
+      sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
+      settings: SETTINGS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: { content: CONTENT, browserAnnotations: [] },
+    });
+  });
+  const sent = Object.keys(handle?.store.getState().pendingActions ?? {}).at(0);
+  if (sent === undefined) throw new Error("the message was not sent");
+  return sent;
+}
+
 describe("the production chat stream client factory forwards every probe", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -1662,6 +1686,751 @@ describe("the production chat stream client factory forwards every probe", () =>
         held: [{ kind: "message", id: "assistant-1", tag: "v1" }],
       },
     });
+  });
+
+  async function acceptBeforeDisconnect(
+    tagged: boolean,
+    queued: boolean,
+    acknowledged: boolean,
+  ) {
+    const fake = new FakeStreamClient(false);
+    const handle = await openChat(IDS.chatId, fake);
+    const session = fake.sessions[0];
+    const state = handle.store.getState;
+    const envelope = snapshotEnvelope([], []);
+    const snapshot = {
+      ...openChatWindowedSnapshotSchema.parse(envelope.snapshot),
+      chatRole: { kind: "bot" },
+      publication: { kind: "published" },
+      accessVerdict: { kind: "allowed" },
+    };
+    const tail = {
+      messages: [],
+      events: [],
+      ...(tagged ? { recordTags: { messages: {}, events: {} } } : {}),
+    };
+    const active = {
+      runStatus: "running",
+      turnInProgress: true,
+      activeTurn: runningTurn("other"),
+    };
+    act(() => {
+      session.negotiatedSchemaVersion = {
+        major: 1,
+        minor: tagged
+          ? CHAT_SUBSCRIBE_RECORDS_MINOR
+          : CHAT_SUBSCRIBE_RECORDS_MINOR - 1,
+      };
+      session.emitStatus("open");
+      session.emit(
+        {
+          ...envelope,
+          snapshot: {
+            ...snapshot,
+            ...(queued ? active : {}),
+            ...(tagged
+              ? { recordIndexRevision: 1, turns: [], liveTurnIds: [] }
+              : {}),
+            tail: { ...tail, fromOrdinal: 0 },
+          },
+        },
+        null,
+      );
+    });
+    const clientActionId = sendTypedMessage(handle);
+    const messageId = state().pendingActions[clientActionId].messageId;
+    if (!messageId) throw new Error("No outgoing message");
+    if (acknowledged)
+      act(() => {
+        session.emit(
+          {
+            ...IDS,
+            kind: "actionAck",
+            hasBinaryPayload: false,
+            clientActionId,
+            action: "send",
+            status: "accepted",
+            reason: null,
+            code: null,
+            backgroundStopTaskIds: [],
+          },
+          null,
+        );
+      });
+    if (acknowledged)
+      expect(state().acceptedActions[clientActionId]).toMatchObject({
+        confirmedByHost: false,
+      });
+    expect(state().pendingUserMessages).toHaveLength(queued ? 0 : 1);
+    act(() => {
+      session.emitStatus("reconnecting");
+      session.emitStatus("open");
+    });
+    return {
+      state,
+      session,
+      snapshot,
+      active,
+      envelope,
+      messageId,
+      clientActionId,
+      tail,
+    };
+  }
+
+  it.each([
+    { proof: "manifest", queued: false, ack: true, running: false },
+    { proof: "manifest", queued: true, ack: true, running: true },
+    { proof: "manifest", queued: true, ack: false, running: false },
+    { proof: "manifest", queued: false, ack: false, running: false },
+    { proof: "manifest", queued: false, ack: true, running: true },
+    { proof: "page", queued: false, ack: true, running: false },
+    { proof: "index", queued: false, ack: true, running: false },
+    { proof: "none", queued: false, ack: true, running: false },
+    { proof: "legacy", queued: false, ack: true, running: false },
+    { proof: "legacy", queued: true, ack: true, running: true },
+  ])(
+    "reconciles an accepted cold send by $proof (queued $queued, ack $ack, running $running)",
+    async ({ proof, queued, ack, running }) => {
+      const tagged = proof !== "legacy";
+      const {
+        state,
+        session,
+        snapshot,
+        active,
+        envelope,
+        messageId,
+        clientActionId,
+        tail,
+      } = await acceptBeforeDisconnect(tagged, queued, ack);
+      // The suffix proves the page edge before the prefix or any bodies arrive.
+      const ordinal = proof === "page" ? 500 : 0;
+      const rowCount = proof === "none" ? 0 : ordinal + 1;
+      const group = {
+        turnId: "m/" + messageId,
+        terminal: true,
+        state: "present",
+        order: [{ kind: "message", id: messageId, tag: "new" }],
+        placement: {
+          epoch: 1,
+          indexRevision: 2,
+          rows: [{ rowId: messageId, ordinal, hidden: false, context: {} }],
+        },
+      };
+      const indexed = proof === "index" || proof === "page";
+      const entry = {
+        rowId: messageId,
+        role: "user",
+        createdAt: 2,
+        byteLength: 64,
+        bodyDigest: "user",
+      };
+      const turns = proof === "none" || proof === "index" ? [] : [group];
+      act(() => {
+        session.emit(
+          {
+            ...envelope,
+            snapshot: {
+              ...snapshot,
+              transcriptEpoch: 1,
+              rowCount,
+              ...(running ? active : { turnInProgress: false }),
+              tail: { ...tail, fromOrdinal: rowCount },
+              ...(tagged
+                ? { recordIndexRevision: 2, liveTurnIds: [], turns }
+                : {}),
+              ...(indexed
+                ? {
+                    indexSuffix: {
+                      base: null,
+                      indexRevision: 2,
+                      fromOrdinal: ordinal,
+                      entries: [entry],
+                    },
+                  }
+                : {}),
+            },
+          },
+          null,
+        );
+      });
+      expect(state().transcriptWindow.rowCount).toBe(rowCount);
+      expect(state().messages).toHaveLength(0);
+      if (proof === "none") {
+        expect(state().failedSendRestoration?.content).toEqual(CONTENT);
+        return;
+      }
+      if (tagged) {
+        expect(state().pendingActions[clientActionId]).toBeUndefined();
+        if (queued || !ack)
+          expect(state().acceptedActions[clientActionId]?.confirmedByHost).toBe(
+            true,
+          );
+        if (running)
+          act(() =>
+            session.emit(
+              {
+                ...IDS,
+                kind: "turnStateChanged",
+                hasBinaryPayload: false,
+                turnInProgress: false,
+                activeTurn: null,
+                runStatus: "idle",
+              },
+              null,
+            ),
+          );
+        expect(state().pendingUserMessages).toHaveLength(0);
+      }
+      expect(state().failedSendRestoration).toBeNull();
+      expect(state().errorNotices).toHaveLength(0);
+      expect(session.framesOfKind("send")).toHaveLength(1);
+      if (tagged && !queued) {
+        const copies = () =>
+          [...transcriptPendingRows(state()), ...state().messages].filter(
+            (m) => m.messageId === messageId,
+          );
+        expect(copies()).toHaveLength(1);
+        const message = {
+          ...steerUser(messageId, 2),
+          message: { kind: "user", content: CONTENT, browserAnnotations: [] },
+        };
+        act(() =>
+          session.emit(
+            {
+              ...IDS,
+              kind: "turn",
+              hasBinaryPayload: false,
+              turns: [group],
+              answer: null,
+              bodies: {
+                messages: [message],
+                events: [],
+                recordTags: { messages: { [messageId]: "new" }, events: {} },
+              },
+            },
+            null,
+          ),
+        );
+        expect(state().messages.map((m) => m.messageId)).toContain(messageId);
+        expect(copies()).toHaveLength(1);
+        expect(state().failedSendRestoration).toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    "later",
+    "deleted",
+    "removed",
+    "index",
+    "warm",
+    "running",
+    "unknown",
+  ])(
+    "waits for evidence on a second snapshot of an accepted cold send (%s)",
+    async (mode) => {
+      const { state, session, snapshot, active, envelope, messageId, tail } =
+        await acceptBeforeDisconnect(true, false, true);
+      const entry = {
+        rowId: messageId,
+        role: "user",
+        createdAt: 2,
+        byteLength: 64,
+        bodyDigest: "user",
+      };
+      const copies = () =>
+        [...transcriptPendingRows(state()), ...state().messages].filter(
+          (m) => m.messageId === messageId,
+        );
+      function publish(epoch: number) {
+        const first = epoch === 1;
+        const named =
+          first && mode !== "later" && mode !== "unknown" && mode !== "index";
+        const revision = epoch + 1;
+        const rowCount = first ? 1 : 0;
+        const group = {
+          turnId: "m/" + messageId,
+          terminal: true,
+          state: named ? "present" : "removed",
+          order: named ? [{ kind: "message", id: messageId, tag: "new" }] : [],
+          placement: {
+            epoch,
+            indexRevision: revision,
+            rows: named
+              ? [{ rowId: messageId, ordinal: 0, hidden: false, context: {} }]
+              : [],
+          },
+        };
+        const message = {
+          ...steerUser(messageId, 2),
+          message: { kind: "user", content: CONTENT, browserAnnotations: [] },
+        };
+        act(() =>
+          session.emit(
+            {
+              ...envelope,
+              snapshot: {
+                ...snapshot,
+                transcriptEpoch: epoch,
+                rowCount,
+                recordIndexRevision: revision,
+                liveTurnIds: [],
+                turns: named || mode === "removed" ? [group] : [],
+                ...(first && mode === "running"
+                  ? active
+                  : { turnInProgress: false }),
+                tail:
+                  first && mode === "warm"
+                    ? {
+                        fromOrdinal: 0,
+                        messages: [message],
+                        events: [],
+                        recordTags: {
+                          messages: { [messageId]: "new" },
+                          events: {},
+                        },
+                      }
+                    : { ...tail, fromOrdinal: rowCount },
+                ...(first && mode === "index"
+                  ? {
+                      indexSuffix: {
+                        base: null,
+                        indexRevision: revision,
+                        fromOrdinal: 0,
+                        entries: [entry],
+                      },
+                    }
+                  : {}),
+                ...(first && mode === "later"
+                  ? {
+                      indexSuffix: {
+                        base: null,
+                        indexRevision: revision,
+                        fromOrdinal: 1,
+                        entries: [],
+                      },
+                    }
+                  : {}),
+              },
+            },
+            null,
+          ),
+        );
+      }
+      function complete(epoch: number) {
+        const current =
+          mode === "unknown" ? { ...entry, rowId: "unrelated" } : entry;
+        act(() =>
+          session.emit(
+            {
+              ...IDS,
+              kind: "skeletonChunk",
+              hasBinaryPayload: false,
+              chunk: {
+                epoch,
+                recordIndexRevision: epoch + 1,
+                fromOrdinal: 0,
+                entries: epoch === 1 ? [current] : [],
+                isFinal: true,
+              },
+            },
+            null,
+          ),
+        );
+      }
+      publish(1);
+      expect(state().failedSendRestoration).toBeNull();
+      expect(copies()).toHaveLength(1);
+      if (mode === "later" || mode === "unknown") {
+        act(() =>
+          session.emit(
+            {
+              ...IDS,
+              kind: "turnStateChanged",
+              hasBinaryPayload: false,
+              turnInProgress: false,
+              activeTurn: null,
+              runStatus: "idle",
+            },
+            null,
+          ),
+        );
+        expect(state().failedSendRestoration).toBeNull();
+        expect(copies()).toHaveLength(1);
+        complete(1);
+        if (mode === "unknown") {
+          expect(state().failedSendRestoration?.content).toEqual(CONTENT);
+          return;
+        }
+        expect(copies()).toHaveLength(1);
+        expect(state().failedSendRestoration).toBeNull();
+      }
+      if (mode !== "removed") {
+        act(() => session.emitStatus("reconnecting"));
+        expect(copies()).toHaveLength(1);
+        act(() => session.emitStatus("open"));
+      }
+      publish(2);
+      complete(2);
+      expect(state().failedSendRestoration).toBeNull();
+      expect(copies()).toHaveLength(0);
+      expect(session.framesOfKind("send")).toHaveLength(1);
+    },
+  );
+  it.each([1, 9, 60])(
+    "loads %i steer-only owners through the registry with visible Focused rows first",
+    async (count) => {
+      const fake = new FakeStreamClient(false);
+      const switching = count === 1;
+      setCourierDetailedView(IDS.chatId, switching);
+      const session = await openChat(IDS.chatId, fake);
+      const view = session.transcripts;
+      if (!view) throw new Error("Expected transcript windows");
+      // In the saved 501-row chat, row 475 was just above the first screen.
+      const start = count === 60 ? 440 : 0;
+      const ids = Array.from({ length: count }, (_, i) => "id" + i);
+      const base = { ...IDS, hasBinaryPayload: false };
+      const empty = {
+        messages: [],
+        events: [],
+        recordTags: { messages: {}, events: {} },
+      };
+      const snap = snapshotEnvelope([], []);
+      const common = {
+        ...openChatWindowedSnapshotSchema.parse(snap.snapshot),
+        transcriptEpoch: 1,
+        recordIndexRevision: 2,
+        chatRole: { kind: "bot" },
+        publication: { kind: "published" },
+        accessVerdict: { kind: "allowed" },
+        liveTurnIds: [],
+      };
+      const version = { major: 1, minor: CHAT_SUBSCRIBE_RECORDS_MINOR };
+      const main = fake.sessions[0];
+      if (switching)
+        act(() => {
+          main.negotiatedSchemaVersion = version;
+          main.emitStatus("open");
+          main.emit(
+            {
+              ...snap,
+              snapshot: {
+                ...common,
+                rowCount: 0,
+                tail: { ...empty, fromOrdinal: 0 },
+                turns: [],
+              },
+            },
+            null,
+          );
+          view.open("focused");
+        });
+      const client = switching ? fake.sessions[1] : main;
+      const groups = ids.map((id, ordinal) => ({
+        turnId: "t/" + id,
+        terminal: true,
+        state: "present",
+        order: [
+          { kind: "message", id: "u" + id, tag: "m" },
+          { kind: "message", id, tag: "m" },
+          { kind: "event", id: "e" + id, tag: "e" },
+        ],
+        placement: {
+          epoch: 1,
+          indexRevision: 2,
+          rows: [
+            {
+              rowId: "u" + id,
+              ordinal: start + ordinal,
+              hidden: false,
+              context: {},
+            },
+          ],
+        },
+      }));
+      const messages = ids.flatMap((id, i) => [
+        steerUser("u" + id, i + 1),
+        assistantWithBlocks(id, i + 1, id, [steer("u" + id, i + 1)]),
+      ]);
+      const entries = ids.map((id, i) => ({
+        rowId: "u" + id,
+        role: "user",
+        createdAt: i + 1,
+        byteLength: 64,
+        bodyDigest: id,
+        focusedClass: "drawn",
+      }));
+      entries.push({
+        rowId: "assistant:trail",
+        role: "assistant",
+        createdAt: 20,
+        byteLength: 0,
+        bodyDigest: "trail",
+        focusedClass: "none",
+      });
+      entries.unshift(
+        ...Array.from({ length: start }, (_, i) => ({
+          rowId: "older-" + i,
+          role: "assistant",
+          createdAt: 0,
+          byteLength: 0,
+          bodyDigest: "older-" + i,
+          focusedClass: "none",
+        })),
+      );
+      const store = () => view.storeOf("focused");
+      const reads = () =>
+        client
+          .framesOfKind("readTurn")
+          .map((frame) => readTurnSchema.parse(frame).request);
+      act(() => {
+        client.negotiatedSchemaVersion = version;
+        client.emitStatus("open");
+        client.emit(
+          {
+            ...snap,
+            snapshot: {
+              ...common,
+              rowCount: entries.length,
+              tail: {
+                fromOrdinal: start,
+                messages,
+                events: [],
+                recordTags: {
+                  messages: Object.fromEntries(
+                    messages.map((m) => [m.messageId, "m"]),
+                  ),
+                  events: {},
+                },
+              },
+              turns: groups,
+              focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION },
+            },
+          },
+          null,
+        );
+        client.emit(
+          {
+            ...base,
+            kind: "skeletonChunk",
+            chunk: {
+              epoch: 1,
+              recordIndexRevision: 2,
+              fromOrdinal: 0,
+              entries,
+              isFinal: true,
+            },
+          },
+          null,
+        );
+        if (count === 9)
+          store()
+            .getState()
+            .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: count });
+      });
+      const opening = { savedPlace: null, oldHistory: null };
+      const screen = renderHook(() =>
+        useFirstScreenLoaded(store(), {
+          index: "focused",
+          opening,
+          standing: "current",
+          replaces: false,
+          firstPresentation: true,
+        }),
+      );
+      const windowBefore = store().getState().transcriptWindow;
+      const first =
+        openingScreenOrdinals({
+          window: windowBefore,
+          opening,
+          index: "focused",
+          screenHeightPx: window.innerHeight,
+          exchangePeers: windowBefore.exchangePeers,
+        }) ?? [];
+      const visible = new Set(first.map((at) => "t/" + ids[at - start]));
+      if (count === 60) {
+        expect(screen.result.current).toBe(false);
+        expect(first.length).toBeGreaterThan(8);
+        expect(first).not.toContain(475);
+        vi.useFakeTimers();
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
+      }
+      expect(reads()).toHaveLength(Math.min(count, 8));
+      function checkReadAhead(n: number) {
+        if (n + 1 === visible.size) {
+          // No extra round trip for the initial page of held rows.
+          expect(screen.result.current).toBe(true);
+          act(() =>
+            store().getState().reportVisibleTranscriptRange({
+              fromOrdinal: 482,
+              toOrdinal: 500,
+            }),
+          );
+        }
+        if (n === 31) {
+          const window = store().getState().transcriptWindow;
+          expect(window.turnLayout?.rows.some((r) => r.ordinal === 475)).toBe(
+            true,
+          );
+          act(() =>
+            store().getState().reportVisibleTranscriptRange({
+              fromOrdinal: 475,
+              toOrdinal: 493,
+            }),
+          );
+        }
+      }
+      const before = client.framesOfKind("loadRange").length;
+      for (let n = 0; n < count; n++) {
+        if (count === 60 && n % 8 === 0)
+          act(() => {
+            vi.advanceTimersByTime(100);
+          });
+        const req = reads()[n];
+        if (count === 60 && n < visible.size)
+          expect(visible.has(req.turnId)).toBe(true);
+        const id = req.turnId.slice(2);
+        expect(req.want).toEqual([{ kind: "event", id: "e" + id }]);
+        const event = { ...turnEvent("e" + id, id), type: "turn.completed" };
+        act(() =>
+          client.emit(
+            {
+              ...base,
+              kind: "turn",
+              turns: groups.filter((g) => g.turnId === req.turnId),
+              answer: {
+                turnId: req.turnId,
+                requestId: req.requestId,
+                status: "ok",
+                unchanged: [],
+                unavailable: [],
+              },
+              bodies: {
+                messages: [],
+                events: [event],
+                recordTags: { events: { ["e" + id]: "e" }, messages: {} },
+              },
+            },
+            null,
+          ),
+        );
+        if (count === 60) checkReadAhead(n);
+        expect(reads()).toHaveLength(Math.min(count, 9 + n));
+      }
+      expect(new Set(reads().map((r) => r.turnId))).toEqual(
+        new Set(groups.map((g) => g.turnId)),
+      );
+      expect(view.ready("focused")).toBe(true);
+      expect(screen.result.current).toBe(true);
+      screen.unmount();
+      expect(store().getState().transcriptWindow.turns?.frozen.size).toBe(0);
+      expect(client.framesOfKind("loadRange")).toHaveLength(before);
+    },
+  );
+
+  it("forwards a missing turn and rejects a backwards index through the production registry", async () => {
+    const fake = new FakeStreamClient(false);
+    const handle = await openChat(IDS.chatId, fake);
+    const session = fake.sessions[0];
+    const reconnect = vi.spyOn(session, "requestReconnect");
+    const frame = snapshotEnvelope([], []);
+    const snapshot = openChatWindowedSnapshotSchema.parse(frame.snapshot);
+    const placement = {
+      epoch: 0,
+      indexRevision: 2,
+      rows: [{ rowId: "assistant:t", ordinal: 0, hidden: false, context: {} }],
+    };
+    const turn = {
+      turnId: "t/t",
+      terminal: true,
+      state: "present",
+      order: [{ kind: "message", id: "a", tag: "a1" }],
+      placement,
+    };
+    const opening = {
+      ...frame,
+      snapshot: {
+        ...snapshot,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "allowed" },
+        publication: { kind: "published" },
+        rowCount: 1,
+        recordIndexRevision: 2,
+        liveTurnIds: [],
+        turns: [turn],
+        tail: {
+          ...snapshot.tail,
+          fromOrdinal: 1,
+          recordTags: { messages: {}, events: {} },
+        },
+      },
+    };
+    act(() => {
+      session.negotiatedSchemaVersion = {
+        major: 1,
+        minor: CHAT_SUBSCRIBE_RECORDS_MINOR,
+      };
+      session.emitStatus("open");
+      session.emit(opening, null);
+      handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: 1 });
+    });
+    expect(session.framesOfKind("readTurn")).toMatchObject([
+      { request: { turnId: "t/t", want: [{ kind: "message", id: "a" }] } },
+    ]);
+    act(() => {
+      const conflict = {
+        ...IDS,
+        kind: "turn",
+        hasBinaryPayload: false,
+        turns: [
+          turn,
+          {
+            ...turn,
+            turnId: "t/other",
+            order: [{ kind: "message", id: "b", tag: "b1" }],
+          },
+        ],
+        answer: null,
+        bodies: {
+          messages: [],
+          events: [],
+          recordTags: { messages: {}, events: {} },
+        },
+      };
+      session.emit(conflict, null);
+      session.emit(conflict, null);
+    });
+    expect(session.framesOfKind("resnapshot")).toHaveLength(1);
+    const stale = {
+      ...IDS,
+      kind: "skeletonChunk",
+      hasBinaryPayload: false,
+      chunk: {
+        epoch: 0,
+        recordIndexRevision: 1,
+        fromOrdinal: 0,
+        entries: [
+          {
+            rowId: "assistant:t",
+            role: "assistant",
+            createdAt: 1,
+            byteLength: 64,
+            bodyDigest: "a",
+          },
+        ],
+        isFinal: true,
+      },
+    };
+    act(() => {
+      session.emit(stale, null);
+      session.emit(stale, null);
+    });
+    expect(reconnect).toHaveBeenCalledTimes(1);
   });
 
   it.each(FORWARDED_PROBES)(
@@ -2265,6 +3034,70 @@ describe("a tile holding an open expectation follows the line of the peer servin
     expect(notifications()).toBe(1);
   });
 
+  it.each([
+    ["after dispatch in another window", "sibling", "host_claimed", 0],
+    ["after commit here", "committed", "host_claimed", 0],
+    ["while the chat is open", "open", "host_claimed", 1],
+    ["outside a move", "none", "host_claimed", 1],
+    ["when the session was revoked", "committed", "session_revoked", 1],
+    ["when another computer moves", "other", "host_claimed", 1],
+  ] as const)(
+    "reports only unexpected closes %s",
+    async (_when, stage, reason, count) => {
+      const notifications = watchNotifications();
+      const opened = serveFromAMachine();
+      const { result, unmount } = renderHook(useShownChat, { wrapper });
+      await waitFor(() => expect(opened).toHaveLength(1));
+      loadChat(opened[0]);
+      const handle = result.current;
+      expect(handle?.store.getState().snapshotLoaded).toBe(true);
+      if (stage !== "open") {
+        unmount();
+        await settle();
+      }
+      const move: MoveActivity = {
+        userId: CHAT_PROFILE_USER_ID,
+        hostId: stage === "other" ? "other" : OWNER_HOST_ID,
+        hostName: "Atlas",
+        attemptId: crypto.randomUUID(),
+        direction: "team_to_personal",
+        sourceEnvironmentId: "team",
+        targetEnvironmentId: "personal",
+        destinationKind: "personal",
+        commitGeneration: 2,
+        acceptanceId: crypto.randomUUID(),
+        committed: stage !== "sibling",
+        stopped: false,
+        lastAnswer: Date.now(),
+      };
+      const key = scopedPersistKey(
+        "moving",
+        move.userId,
+        encodeURIComponent(move.hostId),
+      );
+      try {
+        if (stage === "sibling") {
+          renderHook(() => useMoveActivityBridge(move.userId));
+          const newValue = JSON.stringify(move);
+          window.localStorage.setItem(key, newValue);
+          act(() => {
+            window.dispatchEvent(
+              new StorageEvent("storage", { key, newValue }),
+            );
+          });
+        } else if (stage !== "none") act(() => beginMove(move));
+        expect(opened[0].session.closed).toBe(false);
+        act(() => opened[0].session.emitClosed(unauthorizedClose(reason)));
+        await settle();
+        expect(handle?.store.getState().fatalClose?.doorReason).toBe(reason);
+        expect(notifications()).toBe(count);
+      } finally {
+        act(() => updateMove(move.attemptId, null));
+        window.localStorage.removeItem(key);
+      }
+    },
+  );
+
   it("notifies for a left chat on the person's other computer, and keeps it for the return", async () => {
     const notifications = watchNotifications();
     const opened = serveFromAMachine();
@@ -2326,25 +3159,6 @@ describe("a tile holding an open expectation follows the line of the peer servin
       returned.result.current?.store.getState().failedSendRestoration,
     ).not.toBeNull();
   });
-
-  /** An ordinary send from the composer, on the wire and not yet answered. */
-  function sendTypedMessage(handle: ChatSessionStoreHandle | null): string {
-    act(() => {
-      handle?.store.getState().sendMessage({
-        content: sendable(CONTENT),
-        sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
-        settings: SETTINGS,
-        attachments: [],
-        deliveryPolicy: "auto",
-        restore: { content: CONTENT, browserAnnotations: [] },
-      });
-    });
-    const sent = Object.keys(handle?.store.getState().pendingActions ?? {}).at(
-      0,
-    );
-    if (sent === undefined) throw new Error("the message was not sent");
-    return sent;
-  }
 
   /**
    * Leaves the chat, ends its stream for good and comes back: the person is

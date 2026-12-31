@@ -4,9 +4,9 @@ import type {
 } from "@traycer/protocol/host/terminal/unary-schemas";
 import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/plain-schemas";
 import {
-  PROVIDER_DISPLAY_NAMES,
-  type ProviderId,
-} from "@traycer/protocol/host/provider-schemas";
+  providerLoginTabFields,
+  type ProviderLoginTarget,
+} from "@/lib/terminals/provider-login-target";
 import { terminalSessionTitle } from "@/lib/terminals/terminal-title";
 import { selectPlainTerminalViewModel } from "@/lib/terminals/plain-terminal-authority";
 import {
@@ -38,7 +38,9 @@ export interface LandingTerminalReconciliationInput {
    * bare shell with none of the provider's spawn env, which looks like the
    * sign-in terminal and cannot sign anyone in.
    */
-  readonly providerLoginProviderFor: (sessionId: string) => ProviderId | null;
+  readonly providerLoginProviderFor: (
+    sessionId: string,
+  ) => ProviderLoginTarget | null;
 }
 
 /**
@@ -53,14 +55,11 @@ function classifyLandingTab(
   input: Pick<LandingTerminalReconciliationInput, "providerLoginProviderFor">,
 ): LandingTerminalTabRef {
   if (isProviderLoginLandingTab(tab)) return tab;
-  const originProviderId = input.providerLoginProviderFor(tab.sessionId);
-  if (originProviderId === null) return tab;
+  const target = input.providerLoginProviderFor(tab.sessionId);
+  if (target === null) return tab;
   return {
     ...tab,
-    name: `${PROVIDER_DISPLAY_NAMES[originProviderId]} sign-in`,
-    titleSource: "manual",
-    origin: "provider-login",
-    originProviderId,
+    ...providerLoginTabFields(target),
   };
 }
 
@@ -101,7 +100,9 @@ export interface HostAuthoritativeLandingTerminalReconciliationInput {
    * unacknowledged, unprojected, and therefore both `importLegacy` bait and a
    * `terminal.plain.create` bare shell. Only the registry can tell it apart.
    */
-  readonly providerLoginProviderFor: (sessionId: string) => ProviderId | null;
+  readonly providerLoginProviderFor: (
+    sessionId: string,
+  ) => ProviderLoginTarget | null;
 }
 
 export function resolveLandingTerminalTitleCwd(input: {
@@ -258,7 +259,7 @@ function providerLoginLandingTab(input: {
   readonly instanceId: string;
   readonly hostId: string;
   readonly session: Pick<CanonicalTerminalSessionInfo, "sessionId" | "cwd">;
-  readonly providerId: ProviderId;
+  readonly target: ProviderLoginTarget;
 }): LandingTerminalTabRef {
   return {
     kind: "terminal",
@@ -266,10 +267,7 @@ function providerLoginLandingTab(input: {
     sessionId: input.session.sessionId,
     hostId: input.hostId,
     cwd: input.session.cwd,
-    name: `${PROVIDER_DISPLAY_NAMES[input.providerId]} sign-in`,
-    titleSource: "manual",
-    origin: "provider-login",
-    originProviderId: input.providerId,
+    ...providerLoginTabFields(input.target),
   };
 }
 
@@ -304,20 +302,26 @@ function listedProviderLoginSessions(
   );
 }
 
+function loginKey(target: ProviderLoginTarget): string {
+  return typeof target === "string"
+    ? target
+    : "kiro:" + (target.kiroProfileId ?? "");
+}
+
 function summarizeProviderLoginListing(
   sessions: LandingTerminalReconciliationInput["sessions"],
-  providerLoginProviderFor: (sessionId: string) => ProviderId | null,
-): ReadonlyMap<ProviderId, ProviderLoginListing> {
-  const summary = new Map<ProviderId, { runningSessionIds: Set<string> }>();
+  providerLoginProviderFor: (sessionId: string) => ProviderLoginTarget | null,
+): ReadonlyMap<string, ProviderLoginListing> {
+  const summary = new Map<string, { runningSessionIds: Set<string> }>();
   for (const session of sessions) {
     if (session.status !== "running") continue;
     const providerId = providerLoginProviderFor(session.sessionId);
     if (providerId === null) continue;
-    const entry = summary.get(providerId) ?? {
+    const entry = summary.get(loginKey(providerId)) ?? {
       runningSessionIds: new Set<string>(),
     };
     entry.runningSessionIds.add(session.sessionId);
-    summary.set(providerId, entry);
+    summary.set(loginKey(providerId), entry);
   }
   return summary;
 }
@@ -334,31 +338,16 @@ function providerLoginSessionIsCurrent(
   sessionId: string,
 ): boolean {
   if (listing === undefined) return true;
-  return (
-    listing.runningSessionIds.has(sessionId) ||
-    listing.runningSessionIds.size === 0
-  );
+  return listing.runningSessionIds.has(sessionId);
 }
 
 /**
- * The RUNNING sign-in sessions the host lists that this window has no tab
- * for, as sign-in tabs. Shared by both arms.
- *
- * The capable arm reconciles against the plain-terminal projection, and a
- * host-created sign-in session is never in it: the host made it for
- * `providers.startTerminalLogin`, through the session manager, so the plain
- * registry has no row for it. Without this the capable arm could classify a
- * tab that already existed but never CREATE one - so a sign-in started in
- * another window, whose record arrived through the shared registry, had no
- * tab on a capable host and its code stayed invisible there.
- *
- * Sign-in sessions ONLY - a session the registry does not claim is left to the
- * projection, which is the capable host's authority over ordinary terminals.
- * A tombstoned session (closed here, kill still in flight) is never adopted:
- * that would resurrect a tab the user just closed. It still counts in the
- * per-provider listing above while it runs, so its predecessor stays retired
- * until the kill lands. Exited sessions are not adopted at all - see
- * `ProviderLoginListing` for why.
+ * Host-created login sessions belong to the session manager and lack rows
+ * in the plain-terminal projection. Both paths must adopt running sessions
+ * claimed by the login registry so another window can show the sign-in code.
+ * Leave ordinary sessions to the projection. Never adopt exited sessions
+ * or resurrect closed tabs. A pending kill still counts in the running
+ * listing until it lands, keeping the predecessor retired.
  */
 export function adoptListedProviderLoginSessions(
   input: Pick<
@@ -398,7 +387,10 @@ export function adoptListedProviderLoginSessions(
     const providerId = input.providerLoginProviderFor(session.sessionId);
     if (providerId === null) return [];
     if (
-      !providerLoginSessionIsCurrent(listing.get(providerId), session.sessionId)
+      !providerLoginSessionIsCurrent(
+        listing.get(loginKey(providerId)),
+        session.sessionId,
+      )
     ) {
       return [];
     }
@@ -407,37 +399,26 @@ export function adoptListedProviderLoginSessions(
         instanceId: input.mintInstanceId(),
         hostId: input.activeHostId,
         session,
-        providerId,
+        target: providerId,
       }),
     ];
   });
 }
 
 /**
- * The sign-in tabs the host's listing has SUPERSEDED: this host's tabs whose
- * session is not running while another sign-in for the same provider is.
- * Returned as instance ids for the caller to drop in the same pass that
- * adopts, in both arms - and to count as removals, so a pass that retires
- * the last tab collapses the panel instead of leaving an empty one open for
- * the auto-spawn to fill with a plain shell the user never asked for.
- *
- * A restart kills its predecessor, and only the window that pressed it
- * retires that tab (`openLandingSignInTerminal`). Every other window that
- * shows the predecessor - adopted, or reclassified once its provenance
- * arrived - would otherwise hold it beside the successor and have two
- * "Start again" tabs for one provider, the stale one restarting only itself.
- * Judged from the listing rather than from what THIS pass adopted: the
- * successor may already be a tab here, adopted as an ordinary terminal
- * before its record arrived and classified since, in which case nothing is
- * adopted and the predecessor still has to go. A tab whose own session is
- * still running is never retired: two live sign-ins are the host's to
- * resolve, not this window's to hide.
+ * Retire a stopped sign-in tab when the same provider has a running session
+ * on this host. Use the listing because a successor may already have a tab
+ * here and need no adoption. Other windows must also retire the old restart
+ * action. Keep both tabs if both sessions run. Count removals in the adoption
+ * pass so an empty panel collapses before it can auto-spawn a shell.
  */
 export function retiredProviderLoginPredecessors(input: {
   readonly tabs: ReadonlyArray<LandingTerminalTabRef>;
   readonly activeHostId: string;
   readonly sessions: LandingTerminalReconciliationInput["sessions"];
-  readonly providerLoginProviderFor: (sessionId: string) => ProviderId | null;
+  readonly providerLoginProviderFor: (
+    sessionId: string,
+  ) => ProviderLoginTarget | null;
 }): ReadonlyArray<string> {
   const listing = summarizeProviderLoginListing(
     listedProviderLoginSessions(input.sessions),
@@ -452,10 +433,13 @@ export function retiredProviderLoginPredecessors(input: {
         return false;
       }
       const providerId =
-        tab.originProviderId ?? input.providerLoginProviderFor(tab.sessionId);
+        tab.originProfileId !== undefined
+          ? { kiroProfileId: tab.originProfileId }
+          : (tab.originProviderId ??
+            input.providerLoginProviderFor(tab.sessionId));
       if (providerId === null) return false;
       return !providerLoginSessionIsCurrent(
-        listing.get(providerId),
+        listing.get(loginKey(providerId)),
         tab.sessionId,
       );
     })
@@ -558,7 +542,8 @@ function landingTerminalTabsEqual(
     left.pendingCreate === right.pendingCreate &&
     left.sourceStoreVersion === right.sourceStoreVersion &&
     left.origin === right.origin &&
-    left.originProviderId === right.originProviderId
+    left.originProviderId === right.originProviderId &&
+    left.originProfileId === right.originProfileId
   );
 }
 

@@ -697,11 +697,7 @@ type RecordedEvidenceCall =
       readonly hostInstanceId: string;
     };
 
-/**
- * Records every call a transport makes into a `TransportEvidenceReporter`, in
- * arrival order, so a test can assert on sequences and per-method counts
- * rather than only on the latest call (the shape a plain `vi.fn` gives).
- */
+/** Keep arrival order across methods so tests can check dial sequences. */
 class RecordingEvidence implements TransportEvidenceReporter {
   readonly calls: RecordedEvidenceCall[] = [];
 
@@ -1620,10 +1616,8 @@ describe("WsRpcClient", () => {
   });
 
   it("puts the configured client identity on every open frame", async () => {
-    // EVERY open frame, not just the first: this transport dials a fresh
-    // socket per RPC, so an identity resolved anywhere other than
-    // construction would be sent inconsistently across a session's calls -
-    // and against a floored host, inconsistently ADMITTED.
+    // Use the same identity for each fresh socket so the host can apply
+    // its version floor consistently.
     const { factory, sockets } = makeFactory();
     const client = makeClient({
       factory,
@@ -1939,11 +1933,9 @@ describe("WsRpcClient", () => {
     expect(stub.closed).toEqual({ code: 1000, reason: "ok" });
   });
 
-  // G4: a recovery sweep no longer re-issues a read whose attempt is still in
-  // flight, which is safe only if an attempt cannot outlive its socket. A host
-  // restart closes the socket under a dispatched request; the request has to
-  // fail at the close, where the query layer and the next sweep can see it,
-  // not sit out a frame budget sized for a live host.
+  // Recovery skips in-flight reads with no failure yet. Fail the
+  // request at socket close so the sweep can retry without waiting
+  // for the response timeout.
   it("rejects a request in flight the moment its socket closes, not at its frame timeout", async () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient({
@@ -1996,15 +1988,9 @@ describe("WsRpcClient", () => {
     }
 
     /**
-     * `host-messenger.ts`'s `cloudAuthorized` doc comment requires a LIVE read
-     * at send time, not a value captured when the request was issued -
-     * `WsRpcClient` reads it inline at `session.send({kind:"open", ...})`,
-     * which is after `await session.dial()`. This request sits "queued"
-     * behind its own dial (the stub socket has not fired `open` yet, so
-     * nothing has gone out) while the authority is demoted - the same window
-     * F2 names. If the read were hoisted above the dial (captured into a local
-     * before `session.dial()`), the open frame would carry the pre-demotion
-     * `true` instead.
+     * Read `cloudAuthorized` at send time after `await session.dial()`.
+     * Hoisting the read above the dial would send a stale `true` if authority
+     * is demoted while the socket is opening.
      */
     it("the open frame carries the verdict as it stands at dial completion, not as it stood when the request was issued", async () => {
       const { factory, sockets } = makeFactory();
@@ -2034,8 +2020,6 @@ describe("WsRpcClient", () => {
       await flush();
 
       expect(sockets).toHaveLength(1);
-      // Queued behind its own dial: the stub has not fired `open`, so no
-      // frame has gone out yet. Demote here, while the request waits.
       expect(sockets[0].sent).toHaveLength(0);
       verdict.value = false;
 
@@ -2076,7 +2060,7 @@ describe("WsRpcClient", () => {
       const verdict = { value: true };
       const authority = authorityWithVerdict("token-abc", verdict);
 
-      void inner.request(
+      const pending = inner.request(
         "host.status",
         {},
         {
@@ -2092,6 +2076,7 @@ describe("WsRpcClient", () => {
 
       const openFrame = expectOpenFrame(sockets[0].sent[0]);
       expect(openFrame.cloudAuthorized).toBe(true);
+      await completeReleasedStatusCall(sockets[0], pending);
     });
 
     it("an authority built with no `cloudAuthorized` source omits the key rather than sending a default", async () => {
@@ -2108,7 +2093,7 @@ describe("WsRpcClient", () => {
       });
       const authority = authorityForToken("token-abc");
 
-      void inner.request(
+      const pending = inner.request(
         "host.status",
         {},
         {
@@ -2124,22 +2109,15 @@ describe("WsRpcClient", () => {
 
       const openFrame = expectOpenFrame(sockets[0].sent[0]);
       expect(openFrame).not.toHaveProperty("cloudAuthorized");
+      await completeReleasedStatusCall(sockets[0], pending);
     });
   });
 
   /**
-   * A caller's version floor has to be answered by the handshake of the
-   * connection that carries its request, because that is the only connection
-   * whose version is a fact about what will actually serve the call. Every
-   * local unary dials and handshakes afresh, so a floor established anywhere
-   * earlier - a render-time registry read, or even a probe RPC that forces its
-   * own handshake - describes a host process that can be gone by the time this
-   * frame is written.
-   *
-   * These pin the refusal at the only place that closes it, and that it is
-   * PRE-SEND: the frame count separates "refused" from "sent and rejected",
-   * which for a create is the difference between nothing happening and an epic
-   * existing on the wrong resolver.
+   * A probe could see a different host process. Check the handshake of
+   * the connection carrying the call before sending. Count frames to
+   * distinguish refusal from a rejected dispatch that could already have
+   * created an epic on the wrong resolver.
    */
   it("refuses pre-send when the dispatch's own handshake is below the caller's floor", async () => {
     const { factory, sockets } = makeFactory();
@@ -2184,7 +2162,6 @@ describe("WsRpcClient", () => {
     // the same downgraded host.
     expect(error).toBeInstanceOf(HostRpcError);
     expect(error).not.toBeInstanceOf(RetryableTransportError);
-    // The whole point: no request frame was ever written.
     expect(sockets[0].sent).toHaveLength(1);
   });
 
@@ -2516,10 +2493,8 @@ describe("WsRpcClient", () => {
     await opened;
     sockets[0].socket.fireMessage(
       openAckWithOptionalHostEchoAndCapabilities({ major: 1, minor: 0 }, [
-        // The re-dial landed on an incarnation without unary idempotency. The
-        // sibling test above proves this same openAck strips the key and sends
-        // anyway on a FIRST attempt, which is correct there and a second
-        // undeduplicated execution here.
+        // Without unary idempotency a first attempt can strip the key, but
+        // doing so on replay risks a second execution.
         "future.capability",
       ]),
     );
@@ -2584,8 +2559,7 @@ describe("WsRpcClient", () => {
   });
 
   // An abort stops the caller waiting; it does not recall a frame already on
-  // the wire. The two aborts differ only in whether the request was sent
-  // (traycerai/traycer#2546, round 10, finding 4).
+  // the wire. The two aborts differ only in whether the request was sent.
   it("an abort after the request frame was sent says the request may have reached the host", async () => {
     const { factory, sockets } = makeFactory();
     const client = new WsRpcClient<typeof testRegistry>({
@@ -2694,10 +2668,8 @@ describe("WsRpcClient", () => {
    * initiate - an authority abort, or the `finally` close - also produces a
    * close event, and reporting those attributes our own decision to the host.
    *
-   * The consequence is not cosmetic: refusals feed the selection authority's
-   * death detection, and a healthy host was measured accumulating three
-   * suppressed refusals - exactly the death threshold - so there is no
-   * headroom for manufactured ones.
+   * Three refusals meet the selection authority's death threshold. Counting
+   * our own closes can reach that threshold even on a healthy host.
    */
   describe("self-closed sockets are not host refusals", () => {
     function makeDialScenario(requestId: string): {
@@ -2807,8 +2779,6 @@ describe("WsRpcClient", () => {
       const pending = requestWithSignal(client, new AbortController().signal);
       await created;
 
-      // Nobody on this side asked for this: the connection was refused, or
-      // something answered and hung up before the handshake.
       sockets[0].socket.fireClose(1006, "connection refused", false);
 
       await expect(pending).rejects.toBeInstanceOf(RetryableTransportError);
@@ -3033,11 +3003,9 @@ describe("WsRpcClient", () => {
   });
 
   it("two client INSTANCES never announce the same local session id - a rebuilt runtime's socket is not retracted by the old socket's close", async () => {
-    // Codex #1243: the evidence kernel is renderer-lifetime and keys sessions
-    // by id. A per-instance counter restarting at zero made a replacement
-    // client announce the same `local-ws:s1` the old one held; the authority
-    // deduplicated it, and the old socket's `lost` then tombstoned the shared
-    // id - retracting the NEW socket's live evidence.
+    // The renderer-lifetime evidence kernel deduplicates sessions by id.
+    // Restarting a per-instance counter lets the old socket's close retract
+    // the new socket's evidence.
     const { factory, sockets } = makeFactory();
     const recorder = new RecordingEvidence();
     let nextRequestId = 0;
@@ -3054,7 +3022,6 @@ describe("WsRpcClient", () => {
       });
     const authority = authorityForToken("token-abc");
 
-    // Old instance: one socket open, session announced.
     const oldClient = makeClient();
     const pendingOld = oldClient.request(
       "host.echo",
@@ -3095,10 +3062,8 @@ describe("WsRpcClient", () => {
     if (oldSession === undefined || newSession === undefined) {
       throw new Error("expected two announcements");
     }
-    // The load-bearing claim: distinct ids across instances.
     expect(newSession.sessionId).not.toBe(oldSession.sessionId);
 
-    // The old socket closes: only ITS id is retracted.
     sockets[0].socket.fireClose(1006, "old socket gone", false);
     await expect(pendingOld).rejects.toBeInstanceOf(RetryableTransportError);
     const lost = recorder.calls.filter((call) => call.method === "sessionLost");
@@ -3497,17 +3462,10 @@ describe("WsRpcClient", () => {
   });
 
   /**
-   * Issue #726: when the client's response timer fires before the host's
-   * post-open no-dispatch attestation, the socket is held open for a bounded
-   * remainder of the host attestation window rather than closing over an
-   * ambiguous in-flight request. These cases pin the production CLI/GUI timer
-   * orderings and the safety boundary around the grace.
-   *
-   * The behaviour cases inject the window as a literal rather than importing
-   * HOST_POST_OPEN_ATTESTATION_WINDOW_MS, so they pin the contract instead of
-   * restating whatever production currently ships. The first case below is the
-   * one exception - it exists precisely to tie the shipped constant to the stall
-   * class the rest of the block models.
+   * If the client times out first, keep the socket open for a bounded wait
+   * for the host's no-dispatch attestation to resolve the ambiguity.
+   * Use a literal window to check the contract independently of production.
+   * The first case separately checks the shipped constant against the stall.
    */
   describe("post-open attestation grace (production ordering)", () => {
     const HOST_ATTESTATION_WINDOW_MS = 50_000;
@@ -3833,12 +3791,9 @@ describe("WsRpcClient", () => {
       expect(sockets).toHaveLength(1);
     });
 
-    // The host answering this request is the one thing that can outrank the
-    // recorded timeout besides the no-dispatch attestation: it ran the call and
-    // said what happened, so the deadline the client set for itself describes
-    // nothing any more. Failing over a success frame sitting on this very
-    // socket is what made `traycer agent send` report an unreachable host for a
-    // message the host had delivered.
+    // Besides no-dispatch attestation, only a response to this request can
+    // override the timeout. Otherwise we could report an unreachable host
+    // even after it delivered the message.
     it("a late response to this request during grace resolves the call", async () => {
       const { factory, sockets } = makeFactory();
       const client = makeClient({
@@ -3866,7 +3821,6 @@ describe("WsRpcClient", () => {
         error: null,
       });
       await expect(pending).resolves.toEqual({ echoed: "LATE" });
-      // No redial: the answer arrived on the connection that was still held.
       expect(sockets).toHaveLength(1);
     });
 
@@ -4062,11 +4016,8 @@ describe("WsRpcClient", () => {
     );
 
     /**
-     * Models suspend after the response deadline has already armed grace, then
-     * a wake batch that runs the overdue *window* leg first. Before the
-     * two-leg fix that callback closed the socket immediately; now it only
-     * arms the delivery leg, so the host's equally overdue attestation can
-     * still land.
+     * On wake the overdue window callback may run first. Arm the delivery
+     * timer so the equally overdue host attestation can still land.
      *
      * CLI 15s wait / 50s window: window leg is 30s (fires at t=45s), delivery
      * leg is 5s (would fail at t=50s). Advancing to the window-leg fire is the
@@ -4092,14 +4043,10 @@ describe("WsRpcClient", () => {
       );
       await driveUntilRequestSent(sockets);
 
-      // Response deadline → grace armed (window 30s + delivery 5s).
       await vi.advanceTimersByTimeAsync(CLI_FRAME_TIMEOUT_MS);
       expect(sockets).toHaveLength(1);
       expect(sockets[0].socket.closed).toBeNull();
 
-      // Window leg fires (t=45s). Models the wake batch running the overdue
-      // client callback first; the socket must still be open so the host's
-      // equally overdue attestation can still arrive on this connection.
       await vi.advanceTimersByTimeAsync(
         HOST_ATTESTATION_WINDOW_MS -
           CLI_FRAME_TIMEOUT_MS -
@@ -4378,7 +4325,6 @@ describe("WsRpcClient", () => {
       openAckWithOptionalHostEcho({ major: 1, minor: 0 }),
     );
     await flush();
-    // The request frame is now on the wire; the response never arrives.
     expect(expectRequestFrame(sockets[0].sent[1])).toBeDefined();
 
     await expect(pending).rejects.toSatisfy(
@@ -6822,15 +6768,9 @@ describe("WsRpcClient negotiated-manifest publication", () => {
   });
 
   /**
-   * The LOCAL half of the capability gate, which had no pin of its own.
-   *
-   * `useHostSupportsMethod` fails closed: with nothing recorded it answers
-   * `null` ("not known"), and every UI gate built on it treats that as "keep
-   * trying the RPC". So deleting this publication does not break a gate
-   * loudly - it silently downgrades every local host to "unknown forever",
-   * and each consumer then attempts methods an old host does not have instead
-   * of taking its documented fallback. The remote transport is pinned in
-   * `remote/__tests__/remote-session.test.ts`; this is its local twin.
+   * Without local publication `useHostSupportsMethod` returns `null`. Gates
+   * may then keep trying unsupported RPCs on old hosts instead of falling
+   * back. `remote-session.test.ts` covers the remote counterpart.
    */
   it("publishes the MERGED floor + optional manifest for the dialled host", async () => {
     const { factory, sockets } = makeFactory();
@@ -6871,10 +6811,8 @@ describe("WsRpcClient negotiated-manifest publication", () => {
   });
 
   /**
-   * An older host still advertises methods this client no longer knows
-   * (the removed chat-memory pair). They are no capability this client can
-   * name, so the handshake takes them as data: no refusal, and the methods
-   * the client does know still answer.
+   * Treat unknown methods in an older host's manifest as data so the
+   * handshake can still admit known methods.
    */
   it("connects to an older host that advertises methods this client no longer has, and still serves the known ones", async () => {
     const { factory, sockets } = makeFactory();
@@ -6940,7 +6878,6 @@ describe("WsRpcClient negotiated-manifest publication", () => {
     const firstStub = sockets[0].socket;
     firstStub.fireOpen();
     await flush();
-    // An OLD host: floor only, no optional surface at all.
     firstStub.fireMessage({
       kind: "openAck",
       manifest: { "host.status": { major: 1, minor: 0 } },
@@ -6985,10 +6922,9 @@ describe("WsRpcClient negotiated-manifest publication", () => {
   });
 
   /**
-   * The version half of the same publish. A2/critique finding 5: a V12
-   * request to a V11 host Zod-strips `sourceOwnerUserId` silently, so a
-   * caller needs the EXACT negotiated `{major, minor}` per method, not just
-   * presence, to gate on same-major feature support.
+   * Older schemas can silently strip unknown fields. Check the negotiated
+   * `{major, minor}` for each method before using fields added in a minor
+   * release, such as `sourceOwnerUserId` in `epic.createChat` 1.1.
    */
   it("records the exact negotiated version from the openAck manifest", async () => {
     const { factory, sockets } = makeFactory();

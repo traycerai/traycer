@@ -32,6 +32,7 @@ import {
 export interface DiscordRow {
   readonly id: string;
   readonly state: DiscordRowState;
+  readonly skipChatLine: boolean;
   /** The bot's name in that server. */
   readonly name: string;
   readonly server: string | null;
@@ -169,7 +170,6 @@ function DiscordServiceRow(
   );
 }
 
-/** What can be done about the row's line, as words. */
 function DiscordRowButtons(
   props: DiscordRowProps & { readonly onEnterCode: () => void },
 ): ReactNode {

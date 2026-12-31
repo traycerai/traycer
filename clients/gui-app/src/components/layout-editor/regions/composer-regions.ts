@@ -4,6 +4,7 @@ import {
   FileDiff,
   History,
   ListChecks,
+  ListOrdered,
   Mic,
   Paperclip,
   Phone,
@@ -20,6 +21,7 @@ import {
 } from "@/components/layout-editor/regions/region-grammar";
 import {
   accessStateWord,
+  messageQueueStateWord,
   micStateWord,
   modelStateWord,
   shownStateWord,
@@ -45,8 +47,8 @@ import {
 const VOICE_INPUT_ANCHOR = GENERAL.definitions.voiceInput.anchor;
 
 /**
- * The composer's eleven regions: the six dock rows above the message box, and
- * the five toolbar elements below it.
+ * The composer's twelve regions: the message queue and the six dock rows above
+ * the message box, and the five toolbar elements below it.
  *
  * They share two row shapes, which is why they share a file: a dock row's
  * order and a toolbar cluster's order. A dock row's Full row / Chip / Hidden
@@ -54,8 +56,9 @@ const VOICE_INPUT_ANCHOR = GENERAL.definitions.voiceInput.anchor;
  * from the value shape rather than declared as a row (L-128 overturned).
  *
  * Todo, Goal and Sandboxes are dock rows like the other three (L-139, L-142) and so
- * each entry is a copy of `BACKGROUND_REGION` down to the row list. The Message queue is not a
- * region at all (G1-G2): it is never a pill, never hidden and never reordered.
+ * each entry is a copy of `BACKGROUND_REGION` down to the row list. The Message
+ * queue has a size and nothing else: it is never hidden, and its place is
+ * fixed, so it declares no order row.
  */
 
 const DOCK_ORDER_ROW = { kind: "position-order", group: "dock" } as const;
@@ -91,14 +94,29 @@ const REASONING_CONTROL_EXAMPLES: ReadonlyArray<StyleExample<"model">> = [
   { id: "list", label: "List", patch: { reasoningControl: "list" } },
 ];
 
-/**
- * Flat first: it is the shipped default (L-88 overturned). Drawn by the
- * Composer area's Toolbar style row.
- */
+/** Flat comes first as the shipped default for Composer toolbar style. */
 export const TOOLBAR_STYLE_EXAMPLES: ReadonlyArray<StyleExample<"model">> = [
   { id: "flat", label: "Flat", patch: { toolbarStyle: "flat" } },
   { id: "bordered", label: "Bordered", patch: { toolbarStyle: "bordered" } },
 ];
+
+/** `ListOrdered`: the glyph the queue's header and chip print. */
+export const MESSAGE_QUEUE_REGION: LayoutRegion<"messageQueue"> = {
+  id: "messageQueue",
+  name: "Message queue",
+  surface: "composer",
+  icon: ListOrdered,
+  where: "Composer - above the message box",
+  whereByHost: null,
+  hint: null,
+  keywords: ["message", "queue", "queued", "messages", "waiting", "pending"],
+  rows: [],
+  shellGate: alwaysAvailable,
+  availability: alwaysLive,
+  // No Hide: it holds messages the person can still change.
+  quickVerbs: SIZE_ONLY_VERBS,
+  stateWord: messageQueueStateWord,
+};
 
 export const RUNNING_AGENTS_REGION: LayoutRegion<"runningAgents"> = {
   id: "runningAgents",
@@ -354,12 +372,10 @@ export const MIC_REGION: LayoutRegion<"mic"> = {
 };
 
 /**
- * Call is in a bot's or a thread's chat, and only while calls are on offer
- * there. No setting decides that, so the row stays live and says when it
- * shows.
+ * Call is offered in a conversation and on the new task screen.
  */
 const callRule: RegionRule = () =>
-  liveWithNote("Shows in a bot's chat when calls are available.");
+  liveWithNote("Shows in a bot's chat or a new task when calls are available.");
 
 export const CALL_REGION: LayoutRegion<"call"> = {
   id: "call",

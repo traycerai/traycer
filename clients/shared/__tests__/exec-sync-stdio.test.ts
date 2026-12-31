@@ -8,17 +8,9 @@ import {
   type ExecSyncStdioRepoScanResult,
 } from "./exec-sync-stdio-checker";
 
-// `execFileSync`/`execSync` copy a failing child's stderr straight into THIS
-// process's stderr unless the caller passes an `stdio` option - on Windows
-// that meant raw PowerShell "InvokeMethodOnNull" text landing in the CLI's
-// own stderr. The 11 runtime call sites across `clients/shared/host-lock/
-// process-identity.ts`, `clients/traycer-cli/src/doctor/engine.ts`,
-// `clients/traycer-cli/src/service/platforms/windows.ts`,
-// `clients/desktop/src/electron-main/app/updater.ts` and
-// `protocol/src/config/credentials-lock.ts` were fixed by adding
-// `stdio: ["ignore", "pipe", "pipe"]`. This suite is the class gate: every
-// production `execFileSync`/`execSync` call in this batch's scope must carry
-// an `stdio` option, forever, not just at these 5 sites today.
+// Capture or discard stderr for the synchronous calls in scope so child
+// diagnostics stay out of the CLI's stderr. Count sites so an empty scan
+// cannot pass as clean.
 //
 // Resolved from the test file's OWN location (never `process.cwd()`), so the
 // gate scans the same tree whichever directory `vitest` happens to be
@@ -59,21 +51,22 @@ describe("execFileSync/execSync must always pass an `stdio` option", () => {
   // clean tree does - passing for a reason that proves nothing. Assert the
   // scan actually SAW production call sites, and that it saw the exact count
   // in scope: 4 in `process-identity.ts`, 2 in `engine.ts`, 1 in
-  // `windows.ts`, 1 in `updater.ts`, 1 in `credentials-lock.ts` = 9. (The
-  // lock's holder-liveness probe is not among them: it is the asynchronous
-  // `probeProcessLivenessAsync`, so a contended lock's polling never blocks
-  // the event loop.) This is a census, in the same spirit as
+  // `windows.ts`, 1 in `updater.ts`, 2 in `linux-package-update.ts`,
+  // 1 in `credentials-lock.ts` = 11. (The lock's holder-liveness probe is not
+  // among them: it is the asynchronous `probeProcessLivenessAsync`, so a
+  // contended lock's polling never blocks the event loop.) This is a census,
+  // in the same spirit as
   // `protocol/scripts/compat/__tests__/eager-schema-census.test.ts`: a
   // future PR that adds a guarded call site elsewhere in scope must
   // bump this number deliberately, so the review sees the new call site
   // rather than the count silently drifting.
-  it("finds all nine production call sites with `stdio`", () => {
+  it("finds all eleven production call sites with `stdio`", () => {
     const result = scanned();
     expect(result.filesScanned).toBeGreaterThan(0);
     expect(result.totalCallSites).toBeGreaterThan(0);
-    expect(result.callSitesWithStdio).toBe(9);
+    expect(result.callSitesWithStdio).toBe(11);
     // With zero violations (asserted above) every call site found IS one
-    // with `stdio`, so this also pins the total to nine - stated separately so
+    // with `stdio`, so this also pins the total to eleven - stated separately so
     // a future violation reads as "N missing `stdio`" rather than just
     // moving this number.
     expect(result.totalCallSites).toBe(result.callSitesWithStdio);

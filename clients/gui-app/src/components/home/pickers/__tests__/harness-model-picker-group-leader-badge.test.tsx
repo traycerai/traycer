@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HarnessOption } from "@/components/home/data/landing-options";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
@@ -8,7 +8,11 @@ import {
   LeaderHeldContext,
   type LeaderState,
 } from "@/providers/keybinding-context";
-import { LEADER_SCOPE_MODEL_PICKER } from "@/lib/keybindings/leader-scope";
+import { usePickerLeaderScope } from "../use-picker-leader-scope";
+import {
+  getLeaderScopesTopDown,
+  LEADER_SCOPE_MODEL_PICKER,
+} from "@/lib/keybindings/leader-scope";
 import { ProviderRail } from "@/components/home/pickers/harness-model-picker-group";
 import { EMPTY_REMOVED_PROFILES_BY_HARNESS_ID } from "@/components/home/pickers/harness-rail-providers";
 
@@ -83,6 +87,49 @@ function renderRail(args: {
 
 describe("<ProviderRail /> leader-hint accessible name", () => {
   afterEach(() => cleanup());
+
+  it("refuses the provider digit while a download blocks execution, then allows the fallback", () => {
+    const onEntryChange = vi.fn();
+    const { rerender } = renderHook(
+      (fallbackRunnable: boolean) =>
+        usePickerLeaderScope({
+          open: true,
+          controlsHidden: false,
+          railEntries: [
+            {
+              harness: harness("codex"),
+              degraded: false,
+              accentDot: null,
+              preparing: {
+                kind: "downloading",
+                percent: 10,
+                reason: null,
+                retryAtMs: null,
+                fallbackRunnable,
+              },
+            },
+          ],
+          onEntryChange,
+          reasoning: null,
+          reasoningActionable: false,
+          serviceTier: null,
+          activeProviderId: "claude",
+          activeProviderProfiles: [],
+          activeProviderProfileAdmission: null,
+          profileEnablementPending: () => false,
+          onProfileChange: vi.fn(),
+        }),
+      { initialProps: false },
+    );
+    const digit = getLeaderScopesTopDown()[0].actions.find(
+      (entry) => entry.actionId === "model.provider.byDigit",
+    );
+    expect(digit?.dispatch(1)).toBe(false);
+    expect(onEntryChange).not.toHaveBeenCalled();
+    rerender(true);
+    expect(digit?.dispatch(1)).toBe(true);
+    expect(onEntryChange).toHaveBeenCalledWith("codex");
+  });
 
   it("names the spoken mod hint on the tab's own accessible name while ⌘/Ctrl is held", () => {
     renderRail({

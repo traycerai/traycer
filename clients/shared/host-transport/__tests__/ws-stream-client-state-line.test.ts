@@ -51,6 +51,7 @@ vi.mock("../served-stream-majors", async (importOriginal) => {
 const STATE = "epic.state.subscribe";
 const INDEX = "epic.index.subscribe";
 const V1_LATEST = hostStreamRpcRegistry[STATE][1].latestMinor;
+const V2_LATEST = hostStreamRpcRegistry[STATE][2].latestMinor;
 
 class StubSocket implements StreamWebSocketLike {
   onopen: ((event: WebSocketOpenEvent) => void) | null = null;
@@ -109,23 +110,12 @@ class StubSocket implements StreamWebSocketLike {
 
 const DUAL_HOST: ManifestMethodEntry = {
   major: 2,
-  minor: 0,
+  minor: V2_LATEST,
   supportedMajors: [1, 2],
   nonCanonicalVersions: [{ major: 1, minor: V1_LATEST }],
 };
 
-interface Opened {
-  readonly sockets: StubSocket[];
-  readonly negotiated: () => SchemaVersion | null;
-  readonly provided: (SchemaVersion | null)[];
-  readonly fatal: { code: string | null };
-  readonly close: () => void;
-}
-
-function open(
-  minimum: SchemaVersion,
-  method: typeof STATE | typeof INDEX,
-): Opened {
+function open(minimum: SchemaVersion, method: typeof STATE | typeof INDEX) {
   const sockets: StubSocket[] = [];
   const factory: IStreamWebSocketFactory = {
     create: () => {
@@ -231,9 +221,9 @@ describe("WsStreamClient epic.state.subscribe line selection", () => {
       manifest: { [STATE]: DUAL_HOST },
     });
     expect(opened.sockets[0].subscribes[0]).toMatchObject({
-      schemaVersion: { major: 2, minor: 0 },
+      schemaVersion: { major: 2, minor: V2_LATEST },
     });
-    expect(opened.provided).toEqual([{ major: 2, minor: 0 }]);
+    expect(opened.provided).toEqual([{ major: 2, minor: V2_LATEST }]);
     opened.close();
   });
 

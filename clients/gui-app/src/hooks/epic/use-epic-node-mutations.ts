@@ -1,3 +1,4 @@
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import type { CreateArtifactRequest } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   isMarkdownArtifactKind,
@@ -14,7 +15,7 @@ import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { isEditableRole } from "@/lib/epic-permissions";
 import type { HostRpcRegistry } from "@/lib/host";
-import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
+import { readPressedArtifact } from "@/lib/registries/artifact-record-port";
 import { handleHostClients } from "@/lib/registries/epic-session-registry";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
@@ -88,10 +89,7 @@ async function enqueueAndWait(
   method: string,
 ): Promise<CommandRecord<EpicWriteCommandIntent> | null> {
   const state = handle.store.getState();
-  // AWAITED: the queue is worker-side now, so it mints the id over the bridge.
-  // A `Promise<string | null>` here is TRUTHY, so the `=== null` refusal check
-  // below would pass for a refused write and hand a promise to
-  // `waitForWriteCommand` as if it were an id.
+  // Await the worker's ID before checking for a null refusal.
   const submission =
     intent.kind === "delete-artifact"
       ? state.enqueueWriteCommand(intent)
@@ -120,51 +118,17 @@ async function enqueueAndWait(
 }
 
 /**
- * EVERY MUTATION HERE ADDRESSES THE EPIC SESSION'S HOST, never the app-wide
- * one, because an artifact is a row IN an Epic and the Epic is projected from
- * exactly one machine.
- *
- * These used to resolve `useHostClient()`. That is the ambient effective host,
- * and it and the session host disagree for a bounded but entirely reachable
- * window: `EpicSessionProvider` keeps the previous handle registered and
- * RENDERED while its replacement establishes, and after a re-point that
- * failed. Only the canvas is made inert for that window (`epic-shell.tsx`
- * passes `readOnly` to the tile subtree alone) - the sidebar is hoisted beside
- * it and stays fully interactive. So a Delete clicked on a row projected from
- * host A was sent to host B: at best a not-found failure, at worst a delete
- * applied to whatever B has under that id.
- *
- * Every call site of these four hooks is inside the Epic shell (sidebar tree,
- * artifact tiles, the canvas tab rename), so there is no consumer for which
- * "the surrounding session" is the wrong question - checked rather than
- * assumed.
- *
- * A null client (no surrounding session) is REFUSED by `useHostMutation`
- * rather than silently redirected, which is the difference that matters here:
- * `useHostClientForHostId(null)` would have followed the effective host and
- * reproduced the defect on the exact render where the session is absent.
+ * Write through the Epic session. During a host switch or after a failed
+ * switch, the sidebar can still edit rows from the previous host. Falling
+ * back to the window's host could delete an unrelated row with the same ID.
+ * Create requires a session client. Delete, rename and status changes
+ * use the session's write queue.
  *
  * ## Why the three command-backed hooks take an `artifactId`
  *
- * `isPending` is a per-AFFORDANCE flag - every consumer feeds it to one row's
- * `disabled` and one row's spinner (`ticket-tile`, `story-tile`,
- * `switcher-row-actions`, `epic-sidebar-artifact-tree`). Matching on the
- * command KIND alone made it epic-wide: one artifact's in-flight status change
- * disabled and spun every status pill in the epic, and an offline-RETAINED
- * command held all of them for as long as the queue retained it
- * (`command-overlay.ts`). So each hook is told which artifact it speaks for
- * and matches the intent's own `artifactId`, which every artifact-shaped
- * intent already carries.
- *
- * `string | null`, not `string`, because THREE of the nine production callers
- * genuinely speak for no single artifact: the sidebar's bulk-delete controller
- * (`epic-sidebar.tsx`), which dispatches one `mutateAsync` per selected row,
- * and the two rename commit hooks - `useSwitcherRename` and its desktop twin
- * `useRenameCanvasTab` - whose node id arrives as an argument to the returned
- * callback rather than as a value at hook-call time. None of the three reads
- * `isPending`; the bulk dialog has its own `deletePending`. `null` reports
- * `false` rather than "any", so a caller that starts reading it gets an inert
- * flag instead of a resurrected epic-wide one.
+ * Scope pending state to the row so a retained offline command cannot
+ * disable every artifact. Bulk delete and callback-based renames may have
+ * no row at hook creation. A null ID must return false, never match all.
  */
 
 type CreateArtifactVariables = CreateArtifactRequest & {
@@ -177,7 +141,7 @@ type CreateArtifactVariables = CreateArtifactRequest & {
  * stands: the same index confirmation and client, a role that may edit, and
  * for a child no answer that its parent is gone or replaced.
  */
-interface PagedCreatePress {
+interface IndexCreatePress {
   /** The key of the variables pressed with, which a press again with them keeps. */
   readonly writeKey: string;
   /** Read as the request leaves each queue, dial and retry it waits on. */
@@ -196,7 +160,7 @@ interface PressedParent {
  * By the copy of the variables each press submits, never by the caller's own
  * object: a second press with that object must not touch the first one's check.
  */
-const pagedCreatePresses = new WeakMap<object, PagedCreatePress>();
+const indexCreatePresses = new WeakMap<object, IndexCreatePress>();
 
 function confirmedIdentity(
   session: ArtifactIndexSession,
@@ -217,20 +181,8 @@ function pressedIdentity(
   session: ArtifactIndexSession,
   artifactId: string,
 ): LaneArtifactIdentity | null {
-  const confirmed = confirmedIdentity(session, artifactId);
-  if (confirmed !== null) return confirmed;
-  const state = session.store.getState();
-  const current = listedArtifactsOf(state, artifactId).at(0);
-  if (current !== undefined) return identityOf(current);
-  for (const level of Object.values(state.levels)) {
-    for (const { rows } of level.ranges) {
-      for (const row of rows) {
-        if (row.row === "artifact" && row.artifact.id === artifactId)
-          return identityOf(row.artifact);
-      }
-    }
-  }
-  return null;
+  const row = readPressedArtifact(session, artifactId);
+  return row === null ? null : identityOf(row);
 }
 
 /**
@@ -267,7 +219,7 @@ function mayCreateIn(
     !state.accessLost &&
     state.epicDeleted === null &&
     isEditableRole(state.permissionRole) &&
-    mode?.pair === "state2Index1" &&
+    taskArtifactModeUsesIndex(mode) &&
     mode.authorityEpoch === authorityEpoch
   );
 }
@@ -278,11 +230,11 @@ function pressPagedCreate(
   session: ArtifactIndexSession | null,
   client: HostClient<HostRpcRegistry> | null,
   variables: CreateArtifactVariables,
-): PagedCreatePress | null {
+): IndexCreatePress | null {
   if (handle === null) return null;
   const opened = handle.store.getState();
   const mode = opened.artifactRecordMode ?? opened.artifactRecordDisplayMode;
-  if (mode?.pair !== "state2Index1") return null;
+  if (!taskArtifactModeUsesIndex(mode)) return null;
   const { parentId } = variables;
   const confirmation =
     session === null ? null : epicIndexConfirmationOf(session);
@@ -317,7 +269,6 @@ function pressPagedCreate(
 }
 
 /**
- * Mutation hook for epic.createArtifact.
  * Pending state is on the affordance; success is silent (the Y.Doc
  * stream delivers the new row); failure shows a toast.
  */
@@ -331,7 +282,7 @@ export function useEpicCreateArtifact() {
     // The host mints the artifact's id, so a create sent twice without a key
     // makes two artifacts.
     idempotencyKey: (variables) =>
-      pagedCreatePresses.get(variables)?.writeKey ??
+      indexCreatePresses.get(variables)?.writeKey ??
       writeKeyForVariables(variables),
     // 1.0 knows the markdown kinds only; a canvas sent to a host still on 1.0
     // would fail the projected schema, so refuse it here instead of on the wire.
@@ -340,12 +291,12 @@ export function useEpicCreateArtifact() {
         ? null
         : { method: "epic.createArtifact", version: { major: 1, minor: 1 } },
     mapVariables: (variables: CreateArtifactVariables) => variables,
-    dispatchSignalFor: (variables) => pagedCreatePresses.get(variables)?.signal,
+    dispatchSignalFor: (variables) => indexCreatePresses.get(variables)?.signal,
     // An abort is otherwise silent, as a person's own navigation. A create
     // stopped by its press's check reads as one with no client to send it.
     mapDispatchError: (cause, variables) =>
       cause instanceof HostRequestAbortedError &&
-      pagedCreatePresses.get(variables)?.hasStopped() === true &&
+      indexCreatePresses.get(variables)?.hasStopped() === true &&
       hostWriteFailureOutcome(cause, null) === "not-sent"
         ? hostClientUnavailableError(cause.method)
         : cause,
@@ -359,7 +310,7 @@ export function useEpicCreateArtifact() {
       onError: (error, variables, hostId) => {
         const stoppedInDoubt =
           error instanceof HostRequestAbortedError &&
-          pagedCreatePresses.get(variables)?.hasStopped() === true;
+          indexCreatePresses.get(variables)?.hasStopped() === true;
         if (
           (hostId === POOL_HOST_ID || stoppedInDoubt) &&
           hostWriteFailureOutcome(error, hostId ?? null) === "unknown"
@@ -371,7 +322,7 @@ export function useEpicCreateArtifact() {
         toastFromHostError(error, "Couldn't create artifact.");
       },
       onSettled: (_data, _error, variables) => {
-        pagedCreatePresses.get(variables)?.release();
+        indexCreatePresses.get(variables)?.release();
       },
     },
   });
@@ -382,7 +333,7 @@ export function useEpicCreateArtifact() {
     const press = pressPagedCreate(handle, session, client, variables);
     if (press === null) return variables;
     const submission = { ...variables };
-    pagedCreatePresses.set(submission, press);
+    indexCreatePresses.set(submission, press);
     return submission;
   };
   const mutate: typeof mutation.mutate = (variables, perCall) => {
@@ -393,10 +344,6 @@ export function useEpicCreateArtifact() {
   return { ...mutation, mutate, mutateAsync };
 }
 
-/**
- * Mutation hook for epic.deleteArtifact.
- * The caller starts the delete and the artifact’s row reflects its pending state.
- */
 export function useEpicDeleteArtifact(artifactId: string | null) {
   return useEpicDeleteArtifactCommand(artifactId, "individual");
 }
@@ -415,10 +362,8 @@ function useEpicDeleteArtifactCommand(
   failurePresentation: "individual" | "aggregate",
 ) {
   const handle = useOpenEpicHandle();
-  // The delete itself rides the write-command queue, but the tombstone list is
-  // a host QUERY (`epic.deletedArtifacts.list`) rather than a projected slice,
-  // so a committed command does not refresh it. This is what the scoped-mutation
-  // `invalidateMethods` did before the queue took the write over.
+  // Committing a delete does not update the tombstone list automatically.
+  // Invalidate that host query after the command succeeds.
   const client = useEpicSessionHostClient();
   const queryClient = useQueryClient();
   const isPending = useStore(handle.store, (state) =>
@@ -488,10 +433,8 @@ function useEpicDeleteArtifactCommand(
     ...callbackList: CommandMutationCallbacks<Response, Variables>[]
   ): void {
     const callbacks = callbackList.length > 0 ? callbackList[0] : undefined;
-    // The trailing `.catch` covers the CALLBACKS, not the mutation. Both arms
-    // call into caller-supplied `onSuccess` / `onError`, and a throw from
-    // either rejects the promise `.then` returns - which `void` then discards.
-    // The two-arm form handles the mutation's own rejection and nothing else.
+    // The rejection handler covers the mutation. Either callback can still
+    // throw, so catch the promise returned by then.
     void mutateAsync(variables)
       .then(
         (response) => callbacks?.onSuccess?.(response, variables),
@@ -507,7 +450,6 @@ function useEpicDeleteArtifactCommand(
 }
 
 /**
- * Mutation hook for epic.updateArtifactStatus.
  * Only valid for ticket and story artifacts.
  * Pill enters pending state; success is silent.
  */
@@ -552,13 +494,8 @@ export function useEpicUpdateArtifactStatus(artifactId: string | null) {
     }
   };
   const mutate = (variables: Variables): void => {
-    // CONSUMED, exactly as the delete wrapper above consumes it. `mutateAsync`
-    // toasts and then RETHROWS, and a refusal here is ordinary rather than
-    // exceptional - `enqueueAndWait` throws on a refused write, a host
-    // rejection and a supersede alike - so a bare `void` leaves a rejection
-    // nobody handles on every one of them. This is the imitation gap against
-    // TanStack's `mutate`, which swallows by design; the toast the AGENTS.md
-    // rule mandates already fired inside `mutateAsync`.
+    // Consume rejections for fire-and-forget callers. `mutateAsync` toasts
+    // failures before rethrowing, except for unconfirmed write expiry.
     void mutateAsync(variables).then(undefined, () => {});
   };
   return { mutate, mutateAsync, isPending };
@@ -570,10 +507,7 @@ function analyticsTicketStatus(status: number): 0 | 1 | 2 {
   return 0;
 }
 
-/**
- * Mutation hook for epic.renameArtifact.
- * Input/title enters pending (read-only) state; success is silent.
- */
+/** Report pending renames for a supplied artifact ID. Success is silent. */
 export function useEpicRenameArtifact(
   artifactId: string | null,
   trackUserIntent: boolean,
@@ -623,9 +557,6 @@ export function useEpicRenameArtifact(
     [handle, trackUserIntent],
   );
   const mutate = (variables: Variables): void => {
-    // Consumed for the same reason the status wrapper above consumes it: the
-    // rename's refusal path is the same `enqueueAndWait` throw, and this
-    // surface's callers (the mobile switcher rename) are fire-and-forget.
     void mutateAsync(variables).then(undefined, () => {});
   };
   return { mutate, mutateAsync, isPending };

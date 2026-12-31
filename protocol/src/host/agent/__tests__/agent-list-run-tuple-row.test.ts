@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { listAgentsResponseSchema } from "@traycer/protocol/host/agent/shared";
 
-// traycer#2357 item 1a, CLI half: `traycer agent configure` takes the whole
-// tuple (`--profile` is required, an omitted `--permission-mode` becomes
-// `full_access`), and `traycer --json agent list` reads its rows through this
-// schema. Before `agent.list@10.1` the schema had no key for either and
-// stripped both, so a script could not restate them.
+// JSON agent list must preserve the tuple that agent configure needs.
+// --profile is required. Omitting --permission-mode defaults to full_access.
 
 const AGENT_ROW = {
   id: "agent-1",

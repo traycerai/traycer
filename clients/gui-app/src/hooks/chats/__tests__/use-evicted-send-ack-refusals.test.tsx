@@ -220,7 +220,7 @@ function messageText(message: ReactNode): string {
   throw new Error("an unexpected toast message");
 }
 
-/** What was toasted, in order, whatever the severity. */
+/** Toast messages grouped by severity, errors first. */
 function toasted(): string[] {
   return [...sonnerToastError.mock.calls, ...sonnerToastWarning.mock.calls].map(
     ([message]) => messageText(message),

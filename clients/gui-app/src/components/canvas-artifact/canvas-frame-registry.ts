@@ -1,5 +1,10 @@
 import { HtmlSource } from "@traycer/html-source";
-import type { CanvasDrawnItems, CanvasTool, PlacedNote } from "./canvas-model";
+import type {
+  CanvasDrawnItems,
+  CanvasTool,
+  PlacedBoard,
+  PlacedCanvasItems,
+} from "./canvas-model";
 import type { StackedPin } from "@/lib/comments/stack-comment-pins";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
@@ -16,6 +21,11 @@ export interface CanvasSelectionFrame {
     readonly bridge: SandboxBridgeHost;
   } | null;
   readonly bridge: SandboxBridgeHost | null;
+  /**
+   * Which of the documents `bridge` served answers now, `null` while one loads
+   * and once it has stopped working.
+   */
+  readonly readyDocument: number | null;
   readonly frame: HTMLIFrameElement | null;
   readonly sha256: string | null;
   /**
@@ -42,6 +52,7 @@ const EMPTY_FRAME: CanvasSelectionFrame = {
   source: null,
   retype: null,
   bridge: null,
+  readyDocument: null,
   frame: null,
   sha256: null,
   adoptedText: null,
@@ -66,7 +77,6 @@ export function adoptedTextAt(
     : null;
 }
 
-/** The board's adopted text while its revision matches the served `sha256`. */
 export function adoptedFrameText(frame: CanvasSelectionFrame): string | null {
   return adoptedTextAt(frame, frame.sha256);
 }
@@ -84,8 +94,15 @@ export interface CanvasCommentView {
    * comment mode, since they would cover it.
    */
   readonly playedBoard: string | null;
+  /** The canvas's page on show, `null` for an html artifact. */
+  readonly page: string | null;
   readonly commenting: boolean;
   readonly setCommenting: (enabled: boolean) => void;
+  /**
+   * Whether a board outlines its selected element outside comment mode too, as
+   * the select tool has it do on a canvas that can be edited.
+   */
+  readonly outlinesSelection: boolean;
   readonly order: readonly string[];
   /** `order` also names a board whose file is gone, which is not drawn. */
   readonly drawn: CanvasDrawnItems;
@@ -94,9 +111,18 @@ export interface CanvasCommentView {
   /** The page of each item drawn on the canvas, by the item's id. */
   readonly notePages: ReadonlyMap<string, string>;
   /** A page's drawn items where they are now, someone else's drag included. */
-  readonly placedNotesOn: (page: string) => ReadonlyMap<string, PlacedNote>;
-  /** Shows a page and centers a pin of the canvas itself on it, once. */
-  readonly revealCanvasPin: (page: string, pin: StackedPin) => boolean;
+  readonly placedOn: (page: string) => PlacedCanvasItems;
+  /** Each drawn board by its path, where the canvas's layout has it. */
+  readonly placedBoards: ReadonlyMap<string, PlacedBoard>;
+  /**
+   * Shows a page and centers a pin of the canvas itself on it, once. `board` is
+   * the one the pin is on, if any.
+   */
+  readonly revealCanvasPin: (
+    page: string,
+    pin: StackedPin,
+    board: string | null,
+  ) => boolean;
   /** Deselects boards and notes; the editor owns those node flags. */
   readonly clearNodeSelection: () => void;
 }
@@ -114,6 +140,38 @@ export function boardPinsShown(
   if (view === null) return true;
   if (view.play) return view.commenting && view.playedBoard === path;
   return view.commenting || view.playedBoard !== path;
+}
+
+/**
+ * Whether the reader has that board in front of them. One of another page can
+ * stay loaded, and says nothing of being out of sight.
+ */
+export function isBoardOnShow(
+  { view }: CanvasFrameRegistry,
+  path: string,
+): boolean {
+  if (view === null) return true;
+  if (view.play) return view.playedBoard === path;
+  // An html artifact places no boards. On a canvas, one without a place is gone.
+  if (view.page === null) return true;
+  return view.placedBoards.get(path)?.page === view.page;
+}
+
+/**
+ * Whether an outline on that board's page is drawn here. A board being tried
+ * out draws none, nor do the others then: what is selected would take the
+ * Escape that stops it.
+ */
+export function boardOutlineShown(
+  registry: CanvasFrameRegistry,
+  path: string,
+): boolean {
+  const { view } = registry;
+  return (
+    registry.get(path).bridge !== null &&
+    isBoardOnShow(registry, path) &&
+    (view === null || view.playedBoard === null || view.commenting)
+  );
 }
 
 /** The mounted frame's immutable source identity and current DOM geometry. */
@@ -138,11 +196,7 @@ export class CanvasFrameRegistry {
   };
   readonly getAdoptedTexts = (): ReadonlyMap<string, string> =>
     this.adoptedTexts;
-  /**
-   * A board's text for looking elements up in: all who look in one text share
-   * one parse of it. Only the last text of each board in the view's order is
-   * kept here, so any other parse goes with whoever still holds it.
-   */
+  // Share the last parse per board and evict paths that leave the view order.
   parsedText(path: string, text: string): HtmlSource {
     const kept = this.parsedTexts.get(path);
     if (kept?.text === text) return kept;
@@ -160,7 +214,6 @@ export class CanvasFrameRegistry {
     this.reloads.set(path, reloads.add(reload));
     return () => reloads.delete(reload);
   }
-  /** Loads the board's page again from its file. */
   reload(path: string): void {
     this.reloads.get(path)?.forEach((reload) => reload());
   }

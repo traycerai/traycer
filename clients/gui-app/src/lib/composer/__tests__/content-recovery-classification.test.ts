@@ -42,7 +42,6 @@ function listDoc(
   };
 }
 
-/** A sub-list indents by DEPTH, never by the parent marker's width. */
 const NESTED_ORDERED_DOC: JsonContent = {
   type: "doc",
   content: [
@@ -637,12 +636,10 @@ const FENCE_UNDER_TWO_DIGIT_MARKER_DOC: JsonContent = {
 };
 
 /**
- * `-MlZl`: `serializeTable` escapes `\` then `|` and nothing else, so an
- * embedded hardBreak's newline goes out RAW inside the row. Whether that is
- * well-formed markdown is not the question - it is what the agent received,
- * and the recovery copy has to match it. Plain-text cells only: cell content
- * deliberately routes through this module for mentionFormat consistency, which
- * is documented design rather than drift.
+ * Match the agent's table rows. After escaping backslashes and pipes, the
+ * serializer escapes typed <br> and writes hard breaks as <br> to keep
+ * cells on one line.
+ * Use plain text here because recovery handles mention formatting itself.
  */
 const TABLE_WITH_HARD_BREAK_CELL_DOC: JsonContent = {
   type: "doc",
@@ -778,7 +775,7 @@ const HEADING_LEVELS_DOC: JsonContent = {
   ],
 };
 
-/** ...while a continuation paragraph indents by exactly that width. */
+/** Indent the continuation by the parent marker width plus its space. */
 const NESTED_MIXED_WITH_CONTINUATION_DOC: JsonContent = {
   type: "doc",
   content: [
@@ -811,14 +808,8 @@ const NESTED_MIXED_WITH_CONTINUATION_DOC: JsonContent = {
   ],
 };
 
-/**
- * `json-content-serializer` is the authoritative enumeration of the node kinds
- * that reach an agent, and `tiptap-json-content`'s projection is what the
- * recovery statement can actually carry. Every kind either enumeration names
- * has to be classified, or the notice can silently present a partial recovery
- * as a whole one - the defect that shipped three times running (attachments,
- * mentions, sourced quotes) before the classification existed.
- */
+// Classify every label in json-content-serializer and every node named by
+// composer-plain-text so partial recovery cannot be reported as complete.
 describe("content recovery classification", () => {
   it("classifies every label the serializer enumerates", () => {
     const source = readFileSync(
@@ -828,13 +819,8 @@ describe("content recovery classification", () => {
       ),
       "utf8",
     );
-    // Extracted from `case "..."` TOKENS, not from a brace-delimited slice.
-    // The boundary hunt this replaced keyed on `"\n  }"`, so a reformat could
-    // silently shrink the region and let an unclassified kind through - the
-    // guard must fail when a kind is ADDED, never when formatting moves.
-    // Node kinds and marks both appear as `case` labels here, and both need
-    // classifying, so scanning the whole file is the point rather than a
-    // limitation.
+    // Scan all case labels for both marks and nodes. Depending on brace
+    // indentation could silently exclude additions after reformatting.
     const enumerated = [...source.matchAll(/case "([^"]+)":/g)].map(
       (match) => match[1],
     );
@@ -966,10 +952,8 @@ describe("content recovery classification", () => {
     expect(report.size).toBe(0);
   });
 
-  // `-CbBS`: parity supersedes the round-5 retypeability call. The serializer
-  // puts these delimiters on the wire, so they are what the agent receives -
-  // and once the optimistic row is gone, nothing else records which span was
-  // marked. They stay non-losses, but by seam EMISSION now.
+  // Once the optimistic row is gone, only the serializer's delimiters
+  // identify which spans were marked. Emitting them avoids a loss.
   it("emits inline mark delimiters, matching the serializer", () => {
     const marked: JsonContent = {
       type: "doc",
@@ -993,14 +977,11 @@ describe("content recovery classification", () => {
     expect(recoveryTextFromContent(marked)).toBe(
       "Use **not** production, *ever* run `rm -rf` or ~~sudo~~",
     );
-    // Still non-losses - but now because the seam emits them.
     expect(classifyContentRecovery(marked).size).toBe(0);
   });
 
-  // `-CUdX`: `serializeDocument` joins TOP-LEVEL blocks with `\n\n`, but the
-  // shared projection joins every surviving node with a single `\n`. Without
-  // this the recovery copy makes a paragraph break look like a hard break, and
-  // the optimistic row that could have settled it is already gone.
+  // Match the serializer's blank line between blocks. A single newline
+  // would make a paragraph break look like a hard break.
   it("separates top-level blocks with a blank line, matching the serializer", () => {
     const text = recoveryTextFromContent({
       type: "doc",
@@ -1044,9 +1025,8 @@ describe("content recovery classification", () => {
     expect(text).toBe("steps:\n\n1. one\n2. two");
   });
 
-  // `-HVod`: both editor nodes allow an empty source and both serializers emit
-  // the labeled fence anyway. Treating empty as absent dropped the block, so an
-  // atom-only draft was reported as having no recoverable content at all.
+  // Both atom types allow empty sources. Dropping their labelled fences
+  // could leave an atom-only draft with no recoverable content.
   it("emits an empty atom block's fence, because its serializer does", () => {
     const text = recoveryTextFromContent({
       type: "doc",
@@ -1122,15 +1102,13 @@ describe("content recovery classification", () => {
       ],
     };
 
-    // Byte-identical to `jsonContentToMarkdown` on the same input, checked
-    // against the serializer rather than reasoned about.
     expect(recoveryTextFromContent(table)).toBe(
       "| env | url |\n| --- | --- |\n| prod | a.test |",
     );
     expect(classifyContentRecovery(table).get("table")).toBe(1);
   });
 
-  it("counts a link whose label hides its target", () => {
+  it("reports no loss for a link whose label hides its target", () => {
     const report = classifyContentRecovery({
       type: "doc",
       content: [
@@ -1153,7 +1131,7 @@ describe("content recovery classification", () => {
     expect(report.size).toBe(0);
   });
 
-  it("counts a link split across text nodes once", () => {
+  it("reports no loss for a link split across text nodes", () => {
     const href = "https://example.test/rb";
     const report = classifyContentRecovery({
       type: "doc",
@@ -1184,7 +1162,7 @@ describe("content recovery classification", () => {
     expect(report.size).toBe(0);
   });
 
-  it("counts two separated links to the same target separately", () => {
+  it("reports no loss for separate links to the same target", () => {
     const href = "https://example.test/rb";
     const report = classifyContentRecovery({
       type: "doc",
@@ -1234,11 +1212,8 @@ describe("content recovery classification", () => {
     expect(report.size).toBe(0);
   });
 
-  // `-BZH5`: the leading-only invariant the round-5 note leaned on is
-  // EXEMPTED for skills - `isLegalSlashChip` returns true for
-  // `kind === "skill"` at any position. A non-leading skill chip's `/name`
-  // does not round-trip, because the raw-text converter only rebuilds a
-  // LEADING one.
+  // Skills are legal anywhere, but the raw-text converter can only
+  // rebuild a leading slash command.
   it("counts a non-leading skill chip as a loss", () => {
     const report = classifyContentRecovery({
       type: "doc",
@@ -1341,13 +1316,8 @@ describe("content recovery classification", () => {
     expect(report.get("command")).toBe(1);
   });
 
-  // `-Jy8u` flipped this with the marker. The criterion is unchanged -
-  // CONVERTIBILITY - but the fact it reads changed: a bullet item now carries
-  // `- ` for parity with the serializer, so a chip in the first one recovers
-  // as `- /review` and the converter will not rebuild it. Kept as a stated
-  // expectation now that the block above holds the marker and the membership
-  // together generically: this one says out loud which way a bullet item goes,
-  // and a computed check cannot say that.
+  // Pin the outcome explicitly. The serializer's bullet prefix makes
+  // `- /review` ineligible for leading-command conversion.
   it("counts a leading skill chip in a bullet item as a loss", () => {
     const report = classifyContentRecovery({
       type: "doc",
@@ -1377,25 +1347,8 @@ describe("content recovery classification", () => {
     expect(report.get("command")).toBe(1);
   });
 
-  // `PKSL`, and the CLASS both drifts on this seam belong to. Whether a chip
-  // round-trips is settled by two implementations neither of which lives in
-  // `lostSlashChip`: what THIS module emits in front of the chip, and what the
-  // converter's parser accepts in front of a trigger. The classifier carried a
-  // hand-written mirror of each, and both drifted -
-  //
-  //  - the emission mirror, twice and QUIETLY: `bulletList` when bullets
-  //    started emitting `- `, `heading` when headings started emitting `#`.
-  //    Each shipped a chip reported SAFE that no paste path rebuilds.
-  //  - the parser mirror, by hard-selecting `children[0]`: an indent-only text
-  //    node became the "leading position", so `  /review` - which
-  //    `LEADING_SLASH_COMMAND_REGEX` rebuilds, spaces and all - was reported as
-  //    a chip to re-pick.
-  //
-  // So the expectation here is COMPUTED, not listed: project the shape with the
-  // real seam, ask the converter's real parser what it would rebuild from that
-  // text, and require the report to agree. A shape nobody thought to enumerate
-  // still gets the right answer, and a third emission change fails HERE instead
-  // of shipping.
+  // Use recoveryTextFromContent and parseLeadingSlashCommand directly.
+  // Mirroring either could miss new prefixes or legal leading whitespace.
   describe("a chip's classification agrees with the seam and the parser", () => {
     const CHIP: JsonContent = {
       type: "slashCommand",
@@ -1413,6 +1366,13 @@ describe("content recovery classification", () => {
       readonly label: string;
       readonly doc: JsonContent;
     }> = [
+      {
+        label: "a leading chip followed by punctuation",
+        doc: {
+          type: "doc",
+          content: [inParagraph(CHIP, { type: "text", text: ", please" })],
+        },
+      },
       {
         label: "a bare leading chip",
         doc: { type: "doc", content: [inParagraph(CHIP)] },
@@ -1527,12 +1487,8 @@ describe("content recovery classification", () => {
       ],
     };
 
-    // The CATEGORY, deliberately - not the `> ` prefix. What is lost is the
-    // quote-ness, and a test that asserted the prefix would pass just as well
-    // if the prefix were the only thing that ever came back.
+    // Quote structure is lost even though the text survives.
     expect(classifyContentRecovery(quoted).get("quotedBlock")).toBe(1);
-    // The founding invariant still holds: the quoted TEXT is inlined, so the
-    // send is stated with its content rather than merely reported lost.
     expect(recoveryTextFromContent(quoted)).toContain(
       "the part I am asking about",
     );
@@ -1588,9 +1544,7 @@ describe("content recovery classification", () => {
     expect(report.size).toBe(0);
   });
 
-  // `-B-Wc`: emission inherits `-4IH`'s adjacency rule. One link across a
-  // bold word arrives as three text nodes, so wrapping each independently
-  // recovered three separate links where the user wrote one.
+  // A bold word can split one link into three adjacent text nodes.
   it("emits a link split across text nodes as one link", () => {
     const href = "https://example.test/rb";
     const text = recoveryTextFromContent({
@@ -1619,11 +1573,7 @@ describe("content recovery classification", () => {
       ],
     });
 
-    // The inner `**` is `-CbBS`: this expectation used to read
-    // `[the bold runbook](...)`, which encoded the very mark-dropping the
-    // parity rule now forbids. `jsonContentToMarkdown` on this same input
-    // returns exactly the string below - checked against the serializer, not
-    // reasoned about.
+    // Preserve the serializer's bold delimiters inside the single link.
     expect(text).toBe("[the **bold** runbook](https://example.test/rb)");
   });
 
@@ -1651,7 +1601,6 @@ describe("content recovery classification", () => {
       ],
     });
 
-    // Same rule as counting: not adjacent, so genuinely two links.
     expect(text).toBe(
       "[see here](https://example.test/rb) and also [over here](https://example.test/rb)",
     );
@@ -1795,11 +1744,7 @@ describe("content recovery classification", () => {
     expect(text).toBe("```wireframe\n<section>hello</section>\n```");
   });
 
-  // The recovery text is quoted back verbatim for the user to copy. Trimming
-  // it strips meaningful leading indentation - a Python block comes back
-  // invalid, and they are told to resend something subtly not theirs.
-  // `-oRi`: the round-5 hoist only reached TOP-LEVEL lists. A list nested
-  // in a blockquote reached the projection untouched and joined as `foobar`.
+  // Preserve item boundaries even inside quotes to avoid joining words.
   it("keeps list boundaries for a list nested in a blockquote", () => {
     const text = recoveryTextFromContent({
       type: "doc",
@@ -1851,7 +1796,7 @@ describe("content recovery classification", () => {
       ],
     });
 
-    // Fenced now (`-6Ta`), and the indentation inside is byte-identical.
+    // Trimming the copied code could invalidate Python indentation.
     expect(text).toBe("```\n    if True:\n        pass\n```");
   });
 
@@ -1933,9 +1878,7 @@ describe("content recovery classification", () => {
     expect(text).toBe("1. parent\n   1. child");
   });
 
-  // `-BQcf`: an item whose nested list is followed by a continuation
-  // paragraph used to emit the prose FIRST and the sub-list after, so the
-  // trailing note jumped above the steps it was written to follow.
+  // A continuation must stay after the steps it describes.
   it("keeps an item's children in document order", () => {
     const text = recoveryTextFromContent({
       type: "doc",
@@ -1978,12 +1921,8 @@ describe("content recovery classification", () => {
     expect(text).toBe("1. step\n   - detail\n\n   after");
   });
 
-  // The parity claim, checked against the REAL serializer rather than against
-  // a string someone believed it produced. Every list shape this seam mirrors
-  // by hand - bullet marker, ordered marker, nested-list indent (by DEPTH),
-  // continuation indent (by marker width) - is one transcription error away
-  // from silent divergence, and the four expectations above were written from
-  // a reading of `serializeListItem`. This one asks it.
+  // Check against the serializer independently of literal expectations,
+  // including indentation under markers of different widths.
   it("matches jsonContentToMarkdown byte for byte on list shapes", () => {
     const shapes: ReadonlyArray<JsonContent> = [
       listDoc("bulletList", ["one", "two"]),
@@ -2092,9 +2031,7 @@ describe("content recovery classification", () => {
     );
   });
 
-  // `-Jy8u`: the serializer sends `- item`, so a recovery copy without the
-  // dash is not the markdown the agent received - and a nested bullet followed
-  // by a continuation paragraph came back as two identically-indented lines.
+  // The agent receives a dash distinguishing bullets from continuations.
   it("emits bullet markers, matching the serializer", () => {
     const text = recoveryTextFromContent({
       type: "doc",
@@ -2123,9 +2060,8 @@ describe("content recovery classification", () => {
     expect(text).toBe("- one\n- two");
   });
 
-  // `-AdAI`: content ending in a newline plus the join's own newline made
-  // a blank code line the user never wrote. The serializer strips exactly one
-  // terminal newline; match it byte for byte.
+  // Ordinary code blocks drop one trailing newline before joining the
+  // closing fence to avoid adding a blank line. Atom blocks preserve it.
   it("preserves an atom block's terminal newline, matching its serializer", () => {
     const text = recoveryTextFromContent({
       type: "doc",

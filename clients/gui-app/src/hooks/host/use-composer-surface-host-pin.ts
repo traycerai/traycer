@@ -3,6 +3,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import {
@@ -11,6 +12,7 @@ import {
   type SurfaceHostPin,
   type SurfacePinRule,
 } from "@/hooks/host/use-surface-host-pin";
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useNewTaskHost } from "@/hooks/host/use-new-bot-host";
 import type { NewBotHostPin } from "@/hooks/host/use-new-bot-host-pin";
 import {
@@ -37,22 +39,11 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 
 /**
- * The composer's surface key: window-scoped (M4).
- *
- * The composer is the one multi-instance surface whose instances must AGREE -
- * a window shows at most one placement composer at a time (the landing
- * composer, or the app-wide new-conversation modal opened over it), and they
- * all place new work on the same machine. Keying per component instance would
- * let the modal silently contradict the landing chip behind it.
+ * Share one placement key per window so the landing chip and conversation
+ * modal agree.
  *
  * In a browser there is no windows bridge, so the TAB is the window - and it
- * has to be identified, not assumed. This used to fold every browser
- * tab onto the literal key `"browser"`, and because the pin store persists to
- * localStorage (origin-wide, not per-tab) a pin chosen in one tab was hydrated
- * by the next one opened or reloaded. The composer is PLACEMENT, so that tab's
- * new epics and chats were created on a machine another tab had picked, for
- * life. The doc here said it folded "the whole browser tab onto one key"; it
- * folded every tab onto one key, which is the bug.
+ * needs its own key because localStorage spans tabs.
  *
  * There, `browserTabId()` is the shared claim protocol, not a `sessionStorage`
  * read - see its module for why the difference matters (a duplicated tab inherits
@@ -65,13 +56,8 @@ import {
  */
 export function useComposerSurfaceHostKey(): string {
   const bridgeWindowId = useWindowsBridge()?.windowId ?? null;
-  // SUBSCRIBED, not resolved once. The tab id is NOT stable for a tab's
-  // lifetime, which is what an earlier version of this comment claimed: when a
-  // tab is duplicated, the tab that observes the collision - the one already
-  // holding the id, i.e. the ORIGINAL - regenerates, asynchronously and off
-  // any render. Resolving it straight into the memo below left this key on the
-  // superseded id, so the original kept reading the pin its duplicate was also
-  // reading, until an unrelated render happened to move it.
+  // Subscribe because the original tab rotates its ID asynchronously when
+  // it detects a duplicate. A memo alone can keep reading the shared pin.
   //
   // Desktop is untouched: `readWindowId` short-circuits on the bridge, so a
   // desktop window still mints no tab identity and opens no claim channel.
@@ -81,29 +67,46 @@ export function useComposerSurfaceHostKey(): string {
   );
   const windowId = useSyncExternalStore(subscribeBrowserTabId, readWindowId);
   const surfaceKey = useMemo(() => composerSurfaceKey(windowId), [windowId]);
-  // THE PIN MOVES WITH THE KEY. Rotating the id without carrying the selection
-  // loses the placement of the tab that rotates - which is the ORIGINAL, the
-  // one that observed the collision - at the exact moment of a duplication it
-  // did not initiate. Clearing the source is the other half: the duplicate is
-  // now reading the old key, and a fresh tab inheriting a pin it never chose is
-  // the cross-tab bleed the per-tab identity exists to prevent.
-  //
-  // Idempotent by construction, which matters because a window can mount this
-  // hook twice (the landing composer and the new-conversation modal over it):
-  // the migration is a no-op once the source key is gone, and it refuses to
-  // overwrite a selection already made under the new identity.
+  // Try to move the original tab's pin on rotation so the duplicate does
+  // not inherit it. Multiple composers may try. Preserve an existing choice
+  // at the new key and ignore a missing source.
   const previousSurfaceKeyRef = useRef<string | null>(null);
   useEffect(() => {
     const previous = previousSurfaceKeyRef.current;
     previousSurfaceKeyRef.current = surfaceKey;
-    // First resolution is not a rotation - there is nothing to carry, and
-    // treating it as one would move a pin on every mount.
+    // Only a rotation has a previous key to migrate.
     if (previous === null || previous === surfaceKey) return;
     useSurfaceHostSelectionStore
       .getState()
       .migrateSelection(previous, surfaceKey);
   }, [surfaceKey]);
   return surfaceKey;
+}
+
+// Keep this draft on the computer it showed at the press through a fleet
+// reset. Another draft or an explicit choice still takes effect immediately.
+function useShownDraftHost(
+  draftId: string | null,
+  selection: string | null,
+  current: string | null,
+) {
+  const [last, setLast] = useState({
+    draftId,
+    hostId: current,
+    selection,
+  });
+  const moving = useMovingHost(last.hostId);
+  const hold =
+    moving !== null && last.draftId === draftId && last.selection === selection;
+  const resolvedHostId = hold ? last.hostId : current;
+  if (
+    !hold &&
+    (current !== last.hostId ||
+      draftId !== last.draftId ||
+      last.selection !== selection)
+  )
+    setLast({ draftId, hostId: current, selection });
+  return { resolvedHostId, hold };
 }
 
 /**
@@ -129,16 +132,22 @@ export function useLandingDraftHostPin(draftId: string | null): NewBotHostPin {
   const fleet = useSurfacePinFleet();
   const servedByCloud = useServedByCloud();
   const { honoredSelection } = pick;
-  const resolvedHostId = honoredSelection ?? answer.hostId;
+  const current = honoredSelection ?? answer.hostId;
+  const { resolvedHostId, hold } = useShownDraftHost(
+    draftId,
+    pick.selection,
+    current,
+  );
   return {
     ...pick,
     resolvedHostId,
     readResolvedHostId: () => readComposerHostIdSnapshot(draftId),
     followingHostId: answer.hostId,
     computerNeeded: resolvedHostId === null && servedByCloud,
-    resolvedFrom: honoredSelection !== null ? "pin" : answer.tier,
+    resolvedFrom: hold || honoredSelection !== null ? "pin" : answer.tier,
     answer,
     nothingCanTake:
+      !hold &&
       honoredSelection === null &&
       answer.none &&
       fleet.authorityAttached &&

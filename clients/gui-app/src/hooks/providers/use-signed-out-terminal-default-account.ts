@@ -61,7 +61,14 @@ export interface DeferredDefaultProfileInput {
   readonly catalogUpdatedAt: number;
 }
 
+export type DefaultAccountDecision =
+  | "waiting"
+  | "expiry"
+  | "account-positive"
+  | "other";
+
 export interface DeferredDefaultProfileResult {
+  readonly decision: DefaultAccountDecision;
   readonly profileId: string | null;
   readonly waiting: boolean;
 }
@@ -497,16 +504,14 @@ export function useDeferredDefaultProfileId(
       explicit: state.lastExplicitProfileByHarness[harnessId],
     })),
   );
+  const catalogSignedOut = newerCatalogReportsLocalSignOut(evidence, harnessId);
   const settling =
     needsDefault &&
     (providers === undefined ||
       (provider !== undefined &&
         defaultStillSettling({
           provider,
-          catalogSignedOut: newerCatalogReportsLocalSignOut(
-            evidence,
-            harnessId,
-          ),
+          catalogSignedOut,
           pin,
           resolved,
           local,
@@ -518,10 +523,39 @@ export function useDeferredDefaultProfileId(
     settling,
     expiration,
   );
+  const held = seedIsHeld(pin);
   return {
-    profileId: provider === undefined || seedIsHeld(pin) ? profileId : resolved,
+    profileId: provider === undefined || held ? profileId : resolved,
     waiting,
+    decision: accountDecision({
+      waiting,
+      expired: settling && requestId !== null && expiration[0] === requestId,
+      provider,
+      held,
+      resolved,
+      catalogSignedOut,
+    }),
   };
+}
+
+// A list can settle without confirming any login, for example on removal.
+function accountDecision(input: {
+  waiting: boolean;
+  expired: boolean;
+  provider: ProviderRow | undefined;
+  held: boolean;
+  resolved: string | null;
+  catalogSignedOut: boolean;
+}): DefaultAccountDecision {
+  if (input.waiting) return "waiting";
+  if (input.expired) return "expiry";
+  if (input.held || !input.provider) return "other";
+  if (
+    input.resolved !== null ||
+    (!input.catalogSignedOut && isProviderAmbientAuthenticated(input.provider))
+  )
+    return "account-positive";
+  return "other";
 }
 
 type AccountWaitExpiration = readonly [

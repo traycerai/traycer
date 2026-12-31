@@ -66,8 +66,8 @@ describe("Atlassian with bots in Jira", () => {
       await setupConnectorUser().click(count);
 
       await waitFor(() => expect(jiraAppReads()).toBe(6));
-      expect(within(row).getByText("Couldn't load your bots.")).toBeTruthy();
-      expect(within(row).getByRole("button", { name: "Retry" })).toBeTruthy();
+      within(row).getByText("Couldn't load your bots.");
+      within(row).getByRole("button", { name: "Retry" });
       expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
       expect(count.getAttribute("aria-expanded")).toBe("true");
 
@@ -76,9 +76,7 @@ describe("Atlassian with bots in Jira", () => {
         within(row).getByRole("button", { name: "Retry" }),
       );
 
-      expect(
-        await within(row).findByRole("button", { name: "Edit Reviewer" }),
-      ).toBeTruthy();
+      await within(row).findByRole("button", { name: "Edit Reviewer" });
       expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
       expect(count.getAttribute("aria-expanded")).toBe("true");
       if (usage !== undefined) {
@@ -88,9 +86,7 @@ describe("Atlassian with bots in Jira", () => {
         usage.resolve();
         await settled(page.harness);
         expect(within(row).getByRole("button", { name: "1 bot" })).toBe(count);
-        expect(
-          within(row).getByRole("button", { name: "Edit Reviewer" }),
-        ).toBeTruthy();
+        within(row).getByRole("button", { name: "Edit Reviewer" });
       }
     },
   );
@@ -122,7 +118,7 @@ describe("Atlassian with bots in Jira", () => {
     );
     const row = connectorNamed(ROW);
     expect(within(row).queryByRole("button", { name: "1 bot" })).toBeNull();
-    expect(within(row).getByText("Bot count unavailable")).toBeTruthy();
+    within(row).getByText("Bot count unavailable");
   });
 
   it("names the shared connection's bots beside those it only counts", async () => {
@@ -150,8 +146,8 @@ describe("Atlassian with bots in Jira", () => {
       await within(row).findByRole("button", { name: "4 bots" }),
     );
 
-    expect(within(row).getByText("Shared Jira bot")).toBeTruthy();
-    expect(within(row).getByText("3 more bots")).toBeTruthy();
+    within(row).getByText("Shared Jira bot");
+    within(row).getByText("3 more bots");
   });
 
   it("says the site and the number, with what Jira's menu holds", async () => {
@@ -177,6 +173,22 @@ describe("Atlassian with bots in Jira", () => {
     ]);
   });
 
+  it("says so once the tools are connected too", async () => {
+    await mountAtlassian({
+      row: {
+        jiraBots: { count: 2, siteUrls: [SITE] },
+        tools: "connected",
+        shared: "none",
+      },
+      world: worldWithBots([SITE, SITE]),
+      role: "editor",
+    });
+
+    expect(standingOf(connectorNamed(ROW))).toBe(
+      "Jira and tools connected · acme",
+    );
+  });
+
   it("counts the bots with their own name on the row's button", async () => {
     await mountAtlassian({
       row: {
@@ -191,7 +203,7 @@ describe("Atlassian with bots in Jira", () => {
 
     await user.click(await screen.findByRole("button", { name: "2 bots" }));
 
-    expect(screen.getByRole("button", { name: "Edit Triage" })).not.toBeNull();
+    screen.getByRole("button", { name: "Edit Triage" });
     await user.click(screen.getByRole("button", { name: "Edit Reviewer" }));
     // Its app is set up on Channels, not on Triggers.
     expect(useBotSettingsDialogStore.getState().target).toMatchObject({
@@ -246,9 +258,12 @@ describe("Atlassian with bots in Jira", () => {
     expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(3);
   });
 
-  it("leaves out a bot that isn't connected to Jira yet", async () => {
+  /** The second bot is on its way, beside the first in Jira. */
+  async function mountWithOneOnItsWay(canEdit: boolean) {
     const world = worldWithBots([SITE, SITE]);
-    world.move(world.bots[1].title, "install");
+    const [, waiting] = world.bots;
+    world.move(waiting.title, "install");
+    waiting.canEdit = canEdit;
     await mountAtlassian({
       row: {
         jiraBots: { count: 1, siteUrls: [SITE] },
@@ -258,12 +273,38 @@ describe("Atlassian with bots in Jira", () => {
       world,
       role: "editor",
     });
+    return waiting.title;
+  }
+
+  it("lists a bot on its way beside those in Jira and goes on with it", async () => {
+    const title = await mountWithOneOnItsWay(true);
+    const user = setupConnectorUser();
+    const row = connectorNamed(ROW);
+    expect(standingOf(row)).toBe("Jira connected · acme");
+
+    await user.click(await screen.findByRole("button", { name: "2 bots" }));
+
+    expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(1);
+    expect(within(row).getByText("Waiting for a Jira admin")).toBeTruthy();
+    await user.click(
+      within(row).getByRole("button", {
+        name: `Continue adding ${title} to Jira`,
+      }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: `Add ${title} to Jira` }),
+    ).toBeTruthy();
+  });
+
+  it("leaves out a bot on its way that the person can't change", async () => {
+    await mountWithOneOnItsWay(false);
 
     await setupConnectorUser().click(
       await screen.findByRole("button", { name: "1 bot" }),
     );
 
     expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(1);
+    expect(screen.queryByText("Waiting for a Jira admin")).toBeNull();
   });
 
   it("counts nothing while the bots in Jira are still being read", async () => {

@@ -59,9 +59,8 @@ function openSubagentCard(
   for (const message of messages) {
     const card = subagentCardPath([message], openId)?.at(-1);
     if (card === undefined) continue;
-    // A heard-from id off a `1.22` row may name a harness this build cannot
-    // continue a subagent on; `null` with `providerRecorded` is the "not
-    // offered" branch below, never a fall-through to the settings.
+    // A 1.22 row can name an unsupported provider. Keep it distinct from
+    // missing metadata so settings cannot offer an unsupported continuation.
     const meta = message.assistantMeta;
     return {
       card,
@@ -148,6 +147,8 @@ export function useSubagentContinueAsChat(
       ? owner.provider
       : (args.settings?.harnessId ?? null);
   // A value, not the card: it is a new object on every streamed token.
+  // Only the protocol id goes to the host. The scoped address belongs to this view.
+  const blockId = card?.id;
   const isStreaming = card?.isStreaming === true;
   // A workflow run rides a subagent card and is a fleet, not a conversation.
   const offered =
@@ -176,9 +177,9 @@ export function useSubagentContinueAsChat(
     [],
   );
   const run = useCallback((): void => {
-    if (openId === null) return;
+    if (openId === null || blockId === undefined) return;
     mutate(
-      { epicId, chatId, blockId: openId },
+      { epicId, chatId, blockId },
       {
         onSuccess: (response) => {
           // The hook words a refusal; the view stays open on one.
@@ -204,7 +205,7 @@ export function useSubagentContinueAsChat(
         },
       },
     );
-  }, [chatId, close, epicId, hostId, mutate, openId, viewTabId]);
+  }, [blockId, chatId, close, epicId, hostId, mutate, openId, viewTabId]);
   const isPending = requestPending || isStreaming;
   return useMemo(
     () => (offered ? { run, isPending } : null),

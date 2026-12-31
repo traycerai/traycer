@@ -19,10 +19,13 @@ import {
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { isAnyAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { EPIC_NODE_ICONS } from "@/lib/artifacts/node-display";
 import type {
+  EpicChatMentionEntry,
   MentionPreview,
   MentionSuggestionEntry,
   WorkspaceEntry,
@@ -30,13 +33,6 @@ import type {
 import { dirnameOfPath, mentionPathTree } from "@/lib/path";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 
-/**
- * Row-display mapping for @mention suggestion entries: the picker's
- * detail/description text, full preview payload, and icon, derived per
- * entry kind. Extracted out of `providers.tsx` (provider registration +
- * routing) to keep that file focused - `suggestionEntry` there is the only
- * caller.
- */
 export const MENU_ICON_CLASS = "size-4 shrink-0 text-muted-foreground";
 const NODE_ROW_ICON_CLASS = "size-4 shrink-0";
 
@@ -66,12 +62,8 @@ export function descriptionForSuggestion(
   if (entry.kind === "epic-chat" && entry.description === entry.epicTitle) {
     return "";
   }
-  // A browser tab carries no separate `description` field - the row's detail
-  // slot already shows the url (see `detailForSuggestion`), so the picker's
-  // description slot stays empty rather than repeating it. The one thing it
-  // does say is that a tab on another host attaches a snapshot, not a handle
-  // the agent can drive - naming the host, since that is
-  // the whole reason the row behaves differently.
+  // Detail already shows the URL. Name the host for snapshot-only tabs
+  // so users know the agent cannot drive them.
   if (entry.kind === "browser-tab") {
     return entry.contextOnly
       ? `Snapshot from ${hostNameFromLabel(entry.hostLabel, entry.hostId)}`
@@ -205,9 +197,7 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
         <TaskChatMark
           chat={{ chatId: entry.chatId, ownerUserId: null, hostId: null }}
           className={NODE_ROW_ICON_CLASS}
-          fallback={
-            <StaticEpicNodeIcon type="chat" className={NODE_ROW_ICON_CLASS} />
-          }
+          fallback={cloudChatMark(entry)}
         />
       );
     case "epic-terminal":
@@ -219,7 +209,25 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
   }
 }
 
-/** Icon for the **Workers** mention category: the mark a worker wears. */
+/** The mark of a chat the open task does not record, as the Bots tab draws it. */
+function cloudChatMark(entry: EpicChatMentionEntry): ReactElement {
+  switch (entry.cloudRole) {
+    case "bot":
+      return (
+        <BotMascot
+          chatId={entry.chatId}
+          appearance={null}
+          taskId={entry.epicId}
+          size="xs"
+        />
+      );
+    case "thread":
+      return <ThreadMark className={NODE_ROW_ICON_CLASS} />;
+    case null:
+      return <StaticEpicNodeIcon type="chat" className={NODE_ROW_ICON_CLASS} />;
+  }
+}
+
 export function workerCategoryIcon(): ReactElement {
   return <BotMessageSquare className={MENU_ICON_CLASS} aria-hidden />;
 }
@@ -229,17 +237,14 @@ export function botCategoryIcon(): ReactElement {
   return <Bot className={MENU_ICON_CLASS} aria-hidden />;
 }
 
-/** Icon for the **Hosts** mention category and its rows. */
 export function hostCategoryIcon(): ReactElement {
   return <Monitor className={MENU_ICON_CLASS} aria-hidden />;
 }
 
-/** Icon for the **Threads** mention category. */
 export function threadCategoryIcon(): ReactElement {
   return <ThreadGlyph className={MENU_ICON_CLASS} aria-hidden />;
 }
 
-/** Icon for the **Terminals** mention category and its rows. */
 export function terminalCategoryIcon(): ReactElement {
   const Icon: LucideIcon = EPIC_NODE_ICONS.terminal;
   return <Icon className={MENU_ICON_CLASS} aria-hidden />;

@@ -68,19 +68,11 @@ function createVisibleTarget(): HTMLButtonElement {
   return target;
 }
 
-/**
- * `waitFor` cannot drive vitest's fake timers (Testing Library only advances
- * jest's), so the fake-timer cases step the clock by hand. Three passes: the
- * first runs the timers, and the next two let React commit what those timers
- * queued - including the timers that commit itself schedules.
- */
+// waitFor cannot drive Vitest fake timers. Flush React work, advance once,
+// then flush work from that commit. Three advances would hide overruns.
 async function advance(ms: number): Promise<void> {
   for (let pass = 0; pass < 3; pass += 1)
     await act(async () => {
-      // Flush what is already queued, advance the requested span exactly once
-      // against the timers that flush armed, then flush what the span queued.
-      // Advancing on every pass would triple the span and let a transition
-      // that overran its budget still pass.
       await vi.advanceTimersByTimeAsync(pass === 1 ? ms : 0);
     });
 }

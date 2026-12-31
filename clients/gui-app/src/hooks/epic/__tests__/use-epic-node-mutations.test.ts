@@ -32,7 +32,6 @@ vi.mock("@tanstack/react-query", async (importOriginal) => ({
 
 vi.mock("@/lib/host/runtime", () => ({
   useHostClient: () => clients.ambient,
-  // The SPINE, a separate export.
   useHostRuntimeClient: () => clients.ambient,
 }));
 
@@ -485,7 +484,6 @@ describe("epic node mutations address the Epic session's host", () => {
     delete capturedClients["epic.createArtifact"];
     renderHook(() => useEpicCreateArtifact());
     expect(capturedClients["epic.createArtifact"]).toBe(clients.session);
-    expect(capturedClients["epic.createArtifact"]).not.toBe(clients.ambient);
   });
 
   it("routes migrated node mutations through the command-backed handle", async () => {
@@ -519,12 +517,8 @@ describe("epic node mutations address the Epic session's host", () => {
 });
 
 /**
- * The status and rename hooks' `mutate` wrappers
- * both do `void mutateAsync(v)` - `mutateAsync` toasts AND rethrows on a
- * refused write, so every refused status change / rename raises an
- * unhandled rejection nobody consumes. `useEpicDeleteArtifact`'s own `mutate`
- * (above) already attaches both a success and an error handler; these two do
- * not.
+ * A refused write toasts and rethrows. The fire-and-forget mutate
+ * wrapper must consume that rejection.
  *
  * Checked through Node's `process` event, not
  * `window.addEventListener("unhandledrejection")`: that listener does not
@@ -578,7 +572,6 @@ describe("mutate consumes the mutateAsync rejection instead of leaving it unhand
     expect(toast.error).toHaveBeenCalledWith("Couldn't update status.", {
       description: "write denied",
     });
-    // THE REDDENING ONE.
     expect(rejections).toEqual([]);
   });
 
@@ -614,16 +607,13 @@ describe("mutate consumes the mutateAsync rejection instead of leaving it unhand
     expect(toast.error).toHaveBeenCalledWith("Couldn't rename artifact.", {
       description: "write denied",
     });
-    // THE REDDENING ONE.
     expect(rejections).toEqual([]);
   });
 });
 
 /**
- * `isPending` on all three command-backed hooks matched ANY pending command of
- * that KIND, with no regard for which artifact it named - so one artifact's
- * in-flight status change disabled and spun EVERY status pill in the epic, and
- * an offline-retained command held every pill for as long as it was retained.
+ * Scope pending state to one artifact so an offline command cannot
+ * disable every status pill in the epic.
  *
  * Each hook now takes the artifact it speaks for. `null` means "this caller
  * speaks for no single artifact" - the sidebar's bulk-delete controller and
@@ -645,8 +635,6 @@ describe("isPending is scoped to the artifact the hook speaks for", () => {
     const forY = renderHook(() => useEpicUpdateArtifactStatus("artifact-y"));
 
     expect(forX.result.current.isPending).toBe(true);
-    // THE REDDENING ONE - `true` before the fix, since `isPending` matched any
-    // pending command of this KIND rather than this artifact's.
     expect(forY.result.current.isPending).toBe(false);
   });
 
@@ -739,7 +727,6 @@ describe("a refused artifact delete in a batch keeps its guidance", () => {
     refuse("E_HOST_STORAGE_FULL", "host storage is full");
     const first = await refusedDelete("artifact-1");
     const second = await refusedDelete("artifact-2");
-    // The in-batch hook raised nothing of its own.
     expect(toast.error).not.toHaveBeenCalled();
 
     toastFromOwnerHostBatchWriteFailures(

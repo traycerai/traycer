@@ -42,33 +42,18 @@ import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/ar
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { HtmlArtifactLinkContext } from "./html-artifact-link-context";
 
-/**
- * The entry document of an html or canvas artifact. A link to one names its
- * artifact, so it is spelled as a markdown link to that artifact would be: by
- * the folder's `index.md`, which the resolver reads as the folder itself.
- */
+// Map entry documents to index.md so markdown resolves the artifact folder.
 const ENTRY_DOCUMENT = /(^|\/)(?:index\.html|canvas\.json)$/u;
 
-/**
- * A separator the frame and the tree read differently. The frame's URL parser
- * reads a backslash as `/` on an https page (Android) and as part of a name on
- * a `traycer-artifact:` page, and reads `%5C` and `%2F` as part of a name; a
- * tree path is decoded once and split at both. So on Android `\x` is read from
- * the root by the frame and from the page's folder by the tree, and on every
- * page `..%2F..%2Fx` walks up in the tree and not in the frame.
- */
+// URL parsing treats backslashes as separators on Android https pages
+// and as name characters on traycer-artifact pages. Encoded slashes and
+// backslashes stay in URL segments. The tree decodes once and splits on
+// both, so the same href could name a different file or climb directories.
 const SEPARATOR_READ_OTHERWISE = /\\|%(?:2f|5c)/iu;
 
-/**
- * Whitespace the frame and the tree read differently. The frame's URL parser
- * drops a tab, LF or CR anywhere and a C0 control or space at either end, and
- * keeps all other whitespace; `classifyHref` trims the ends with
- * `String.prototype.trim` and keeps the rest. So `../si<TAB>bling/` is
- * `a/sibling` to the frame and missing in the tree, and `<NBSP>/x` is a name
- * in the page's folder to the frame and the rooted `/x` in the tree. A C0
- * control anywhere is refused, and so is whitespace other than an ASCII space
- * at either end; both drop ASCII spaces at the ends.
- */
+// URL parsing strips tabs, LF and CR anywhere and C0 controls and spaces
+// at the ends. Markdown trims broader whitespace but keeps interior tabs.
+// Reject C0 anywhere and non-space edge whitespace to prevent path changes.
 // eslint-disable-next-line no-control-regex -- the C0 controls the URL parser drops
 const WHITESPACE_READ_OTHERWISE = /[\x00-\x1f]|^\s*[^\S ]|[^\S ]\s*$/u;
 
@@ -83,13 +68,8 @@ const parseUrl = (href: string, base: string | URL | undefined): URL | null => {
   }
 };
 
-/**
- * A URL path on the page's site, read from the tree's root. The desktop's
- * site is shared by the artifact's mounts and spells the page's mount ahead
- * of the tree path (`/m/m1/research/index.html`); a path without it, as a
- * rooted href resolves there, is from the root already, as it is on a site
- * whose host names the mount.
- */
+// Desktop mounts of one artifact share an origin. Strip the page's exact mount
+// prefix when present. Otherwise the path starts at the tree root.
 const fromTreeRoot = (urlPath: string, pageUrl: string): string => {
   const mountPath = artifactMountPath(pageUrl);
   return mountPath !== "" &&
@@ -100,20 +80,10 @@ const fromTreeRoot = (urlPath: string, pageUrl: string): string => {
 };
 
 /**
- * The href a page's link is read by. One that names no origin is read as
- * written, `../` and all. One written out in full on the clicked page's own
- * origin is the rooted href it names: an artifact address carries the
- * artifact in its host and the tree path in its URL path
- * (`traycer-artifact://artifact-a1--m1/research/index.html`, on Android
- * `https://artifact-a1--m1.traycer-artifact.invalid/research/index.html`, on
- * the desktop `traycer-sandbox://artifact-a1/m/m1/research/index.html`), so
- * cutting `protocol//host` and the mount off the href leaves the path from
- * the tree root.
- * The cut is made only where the text begins with exactly the page's own
- * `protocol//host` (or `//host`), then `/`, `?`, `#` or nothing, which ends
- * the authority on every scheme, so the URL parser reads that same origin;
- * any other spelling of this origin, and any other origin, is `null`. The
- * href holds no backslash: the caller refused it.
+ * Keep relative hrefs as written, including ../. For an origin, require
+ * exactly the page's protocol//host or //host followed by /, ?, # or end
+ * of input. Reject other spellings. After removing the desktop mount,
+ * the remaining path starts at the tree root. The caller rejects backslashes.
  */
 function hrefFromTreeRoot(href: string, pageUrl: string): string | null {
   if (!NAMES_ORIGIN.test(href)) return href;
@@ -139,14 +109,8 @@ const decodeName = (segment: string): string | null => {
   }
 };
 
-/**
- * The path from the tree root the frame names for a link: its own URL parser
- * reads the href against the page's address, which spells the tree path in
- * its URL path one encoded name per segment, and each segment is decoded once,
- * as the tree reads a name. `null` for another origin, and for a segment that
- * does not decode or that decodes to a separator: the address never spells
- * either, and the artifact server refuses a URL that holds one.
- */
+// Require the frame's protocol and host. Decode each path segment once and
+// reject invalid encoding or a decoded separator.
 function framePathFor(link: SandboxArtifactLink): string | null {
   const page = parseUrl(link.pageUrl, undefined);
   const target = page === null ? null : parseUrl(link.href, page);
@@ -171,18 +135,10 @@ function framePathFor(link: SandboxArtifactLink): string | null {
 }
 
 /**
- * The place in the artifacts tree a page's link names: a path, and the folder
- * it is read from, or `null` for an href that names no place in this Epic's
- * tree. It is `null` for an href holding a separator or whitespace the frame
- * reads differently, and for one above the tree's root, which is decided from
- * the href as written because the URL parser stops `..` at the root.
- *
- * The last gate, for every route: the place the tree is about to look up must
- * be the place the frame names, or the link opens nothing. The path is read
- * from the href's text by markdown's classifier, which trims, splits off a
- * `:line` suffix and drops a query differently from the frame's URL parser, so
- * `/top ?x=1` (the frame's `/top%20`) or `/release:2026` would otherwise open
- * `top` or `release`.
+ * Check the authored path first because URL resolution clamps .. at root.
+ * Independently resolve the frame URL and require the same tree lookup.
+ * Markdown trimming, query handling and :line parsing could otherwise
+ * turn /top ?x=1 or /release:2026 into a link to top or release.
  */
 function treeLinkFor(
   link: SandboxArtifactLink,
@@ -215,15 +171,9 @@ function treeLinkFor(
   return { ...target, lookup };
 }
 
-/**
- * The place {@link treeLinkFor} reads from the href as written. A relative
- * href is read from the page's own folder in the tree. A rooted one
- * (`/research/`), or one written out in full on the page's own origin, is read
- * from the tree's root, as the frame's own URL space reads it, and names the
- * same place whichever folder the page is in. An href that names no file, or
- * that markdown would read as an artifact's path on disk
- * (`…/epics/<id>/artifacts/…`), is `null`.
- */
+// Resolve relative links from the page's folder and rooted or same-origin
+// absolute links from the tree root. Exclude nonfiles and paths recognized as
+// on-disk artifact locations.
 function authoredTreeLinkFor(link: SandboxArtifactLink): {
   readonly path: string;
   readonly folderChain: readonly string[];
@@ -253,23 +203,14 @@ function authoredTreeLinkFor(link: SandboxArtifactLink): {
   };
 }
 
-/**
- * Gives frames in an open task tab a way to open links within its artifact
- * tree. Indexed destinations follow the task session's serving peer.
- *
- * The wrapper is chosen by the retained session: another component here would
- * remount the frame, and reload its page, each time the index is withheld and
- * given back. A link still opens only through the active one.
- */
+// Choose the wrapper by retained session. Switching on index availability
+// would remount and reload the frame. Indexed links still require an active
+// session and use its serving peer.
 export function HtmlArtifactLinks(props: {
   readonly epicId: string;
   readonly viewTabId: string | null;
-  /**
-   * Where the page is held to be, so its relative links resolve against the
-   * folder its artifact is in now: a click on a relative link ends the first
-   * time the page doesn't hold it. A rooted link needs no placement. `null`
-   * where the page's place needs no check.
-   */
+  // A relative click expires when the page loses its placement. Rooted
+  // links are independent of placement. Pass null when no check is needed.
   readonly pagePlacement: PagePlacement | null;
   readonly children: ReactNode;
 }): ReactNode {
@@ -304,9 +245,8 @@ function TreeLinks(props: {
   readonly viewTabId: string;
   readonly children: ReactNode;
 }) {
-  // A page runs script of its own, so its links reach the artifacts tree and
-  // nothing else: no workspace file is raced, as a markdown link's would be,
-  // and a path above the tree's root names nothing.
+  // Pages can run scripts, so restrict links to the artifact tree. Never
+  // race workspace reads or follow a path above the root.
   const openTreePath = useArtifactTreeOnlyOpener({
     epicId: props.epicId,
     viewTabId: props.viewTabId,
@@ -330,12 +270,7 @@ function TreeLinks(props: {
   );
 }
 
-/**
- * The artifact a page's link names in the tree, and the placement its
- * lookup is held to: the page's own for a relative link, none for a rooted
- * one, which names the same place whichever folder the page is in. `null`
- * for a link that names no artifact in this Epic's tree.
- */
+// Only relative targets depend on the page's current folder.
 function indexedLinkTarget(
   link: SandboxArtifactLink,
   epicId: string,
@@ -459,7 +394,7 @@ function IndexedTreeLinks({
                 hostId: result.hostId,
               },
               { tabId: viewTabId },
-              "single",
+              "explicit",
               "direct_ui",
             ),
             "user",

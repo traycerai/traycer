@@ -166,11 +166,8 @@ vi.mock("../diagnostics", () => diagnosticsMock);
  * `createSentryRateLimitWindow()` instance, so core's own header parsing and
  * its per-data-category semantics decide every answer - a limit naming
  * `error` still does not limit a report, because `isRateLimited` says so and
- * not because a stub said so. Only the LIFETIME changes, from process-wide to
- * per test, and that is what lets these tests drive a window at all: the real
- * singleton has no reset hook, so the one pre-existing test that fed it a
- * limit had to sleep past a 5-second window to avoid stranding every later
- * test in the file. It no longer does.
+ * not because a stub said so. Use a fresh window per test because the
+ * process singleton has no reset hook.
  *
  * `observe`'s `nowMs` is the test's lever for expiry - observing at a
  * back-dated timestamp makes a window that is already closed when
@@ -640,12 +637,8 @@ beforeEach(async () => {
   );
   await writeFile(hostLogPath, `${LOG_HEADER} host log line\n`, "utf8");
   sentryMock.isInitialized.mockReturnValue(true);
-  // Default happy path: a real observed 2xx on OUR event, not the bare
-  // `flush` boolean. `resolveDeliveryOutcome` now requires an explicit 2xx
-  // to call anything "delivered" - the old code's null-outcome fallthrough
-  // to "delivered" is gone, so every test below that doesn't itself drive a
-  // different outcome needs a client whose `afterSendEvent` genuinely fires
-  // with a 200, or it would see `unconfirmed` instead.
+  // Delivery requires a 2xx for our event with its feedback item included.
+  // A successful flush alone leaves the result unconfirmed.
   defaultFakeClient = makeFakeSentryClient();
   sentryMock.getClient.mockReturnValue(defaultFakeClient);
   sentryMock.flush.mockImplementation(async () => {
@@ -752,15 +745,8 @@ describe("DesktopSupportService.submitReport - delivered", () => {
   });
 
   it("survives Sentry's real normalize() with no '[Object]' placeholder anywhere in contexts", async () => {
-    // Round 1 of this fix (flattening each appMetrics entry to scalar
-    // fields) passed a unit test asserting the helper's *return value*, but
-    // a live delivered event still showed four "[Object]" placeholders -
-    // Sentry normalizes the whole `contexts` object under one shared depth
-    // budget, and `processMetrics.appMetrics[i]` sat one level too deep for
-    // even a fully-flattened entry to survive it. This test runs the actual
-    // captured `contexts` through Sentry's own `normalize()` (not a mock, not
-    // this file's helper) at its real default depth (3, unset in this app's
-    // Sentry.init) - the only assertion that would have caught round 1's gap.
+    // Sentry shares the default depth of 3 across contexts. Nesting
+    // appMetrics under processMetrics would hide even flat entries.
     const { normalize } = await import("@sentry/core");
     await freezeAndSubmit(buildService(null));
 
@@ -1136,11 +1122,8 @@ describe("DesktopSupportService.submitReport - includeDiagnostics gate", () => {
     );
   });
 
-  // The scrubber runs over the whole `contexts` record, string leaves
-  // included, and redacts `secretName":"..."` as a secret assignment. This
-  // asserts what the section's contract says (a rotation's secret name
-  // reaches triage inside parseable JSON); it is red while the scrubber
-  // rewrites the JSON text itself.
+  // The scrubber also visits string leaves. Treating secretName as a
+  // secret assignment could corrupt the JSON or hide the name from triage.
   it("keeps the rotations JSON parseable and carrying the secret name", async () => {
     const service = buildService(null);
     await service.freezeEvidence(KEY, null);
@@ -1337,9 +1320,7 @@ describe("DesktopSupportService.submitReport - unconfirmed", () => {
 
     const result = await freezeAndSubmit(buildService(null));
 
-    // The pre-fix code discarded the flush result and returned null, which
-    // was indistinguishable from a definite failure - a false "failed" tells
-    // users a report failed that may in fact have arrived.
+    // A timed-out flush can still deliver the report.
     expect(result.status).toBe("unconfirmed");
     expect(result.status === "unconfirmed" && result.reportId).toMatch(
       /^rpt_[0-9a-f]{32}$/,
@@ -1356,12 +1337,8 @@ describe("DesktopSupportService.submitReport - unconfirmed", () => {
 });
 
 describe("DesktopSupportService.submitReport - Sentry send outcome (afterSendEvent)", () => {
-  // E2E Round 3 F1: `flush` draining the queue was read as "delivered" even
-  // when Sentry's store definitively rejected the event (HTTP 500, or the
-  // connection destroyed after receiving the body) - draining only means the
-  // envelope reached the transport, not that the store accepted it. These
-  // tests drive the real per-event outcome mechanism (`afterSendEvent`)
-  // instead of trusting `flush`'s boolean alone.
+  // Draining the queue cannot prove acceptance. Observe afterSendEvent
+  // for the report itself.
   let fakeClient: FakeSentryClient;
 
   beforeEach(() => {
@@ -1683,8 +1660,6 @@ describe("DesktopSupportService.submitReport - Sentry send outcome (afterSendEve
 
     const result = await freezeAndSubmit(buildService(null));
 
-    // The live gap this closes: a 500 previously still came back "Sent
-    // privately" with a report id that existed nowhere.
     expect(result).toEqual({ status: "failed", reason: "error" });
   });
 
@@ -1782,9 +1757,7 @@ describe("DesktopSupportService.submitReport - Sentry send outcome (afterSendEve
       reason: "rate-limited",
       retryAfterSeconds: 60,
     });
-    // The half that made this a P2 rather than a copy bug: a filed-report
-    // ledger entry for a report Sentry never received inflates every later
-    // router count and fixed-in query.
+    // Filing an undelivered report inflates router counts and fixed-in queries.
     expect(reportLedgerMock.recordFiledReport).not.toHaveBeenCalled();
   });
 
@@ -1828,15 +1801,10 @@ describe("DesktopSupportService.submitReport - Sentry send outcome (afterSendEve
   });
 
   it("a 2xx whose OWN response opens the feedback window is still delivered - the limit did not exist when our item was sent", async () => {
-    // Not in the review's list, and the reason the gate reads a pre-send
-    // SNAPSHOT rather than the live window. Sentry's usual way of opening a
-    // window is the very response that accepted the event, and
-    // `crash-reporter.ts`'s observer is registered at `init` while
-    // `support.ts` subscribes per submit - `Client.on` keeps hooks in a `Set`
-    // that `emit` walks in insertion order, so the observer has already
-    // folded this response's headers in before our hook runs. A live read
-    // here would call a report that LANDED rate-limited and send the user
-    // back to retry it.
+    // Sentry runs hooks in registration order. The crash reporter subscribes
+    // at init, before the per-submit hook, so the live window may already
+    // include a limit from the accepting response. Use inclusion evidence
+    // from the transport filter to avoid suggesting a duplicate retry.
     mockFlushWithSendOutcome({
       statusCode: 200,
       headers: responseHeaders({
@@ -1918,11 +1886,7 @@ describe("DesktopSupportService.submitReport - Sentry send outcome (afterSendEve
   });
 
   it("two different event ids where only one is actually queued answer queued and unconfirmed respectively", async () => {
-    // Deviation from the sub-plan's wrapper design, noted in the brief: this
-    // is exact attribution off the envelope's own `event_id`, not a
-    // set-difference over a wrapped `push` - so the case that matters is two
-    // DIFFERENT events where only one is actually in the queue, not a
-    // concurrent-push race.
+    // Attribute queue entries by the envelope's event_id.
     const queuedService = buildService(null);
     const queuedDraft = await queuedService.freezeEvidence(KEY, null);
     const queuedEventId = queuedDraft.reportId.slice("rpt_".length);
@@ -2620,8 +2584,7 @@ describe("DesktopSupportService.buildPublicDraft", () => {
     );
     expect(draft.fields.version).toBe("1.1.9");
     expect(draft.fields.component).toBe("Desktop app");
-    // No steps-to-reproduce field exists anymore - repro is always the
-    // reportId-pointing placeholder, never user-typed text.
+    // Point repro at the private report without exposing user text.
     expect(draft.fields.repro).toBe(
       `Not captured step-by-step - see the private support report ${reportId}.`,
     );
@@ -2987,8 +2950,7 @@ describe("DesktopSupportService.saveDiagnosticBundle", () => {
   });
 
   it("deliberately omits form.images from the diagnostic bundle JSON", async () => {
-    // Screenshots are reviewed in-dialog and are not base64-inlined into the
-    // local JSON bundle (ticket 08 design). Assert absence, not presence.
+    // The dialog previews screenshots without embedding them in local JSON.
     const service = buildService(null);
     await service.freezeEvidence(KEY, null);
     const { path } = await service.saveDiagnosticBundle(
@@ -3030,22 +2992,29 @@ describe("DesktopSupportService.saveDiagnosticBundle", () => {
     expect(existsSync(second.path)).toBe(true);
   });
 
-  it("erases a bundle a previous run left behind, not just this run's", async () => {
+  it("erases an old bundle but keeps a file with the same prefix", async ({
+    onTestFinished,
+  }) => {
     // The bound has to survive a relaunch: an in-memory "last directory"
     // field only ever cleans up within one process lifetime, so every restart
     // orphaned another bundle in `/tmp` forever.
     const orphan = await mkdtemp(join(tmpdir(), "traycer-diagnostic-bundle-"));
+    const notes = `${orphan}-notes.txt`;
+    onTestFinished(() => rm(notes, { force: true }));
+    await writeFile(notes, "notes");
     await writeFile(join(orphan, "report.json"), "{}", "utf8");
     // Aged past the retention window, which is what makes it an ORPHAN rather
     // than a bundle the user is still holding on to.
     const stale = new Date(Date.now() - 25 * 60 * 60_000);
     utimesSync(orphan, stale, stale);
+    utimesSync(notes, stale, stale);
 
     const service = buildService(null);
     await service.freezeEvidence(KEY, null);
     const saved = await service.saveDiagnosticBundle(FORM, KEY);
 
     expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(notes)).toBe(true);
     expect(existsSync(saved.path)).toBe(true);
   });
 

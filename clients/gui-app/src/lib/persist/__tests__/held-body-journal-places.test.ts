@@ -118,6 +118,61 @@ async function placesInWords(): Promise<string[][]> {
 }
 
 describe("the device's notes of where a kept edit is placed", () => {
+  it("recovers an edit when the task closes before a refused lock becomes available", async () => {
+    if (!device.locks) throw new Error("no locks installed");
+    const cut = typedIn("first", 1);
+    const allow = device.locks.refuseRequests();
+    try {
+      heldBodyJournal.hold(ACCOUNT, "epic", cut);
+      await heldBodyJournal.flush();
+      heldBodyJournal.abandonCut(cut);
+      heldBodyJournal.closeTask(ACCOUNT, "epic", false);
+    } finally {
+      allow();
+    }
+    const [reopened] = await heldBodyJournal.take(ACCOUNT, "epic");
+    expect(reopened).toBeDefined();
+    expect(reopened.edits[0].update).toEqual(cut.readHeld?.()?.update);
+  });
+
+  it("reports a refused writer lock and recovers the original placement and both edits after reload", async () => {
+    if (!device.locks) throw new Error("no locks installed");
+    const cut = typedIn("first", 1);
+    const place = { docGuid: "first", as: new Uint8Array([8, 2]) };
+    const allow = device.locks.refuseRequests();
+    heldBodyJournal.hold(ACCOUNT, "epic", cut);
+    const notes = heldBodyJournal.placements(cut);
+    notes.add(place);
+    const receipt = notes.check?.(place);
+    try {
+      await receipt?.written;
+      await heldBodyJournal.flush();
+      expect(heldBodyJournal.isStored(cut)).toBe(false);
+      expect.soft(heldBodyJournal.isWriteFailed(cut)).toBe(true);
+      expect(receipt?.current()).toBe(false);
+    } finally {
+      allow();
+    }
+
+    const later = typedIn("first", 2);
+    heldBodyJournal.hold(ACCOUNT, "epic", later);
+    await heldBodyJournal.flush();
+    expect.soft(heldBodyJournal.isStored(cut)).toBe(true);
+    expect.soft(heldBodyJournal.isStored(later)).toBe(true);
+    expect.soft(receipt?.current()).toBe(true);
+    heldBodyJournal.closeTask(ACCOUNT, "epic", false);
+    expect(receipt?.current()).toBe(false);
+
+    device.locks.releaseAll();
+    nextFakeWebLocksClient();
+    heldBodyJournal = await startJournal();
+    const [claimed] = await heldBodyJournal.take(ACCOUNT, "epic");
+    expect(claimed.edits.map((edit) => edit.update)).toEqual([
+      cut.readHeld?.()?.update,
+      later.readHeld?.()?.update,
+    ]);
+  });
+
   it("waits for the exact translation in the original document and checks the claim again", async () => {
     const { notes } = await keepOneEdit();
     const place = { docGuid: "first", as: new Uint8Array([3, 7]) };
@@ -332,7 +387,6 @@ async function keepTwoEdits(): Promise<
   return [first, second];
 }
 
-/** How many edits the journal gives back to an editor. */
 async function givenBack(): Promise<number> {
   const taken = await heldBodyJournal.take(ACCOUNT, "epic");
   return taken.reduce((count, { edits }) => count + edits.length, 0);
@@ -371,7 +425,6 @@ describe("an edit left behind in a record it shares with one that arrived", () =
         Array.from({ length: told }, () => [ACCOUNT, "epic"]),
       );
       expect(await givenBack()).toBe(1);
-      // It is out once: a second reader gets nothing.
       expect(await givenBack()).toBe(0);
     },
   );

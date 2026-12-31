@@ -32,9 +32,7 @@ describe("session-created-epics", () => {
     vi.useFakeTimers();
     markEpicCreatedThisSession("epic-1", "host-a");
 
-    // Just past the TTL boundary (`> TTL`, not `>=`), so this proves the seed
-    // is actually gone rather than landing on an off-by-one that happens to
-    // still read as expired.
+    // The host seed and create-race grace include the exact two-minute mark.
     vi.advanceTimersByTime(2 * 60 * 1000 + 1);
 
     expect(sessionCreatedEpicHostId("epic-1")).toBeNull();
@@ -79,10 +77,6 @@ describe("session-created-epics", () => {
 
     expect(wasEpicCreatedRecentlyThisSession("epic-1")).toBe(true);
 
-    // Just short of the TTL boundary (`< TTL`, not `<=`), mirroring the
-    // `sessionCreatedEpicHostId` "does not expire short of the TTL" test
-    // above - this is the create-race grace's own window, read through its
-    // own accessor.
     vi.advanceTimersByTime(2 * 60 * 1000 - 1);
 
     expect(wasEpicCreatedRecentlyThisSession("epic-1")).toBe(true);
@@ -92,7 +86,6 @@ describe("session-created-epics", () => {
     vi.useFakeTimers();
     markEpicCreatedThisSession("epic-1", "host-a");
 
-    // Just past the TTL boundary (`> TTL`, not `>=`).
     vi.advanceTimersByTime(2 * 60 * 1000 + 1);
 
     expect(wasEpicCreatedRecentlyThisSession("epic-1")).toBe(false);

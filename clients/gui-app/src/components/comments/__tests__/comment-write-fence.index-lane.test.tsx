@@ -28,6 +28,7 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
+import { showTiles } from "@/lib/comments/__tests__/comment-tile-test-support";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { artifactIndexLaneServed } from "@/lib/registries/artifact-index-seam";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
@@ -35,7 +36,10 @@ import {
   __getOpenEpicRegistryForTests,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
-import { setTestArtifactIndexLane } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import {
+  setTestArtifactIndexLane,
+  setTestEpicSessionHostClientResolver,
+} from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
@@ -156,6 +160,7 @@ beforeEach(() => {
       [],
     );
   host = createCommentHost();
+  host.threads = laneThreads;
   mocks.client = host.client;
   mocks.openTile.mockClear();
   toasts = [];
@@ -180,6 +185,12 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+/** The task's session, on the computer that the panel writes through. */
+function openRig(lane: boolean): void {
+  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane });
+  setTestEpicSessionHostClientResolver(() => host.client);
+}
+
 function WhenTaskOpen(props: { readonly children: ReactNode }): ReactNode {
   return useMaybeOpenEpicHandle() === null ? null : props.children;
 }
@@ -193,6 +204,8 @@ function tree(panel: boolean) {
           <EpicViewTabContext value={TAB_ID}>
             <CommentSidebarPanel
               epicId={EPIC_ID}
+              viewTabId={TAB_ID}
+              tileInstanceId="tile-front"
               activeArtifactId="doc"
               activeArtifactType="ticket"
             />
@@ -214,7 +227,7 @@ async function expandThread() {
 
 /** The panel on a paged task's ticket, its thread open and writes allowed. */
 async function openThread() {
-  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+  openRig(true);
   rig.lane.upsert([entryOf("doc", { kind: "ticket", title: "Design doc" })]);
   const view = render(tree(true), { wrapper: rig.Wrapper });
   await screen.findByTestId("task-open");
@@ -225,7 +238,7 @@ async function openThread() {
 
 /** The panel on a task that lists all its artifacts, current or held. */
 async function openWholeList(held: boolean) {
-  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: false });
+  openRig(false);
   // The app's own rule for which tasks the lane serves: a held whole list
   // names no record mode, so what it reads through is not known.
   setTestArtifactIndexLane({
@@ -269,7 +282,7 @@ async function openWholeList(held: boolean) {
 
 /** The panel on a task that lists all its artifacts, over its real lanes. */
 async function openRealWholeList(): Promise<LaneSessionDriver> {
-  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: false });
+  openRig(false);
   const previous = getEpicRuntimeWorkerFactoryOverride();
   restoreWorker = () => __setEpicRuntimeWorkerFactoryForTests(previous);
   const tasks: LaneSessionDriver[] = [];
@@ -799,16 +812,23 @@ describe("the comments panel while the task's index is held", () => {
     },
   );
 
-  it("opens a thread's anchor during a hold, sending nothing and opening no tile", async () => {
+  it("opens a thread's anchor during a hold in the panel's tile, sending nothing and opening no tile", async () => {
     await openThread();
-    const reveal = vi.fn(() => true);
-    const stop = registerCommentEditor({
-      epicId: EPIC_ID,
-      artifactId: "doc",
-      tileId: "tile-doc",
-      isActive: true,
-      reveal,
-    });
+    showTiles(TAB_ID, ["tile-behind", "tile-front"], "tile-front");
+    const surface = (tileInstanceId: string) => {
+      const reveal = vi.fn(() => true);
+      const stop = registerCommentEditor({
+        epicId: EPIC_ID,
+        artifactId: "doc",
+        tileInstanceId,
+        isActive: true,
+        isOnScreen: true,
+        reveal,
+      });
+      return { reveal, stop };
+    };
+    const behind = surface("tile-behind");
+    const front = surface("tile-front");
     const header = screen.getByText(QUOTED).closest("button");
     if (header === null) throw new Error("no thread header");
     holdAndRender();
@@ -818,10 +838,12 @@ describe("the comments panel while the task's index is held", () => {
     fireEvent.click(header);
     await settle();
 
-    expect(reveal).toHaveBeenCalled();
+    expect(front.reveal).toHaveBeenCalledExactlyOnceWith(THREAD_ID);
+    expect(behind.reveal).not.toHaveBeenCalled();
     expect(sent()).toEqual([]);
     expect(mocks.openTile).not.toHaveBeenCalled();
-    stop();
+    behind.stop();
+    front.stop();
   });
 
   describe.each([false, true])("on a whole list, held: %s", (held) => {

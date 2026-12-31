@@ -347,8 +347,9 @@ function BotSettingsDialog(props: {
   );
   const unavailable = useEpicStore(chatRecordsKnown);
   const unavailableBot =
-    props.botOwnerKey !== undefined &&
-    (chat === null ? unavailable : props.botOwnerKey !== chat.userId);
+    chat === null
+      ? unavailable
+      : props.botOwnerKey !== undefined && props.botOwnerKey !== chat.userId;
   const { epicId, botChatId, opening } = props;
   useEffect(() => {
     if (unavailableBot) closeSettingsOf(epicId, botChatId, opening);
@@ -1677,7 +1678,6 @@ function useWindowClosing(input: {
   };
 }
 
-/** The window's tab. */
 function useWindowTab(
   initialTab: string | null,
   opening: () => "profile" | "channels" | null,
@@ -1788,26 +1788,30 @@ function useProfileSave(input: {
       });
     }
     const target = { epicId, chatId: chat.id, hostId };
-    if (writesLook) {
+    if (writesLook || changed.mascot) {
       writes.push({
         field: MASCOT_FIELD,
-        write: () =>
-          setAppearance
+        write: () => {
+          if (!writesLook) return Promise.resolve(false);
+          return setAppearance
             .mutateAsync({ ...target, appearance: sent.mascot })
-            .then((answer) => answer.updated),
+            .then((answer) => answer.updated);
+        },
       });
     }
-    if (canWriteOwn && describes && changed.description) {
+    if (changed.description) {
       const { description } = sent;
       writes.push({
         field: DESCRIPTION_FIELD,
-        write: () =>
-          setDescription
+        write: () => {
+          if (!canWriteOwn || !describes) return Promise.resolve(false);
+          return setDescription
             .mutateAsync({
               ...target,
               description: description.length === 0 ? null : description,
             })
-            .then((answer) => answer.updated),
+            .then((answer) => answer.updated);
+        },
       });
     }
     const { isPrivate } = sent;
@@ -2459,7 +2463,6 @@ function DescriptionField(props: {
   );
 }
 
-/** The length from which the description field shows its count. */
 const DESCRIPTION_COUNT_FROM = 400;
 
 /** What the last write did not land, on the tab it was made on. */
@@ -2527,7 +2530,6 @@ function closeSettingsOf(
   if (settingsOpen(taskId, botChatId, opening)) closeBotSettings();
 }
 
-/** The rename's entry among a Save's fields. */
 const NAME_FIELD = "Name";
 const MASCOT_FIELD = "Mascot";
 const DESCRIPTION_FIELD = "Description";

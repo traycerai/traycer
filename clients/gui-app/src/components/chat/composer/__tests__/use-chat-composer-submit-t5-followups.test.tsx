@@ -1,29 +1,10 @@
 /**
- * Follow-ups (three P1/P2 findings in `use-chat-composer-submit.ts`, all
- * introduced by the PREVIOUS round's own fixes):
- *
- * R3 - the `/btw` re-inline used to run as a DETACHED submit phase, after the
- * prepared-draft commit: `reinlineRefusedSendContent(...).then(...)` froze the
- * document, left `annotationPreparationPending` false during the wait, and
- * then cleared the LIVE editor - so text typed during that read was sent to
- * nobody and wiped. The fix moves the decision PRE-FLIGHT: `sideChatPreflight`
- * converts the editor document the same way the commit does, and when it reads
- * as a side chat, every hash-only node joins the ordinary required set and is
- * resolved by the existing preparation loop. A hash surviving to the commit
- * means the user typed `/btw` DURING preparation - that case abandons (no
- * send, no clear) rather than forwarding a bare hash into a create.
- *
- * R4 - cancelling the steer-conflict dialog did not cancel its continuation:
- * `live !== staged` guarded only the state UPDATER, so `restartStagedConflict`
- * ran unconditionally and a cancelled/superseded dialog still sent the old
- * prompt and cleared a replacement draft. The fix gates the dispatch itself on
- * `conflictStagedRef` (read OUTSIDE any state updater), re-checks the submit
- * intent, and makes `conflictInliningFlight` single-owner.
- *
- * R5 - the capability getter could trail the store if it were captured as a
- * ref refreshed in an effect (the last committed EFFECT, not the store). The
- * fix is a GETTER argument bound directly to the session store
- * (`getDraftBlobBridgeSupported`), read live at every decision.
+ * Resolve /btw images during preparation. If a late command leaves a bare hash,
+ * abandon the send without clearing edits.
+ * Check staged ownership and submit intent before restarting a conflict. Only
+ * one continuation may inline at a time.
+ * Read bridge support directly from the store at each decision. Effects can
+ * lag.
  */
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import "../../../../../__tests__/test-browser-apis";
@@ -233,6 +214,7 @@ function mutableFakeEditor(initial: JsonContent): {
       insertMentionAttachment: () => false,
       beginPathInsertion: () => null,
       removeImageAttachmentById: () => undefined,
+      changeAttachments: () => undefined,
       rewriteImageAttachmentHashById: () => false,
       insertDictatedText: () => undefined,
       insertPlainText: () => undefined,
@@ -591,23 +573,10 @@ describe("R4 (3, drive-red): cancelling the steer dialog cancels its re-inline c
           release = () => resolve(new Uint8Array([1, 2, 3, 4]));
         }),
     );
-    // MEMO-CONFIRMED, not inherited, and the distinction is load-bearing
-    // since RR4. The conflict has to be staged with the hash bare (so
-    // `onRestart` has a re-inline to cancel), AND that hash has to become
-    // ineligible when the capability drops. An INHERITED host-held hash never
-    // becomes ineligible - it is already an epic attachment, so re-inlining it
-    // would put megabytes back on a wire that has carried a 64-character hash
-    // since message editing existed. `onRestart` now asks
-    // `submitHostHeldImageHashes` the whole eligibility question rather than
-    // just the capability boolean, so an inherited hash correctly skips the
-    // read entirely and this test would have nothing to cancel.
+    // Stage a memo-confirmed hash while the bridge is available, then drop
+    // support to force a cancellable re-inline. Inherited hashes remain
+    // eligible as existing attachments and skip that read.
     const confirmedHash = await seedConfirmedHash();
-    // Capability TRUE while the conflict is staged, so the confirmed hash is
-    // eligible and the dialog holds it BARE; then false before the confirm, so
-    // it becomes ineligible and `onRestart` has a re-inline to cancel. That
-    // sequence is the RR4 scenario itself - the earlier fixture used a
-    // permanently-false flag with an inherited hash, which no longer enters
-    // the branch at all now that eligibility is asked as a whole question.
     let bridgeSupported = true;
     const editor = mutableFakeEditor(
       docWith(paragraph("hello"), hashOnlyImageNode(confirmedHash)),
@@ -655,60 +624,12 @@ describe("R4 (3, drive-red): cancelling the steer dialog cancels its re-inline c
 describe("R4 (4): repeated confirmation is single-flighted", () => {
   it("starts exactly one read and sends exactly once", async () => {
     const taskId = "chat-r4-4-double-confirm";
-    let release: (() => void) | null = null;
-    resolveMocks.resolveDraftImageBytes.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          release = () => resolve(new Uint8Array([1, 2, 3, 4]));
-        }),
-    );
-    setHostHeldImageHashes(taskId, null, [HASH_A]);
-    const editor = mutableFakeEditor(
-      docWith(paragraph("hello"), hashOnlyImageNode(HASH_A)),
-    );
-    const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
-    const { result } = mountSteerConflict({
-      taskId,
-      editor: editor.handle,
-      onSubmitMessage: submit,
-    });
-
-    openSteerConflict(result);
-
-    act(() => {
-      result.current.steerConflict.onRestart();
-      result.current.steerConflict.onRestart();
-    });
-    expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      release?.();
-      await Promise.resolve();
-    });
-    await waitFor(() => {
-      expect(submit).toHaveBeenCalledTimes(1);
-    });
-    expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("R4 (5): the submit intent is re-checked after the read", () => {
-  it("abandons the send when the document is REPLACED (resetEpoch bump) while the read is outstanding", async () => {
-    const taskId = "chat-r4-5-intent-bump";
-    let release: (() => void) | null = null;
-    resolveMocks.resolveDraftImageBytes.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          release = () => resolve(new Uint8Array([1, 2, 3, 4]));
-        }),
-    );
-    // Same memo-confirmed + capability-drop shape as R4 (3): an inherited
-    // host-held hash never becomes ineligible, so it would not enter the
-    // re-inline branch this test needs to interrupt.
-    const confirmedHash = await seedConfirmedHash();
+    const read = Promise.withResolvers<Uint8Array>();
+    const hash = await seedConfirmedHash();
+    resolveMocks.resolveDraftImageBytes.mockReturnValue(read.promise);
     let bridgeSupported = true;
     const editor = mutableFakeEditor(
-      docWith(paragraph("hello"), hashOnlyImageNode(confirmedHash)),
+      docWith(paragraph("hello"), hashOnlyImageNode(hash)),
     );
     const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
     const { result } = mountSteerConflict({
@@ -719,32 +640,73 @@ describe("R4 (5): the submit intent is re-checked after the read", () => {
     });
 
     openSteerConflict(result);
-
     bridgeSupported = false;
     act(() => {
       result.current.steerConflict.onRestart();
+      result.current.steerConflict.onRestart();
     });
-    // A document REPLACEMENT (not a keystroke) bumps `resetEpoch` - the same
-    // distinction F1's queue-edit-intent suite exercises for the ordinary
-    // submit path.
-    act(() => {
-      useComposerDraftStore
-        .getState()
-        .replaceDraft(
-          epic1Chat(taskId),
-          docWithText("unrelated replacement"),
-          null,
-        );
-    });
+    expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalledTimes(1);
+    expect(submit).not.toHaveBeenCalled();
 
     await act(async () => {
-      release?.();
-      await Promise.resolve();
+      read.resolve(new Uint8Array([1, 2, 3, 4]));
+      await read.promise;
     });
-
-    expect(submit).not.toHaveBeenCalled();
-    expect(editor.clearCount).toBe(0);
+    await waitFor(() => {
+      expect(submit).toHaveBeenCalledTimes(1);
+    });
+    expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("R4 (5): the submit intent is re-checked after the read", () => {
+  it.each(["edited", "replaced"])(
+    "abandons the send when the draft is %s while an image is loading",
+    async (change) => {
+      const taskId = "chat-r4-5-intent-bump";
+      const read = Promise.withResolvers<Uint8Array>();
+      resolveMocks.resolveDraftImageBytes.mockReturnValue(read.promise);
+      const confirmedHash = await seedConfirmedHash();
+      let bridgeSupported = true;
+      const editor = mutableFakeEditor(
+        docWith(paragraph("hello"), hashOnlyImageNode(confirmedHash)),
+      );
+      const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
+      const { result } = mountSteerConflict({
+        taskId,
+        editor: editor.handle,
+        onSubmitMessage: submit,
+        bridgeSupported: () => bridgeSupported,
+      });
+
+      openSteerConflict(result);
+
+      bridgeSupported = false;
+      act(() => {
+        result.current.steerConflict.onRestart();
+      });
+      expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalledTimes(1);
+      const next = docWithText("changed during image read");
+      act(() => {
+        if (change === "edited") editor.setJSON(next);
+        else
+          useComposerDraftStore
+            .getState()
+            .replaceDraft(epic1Chat(taskId), next, null);
+      });
+
+      await act(async () => {
+        read.resolve(new Uint8Array([1, 2, 3, 4]));
+        await read.promise;
+      });
+      if (change === "edited") {
+        expect(result.current.steerConflict.open).toBe(false);
+        expect(editor.handle.getJSON()).toEqual(next);
+      }
+      expect(submit).not.toHaveBeenCalled();
+      expect(editor.clearCount).toBe(0);
+    },
+  );
 });
 
 // ─── R5: the capability getter is read live, never cached ─────────────────
@@ -880,6 +842,7 @@ describe("R5 (6, drive-red): the bridge capability is read live at the decision,
           insertMentionAttachment: () => false,
           beginPathInsertion: () => null,
           removeImageAttachmentById: () => undefined,
+          changeAttachments: () => undefined,
           rewriteImageAttachmentHashById: () => false,
           insertDictatedText: () => undefined,
           insertPlainText: () => undefined,
@@ -907,32 +870,9 @@ describe("R5 (6, drive-red): the bridge capability is read live at the decision,
 
     // ## What this test does NOT establish, and why
     //
-    // It asserts the fix's mechanism. It does not catch the regression: put
-    // the pre-fix shape back - a `useRef` seeded from the getter and refreshed
-    // in a dependency-free `useEffect`, read by `hostHeldFor` - and this test
-    // stays GREEN. Two independent attempts to invert it failed:
-    //
-    //  1. With the harness subscribed to the flipped slice (the faithful
-    //     shape, since the pre-fix composer took the capability as a prop and
-    //     re-rendered on it), React re-renders and settles the passive effect
-    //     inside this microtask window, so the ref is current by the time the
-    //     continuation reads it.
-    //  2. Running the release with `IS_REACT_ACT_ENVIRONMENT` off and outside
-    //     `act` - to leave the passive effect pending, which is the real gap -
-    //     changes nothing.
-    //
-    // `chat-timeline.test.tsx` documents the same property for a different
-    // finding: in this React version jsdom settles `useLayoutEffect` AND
-    // `useEffect` synchronously, "including with `IS_REACT_ACT_ENVIRONMENT`
-    // disabled and with `flushSync`". Removing the harness's subscription does
-    // turn it red, but that is a weaker setup - "nothing ever re-renders"
-    // rather than "a render is scheduled and its effect has not run yet".
-    //
-    // What makes the production fix correct is not this test: the getter reads
-    // `store.getState()`, so its answer cannot depend on whether any render or
-    // effect has happened. There is no longer a ref or an effect to be stale.
-    // A reviewer's check for a regression here is the SHAPE - a ref or a
-    // render-prop copy reappearing - not this assertion going red.
+    // jsdom can flush passive effects before this continuation, even
+    // outside act. This test cannot detect a stale effect-backed ref.
+    // Check that the getter reads store.getState() directly.
     await act(async () => {
       releaseCrop?.();
       await Promise.resolve();
@@ -996,6 +936,7 @@ describe("R5 (7): the deferred steer confirm reads the same live getter", () => 
           insertMentionAttachment: () => false,
           beginPathInsertion: () => null,
           removeImageAttachmentById: () => undefined,
+          changeAttachments: () => undefined,
           rewriteImageAttachmentHashById: () => false,
           insertDictatedText: () => undefined,
           insertPlainText: () => undefined,
@@ -1057,9 +998,6 @@ describe("RR3: onRestart's re-inline continuation reads submitBlocked LIVE, not 
           release = () => resolve(new Uint8Array([1, 2, 3, 4]));
         }),
     );
-    // Memo-confirmed + capability-drop shape, same as R4 (3): an inherited
-    // host-held hash never becomes ineligible, so it would not enter the
-    // re-inline branch this test needs to interrupt.
     const confirmedHash = await seedConfirmedHash();
     let bridgeSupported = true;
     const editor = mutableFakeEditor(
@@ -1228,19 +1166,9 @@ describe("RR6: a pre-existing /btw whose image resolves NOWHERE keeps the draft 
       expect(result.current.annotationPreparationPending).toBe(false);
     });
 
-    // RR6 originally made this SEND, reasoning that an unresolved hash is the
-    // host's dangling-hash guard to rule on - true of an ordinary send, and
-    // false here. `startSideChat` is a unary `epic.createChat` with no
-    // `chat.subscribe` session behind it: no negotiated bridge, no
-    // `MISSING_ATTACHMENT_BYTES` to retry from, and `markFailedByAction`
-    // makes the handoff terminal with nothing restoring the content to a
-    // composer that has already been cleared. The prompt was simply lost.
-    //
-    // What RR6 was protecting is still protected, and it is the reason this
-    // is not a plain revert: the old PRE-RR6 behaviour was a silent no-op
-    // (two Enters, two reads, zero sends, zero toasts, a permanently dead
-    // button). The abandonment is now ANNOUNCED, so the user knows the image
-    // is the problem and can remove it.
+    // Side chats use unary epic.createChat without a negotiated bridge or
+    // missing-byte retry. A failed handoff cannot restore a cleared draft. Keep
+    // it and suggest reattaching the image.
     await waitFor(() => {
       expect(sonnerMocks.info).toHaveBeenCalledWith(
         "An image in this side question could not be loaded.",

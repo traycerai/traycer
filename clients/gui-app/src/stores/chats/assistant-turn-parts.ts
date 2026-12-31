@@ -1,7 +1,10 @@
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { isKnownInterviewDisplayToolName } from "@traycer/protocol/host/agent/gui/interview-tools";
 import { isRoutingCancellationNotice } from "@/stores/chats/hidden-transcript-notices";
-import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
+import {
+  segmentContainsBlockId,
+  segmentKey,
+} from "@/stores/chats/segment-block-ids";
 import { isCourierLine } from "@/components/courier/courier-lines";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
@@ -140,12 +143,10 @@ export interface AssistantTurnPartRange {
 
 interface AssistantTurnPartPlan {
   /**
-   * The ids of the text segments that START a part, in order. Empty for a turn
-   * that stays one row.
+   * Ordered ids of segments starting later parts. Empty for a single row.
    *
-   * APPEND-ONLY while a turn streams: a new text block appends an id and leaves
-   * every earlier one where it was, so a part is never rekeyed or remounted
-   * mid-stream.
+   * Appending a segment that starts a new part must preserve earlier ids
+   * so existing parts keep their keys and stay mounted while streaming.
    */
   readonly cuts: readonly string[];
   /** One entry per part, so `ranges.length === cuts.length + 1`. */
@@ -202,7 +203,7 @@ function assistantTurnPartPlan(
     const segment = segments[at];
     if (isTurnCutSegment(segment)) {
       if (drawnBefore) {
-        cuts.push(segment.id);
+        cuts.push(segmentKey(segment));
         ranges.push({ from, to: at });
         from = at;
       }
@@ -246,8 +247,7 @@ export function assistantTurnPartSegments(
 /**
  * The list key of one part. Part 0 keeps the ROW's key, so an unsplit turn and
  * every scroll anchor saved before this existed name the same thing they always
- * did; later parts hang off the text segment they start at, which is stable for
- * the life of the turn.
+ * did. Later parts use their starting segment, stable for the turn’s life.
  */
 export function assistantTurnPartKey(
   rowKey: string,

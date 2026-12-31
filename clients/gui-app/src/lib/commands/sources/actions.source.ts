@@ -15,13 +15,12 @@ import { useTabRecoveryHistory } from "@/lib/tab-recovery/history";
  *     runtime; their concrete targets already live in other
  *     surfaces);
  *   - `app.palette.open` (the opener itself would loop);
- *   - `composer.dictation.toggle` (no `dispatchAction` handler - it's a
- *     press-and-hold action owned by a capture-phase hook, so a palette
- *     entry would be inert; toggling it is the mic button's job);
- *   - actions this app cannot run (`isActionAvailable`): `desktopOnly` ones in
- *     the installed mobile app, where the surface they act on is never drawn,
- *     and the soundtrack's in a build with nothing to play;
- *   - `app.tabs.vertical.collapse` while this window's tabs are at the top.
+ *   - press-and-hold dictation (use the mic button to toggle it),
+ *     unavailable actions such as desktop-only commands in the
+ *     installed mobile app or soundtrack controls without tracks,
+ *     and collapse for top tabs
+ *     (see `isPaletteEligible`),
+ *   - `epic.duplicate-tab` in the assistant's task, which has one tab.
  */
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
@@ -35,6 +34,8 @@ import {
 import { advertisedChord } from "@/lib/keybindings/shortcut-hints";
 import { useSideStripCollapseOffered } from "@/components/layout/tabs/mobile-strip-form-context";
 import { useTabStripPlacement } from "@/components/layout/tabs/use-tab-strip-placement";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
+import { readActiveEpicIdFromPath } from "@/lib/routes";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import type { CommandItem, ReactCommandSource } from "@/lib/commands/types";
 import { readServingPeerSnapshot } from "@/stores/host/selection-authority-store";
@@ -46,7 +47,12 @@ import {
 
 export const actionsSource: ReactCommandSource = {
   id: "actions",
-  useItems: () => {
+  useItems: (ctx) => {
+    // The page's task, not `ctx.activeEpicId`: that one stays the last task
+    // while Home is in front.
+    const inAssistantTask = useIsAssistantTask(
+      readActiveEpicIdFromPath(ctx.pathname),
+    );
     const bindings = useKeybindingStore((state) => state.bindings);
     const canRecover = useTabRecoveryHistory(
       (state) => state.ready && state.entries.length > 0,
@@ -75,7 +81,8 @@ export const actionsSource: ReactCommandSource = {
         const meta = ACTION_META[id];
         if (
           !isPaletteEligible(meta, stripCollapsible) ||
-          (id === "tab.reopen" && !canRecover)
+          (id === "tab.reopen" && !canRecover) ||
+          (id === "epic.duplicate-tab" && inAssistantTask)
         )
           continue;
         const item = buildActionItem(
@@ -105,6 +112,7 @@ export const actionsSource: ReactCommandSource = {
       bindings,
       browserDisabled,
       canRecover,
+      inAssistantTask,
       stripCollapsible,
       terminalDisabled,
     ]);

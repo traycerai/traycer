@@ -14,7 +14,6 @@ import {
   useHostScopeFor,
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
-import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import {
   Select,
   SelectContent,
@@ -44,7 +43,6 @@ import {
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
   acknowledgeSettingsOpenIntent,
-  settingsOpenIntentHostId,
   useSettingsOpenIntent,
   type SettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
@@ -71,9 +69,7 @@ import { UNNAMED_HOST_LABEL } from "@/hooks/agent/use-host-reachability";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
 
 /**
- * Settings ▸ Permissions: which mode, who reviews, what rules, what happened,
- * what is allowed in a conversation, and whether agents get the in-app
- * browser - one tab per question, in that order.
+ * Permissions
  *
  * Modes is app-scoped. A selected environment's Rules and Browser use its
  * service values; Judge and Allowed appear only on a reachable matching
@@ -531,15 +527,13 @@ function usePermissionsTabState(
   // a draft handed to it is one - and stays mounted from then on.
   if (tab === "rules" && !rulesVisited) setRulesVisited(true);
   if (tab === "browser" && !browserVisited) setBrowserVisited(true);
-  // The intent's machine becomes the Settings scope before paint, its draft is
-  // queued, and the intent is spent. The draft goes to the Rules edit, a store
+  // The draft goes to the Rules edit, a store
   // this page does not own, so it is queued here rather than during render (a
   // render may only adjust its own component's state), and before paint.
   // LAYOUT, so the host-scoped bodies below never paint a frame of the
   // previous machine.
   useLayoutEffect(() => {
     if (intent === null) return;
-    carryViewedHostIntoSettingsScope(settingsOpenIntentHostId(intent));
     if (intent.draft !== null && accountRules)
       enqueueIntentDraft(intent.id, intent.draft);
     acknowledgeSettingsOpenIntent(intent.id);
@@ -554,7 +548,6 @@ function usePermissionsTabState(
   return { tab, setTab, rules, rulesVisited, browserVisited, scopePending };
 }
 
-/** The common Permissions tabs, with host bodies gated by placement. */
 function HostPermissionsSettingsPanel(props: {
   readonly environmentComputer: boolean | null;
   readonly accountRules: boolean;

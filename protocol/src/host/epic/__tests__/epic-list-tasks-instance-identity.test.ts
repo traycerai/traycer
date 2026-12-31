@@ -6,31 +6,17 @@ import {
   listTasksResponseSchema,
 } from "@traycer/protocol/host/epic/unary-schemas";
 
-/**
- * Hard invariant for the partial CloudData → protocol migration:
- *
- *   latest hostRpcRegistry["epic.listTasks"] contract
- *
- * must wire the canonical `listTasks*` schema instances exported from
- * `unary-schemas` - not merely equal shapes. Referential equality
- * (Object.is / `toBe`) catches an accidental future redefinition: if someone
- * re-declares `listTasksRequestSchema` locally, the structural test would
- * still pass, but this one will fail.
- *
- * The cloud-side (`cloudDataRpcRegistry["task.list"]`) reuse of these same
- * instances is guaranteed by construction - the cloud registry imports them
- * directly from `@traycer/protocol/host/epic/unary-schemas` - and is
- * covered on the consumer side, so protocol's own tests stay within the
- * protocol package.
- */
+// Cloud task.list and host epic.listTasks share the canonical schemas.
+// Identity catches copies that structural checks would miss. Cloud reuse
+// is tested in the consumer package.
 describe("epic.listTasks instance identity", () => {
-  // The LATEST installed minor, which `@1.12` now is - bump alongside
+  // The LATEST installed minor, which `@1.13` now is - bump alongside
   // `latestMinor` in the registry. The index is spelled rather than derived
   // because the invariant is about the canonical contract specifically; a
   // derived lookup would keep passing while silently pointing at whatever
   // happened to be last.
   const hostContract =
-    hostRpcRegistry["epic.listTasks"][1].versions[12].contract;
+    hostRpcRegistry["epic.listTasks"][1].versions[13].contract;
 
   it("host request schema is the canonical listTasksRequestSchema instance", () => {
     expect(hostContract.requestSchema).toBe(listTasksRequestSchema);
@@ -40,10 +26,10 @@ describe("epic.listTasks instance identity", () => {
     expect(hostContract.responseSchema).toBe(listTasksResponseSchema);
   });
 
-  it("adds first-sync ids at @1.12 and leaves the frozen @1.11 response unchanged", () => {
+  it("adds omitFacets at @1.13 and leaves @1.11/@1.12 requests unchanged", () => {
     const line = hostRpcRegistry["epic.listTasks"][1];
-    expect(line.latestMinor).toBe(12);
-    expect(Object.keys(line.versions)).toEqual(["11", "12"]);
+    expect(line.latestMinor).toBe(13);
+    expect(Object.keys(line.versions)).toEqual(["11", "12", "13"]);
     expect(line.versions[11].upgradeFromPreviousVersion).toBeNull();
     expect(line.versions[12].upgradeFromPreviousVersion).not.toBeNull();
     const pending = {
@@ -57,6 +43,26 @@ describe("epic.listTasks instance identity", () => {
     expect(listTasksResponseSchema.parse(pending).syncPendingTaskIds).toEqual([
       "task-a",
     ]);
+
+    for (const minor of [11, 12] as const) {
+      const parsed = line.versions[minor].contract.requestSchema.parse({
+        limit: 20,
+        filters: null,
+        extensionPhaseVersion: "1.0.0",
+        extensionEpicVersion: "2.0.0",
+        omitFacets: "all",
+      });
+      expect(parsed).not.toHaveProperty("omitFacets");
+    }
+    expect(
+      line.versions[13].contract.requestSchema.parse({
+        limit: 20,
+        filters: null,
+        extensionPhaseVersion: "1.0.0",
+        extensionEpicVersion: "2.0.0",
+        omitFacets: "all",
+      }),
+    ).toHaveProperty("omitFacets", "all");
 
     const request = {
       limit: 20,

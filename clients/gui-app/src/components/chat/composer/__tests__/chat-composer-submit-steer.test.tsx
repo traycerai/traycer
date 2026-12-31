@@ -16,9 +16,17 @@ import {
   type ChatComposerSubmitResult,
 } from "../use-chat-composer-submit";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import { toast } from "sonner";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { appLogger } from "@/lib/logger";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { Attachment } from "@/lib/composer/types";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { installBrowserDraftOwner } from "@/stores/home/__tests__/browser-draft-storage.fixture";
+import { textDocument } from "@/stores/home/__tests__/sending-draft-fixture";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 /**
@@ -31,12 +39,7 @@ import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
  * chat-composer-submit-gate.test.tsx.
  */
 
-const DIRTY: JsonContent = {
-  type: "doc",
-  content: [
-    { type: "paragraph", content: [{ type: "text", text: "steer me" }] },
-  ],
-};
+const DIRTY = textDocument("steer me");
 
 const MATCHING_TURN: ChatActiveTurn = {
   agentMode: "regular",
@@ -68,6 +71,7 @@ function acceptSubmit(_input: ChatComposerSubmitInput): boolean {
 
 afterEach(() => {
   cleanup();
+  useComposerDraftStore.setState({ drafts: {} });
   vi.restoreAllMocks();
   useSettingsStore.setState({ askBeforeEndingTurn: true });
 });
@@ -295,6 +299,73 @@ describe("useChatComposerSubmit steer drift gate", () => {
     expect(input.restartConfirmed).toBe(true);
     expect(result.current.steerConflict.open).toBe(false);
   });
+
+  it.each([
+    { change: "new revision", answer: "Restart" },
+    { change: "same revision", answer: "Restart" },
+    { change: "pending projection", answer: "Wait" },
+    { change: "new identity", answer: "Restart" },
+  ])(
+    "quietly keeps a replacement draft on $answer ($change)",
+    ({ change, answer }) => {
+      const notice = vi.spyOn(toast, "info").mockReturnValue("notice");
+      installBrowserDraftOwner("user-1");
+      const address = epic1Chat("task-steer-1");
+      const draft = useComposerDraftStore.getState();
+      draft.setSnapshot(address, DIRTY, null);
+      const editor = editorHandle(DIRTY);
+      const clear = vi.spyOn(editor, "clear");
+      const onSubmitMessage = vi.fn(acceptSubmit);
+      const { result } = mountSubmit({
+        activeTurn: MATCHING_TURN,
+        onSubmitMessage,
+        modelSlug: "claude-opus",
+        permission: null,
+        editorRef: { current: editor },
+        settingsEndTurn: answer === "Wait",
+        steerCapable: true,
+        steerProtocolSupported: null,
+      });
+
+      act(() => result.current.submitDraft("mod-enter"));
+      expect(result.current.steerConflict.open).toBe(true);
+      const staged = readComposerDraftSnapshot(address);
+      const newer =
+        change === "new identity" ? DIRTY : textDocument("keep this instead");
+      act(() => {
+        if (change === "new revision") {
+          draft.setSnapshot(address, newer, null);
+        } else {
+          // A desktop projection can carry another writer's edit at the same revision.
+          useComposerDraftStore.setState({
+            drafts: {
+              [chatDraftKey(address)]: {
+                ...staged,
+                draftId:
+                  change === "new identity" ? "another-draft" : staged.draftId,
+                content: newer,
+              },
+            },
+          });
+        }
+        if (change !== "pending projection") {
+          vi.spyOn(editor, "getJSON").mockReturnValue(newer);
+        }
+      });
+      const confirm =
+        answer === "Wait"
+          ? result.current.steerConflict.onWait
+          : result.current.steerConflict.onRestart;
+      if (confirm === null) throw new Error("Expected a steering choice");
+      act(confirm);
+
+      expect(onSubmitMessage).not.toHaveBeenCalled();
+      expect(result.current.steerConflict.open).toBe(false);
+      expect(clear).not.toHaveBeenCalled();
+      expect(readComposerDraftSnapshot(address).content).toEqual(newer);
+      expect(notice).not.toHaveBeenCalled();
+    },
+  );
 
   it("dismisses the staged conflict without sending when the dialog closes", () => {
     const onSubmitMessage = vi.fn(acceptSubmit);
@@ -692,7 +763,8 @@ describe("useChatComposerSubmit steer drift gate", () => {
     expect(mount.result.current.steerConflict.open).toBe(false);
   });
 
-  it("logs the refusal when the confirm is dismissed because sending became disabled", () => {
+  it("reports the refusal when the confirm is dismissed because sending became disabled", () => {
+    const notice = vi.spyOn(toast, "info").mockReturnValue("notice");
     const info = vi.spyOn(appLogger, "info");
     const onSubmitMessage = vi.fn(acceptSubmit);
     const base: MountSubmitInput = {
@@ -722,6 +794,7 @@ describe("useChatComposerSubmit steer drift gate", () => {
     });
 
     expect(onSubmitMessage).not.toHaveBeenCalled();
+    expect(notice).toHaveBeenCalledOnce();
     expect(info).toHaveBeenCalledWith(
       "[composer] submit refused: send disabled",
       {
@@ -856,14 +929,6 @@ function mountSubmit(input: MountSubmitInput): {
     hostId: null,
   });
 
-  function resolveStatus(
-    props: MountSubmitHookProps,
-  ): ChatActiveTurn["status"] | null {
-    if (props.activeTurnStatus !== null) return props.activeTurnStatus;
-    if (props.activeTurn === null) return null;
-    return props.activeTurn.status;
-  }
-
   const hook = renderHook(
     (props: MountSubmitHookProps) =>
       useChatComposerSubmit({
@@ -874,7 +939,8 @@ function mountSubmit(input: MountSubmitInput): {
         editorRef,
         pickerStore,
         toolbarStore,
-        activeTurnStatus: resolveStatus(props),
+        activeTurnStatus:
+          props.activeTurnStatus ?? props.activeTurn?.status ?? null,
         steerCapable: props.steerCapable,
         steerEnabled: true,
         steerProtocolSupported: props.steerProtocolSupported,
@@ -890,8 +956,7 @@ function mountSubmit(input: MountSubmitInput): {
         onSideChat: null,
         targetHostId: null,
         queueEditTargetId: null,
-        // The gate is off in these fixtures: they predate it and assert the
-        // inline behaviour, which is what `false` preserves exactly.
+        // Disable the blob bridge to exercise inline attachments.
         supplyFiles: () => null,
         getDraftBlobBridgeSupported: () => false,
         getSteerWithOtherSettingsEndsTurn: () => props.settingsEndTurn,
@@ -930,6 +995,7 @@ function editorHandle(content: JsonContent): ComposerPromptEditorHandle {
     insertMentionAttachment: () => false,
     beginPathInsertion: () => null,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     rewriteImageAttachmentHashById: () => false,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,

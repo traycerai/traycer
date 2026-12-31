@@ -2,7 +2,6 @@ import {
   readPoolComputerUnavailable,
   usePoolComputerUnavailable,
 } from "@/hooks/host/use-pool-computer-unavailable";
-import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useCallback, type ReactNode } from "react";
 import { AlertCircle, Unplug } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -16,13 +15,8 @@ const FILE_TREE_RETRY_TIMEOUT_MS = 10_000;
  * Shown when the file-tree panel's worktree-bindings read FAILED, in place of
  * the "No folder linked." empty state.
  *
- * That empty state is right for a host that answered and has nothing bound,
- * and wrong for one that could not be asked: it reads as a fact about the
- * agent ("you have not linked a folder") when the truth is a fact about the
- * connection, and it offers no way back. This panel resolves no workspace
- * roots from a host that cannot answer, so a pinned host going offline landed
- * there - and host-scoped queries disable every automatic recovery route, so
- * nothing re-dialed on its own.
+ * A failed read cannot establish that no folders are linked. Offer a
+ * manual retry because reconnecting alone may not repeat the read.
  *
  * It mirrors the git-diff panel's pair of failure states rather than sharing
  * them, because the copy and the test ids belong to this panel; what the two
@@ -31,12 +25,13 @@ const FILE_TREE_RETRY_TIMEOUT_MS = 10_000;
  */
 export function FileTreeWorkspacesUnavailable(props: {
   readonly failure: BindingsFailure;
+  readonly hostId: string | null;
   /** Display name of the host that did not answer. `null` while unresolved. */
   readonly hostName: string | null;
   /** Must resolve when the re-read SETTLES, or the spinner lies. */
   readonly onRetry: () => Promise<void>;
 }): ReactNode {
-  const hostId = useEpicSessionHostId();
+  const { hostId } = props;
   const retryDisabled = usePoolComputerUnavailable(hostId);
   const onRetry = props.onRetry;
   const handleRefresh = useCallback((): Promise<void> => onRetry(), [onRetry]);

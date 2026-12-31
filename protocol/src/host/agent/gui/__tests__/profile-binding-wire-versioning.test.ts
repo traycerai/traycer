@@ -6,6 +6,7 @@ import {
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/index";
 import { chatSubscribeV144 } from "@traycer/protocol/host/agent/gui/subscribe";
+import { CHAT_SUBSCRIBE_RECORDS_MINOR } from "../chat-subscribe-connector-minors";
 import type { ProfileBinding } from "@traycer/protocol/host/provider-profile-inheritance";
 import {
   projectChatServerFrameForVersion,
@@ -218,7 +219,11 @@ function queueOf(bindings: Bindings): Record<string, unknown> {
   };
 }
 
-function windowedSnapshot(bound: boolean): ProjectedChatSubscribeServerFrame {
+function windowedSnapshot(
+  bound: boolean,
+  minor: number,
+): ProjectedChatSubscribeServerFrame {
+  const records = minor >= CHAT_SUBSCRIBE_RECORDS_MINOR;
   const bindings = bindingsFor(bound);
   return frameOf({
     kind: "snapshot",
@@ -251,7 +256,13 @@ function windowedSnapshot(bound: boolean): ProjectedChatSubscribeServerFrame {
       transcriptEpoch: 0,
       rowCount: 0,
       indexRevision: null,
-      tail: { fromOrdinal: 0, messages: [], events: [] },
+      ...(records && { recordIndexRevision: 1, turns: [], liveTurnIds: [] }),
+      tail: {
+        fromOrdinal: 0,
+        messages: [],
+        events: [],
+        ...(records && { recordTags: { messages: {}, events: {} } }),
+      },
       derived: {
         latestAssistantUsage: null,
         pinnedTodo: null,
@@ -330,7 +341,10 @@ function turnStateChanged(bound: boolean): ProjectedChatSubscribeServerFrame {
 
 type Carrier = {
   readonly name: string;
-  readonly build: (bound: boolean) => ProjectedChatSubscribeServerFrame;
+  readonly build: (
+    bound: boolean,
+    minor: number,
+  ) => ProjectedChatSubscribeServerFrame;
   /** Whether the line at `minor` serves this carrier at all. */
   readonly availableAt: (minor: number) => boolean;
   /** Whether this fixture is known to decode on the line at `minor`. */
@@ -428,7 +442,9 @@ describe("a live chat.subscribe frame carries the binding in every tuple slot", 
   it.each(CARRIERS.filter((carrier) => carrier.availableAt(BINDING_MINOR)))(
     "$name",
     (carrier) => {
-      const slots = tupleSlots(parseFrame(liveFrames, carrier.build(true)));
+      const slots = tupleSlots(
+        parseFrame(liveFrames, carrier.build(true, BINDING_MINOR)),
+      );
       expect(Object.keys(slots)).toHaveLength(carrier.slotCount);
       for (const [slot, value] of Object.entries(slots)) {
         expect(asRecord(value, slot).profileBinding, slot).toBeDefined();
@@ -437,7 +453,9 @@ describe("a live chat.subscribe frame carries the binding in every tuple slot", 
   );
 
   it("keeps both binding kinds, not just the key", () => {
-    const slots = tupleSlots(parseFrame(liveFrames, windowedSnapshot(true)));
+    const slots = tupleSlots(
+      parseFrame(liveFrames, windowedSnapshot(true, BINDING_MINOR)),
+    );
     const kinds = Object.values(slots).map(
       (value) => asRecord(asRecord(value, "tuple").profileBinding, "b").kind,
     );
@@ -455,7 +473,7 @@ describe.each(OLD_CASES)("chat.subscribe@1.$minor", ({ minor, carriers }) => {
 
   describe.each(carriers)("projecting $name", (carrier) => {
     it("strips profileBinding from every slot, keeps the rest, and leaves the caller's frame", () => {
-      const keyed = carrier.build(true);
+      const keyed = carrier.build(true, minor);
       const before = structuredClone(keyed);
 
       const projected = projectChatServerFrameForVersion(keyed, version(minor));
@@ -463,7 +481,10 @@ describe.each(OLD_CASES)("chat.subscribe@1.$minor", ({ minor, carriers }) => {
       expect(hasBinding(projected)).toBe(false);
       // Everything around the binding is what a binding-free frame projects to.
       expect(projected).toEqual(
-        projectChatServerFrameForVersion(carrier.build(false), version(minor)),
+        projectChatServerFrameForVersion(
+          carrier.build(false, minor),
+          version(minor),
+        ),
       );
       expect(keyed).toEqual(before);
 
@@ -481,14 +502,16 @@ describe.each(OLD_CASES)("chat.subscribe@1.$minor", ({ minor, carriers }) => {
     if (carrier.decodesAt(minor)) {
       it("yields a frame the line decodes with no binding anywhere", () => {
         const projected = projectChatServerFrameForVersion(
-          carrier.build(true),
+          carrier.build(true, minor),
           version(minor),
         );
         expect(hasBinding(parseFrame(frames, projected))).toBe(false);
       });
 
       it("decodes even an unprojected keyed frame without the binding", () => {
-        expect(hasBinding(parseFrame(frames, carrier.build(true)))).toBe(false);
+        expect(hasBinding(parseFrame(frames, carrier.build(true, minor)))).toBe(
+          false,
+        );
       });
     }
   });
@@ -504,14 +527,14 @@ describe.each(NEW_CASES)("chat.subscribe@1.$minor", ({ minor, carriers }) => {
 
   describe.each(carriers)("carrying $name", (carrier) => {
     it("leaves a keyed frame unchanged when projected to the line", () => {
-      const keyed = carrier.build(true);
+      const keyed = carrier.build(true, minor);
       expect(projectChatServerFrameForVersion(keyed, version(minor))).toEqual(
         keyed,
       );
     });
 
     it("decodes every slot with its binding intact", () => {
-      const keyed = carrier.build(true);
+      const keyed = carrier.build(true, minor);
       const decoded = tupleSlots(parseFrame(frames, keyed));
       const sent = tupleSlots(keyed);
       expect(Object.keys(decoded)).toEqual(Object.keys(sent));

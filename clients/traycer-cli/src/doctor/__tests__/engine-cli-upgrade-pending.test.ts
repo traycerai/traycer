@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import {
   existsSync,
   mkdirSync,
@@ -44,30 +45,19 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-pending-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../manifest/host-install");
@@ -77,10 +67,7 @@ afterEach(() => {
 });
 
 function stageDoctorMocks() {
-  // Pretend no host is installed and no service is registered.
-  // That suppresses every other doctor issue except the install-record
-  // one, which is acceptable noise for this test - we just assert
-  // that the pending-upgrade issue is also produced.
+  // Tolerate the missing install record alongside the pending upgrade.
   vi.doMock("../../manifest/host-install", () => ({
     readHostInstallRecord: () => null,
   }));
@@ -252,14 +239,8 @@ describe("runDoctor pending CLI upgrade surface", () => {
     });
   });
 
-  // The staged binary is present and finalisable, so every disk-shaped
-  // check above passes - what disqualifies this record is the ORDERING
-  // alone. Before the downgrade floor existed, `cli upgrade` could stage the
-  // feed's last stable over an installed prerelease while the live binary was
-  // locked, and this card then told the reader to restart the host to finalise
-  // a swap that `finalizePendingCliUpgrade` now declines. The card has to read
-  // the same ordering the publish path reads, or Doctor advertises a repair
-  // that silently does nothing.
+  // Keep the staged binary present so only version ordering blocks the
+  // swap. Doctor must respect the same downgrade floor as finalization.
   it("reports a pending version BELOW the installed one as superseded, with the two-flag way through and no host-restart fix", async () => {
     stageDoctorMocks();
     const liveBinaryPath = join(workHome, "bin", "traycer");
@@ -298,15 +279,9 @@ describe("runDoctor pending CLI upgrade surface", () => {
     });
   });
 
-  // The ordering has to outrank a MATCHING `swap-failed` marker, because the
-  // superseded path itself writes one: when it hands the host back and the
-  // service will not start, `cli finalize-upgrade` records that failure in the
-  // marker, carrying the same two paths the pending record has. Without this
-  // precedence the marker branch ran first and reported
-  // `CLI_UPGRADE_FINALIZE_FAILED` with a host-restart fix - a repair for a
-  // swap that was never attempted and that the floor would refuse again. The
-  // service-start failure still has to reach the reader, so it is asserted on
-  // the card that does get rendered.
+  // A refused downgrade can leave a matching swap-failed marker when
+  // the service fails to start. Restart would hit the same refusal, so
+  // report supersession and keep the service error.
   it("gives the ordering precedence over a matching swap-failed marker, and keeps its service-start error", async () => {
     stageDoctorMocks();
     const liveBinaryPath = join(workHome, "bin", "traycer");
@@ -352,10 +327,7 @@ describe("runDoctor pending CLI upgrade surface", () => {
     );
   });
 
-  // Consent flips the same record back to an ordinary pending upgrade, and it
-  // has to: a record the person asked for by name WILL be published on the
-  // next restart, so calling it superseded would be false and would withhold
-  // the restart that completes it. Same two versions as the case above.
+  // Explicit consent allows the next restart to finish this downgrade.
   it("reports a CONSENTED downgrade as an ordinary pending upgrade, with the restart fix", async () => {
     stageDoctorMocks();
     const liveBinaryPath = join(workHome, "bin", "traycer");
@@ -488,8 +460,6 @@ describe("runDoctor pending CLI upgrade surface", () => {
 
   it("does not emit CLI_UPGRADE_PENDING when no CLI manifest exists", async () => {
     stageDoctorMocks();
-    // No manifest file written - fresh install with no CLI upgrade
-    // state at all.
     const { runDoctor } = await import("../engine");
     const result = await runDoctor({
       environment: "production",
@@ -500,12 +470,7 @@ describe("runDoctor pending CLI upgrade surface", () => {
     ).toBeUndefined();
   });
 
-  // CLI-007: doctor used to fold a "swapped" marker into the manifest and
-  // delete it (`reconcilePostFinalizeMarker`), so a second `host doctor` run
-  // over the same disk state gave a different answer than the first - a
-  // diagnostic that destroys the evidence it reports. It now only READS the
-  // marker (`readPostFinalizeMarker`) and reports what it finds; folding the
-  // marker into the manifest is `host restart`'s job.
+  // Leave reconciliation to host restart so diagnostics preserve evidence.
   it("reports a 'swapped' post-finalize marker as CLI_UPGRADE_FINALIZED_UNRECONCILED without touching the marker or the manifest", async () => {
     stageDoctorMocks();
     const liveBinaryPath = join(workHome, "bin", "traycer");
@@ -607,10 +572,6 @@ describe("runDoctor pending CLI upgrade surface", () => {
     expect(readFileSync(markerPath, "utf8")).toBe(markerBody);
   });
 
-  // The finding CLI-007 exists to prove: a diagnostic that destroys the
-  // evidence it reports cannot be trusted, and cannot be run twice. Running
-  // `runDoctor` twice back to back over the same real temp-dir marker and
-  // manifest files must leave both byte-identical.
   it("running runDoctor twice leaves the marker file and the CLI manifest byte-identical", async () => {
     stageDoctorMocks();
     const liveBinaryPath = join(workHome, "bin", "traycer");
@@ -666,12 +627,8 @@ describe("runDoctor pending CLI upgrade surface", () => {
     );
   });
 
-  // A marker carries no version - only the paths it operated on - so "a marker
-  // exists" is not evidence about the upgrade the manifest is CURRENTLY
-  // pending. A helper that swapped 1.5.0 can leave its marker behind, and a
-  // later `cli upgrade` overwrites pendingUpgrade with 1.6.0 without clearing
-  // it. Believing the stale marker would tell the user 1.6.0 was already
-  // applied - the opposite of true, and unfalsifiable from the card.
+  // A marker has paths but no version. Match the paths because a newer
+  // pending upgrade can coexist with an earlier marker.
   it("ignores a post-finalize marker that belongs to a DIFFERENT staged upgrade", async () => {
     stageDoctorMocks();
     const liveBinaryPath = join(workHome, "bin", "traycer");
@@ -768,11 +725,8 @@ describe("runDoctor pending CLI upgrade surface", () => {
     );
   });
 
-  // The NORMAL on-disk state for "helper swapped the CLI, then could not start
-  // the service": `finalizePendingCliUpgrade` clears pendingUpgrade on success
-  // and the marker recording the service-start failure is written afterwards.
-  // Gating marker interpretation on `pendingUpgrade !== null` therefore lost
-  // the helper's error in exactly the case it exists to explain.
+  // A successful swap clears pendingUpgrade before the helper writes
+  // the marker recording a service-start failure.
   it("reports a swapped marker's serviceStartError even though the pending upgrade is already cleared", async () => {
     stageDoctorMocks();
     const cliDir = join(workHome, ".traycer", "cli");
@@ -1020,12 +974,7 @@ describe("runDoctor pending CLI upgrade surface", () => {
     );
   });
 
-  // The marker records what happened at `attemptedAt` and then persists until
-  // some later `host restart` reconciles it. On a machine whose supervisor
-  // already recovered the host, warning that "the host is down" would assert
-  // something this very doctor run has evidence against - the failure mode
-  // this whole PR is about, arriving via a stale file instead of a return
-  // value.
+  // A supervisor can recover the host before host restart clears the marker.
   it("downgrades the service-start failure to non-actionable history once the host is running again", async () => {
     stageDoctorMocksWithRunningService();
     const cliDir = join(workHome, ".traycer", "cli");
@@ -1073,7 +1022,6 @@ describe("runDoctor pending CLI upgrade surface", () => {
     // Info, not warning: nothing is broken now, and it must not flip the
     // doctor exit code for a healthy machine.
     expect(issue?.severity).toBe("info");
-    // No repair offered, because there is nothing left to repair.
     expect(issue?.fixAction).toBeNull();
     expect(issue?.terminalCommand).toBeNull();
     expect(issue?.details?.hostRunningNow).toBe(true);
@@ -1088,8 +1036,6 @@ describe("runDoctor pending CLI upgrade surface", () => {
   // says a start has happened since, and the two facts stay in separate
   // details fields so nothing can read one as the other.
   it("keeps the service-start failure actionable while the host is down, but notes a start since", async () => {
-    // Host is DOWN now (service "stopped", no pid metadata) but the bootstrap
-    // log shows a start AFTER the marker was written.
     stageDoctorMocksWithStartAt("2026-05-12T00:00:00Z");
     const cliDir = join(workHome, ".traycer", "cli");
     const liveBinaryPath = join(workHome, "bin", "traycer");
@@ -1147,12 +1093,7 @@ describe("runDoctor pending CLI upgrade surface", () => {
     expect(issue?.message).toContain("may have a different cause");
   });
 
-  // The other arrangement that loses the causal error: an OLD swapped marker
-  // carrying a serviceStartError survives while a LATER `cli upgrade` records
-  // a new pending upgrade. `postFinalizeMarkerIssue` correctly rejects that
-  // marker as stale, so gating this report on "nothing pending" meant nobody
-  // reported the failure at all - while the host stayed down for exactly the
-  // reason the marker names.
+  // Report a service-start error independently of a newer pending upgrade.
   it("still reports a stale marker's service-start error when a NEWER upgrade is pending", async () => {
     stageDoctorMocks();
     const liveBinaryPath = join(workHome, "bin", "traycer");
@@ -1248,11 +1189,8 @@ describe("runDoctor pending CLI upgrade surface", () => {
     expect(issue?.message).toContain("permissions");
   });
 
-  // `readPostFinalizeMarker` separates `invalid` from `absent` precisely so the
-  // fault can be reported. Consulting that only inside the pending-upgrade
-  // branch would mean a corrupt marker on a manifest with nothing pending
-  // produces silence, and doctor calls the CLI-upgrade state clean while a file
-  // it could not parse sits on disk shaping the next `host restart`.
+  // An invalid marker can affect the next restart even without a pending
+  // upgrade. Only an absent marker rules that out.
   it("reports an unreadable finalize marker even when no upgrade is pending", async () => {
     stageDoctorMocks();
     const cliDir = join(workHome, ".traycer", "cli");

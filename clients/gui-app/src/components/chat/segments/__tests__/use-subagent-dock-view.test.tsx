@@ -1,3 +1,4 @@
+import { segmentKey, setSegmentSource } from "@/stores/chats/segment-block-ids";
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -79,6 +80,74 @@ function renderDockView(initial: HookProps) {
 }
 
 describe("useSubagentDockView", () => {
+  it("looks up a missing parent by the unique child, even through an intermediate task", () => {
+    const alpha = card("a", "Alpha");
+    const bravo = card("b", "Bravo");
+    setSegmentSource(alpha, "first");
+    setSegmentSource(bravo, "second");
+    const messages = [...transcript(alpha), ...transcript(bravo)];
+    const orphan = { ...command("task", "b-text"), parentTaskId: "gone" };
+    const drill = drillIn(segmentKey(bravo), vi.fn());
+    const { result, rerender } = renderDockView({
+      drill,
+      messages,
+      items: [orphan],
+    });
+    expect(result.current?.runningCount).toBe(1);
+    rerender({
+      drill,
+      messages,
+      items: [
+        { ...orphan, parentTaskId: "mid" },
+        { ...command("mid", "unknown"), parentTaskId: "gone" },
+      ],
+    });
+    expect(result.current?.runningCount).toBe(1);
+    rerender({
+      drill,
+      messages: [
+        ...messages,
+        ...transcript({ ...alpha, children: bravo.children }),
+      ],
+      items: [orphan],
+    });
+    expect(result.current?.runningCount).toBe(0);
+  });
+
+  it("reads no other row when a word changes in a worker with a parentless job", () => {
+    const worker = card("b", "Bravo");
+    setSegmentSource(worker, "second");
+    const drill = drillIn(segmentKey(worker), vi.fn());
+    const items = [command("task", "b-text")];
+    let reads = 0;
+    const others = Array.from({ length: 499 }, (_, i) => {
+      const other = card("other" + i, "Other");
+      return {
+        ...makeMessage(i + 2, "assistant"),
+        get segments() {
+          reads++;
+          return [other];
+        },
+      };
+    });
+    const { result, rerender } = renderDockView({
+      drill,
+      items,
+      messages: [...others, ...transcript(worker)],
+    });
+    expect(result.current?.runningCount).toBe(1);
+    const next = {
+      ...worker,
+      children: worker.children.map((child) =>
+        child.kind === "text" ? { ...child, markdown: "changed" } : child,
+      ),
+    };
+    reads = 0;
+    rerender({ drill, items, messages: [...others, ...transcript(next)] });
+    expect(result.current?.runningCount).toBe(1);
+    expect(reads).toBe(0);
+  });
+
   it("is null while no subagent conversation is open", () => {
     const close = vi.fn<() => void>();
     const { result } = renderDockView({

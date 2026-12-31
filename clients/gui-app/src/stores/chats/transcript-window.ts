@@ -1,4 +1,18 @@
-import type { ActivityReply } from "./activity-reply-reads";
+import {
+  addOpeningPart,
+  isOpeningFallback,
+  openingRows,
+  type OpeningPositions,
+  type PublishedRow,
+} from "./opening-positions";
+import { RecordColumn } from "./turn-slots";
+import type {
+  TaggedLedgerEntry,
+  TurnPublication,
+  TurnTarget,
+} from "./turn-records";
+import { carryFocusedReplies, type FocusedTurn } from "./focused-replies";
+import type { CheckingPosts } from "./checking-post-reads";
 import { displayedIds } from "./drawn-screen";
 import {
   imageResolutionEntriesEqual,
@@ -55,10 +69,7 @@ import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/
 import { isInterviewBlockSettled } from "@traycer/protocol/host/agent/gui/interview-settlement";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
-import {
-  decodedLocalImageSource,
-  findAssistantImageResolution,
-} from "@/lib/images/assistant-image-resolution";
+import { findAssistantImageResolution } from "@/lib/images/assistant-image-resolution";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   interviewBlockIdIsRepeated,
@@ -114,11 +125,8 @@ import type {
  * render from - not a parallel array to `rowIds`: one folded assistant turn is
  * many rows and one record set, and the steer bubbles between its slices share
  * it. The span holds ids rather than record objects because the same record
- * routinely sits in several spans ({@link SPAN_MERGE_MAX_BYTES} means a turn's
- * slices are not always merged), and every defect class that motivated the
- * ledger - double-charged bytes, per-holder rewrites, position-vs-body dedupe -
- * came from those copies being allowed to diverge. Single ownership makes
- * divergence unrepresentable.
+ * can sit in several spans when {@link SPAN_MERGE_MAX_BYTES} prevents merging.
+ * One ledger entry keeps their bodies and charges consistent.
  *
  * A span carries NO byte figure and NO clocks of its own. Its charge and its
  * warmth are DERIVED from the ledger records it references (see
@@ -184,23 +192,779 @@ export interface HydratedSpan extends SetupSpanEvidence {
  *
  * `bytes` is the SETTLED measure. A streaming rewrite may leave it stale by
  * design - {@link TranscriptWindow.unsettledByteMessageIds} records the debt,
- * and {@link settleWindowBytes} re-measures here, once, instead of once per
- * holding span as the retired `resettledSpanBytes` did.
+ * and {@link settleWindowBytes} re-measures the record once.
  *
  * `servedAt` is the window `clock` at which the HOST last served this body;
- * `touchedAt` is the clock of its last read or write. Both are per-RECORD
- * rather than per-span because every span-level copy of them was an aggregate
- * over records that a viewport report and a streamed rewrite both wrote to -
- * the tie factory the warmth findings kept rediscovering. A span's warmth and
- * serve recency are now derived (max over the records it DRAWS), so bumping a
- * record once warms every span drawing it identically, and a span holding a
- * record only as a rider inherits nothing from it.
+ * `touchedAt` is the clock of its last read or write. A span takes the maximum
+ * of each clock over records it draws. A shared record warms all spans drawing
+ * it. Riders count only as a fallback when a span draws nothing.
  */
 interface LedgerRecordEntry<T> {
+  readonly tag?: string;
   readonly record: T;
   readonly bytes: number;
   readonly servedAt: number;
   readonly touchedAt: number;
+}
+
+interface TurnLayout {
+  readonly epoch: number;
+  readonly generation: number | undefined;
+  readonly unchecked: ReadonlySet<string>;
+  readonly hasPreview: boolean;
+  readonly rows: readonly PublishedRow[];
+  readonly messageOwners: ReadonlyMap<string, string>;
+  readonly eventOwners: ReadonlyMap<string, string>;
+  readonly messageIndex: ReadonlyMap<string, number>;
+  readonly eventIndex: ReadonlyMap<string, number>;
+  readonly assistantIndices: ReadonlyMap<string, readonly number[]>;
+  readonly messages: RecordColumn<OpenMessage>;
+  readonly events: RecordColumn<OpenChatEvent>;
+  readonly rowContext: HydratedSpan["rowContext"];
+  readonly touched: ReadonlyMap<string, number>;
+}
+
+// Parts are read in order. Until delta replay catches up, only the final
+// run of parts has the newest revision. The old suffix is display-only.
+function indexedOrdinal(window: TranscriptWindow, rowId: string) {
+  const ordinal = skeletonOrdinalByRowId(window.skeleton).get(rowId);
+  if (
+    ordinal !== undefined &&
+    ordinal >= (window.recordParts?.at(-1)?.from ?? 0) &&
+    (window.skeletonComplete || ordinal < window.skeletonStreamCoveredThrough)
+  )
+    return ordinal;
+  // A tagged suffix proves the named positions even before the prefix
+  // reaches them. Never accept the older, carried part of that same array.
+  if (
+    window.skeletonComplete ||
+    window.recordParts?.length ||
+    window.openingSuffixFrom === undefined
+  )
+    return null;
+  const tail = skeletonOrdinalByRowId(window.carriedSkeleton).get(rowId);
+  return tail !== undefined &&
+    tail >= window.openingSuffixFrom &&
+    tail >= window.skeletonStreamCoveredThrough
+    ? tail
+    : null;
+}
+
+/** A missing send is meaningful only after all parts of this index and
+ * their matching replay have arrived. An empty transcript has no parts to prove. */
+export function completeSendIndex(window: TranscriptWindow): boolean {
+  return (
+    !window.invalidated &&
+    !window.recordParts?.length &&
+    (window.rowCount === 0 || window.skeletonComplete)
+  );
+}
+
+/** A send can be confirmed before the window has its body. The current
+ * targets include staged and unplaced records, unlike the drawn rows.
+ * Frozen rows from a previous subscription are not evidence here. */
+export function namesSentMessage(
+  window: TranscriptWindow | undefined,
+  messageId: string,
+): boolean {
+  if (!window?.turns) return false;
+  const ordinal = indexedOrdinal(window, messageId);
+  if (ordinal !== null) {
+    const row = window.skeleton[ordinal];
+    const entry =
+      row?.rowId === messageId ? row : window.carriedSkeleton[ordinal];
+    if (entry?.role === "user") return true;
+  }
+  for (const target of window.turns.targets?.values() ?? []) {
+    if (
+      target.manifest.order.some(
+        (ref) => ref.kind === "message" && ref.id === messageId,
+      )
+    )
+      return true;
+  }
+  return false;
+}
+
+function placementRevision(window: TranscriptWindow) {
+  return window.recordParts?.at(-1)?.revision ?? window.indexRevision;
+}
+
+// An index transition re-seats the same publication. A new manifest may
+// arrive before that transition, so keep its epoch separate from the index.
+function placementEpoch(
+  window: TranscriptWindow,
+  publication: TurnPublication,
+) {
+  const prior = window.turnLayout;
+  if (window.turns === publication) return window.epoch;
+  for (const [id, { manifest }] of publication.published) {
+    if (
+      publication.frozen.has(id) ||
+      !manifest.placement.rows.some((row) => row.ordinal !== null)
+    )
+      continue;
+    const old = window.turns?.published.get(id)?.manifest.placement;
+    if (
+      !old ||
+      prior?.unchecked.has(id) ||
+      old.epoch !== manifest.placement.epoch ||
+      old.indexRevision !== manifest.placement.indexRevision
+    )
+      return manifest.placement.epoch;
+  }
+  return prior?.epoch ?? window.epoch;
+}
+
+// The snapshot and the freeze can be installed in either order. No
+// selection carried over a subscription boundary proves its new position.
+function placementRevisions(
+  window: TranscriptWindow,
+  publication: TurnPublication,
+) {
+  const prior = window.turnLayout;
+  const epoch = placementEpoch(window, publication);
+  const unchecked = new Set<string>();
+  let hasPreview = false;
+  const revisions = new Map<string, number>();
+  const index = window.epoch === epoch ? placementRevision(window) : null;
+  let newest = index ?? -1;
+  for (const [id, { manifest }] of publication.published) {
+    const { placement } = manifest;
+    // A cached opening has no certified coordinates on this subscription.
+    if (manifest.order[0]?.tag === "") {
+      hasPreview = true;
+      unchecked.add(id);
+    } else if (
+      prior &&
+      (prior.generation !== window.recordGeneration ||
+        (prior.unchecked.has(id) &&
+          (window.turns === publication || publication.frozen.has(id))))
+    ) {
+      unchecked.add(id);
+    } else if (placement.epoch === epoch) {
+      revisions.set(id, placement.indexRevision);
+      newest = Math.max(newest, placement.indexRevision);
+    }
+  }
+  return { epoch, revisions, unchecked, newest, index, hasPreview };
+}
+
+function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
+  const placement = placementRevisions(window, publication);
+  const { epoch, unchecked, hasPreview } = placement;
+  const rows = window.opening
+    ? openingRows(window.opening, publication)
+    : placedRows(window, publication, placement);
+  return {
+    rows,
+    epoch,
+    unchecked,
+    hasPreview,
+    generation: window.recordGeneration,
+  };
+}
+
+// A completed index can still be ahead of delta replay. Only named
+// opening bodies may remain visible while ordinary retirement waits.
+function completedOpening(window: TranscriptWindow, hasPreview: boolean) {
+  return hasPreview && window.skeletonComplete
+    ? skeletonOrdinalByRowId(window.skeleton)
+    : null;
+}
+
+function placedRows(
+  window: TranscriptWindow,
+  publication: TurnPublication,
+  {
+    revisions,
+    newest,
+    index,
+    hasPreview,
+  }: {
+    revisions: ReadonlyMap<string, number>;
+    newest: number;
+    index: number | null;
+    hasPreview: boolean;
+  },
+) {
+  const rows: PublishedRow[] = [];
+  const waiting = new Map<string, PublishedRow>();
+  const complete = completedOpening(window, hasPreview);
+  for (const [turnId, { manifest }] of publication.published) {
+    for (const row of manifest.placement.rows) {
+      if (row.ordinal === null) continue;
+      const { rowId, hidden } = row;
+      if (complete && isOpeningFallback(publication, turnId)) {
+        const at = complete.get(rowId);
+        if (at !== undefined)
+          rows.push({ turnId, rowId, hidden, ordinal: at, at });
+        continue;
+      }
+      const indexed = index === newest ? indexedOrdinal(window, rowId) : null;
+      const ordinal =
+        indexed ?? (revisions.get(turnId) === newest ? row.ordinal : null);
+      const seat = {
+        turnId,
+        rowId,
+        hidden,
+        ordinal,
+        at: ordinal ?? 0,
+      };
+      if (ordinal === null) waiting.set(rowId, seat);
+      else rows.push(seat);
+    }
+  }
+  if (waiting.size)
+    retainNeighbours(rows, waiting, window.turnLayout?.rows ?? []);
+  rows.sort(
+    (a, b) =>
+      a.at - b.at || Number(a.ordinal !== null) - Number(b.ordinal !== null),
+  );
+  return rows;
+}
+
+// Each retained run follows its preceding row. Only a split extends that
+// position, and only at the last old row of the turn. Other turns can
+// already be interleaved between its slices.
+function retainNeighbours(
+  rows: PublishedRow[],
+  waiting: Map<string, PublishedRow>,
+  previous: readonly PublishedRow[],
+) {
+  const after = new Map<string, number>();
+  const groups = new Map<
+    string,
+    { before: number; now: number; end: number; last: string }
+  >();
+  for (const { turnId, rowId } of previous) {
+    const group = groups.get(turnId) ?? {
+      before: 0,
+      now: 0,
+      end: 0,
+      last: rowId,
+    };
+    group.before++;
+    group.last = rowId;
+    groups.set(turnId, group);
+  }
+  for (const row of rows) {
+    after.set(row.rowId, row.at + 1);
+    const group = groups.get(row.turnId);
+    if (!group) continue;
+    group.now++;
+    group.end = Math.max(group.end, row.at + 1);
+  }
+  for (const { before, now, end, last } of groups.values()) {
+    if (now > before) after.set(last, end);
+  }
+  let at = 0;
+  for (const { rowId } of previous) {
+    const row = waiting.get(rowId);
+    if (row) {
+      rows.push({ ...row, at });
+      waiting.delete(rowId);
+    }
+    at = after.get(rowId) ?? at;
+  }
+  rows.push(...waiting.values());
+}
+
+function publishedSpans(
+  rows: readonly PublishedRow[],
+  rowCount: number,
+  frozen: ReadonlySet<string>,
+  {
+    members,
+    rowContext,
+  }: {
+    members: ReadonlyMap<string, Pick<HydratedSpan, "messageIds" | "eventIds">>;
+    rowContext: HydratedSpan["rowContext"];
+  },
+) {
+  const spans: HydratedSpan[] = [];
+  for (const { turnId, rowId, ordinal } of rows) {
+    if (ordinal === null || frozen.has(turnId) || ordinal >= rowCount) continue;
+    const ids = members.get(turnId);
+    if (!ids) continue;
+    const context = Object.hasOwn(rowContext, rowId)
+      ? { [rowId]: rowContext[rowId] }
+      : {};
+    spans.push({
+      fromOrdinal: ordinal,
+      rowIds: [rowId],
+      rowContext: context,
+      contextBytes: contextByteLength(context),
+      ...ids,
+    });
+  }
+  return spans;
+}
+
+function includeDependencies(
+  turns: TurnPublication,
+  order: Set<string>,
+  charge: (entry: TaggedLedgerEntry) => void,
+) {
+  // Keep unplaced dependencies. A displaced body is still held and
+  // charged, but it must not contribute messages to this projection.
+  for (const [id, selection] of turns.published) {
+    if (order.has(id)) continue;
+    if (selection.manifest.placement.rows.some((row) => row.ordinal !== null)) {
+      for (const entry of selection.entries()) charge(entry);
+    } else order.add(id);
+  }
+}
+
+/** Rebuild only on membership, placement or proof changes, never per token. */
+function seatTurnPublication(
+  window: TranscriptWindow,
+  turns: TurnPublication,
+): TranscriptWindow {
+  const placement = publishedRows(window, turns);
+  const { rows } = placement;
+  const order = new Set(rows.map((row) => row.turnId));
+  const messages: OpenMessage[] = [];
+  const messageOwners = new Map<string, string>();
+  const events: OpenChatEvent[] = [];
+  const eventOwners = new Map<string, string>();
+  const messageIndex = new Map<string, number>();
+  const eventIndex = new Map<string, number>();
+  const assistantIndices = new Map<string, number[]>();
+  const touched = new Map<string, number>();
+  const members = new Map<
+    string,
+    Pick<HydratedSpan, "messageIds" | "eventIds">
+  >();
+  const rowContext = Object.create(null) as Record<
+    string,
+    TranscriptRowContext
+  >;
+  const seen = new Set<object>();
+  let bytes = 0;
+  const charge = (entry: TaggedLedgerEntry) => {
+    if (seen.has(entry.record)) return;
+    seen.add(entry.record);
+    bytes += entry.bytes;
+  };
+  includeDependencies(turns, order, charge);
+  for (const id of order) {
+    const selection = turns.published.get(id);
+    if (!selection) continue;
+    const messageIds: string[] = [];
+    const eventIds: string[] = [];
+    members.set(id, { messageIds, eventIds });
+    touched.set(id, window.turnLayout?.touched.get(id) ?? window.clock + 1);
+    for (const entry of selection.entries()) {
+      charge(entry);
+      const record = entry.record;
+      if ("eventId" in record) {
+        eventIndex.set(record.eventId, events.length);
+        eventIds.push(record.eventId);
+        events.push(record);
+        eventOwners.set(record.eventId, id);
+      } else {
+        if (record.role === "assistant" && record.turnId !== null) {
+          const indices = assistantIndices.get(record.turnId) ?? [];
+          indices.push(messages.length);
+          assistantIndices.set(record.turnId, indices);
+        }
+        messageIndex.set(record.messageId, messages.length);
+        messageIds.push(record.messageId);
+        messages.push(record);
+        messageOwners.set(record.messageId, id);
+      }
+    }
+    for (const { rowId, context } of selection.manifest.placement.rows)
+      if (Object.keys(context).length) rowContext[rowId] = context;
+  }
+  for (const entry of turns.staged) charge(entry);
+  const spans = publishedSpans(rows, window.rowCount, turns.frozen, {
+    members,
+    rowContext,
+  });
+  const turnLayout = {
+    ...placement,
+    messageIndex,
+    eventIndex,
+    assistantIndices,
+    touched,
+    rowContext,
+    messages: RecordColumn.from(messages),
+    events: RecordColumn.from(events),
+    messageOwners,
+    eventOwners,
+  };
+  return {
+    ...clearPublishedDenials(window, rows),
+    turns,
+    turnLayout,
+    messageUpdate: undefined,
+    clock: window.clock + 1,
+    records: selectedLedger(turnLayout, turns, window.records.revision + 1),
+    spans,
+    staleSpans: [],
+    liveMessages: [],
+    liveEvents: [],
+    unsettledByteMessageIds: [],
+    hydratedBytes: bytes + contextByteLength(rowContext),
+  };
+}
+
+/**
+ * @1.83 only. The reducer owns proof and pins. Never walk a manifest on a
+ * single rewrite: the index is stable and the entry brings its own charge.
+ */
+export function installTurnPublication(
+  window: TranscriptWindow,
+  turns: TurnPublication,
+): TranscriptWindow {
+  const layout = window.turnLayout;
+  if (window.turns === turns) return window;
+  if (
+    layout &&
+    turns.stagedChange &&
+    window.turns?.frozen.has(turns.stagedChange.turnId)
+  ) {
+    const { before, after } = turns.stagedChange;
+    return {
+      ...window,
+      // Do not pin the superseded body through the change description.
+      turns: { ...turns, stagedChange: undefined },
+      hydratedBytes:
+        window.hydratedBytes + (after?.bytes ?? 0) - (before?.bytes ?? 0),
+    };
+  }
+  const change = turns.changed;
+  if (!layout || !change) return seatTurnPublication(window, turns);
+  const { turnId, ref } = change;
+  const next = turns.published.get(turnId)?.get(ref);
+  if (!next || next.tag !== ref.tag) return seatTurnPublication(window, turns);
+  return updatePublishedEntry(window, layout, turns, { ...change, next });
+}
+
+function updatePublishedEntry(
+  window: TranscriptWindow,
+  layout: TurnLayout,
+  turns: TurnPublication,
+  {
+    turnId,
+    ref,
+    next,
+  }: NonNullable<TurnPublication["changed"]> & { next: TaggedLedgerEntry },
+): TranscriptWindow {
+  // A body displaced during opening is still pinned. Updating it does
+  // not affect the visible columns or require another placement pass.
+  const column =
+    ref.kind === "message" ? layout.messageIndex : layout.eventIndex;
+  if (!column.has(ref.id)) {
+    const held = window.turns?.published.get(turnId)?.get(ref);
+    if (held)
+      return {
+        ...window,
+        turns,
+        hydratedBytes: window.hydratedBytes + next.bytes - held.bytes,
+      };
+  }
+  return replaceTurnEntry(window, layout, turns, { ref, next });
+}
+
+function assistantOwner(message: OpenMessage) {
+  return message.role === "assistant" ? message.turnId : null;
+}
+
+function replaceTurnEntry(
+  window: TranscriptWindow,
+  layout: TurnLayout,
+  turns: TurnPublication,
+  {
+    ref,
+    next,
+  }: {
+    ref: NonNullable<TurnPublication["changed"]>["ref"];
+    next: TaggedLedgerEntry;
+  },
+): TranscriptWindow {
+  const { records } = window;
+  const clock = window.clock + 1;
+  const { id } = ref;
+  if (ref.kind === "message") {
+    const index = layout.messageIndex.get(id);
+    const before = records.messages.get(id);
+    if (!before || index === undefined)
+      return seatTurnPublication(window, turns);
+    const entry = next as TaggedLedgerEntry<OpenMessage>;
+    // A whole record can change its owner. Rebuild the index and
+    // invalidate both tiles' cached projection in that case.
+    const assistant = assistantOwner(entry.record);
+    if (assistantOwner(before.record) !== assistant)
+      return seatTurnPublication(window, turns);
+    const messages = layout.messages.with(index, entry.record);
+    const ledger = selectedLedger(layout, turns, records.revision);
+    inPlaceSteps.set(ledger, { from: new WeakRef(records), messageId: id });
+    const indices =
+      assistant !== null && layout.assistantIndices.get(assistant);
+    let messageUpdate: TranscriptWindow["messageUpdate"];
+    if (assistant !== null && indices) {
+      messageUpdate =
+        window.messageUpdate?.turnId === assistant
+          ? window.messageUpdate
+          : { turnId: assistant, indices, rest: {} };
+    }
+    return {
+      ...window,
+      turns,
+      clock,
+      records: ledger,
+      turnLayout: { ...layout, messages },
+      messageUpdate,
+      hydratedBytes: window.hydratedBytes + entry.bytes - before.bytes,
+    };
+  }
+  const index = layout.eventIndex.get(id);
+  const before = records.events.get(id);
+  if (!before || index === undefined) return seatTurnPublication(window, turns);
+  const entry = next as TaggedLedgerEntry<OpenChatEvent>;
+  const events = layout.events.with(index, entry.record);
+  return {
+    ...window,
+    turns,
+    clock,
+    messageUpdate: undefined,
+    turnLayout: { ...layout, events },
+    records: selectedLedger(layout, turns, records.revision),
+    hydratedBytes: window.hydratedBytes + entry.bytes - before.bytes,
+  };
+}
+
+// Use the reducer's persistent slots directly. Copying a Map here would
+// visit every sibling on a delta and keep another set of entry references.
+class SelectionMap<
+  T extends OpenMessage | OpenChatEvent,
+> implements ReadonlyMap<string, TaggedLedgerEntry<T>> {
+  constructor(
+    private readonly kind: "message" | "event",
+    private readonly owners: ReadonlyMap<string, string>,
+    private readonly published: TurnPublication["published"],
+  ) {}
+  get size() {
+    return this.owners.size;
+  }
+  has(id: string) {
+    return this.owners.has(id);
+  }
+  private matches(entry: TaggedLedgerEntry): entry is TaggedLedgerEntry<T> {
+    return "role" in entry.record === (this.kind === "message");
+  }
+  get(id: string): TaggedLedgerEntry<T> | undefined {
+    const owner = this.owners.get(id);
+    if (owner === undefined) return undefined;
+    const entry = this.published.get(owner)?.get({ kind: this.kind, id });
+    return entry && this.matches(entry) ? entry : undefined;
+  }
+  keys() {
+    return this.owners.keys();
+  }
+  private held(id: string) {
+    const entry = this.get(id);
+    if (!entry) throw new Error("Missing published transcript record");
+    return entry;
+  }
+  *values(): MapIterator<TaggedLedgerEntry<T>> {
+    for (const id of this.keys()) yield this.held(id);
+  }
+  *entries(): MapIterator<[string, TaggedLedgerEntry<T>]> {
+    for (const id of this.keys()) yield [id, this.held(id)];
+  }
+  [Symbol.iterator]() {
+    return this.entries();
+  }
+  readonly forEach: ReadonlyMap<string, TaggedLedgerEntry<T>>["forEach"] = (
+    callback,
+    thisArg,
+  ) => {
+    for (const id of this.keys())
+      callback.call(thisArg, this.held(id), id, this);
+  };
+}
+
+function selectedLedger(
+  layout: TurnLayout,
+  turns: TurnPublication,
+  revision: number,
+): RecordLedger {
+  return {
+    messages: new SelectionMap<OpenMessage>(
+      "message",
+      layout.messageOwners,
+      turns.published,
+    ),
+    events: new SelectionMap<OpenChatEvent>(
+      "event",
+      layout.eventOwners,
+      turns.published,
+    ),
+    revision,
+  };
+}
+
+function protectedTurns(
+  window: TranscriptWindow,
+  layout: TurnLayout,
+  turns: TurnPublication,
+  {
+    visible,
+    required,
+  }: Parameters<typeof evictTranscriptWindowWithRecordOverhead>[2],
+) {
+  const held = new Set<string>();
+  const pinned = new Set(required);
+  const screen = displayedIds(window);
+  const tail = transcriptTailEnd(window) - 1;
+  const needed = (rowId: string, ordinal: number | null) =>
+    ordinal === null ||
+    ordinal === tail ||
+    ordinal === window.rowCount - 1 ||
+    screen?.has(rowId) ||
+    pinned.has(ordinal) ||
+    (visible && overlapsDemand(visible, ordinal, ordinal + 1));
+  for (const { turnId, ordinal, rowId } of layout.rows)
+    if (needed(rowId, ordinal)) held.add(turnId);
+  // A requested group can be waiting for its first complete selection.
+  // Honour both its new placement and any picture it will replace.
+  for (const id of turns.frozen) {
+    // A complete index may relocate a frozen seat before the next
+    // viewport report. Protect the published coordinates as well.
+    const shown = turns.published.get(id);
+    if (
+      shown?.manifest.placement.rows.some((row) =>
+        needed(row.rowId, row.ordinal),
+      )
+    )
+      held.add(id);
+    const placement = turns.targets?.get(id)?.manifest.placement;
+    if (!placement) continue;
+    for (const row of placement.rows) {
+      const indexed =
+        placement.indexRevision <= placementRevision(window)
+          ? indexedOrdinal(window, row.rowId)
+          : null;
+      if (needed(row.rowId, indexed ?? row.ordinal)) held.add(id);
+    }
+  }
+  for (const id of held)
+    for (const dependency of turns.linked.get(id) ?? []) held.add(dependency);
+  return held;
+}
+
+// A producer may supply an iterator. Account for each offer and pin it
+// in the replacement during the same traversal.
+function evictionPins(turns: TurnPublication, candidates: readonly string[]) {
+  const accounted = new Set<object>();
+  if (!turns.offers || !candidates.length) return { pins: turns, accounted };
+  const offers: TaggedLedgerEntry[] = [];
+  for (const entry of turns.offers) {
+    accounted.add(entry.record);
+    offers.push(entry);
+  }
+  return { pins: { ...turns, offers }, accounted };
+}
+
+// Detach the old staging iterator. The session forwards removed ids to
+// the reducer and releases their reads.
+function withoutTurns(
+  turns: TurnPublication,
+  dropped: ReadonlySet<string>,
+): TurnPublication {
+  const published = new Map(turns.published);
+  const frozen = new Set(turns.frozen);
+  const linked = new Map(turns.linked);
+  const targets = new Map(turns.targets);
+  for (const id of dropped) {
+    published.delete(id);
+    frozen.delete(id);
+    linked.delete(id);
+    targets.delete(id);
+  }
+  const staged = [...(turns.offers ?? turns.staged)];
+  if (turns.offers) {
+    for (const id of frozen) {
+      const target = targets.get(id);
+      if (!target) continue;
+      for (const entry of target.entries()) staged.push(entry);
+    }
+  }
+  return {
+    ...turns,
+    published,
+    frozen,
+    linked,
+    targets,
+    staged,
+    changed: undefined,
+    stagedChange: undefined,
+  };
+}
+
+/** Publication is also the unit of eviction. A span may contain only one
+ * slice of a turn, or none of it yet. Never evict a picture's dependency. */
+function evictTurns(
+  window: TranscriptWindow,
+  maxBytes: number,
+  options: Parameters<typeof evictTranscriptWindowWithRecordOverhead>[2],
+): TranscriptWindow {
+  const overhead = options.recordOverheadBytes;
+  const { turns, turnLayout: layout } = window;
+  if (!turns || !layout) return window;
+  const size = (value: TranscriptWindow) =>
+    value.hydratedBytes +
+    overhead * (value.records.messages.size + value.records.events.size);
+  if (size(window) <= maxBytes)
+    return window.evictionTerminal === "none"
+      ? window
+      : { ...window, evictionTerminal: "none" as const };
+  const held = protectedTurns(window, layout, turns, options);
+  const eligible = new Set(turns.published.keys());
+  for (const id of turns.frozen) if (turns.targets?.has(id)) eligible.add(id);
+  const candidates = [...eligible]
+    .filter((id) => !held.has(id))
+    .sort(
+      (a, b) => (layout.touched.get(a) ?? 0) - (layout.touched.get(b) ?? 0),
+    );
+  const dropped = new Set<string>();
+  let bytes = size(window);
+  // A retag, or a move between linked owners, can share the old body.
+  // Only the final release of a body can count towards the budget.
+  const { pins, accounted } = evictionPins(turns, candidates);
+  const release = (entry: TaggedLedgerEntry) => {
+    if (accounted.has(entry.record)) return;
+    bytes -= entry.bytes;
+    accounted.add(entry.record);
+  };
+  const drop = (id: string) => {
+    if (dropped.has(id)) return;
+    dropped.add(id);
+    const published = turns.published.get(id);
+    const staged = turns.frozen.has(id) && turns.targets?.get(id);
+    for (const entry of published?.entries() ?? []) {
+      bytes -= overhead;
+      release(entry);
+    }
+    if (staged) for (const entry of staged.entries()) release(entry);
+  };
+  for (const id of candidates) {
+    if (bytes <= maxBytes) break;
+    drop(id);
+    for (const member of turns.linked.get(id) ?? []) drop(member);
+  }
+  const next = dropped.size
+    ? seatTurnPublication(window, withoutTurns(pins, dropped))
+    : window;
+  const evictionTerminal =
+    size(next) > maxBytes ? "over-budget-accepted" : "none";
+  return next.evictionTerminal === evictionTerminal
+    ? next
+    : { ...next, evictionTerminal };
 }
 
 interface InterruptedSeat {
@@ -210,8 +974,6 @@ interface InterruptedSeat {
 }
 
 /**
- * The window's single-ownership record store - class E's spine.
- *
  * Spans reference records by id; this holds the one copy of each. An entry
  * exists exactly while some span (fresh or stale) references it - live records
  * stay in {@link TranscriptWindow.liveMessages}/`liveEvents`, which predate
@@ -264,7 +1026,6 @@ interface RetainedBodyRestream {
   readonly changed: ReadonlyMap<number, string>;
   /** Complete body seats made while this skeleton was still streaming. */
   readonly served: readonly OrdinalRange[];
-  /** Dependencies from a complete seat that served a single setup card. */
 }
 
 export const MAX_RETAINED_ASSISTANT_SIBLING_PREFIXES = 128;
@@ -302,6 +1063,21 @@ export function transcriptIndexOf(
 }
 
 export interface TranscriptWindow {
+  /** Present only on the manifest line. Published entries also own unplaced rows. */
+  readonly turns?: TurnPublication;
+  readonly turnLayout?: TurnLayout;
+  /** Coordinates for record placement, independent of the delta gap detector. */
+  readonly recordGeneration?: number | undefined;
+  readonly opening?: OpeningPositions | undefined;
+  readonly recordParts?:
+    | readonly { readonly from: number; readonly revision: number }[]
+    | undefined;
+  /** Same rest token while only this assistant turn changes. */
+  readonly messageUpdate?: {
+    readonly turnId: string;
+    readonly rest: object;
+    readonly indices: readonly number[];
+  };
   /** Display-only ownership, shared across rebases within this session. */
   readonly screenScope?: object | undefined;
   /** Changes for a new index stream, even in the same epoch. */
@@ -316,9 +1092,9 @@ export interface TranscriptWindow {
    * index of every row, which is also what a host without one serves.
    */
   readonly focused: FocusedIndexIdentity | null;
-  /** Background delivery evidence is valid only for the matching row and digest. */
-  readonly activityReplies?:
-    | Pick<ReadonlyMap<string, ActivityReply>, "get">
+  /** Background post status is valid only for the matching row and digest. */
+  readonly checkingPosts?:
+    | Pick<ReadonlyMap<string, CheckingPosts>, "get">
     | undefined;
   /** Which view opens folded activity from an index that describes it. */
   readonly outsideView?: "worker" | "focused" | undefined;
@@ -430,15 +1206,9 @@ export interface TranscriptWindow {
    *
    * ## The boundary is announced, and the host guarantees it
    *
-   * `chat-session-manager.ts:34710-34717` stamps a snapshot's revision as
-   * `subscriber.windowedIndex.state.kind === "held" ? state.indexRevision
-   * : null`. A restart necessarily meets a FRESH subscriber, whose state is not
-   * `held` - so every full-skeleton restream is announced by `null` before any
-   * concrete revision, and a concrete revision only ever rides a frame to a
-   * subscriber the host already believes is in sync. That makes `null` a sound
-   * discriminator rather than a heuristic: armed here, the first concrete
-   * revision from EITHER applier is adopted as the new baseline whatever its
-   * direction, and disarms the flag.
+   * A concrete snapshot revision refers to a held index. A fresh subscriber
+   * gets `null` before a full restream, so either applier can adopt
+   * the first concrete revision in either direction and disarm the flag.
    *
    * Armed at construction, at every rebase, and at every void, because each of
    * those is a client with no counter it can trust yet.
@@ -573,13 +1343,9 @@ export interface TranscriptWindow {
    * genuinely drops, which is what lets eviction make progress post-rebase
    * when the carry holds every fresh span's records too.
    *
-   * PLUS the live tail - records the index has not placed in a span yet. Those
-   * used to sit outside this figure, and a session that only sends never seats
-   * a span, so the live set could grow while the budget still read zero: that
-   * is how a huge in-flight turn failed to evict the cold scrollback it was
-   * competing with. They are charged so eviction of *unprotected spans* can
-   * make room; the live records themselves stay, having no ordinal by which
-   * range hydration could recover them.
+   * Charge live records too so a growing live tail can evict cold scrollback.
+   * Span eviction leaves them alone because some have no ordinal for range
+   * hydration. Live events have a separate cap.
    *
    * The two terms cannot double-count. A record a fresh span references is
    * removed from the live set by {@link pruneSupersededLiveRecords} - that
@@ -605,11 +1371,8 @@ export interface TranscriptWindow {
    * MESSAGE ids whose latest rewrite is not yet reflected in
    * {@link hydratedBytes}.
    *
-   * Message ids, not row ids, and the distinction is worth the longer name:
-   * everywhere else in this module an identity is the host's PROJECTION id,
-   * and this one is matched against `span.messages[].messageId` because a
-   * rewrite names a record. The two spaces are not interchangeable - one
-   * folded assistant turn is many rows over one record set.
+   * Use message ids for rewrites. A folded assistant turn can project several
+   * row ids from one set of records.
    *
    * The streaming path's answer to a cost that has no cheap exact form.
    * `recordByteLength` serializes a whole record, and the active turn's row is
@@ -650,12 +1413,9 @@ export interface TranscriptWindow {
    * Retained because the STALE tier is bounded from places the viewport is not
    * a parameter of. The fresh tier's eviction takes `visible` and `required`
    * from its caller and exempts what they name; `boundedStaleSpans` runs from
-   * a rebase, a seat and a rewrite, none of which carry a range - so before
-   * this the carry had no protection except warmth, and warmth is a scalar two
-   * different claims write to. A viewport report and a streamed rewrite both
-   * moved it, so every fix that made one of them legible made the other less
-   * so, and the span the reader was looking at could still be the one a
-   * squeeze dropped.
+   * a rebase, a seat and a rewrite, none of which carry a range. Both viewport
+   * reports and streaming rewrites affect warmth, so warmth alone cannot
+   * protect visible rows.
    *
    * Recording the range makes visibility a PROTECTION rather than a bid for
    * warmth, which is the same shape the fresh tier already has and leaves
@@ -799,11 +1559,6 @@ export function emptyTranscriptWindow(): TranscriptWindow {
     retainedAssistantSiblings: new Map(),
     untrackedRetainedSiblingRows: new Set(),
     indexRevision: 0,
-    // ARMED, not clear. A window with no counter behind it must adopt the first
-    // concrete revision it is given rather than compare against a zero it never
-    // received. A fresh subscription meets a fresh subscriber and is announced
-    // by `null` anyway, so this is the robust default rather than a second
-    // mechanism.
     indexRevisionRebuilding: true,
     records: { messages: new Map(), events: new Map(), revision: 0 },
     spans: [],
@@ -937,6 +1692,8 @@ function referencedRecordIds(tiers: readonly (readonly HydratedSpan[])[]): {
  * the per-token path (where drops are rare) does not churn the ledger.
  */
 function pruneUnreferencedRecords(window: TranscriptWindow): TranscriptWindow {
+  // The published selection owns all records, including unindexed ones.
+  if (window.turns) return window;
   const referenced = referencedRecordIds([window.spans, window.staleSpans]);
   if (
     referenced.messageIds.size === window.records.messages.size &&
@@ -966,9 +1723,7 @@ function pruneUnreferencedRecords(window: TranscriptWindow): TranscriptWindow {
  * The ledger a carry takes into a rebased or voided window: exactly the
  * entries the carried spans reference. Deferred debt rides along - the caller
  * carries `unsettledByteMessageIds` beside this (filtered by the same
- * retention), so a completed long turn's true measure is still owed and
- * {@link settleWindowBytes} still collects it, which is what retired the
- * settle-before-carry pass.
+ * retention), so {@link settleWindowBytes} can still collect the true measure.
  */
 function retainLedgerForSpans(
   ledger: RecordLedger,
@@ -1138,12 +1893,8 @@ function recordsByteLength(
  * The active window charge: the fresh tier PLUS the live tail. Stale carry is
  * measured separately because it is retained but excluded from this cap.
  *
- * A plain sum, and it is the disjointness that makes it one. A record a fresh
- * span references is dropped from the live set by
- * {@link pruneSupersededLiveRecords}, so no record is ever in both terms and
- * neither term needs to exclude the other. That prune is the load-bearing
- * mechanism here - not a structural accident - which is why it carries its own
- * pin rather than a second filter being added on this side to mask it.
+ * {@link pruneSupersededLiveRecords} removes fresh span records from the live
+ * set so the two charges are disjoint.
  */
 function chargedWindowBytes(
   ledger: RecordLedger,
@@ -1162,6 +1913,7 @@ function chargedWindowBytes(
  * includes {@link transcriptWindowStaleTierBytes}.
  */
 export function transcriptWindowChargedBytes(window: TranscriptWindow): number {
+  if (window.turns) return window.hydratedBytes;
   return chargedWindowBytes(
     window.records,
     window.spans,
@@ -1256,8 +2008,7 @@ const spanDrawsCache = new WeakMap<
  * own `rowIds` - plus the turn-key linkage, because an assistant record backs
  * its turn's `assistant:` slice rows whose ids never name the record. A record
  * riding along to render a sibling row a DIFFERENT span draws is a hold, not a
- * draw, and inherits no warmth from it - the holds-vs-draws conflation was the
- * tie factory behind the warmth findings.
+ * draw. It affects warmth only in the no-draw fallback in spanTouchStamp.
  */
 function spanDraws(window: TranscriptWindow, span: HydratedSpan): SpanDraws {
   const cached = spanDrawsCache.get(span);
@@ -1469,6 +2220,7 @@ export function appendLiveRecords(
     readonly events: readonly OpenChatEvent[];
   },
 ): TranscriptWindow {
+  if (window.turns) return window;
   const knownMessages = new Set<string>(
     window.liveMessages.map((message) => message.messageId),
   );
@@ -1517,10 +2269,8 @@ export function appendLiveRecords(
     // populate `unsettledByteMessageIds`, so `settleWindowBytes` will not
     // remeasure it; the trim's bytes have to leave here.
     //
-    // Only appended records are measured, and an appended record is by
-    // definition not in any span (the filters above reject anything the
-    // ledger already holds), so this delta cannot double-count against the
-    // fresh term.
+    // The append filters exclude ledger entries, so this delta cannot
+    // double-count a fresh record.
     hydratedBytes:
       window.hydratedBytes +
       recordsByteLength(messages, events) -
@@ -1598,11 +2348,8 @@ function pruneSupersededLiveRecords(
   ) {
     return window;
   }
-  // THE disjointness seam. Records that just left the live set did so because
-  // a fresh span now references them, so they move from this figure's live
-  // term into its fresh term - and a full recompute is what makes that a
-  // hand-off rather than a double-count. Nothing else in the file re-derives
-  // the figure at the moment membership crosses tiers.
+  // Recompute when records move from live to fresh to avoid charging them
+  // twice.
   return {
     ...window,
     liveMessages,
@@ -1774,6 +2521,42 @@ function withUnavailableRows(
   }
   return fenceRetainedAssistantSiblings(
     withUnavailableDeclarations(window, declarations),
+  );
+}
+
+// A turn can still have a frozen picture while its replacement is denied.
+// Never cover a painted row, even when the range and turn arrive out of order.
+function clearPublishedDenials(
+  window: TranscriptWindow,
+  rows: readonly PublishedRow[],
+): TranscriptWindow {
+  if (!window.unavailableRowIds.length) return window;
+  const shown = new Set(rows.map((row) => row.rowId));
+  const occupied = new Set(rows.map((row) => row.ordinal));
+  return retainUnavailableRows(
+    window,
+    window.unavailableRowOrdinals.flatMap((ordinal, i) =>
+      occupied.has(ordinal) || shown.has(window.unavailableRowIds[i])
+        ? []
+        : [i],
+    ),
+  );
+}
+
+export function withUnavailableTurnRows(
+  window: TranscriptWindow,
+  rows: readonly Pick<PublishedRow, "ordinal" | "rowId" | "hidden">[],
+): TranscriptWindow {
+  const declarations = new Map<number, UnavailableDeclaration>();
+  for (const { ordinal, rowId, hidden } of rows) {
+    if (hidden || ordinal === null || ordinal >= window.rowCount) continue;
+    const named = window.skeleton[ordinal];
+    if (named && named.rowId !== rowId) continue;
+    declarations.set(ordinal, { rowId, proofWithheld: false });
+  }
+  return clearPublishedDenials(
+    withUnavailableDeclarations(window, declarations),
+    window.turnLayout?.rows ?? [],
   );
 }
 
@@ -2639,11 +3422,9 @@ export function mapWindowMessages(
   update: (message: OpenMessage) => OpenMessage,
   witnesses: ImageWitnessStore | null,
 ): TranscriptWindow {
-  // ONE pass over the ledger, because the ledger holds the one copy of every
-  // span-referenced record - the per-tier walks this replaced were the same
-  // records visited once per holder. Re-measured on the spot: a remap is
-  // explicitly off the streaming path, so it can afford what the deferred
-  // charge exists to avoid.
+  if (window.turns) return window;
+  // Remapping runs off the streaming path, so remeasure each changed
+  // ledger message immediately. Unchanged entries retain their charge.
   let ledgerChanged = false;
   const nextEntries = new Map<string, LedgerRecordEntry<OpenMessage>>();
   for (const [id, entry] of window.records.messages) {
@@ -2708,12 +3489,8 @@ export function mapWindowMessages(
 /**
  * Bring the byte figures back in line with what the ledger actually holds.
  *
- * Re-measures only the UNSETTLED records - once each, in the ledger - not once
- * per holding span as the retired `resettledSpanBytes` did: single ownership
- * is what makes the cost proportional to what was deferred rather than to how
- * many spans reference it. Called wherever a figure is about to be READ, and
- * the deferred debt now survives a carry (the ledger and the unsettled list
- * both ride the void), so the carry no longer has to settle eagerly.
+ * Before reading a charge, remeasure each unsettled record once. The ledger
+ * and unsettled ids survive a void, so the carry can defer settlement.
  */
 export function settleWindowBytes(window: TranscriptWindow): TranscriptWindow {
   if (window.unsettledByteMessageIds.length === 0) return window;
@@ -2818,10 +3595,10 @@ function rewriteWindowMessage(
     readonly witnesses: ImageWitnessStore | null;
   },
 ): { readonly window: TranscriptWindow; readonly held: boolean } {
+  if (window.turns)
+    return { window, held: window.records.messages.has(messageId) };
   const { charge, witnesses } = apply;
-  // ONE ledger entry, wherever it is referenced from - the per-holder walk
-  // this replaced was the same record rewritten once per span. A record held
-  // ONLY by a stale span still counts as held, and rewriting it is
+  // Rewriting a record held only by a stale span is
   // load-bearing rather than tidy: while a turn streams, its row can be
   // demoted to stale (a rebase, a genuine rewrite of a sibling), and if the
   // deltas stopped reaching that copy the display would freeze - or worse,
@@ -2903,14 +3680,8 @@ function rewriteWindowMessage(
     records,
     liveMessages,
     hydratedBytes,
-    // A LIVE-only record (`entry === undefined`) is marked too. It used to be
-    // excluded here, correctly: with `hydratedBytes` defined as the span term
-    // alone, such a record contributed nothing and marking it bought a settle
-    // that had nothing to measure. Under the merged definition it contributes
-    // its whole body, and this mark is the ONLY thing that carries a streaming
-    // row's in-place growth to `settleWindowBytes` - the deferred charge
-    // deliberately leaves the figure unmoved, so without the mark that growth
-    // is never charged at all.
+    // Mark live-only records too. Deferred writes leave the byte count
+    // unchanged, so settlement needs the mark to account for streaming growth.
     unsettledByteMessageIds:
       charge === "now" || window.unsettledByteMessageIds.includes(messageId)
         ? window.unsettledByteMessageIds
@@ -2986,11 +3757,7 @@ function skeletonContradicts(
  *
  * POSITION comes from the first occurrence, because the groups arrive in
  * ordinal order and that ordering is what makes the result transcript-ordered.
- * The BODY question the pre-ledger merge had to answer here - which member's
- * copy wins when they disagree - no longer exists: the ids resolve through
- * the ledger, whose one entry per record was already replaced by the incoming
- * serve at the seat. Single ownership is the stronger form of the old
- * incoming-copy-wins rule: keeping a superseded body is unrepresentable.
+ * Bodies resolve through the shared ledger updated at the seat.
  */
 function dedupeIdsInOrder(
   groups: readonly (readonly string[])[],
@@ -3028,15 +3795,9 @@ function spanSharesRecord(
 /**
  * Insert one span, merging it with every span it touches or overlaps.
  *
- * Merging matters for more than tidiness: a reader scrolling upward produces a
- * run of abutting ranges, and left unmerged they would each keep their own
- * copy of a turn that straddles their boundary. Records are concatenated in
- * ordinal order and deduped by id, which is what preserves transcript order.
- *
- * Where two spans overlap, the INCOMING copy wins - both the row ids and the
- * record bodies (see {@link dedupePreferringIncoming}). They came from a later
- * response under the same epoch, so where the two disagree the newer one is
- * the host's current answer.
+ * Merge record ids in ordinal order, deduplicating by id. Incoming row ids win
+ * overlaps because the later response carries the host's current answer.
+ * Bodies already resolve through the updated ledger.
  *
  * ## One record, several spans - resolved by FRESHNESS, not by dropping a span
  *
@@ -3047,17 +3808,11 @@ function spanSharesRecord(
  * touch. Each carries that turn's whole record set, so the same record id lives
  * in both.
  *
- * That is only a problem if something picks between the copies by POSITION, and
- * for a while something did: {@link hydratedRecords} deduped in ordinal order,
- * so the EARLIEST span's copy won however old it was, and a turn re-served with
- * a new body kept rendering the previous one. The ledger closes that class
- * outright: the id resolves to ONE body, replaced at the seat, so position and
- * body cannot disagree.
+ * The ledger resolves shared ids to one body independently of span position.
  *
- * It must not be fixed HERE, by dropping the sharing span, and the reason is
- * worth stating because that is what this function used to do. Sharing is
- * symmetric: `[10,14]` and `[18,20]` hold each other's records, so seating
- * either one evicts the other. If both are on screen - which is precisely what
+ * Keep both spans. Sharing is symmetric. If sharing forced eviction,
+ * seating either `[10,14]` or `[18,20]` would evict the other. If both
+ * are on screen - which is precisely what
  * a steered turn looks like, an assistant slice, a steer bubble, another slice
  * - the planner re-requests whichever was just dropped, and its answer drops
  * the other. Nothing converges, no row ever finishes rendering, and the client
@@ -3285,14 +4040,6 @@ function withoutRetiredSetupEvents(
     : eventIds.filter((id) => !retired.has(id));
 }
 
-/**
- * How a snapshot's revision relates to the one this window holds.
- *
- * Extracted so {@link applyWindowedSnapshot} states the three outcomes once
- * rather than re-deriving each from the same four conjuncts; the reasoning for
- * each is at the call site and on
- * {@link TranscriptWindow.indexRevisionRebuilding}.
- */
 type SnapshotRevisionVerdict = "straggler" | "gap" | "current";
 
 function classifySnapshotRevision(
@@ -3547,9 +4294,12 @@ export function applyWindowedSnapshot(
      * compare. See the field's doc on the wire schema.
      */
     readonly indexRevision: number | null;
+    readonly recordGeneration?: number | undefined;
+    readonly recordIndexRevision?: number | undefined;
     readonly indexSuffix?: OpenChatWindowedSnapshot["indexSuffix"];
     readonly openingRows?: OpenChatWindowedSnapshot["openingRows"];
     readonly tail: OpenChatTranscriptWindow;
+    readonly focusedTurn?: FocusedTurn | undefined;
     readonly interviewAuthority?: SnapshotInterviewSeatAuthority | undefined;
   },
   /**
@@ -3601,6 +4351,32 @@ export function applyWindowedSnapshot(
 }
 
 type SnapshotInput = Parameters<typeof applyWindowedSnapshot>[1];
+function recordBaseline(input: SnapshotInput, window: TranscriptWindow) {
+  if (input.recordIndexRevision === undefined || input.indexRevision !== null)
+    return {};
+  const suffix = input.indexSuffix;
+  let opening: OpeningPositions | undefined;
+  if (window.turnLayout && (window.opening || window.turnLayout.hasPreview)) {
+    const parts =
+      suffix?.base === null
+        ? addOpeningPart([], suffix, suffix.indexRevision)
+        : [];
+    // Use the very seats the list was drawing, including any moves
+    // learned during the last, possibly unfinished, rebuild.
+    const fallback = window.turnLayout.rows.filter(
+      (row) => row.at < input.rowCount,
+    );
+    opening = { parts, fallback };
+  }
+  return {
+    opening,
+    recordGeneration: input.recordGeneration,
+    recordParts: undefined,
+    indexRevision: input.recordIndexRevision,
+    indexRevisionRebuilding: false,
+  };
+}
+
 type IndexSuffix = NonNullable<OpenChatWindowedSnapshot["indexSuffix"]>;
 
 function rejectsIndexSuffix(
@@ -3678,11 +4454,8 @@ function seatWindowSnapshot(
   //
   // ## What `indexRevision === null` means to each counter, in one place
   //
-  // Five readings hang off this one signal, and three of them move different
-  // counters in different directions AT THE SAME BOUNDARY. That looks like
-  // inconsistency and is not - each counter is scoped differently on the HOST -
-  // so the set is stated together, because a reviewer who saw one of them alone
-  // proposed "fixing" it to match the others, and that proposal was a livelock.
+  // The host scopes these counters differently. Resetting them together can
+  // cause a resnapshot loop.
   //
   // 1. NOT a gap (here). `missedDeltas` requires a non-null revision: null is
   //    the host announcing a rebuild, and treating it as loss would invalidate
@@ -3794,8 +4567,6 @@ function seatWindowSnapshot(
           epoch: input.epoch,
           rowCount: input.rowCount,
           indexRevision: input.indexRevision ?? 0,
-          // A concrete revision here IS the new baseline, so the flag the
-          // spread armed is spent. `null` leaves it armed for the restream.
           indexRevisionRebuilding: input.indexRevision === null,
           // The discarded bodies stay renderable while the replacement
           // skeleton streams in - the completion rebase renames almost no row
@@ -3804,8 +4575,6 @@ function seatWindowSnapshot(
           // {@link TranscriptWindow.staleSpans}. The ledger entries the carry
           // references travel with it, deferred debt included.
           staleSpans: carriedStaleSpans,
-          // The row identities stay displayable the same way. See
-          // {@link TranscriptWindow.carriedSkeleton}.
           ...displayCarryAcrossVoid(
             reconciledWindow,
             input.rowCount,
@@ -3841,15 +4610,6 @@ function seatWindowSnapshot(
           // skeleton chunks that follow do not carry one, so overwriting it here
           // would lose the client's place in the delta sequence.
           //
-          // And the revision must NOT be reset to 0 here, which looks like the
-          // symmetric thing to do and is a livelock. The host's counter is
-          // per-VIEW, not per-subscriber - `TranscriptViewCache` holds one per
-          // chat session and restarts it only on an epoch change - so the
-          // deltas after a rebuild carry it forward from wherever it was. A
-          // client that reset to 0 would read the very next delta as a gap
-          // (`revision !== held + 1`), invalidate, resnapshot, receive `null`
-          // again, and reset again, forever.
-          //
           // While REBUILDING this adopts whatever the host sends, including a
           // lower number: the boundary said the counter may have restarted, and
           // this frame is the first authority on where it restarted at.
@@ -3858,30 +4618,16 @@ function seatWindowSnapshot(
           // one concrete frame is exempt from the direction rules, so the
           // suppression cannot outlive the boundary that granted it.
           indexRevisionRebuilding: input.indexRevision === null,
-          // RE-DERIVED, never carried, and FALSE outright at a rebuild.
-          //
-          // Two different losses, one field. A same-epoch snapshot can raise
-          // `rowCount` - an `indexChanged` append frame dropped while the
-          // stream survived is exactly that - and spreading `...window` carried
-          // `skeletonComplete: true` across the change, so the client declared
-          // a SHORT skeleton complete and never repaired it.
-          //
-          // The other is the rebuild. `indexRevision === null` says a full
-          // replacement skeleton is coming, and it streams into the array this
-          // window already holds - so completeness assembled from the PREVIOUS
-          // stream would vouch for a replacement chunk that never arrived. The
-          // entries stay (an invalidated host emits no skeleton at all, and
-          // blanking the transcript to detect a maybe-dropped chunk is a worse
-          // trade); what goes is the CLAIM that they are a complete delivery.
-          // `skeletonStreamCoveredThrough` below is what re-establishes it, and
-          // the completion watchdog is what recovers a stream that never comes.
+          // Recompute completeness because a missed append can leave the
+          // skeleton short. Keep old entries for display during a rebuild but
+          // reset coverage so a lost replacement chunk triggers the watchdog.
           // A same-epoch stream overwrites the old array a chunk at a time.
           // Save the complete order before the first chunk can displace a row.
           ...orderBeforeRestream(reconciledWindow, input),
           skeletonComplete:
             input.indexRevision !== null &&
             reconciledWindow.skeletonComplete &&
-            coversEveryOrdinal(reconciledWindow.skeleton, input.rowCount),
+            coversEveryOrdinal(reconciledWindow.skeleton, input.rowCount, null),
           skeletonStreamCoveredThrough:
             input.indexRevision === null
               ? 0
@@ -3917,6 +4663,7 @@ function seatWindowSnapshot(
         : { ...serve, retained: true, unavailable: new Map() },
     ),
     ...retainSiblingAuthorityAt(window, input),
+    ...recordBaseline(input, window),
     emptyPendingTail: emptyPendingTail(base, input),
     positionalIndexUpdates:
       input.indexRevision === null ? undefined : base.positionalIndexUpdates,
@@ -3990,6 +4737,7 @@ function seatWindowSnapshot(
       activeTurnId,
       witnesses,
       confirmsBodyProof: input.indexRevision !== null && base.skeletonComplete,
+      focusedTurn: input.focusedTurn,
       interviewAuthority: input.interviewAuthority,
     });
   };
@@ -4083,7 +4831,10 @@ function primeIndexTail(
     return {
       ...boundedBase,
       carriedSkeleton: display,
-      openingSuffixFrom: hasActivity ? suffix.fromOrdinal : undefined,
+      openingSuffixFrom:
+        hasActivity || input.recordIndexRevision !== undefined
+          ? suffix.fromOrdinal
+          : undefined,
       indexRevision: suffix.indexRevision,
       indexRevisionRebuilding: false,
     };
@@ -4253,6 +5004,7 @@ interface SnapshotTailSeat {
   readonly activeTurnId: string | null;
   readonly witnesses: ImageWitnessStore | null;
   readonly confirmsBodyProof: boolean;
+  readonly focusedTurn: FocusedTurn | undefined;
   readonly interviewAuthority: SnapshotInterviewSeatAuthority | undefined;
 }
 
@@ -4345,7 +5097,7 @@ function seatSnapshotTailRecords(
     servedBase,
     tail.messages,
     input.activeTurnId,
-    witnesses,
+    { witnesses, focusedTurn: input.focusedTurn },
   );
   const { window: completeBase, messages: confirmed } =
     tail.rowIds !== undefined
@@ -4533,6 +5285,7 @@ function seatNonConflictingTailRuns(
         clock: input.clock,
         activeTurnId: input.activeTurnId,
         witnesses: input.witnesses,
+        focusedTurn: input.focusedTurn,
         interviewAuthority: input.interviewAuthority,
       });
       runStart = -1;
@@ -4579,7 +5332,7 @@ function boundWindowToRowCount(
       rowCount,
     ),
     skeletonComplete:
-      window.skeletonComplete && coversEveryOrdinal(skeleton, rowCount),
+      window.skeletonComplete && coversEveryOrdinal(skeleton, rowCount, null),
   });
 }
 
@@ -4762,13 +5515,25 @@ function seatIndexChanges(
   window: TranscriptWindow,
   skeleton: (RowSkeletonEntry | undefined)[],
   changes: readonly ChatIndexChange[],
-  appendBase: number,
+  {
+    appendBase,
+    ahead,
+  }: { appendBase: number; ahead: TranscriptWindow["recordParts"] },
 ): { readonly appendCursor: number; readonly namesNewRow: boolean } {
+  // Changes since the snapshot replay after the stream. A later part
+  // already contains the effect of every earlier change.
+  const replayEnd = ahead?.[0]?.from ?? Infinity;
+  const readAtLaterRevision = (ordinal: number) =>
+    ordinal >= replayEnd && ordinal < window.skeletonStreamCoveredThrough;
   let appendCursor = appendBase;
   let namesNewRow = false;
   for (const change of changes) {
     if (change.type === "appended") {
       for (const entry of change.entries) {
+        if (readAtLaterRevision(appendCursor)) {
+          appendCursor++;
+          continue;
+        }
         namesNewRow ||= namesDifferentRow(skeleton[appendCursor], entry);
         skeleton[appendCursor] = reuseEntry(
           window,
@@ -4782,12 +5547,27 @@ function seatIndexChanges(
     }
     if (change.type === "updated") {
       for (const { ordinal, entry } of change.entries) {
+        if (readAtLaterRevision(ordinal)) continue;
         namesNewRow ||= namesDifferentRow(skeleton[ordinal], entry);
         skeleton[ordinal] = reuseEntry(window, ordinal, entry, ordinal);
       }
     }
   }
   return { appendCursor, namesNewRow };
+}
+
+export function isStaleRecordChunk(
+  window: TranscriptWindow,
+  chunk: {
+    readonly epoch: number;
+    readonly recordIndexRevision?: number | undefined;
+  },
+): boolean {
+  return (
+    chunk.epoch === window.epoch &&
+    chunk.recordIndexRevision !== undefined &&
+    chunk.recordIndexRevision < placementRevision(window)
+  );
 }
 
 /**
@@ -4802,9 +5582,33 @@ function seatIndexChanges(
  */
 export function applySkeletonChunk(
   window: TranscriptWindow,
-  incoming: ChatSkeletonChunk,
+  incoming: ChatSkeletonChunk & {
+    readonly recordIndexRevision?: number | undefined;
+  },
 ): TranscriptWindow {
   if (incoming.epoch !== window.epoch) return window;
+  if (isStaleRecordChunk(window, incoming))
+    return { ...window, invalidated: true };
+  return seatSkeletonChunk(window, incoming);
+}
+
+function extendOpening(
+  window: TranscriptWindow,
+  chunk: Parameters<typeof applySkeletonChunk>[1],
+) {
+  if (!window.opening || chunk.isFinal) return undefined;
+  const parts = addOpeningPart(
+    window.opening.parts,
+    chunk,
+    chunk.recordIndexRevision ?? window.indexRevision,
+  );
+  return { ...window.opening, parts };
+}
+
+function seatSkeletonChunk(
+  window: TranscriptWindow,
+  incoming: Parameters<typeof applySkeletonChunk>[1],
+): TranscriptWindow {
   const chunk = preservePositionalIndexUpdates(window, incoming);
   const skeleton = [...window.skeleton];
   let namesNewRow = false;
@@ -4846,14 +5650,12 @@ export function applySkeletonChunk(
   // And on a REBUILD not even that is enough, which is why the prefix above
   // exists. The replacement stream merges into the array the previous one left,
   // so a dropped chunk's ordinals are already occupied: there are no holes to
-  // find, and `coversEveryOrdinal` vouches for entries this stream never sent.
+  // find, and a scan alone would accept entries this stream never sent.
   // Both conditions are kept because they catch different losses - the prefix
   // catches a chunk the current stream dropped, the scan catches an array that
   // has a hole for any other reason.
   const lost =
-    complete &&
-    (coveredThrough < window.rowCount ||
-      !coversEveryOrdinal(skeleton, window.rowCount));
+    complete && !coversEveryOrdinal(skeleton, window.rowCount, coveredThrough);
   const next: TranscriptWindow = {
     ...window,
     skeleton,
@@ -4864,6 +5666,12 @@ export function applySkeletonChunk(
     invalidated: window.invalidated || lost,
     clock: window.clock + 1,
   };
+  if (window.turns)
+    return finishIndexTransition(window, {
+      ...next,
+      opening: extendOpening(window, incoming),
+      recordParts: recordParts(window, incoming),
+    });
   const toOrdinal = chunk.fromOrdinal + chunk.entries.length;
   const checked = checkRestreamedBodyDigests(
     next,
@@ -4922,6 +5730,20 @@ function withdrawSupersededPositionalAbsences(
     : updatePendingPositionalAbsences(window, (rowId, evidence) =>
         superseded.has(rowId) ? "superseded" : evidence,
       );
+}
+
+function pendingRecordParts(window: TranscriptWindow, revision: number) {
+  return window.recordParts?.filter((part) => part.revision > revision);
+}
+
+function recordParts(
+  window: TranscriptWindow,
+  chunk: Parameters<typeof applySkeletonChunk>[1],
+) {
+  const revision = chunk.recordIndexRevision;
+  if (revision === undefined || revision <= placementRevision(window))
+    return window.recordParts;
+  return [...(window.recordParts ?? []), { from: chunk.fromOrdinal, revision }];
 }
 
 /** An update from the live index wins over the in-progress snapshot's chunk. */
@@ -5663,7 +6485,7 @@ function scopeForRows(window: TranscriptWindow, rowCount: number) {
   return rowCount
     ? {
         screenScope: window.screenScope,
-        activityReplies: window.activityReplies,
+        checkingPosts: window.checkingPosts,
       }
     : { screenScope: {} };
 }
@@ -5698,11 +6520,10 @@ function orderBeforeRestream(
  * exist: a stale span none of whose rows it names describes history that is
  * gone, and keeping it would let a deleted row render forever.
  *
- * Only on a complete skeleton - absence from a partial stream proves nothing -
- * and only from the skeleton-chunk path, which is where every post-rebase
- * restream ends. Whole spans: a kept span may still hold the odd unnamed row,
- * which the row merger simply never draws (it places by skeleton name or into
- * an entry-less hole, and a complete skeleton has no holes).
+ * Absence from a partial stream proves nothing. Keep spans with surviving
+ * rows. Also keep a displayed assistant row while its replacement across a
+ * split or join awaits hydration (see {@link heldThroughSplit}). A complete
+ * skeleton has no holes for other unnamed rows.
  *
  * That leniency is what makes {@link retireCoveredStaleSpans} the other half
  * of the rule rather than a duplicate of it: this pass keeps a span for its
@@ -5782,6 +6603,18 @@ function finishIndexTransition(
     if (array !== next.skeleton && array !== next.carriedSkeleton) {
       skeletonOrdinalCache.set(array, null);
     }
+  }
+  if (previous.turns && previous !== next) {
+    return seatTurnPublication(
+      {
+        ...next,
+        turns: previous.turns,
+        recordGeneration: next.recordGeneration ?? previous.recordGeneration,
+        turnLayout: previous.turnLayout,
+        screenScope: previous.screenScope,
+      },
+      previous.turns,
+    );
   }
   return next;
 }
@@ -5954,16 +6787,14 @@ export function hasNoOutsideFacts(skeleton: Skeleton): boolean {
   return skeleton.length === 0 || withoutOutsideFacts.has(skeleton);
 }
 
-/**
- * Whether every ordinal below `rowCount` has an entry.
- *
- * One O(rowCount) pass, paid once per skeleton stream on the final chunk only
- * - not per chunk, and never on the streaming path.
- */
+/** Scan for holes on index updates. For streamed updates, first check that
+ * the current stream supplied every ordinal, even those already in memory. */
 function coversEveryOrdinal(
-  skeleton: readonly (RowSkeletonEntry | undefined)[],
+  skeleton: Skeleton,
   rowCount: number,
+  coveredThrough: number | null,
 ): boolean {
+  if (coveredThrough !== null && coveredThrough < rowCount) return false;
   if (skeleton.length !== rowCount) return false;
   let ordinary = true;
   for (let ordinal = 0; ordinal < rowCount; ordinal += 1) {
@@ -5984,18 +6815,11 @@ function coversEveryOrdinal(
  * a different row. A span holding UNVERIFIED ids (the empty string, which only
  * the inline tail produces) adopts them.
  *
- * The adopt half is not cosmetic. The tail is seated by the snapshot, which is
- * emitted BEFORE the skeleton streams, so on a fresh session every tail row's
- * id is empty; this delivery is the first authority to reach them. Left empty,
- * `transcriptListRows` cannot match those ordinals to their rendered models,
- * suppresses the ordinals, and re-emits the models as ordinal-less live rows -
- * so the inline tail never participates in viewport reporting or row-height
- * memory, on every windowed session, for exactly the rows the reader starts on.
- *
- * Both callers owe this, and by ordinal range rather than by frame shape: the
- * skeleton stream reaches a fresh session's tail ({@link applySkeletonChunk}),
- * and an `appended` delta reaches the rows that arrive AFTER that stream
- * finished ({@link applyIndexChange}) - which no chunk will ever revisit.
+ * The snapshot seats the inline tail before the skeleton supplies ids. Without
+ * those ids, the list treats tail rows as live and loses viewport reports and
+ * height memory. Reconcile by ordinal range both in {@link applySkeletonChunk}
+ * and in {@link applyIndexChange} for later appends that no chunk will
+ * revisit.
  */
 function reconcileSpansWithSkeleton(
   window: TranscriptWindow,
@@ -6463,7 +7287,6 @@ export function bodyInvalidatingOrdinals(
   return ordinals;
 }
 
-/** The `steer:` row-id prefix, taken from the builder rather than restated. */
 const STEER_ROW_ID_PREFIX = queueSteerRowId("");
 
 /**
@@ -6686,12 +7509,9 @@ function staleCarrySpans(window: TranscriptWindow): readonly HydratedSpan[] {
   // Zero live bytes: a rebase or void discards the fresh spans, so the whole
   // window budget is headroom for the carry.
   //
-  // No settle-first pass any more: the deferred debt RIDES the carry - the
-  // ledger entries and the filtered `unsettledByteMessageIds` both survive
-  // into the voided window - so {@link settleWindowBytes} still collects the
-  // true measure later and {@link boundStaleTierToBudget} re-judges the tier
-  // then. The pre-ledger carry had to settle eagerly because the per-span
-  // figures were about to become uncorrectable; a ledger figure never is.
+  // The ledger and pending ids survive the void. {@link settleWindowBytes}
+  // measures them later and {@link boundStaleTierToBudget} checks the tier
+  // again.
   return boundedStaleSpans(
     // A rebase or void discards every fresh span, so nothing is drawn by that
     // tier any more and the candidates are exactly what remains on screen.
@@ -6751,10 +7571,9 @@ function boundedStaleSpans(
   // with no budget pressure at all.
   //
   // Both keys are the record-grain derivations over what each span DRAWS
-  // ({@link spanTouchStamp}, {@link spanServeStamp}). Per-record clocks are
-  // what closed the tie factory the per-span scalars were: a viewport report
-  // and a streamed rewrite bump the RECORD once, so every span drawing it
-  // moves identically and a span holding it only as a rider inherits nothing.
+  // ({@link spanTouchStamp}, {@link spanServeStamp}). A viewport report or
+  // streamed rewrite touches a shared record once, warming every span drawing
+  // it. A rider affects the stamp only when the span draws nothing.
   // Duplicates sharing a record still tie - the same ledger entry answers for
   // both - and the stable sort then falls back to input order, which is
   // ordinal for the callers that pass the stored array and freshest-first for
@@ -6868,14 +7687,9 @@ function boundedStaleSpans(
     // deferring to it here is what keeps the two functions telling one story.
     if (!span.rowIds.some(uncovered) && !drawsViewport(span)) continue;
     // EVERY carry drawing the viewport is exempt, not just the first one
-    // admitted. `carried.length > 0` alone made the exemption positional: a
-    // reader whose viewport crosses two carries had the second dropped, and
-    // because `applyRangeResponse` rebalances the tier BEFORE
-    // `evictTranscriptWindowToBudget` frees the cold fresh spans, the drop was
-    // decided against a fresh tier that was only transiently over budget and
-    // was never reconsidered once capacity returned. Its rows flash back to
-    // placeholders until a refetch lands, which is the loss this tier exists
-    // to prevent.
+    // admitted. Range seating rebalances before cold fresh spans are evicted.
+    // Dropping a second visible carry during this temporary overage would
+    // leave placeholders even after capacity returns.
     //
     // Explicit, not warmth. Warmth is one scalar that a viewport report and a
     // streamed rewrite both write, so it cannot say which of those it is
@@ -7176,12 +7990,7 @@ function voidedTranscriptWindow(
     // Live EVENTS travel with them, under the rule
     // {@link provisionalLiveEventsForSnapshot} already states for this same
     // question: an INVALIDATING transition retains what the client holds live.
-    // A void is the most invalidating one there is - it sets `invalidated`
-    // itself - and it was the only path answering differently, so a setup
-    // card, a forked-chat link or a stopped-turn row that had arrived live and
-    // owned no ordinal yet was discarded here and stayed gone until the
-    // replacement index named it. Gated on `rowCount` for the same reason the
-    // records are: a zero-row authority says those rows no longer exist.
+    // A zero row count means the rows are gone, so discard their events too.
     liveEvents,
     hydratedBytes: recordsByteLength(liveMessages, liveEvents),
     // The discarded bodies stay renderable while the replacement index
@@ -7294,11 +8103,8 @@ function displayCarryAcrossVoid(
  * a repeat, whatever else matches. The frame's `indexRevision` is deliberately
  * not compared - the first void armed `indexRevisionRebuilding`, in which
  * state the two counters may not be the same counter, and every consumer
- * refuses that comparison. Pending byte measurements USED to be a third
- * exclusion, when the full void's carry settled eagerly and a no-op would
- * silently skip that work; the ledger carries the debt through the void
- * intact (`unsettledByteMessageIds` and the entries both survive), so a
- * repeat with pending measurements skips nothing and is safely idempotent.
+ * refuses that comparison. Repeated voids preserve deferred measurements in
+ * the ledger and `unsettledByteMessageIds`.
  *
  * Scoped to the all-invalidating frame deliberately: the revision-gap and
  * append-base voids stay unconditional - those frames are loss EVIDENCE, not
@@ -7342,8 +8148,7 @@ function idempotentlyVoidedTranscriptWindow(
  *
  * `appended` and `updated` deliberately retain the epoch, because neither
  * renumbers an ordinal - so a frame whose epoch differs from this window's is
- * always evidence of something. Which thing depends on the DIRECTION, and
- * collapsing the two into one `!==` was a silent data-loss bug.
+ * evidence whose meaning depends on the direction of the mismatch.
  *
  * An epoch BELOW this window's is a space the client has already left. Its
  * ordinals were renumbered by the very change that moved this window on, so
@@ -7473,11 +8278,12 @@ export function applyIndexChange(
   // reason: on the snapshot-ran-ahead interleave above it already counts the
   // rows this delta delivers, and seating from it would shift every entry one
   // past its real ordinal.
+  const ahead = pendingRecordParts(window, input.indexRevision);
   const { appendCursor, namesNewRow } = seatIndexChanges(
     window,
     skeleton,
     input.changes,
-    appendBase,
+    { appendBase, ahead },
   );
   if (!namesNewRow) reuseOrdinals(window.skeleton, skeleton);
   // How far the skeleton STREAM has contiguously reached once this frame is
@@ -7520,15 +8326,9 @@ export function applyIndexChange(
     // re-derived from the two conditions {@link applySkeletonChunk} uses - and
     // deliberately NOT gated on the completeness this window arrived with.
     //
-    // That gate was a third rule for the same question, and the append
-    // republish is where it bites: the snapshot lands first at a `rowCount`
-    // whose last ordinals only the delta behind it fills, so it correctly
-    // declares the skeleton short - and a delta that then fills exactly those
-    // ordinals could never say otherwise. Sticky-false completeness is not
-    // inert: `chunkedDeliveryIncomplete()` reads it, so the completion
-    // watchdog reads every healthy append as a stalled skeleton stream and
-    // spends its whole per-epoch restream budget on resnapshots that repair
-    // nothing.
+    // A republished snapshot can increase rowCount before the append delta
+    // fills the new ordinals. Recompute after the delta or the watchdog wastes
+    // its per-epoch restream budget on healthy appends.
     //
     // Both conditions are kept because they catch different losses. The PREFIX
     // catches a delivery that never arrived - a dropped chunk, or an append
@@ -7538,12 +8338,19 @@ export function applyIndexChange(
     // entries at `rowCount` can extend the array to exactly the new length
     // while an interior ordinal stays a hole, and a length test reads that as
     // complete.
-    skeletonComplete:
-      coveredThrough >= input.rowCount &&
-      coversEveryOrdinal(skeleton, input.rowCount),
+    skeletonComplete: coversEveryOrdinal(
+      skeleton,
+      input.rowCount,
+      coveredThrough,
+    ),
     skeletonStreamCoveredThrough: coveredThrough,
     clock: window.clock + 1,
   });
+  if (window.turns)
+    return finishIndexTransition(window, {
+      ...next,
+      recordParts: ahead,
+    });
   // This delta is the first authority to name the ordinals it just appended, so
   // it owes them the identity resolution a skeleton chunk owes its own - and it
   // is the LAST authority that will ever reach them, because the skeleton
@@ -7574,12 +8381,8 @@ export function applyIndexChange(
  * The `updated` half of a delta's fold, by what each rewritten row is to the
  * turn being streamed (see {@link RewrittenRows}).
  *
- * An echoed slice drops nothing: its deltas have already rewritten the held
- * records in place. A message that joined the turn retires its own row alone.
- * Every other row drops the spans its records reach, widened to the turn BEFORE
- * the reach is computed: the containing-span seed inside the drop is exact only
- * when the rewritten row is hydrated, and a sibling slice holding the same
- * turn's records is the case where it is not. See {@link recordSharingOrdinals}.
+ * Use {@link recordSharingOrdinals} before dropping spans so a missing
+ * rewritten row cannot conceal a hydrated sibling.
  *
  * Whether the window HOLDS the active turn is deliberately not asked here.
  * Unheld is the state each drop re-creates, so gating on it starves the turn's
@@ -7663,6 +8466,7 @@ export function retireRows(
   window: TranscriptWindow,
   ordinals: readonly number[],
 ): TranscriptWindow {
+  if (window.turns) return window;
   if (ordinals.length === 0) return window;
   const retired = new Set(ordinals);
   const kept: HydratedSpan[] = [];
@@ -7813,18 +8617,9 @@ function provedSpanRuns(
  *
  * ## That seed is exact only while the rewritten row is HYDRATED
  *
- * Read alone it is not enough, and the gap is silent. The record ids come from
- * the spans CONTAINING an updated ordinal - so when the rewritten row has no
- * span, the seed set is empty, nothing is found to share, and a sibling slice
- * of the same turn keeps its stale copy of the very records the host rewrote.
- * That is the case this function was written to fix, arriving by the one route
- * its own geometry cannot see.
- *
- * The caller closes it by widening the ordinals to the turn first
- * ({@link recordSharingOrdinals}), which is a question about the SKELETON and
- * therefore answerable for a row this client has never hydrated. The two steps
- * compose rather than overlap: the widening finds the rows that may share, the
- * seed below finds what they actually hold.
+ * For an unhydrated row, use {@link recordSharingOrdinals} first.
+ * The skeleton identifies siblings even when the row has no span to supply
+ * record ids. The seed then finds the records those siblings hold.
  *
  * The cost lands where it is cheapest: an `updated` almost always names the
  * streaming row at the tail, whose span the next snapshot re-seeds inline.
@@ -8164,17 +8959,8 @@ function demoteHydratedSpans(
 /**
  * The window's own copy of a record - the one {@link hydratedRecords} RENDERS.
  *
- * Pre-ledger this had to MIRROR the freshest-span dedupe for a single key -
- * pick the greatest `servedAt` among however many span copies existed - and
- * the mirror was a contract two functions could drift apart on. Single
- * ownership makes the question trivial: the ledger holds the one copy, stale
- * and fresh tiers alike (a copy demoted to stale is the same entry, still
- * rewritten in place while its turn streams), so the render authority and this
- * lookup cannot disagree.
- *
- * Spans outrank live records wholesale - "a live copy never displaces a
- * span's" - so the live set answers only for an id the ledger does not hold.
- * It is a fallback, not a first look.
+ * Fresh and stale spans share one ledger entry, replaced as the turn
+ * streams. Live records supply only ids missing from the ledger.
  */
 export function heldMessageCopy(
   window: TranscriptWindow,
@@ -8192,8 +8978,7 @@ export function heldMessageCopy(
  * Does the window hold the active turn's assistant message ANYWHERE - live,
  * fresh span, or stale span?
  *
- * Not a precondition for the streaming-echo exemption - that gate was the
- * starvation loop and is gone. What this answers now is whether a delta the
+ * This tells the store whether a delta the
  * echo reports was APPLIED or DROPPED: the stream rewrites a held copy in
  * place, while a write for a row nothing holds has nowhere to land. So the
  * store reads it to decide whether a dropped write happened at all, and an
@@ -8212,7 +8997,6 @@ export function holdsActiveTurnAssistantMessage(
   if (window.liveMessages.some(assistantMessageOfTurn(activeTurnId))) {
     return true;
   }
-  // The ledger IS the span tiers' holdings, fresh and stale alike.
   for (const entry of window.records.messages.values()) {
     if (assistantMessageOfTurn(activeTurnId)(entry.record)) return true;
   }
@@ -8235,11 +9019,9 @@ export function holdsActiveTurnAssistantMessage(
  * the very records the raw answer carries: a row the host declared incomplete
  * takes its whole turn's records out of the fold, so an answer that carries the
  * turn and lists one of its rows in `incompleteRowIds` seats none of it. Reading
- * `response.messages` alone there let a mixed answer - one historical row served
- * complete beside an incomplete active row - retire the COMPLETE row and re-ask
- * for it, discarding valid hydration to chase a body the fold had already
- * refused. So the withholding rule is applied here, exactly as the fold applies
- * it, before the records are looked at.
+ * `response.messages` alone would discard valid historical rows alongside an
+ * incomplete active row. Apply the fold's withholding rule before checking the
+ * records.
  */
 export function rangeSeatsActiveTurn(
   response: OpenChatRangeResponse,
@@ -8265,10 +9047,8 @@ export function rangeSeatsActiveTurn(
  *
  * A range can serve a settled row and the streaming row in one answer. Only the
  * streaming turn's rows are what a write staled, so only they are retired and
- * only they are what a repair request is for - retiring every ordinal the answer
- * happened to carry threw away a complete historical row's hydration, and
- * recording every ordinal as repair work let a later visit to that historical
- * row be charged against the streaming row's repair budget.
+ * only they count against the repair budget. A later visit to a historical row
+ * must not consume it.
  *
  * Sibling slices need no special handling: {@link refreshSeatedRows} widens
  * whatever it is given along the turn's shared records.
@@ -8367,6 +9147,7 @@ export interface SnapshotInterviewSeatAuthority extends InterviewSeatAuthority {
 }
 
 export interface RangeBodyAuthority extends InterviewSeatAuthority {
+  readonly focusedTurn?: FocusedTurn | undefined;
   readonly activeTurnId: string | null;
   readonly writtenTurns: ReadonlySet<string>;
   readonly servedOnly?: boolean;
@@ -8439,21 +9220,21 @@ function hasHeldTurnAuthority(
  * the arm must not run. Under the settled arm the catch-up's copy seats unless
  * the held one is demonstrably ahead, which is the correct default for a record
  * whose incompleteness the client has already established.
- *
- * Without that, a catch-up requested precisely to repair the provisional body
- * was substituted away by the body it was sent to replace, and the row went on
- * rendering content the client knew to be short of the host with no gap left to
- * re-request it.
  */
 function preferFresherHeldMessages(
   window: TranscriptWindow,
   messages: readonly OpenMessage[],
   heldAuthority: HeldBodyAuthority,
-  witnesses: ImageWitnessStore | null,
+  {
+    witnesses,
+    focusedTurn,
+  }: {
+    readonly witnesses: ImageWitnessStore | null;
+    readonly focusedTurn: FocusedTurn | undefined;
+  },
 ): readonly OpenMessage[] {
   // A Map rather than a copied-array-in-a-closure: an assignment inside a
-  // callback is invisible to control-flow narrowing, which this module has
-  // paid for before (see {@link rewriteWindowMessage}).
+  // callback is invisible to control-flow narrowing.
   const hasHeldAuthority =
     heldAuthority !== null &&
     (typeof heldAuthority === "string" ||
@@ -8503,7 +9284,8 @@ function preferFresherHeldMessages(
         : held,
     );
   });
-  if (substitutions.size === 0) return messages;
+  if (substitutions.size === 0)
+    return carryFocusedReplies(focusedTurn, messages, messages);
   const chosen = messages.map(
     (message, index) => substitutions.get(index) ?? message,
   );
@@ -8512,7 +9294,7 @@ function preferFresherHeldMessages(
     if (chosen[index] !== messages[index])
       reconcileCheckingPosts(messages, chosen, index, witnesses);
   }
-  return chosen;
+  return carryFocusedReplies(focusedTurn, messages, chosen);
 }
 
 interface ServedPost {
@@ -8701,18 +9483,10 @@ function keepEqualHeldCopies(
 /**
  * Can the held copy be PROVEN newer than the one the host just served?
  *
- * The opposite polarity to {@link heldCopyIsBehindServed}, and the asymmetry is
- * the point rather than an oversight. For the ACTIVE turn the stream is the
- * authority, so the held copy wins by default and only demonstrable staleness
- * displaces it. For a SETTLED record the host is the authority, so the served
- * copy wins by default - the client rewrites one in place only for a detached
- * subagent's card or an image resolving, and a delayed range sliced before that
- * write would otherwise seat the older body under the newest `servedAt` and
- * regress it with no gap left for the planner to repair.
- *
- * So this requires proof in the other direction: both versions present and the
- * held one strictly greater. An absent field keeps the host's copy, which is
- * the safe default for a record the client is not authoring.
+ * See {@link preferFresherHeldMessages} for active and settled authority. A
+ * delayed serve can predate a detached card update or image resolution. Prefer
+ * the held settled body only with proof it is ahead. Image evidence can break
+ * a tie but cannot compensate for the held copy being behind on blocks.
  */
 function heldCopyIsAheadOfServed(
   held: OpenMessage,
@@ -8782,12 +9556,8 @@ function differingImageSources(
  * The settled arm's image tiebreak: does DIRECTIONAL evidence say the held
  * copy is ahead?
  *
- * The predecessor here treated ANY content difference as "held is newer",
- * reasoning the held copy accumulates every write after the slice - but
- * "different" is not "newer": a held copy seated from an older slice differs
- * from a fresher serve in exactly the same way, and the preference then pins
- * the STALE copy with the row hydrated and no gap left for the planner. So a
- * difference substitutes only on evidence with a direction, in order:
+ * Either copy could be stale, so a difference needs directional evidence, in
+ * order:
  *
  * 1. Witnessed-write ordering, per differing source (rule 2): both sides'
  *    stamps against the witness store ({@link ImageWitnessStore}), and the
@@ -8877,9 +9647,6 @@ function heldCopyIsBehindServed(
 /**
  * Whether one `range` response seats, is dropped, or voids the window.
  *
- * Three ways an answer can fail to seat, and they are three different
- * judgements - collapsing any two of them was a defect each time.
- *
  * An epoch BELOW this window's is a straggler from a space the client has
  * already left. The frame that moved this window on has renumbered every
  * ordinal the answer names, so nothing in it applies and nothing about it is
@@ -8892,15 +9659,9 @@ function heldCopyIsBehindServed(
  * drop-and-continue for a flaky socket write, so that is an ordinary outcome.
  * The host serves every range from its CURRENT index and stamps it with the
  * current epoch, so once that frame is gone every answer this window asks for
- * arrives from ahead of it. Dropping those and waiting was the original
- * design, on the premise that the newer epoch was "already on its way" - and
- * that premise is exactly what a lost frame falsifies. With the window left
- * valid, the planner saw the same still-missing span, asked again, and the
- * host answered from ahead again: a request/response loop at the round-trip
- * rate, for as long as the turn ran or, on an idle chat, for the life of the
- * connection. So a newer epoch is handled as {@link applyIndexChange} handles
- * it: it IS a `reindexed` this client did not see, learned late, and the
- * window is invalidated so that one `resnapshot` re-seats the space.
+ * arrives from ahead of it. Dropping these answers repeats the same range
+ * request every round trip. As in {@link applyIndexChange}, invalidate the
+ * window so one resnapshot restores the coordinate space.
  *
  * A row-id mismatch under the CURRENT epoch is not self-healing either.
  * Nothing is en route to repair it: the planner sees the same still-missing
@@ -9159,11 +9920,6 @@ function rangeSeatPolicy(authority: RangeSeatAuthority): {
   return { heldAuthority: authority, servedOnly: false };
 }
 
-/**
- * Seat one `range` response {@link admitRangeResponse} let through - the
- * three ways an answer can fail to seat, and why they differ, are documented
- * there.
- */
 export function applyRangeResponse(
   window: TranscriptWindow,
   response: OpenChatRangeResponse,
@@ -9177,6 +9933,7 @@ export function applyRangeResponse(
    */
   witnesses: ImageWitnessStore | null,
 ): TranscriptWindow {
+  if (window.turns) return window;
   const { heldAuthority, servedOnly } = rangeSeatPolicy(authority);
   const admission = admitRangeResponse(window, response);
   if (admission === "drop") return window;
@@ -10170,12 +10927,11 @@ function siblingInImageContext(
     );
   return sources.every((source) => {
     if (/%(?![0-9a-f]{2})/iu.test(source)) return false;
-    // The renderer decodes local paths before matching a resolution and uses
-    // the authored URL for remote images.
-    const lookupSource = decodedLocalImageSource(source) ?? source;
+    // Match the renderer. Decoding before lookup would turn a literal
+    // percent escape into another file's name.
     return jsonValuesEqual(
-      resolution(message, lookupSource),
-      resolution(other, lookupSource),
+      resolution(message, source),
+      resolution(other, source),
     );
   })
     ? sibling
@@ -10857,14 +11613,14 @@ function seatCompleteRangeResponse(
     response.fromOrdinal,
     response.rowIds,
   );
+  const interviewAuthority =
+    typeof heldAuthority === "object" ? heldAuthority : null;
   const selected = preferFresherHeldMessages(
     servedWindow,
     response.messages,
     heldAuthority,
-    witnesses,
+    { witnesses, focusedTurn: interviewAuthority?.focusedTurn },
   );
-  const interviewAuthority =
-    typeof heldAuthority === "object" ? heldAuthority : null;
   const reconciled =
     interviewAuthority !== null
       ? reconcileRangeInterviews({
@@ -10998,14 +11754,14 @@ function seatCompleteRangeResponse(
 export function hydratedRowContext(
   window: TranscriptWindow,
 ): Readonly<Record<string, TranscriptRowContext>> {
+  if (window.turnLayout) return window.turnLayout.rowContext;
   const out: Record<string, TranscriptRowContext> = {};
   // Stale first, so a fresh span's context overwrites a carried copy of the
   // same row - the map is keyed by row id, which is the axis stale spans are
   // consumed on. Within the stale tier the NEWEST serve wins a shared row
   // (overlapping carried spans exist after a partial refetch followed by
-  // another rebase), matching how {@link dedupeByFreshestSpan} resolves the
-  // row's body - tracked per row rather than by sorting, since this runs on
-  // the per-token publish path.
+  // another rebase). Track the newest stamp per row to avoid sorting on each
+  // token.
   const staleServe = new Map<string, number>();
   for (const span of window.staleSpans) {
     const stamp = spanServeStamp(window, span);
@@ -11034,8 +11790,7 @@ export function hydratedRowContext(
 /**
  * Three-state because "not found" is not an answer on this line.
  *
- * The whole `state.messages` sweep is this distinction, and a boolean would
- * force every caller to pick a side of it silently.
+ * A boolean would force callers to treat an unknown row as present or absent.
  */
 export type WindowRowPresence = "present" | "absent" | "unknown";
 
@@ -11202,15 +11957,13 @@ export function hydratedRecords(window: TranscriptWindow): {
    */
   readonly rowContext: Readonly<Record<string, TranscriptRowContext>>;
 } {
-  // Fresh and stale merged in TRANSCRIPT order, because this function's
-  // contract is transcript order and `dedupeByFreshestSpan` fixes each
-  // record's POSITION at first encounter (only the body follows `servedAt`).
-  // Stale spans keep their previous-coordinate `fromOrdinal`, which is the
-  // best transcript-position estimate the client has for them - a completion
-  // rebase preserves prefix ordering. Fresh spans win ties so a re-served
-  // row's position comes from the current coordinates. The bodies are
-  // unaffected: `servedAt` rides the window clock, continuous across a
-  // rebase, so every post-rebase serve outranks every carried copy.
+  if (window.turnLayout) {
+    const { messages, events, rowContext } = window.turnLayout;
+    return { messages: messages.records, events: events.records, rowContext };
+  }
+  // Use previous ordinals to estimate stale positions because completion
+  // rebases preserve prefix order. Fresh spans win ordinal ties. Each id
+  // resolves to one ledger body.
   //
   // A LINEAR merge, not a sort: this runs per streaming token, and both
   // tiers are already ordinal-ordered - the fresh spans by invariant, the
@@ -11274,13 +12027,8 @@ function mergeSpansByOrdinal(
  * LEDGER.
  *
  * Position comes from the first span encountered, which the ordinal-ordered
- * walk makes the earliest - the same rule as ever. The body question the
- * pre-ledger version answered with a serve-stamp competition ("the newest
- * SERVE wins, wherever it sits") no longer exists: however many spans
- * reference an id, they resolve to the ONE ledger entry, and a seat replaces
- * that entry - so the newest serve wins by construction rather than by
- * comparison, and the position/body split this function used to enforce is
- * now unrepresentable to get wrong.
+ * walk makes the earliest. Span references to the same id read one ledger
+ * entry. Live records with no span are read directly.
  *
  * Spans FIRST, live records after, and both facts matter. Chronologically an
  * unplaced record is the newest thing the client has, so it sorts last anyway;
@@ -11338,13 +12086,8 @@ function dedupeLedgerRecordsInOrder<T>(
  * late responses push the cache over budget - evicting the span under the
  * reader as "coldest" while keeping scrollback they already left.
  *
- * The STALE tier needs it more, not less. Warmth is the only thing that
- * speaks for a carried span - it has no tail, viewport or required-ordinal
- * protection - so a stale span the reader is looking at and that nothing
- * re-touches is the first thing {@link boundedStaleSpans} discards when an
- * unrelated late range grows the fresh tier. The rows on screen would then
- * repaint as placeholders until their own request lands, which is the flash
- * the tier exists to prevent.
+ * Keep recently viewed stale spans warm after scrolling so late responses are
+ * less likely to evict them before a refetch lands.
  *
  * Identity-stable when nothing overlaps AND the range is unchanged, so a
  * viewport RESTING on placeholders or the unplaced live tail does not churn
@@ -11371,6 +12114,27 @@ export function touchTranscriptRange(
       ? window
       : { ...window, visibleOrdinals: null };
   }
+  if (window.turnLayout) {
+    const clock = window.clock + 1;
+    const touched = new Map(window.turnLayout.touched);
+    for (const { ordinal, turnId } of window.turnLayout.rows) {
+      if (ordinal !== null && overlapsDemand(range, ordinal, ordinal + 1))
+        touched.set(turnId, clock);
+    }
+    return {
+      ...window,
+      clock,
+      visibleOrdinals: range,
+      turnLayout: { ...window.turnLayout, touched },
+    };
+  }
+  return touchSpanRange(window, range);
+}
+
+function touchSpanRange(
+  window: TranscriptWindow,
+  range: OrdinalRange,
+): TranscriptWindow {
   const overlaps = (span: HydratedSpan): boolean =>
     overlapsDemand(range, span.fromOrdinal, spanEnd(span));
   const staleDrawn = staleRowDrawnIn(window, window.staleSpans, range);
@@ -11630,12 +12394,21 @@ function allTranscriptHydrationGaps(
   const from = Math.max(0, range.fromOrdinal);
   const to = Math.min(window.rowCount, range.toOrdinal);
   if (to <= from) return [];
-  const covered = [...window.spans]
-    .filter((span) => span.fromOrdinal < to && spanEnd(span) > from)
-    .sort((left, right) => left.fromOrdinal - right.fromOrdinal);
+  // Spans are sorted and disjoint. A single required row should not
+  // copy and scan every span in the chat to find the one that covers it.
+  const { spans } = window;
+  let start = 0;
+  let end = spans.length;
+  while (start < end) {
+    const mid = Math.floor((start + end) / 2);
+    if (spanEnd(spans[mid]) <= from) start = mid + 1;
+    else end = mid;
+  }
   const gaps: OrdinalRange[] = [];
   let cursor = from;
-  for (const span of covered) {
+  for (let i = start; i < spans.length; i++) {
+    const span = spans[i];
+    if (span.fromOrdinal >= to) break;
     if (span.fromOrdinal > cursor) {
       gaps.push({ fromOrdinal: cursor, toOrdinal: span.fromOrdinal });
     }
@@ -11705,7 +12478,66 @@ export function transcriptHydrationGaps(
   return gapsAround(gaps, (at) => indexedActivity(window.skeleton[at]));
 }
 
+// A staged owner is not yet drawn. That does not make another range
+// useful: a linked peer can hold up a complete target, and a steer carries
+// every message but no decorating events (rowRecordIds). readTurn owns
+// the outstanding work in both cases. Recompute from the current tags so a
+// new missing message, a reconnect or eviction immediately allows a read.
 function availableHydrationGaps(
+  window: TranscriptWindow,
+  range: OrdinalRange,
+  skips: RowSkip,
+): readonly OrdinalRange[] {
+  const gaps = missingBodyGaps(window, range, skips);
+  const turns = window.turns;
+  if (!gaps.length || !turns?.frozen.size) return gaps;
+  const staged = new Set<number>();
+  for (const id of turns.frozen) {
+    const target = turns.targets?.get(id);
+    if (!target || target.manifest.state !== "present") continue;
+    const missing = target.missing;
+    if (missing.some((ref) => ref.kind === "message")) continue;
+    markStagedRows(window, target, staged);
+  }
+  return staged.size ? gapsAround(gaps, (at) => staged.has(at)) : gaps;
+}
+
+function markStagedRows(
+  window: TranscriptWindow,
+  target: TurnTarget,
+  staged: Set<number>,
+) {
+  const placement = target.manifest.placement;
+  for (const row of placement.rows) {
+    if (row.hidden || row.ordinal === null) continue;
+    const ordinal = indexedOrdinal(window, row.rowId) ?? row.ordinal;
+    const entry = window.skeleton[ordinal];
+    if (entry && entry.rowId !== row.rowId) continue;
+    if (
+      !entry &&
+      (placement.epoch !== window.epoch ||
+        placement.indexRevision < placementRevision(window))
+    )
+      continue;
+    if (!target.missing.length || entry?.role === "user") staged.add(ordinal);
+  }
+}
+
+/** Opening still needs the actual body even when only readTurn can bring it. */
+export function missingOpeningBody(
+  window: TranscriptWindow,
+  ordinal: number,
+): boolean {
+  return (
+    missingBodyGaps(
+      window,
+      { fromOrdinal: ordinal, toOrdinal: ordinal + 1 },
+      takesNoPlace,
+    ).length > 0
+  );
+}
+
+function missingBodyGaps(
   window: TranscriptWindow,
   range: OrdinalRange,
   skips: RowSkip,
@@ -11741,10 +12573,8 @@ function availableHydrationGaps(
  * itself as a total is the failure this exists to make visible - the caller
  * turns it into the find bar's coverage caveat.
  *
- * Reuses {@link transcriptHydrationGaps} over the whole ordinal space rather
- * than summing span extents. Both would be correct today, and only one of them
- * stays correct if the definition of "covered" ever changes; this module has
- * already paid for a second implementation of a shared rule once.
+ * Use the same gap calculation as hydration so the count follows changes
+ * in coverage rules, including which rows take space in a focused view.
  *
  * Zero on the legacy line, where the window is an inert empty value whose
  * `rowCount` is 0 and where the full transcript is materialized anyway.
@@ -11783,12 +12613,9 @@ export function unhydratedRowCount(window: TranscriptWindow): number {
  *    reader may never reach on every single snapshot. Once the tail is in,
  *    hydration is the viewport's business.
  * 2. **`required`** - rows something OTHER than the viewport is blocked on.
- *    Today that is exactly one thing: a row carrying a pending interview's
- *    question, which no scroll will ever bring into view because the card
- *    renders in the composer. A chat blocked on a question nobody can see is
- *    stuck, so this outranks scrollback the reader may never reach; it sits
- *    below the tail only because the tail is where the answer usually already
- *    is, and asking for it is the cheaper way to get there.
+ *    A tail request often covers a pending interview question shown only
+ *    in the composer. Check required rows after any tail request and before
+ *    optional scrollback. Turn windows check visible gaps first.
  * 3. **The visible span**, whichever part of it is not hydrated.
  *
  * An invalidated window returns `null`: no range can repair a void index, and
@@ -11807,6 +12634,10 @@ export function planTranscriptHydration(
   required: readonly number[],
 ): OrdinalRange | null {
   if (window.invalidated) return null;
+  if (window.turns && visible) {
+    const gap = transcriptHydrationGaps(window, visible).at(0);
+    if (gap) return gap;
+  }
   const tailEnd = transcriptTailEnd(window);
   // Until the index can identify folded rows, only a jump, a question
   // or another explicit hold can ask for a body.
@@ -12045,6 +12876,24 @@ function firstRequiredGap(
 }
 
 /**
+ * The spans no budget may drop: those that reach the end of the transcript,
+ * and the one with the last row that takes a place. Rows that take none can
+ * follow that row, and the planner asks for it wherever the reader is
+ * ({@link tailReadRange}), so dropping it would fetch it again at once.
+ */
+function tailSpans(window: TranscriptWindow): (span: HydratedSpan) => boolean {
+  const { rowCount } = window;
+  const tailEnd = transcriptTailEnd(window);
+  return (span) => {
+    const end = spanEnd(span);
+    return (
+      (rowCount > 0 && end >= rowCount) ||
+      (span.fromOrdinal < tailEnd && end >= tailEnd)
+    );
+  };
+}
+
+/**
  * Evict the coldest spans until the window fits its byte budget.
  *
  * The tail is never evicted, however cold it looks. It is where a live turn
@@ -12117,6 +12966,15 @@ function evictTranscriptWindowWithRecordOverhead(
     readonly includeStaleBytes: boolean;
   },
 ): TranscriptWindow {
+  if (input.turns) return evictTurns(input, maxBytes, options);
+  return evictSpans(input, maxBytes, options);
+}
+
+function evictSpans(
+  input: TranscriptWindow,
+  maxBytes: number,
+  options: Parameters<typeof evictTranscriptWindowWithRecordOverhead>[2],
+): TranscriptWindow {
   const { visible, required, recordOverheadBytes, includeStaleBytes } = options;
   // The one place the byte figure is READ, and therefore the one place it has
   // to be true. Settling FIRST rather than after the early return is the whole
@@ -12137,11 +12995,12 @@ function evictTranscriptWindowWithRecordOverhead(
       : { ...window, evictionTerminal: "none" };
   }
   const screen = displayedIds(window);
+  const holdsTail = tailSpans(window);
   const isProtected = (span: HydratedSpan): boolean => {
     // A fresh answer can move a reply before the next viewport report.
     // Keep its charged span until the newly drawn screen takes over.
     if (screen && span.rowIds.some((id) => screen.has(id))) return true;
-    if (spanEnd(span) >= window.rowCount && window.rowCount > 0) return true;
+    if (holdsTail(span)) return true;
     if (
       required.some(
         (ordinal) => span.fromOrdinal <= ordinal && spanEnd(span) > ordinal,
@@ -12154,9 +13013,8 @@ function evictTranscriptWindowWithRecordOverhead(
       overlapsDemand(visible, span.fromOrdinal, spanEnd(span))
     );
   };
-  // Coldest first, by the derived record-grain warmth - the eviction unit
-  // stays the span, so the machinery's shape is unchanged; only where the
-  // stamp COMES FROM moved (max over the records the span draws).
+  // Evict coldest spans first by maximum touch stamp over drawn records,
+  // falling back to held records for a span that draws nothing.
   const warmth = new Map(
     window.spans.map((span) => [span, spanTouchStamp(window, span)]),
   );
@@ -12408,9 +13266,10 @@ function transcriptWindowProtectedBytesWithRecordOverhead(
   recordOverheadBytes: number,
 ): readonly ProtectedBytes[] {
   const screen = displayedIds(window);
+  const holdsTail = tailSpans(window);
   const byKind = new Map<ProtectedRegionKind, HydratedSpan[]>();
   const classify = (span: HydratedSpan): ProtectedRegionKind | null => {
-    if (spanEnd(span) >= window.rowCount && window.rowCount > 0) return "tail";
+    if (holdsTail(span)) return "tail";
     if (
       required.some(
         (ordinal) => span.fromOrdinal <= ordinal && spanEnd(span) > ordinal,

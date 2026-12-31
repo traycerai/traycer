@@ -61,8 +61,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicLiveArtifactTitleGenerating: () => false,
 }));
-// The title hook's cloud-list arm (a TanStack query) - this suite mounts no
-// QueryClient, and no tile here is a chat the projection lacks a record for.
 // The header path draws the front tab only while its task is on screen, and
 // mounts the task panel's drawer beside it; neither is under test here.
 vi.mock("@/components/epic-canvas/mobile/use-tab-presented", () => ({
@@ -489,6 +487,49 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       ]);
     });
 
+    it.each(["Enter", "blur"])(
+      "keeps a terminal title draft when its capability becomes unknown before %s",
+      (action) => {
+        terminalAuthority.capability = "capable";
+        terminalAuthority.canMutate = true;
+        terminalAuthority.displayTitle = "Authority title";
+        const bar = () => (
+          <MobileCurrentTileBar
+            epicId="epic-1"
+            tabId="tab-1"
+            inHeader={false}
+            tile={TERMINAL_TILE}
+            onSwitch={null}
+            trailing={null}
+          />
+        );
+        const view = render(bar());
+        hold(screen.getByTestId("mobile-current-tile-title"));
+        const input = () =>
+          screen.getByRole<HTMLInputElement>("textbox", { name: "Tab title" });
+        fireEvent.change(input(), { target: { value: "Unsent title" } });
+        terminalAuthority.capability = "unknown";
+        terminalAuthority.canMutate = false;
+        view.rerender(bar());
+        if (action === "blur") fireEvent.blur(input());
+        else fireEvent.keyDown(input(), { key: "Enter" });
+
+        expect(terminalAuthority.renames).toEqual([]);
+        expect(input().value).toBe("Unsent title");
+        terminalAuthority.capability = "capable";
+        terminalAuthority.canMutate = true;
+        view.rerender(bar());
+        fireEvent.keyDown(input(), { key: "Enter" });
+        expect(terminalAuthority.renames).toEqual([
+          {
+            hostId: "host-A",
+            terminalId: "terminal-1",
+            manualTitle: "Unsent title",
+          },
+        ]);
+      },
+    );
+
     it("drops an open edit when another tile takes the bar", () => {
       seedOwnedChat();
       mountWriteGateFleet({
@@ -654,7 +695,6 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
       renderInHeader(TERMINAL_TILE);
       const front = screen.getByTestId("mobile-front-tab");
       touch("pointerDown", front);
-      // The press opens nothing while it is held.
       expect(screen.queryByTestId("mobile-open-tabs")).toBeNull();
       act(() => {
         vi.advanceTimersByTime(LONG_PRESS_MS);
@@ -758,10 +798,6 @@ describe("<MobileCurrentTileBar trailing={null} />", () => {
     });
 
     it("binds the terminal's own host for the authority read it mounts outside any tile", () => {
-      // Regression: the bar rendered the terminal control outside a
-      // `<TabHostProvider>`, so selecting a terminal tile on a phone threw
-      // above the tile's error boundary - and kept throwing on every reload,
-      // since the same tile was re-selected.
       render(
         <MobileCurrentTileBar
           epicId="epic-1"

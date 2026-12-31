@@ -1,3 +1,4 @@
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   failedOnPress,
@@ -54,6 +55,7 @@ import {
 import {
   recordConfirmedSandboxEnd,
   recordListedEnd,
+  rememberSandboxIds,
 } from "@/stores/sandboxes/listed-sandbox-states-store";
 
 // A 202 can still be in flight. A returned row must describe the end
@@ -66,7 +68,10 @@ function recordDestroyConfirmation(
   if (startedFor === null || signedInUserId() !== startedFor) return;
   const row = result.sandbox;
   if (row !== undefined) {
-    if (row.hostId === target.hostId) recordListedEnd(row);
+    if (row.hostId === target.hostId) {
+      if (row.state === "destroying") rememberSandboxIds([row]);
+      recordListedEnd(row);
+    }
   } else if (result.settled) {
     recordConfirmedSandboxEnd(target.hostId, {
       name: target.displayName,
@@ -250,7 +255,9 @@ export function sandboxDestroyMutationOptions(
               ? sandbox
               : await readBatchDestroyTarget({
                   readList:
-                    request.readList ?? (() => binding.auth.listSandboxes()),
+                    request.readList ??
+                    (() =>
+                      binding.auth.listSandboxes("sandbox-destroy:mutation")),
                   sandboxId,
                   startedBy: request.startedBy,
                   guard: request.guard,
@@ -325,14 +332,14 @@ export function sandboxDestroyMutationOptions(
       if (feedback === "batch" || !settledForStartingAccount(context)) return;
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      void queryClient.invalidateQueries({
+      void invalidateListAfterMutation(queryClient, {
         queryKey: authQueryKeys.registeredHostsAll(),
       });
     },
     onError: (error, _variables, context) => {
       if (feedback === "batch" || !settledForStartingAccount(context)) return;
       if (error instanceof SandboxDestroySkippedError) {
-        void queryClient.invalidateQueries({
+        void invalidateListAfterMutation(queryClient, {
           queryKey: authQueryKeys.registeredHostsAll(),
         });
         return;

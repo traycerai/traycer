@@ -136,25 +136,21 @@ describe("a chat its running host cannot open now", () => {
       await mountRefused(hostCase.source, OWN_COMPUTER);
 
       const name = MOCK_HOST_DIRECTORY.findById(HOST_ID)?.label;
-      expect(
-        screen.getByText(
-          `${name} can't open this bot right now — showing the last published copy. Traycer keeps trying.`,
-        ),
-      ).not.toBeNull();
+      screen.getByText(
+        `${name} can't open this bot right now — showing the last published copy. Traycer keeps trying.`,
+      );
       expect(screen.queryByTestId("composer-editor")).toBeNull();
       expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
+      screen.getByRole("button", { name: "Retry" });
     },
   );
 
   it("names the computer the app works from as this device", async () => {
     await mountRefused(TEAM_CREATOR_CHAT_SOURCE, null);
 
-    expect(
-      screen.getByText(
-        "This device can't open this bot right now — showing the last published copy. Traycer keeps trying.",
-      ),
-    ).not.toBeNull();
+    screen.getByText(
+      "This device can't open this bot right now — showing the last published copy. Traycer keeps trying.",
+    );
   });
 
   it.each(HOSTS)(
@@ -172,7 +168,7 @@ describe("a chat its running host cannot open now", () => {
         source.ownerUserId,
       );
 
-      expect(await screen.findByText(HOST_ONLY_TEXT)).not.toBeNull();
+      await screen.findByText(HOST_ONLY_TEXT);
       expect(screen.getAllByTestId("composer-editor")).toHaveLength(1);
       expect(screen.queryByText(CLOSED_BOX)).toBeNull();
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
@@ -180,7 +176,7 @@ describe("a chat its running host cannot open now", () => {
   );
 
   it.each(SANDBOXES)(
-    "keeps its box, with Send off, while a $host has just woken",
+    "keeps its box, with Send off and the line that says why, while a $host has just woken",
     async (hostCase) => {
       runsOn(hostCase);
       justWoke();
@@ -195,7 +191,43 @@ describe("a chat its running host cannot open now", () => {
           .getByRole("button", { name: "Send" })
           .getAttribute("aria-disabled"),
       ).toBe("true");
+      expect(screen.getAllByText(/^Connecting to /)).toHaveLength(1);
       expect(streams.flatMap(sendFramesOf)).toEqual([]);
+    },
+  );
+
+  it.each(SANDBOXES)(
+    "keeps its box for a word being composed when a $host that has just woken delivers the chat",
+    async (hostCase) => {
+      const { source } = hostCase;
+      runsOn(hostCase);
+      justWoke();
+      await mountRefused(source, null);
+      const editor = screen.getByTestId("composer-editor");
+      const paragraph = editor.querySelector("p");
+      if (paragraph === null) throw new Error("expected the editor paragraph");
+      fireEvent.compositionStart(editor);
+      paragraph.appendChild(document.createTextNode("composedword"));
+
+      snapshotMessages.push(HOST_ONLY_MESSAGE);
+      openStream(
+        streams[0],
+        { role: "owner", ownerUserId: source.ownerUserId, canAct: true },
+        undefined,
+        source.ownerUserId,
+      );
+      await settleLegendList();
+
+      expect(screen.getByTestId("composer-editor")).toBe(editor);
+      expect(screen.queryByText(HOST_ONLY_TEXT)).toBeNull();
+
+      fireEvent.compositionEnd(editor);
+
+      expect(await screen.findByText(HOST_ONLY_TEXT)).not.toBeNull();
+      expect(screen.getByTestId("composer-editor").textContent).toContain(
+        "composedword",
+      );
+      expect(screen.queryByText(/^Connecting to /)).toBeNull();
     },
   );
 
@@ -211,7 +243,7 @@ describe("a chat its running host cannot open now", () => {
       hostDirectoryTestState.listAnswers = true;
 
       await mountRefused(TEAM_CREATOR_CHAT_SOURCE, null);
-      expect(screen.getByText(CLOSED_BOX)).not.toBeNull();
+      screen.getByText(CLOSED_BOX);
       closeForGoodWith(streams[0], code);
       await settleLegendList();
 
@@ -248,8 +280,8 @@ describe("a chat its running host cannot open now", () => {
     );
     await settleLegendList();
 
-    expect(screen.getByText("An earlier message")).not.toBeNull();
-    expect(screen.getByText(CLOSED_BOX)).not.toBeNull();
+    screen.getByText("An earlier message");
+    screen.getByText(CLOSED_BOX);
   });
 
   it("keeps the copy and its sentence while the list of computers cannot be read", async () => {
@@ -260,8 +292,8 @@ describe("a chat its running host cannot open now", () => {
 
     await listFails(true);
 
-    expect(screen.getByText("An earlier message")).not.toBeNull();
-    expect(screen.getByText(CLOSED_BOX)).not.toBeNull();
+    screen.getByText("An earlier message");
+    screen.getByText(CLOSED_BOX);
     expect(document.body.textContent).not.toContain(
       "Connecting to Traycer cloud",
     );

@@ -48,6 +48,7 @@ import {
   PROVIDER_FILE,
   readActiveJournal,
   readLocation,
+  receiptStoreKey,
   runToCompletion,
   type EngineHarness,
   type StoppedResult,
@@ -546,9 +547,6 @@ describe.skipIf(process.platform === "win32")(
         return { harness, journal };
       }
 
-      const sessionImpactFile = (journal: MigrationJournal): string =>
-        `host/relocation/session-impact-${journal.id}.json`;
-
       async function copiedPaths(harness: EngineHarness): Promise<string[]> {
         const present: string[] = [];
         for (const path of harness.tree.filePaths) {
@@ -651,7 +649,7 @@ describe.skipIf(process.platform === "win32")(
         const { harness, journal } = await rolledBackFromRepairing();
         const repaired = underRoot(
           harness.destinationRoot,
-          sessionImpactFile(journal),
+          receiptStoreKey(journal.id),
         );
         expect(
           await pathExists(underRoot(harness.destinationRoot, NOTES_FILE)),
@@ -662,7 +660,7 @@ describe.skipIf(process.platform === "win32")(
 
         expect(result.reason).toBe("blocked");
         expect(blockerCodes(result)).toEqual(["discard-repaired-store"]);
-        expect(result.blockers[0]?.object).toBe(sessionImpactFile(journal));
+        expect(result.blockers[0]?.object).toBe(receiptStoreKey(journal.id));
         expect(await pathExists(repaired)).toBe(true);
         // The plain copies are gone; the evidence stays while anything is retained.
         expect(
@@ -683,7 +681,7 @@ describe.skipIf(process.platform === "win32")(
         const { harness, journal } = await rolledBackFromRepairing();
         await discard(harness, journal);
         await unlink(
-          underRoot(harness.destinationRoot, sessionImpactFile(journal)),
+          underRoot(harness.destinationRoot, receiptStoreKey(journal.id)),
         );
         assertDone(
           await discardRolledBackDestination(harness.makeDeps({}), {
@@ -703,7 +701,7 @@ describe.skipIf(process.platform === "win32")(
         const { harness, journal } = await rolledBackFromRepairing();
         const repaired = underRoot(
           harness.destinationRoot,
-          sessionImpactFile(journal),
+          receiptStoreKey(journal.id),
         );
         await appendFile(repaired, "edited by a person\n");
         const longAgo = new Date("2000-01-01T00:00:00.000Z");
@@ -761,6 +759,30 @@ describe.skipIf(process.platform === "win32")(
           }),
         );
         expect(await pathExists(harness.destinationRoot)).toBe(false);
+      });
+
+      it("keeps an added empty folder but removes the one copied by the migration", async () => {
+        const { harness, journal } = await rolledBackFromRepairing();
+        const root = harness.destinationRoot;
+        const copied = underRoot(root, "empty-dir");
+        expect(await pathExists(copied)).toBe(true);
+        const added = underRoot(root, "Sketches");
+        await mkdir(added);
+
+        const result = await discard(harness, journal);
+
+        expect(result.blockers).toContainEqual(
+          expect.objectContaining({
+            code: "discard-unknown",
+            object: "Sketches",
+            message: "left in place: the migration did not create this folder",
+          }),
+        );
+        expect(await pathExists(added)).toBe(true);
+        expect(await pathExists(copied)).toBe(false);
+        expect(await pathExists(contentInventoryPath(root, journal.id))).toBe(
+          true,
+        );
       });
 
       it("an unrelated file with a matching temp name and an unrecorded nonce is retained (discard-temp-unproven)", async () => {
@@ -976,6 +998,45 @@ describe.skipIf(process.platform === "win32")(
           ),
         ).toContain("content-inventory.jsonl");
       });
+
+      it.each(["evidence", "owned-temps"])(
+        "refuses a linked %s directory before removing records or copies",
+        async (linkedPart) => {
+          const { harness, journal } = await rolledBackFromCopying();
+          const evidenceDir = migrationEvidenceDir(
+            harness.destinationRoot,
+            journal.id,
+          );
+          const copied = await copiedPaths(harness);
+          const [nonce] = await ownedTempNonces(evidenceDir);
+          if (nonce === undefined || copied.length === 0)
+            throw new Error("expected a recorded nonce and a copied file");
+
+          const linkedPath =
+            linkedPart === "evidence"
+              ? evidenceDir
+              : join(evidenceDir, "owned-temps");
+          const moved = join(harness.externalDir, linkedPart);
+          await rename(linkedPath, moved);
+          await symlink(moved, linkedPath, "dir");
+
+          const result = await discard(harness, journal);
+
+          expect(result.reason).toBe("conflict");
+          expect(blockerCodes(result)).toEqual(["destination-modified"]);
+          const movedNonce =
+            linkedPart === "evidence"
+              ? join(moved, "owned-temps", nonce)
+              : join(moved, nonce);
+          expect(await pathExists(movedNonce)).toBe(true);
+          expect(
+            await pathExists(
+              contentInventoryPath(harness.destinationRoot, journal.id),
+            ),
+          ).toBe(true);
+          expect(await copiedPaths(harness)).toEqual(copied);
+        },
+      );
 
       it("extra ownership records are removed last, with the evidence", async () => {
         const { harness, journal } = await rolledBackFromCopying();

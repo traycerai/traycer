@@ -26,15 +26,11 @@ describe("BrowserDebugSession on a destroyed WebContents", () => {
     await lease.ready();
     expect(harness.session.isAttached()).toBe(true);
 
-    // Captured before destruction: Electron's `debugger` getter throws once
-    // the WebContents is destroyed, so this is the only way to observe the
-    // debugger's state afterward.
+    // Capture the debugger before destruction makes its getter throw.
     const debug = harness.webContents.debugger;
     harness.webContents.destroyed = true;
 
     expect(() => harness.session.dispose()).not.toThrow();
-    // No detach was attempted on a dead object - the debugger's own
-    // "attached" bookkeeping never moved.
     expect(debug.attached).toBe(true);
   });
 

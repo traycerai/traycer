@@ -14,6 +14,12 @@ import {
 import { validateAuthTokenIdentityAccessOnly } from "../../../../shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `traycer login` (interactive device flow) migrated to §7: after the device
 // poll mints a pair, validate it ACCESS-ONLY (no refresh — a minted token that
 // fails is a genuine rejection) and persist through the locked store's `signIn`.
@@ -110,8 +116,6 @@ function userWith(id: string, email: string, name: string): AuthenticatedUser {
 
 const signedInUser = userWith("u1", "ada@traycer.ai", "Ada");
 
-// `intervalSeconds: 0` → the poll loop's pre-poll sleep is immediate, so a single
-// mocked `authorized` poll resolves the flow without any real wait.
 const authorizedDevice: DeviceAuthorizationResult = {
   kind: "started",
   deviceCode: "device-code",
@@ -148,6 +152,25 @@ afterEach(() => {
 });
 
 describe("runDeviceAuthFlow", () => {
+  it("rejects JSON sign-in without progress before requesting a device code", async () => {
+    const ctx = makeCtx();
+    startAuthMock.mockRejectedValue(
+      new Error("Unexpected authorization request"),
+    );
+    await expect(
+      runDeviceAuthFlow({
+        ...ctx,
+        runtime: { ...ctx.runtime, json: true, noProgress: true },
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message:
+        "Omit --no-progress so JSON sign-in can show the approval link and code.",
+    });
+    expect(startAuthMock).not.toHaveBeenCalled();
+    expect(pollMock).not.toHaveBeenCalled();
+  });
+
   it("validates the minted pair access-only, signs in via the locked store, and returns the user", async () => {
     const promise = runDeviceAuthFlow(makeCtx());
     // Advance past the pre-poll interval sleep so the single mocked `authorized`
@@ -159,6 +182,7 @@ describe("runDeviceAuthFlow", () => {
     expect(identityMock).toHaveBeenCalledWith(
       expect.any(String),
       "minted-bearer",
+      null,
     );
     expect(signInMock).toHaveBeenCalledTimes(1);
     const credentials = signInMock.mock.calls[0][0];

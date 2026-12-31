@@ -8,9 +8,6 @@
  * Keyboard users reach pin via cmdk's arrow-key selection, which
  * sets `data-selected` on the row; that's the second reveal
  * trigger below.
- *
- * The host row passes `pinned` + `onToggle`; host reads
- * `command-palette-store` and calls `togglePin`.
  */
 import { Pin, PinOff } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -30,11 +27,13 @@ export function PinToggle(props: PinToggleProps) {
       aria-label={pinned ? "Unpin command" : "Pin command"}
       data-testid={`command-palette-pin-${itemId}`}
       onPointerDown={(event) => {
-        // cmdk intercepts clicks on rows to fire `onSelect`; run
-        // the toggle on pointerdown before that handler + stop
-        // propagation so pin actions don't also dispatch the
-        // command.
         event.preventDefault();
+        event.stopPropagation();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") event.stopPropagation();
+      }}
+      onClick={(event) => {
         event.stopPropagation();
         onToggle();
       }}

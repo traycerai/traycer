@@ -24,14 +24,8 @@ import { windowsProcessToolPath } from "@traycer/protocol/config/windows-process
 
 const POSIX_PS = "/bin/ps";
 
-// Cross-platform process liveness + identity probing. Shared by the CLI's
-// `cli-lock` hardening (holder identity - Host Update Layer Redesign Tech
-// Plan, "cli-lock - hardening and the mixed-version boundary") and the
-// desktop-held lock sections around packaged-macOS SMAppService work (Tech
-// Plan, "cli-lock" rule 3: "Electron main implements the identical lock
-// protocol"). Both processes need the same answer to "is the process that
-// wrote this token still the SAME process, not just the same recycled pid" -
-// implemented once here so the two never drift.
+// The CLI and desktop must agree on whether a lock still belongs to the
+// process that wrote it, even after PID reuse.
 
 function isErrnoException(value: unknown): value is NodeJS.ErrnoException {
   return value instanceof Error && "code" in value;
@@ -43,7 +37,7 @@ function isErrnoException(value: unknown): value is NodeJS.ErrnoException {
 // boolean so a probe FAILURE (permission denied on an unrelated errno,
 // `tasklist` missing/refused, a timeout) is never conflated with either
 // "alive" or "dead" - a probe failure must never itself become break
-// evidence (Tech Plan's "only positive evidence" rule). Only `"alive"`
+// evidence. Only `"alive"`
 // and `"dead"` are positive evidence; `"indeterminate"` means the probe
 // established neither. ONE type with the asynchronous probe, which lives in
 // the protocol package so its credentials lock can share it.
@@ -99,10 +93,7 @@ export function probeProcessLiveness(pid: number): ProcessLivenessVerdict {
     if (code === "EPERM") return "alive";
     // ESRCH: the kernel positively has no process at this pid.
     if (code === "ESRCH") return "dead";
-    // Any other errno (EIO, an unexpected platform error, ...) is a
-    // probe failure, not evidence the process is dead - collapsing it
-    // to "dead" (the pre-hardening behavior) let a transient probe
-    // glitch break a live holder's lock.
+    // Unexpected errors give no evidence that the lock holder died.
     return "indeterminate";
   }
 }
@@ -111,8 +102,8 @@ export function probeProcessLiveness(pid: number): ProcessLivenessVerdict {
  * Does `pid` name a running process, answered WITHOUT spawning anything?
  *
  * `process.kill(pid, 0)` everywhere: on Windows libuv opens the process and
- * reads its exit code, so it answers without the `tasklist` spawn
- * `probeProcessLiveness` pays there. Measured on the Windows VM
+ * checks its exit code and whether the handle is signalled, without the
+ * `tasklist` spawn. Measured on the Windows VM
  * (LIVENESS-WIN, ×20 per case at the desktop's own Medium integrity): a live
  * pid succeeds and an exited or reaped one throws ESRCH in about 0.005 ms,
  * flat under a load that timed `tasklist` out on every call.
@@ -128,9 +119,8 @@ export function probeProcessLiveness(pid: number): ProcessLivenessVerdict {
  *   life; a caller that needs one takes the full probe.
  *
  * Existence, not identity: a pid the OS has handed to another process reads
- * `exists`. So `exists` may only KEEP an identity answer a full probe already
- * gave (the desktop's cached verdict), never stand in for one; `gone` and
- * `unknown` both send the caller back to the full probe.
+ * `exists`. A fresh identity verdict still needs the creation stamp.
+ * Both `gone` and `unknown` send the caller back to the full probe.
  */
 export type SpawnFreeProcessExistence = "exists" | "gone" | "unknown";
 
@@ -161,11 +151,8 @@ export function isProcessAlive(pid: number): boolean {
   return probeProcessLiveness(pid) !== "dead";
 }
 
-// Read a live process's OS start time without applying identity-token
-// equality semantics. Consumers that compare this value with a timestamp
-// published by a different system (for example pid.json readiness metadata)
-// need an ordering check, not `verifyProcessIdentity`'s same-process
-// tolerance. A failed liveness or start-time probe remains inconclusive.
+// Order the process start against external timestamps such as pid.json
+// readiness metadata. A failed liveness or start-time read is inconclusive.
 //
 // A verifying read, so a Windows read that was DENIED falls back to WMI's
 // creation time (see `observeProcessStart`). Floored to milliseconds that is
@@ -201,23 +188,9 @@ export type PublishedProcessIdentityVerdict =
  *
  * ### What this used to do, and why it had to stop
  *
- * The previous test was a *causality* one: derive the process's start time as
- * `Date.now() - <elapsed since start>` and call it a recycled pid if that
- * landed more than 1.25s after `pid.json`'s publication timestamp. The
- * derivation reads the elapsed term from the boot clock and the anchor from
- * the realtime clock, so a `CLOCK_REALTIME` step between publication and this
- * read shifts the result by the whole step. Past 1.25s of shift the verdict
- * became `"mismatch"` - permanently, since every later read re-derived the
- * same shifted value - for a completely healthy process.
- *
- * traycerai/traycer#740 is what that costs. On WSL2, whose realtime clock is
- * resynchronised when the VM resumes from an idle pause, one such verdict
- * both told `isPublishedHostEndpointReachable` that a host answering in 8ms
- * was unreachable AND told the recovery governor's liveness gate that a
- * running process was dead - manufacturing an outage and disabling the guard
- * against acting on it, in a single value. The user's session was torn down
- * every few minutes until the respawn budget ran out and the app wedged on
- * "Traycer Host became unavailable".
+ * A realtime clock step on resume can skew a start date inferred from
+ * elapsed uptime. A false PID mismatch can mark a healthy host dead and
+ * trigger repeated recovery.
  *
  * So there is no wall-clock fallback here on purpose. When the clock-immune
  * comparison cannot be made - a `pid.json` written by a host that predates
@@ -238,9 +211,8 @@ export async function getPublishedProcessIdentityVerdict(
   // Nothing was recorded to compare against, so probing the live process
   // cannot change the answer - `compareProcessStartIdentity` would return
   // "unknown" whatever comes back. Skipping it matters: this predicate runs on
-  // every health tick, and every pid.json in the field today predates the
-  // field, so the probe would be a subprocess spawn per tick, forever, for a
-  // result that is discarded.
+  // every health tick. For legacy records it would waste a file read on
+  // Linux or a subprocess on Windows and macOS each time.
   if (publishedStartIdentity === null) return "indeterminate";
   const observed = await observeProcessStartAsync(pid, publishedStartIdentity);
   switch (compareObservedProcessStart(publishedStartIdentity, observed)) {
@@ -325,23 +297,9 @@ export type ProcessIdentityVerdict =
 //
 // ### Why this compares stamps and not timestamps
 //
-// It used to take two epoch-millisecond start times and call them the same
-// process within a symmetric 5s tolerance. Both were derived as
-// `Date.now() - <elapsed since start>` - an elapsed term measured from boot,
-// anchored to the realtime clock - and taken at two different moments. A
-// `CLOCK_REALTIME` step larger than the tolerance between recording a token
-// and verifying it therefore moved one operand and not the other, and the
-// function answered "alive-different": positive, confident evidence that a
-// live lock holder was a recycled pid. Callers act on exactly that by
-// BREAKING the holder's lock, so on a machine whose clock steps - WSL2
-// resuming a paused VM, a laptop waking, NTP correcting - two processes
-// could end up inside the same critical section.
-//
-// This is the same defect as traycerai/traycer#740, which reached users
-// through `getPublishedProcessIdentityVerdict`. The tolerance was never the
-// problem and no value for it would have helped; the operands were.
-// `ProcessStartIdentity` is recorded once by the kernel and only read back,
-// so the comparison is exact equality and no clock can reach it.
+// Compare kernel stamps. No fixed tolerance covers a clock step between
+// wall-time estimates. A false alive-different verdict can break a live
+// holder's lock and let two processes enter the critical section.
 export function computeProcessIdentityVerdict(
   liveness: ProcessLivenessVerdict,
   recordedIdentity: ProcessStartIdentity | null,
@@ -500,9 +458,7 @@ export function __resetOwnStartIdentityForTest(): void {
 // liveness, which is trivially always "alive" and therefore uninformative
 // here.
 //
-// This arm mattered most for the clock bug: it maps a difference to "dead",
-// so under the old timestamp comparison a clock step could make a process
-// declare its OWN live token that of a dead predecessor.
+// A clock-dependent comparison could mark our own live token dead.
 function verifyOwnProcessIdentity(
   token: ProcessIdentityToken,
 ): ProcessIdentityVerdict {
@@ -572,19 +528,29 @@ export async function verifyProcessIdentityAsync(
   );
 }
 
-// Mutable indirection for the start-time probe `verifyProcessIdentity`
-// consults, defaulting to the real `readProcessStartTimeMs` below. Exists
-// solely so tests can force a probe failure for a specific pid at the
-// exact boundary the decision logic reads from: `vi.mock`'s module-export
-// replacement only intercepts calls made by OTHER modules importing this
-// one, not `verifyProcessIdentity`'s own same-module call to
-// `readProcessStartTimeMs` - see the CLI's Fixup round-2 ticket's item F.
-// Production code never calls `__setProcessStartTimeReaderForTest`.
+// Inject failures for a specific PID in readLiveProcessStartTimeMs.
+// Mocking the module export cannot intercept a call within this module.
 let processStartTimeReader: (pid: number) => number | null =
   readProcessStartTimeMsImpl;
+
+// Only Node's positive signal-zero result replaces tasklist. Even an exited
+// process with code 259 (STILL_ACTIVE) has a signalled handle, which libuv
+// checks too. A failed open or a racing exit still gets the full probe.
+function readProcessLivenessAsync(
+  pid: number,
+): Promise<ProcessLivenessVerdict> {
+  if (
+    process.platform === "win32" &&
+    process.versions.bun === undefined &&
+    probeProcessExistenceWithoutSpawn(pid) === "exists"
+  )
+    return Promise.resolve("alive");
+  return probeProcessLivenessAsync(pid);
+}
+
 let asyncProcessLivenessReader: (
   pid: number,
-) => Promise<ProcessLivenessVerdict> = probeProcessLivenessAsync;
+) => Promise<ProcessLivenessVerdict> = readProcessLivenessAsync;
 
 // Test-only seam - pass `null` to restore the default reader. Returns the
 // previous reader so tests can save/restore symmetrically.
@@ -600,7 +566,7 @@ export function __setAsyncProcessLivenessReaderForTest(
   next: ((pid: number) => Promise<ProcessLivenessVerdict>) | null,
 ): (pid: number) => Promise<ProcessLivenessVerdict> {
   const previous = asyncProcessLivenessReader;
-  asyncProcessLivenessReader = next === null ? probeProcessLivenessAsync : next;
+  asyncProcessLivenessReader = next === null ? readProcessLivenessAsync : next;
   return previous;
 }
 
@@ -1013,20 +979,10 @@ export function __setProcessStartIdentityReaderForTest(
 // A Windows exact read is DENIED for a process in another security context:
 // session 0 (a service), another user, or this user at a higher integrity
 // level - an elevated `traycer host update` or installer holding a lock, read
-// by an unelevated CLI. Before this fallback every verifier read that as
-// "cannot compare", indefinitely: a desktop whose pid a service (WmiPrvSE)
-// took over inside the presence probe's grace kept its supervisor from ever
-// seeing it gone, and a lock whose dead holder's pid was reused the same way
-// was never released. So a VERIFYING read whose exact read was denied - and
-// only denied; a timeout, an exit or any other failure stays "cannot
-// compare" - asks WMI for the process's creation time, and the protocol's
-// `compareObservedProcessStart` decides at the microsecond within 1 µs. It
-// decides BOTH ways: "different" is the reuse evidence the waiters need, and
-// "same" is required too, because the elevated holder is alive and ours and a
-// false "different" would break its live lock. A failed or empty WMI read
-// stays `null` - "cannot compare" - exactly as today. A pid whose exact read
-// succeeds never takes the fallback, so every value recorded today compares
-// exactly as it always has.
+// by an unelevated CLI. For a recorded Windows token, the fallback
+// script retries a failed read and asks WMI only on access denial.
+// No result leaves identity unknown. Allow 1 µs for rounding on a live
+// holder. A larger difference indicates PID reuse.
 
 /**
  * What a verifier sees for `pid`: the exact token, or - only when the exact

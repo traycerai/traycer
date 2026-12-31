@@ -4,10 +4,12 @@ import {
   SIDE_STRIP_DEFAULT_WIDTH_PX,
   SIDE_STRIP_MAX_WIDTH_PX,
   SIDE_STRIP_MIN_WIDTH_PX,
+  SIDE_STRIP_TITLE_ROW_DEFAULT_WIDTH_PX,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   useSideStripCollapsed,
+  useSideStripWidthPx,
   useSideTabStripStore,
 } from "@/stores/layout/side-tab-strip-store";
 
@@ -74,6 +76,33 @@ describe("writes", () => {
   ])("setWidthPx $name", ({ widthPx, stored }) => {
     useSideTabStripStore.getState().setWidthPx(widthPx);
     expect(useSideTabStripStore.getState().widthPx).toBe(stored);
+  });
+
+  it("opens at the title row's default under the traffic lights only until a resize, and again after a reset", () => {
+    useSideTabStripStore.getState().resetWidth();
+    const { result } = renderHook(() => ({
+      underLights: useSideStripWidthPx(true),
+      elsewhere: useSideStripWidthPx(false),
+    }));
+    const unresized = {
+      underLights: SIDE_STRIP_TITLE_ROW_DEFAULT_WIDTH_PX,
+      elsewhere: SIDE_STRIP_DEFAULT_WIDTH_PX,
+    };
+    expect(result.current).toEqual(unresized);
+
+    // The other default, chosen by hand, stands.
+    act(() => {
+      useSideTabStripStore.getState().setWidthPx(SIDE_STRIP_DEFAULT_WIDTH_PX);
+    });
+    expect(result.current).toEqual({
+      underLights: SIDE_STRIP_DEFAULT_WIDTH_PX,
+      elsewhere: SIDE_STRIP_DEFAULT_WIDTH_PX,
+    });
+
+    act(() => {
+      useSideTabStripStore.getState().resetWidth();
+    });
+    expect(result.current).toEqual(unresized);
   });
 
   it("persists width and collapsed state", () => {
@@ -171,12 +200,24 @@ describe("dragCollapsed (F9)", () => {
     act(() => {
       useSideTabStripStore.getState().setDragCollapsed(null);
     });
-    // Falls back to the stored `collapsed`, written above.
     expect(result.current).toBe(true);
   });
 });
 
 describe("rehydrate", () => {
+  it.each([
+    { record: { widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX }, resized: false },
+    { record: { widthPx: 300 }, resized: true },
+    {
+      record: { widthPx: SIDE_STRIP_DEFAULT_WIDTH_PX, resized: true },
+      resized: true,
+    },
+  ])("reads $record as resized: $resized", async ({ record, resized }) => {
+    writeRecord(record);
+    await useSideTabStripStore.persist.rehydrate();
+    expect(useSideTabStripStore.getState().resized).toBe(resized);
+  });
+
   it("clamps an out-of-range persisted width", async () => {
     writeRecord({ widthPx: 1200, collapsed: true });
     await useSideTabStripStore.persist.rehydrate();

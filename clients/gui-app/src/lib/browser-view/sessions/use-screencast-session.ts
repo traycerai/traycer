@@ -127,8 +127,7 @@ const PRESENTED_SEQUENCE_RESET_KINDS: ReadonlySet<
   "complete",
 ]);
 
-// The one re-export left: `ScreencastDialog` is this hook's OUTPUT type, so
-// tiles read it off the session rather than off the controller they never see.
+// Tiles read dialogs from the session without access to its controller.
 export type { ScreencastDialog };
 
 export type ScreencastLifecycle =
@@ -215,12 +214,9 @@ export interface ScreencastSession {
   readonly releaseForwardedPageKeys: () => void;
   readonly respondToDialog: ScreencastController["respondToDialog"];
   /**
-   * The browser has painted a frame (`<img onLoad>`): latches the presented
-   * frame whose sequence pointer frames carry for host-side hit-test
-   * correlation,
-   * and marks the tile lifecycle live. The ack the host gates its next
-   * capture on has already gone out at frame arrival - see
-   * `noteFrameArrived` in the transport effect below.
+   * An accepted JPEG supplies the pointer hit-test sequence and makes a
+   * waiting tile live. Arrival already acknowledged the frame so the host
+   * can capture again before paint.
    */
   readonly notePresented: (image: ScreencastImage) => void;
   /**
@@ -292,7 +288,6 @@ const CONNECTING_PRESENTATION = {
   logicalViewport: null,
 } as const;
 
-/** A partial, or a function of the client-reset base state, per `patchStreamState`. */
 type ScreencastStatePatch =
   | Partial<ScreencastRenderState>
   | ((base: ScreencastRenderState) => Partial<ScreencastRenderState>);
@@ -362,14 +357,8 @@ export interface ScreencastSessionOptions {
 }
 
 /**
- * One referentially stable scope, so the subscribe effect below can depend on
- * it directly.
- *
- * A scope is an object, and every caller builds it from an epic id it already
- * holds - inline, because there is nothing else to build it from. Depending on
- * that object would tear the stream down and rebuild it on every render of the
- * tile. The epic id (or its absence) is the whole of the value, so memoizing on
- * that primitive is exact rather than merely convenient.
+ * The epic ID or its absence fully determines scope. Memoize by that primitive
+ * so inline scope objects cannot restart the stream on every render.
  */
 function useStableScope(scope: HostResourceScope): HostResourceScope {
   const epicId = scopeEpicId(scope);
@@ -381,10 +370,8 @@ function useStableScope(scope: HostResourceScope): HostResourceScope {
 }
 
 /**
- * The one primitive a scope reduces to. Exhaustive on `kind`, so a third
- * scope variant fails to compile here rather than being rebuilt as
- * `independent` - which would silently change the authorization scope the
- * subscription is opened under.
+ * Check every scope kind so a new one cannot silently authorize the
+ * subscription as independent.
  */
 function scopeEpicId(scope: HostResourceScope): string | null {
   switch (scope.kind) {
@@ -418,12 +405,8 @@ function isScreencastSubscribed(
 }
 
 /**
- * Headless `browser.screencast` viewer. This hook owns only what a render
- * reads - the frame image, the lifecycle, the armed epoch and the composing
- * flag - plus the transport that feeds them. Everything with its own state
- * machine (arm epochs, input queues, pointer bookkeeping) lives in
- * `createScreencastController`, which is plain TypeScript and testable without
- * React.
+ * The hook owns render state and transport. `createScreencastController`
+ * manages arm epochs, input queues and pointer state outside React.
  */
 export function useScreencastSession(
   options: ScreencastSessionOptions,
@@ -590,13 +573,9 @@ export function useScreencastSession(
     navState: EMPTY_SCREENCAST_NAV_STATE,
     navigationsEnded: 0,
   }));
-  // Bumped when a handoff token is recorded for this tab AFTER a stream is
-  // already open on it, which is the one order the token registry cannot
-  // absorb on its own: the device's inventory can list a tab this client just
-  // opened before the open's own answer arrives, so the tile mounted from that
-  // inventory subscribed presenting `null`. The subscribe effect below holds
-  // this in its deps and re-subscribes with the token; in the common order the
-  // token is recorded before the tile exists and nothing fires here.
+  // Inventory can mount the tile before the open reply delivers its token.
+  // Restart that subscription when the token arrives. Tokens recorded before
+  // mount are already available at subscribe time.
   const [handoffTokenGeneration, setHandoffTokenGeneration] = useState(0);
   useEffect(
     () =>
@@ -631,8 +610,6 @@ export function useScreencastSession(
       sendFrame: (frame) => {
         streamRef.current?.sendClientFrame(frame);
       },
-      // The same latest-value ref the dormant snapshot reads, synced by the
-      // passive effect below: pointer events always land after that commit.
       changingVideoEpoch: () =>
         fitPendingRef.current ? null : waitingPageRef.current,
       resizeAt: (x, y) => {
@@ -1029,8 +1006,7 @@ export function useScreencastSession(
           ...stats,
         });
       },
-      // A12: the batch's flush window scales with this same measured
-      // control-plane RTT (webrtc-media-registry.ts).
+      // The media registry scales its batch flush window with this RTT.
       readControlPlaneRttMs,
     };
     activeRoundRef.current = () => {
@@ -1195,12 +1171,8 @@ export function useScreencastSession(
       } else if (status === "open" && continuity !== "continued") {
         onStreamStarted();
         noteNegotiatedInput();
-        // Restate the measured geometry for THIS round - see `lastViewportRef`.
-        // On `open`, because that is the first moment the transport stops
-        // dropping what it is handed; every earlier attempt (the bridge's own
-        // first measurement included) went into the pre-subscribe window. Also
-        // covers a RECONNECT, which re-opens the same stream without re-running
-        // this effect at all.
+        // A fresh reconnect can reopen the stream without rerunning this
+        // effect. Replay the last measurement here (see `lastViewportRef`).
         const knownViewport = lastViewportRef.current;
         if (knownViewport !== null) {
           send({ kind: "viewport", hasBinaryPayload: false, ...knownViewport });
@@ -1416,8 +1388,7 @@ export function useScreencastSession(
     ): void => {
       if (stream !== null && !isCurrent()) return;
       if (relay.handle(frame) || onKeyboardStateFrame(frame)) return;
-      // A fresh capture the client has not presented yet: the ack-tracking
-      // sequence resets so the ended plane's stale one cannot linger.
+      // Retire the previous sequence until the new capture is presented.
       if (PRESENTED_SEQUENCE_RESET_KINDS.has(frame.kind)) {
         invalidatePicture(frame.kind === "resized" ? "layout" : "stream");
         freshJpegReceipts.current = null;
@@ -1516,12 +1487,9 @@ export function useScreencastSession(
       // Every shell drives the tab it shows: phone, web and desktop alike.
       // The host still honours `"viewer"` from older builds that declare it.
       role: "tile",
-      // Read at subscribe time rather than held as a value: in the common
-      // order the open that minted it resolved before this tile could mount.
-      // `handoffTokenGeneration` in the deps covers the other order - a token
-      // recorded after this stream opened re-runs the effect, so the opener
-      // presents it instead of leaving the host's claim held until some
-      // unrelated re-subscribe. A spent token presented again is inert there.
+      // Read at subscribe time. A late token changes handoffTokenGeneration,
+      // restarting the subscription to release the claim. A spent token
+      // has no effect.
       handoffToken: handoffTokenFor({ hostId, sessionId, tabId }),
       callbacks: { onServerFrame, onConnectionStatus },
     });
@@ -1581,8 +1549,8 @@ export function useScreencastSession(
       pageMarks.reset();
       videoPlane.close();
       if (videoPlaneRef.current === videoPlane) videoPlaneRef.current = null;
-      // H28: the view goes with the stats, or a healthy re-subscribe paints the
-      // dead round's `srcObject` until its first decoded frame lands.
+      // Clear the view with stats to avoid showing a stale srcObject before
+      // the next round decodes its first frame.
       setVideoView(NO_VIDEO_VIEW);
       setVideoStats(null);
       controller.noteStreamLost(true);
@@ -1613,24 +1581,10 @@ export function useScreencastSession(
 
   useScreencastViewportBridge(options, streamRef, lastViewportRef);
 
-  // Keeps the two dormant-snapshot latest-value refs current after every
-  // commit - a plain PASSIVE effect (not a render-time write, which
-  // `react-hooks/refs` disallows; not a layout effect either). Layout
-  // effects flush synchronously during commit, before any passive effect's
-  // cleanup runs - so on the very commit that flips `videoActive` to false
-  // (plane fallback, visible/client change: both derive from the same
-  // `videoViewState` that also nulls `videoView.media`), a layout-effect
-  // sync would already have overwritten the ref with the new `false` before
-  // the video-attach effect's passive cleanup below reads it, silently
-  // dropping the snapshot on every teardown but a bare unmount. A passive
-  // effect runs its cleanup-then-create in DECLARATION order alongside every
-  // other passive effect in the same commit: this one has no cleanup, so its
-  // create (the ref write) runs after every passive cleanup already fired -
-  // including the video-attach effect's, below - which is what lets that
-  // cleanup still read the value from the render being torn down. General
-  // hazard, not just this hook: any latest-value ref read inside a passive
-  // effect's cleanup must be synced by another PASSIVE effect, never a
-  // layout effect.
+  // Update refs after passive cleanups so video teardown sees the outgoing
+  // snapshot callback and active state. A layout effect
+  // could overwrite them with the next render's values first on fallback,
+  // visibility or client changes. Render-time writes violate react-hooks/refs.
   useEffect(() => {
     videoActiveRef.current = videoView.active;
     clientRef.current = client;
@@ -1649,11 +1603,8 @@ export function useScreencastSession(
   });
 
   /**
-   * The `<video>` half of the video plane. The tile renders the element (with
-   * the same overlay above it as the `<img>`); everything about the media -
-   * attaching it, its geometry, and the decoded-frame liveness that reports
-   * `videoPlaneState: "live"` - is owned here, so both tile variants stay
-   * pure JSX.
+   * Both tile variants render the video element. This effect attaches its
+   * media, tracks geometry and reports liveness from decoded frames.
    */
   useEffect(() => {
     const element = videoRef.current;
@@ -1713,10 +1664,8 @@ export function useScreencastSession(
       noteSize();
     };
     let frameHandle: number | null = null;
-    // The metadata argument is the whole glass-to-glass measurement:
-    // `captureTime`/`receiveTime`/`expectedDisplayTime` are the only
-    // client-side view of capture-to-paint there is, and discarding them was
-    // what left `glassToGlassMs` null on every sample.
+    // Forward captureTime, receiveTime and expectedDisplayTime from callback
+    // metadata to measure capture-to-paint latency and its two legs.
     const onDecodedFrame: VideoFrameRequestCallback = (_now, metadata) => {
       if (!attached) return;
       geometry.frame(metadata);
@@ -1738,10 +1687,8 @@ export function useScreencastSession(
     return () => {
       attached = false;
       pictures.clear();
-      // Snapshot before anything else touches the element: `srcObject`
-      // clearing below (and, on a real unmount, DOM removal right after
-      // this cleanup returns) is the deadline - the element still has its
-      // last decoded frame right now.
+      // Capture the last decoded frame before teardown touches the element.
+      // Clearing srcObject would lose the frame.
       if (geometry.canSnapshot(element) && !hasSuccessor())
         captureDormantSnapshotRef.current(element, videoActiveRef.current);
       removeInputGuard();
@@ -2169,11 +2116,8 @@ function sameTextFieldRect(
 }
 
 /**
- * The render-facing view of both planes: which one is painting, and the
- * lifecycle / geometry / nav state it reports. Pure derivation, pulled out of
- * the hook so its own branching stays readable. `subscribed` is a parameter
- * rather than recomputed here because the caller gates its interaction slices
- * on the same value.
+ * Share the subscription check with interaction state to hide stale video
+ * and stats. The image follows the current client independently.
  */
 function deriveScreencastPlaneView(input: {
   readonly client: ScreencastHostClient | null;
@@ -2429,10 +2373,7 @@ function applyArmRevocation(
 }
 
 /**
- * The arm half of a server frame: what it does to the local arm, and - since
- * a dialog only exists inside one - to the dialog the arm carries. Pulled out
- * of the frame handler so that handler stays a flat dispatch over frame kinds;
- * everything here is one concern, the arm lifecycle.
+ * A dialog belongs to the active arm and cannot outlive it.
  */
 function applyScreencastArmFrame(input: {
   readonly frame: BrowserScreencastServerFrame;

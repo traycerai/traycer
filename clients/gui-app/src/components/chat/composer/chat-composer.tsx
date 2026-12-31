@@ -102,7 +102,7 @@ import type { ModelOption } from "@/components/home/data/landing-options";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
 import {
   buildChatRunSettings,
-  chatRunSettingsSeedKey,
+  toolbarSeedKey,
   selectedModelRejectsImageAttachments,
 } from "@/lib/composer/chat-run-settings";
 import type { KeptAgent } from "@/stores/composer/kept-picks-store";
@@ -163,12 +163,12 @@ import {
   hasLandingImageBytes,
   landingImageWithheld,
 } from "@/lib/composer/landing-image-store";
-import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-draft-authority";
 
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { ChatComposerAttachmentsStrip } from "./chat-composer-attachments-strip";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { takeComposerFocusHandover } from "@/lib/composer/composer-focus-handover";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { OpeningChatDraft } from "@/lib/composer/opening-chat-draft";
 import { QUEUE_EDIT_STEER_OFF_NOTE } from "./queue-edit-draft-pill";
 import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
@@ -335,6 +335,7 @@ export interface ChatComposerProps {
    * (the home composer), which is also where terminal sign-in is not offered.
    */
   readonly viewTabId: string | null;
+  readonly previewSettings?: boolean;
   readonly settingsSeed: ChatRunSettings | null;
   readonly fallbackSettingsSeed: ChatRunSettings | null;
   readonly defaultsSignedOutAccount?: boolean;
@@ -425,6 +426,9 @@ export interface ChatComposerProps {
    */
   readonly queueEditFoldersBlocked?: boolean;
   readonly hasPendingApprovals: boolean;
+  readonly stopsOpening?: boolean;
+  /** The opening box saves follow-ups locally until its first turn stops. */
+  readonly queueWhileStopping?: boolean | undefined;
   readonly stopDisabled: boolean;
   readonly onStopTurn: (() => void) | null;
   /**
@@ -572,6 +576,8 @@ function useChatComposerProviderGates(input: {
   readonly selectedModel: ModelOption | null;
   readonly workingDirectory: string | null;
   readonly focused: boolean;
+  readonly seedApplied: boolean;
+  readonly preview: ChatRunSettings | null | undefined;
   readonly seedKind: ComposerSeedSource["kind"];
   readonly restingSandbox: ChatBoxSandbox | null;
   readonly remedies: SandboxAgentRemedies;
@@ -581,10 +587,16 @@ function useChatComposerProviderGates(input: {
   // defaults must not select a provider notice or start a provider read.
   const active = input.focused;
   const client = input.hostClient;
+  const { preview } = input;
+  // A picker default is actionable in a new chat. During a move only
+  // the chat's own provider and account can give a sign-in verdict.
+  const knownSelection =
+    preview === undefined ||
+    (preview?.harnessId === harnessId && preview.profileId === profileId);
   const reauthGate = useProviderReauthGate(
     harnessId,
     profileId,
-    active && restingSandbox === null,
+    active && input.seedApplied && knownSelection && restingSandbox === null,
     input.seedKind,
   );
   const eligibility = useProfileEligibilityGate(
@@ -663,6 +675,7 @@ type ChatComposerToolbarInput = Pick<
   readonly focused: boolean;
   readonly resting: boolean;
   readonly awaitsAccess: boolean;
+  readonly previewSettings: boolean;
 };
 
 /** `writableSeed`: the seed the box is on, while it can write a change. */
@@ -710,6 +723,7 @@ function useToolbarKeptPicks(
  * both this chat's stream and the host's settings writer to carry the field.
  */
 function useChatComposerToolbar(input: ChatComposerToolbarInput): {
+  readonly seedApplied: boolean;
   readonly seedSource: ComposerSeedSource;
   readonly toolbarStore: ComposerToolbarStore;
   readonly defaultAccountReady: boolean;
@@ -752,6 +766,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
       hostClient,
       hostId: input.hostId,
       verifyOnPackChangeOnly: true,
+      previewSettings: input.previewSettings,
       // Auto-mode's sticky clamp needs the live session's own negotiated line.
       chatLineCarriesAutoMode: input.autoPermissionModeProtocolSupported,
       ultracodeCarried:
@@ -775,8 +790,9 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   const seedKey = useStore(toolbarStore, (state) => state.seedKey);
   // A newly confirmed seed is applied in a layout effect. Suppress notices
   // from the previous selection even during that first live render.
-  const expectedSeedKey = chatRunSettingsSeedKey(
+  const expectedSeedKey = toolbarSeedKey(
     seedSource.kind === "none" ? null : seedSource.settings,
+    input.previewSettings,
   );
   useToolbarKeptPicks(
     toolbarStore,
@@ -815,10 +831,15 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     prestartCatalogReady(state, input.hostId),
   );
   return {
+    seedApplied: seedKey === expectedSeedKey,
     seedSource,
     toolbarStore,
     defaultAccountReady,
-    prestartReady: defaultAccountReady && defaultCatalogReady,
+    prestartReady:
+      !input.previewSettings &&
+      seedKey === expectedSeedKey &&
+      defaultAccountReady &&
+      defaultCatalogReady,
   };
 }
 
@@ -897,6 +918,25 @@ function useFileAdmission(
     uploadAdmission: wait === undefined ? undefined : waitForAdmission,
     admitFiles,
   };
+}
+
+// An opening follow-up goes to local storage and never dispatches a live Send.
+type ComposerTurn = Pick<
+  ChatComposerProps,
+  "queueWhileStopping" | "activeTurnStatus"
+>;
+
+function turnForSubmit(props: ComposerTurn) {
+  return props.queueWhileStopping ? null : props.activeTurnStatus;
+}
+
+// Enter saves to the opening queue. Only a phone needs a Queue button for it.
+function turnControls(props: ComposerTurn, canSubmit: boolean, phone: boolean) {
+  if (!props.queueWhileStopping)
+    return { canSubmit, activeTurnStatus: props.activeTurnStatus };
+  if (phone && canSubmit)
+    return { canSubmit, activeTurnStatus: "running" as const };
+  return { canSubmit: false, activeTurnStatus: props.activeTurnStatus };
 }
 
 function ChatComposerImpl(
@@ -1155,21 +1195,27 @@ function ChatComposerImpl(
   // Toolbar leaves own their subscriptions; this component reads only the
   // slices its editor and gates consume. The hook also returns the identical
   // seed source for reauth, so fallback defaults never become chat pins.
-  const { seedSource, toolbarStore, defaultAccountReady, prestartReady } =
-    useChatComposerToolbar({
-      settingsSeed,
-      fallbackSettingsSeed,
-      defaultsSignedOutAccount: props.defaultsSignedOutAccount,
-      onSettingsChange,
-      keptPicks: props.keptPicks,
-      autoPermissionModeProtocolSupported,
-      ultracodeProtocolSupported,
-      hostClient,
-      hostId: tabHostId,
-      focused,
-      resting,
-      awaitsAccess,
-    });
+  const {
+    seedApplied,
+    seedSource,
+    toolbarStore,
+    defaultAccountReady,
+    prestartReady,
+  } = useChatComposerToolbar({
+    previewSettings: props.previewSettings === true,
+    settingsSeed,
+    fallbackSettingsSeed,
+    defaultsSignedOutAccount: props.defaultsSignedOutAccount,
+    onSettingsChange,
+    keptPicks: props.keptPicks,
+    autoPermissionModeProtocolSupported,
+    ultracodeProtocolSupported,
+    hostClient,
+    hostId: tabHostId,
+    focused,
+    resting,
+    awaitsAccess,
+  });
   const { deferPrestart, handleUserInput } = useChatComposerPrestart({
     hostClient,
     hostId: tabHostId,
@@ -1217,6 +1263,8 @@ function ChatComposerImpl(
       selectedModel,
       workingDirectory: runWorkingDirectory,
       focused,
+      seedApplied,
+      preview: props.previewSettings ? settingsSeed : undefined,
       seedKind: seedSource.kind,
       restingSandbox,
       remedies: boundSandboxRemedies,
@@ -1235,12 +1283,9 @@ function ChatComposerImpl(
       sendDisabled,
       sendDisabledHint,
     });
-  // ONE value for both readers: the chain's `rateLimitVisible` below and the
-  // return banner, which OUTRANKS the advisory in that chain and so absorbs
-  // its sentence rather than silencing it (MF09). Withheld while the
-  // settled routing card in the transcript draws its own "Switch to…" for this
-  // account (clutter cuts, 2026-09-27) - the live routing cards are already
-  // handled by the chain below; that card is the one that lives outside it.
+  // The return banner outranks the advisory and includes its wording for
+  // the same provider and profile. Suppress both copies of the advisory
+  // when a settled routing card already offers this account's switch.
   const rateLimitAdvisory = useComposerRateLimitAdvisory({
     epicId: currentEpicId,
     chatId: taskId,
@@ -1344,10 +1389,6 @@ function ChatComposerImpl(
     draftHasPendingFile,
   );
 
-  const { noteEdit } = useChatComposerDraftAuthority({
-    address: draftAddress,
-    tabHostId,
-  });
   useLayoutEffect(
     () =>
       openingDraft?.onConfirmation?.(() => {
@@ -1357,9 +1398,6 @@ function ChatComposerImpl(
       }),
     [admitFiles, pickerStore, openingDraft],
   );
-  // The first edit of a draft this host does not own forks it underneath
-  // (a fresh id, same content) before the keystroke lands; the editor is
-  // never held for it.
   const startAsleepSandbox = useStartAsleepSandbox();
   const handleAuthoredDocumentChange = useCallback(
     (before: () => JsonContent | undefined) => {
@@ -1384,8 +1422,6 @@ function ChatComposerImpl(
         deferPrestart();
         return;
       }
-      // Text held for a chat that may not be opened yet is no edit of its draft.
-      if (!awaitsAccess) noteEdit();
       handleDocumentChange(content, selection);
       // Include nodes added after mount. The browser-preview screenshot the mention
       // extension appends asynchronously is exactly that node, and it enters
@@ -1394,8 +1430,6 @@ function ChatComposerImpl(
       noteContentImages(content);
     },
     [
-      awaitsAccess,
-      noteEdit,
       handleDocumentChange,
       imageJobs,
       openingDraft,
@@ -1453,7 +1487,7 @@ function ChatComposerImpl(
     editorRef,
     pickerStore,
     toolbarStore,
-    activeTurnStatus,
+    activeTurnStatus: turnForSubmit(props),
     steerCapable,
     steerEnabled,
     steerByDefault,
@@ -1552,12 +1586,18 @@ function ChatComposerImpl(
     });
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
+  const replaceContent = useCallback((content: JsonContent) => {
+    editorRef.current?.changeAttachments(content);
+  }, []);
 
   // Excludes the model-resolution gate: ComposerToolbarRight ANDs the
   // store-derived `modelResolved` onto the send button, and the submit hook
   // re-checks it at dispatch, so this composer never re-renders when the
   // model catalog resolves.
-  const { canSubmit, maySubmit, sendOffHint } = composerSubmitAvailability({
+  const phone = useIsMobileViewport();
+  const { controls, maySubmit, sendOffHint } = composerSubmitAvailability({
+    queueWhileStopping: props.queueWhileStopping,
+    phone,
     canWaitForStop,
     dispatchBlocked,
     awaitsAccess,
@@ -1777,6 +1817,8 @@ function ChatComposerImpl(
                       onCancelQueueEdit={onCancelQueueEdit}
                       queueEditNote={queueEditNote}
                       onRemoveImage={removeImage}
+                      onReplaceContent={replaceContent}
+                      locked={false}
                     />
                   }
                   editor={
@@ -1825,10 +1867,10 @@ function ChatComposerImpl(
                           store={toolbarStore}
                           onAttachImages={attachImageFiles}
                           onAttachFiles={attachFiles}
-                          canSubmit={canSubmit}
+                          canSubmit={controls.canSubmit}
+                          activeTurnStatus={controls.activeTurnStatus}
                           attachmentPending={holdsSend || handover.busy}
                           onSubmit={handleSubmitFromButton}
-                          activeTurnStatus={activeTurnStatus}
                           stopDisabled={stopDisabled}
                           onStopTurn={onStopTurn}
                           composerDisabledHint={sendOffHint}
@@ -1919,11 +1961,10 @@ function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]): {
 }
 
 /**
- * The box's part of `TextOnlyBoxGate`: while it takes text only, nothing in
- * it responds but its editor and the button that queues a follow-up or says
- * why Send is off (`useTextOnlyAllowList`), the editor holds lines of plain
- * text and nothing else (`text-only-guard-extension.ts`), a paste inserts its
- * plain text, nothing is dropped on it, and its dictation hotkey is off.
+ * In `TextOnlyBoxGate`, the editor, the button that queues what the editor
+ * holds, a Send that says why it is off, and the controls of an existing call
+ * remain actionable (`useTextOnlyAllowList`). The editor takes plain text,
+ * including from a paste, and ignores file drops and the dictation hotkey.
  */
 function useTextOnlyBox(
   pickerStore: ComposerPickerStore,
@@ -2326,10 +2367,7 @@ function resolveSendBlockedHint(args: {
  * LEASE beside them, which goes through the session store and is refused by
  * `canSendAction` when `access.canAct !== true`. Nothing refuses the unary
  * verbs client-side, so this is the whole gate, and it has to be the real
- * capability. It used to be `onSubmitMessage !== null`, which is a constant:
- * the tile's `onSubmitMessage` is non-nullable and returns `false` on its own
- * `canAct` check, so a viewer — or an owner on a dropped chat stream — got
- * enabled buttons issuing actions the host cannot accept.
+ * capability.
  *
  * `sendDisabled`, not `sendBlocked`. `sendBlocked` widens the caller's flag
  * with reasons a fallback action is the ESCAPE from — the profile is disabled,
@@ -2345,6 +2383,8 @@ function fallbackControlsCanAct(sendDisabled: boolean | undefined): boolean {
 
 function composerSubmitAvailability(
   args: CanSubmitDraftArgs & {
+    readonly queueWhileStopping: boolean | undefined;
+    readonly phone: boolean;
     readonly canWaitForStop: boolean;
     readonly dispatchBlocked: boolean;
     /** An unsent chat's box holds a message no stored row records. */
@@ -2353,7 +2393,10 @@ function composerSubmitAvailability(
     readonly sendBlockedHint: string | null;
   },
 ): {
-  readonly canSubmit: boolean;
+  readonly controls: {
+    readonly canSubmit: boolean;
+    readonly activeTurnStatus: ChatComposerProps["activeTurnStatus"];
+  };
   readonly maySubmit: boolean;
   /** Why Send is off, where it says so. */
   readonly sendOffHint: string | null;
@@ -2364,7 +2407,7 @@ function composerSubmitAvailability(
     args.draftHasFiles ||
     args.unsentSubmittable;
   const canSubmit =
-    (args.activeTurnStatus !== "stopping" || args.canWaitForStop) &&
+    (turnForSubmit(args) !== "stopping" || args.canWaitForStop) &&
     !args.hasPendingApprovals &&
     !args.sendDisabled &&
     !args.workspaceBlocked &&
@@ -2372,7 +2415,7 @@ function composerSubmitAvailability(
     !args.attachmentPreparationPending &&
     holdsDraft;
   return {
-    canSubmit,
+    controls: turnControls(args, canSubmit, args.phone),
     maySubmit: canSubmit && !args.dispatchBlocked,
     // An empty box has nothing to send before the chat may be opened as after
     // it, and its Send looks the same in both.

@@ -15,14 +15,9 @@ export class GitHubReleaseCredentialResolver {
 
   discardLease(): void {
     this.lease = null;
-    // INVALIDATE WHATEVER IS ALREADY RUNNING, not just what is cached.
-    // `checkForUpdatesNow()` calls `prepareStagingUpdateToken()` before it
-    // consults `checkInFlight`, so concurrent IPC, startup and resume checks
-    // can enter `resolveOrThrow()` together. Without this, a
-    // `readGitHubCliToken()` that started before the 401 finishes after the
-    // discard and caches the token the server just rejected - and because a
-    // cached lease is returned unconditionally, every later request reuses it
-    // and fails the same way for the process lifetime.
+    // Invalidate pending reads too. A `gh auth token` read that finishes
+    // after a 401 could otherwise repopulate the cache with the rejected
+    // token, which later requests would reuse until the next discard.
     this.generation += 1;
     this.inFlight = null;
   }
@@ -59,10 +54,8 @@ export class GitHubReleaseCredentialResolver {
   }
 
   private adopt(lease: CredentialLease, generation: number): CredentialLease {
-    // The caller still receives this lease - it may well be a freshly valid
-    // token - but it only becomes the CACHED answer when no discard happened
-    // while it was being read. That is the whole difference between one
-    // failed request and a process that can never authenticate again.
+    // A late lease may still be valid for its caller, but a discard during
+    // the read prevents caching it for future callers.
     if (generation === this.generation) this.lease = lease;
     return lease;
   }

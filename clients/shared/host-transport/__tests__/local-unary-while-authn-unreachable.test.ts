@@ -71,6 +71,12 @@ import {
   resetNegotiatedManifests,
 } from "../negotiated-manifest-registry";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const echoV10 = defineRpcContract({
   method: "host.echo",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -85,7 +91,6 @@ const echo2V10 = defineRpcContract({
   responseSchema: z.object({ echoed: z.string() }),
 });
 
-/** `host.echo2` degrades to `host.echo` against a host that does not advertise it. */
 const unaryRegistry = defineVersionedRpcRegistry({
   "host.echo": {
     1: {
@@ -117,9 +122,7 @@ const unaryRegistry = defineVersionedRpcRegistry({
   },
 });
 
-/** The method the call under test names; `host.echo2` is the one that degrades. */
 let calledMethod: "host.echo" | "host.echo2" = "host.echo";
-/** A reporter that appends the name of each report to `log`, in order. */
 function recordingEvidence(log: string[]): TransportEvidenceReporter {
   const record = (name: string) => () => {
     log.push(name);
@@ -138,7 +141,6 @@ function recordingEvidence(log: string[]): TransportEvidenceReporter {
     reportFinalStop: record("finalStop"),
   };
 }
-/** The idempotency key the driven call carries; none unless a test sets one. */
 let callKey: string | null = null;
 
 const USER_ID = AUTHENTICATED_USER_FIXTURE_ID;
@@ -774,7 +776,6 @@ describe("local unary while authn cannot mint", () => {
     probe.fireMessage(namedRefusal("not_admitted"));
     await vi.waitFor(() => expect(driven.finished).toBe(true), WAIT);
     expect(await driven.settled).toMatchObject({ kind: "rejected" });
-    // One probe socket and no sign-in.
     expect(driven.sockets.map(openToken)).toEqual([NO_HOST_TOKEN_PROBE]);
     expect(driven.states).toEqual(["not-admitted"]);
   });

@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  QueryClient,
+  QueryClientProvider,
+  useMutation,
+} from "@tanstack/react-query";
+import {
   act,
   cleanup,
   fireEvent,
@@ -11,18 +16,17 @@ import { toast } from "sonner";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
 import type { WorktreeHostEntryV14 } from "@traycer/protocol/host/index";
 import type { EpicSweepWorktreeRow } from "@/hooks/epic/use-epic-sweep-worktree-candidates-query";
-import type { SweepWorktreesResult } from "@/hooks/epic/use-epic-sweep-worktrees-mutation";
+import type {
+  SweepWorktreesResult,
+  SweepWorktreesVariables,
+} from "@/hooks/epic/use-epic-sweep-worktrees-mutation";
 import { useSweepSessionStore } from "@/stores/epics/sweep-session-store";
 
 /**
  * The Remove click's own contract: it re-proves before anything destructive,
  * and the proof outlives the dialog rather than being cancelled by it.
  *
- * These cases drive the REAL dialog against a fully-controlled candidates
- * hook, so `prove()` can be resolved, rejected, or held open on cue - the
- * thing `sweep-worktrees-dialog-force-delete.test.tsx` and
- * `sweep-worktrees-dialog-refresh.test.tsx` do not need to do, because none
- * of their cases care about the gap between the click and the proof landing.
+ * Control `prove()` so it can resolve or reject after the dialog unmounts.
  */
 
 const HOLDERS: readonly WorktreeBusyHolder[] = [
@@ -59,8 +63,10 @@ const testState = vi.hoisted(() => ({
   prove: vi.fn((): Promise<ReadonlyArray<EpicSweepWorktreeRow>> =>
     Promise.resolve([]),
   ),
-  mutate: vi.fn(),
-  mutationPending: false,
+  mutate:
+    vi.fn<
+      (variables: SweepWorktreesVariables) => Promise<SweepWorktreesResult>
+    >(),
   navigate: vi.fn(),
   activateTabIntent: vi.fn(() => true),
   openEpicFromListIntent: vi.fn((input: { readonly epicId: string }) => input),
@@ -89,10 +95,7 @@ vi.mock("@/hooks/epic/use-epic-sweep-worktree-candidates-query", () => ({
 }));
 
 vi.mock("@/hooks/epic/use-epic-sweep-worktrees-mutation", () => ({
-  useEpicSweepWorktrees: () => ({
-    isPending: testState.mutationPending,
-    mutate: testState.mutate,
-  }),
+  useEpicSweepWorktrees: () => useMutation({ mutationFn: testState.mutate }),
   useSweepingWorktreePaths: () => new Set<string>(),
 }));
 
@@ -173,14 +176,16 @@ function renderDialog(
   onOpenChange: (open: boolean) => void,
 ) {
   return render(
-    <SweepWorktreesDialog
-      epicIds={epicIds}
-      hostClient={null}
-      hostChoice={null}
-      fleetPending={false}
-      taskTitle="Task"
-      onOpenChange={onOpenChange}
-    />,
+    <QueryClientProvider client={new QueryClient()}>
+      <SweepWorktreesDialog
+        epicIds={epicIds}
+        hostClient={null}
+        hostChoice={null}
+        fleetPending={false}
+        taskTitle="Task"
+        onOpenChange={onOpenChange}
+      />
+    </QueryClientProvider>,
   );
 }
 
@@ -190,10 +195,14 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
     testState.hostId = "host-1";
     testState.rows = [];
     testState.isPending = false;
-    testState.mutationPending = false;
     testState.prove.mockReset();
     testState.prove.mockImplementation(() => Promise.resolve([]));
-    testState.mutate.mockReset();
+    testState.mutate.mockReset().mockResolvedValue({
+      hostId: testState.hostId,
+      removed: [],
+      failed: [],
+      uncertain: [],
+    });
     testState.navigate.mockReset();
     testState.activateTabIntent.mockReset();
     testState.activateTabIntent.mockReturnValue(true);
@@ -226,22 +235,55 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
     await waitFor(() => {
       expect(testState.mutate).toHaveBeenCalledTimes(1);
     });
-    const variables = testState.mutate.mock.calls[0]?.[0] as {
-      worktrees: ReadonlyArray<{ branch: string | null }>;
-    };
+    const variables = testState.mutate.mock.calls[0][0];
     expect(variables.worktrees[0]?.branch).toBe("fresh-branch");
   });
 
-  it("still fires prove, with the button enabled, while the mutation is pending", () => {
-    testState.rows = [safeRow("/wt/a", "feat-a")];
-    testState.mutationPending = true;
+  it("merges both path outcomes from overlapping sweeps through the shared observer", async () => {
+    testState.rows = [safeRow("/wt/a", "feat-a"), safeRow("/wt/b", "feat-b")];
+    testState.prove.mockImplementation(() => Promise.resolve(testState.rows));
+    const first = Promise.withResolvers<SweepWorktreesResult>();
+    const second = Promise.withResolvers<SweepWorktreesResult>();
+    testState.mutate
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
     renderDialog(["epic-1"], vi.fn());
 
-    const confirm = screen.getByTestId("sweep-worktrees-confirm");
-    expect(confirm.hasAttribute("disabled")).toBe(false);
+    const [a, b] = screen.getAllByTestId("sweep-worktrees-checkbox");
+    fireEvent.click(b);
+    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(1));
+    fireEvent.click(a);
+    fireEvent.click(b);
+    fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
+    await waitFor(() => expect(testState.mutate).toHaveBeenCalledTimes(2));
 
-    fireEvent.click(confirm);
-    expect(testState.prove).toHaveBeenCalledTimes(1);
+    expect(
+      testState.mutate.mock.calls.map(([request]) =>
+        request.worktrees.map((target) => target.worktreePath),
+      ),
+    ).toEqual([["/wt/a"], ["/wt/b"]]);
+    await act(async () => {
+      second.resolve({
+        hostId: "host-1",
+        removed: ["/wt/b"],
+        uncertain: [],
+        failed: [],
+      });
+      first.resolve({
+        hostId: "host-1",
+        removed: [],
+        uncertain: [],
+        failed: [{ worktreePath: "/wt/a", reason: "Could not remove." }],
+      });
+      await Promise.all([first.promise, second.promise]);
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("sweep-worktrees-row-outcome").textContent,
+      ).toContain("Couldn't be removed"),
+    );
   });
 
   it("opens the review at the click, and checks and removes only after Confirm closes the dialog", async () => {
@@ -408,6 +450,8 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
   });
 
   it("keeps a failure from an earlier sweep that settles during the check", async () => {
+    const outcome = Promise.withResolvers<SweepWorktreesResult>();
+    testState.mutate.mockReturnValueOnce(outcome.promise);
     testState.rows = [safeRow("/wt/a", "feat-a"), safeRow("/wt/b", "feat-b")];
     testState.prove.mockImplementation(() => Promise.resolve(testState.rows));
     renderDialog(["epic-1"], vi.fn());
@@ -417,22 +461,19 @@ describe("SweepWorktreesDialog Remove-click proof", () => {
     await waitFor(() => {
       expect(testState.mutate).toHaveBeenCalledTimes(1);
     });
-    const { onSuccess } = testState.mutate.mock.calls[0]?.[1] as {
-      onSuccess: (result: SweepWorktreesResult) => void;
-    };
-
     const deferred = deferredProve();
     testState.prove.mockImplementation(() => deferred.promise);
     fireEvent.click(boxA);
     fireEvent.click(boxB);
     fireEvent.click(screen.getByTestId("sweep-worktrees-confirm"));
-    act(() => {
-      onSuccess({
+    await act(async () => {
+      outcome.resolve({
         hostId: "host-1",
         removed: [],
         uncertain: [],
         failed: [{ worktreePath: "/wt/a", reason: "Removing it failed." }],
       });
+      await outcome.promise;
     });
     deferred.resolve([safeRow("/wt/a", "feat-a"), inUseRow("/wt/b", "feat-b")]);
 

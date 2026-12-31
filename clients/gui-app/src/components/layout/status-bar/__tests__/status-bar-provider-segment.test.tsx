@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { domMax, LazyMotion } from "motion/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { StatusBarProviderSegment } from "@/components/layout/status-bar/status-bar-provider-segment";
 import {
@@ -17,10 +24,8 @@ import { RUNNING_LOW_TEXT_CLASS_NAME } from "@/lib/rate-limits/window-severity";
 import type { RateLimitWindowSeverity } from "@/lib/rate-limits/window-severity";
 
 /**
- * A reset instant `days:hours` out, sampled when the TEST runs. A function
- * rather than a `describe`-scoped constant: a `describe` body runs at
- * COLLECTION, so a constant there is minutes old by the last case. The extra
- * minutes keep the countdown off a day boundary for the render itself.
+ * Sample at test time because collection can precede render by minutes.
+ * Add five minutes to avoid crossing a day boundary during render.
  */
 function resetsAtIn(days: number, hours: number): number {
   return Date.now() + ((days * 24 + hours) * 60 + 5) * 60_000;
@@ -103,7 +108,6 @@ function renderSegment(
   );
 }
 
-/** The same specimen under a new model, so one row can walk a state's phases. */
 function redrawSegment(segment: StatusBarProviderSegmentModel): void {
   cleanup();
   renderSegment(segment, DISPLAY);
@@ -194,12 +198,6 @@ describe("<StatusBarProviderSegment /> severity forms", () => {
     ).toContain(RUNNING_LOW_TEXT_CLASS_NAME);
   });
 
-  it("names an expanded profile by its provider when it has no account", () => {
-    renderSegment(singleWindowSegment("running_low", 86, resetsAt), DISPLAY);
-
-    expect(text("status-bar-provider-name")).toBe("Codex");
-  });
-
   it("expands a limited profile with 'Limit' for the percent and 'resets Xd'", () => {
     renderSegment(singleWindowSegment("limited", 100, resetsAt), DISPLAY);
 
@@ -233,14 +231,12 @@ describe("<StatusBarProviderSegment /> severity forms", () => {
     );
 
     expect(text("status-bar-provider-name")).toBe("Codex");
-    // Each window still prints its own tier inside the expanded profile.
     expect(text("status-bar-window-percent-codex:primary")).toBe("10%");
     expect(text("status-bar-window-percent-codex:secondary")).toBe("88%");
   });
 });
 
 describe("<StatusBarProviderSegment /> reading style", () => {
-  // The Bar style, which is the default, is the calm form pinned above.
   let resetsAt = 0;
   beforeEach(() => {
     resetsAt = resetsAtIn(5, 1);
@@ -318,8 +314,6 @@ describe("<StatusBarProviderSegment /> reading style", () => {
 
   it("hides the reset time under Everything and on a running low or limited profile when Reset time is off", () => {
     const off = { ...DISPLAY, showTimer: false };
-    // The window's name takes the countdown's place; see "gives the reset
-    // time's place" below.
     renderSegment(singleWindowSegment("healthy", 41, resetsAt), {
       ...off,
       readingStyle: "full",
@@ -442,7 +436,6 @@ describe("<StatusBarProviderSegment /> in place", () => {
     rerender(row("limited"));
 
     expect(order()).toEqual(["a", "b", "c"]);
-    // Only the limited profile expands to print its name.
     expect(
       [...document.querySelectorAll("[data-profile-id]")].map(
         (node) =>
@@ -731,7 +724,6 @@ describe("<StatusBarProviderSegment /> states", () => {
     expect(offered.className).toContain("underline");
     expect(screen.queryByTestId("status-bar-provider-unavailable")).toBeNull();
 
-    // Withheld: the same words, and nothing that says a click does anything.
     redrawSegment(
       segmentFixture({
         state: "transient",
@@ -743,7 +735,6 @@ describe("<StatusBarProviderSegment /> states", () => {
     expect(withheld.textContent).toBe(STATUS_BAR_TRANSIENT_LABEL);
     expect(withheld.className).not.toContain("underline");
 
-    // Running: the words change, and the affordance is the read itself.
     redrawSegment(
       segmentFixture({
         state: "transient",
@@ -774,26 +765,30 @@ describe("<StatusBarProviderSegment /> states", () => {
     expect(screen.getByTestId("status-bar-provider-mini-bar")).not.toBeNull();
   });
 
-  it("animates the reading in when a cold provider first reports, and not on first paint", () => {
+  it("animates the reading in when a cold provider first reports, and not on first paint", async () => {
+    const segmentView = (segment: StatusBarProviderSegmentModel) => (
+      <LazyMotion features={domMax}>
+        <TooltipProvider delayDuration={0}>
+          <StatusBarProviderSegment segment={segment} display={DISPLAY} />
+        </TooltipProvider>
+      </LazyMotion>
+    );
     const live = segmentFixture({
       windows: [windowFixture({ windowKey: "codex:primary" })],
     });
-    renderSegment(live, DISPLAY);
+    const firstPaint = render(segmentView(live));
     expect(
       screen.getByTestId("status-bar-provider-reading").style.opacity,
     ).toBe("1");
-    cleanup();
+    firstPaint.unmount();
 
-    const cold = renderSegment(segmentFixture({ state: "cold" }), DISPLAY);
-    cold.rerender(
-      <TooltipProvider delayDuration={0}>
-        <StatusBarProviderSegment segment={live} display={DISPLAY} />
-      </TooltipProvider>,
-    );
+    const cold = render(segmentView(segmentFixture({ state: "cold" })));
+    cold.rerender(segmentView(live));
     expect(screen.queryByTestId("status-bar-provider-cold-track")).toBeNull();
-    expect(
-      screen.getByTestId("status-bar-provider-reading").style.opacity,
-    ).toBe("0");
+    const reading = screen.getByTestId("status-bar-provider-reading");
+    // Motion starts at 0.001 so Chrome can rasterize the invisible first frame.
+    expect(Number.parseFloat(reading.style.opacity)).toBeLessThanOrEqual(0.001);
+    await waitFor(() => expect(reading.style.opacity).toBe("1"));
   });
 });
 

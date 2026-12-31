@@ -34,7 +34,7 @@ const emptyRequestSchema = lazySchema(() => z.object({}));
  * provisioned host started with `TRAYCER_HOST_LABEL` they differ, and the label
  * is the name the cloud registry already shows. The registry's `displayName`
  * follows this exact value each time the host republishes it on its periodic
- * credential refresh (not the deleted presence heartbeat) - so a client that
+ * credential refresh or a refresh requested on rename, so a client that
  * reads a reachable host over RPC and one that falls back to the registry for
  * an unreachable host CONVERGE on the same name once that republish lands.
  * Between a rename and the next refresh the RPC answer leads the registry:

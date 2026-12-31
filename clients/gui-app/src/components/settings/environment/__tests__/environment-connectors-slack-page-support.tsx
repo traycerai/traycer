@@ -52,7 +52,10 @@ import {
   connectedOAuthAuthnServer,
   settled,
 } from "./environment-connectors-plain-row-support";
-import { connectorNamed } from "./connector-list-test-support";
+import {
+  connectorNamed,
+  waitForConnectorList,
+} from "./connector-list-test-support";
 import { negotiateMethods } from "./mcp-skills-test-support";
 import {
   TEAM_TEST_VIEWER,
@@ -156,7 +159,7 @@ export class SlackServer implements BotConnectorSettingsClient {
   replaced = new Set<string>();
   removed: string[] = [];
   refuseWrites = false;
-  /** Bots whose write is refused at once, ahead of any held one. */
+  /** chat-services.update refuses these bots before waiting on held. */
   refusedAtOnce: readonly string[] = [];
   writes: Write[] = [];
   held: Promise<void> | null = null;
@@ -349,7 +352,8 @@ export async function mountPage(
     </BotConnectorSettingsClientContext>,
     { wrapper: harness.Wrapper },
   );
-  await waitFor(() => expect(connectorNamed("Linear")).toBeTruthy());
+  await waitForConnectorList();
+  expect(connectorNamed("Linear")).toBeTruthy();
   await settled(harness);
   return { harness, closeSettings };
 }

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { accountBucketHash } from "@traycer-clients/shared/auth/account-bucket-hash";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   isNotificationPayloadRoutable,
@@ -63,7 +64,7 @@ import {
  *   the shared success-only path and leave the center closed. A V1 click
  *   acknowledges its correlated row on success; a legacy click has no feed
  *   identity to acknowledge.
- * - A chat link: `useChatLinkOpening` takes it.
+ * - A task or chat link: `useChatLinkOpening` takes it.
  * - A connector link: `useConnectorLinkOpening` takes it.
  * - Anything left (unknown payload, or a known payload with nowhere to
  *   route) opens the center so the user can inspect it there instead.
@@ -73,6 +74,10 @@ import {
  * push tap can start the app before it has heard of any host. A read that
  * concludes without the origin refuses as above. A click made in one account
  * is dropped once another is signed in, whether it was waiting or not.
+ *
+ * A push names the person it was sent to, who may be another than the one
+ * signed in on this phone. Its tap waits for an account, and opens the center
+ * unless that is theirs.
  */
 export function NotificationFocusBridge(): null {
   const notificationEvent = useNotificationEventsStore(
@@ -90,30 +95,30 @@ export function NotificationFocusBridge(): null {
         : parseNotificationActivationPayload(notificationEvent.payload),
     [notificationEvent],
   );
-  const { chatLink, connectorLink, parsed } = splitPress(press);
-  useChatLinkOpening(notificationEvent, chatLink, activate);
+  const signedInUserId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? null,
+  );
+  const isForSignedIn = isPushForAccount(press, signedInUserId);
+  const { taskOrChat, connectorLink, parsed } = splitPress(
+    isForSignedIn === false ? UNKNOWN_PRESS : press,
+  );
+  useChatLinkOpening(notificationEvent, taskOrChat, activate);
   useConnectorLinkOpening(notificationEvent, connectorLink, activate);
-  // Read unconditionally at the top level (Rules of Hooks) even though it is
-  // only consulted on the origin-mismatch branch below.
   const candidateOriginHostId =
     parsed?.kind === "v1" ? parsed.envelope.originHostId : null;
   const originHostEntry = useHostDirectoryEntry(candidateOriginHostId ?? "");
-  // Same top-level-read pattern as `originHostEntry` above, for the
-  // activation-completed analytics call in the V1 branch below - a legacy
-  // click carries no feed identity and is intentionally left unanalyzed.
+  // Legacy clicks lack the feed identity used for activation analytics.
   const candidateFeedId =
     parsed?.kind === "v1" ? feedIdFromEnvelopeFeed(parsed.envelope.feed) : null;
   const candidateRow = useMergedNotificationRow(candidateFeedId ?? "");
   const discoveryConcluded = useHostDiscoveryConcluded();
-  const signedInUserId = useAuthStore(
-    (state) => state.contextMetadata?.userId ?? null,
-  );
   const awaitingOrigin =
     parsed?.kind === "v1" &&
     candidateOriginHostId !== null &&
     originHostEntry === null &&
     !discoveryConcluded &&
     notificationPayloadRequiresOriginHost(parsed.envelope.route);
+  const isAwaited = isForSignedIn === null || awaitingOrigin;
 
   // `activate`'s identity is not guaranteed stable across renders (it closes
   // over the host client/navigate function), so this effect legitimately
@@ -130,7 +135,7 @@ export function NotificationFocusBridge(): null {
       notificationEvent,
       signedInUserId,
     );
-    if (awaitingOrigin && !otherAccount) return;
+    if (isAwaited && !otherAccount) return;
     processedEventRef.current = notificationEvent;
     consume(notificationEvent);
     if (otherAccount) return;
@@ -204,7 +209,7 @@ export function NotificationFocusBridge(): null {
   }, [
     notificationEvent,
     parsed,
-    awaitingOrigin,
+    isAwaited,
     signedInUserId,
     effectiveHostId,
     originHostEntry,
@@ -218,14 +223,28 @@ export function NotificationFocusBridge(): null {
 
 /** A link opens through its own hook; `parsed` holds any other press. */
 function splitPress(press: ParsedNotificationActivationPayload | null) {
+  const link = press !== null && "link" in press ? press.link : null;
   return {
-    chatLink: press?.kind === "chatLink" ? press.link : null,
-    connectorLink: press?.kind === "connectorLink" ? press.link : null,
-    parsed:
-      press?.kind === "chatLink" || press?.kind === "connectorLink"
-        ? null
-        : press,
+    taskOrChat: link?.kind === "connectorLink" ? null : link,
+    connectorLink: link?.kind === "connectorLink" ? link : null,
+    parsed: press !== null && "link" in press ? null : press,
   };
+}
+
+const UNKNOWN_PRESS: ParsedNotificationActivationPayload = { kind: "unknown" };
+
+/**
+ * Whether a push was sent to the account signed in, `null` while none is. A
+ * press that names no recipient is for anyone.
+ */
+function isPushForAccount(
+  press: ParsedNotificationActivationPayload | null,
+  signedInUserId: string | null,
+): boolean | null {
+  const recipient = press?.kind === "v1" ? press.envelope.recipient : null;
+  if (recipient === null) return true;
+  if (signedInUserId === null) return null;
+  return accountBucketHash(signedInUserId) === recipient;
 }
 
 /** A click stamped with one account while another is signed in now. */
@@ -362,11 +381,7 @@ function useOccurrenceReadDelivery(
 }
 
 /**
- * DERIVATION, not the coarse bit. A `true` here reroutes a click that was
- * already made into the "originating host is unavailable" centre instead of
- * opening what the person asked for, so it must not fire on the cloud merely
- * failing to read liveness — that turned a healthy approval prompt into a dead
- * end for as long as one degraded Redis read persisted.
+ * An inconclusive liveness read must not block a usable route.
  *
  * Routable therefore means "the transport would attempt this", which is exactly
  * `dialableHostEndpoint`: `indeterminate` dials, a CONFIRMED refusal

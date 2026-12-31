@@ -328,6 +328,18 @@ describe("ChatSearchPanel: whose words are searched", () => {
       tiers: ["user"],
       roleFilter: "human",
     },
+    {
+      minor: 5,
+      filter: "event" as const,
+      tiers: ["user"],
+      roleFilter: "event",
+    },
+    {
+      minor: 4,
+      filter: "event" as const,
+      tiers: ["user", "reply"],
+      roleFilter: "person",
+    },
   ])(
     "asks a chat.search@1.$minor host under the $filter filter for $tiers as $roleFilter",
     ({ minor, filter, tiers, roleFilter }) => {
@@ -346,11 +358,18 @@ describe("ChatSearchPanel: whose words are searched", () => {
   );
 
   it.each([
-    { minor: 1, offered: true },
-    { minor: 0, offered: false },
+    {
+      minor: 5,
+      labels: ["All messages", "People", "Agent reply", "Connector event"],
+    },
+    {
+      minor: 4,
+      labels: ["All messages", "People and services", "Agent reply"],
+    },
+    { minor: 0, labels: ["All messages", "People and services"] },
   ])(
-    "offers the Agent reply filter on a chat.search@1.$minor host: $offered",
-    ({ minor, offered }) => {
+    "offers what a chat.search@1.$minor host can tell apart: $labels",
+    ({ minor, labels }) => {
       searchMinor.current = minor;
       serveStatus({ kind: "idle" });
 
@@ -361,11 +380,8 @@ describe("ChatSearchPanel: whose words are searched", () => {
       );
 
       expect(
-        screen.getByRole("option", { name: "People and services" }),
-      ).toBeTruthy();
-      expect(
-        screen.queryByRole("option", { name: "Agent reply" }) !== null,
-      ).toBe(offered);
+        screen.getAllByRole("option").map((option) => option.textContent),
+      ).toEqual(labels);
     },
   );
 });
@@ -563,9 +579,7 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
   });
 });
 
-// The real ExpandedRows and results view under the real panel: only the two
-// host queries are faked, so the collapse, count and keyboard rules below are
-// the shipped ones rather than a mock's.
+// Exercise the real panel, results and ChatSearchExpandedRows together.
 describe("ChatSearchPanel: an expanded message hit", () => {
   const SEP_8 = new Date(2026, 8, 8, 12).getTime();
 

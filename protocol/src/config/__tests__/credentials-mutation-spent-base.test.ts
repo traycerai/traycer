@@ -397,6 +397,115 @@ describe("credentials mutation store", () => {
       expect(existsSync(markerPath())).toBe(false);
     });
 
+    it("keeps an explicit reauth verdict across stores without disabling a different refresh credential", async () => {
+      const refused = refreshStub(() => ({
+        kind: "rejected",
+        needsReauth: true,
+        rejection: { kind: "credential", revocation: "user-epoch" },
+      }));
+      const first = makeStore(refused.fn);
+      await seedSignedIn(first);
+      const args = {
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: null,
+        signal: null,
+      };
+      const denied = await first.rotate(args);
+      expect(denied.outcome).toBe("refresh-rejected-credential");
+      first.dispose();
+      const next = refreshStub(rotateOk);
+      const restarted = makeStore(next.fn);
+      expect(await restarted.rotate(args)).toEqual(denied);
+      expect(next.calls()).toBe(0);
+      expect(await readCredentialsFile(credentialsPath)).toEqual(CREDS);
+      const fresh = { ...CREDS, refreshToken: "fresh-login" };
+      await restarted.signIn(fresh, false, null);
+      expect((await restarted.rotate(args)).outcome).toBe("applied");
+      expect(next.calls()).toBe(1);
+    });
+
+    it("does not block the live file after a refused migration override", async () => {
+      const refused = refreshStub(() => ({
+        kind: "rejected",
+        needsReauth: true,
+        rejection: { kind: "credential", revocation: null },
+      }));
+      const store = makeStore(refused.fn);
+      await seedSignedIn(store);
+      const args = {
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        refreshTokenOverride: "old-login",
+        signal: null,
+      };
+      await store.rotate(args);
+      const next = refreshStub(rotateOk);
+      const sibling = makeStore(next.fn);
+      expect((await sibling.rotate(args)).outcome).toBe(
+        "refresh-rejected-credential",
+      );
+      expect(next.calls()).toBe(0);
+      expect(
+        (await sibling.rotate({ ...args, refreshTokenOverride: null })).outcome,
+      ).toBe("applied");
+      expect(next.calls()).toBe(1);
+    });
+
+    it.each(["override", "first write"])(
+      "retains two legacy refusals across a restart during %s",
+      async (path) => {
+        const server = refreshStub(() => ({
+          kind: "rejected",
+          needsReauth: true,
+          rejection: { kind: "credential", revocation: null },
+        }));
+        const reject = (store: CredentialsMutationStore, candidate: string) =>
+          path === "override"
+            ? store.rotate({
+                expectedUserId: CREDS.user.id,
+                expectedToken: CREDS.token,
+                refreshTokenOverride: candidate,
+                signal: null,
+              })
+            : store.migrateFirstWrite({
+                candidate: {
+                  token: "legacy-" + candidate,
+                  refreshToken: candidate,
+                },
+                identity: CREDS.user,
+                expectedFile: null,
+                signal: null,
+              });
+        const store = makeStore(server.fn);
+        if (path === "override") await seedSignedIn(store);
+        await reject(store, "legacy-one");
+        await reject(store, "legacy-two");
+        expect(server.calls()).toBe(2);
+        store.dispose();
+        const next = refreshStub(rotateOk);
+        const restarted = makeStore(next.fn);
+        for (const candidate of ["legacy-one", "legacy-two"]) {
+          expect((await reject(restarted, candidate)).outcome).toBe(
+            "refresh-rejected-credential",
+          );
+        }
+        expect(next.calls()).toBe(0);
+        if (path === "first write") await seedSignedIn(restarted);
+        expect(
+          (
+            await restarted.rotate({
+              expectedUserId: CREDS.user.id,
+              expectedToken: CREDS.token,
+              refreshTokenOverride: null,
+              signal: null,
+            })
+          ).outcome,
+        ).toBe("applied");
+        expect(next.calls()).toBe(1);
+      },
+    );
+
     it("a landed interactive sign-in clears any marker", async () => {
       const stub = refreshStub(rotateOk);
       const store = makeStore(stub.fn);
@@ -669,10 +778,8 @@ describe("credentials mutation store", () => {
           expect(existsSync(markerPath())).toBe(true);
 
           chmodSync(workDir, 0o700);
-          // Wait on the marker too, not just the flag: the continuation clears
-          // `pending` BEFORE it awaits the marker unlink (both still under the
-          // lock, so no other process can observe the gap - but this in-process
-          // reader can, and did, flakily).
+          // An in-process reader can see `pending` clear before marker unlink
+          // even though the lock prevents other processes seeing the gap.
           await waitUntil(
             () => !store.hasPendingContinuation() && !existsSync(markerPath()),
           );
@@ -692,11 +799,8 @@ describe("credentials mutation store", () => {
           chmodSync(workDir, 0o500);
           return rotateOk(token);
         });
-        // Park the automatic retry. `driveContinuation()` takes the same lock B's
-        // observe needs; under parallel load that hold can outlive B's wait
-        // and the pin reads `lock-busy` instead of the marker gate.
-        // `continuationRetryMs` is the injected test hook; we drive the
-        // parked continuation explicitly after the sibling observe.
+        // Delay A's retry to keep it from taking the lock while B checks
+        // the marker. Contention could make B report lock-busy instead.
         const storeA = createCredentialsMutationStore({
           paths: { credentialsPath, metaPath, lockPath },
           onDiskPressure: null,
@@ -736,10 +840,8 @@ describe("credentials mutation store", () => {
         expect(deferred.outcome).toBe("spend-pending");
         expect(stubB.calls()).toBe(0);
 
-        // Unfreeze and land A's parked continuation under the lock preamble.
-        // Rotate against the spent base: land first, then the body sees the
-        // successor and returns superseded - no second spend. After this
-        // returns, `pending` and the marker are both gone (no timer race).
+        // Drive A's continuation in the lock preamble. The spent base must
+        // then be superseded without a second spend.
         chmodSync(workDir, 0o700);
         const landed = await storeA.rotate({
           expectedUserId: CREDS.user.id,

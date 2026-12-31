@@ -1,3 +1,6 @@
+import { afterPlacement } from "@/lib/query/placement-read";
+import { isGithubConnector } from "./connector-labels";
+import { usePersonalMoveGithubLogins } from "./use-move-github-logins";
 import {
   providerProfileSchema,
   type ProvidersListResponse,
@@ -242,9 +245,17 @@ function OpenStopSharingSession(
     answeredBeforeChange !== null,
     refusalRefreshPending,
   );
+  const logins = usePersonalMoveGithubLogins(
+    preview.data !== undefined &&
+      (preview.data.managed.some(isGithubConnector) ||
+        preview.data.needsChoice.some(
+          ({ row, usedBy }) =>
+            isGithubConnector(row) || usedBy.some(isGithubConnector),
+        )),
+  );
   const { managed, needsChoice } = useMemo(
-    () => stopRowsForMode(preview.data, personalProfiles !== null),
-    [preview.data, personalProfiles],
+    () => stopRowsForMode(preview.data, personalProfiles !== null, logins),
+    [preview.data, personalProfiles, logins],
   );
   const changedRows =
     answeredBeforeChange === null
@@ -413,10 +424,8 @@ function PersonalLeaveGuidance(props: {
 }
 
 /**
- * After a stop whose answer was lost, whether the computer's status, read now,
- * shows it stopped sharing: stopping is offered only while it shares, so a
- * `stoppedAt` is this stop's. A status that does not answer shows nothing,
- * and the lost answer is then said as it is: it may have gone through.
+ * Stop is offered only while sharing, so a fresh stoppedAt confirms
+ * this stop. If the status read fails, the stop may still have succeeded.
  */
 async function showsStopped(
   queryClient: QueryClient,
@@ -431,8 +440,12 @@ async function showsStopped(
   );
   try {
     // A read already out may have been answered before the stop.
-    await queryClient.cancelQueries({ queryKey: read.queryKey, exact: true });
-    const status = await queryClient.fetchQuery({ ...read, staleTime: 0 });
+    const query = queryClient
+      .getQueryCache()
+      .find({ queryKey: read.queryKey, exact: true });
+    const status = await afterPlacement(query, () =>
+      queryClient.fetchQuery({ ...read, staleTime: 0 }),
+    );
     return status.stoppedAt !== null;
   } catch {
     return false;
@@ -445,7 +458,6 @@ function announceUnkeptSignIns(unkept: Promise<readonly string[]>): void {
   });
 }
 
-/** The sign-ins a stop that went through could not keep, in the app's words. */
 function unkeptSignInLines(
   results: readonly EnvironmentMoveProfileResult[],
   rows: readonly EnvironmentMovePersonalProfile[],
@@ -479,10 +491,11 @@ function unkeptSignInLines(
 function stopRowsForMode(
   data: EnvironmentMoveStopPreviewResponseV13 | undefined,
   keepPersonal: boolean,
+  logins: ReadonlyMap<string, string>,
 ) {
   if (data === undefined) return { managed: [], needsChoice: [] };
-  const managed = stopManagedFromPreview(data);
-  const needsChoice = stopNeedsChoiceFromPreview(data);
+  const managed = stopManagedFromPreview(data, logins);
+  const needsChoice = stopNeedsChoiceFromPreview(data, logins);
   if (!keepPersonal) return { managed, needsChoice };
   return {
     managed: managed.filter((row) => row.kind !== "managed_profile"),

@@ -1,7 +1,8 @@
 import type { CanvasCommentView } from "./canvas-frame-registry";
 import type { CanvasLayoutStorePort } from "./canvas-layout-store";
-import type { CommentedNote, PlacedNote } from "./canvas-model";
+import type { CommentedNote, PlacedBoard, PlacedNote } from "./canvas-model";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
+import type { CommentedSurface } from "@/components/comments/commented-surface";
 import { CanvasNodeContext } from "./canvas-node-context";
 import {
   use,
@@ -15,7 +16,12 @@ import {
   type ReactNode,
 } from "react";
 import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
-import { UnreachablePageStandIn } from "@/components/html-artifact/artifact-pages-frame";
+import {
+  ReadAheadContext,
+  useReadDeadline,
+} from "@/components/html-artifact/use-awaited-read";
+import { AwaitedPage } from "@/components/html-artifact/awaited-page";
+import type { DocumentRead } from "@/components/sandbox/sandbox-frame";
 import type { ArtifactManifestEntry } from "@/lib/sandbox/artifact-serving";
 import { BoardImages } from "./canvas-board-images";
 import {
@@ -40,6 +46,7 @@ import type {
   CanvasTextSelection,
 } from "@/lib/sandbox/canvas-bridge";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import type { CommentedInPage } from "./commented-in-page";
 
 /** Selection and editing compose through these seams outside the opaque frame. */
 export interface CanvasFrameEvents {
@@ -60,21 +67,24 @@ export interface CanvasFrameEvents {
   readonly onLeaveCommentMode?: () => boolean;
   /** Whether a board element picked in this view is still to be let go. */
   readonly holdsElement?: () => boolean;
-  /** A comment-mode click outside the boards: its screen spot for the
-   * composer, the canvas-space point on the page the pin is stored at, and
-   * the drawn item under it, or null on blank canvas. */
+  /** A comment-mode click outside the boards: the canvas-space point on the
+   * page the pin is stored at, and the drawn item under it, or null on blank
+   * canvas. */
   readonly onPaneComment?: (point: {
-    readonly screen: { readonly x: number; readonly y: number };
     readonly canvas: { readonly x: number; readonly y: number };
     readonly page: string;
     readonly on: CommentedNote | null;
   }) => void;
-  /** The canvas-space comment pins laid over the page, outside every board.
-   * `notes` is the page's drawn items by id: a pin on one goes where it goes. */
+  /** Where the boards have what this view's open comment is on. */
+  readonly commentedInPage?: CommentedInPage;
+  /** The canvas-space comment pins laid over the page. `notes` is the page's
+   * drawn items by id, and `boards` its boards by path: a pin on one goes
+   * where it goes. */
   readonly renderCanvasPins?: (
     page: string,
     viewport: { readonly x: number; readonly y: number; readonly zoom: number },
     notes: ReadonlyMap<string, PlacedNote>,
+    boards: ReadonlyMap<string, PlacedBoard>,
   ) => ReactNode;
   /** Laid over a drawn item, to show that a comment goes, or is going, on it. */
   readonly renderNoteOutline?: (item: {
@@ -86,7 +96,10 @@ export interface CanvasFrameEvents {
   readonly onSource?: (path: string, source: SandboxSource | null) => void;
   readonly onDoubleClick?: (path: string, element: CanvasElement) => void;
   readonly onBridge: (path: string, bridge: SandboxBridgeHost | null) => void;
-  readonly onStatus: (path: string, status: SandboxStatus) => void;
+  readonly onStatus: (
+    path: string,
+    status: SandboxStatus | "unavailable" | "slow",
+  ) => void;
   readonly onEditPointer: (
     path: string,
     point: { readonly x: number; readonly y: number },
@@ -123,7 +136,8 @@ export interface CanvasFrameEvents {
   readonly onAddError?: (path: string, error: CanvasPageError) => void;
   /** Replaces the edit shield; must shield everything except the selected text. */
   readonly renderOverlay?: (path: string, editing: boolean) => ReactNode;
-  readonly renderCommentDraft?: () => ReactNode;
+  /** `canvas` is the view of a canvas around the box; an html page has none. */
+  readonly renderCommentDraft?: (canvas: CommentedSurface | null) => ReactNode;
   /** Mounts what puts back the boards' texts in the undo history of `store`. */
   readonly renderTextUndo?: (store: CanvasLayoutStorePort) => ReactNode;
   /**
@@ -134,6 +148,20 @@ export interface CanvasFrameEvents {
     fullscreenBoard: string | null,
   ) => ReactNode;
 }
+/** A preload and a page waiting on media have no visible notice deadline
+ * to release their place. Neither should show an error for taking too long. */
+function needsSlotDeadline(
+  read: DocumentRead | null,
+  preloading: boolean,
+): boolean {
+  return preloading ? read !== null : read === "arrived";
+}
+
+function LoadingBoard({ release }: { readonly release: () => void }) {
+  useReadDeadline(0, "admitted", release);
+  return null;
+}
+
 const NO_PERMISSIONS = [] as const;
 const noop = (): void => undefined;
 
@@ -260,9 +288,9 @@ export function CanvasBoardFrame({
   const adoptedDocument = useRef(false);
   const [remountEpoch, setRemountEpoch] = useState(0);
   const presentedEpoch = useRef(remountEpoch);
-  // A board has no page port, so a page whose bytes did not arrive reaches it
-  // as a crash. The frame is then blank and stays so until it is remounted.
   const [crashed, setCrashed] = useState(false);
+  const preloading = use(ReadAheadContext);
+  const [read, setRead] = useState<DocumentRead | null>(null);
   const navigate = useCallback((): void => {
     latestNavigation.current = navigation;
     const bridge = bridgeRef.current;
@@ -333,8 +361,6 @@ export function CanvasBoardFrame({
   }, []);
   useEffect(() => events?.onReloadable?.(path, reload), [events, path, reload]);
   const connectionAway = useMaybeEpicStore(isConnectionAway, false);
-  // Whether the connection was away since the board was last loaded again for
-  // that.
   const hadBreak = useRef(false);
   useEffect(() => {
     bridgeRef.current?.setConnectionAway(connectionAway);
@@ -423,6 +449,7 @@ export function CanvasBoardFrame({
   const onStatus = useCallback(
     (status: SandboxStatus) => {
       if (status === "ready") {
+        setRead(null);
         void bridgeRef.current?.setMode(mode);
         void bridgeRef.current?.setCovered(covered);
         imagesRef.current?.showAll();
@@ -533,9 +560,27 @@ export function CanvasBoardFrame({
   );
   return (
     <>
-      {crashed ? (
-        <UnreachablePageStandIn
-          onRetry={() => setRemountEpoch((epoch) => epoch + 1)}
+      {needsSlotDeadline(read, preloading) && !crashed ? (
+        <LoadingBoard release={() => events?.onStatus(path, "slow")} />
+      ) : null}
+      {crashed || (read !== null && read !== "arrived") ? (
+        <AwaitedPage
+          page={JSON.stringify([
+            path,
+            source.kind === "artifact"
+              ? source.manifest.files[source.entryPath]?.sha256
+              : null,
+          ])}
+          reader={source.kind === "artifact" ? source.readSpan : null}
+          failed={read === "failing"}
+          final={crashed || read === "unreachable"}
+          onBoardUnavailable={
+            crashed ? undefined : () => events?.onStatus(path, "unavailable")
+          }
+          onRetry={() => {
+            setCrashed(false);
+            setRemountEpoch((epoch) => epoch + 1);
+          }}
         />
       ) : null}
       {failedImages === null ? null : (
@@ -554,6 +599,7 @@ export function CanvasBoardFrame({
         height={null}
         onSize={onSize}
         onStatus={onStatus}
+        onDocumentRead={setRead}
         onRequestTeardown={noop}
         displayMode={fullscreen ? "fullscreen" : "inline"}
         pageNavigation={null}

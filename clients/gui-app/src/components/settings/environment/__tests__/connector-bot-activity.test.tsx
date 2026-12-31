@@ -489,6 +489,26 @@ describe("what is open in Sentry before a bot's first issue", () => {
     },
   );
 
+  it("waits for all the bot's bindings before showing an open issue total", async () => {
+    const first = binding(BOT, "t1", "p1");
+    const bindings = {
+      [BOT.botChatId]: [first],
+      [OTHER_BOT.botChatId]: [binding(OTHER_BOT, "t3", "p3")],
+    };
+    const { harness } = await openList(
+      { ...NO_READS, bindings, open: { p1: 30, p2: 8, p3: 5 } },
+      sentryRow([waiting(BOT, ["t1", "t2"]), waiting(OTHER_BOT, ["t3"])]),
+    );
+    await screen.findByRole("button", { name: "5 open now" });
+    expect(screen.queryByRole("button", { name: "30 open now" })).toBeNull();
+
+    bindings[BOT.botChatId] = [first, binding(BOT, "t2", "p2")];
+    await harness.queryClient.invalidateQueries({
+      queryKey: botConnectorQueryKeys.bindingsPrefix,
+    });
+    await screen.findByRole("button", { name: "38 open now" });
+  });
+
   it("shows no number while one project's can't be read", async () => {
     await openList(
       {

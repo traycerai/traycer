@@ -145,7 +145,6 @@ export interface SessionImportWizardState {
    * nothing can be imported from a provider whose rows are off screen.
    */
   readonly disabledHarnesses: ReadonlySet<GuiHarnessId>;
-  /** How far back the current scan looks; the control the toolbar renders. */
   readonly scanWindow: SessionImportScanWindow;
   /**
    * Every provider the host said the scan covers, from its `started` frame.
@@ -230,12 +229,6 @@ export function isImportable(candidate: SessionImportCandidate): boolean {
   return candidate.state.kind === "importable";
 }
 
-/**
- * Split in two along the only line that matters here: frames the HOST sends
- * and actions the USER takes. They share a state object but never each other's
- * reasoning, and reading either half whole is worth more than seeing all ten
- * cases in one switch.
- */
 export function sessionImportWizardReducer(
   state: SessionImportWizardState,
   action: SessionImportWizardAction,
@@ -515,7 +508,7 @@ function applyGroupSelectionSet(
     }
   }
   const deletedFoldersCleared =
-    groupKey === SESSION_IMPORT_DELETED_FOLDERS_GROUP_KEY
+    groupKey === SESSION_IMPORT_DELETED_FOLDERS_GROUP_KEY && needle.length === 0
       ? !select
       : state.deletedFoldersCleared;
   return { ...state, selected, deletedFoldersCleared };
@@ -634,7 +627,6 @@ export interface SessionImportWizardView {
 const UNTITLED_SESSION = "Untitled session";
 const FIRST_PROMPT_PREVIEW_LENGTH = 140;
 
-/** Native title first, then the opening prompt, then a neutral placeholder. */
 export function candidateDisplayTitle(
   candidate: SessionImportCandidate,
 ): string {
@@ -655,12 +647,6 @@ export function candidateDisplayTitle(
  * pages are on screen and importable. "Couldn't read Codex sessions" above a
  * list of Codex sessions is the wrong sentence for that; the host's own detail
  * (which carries the count) follows either way.
- *
- * It reads `scannedCount`, not the pill's `count`: whether the provider
- * ANSWERED is a fact about the scan, and the pill is a fact about the screen.
- * A harness whose pages all held already-imported sessions shows a pill of 0
- * while "Show imported" is off, and "Couldn't read" would be false of it - and
- * visibly so the moment the user turns the toggle on.
  */
 export function sessionImportProviderFailureLead(
   providers: ReadonlyArray<SessionImportProviderView>,
@@ -1070,7 +1056,6 @@ export function buildSessionImportView(
   };
 }
 
-/** Repos sort above loose folders, which sort above the deleted ones. */
 function groupSortTier(missingFolder: boolean, gitBacked: boolean): number {
   if (missingFolder) return 2;
   return gitBacked ? 0 : 1;

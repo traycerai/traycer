@@ -1,3 +1,6 @@
+import type { CreditsVisit } from "@/hooks/sandboxes/use-payer-credits";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
+import type { ProviderDestination } from "@/stores/settings/settings-host-scope-store";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 
 export type SystemOverlayKind = "history" | "settings";
@@ -29,7 +32,16 @@ export interface SettingsRuleDraft {
   readonly text: string;
 }
 
+export interface CreditsDestination {
+  readonly userId: string | null;
+  readonly payer: AccountContext;
+  readonly visit: CreditsVisit;
+}
+
 export interface OpenSettingsModalOpts {
+  readonly credits?: CreditsDestination;
+  readonly provider?: ProviderDestination;
+  readonly placement?: { readonly scopeKey: string; readonly hostName: string };
   readonly section: SettingsSectionId | null;
   readonly resetToGeneral: boolean;
   /**
@@ -45,7 +57,7 @@ export interface OpenSettingsModalOpts {
    * machine: the Permissions page scopes Settings to it before showing `tab`.
    * A composer's "Permission settings…" and an approval card's links name
    * their tab's bound host, so a judge or rule change lands on the machine the
-   * conversation runs on. `null` keeps Settings on whatever machine it shows.
+   * conversation runs on. A provider destination with `null` opens the environment.
    */
   readonly hostId: string | null;
   /**

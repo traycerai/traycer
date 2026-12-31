@@ -227,7 +227,6 @@ describe("buildSetupCardRows", () => {
       setupExitCode: null,
       // succeeded carries no terminal id; it is inherited from running.
       terminalSessionId: "term-1",
-      // These events carry no worktreePath/branch metadata, so both are null.
       worktreePath: null,
       branch: null,
       // Non-failed states never surface a failure reason or retry intent.
@@ -409,7 +408,6 @@ describe("buildSetupCardRows", () => {
       setupEvent("setup.succeeded", { workspacePath: "/worker" }, null),
     ]);
 
-    // First-seen order is preserved.
     expect(row.model.workspaces.map((w) => w.workspacePath)).toEqual([
       "/api",
       "/web",
@@ -420,7 +418,6 @@ describe("buildSetupCardRows", () => {
       "failed",
       "ready",
     ]);
-    // Any failure dominates the rollup.
     expect(row.model.aggregate.state).toBe("failed");
     expect(row.model.workspaces[1].setupExitCode).toBe(3);
   });
@@ -553,7 +550,7 @@ describe("buildSetupCardRows", () => {
       [
         setupEvent("setup.running", { workspacePath: "/repo" }, 1_000),
         setupEvent("setup.succeeded", { workspacePath: "/repo" }, 2_000),
-        // No worktree.missing, but a fresh running after succeeded is a re-bind.
+        // Running after success can signal a rebind without worktree.missing.
         setupEvent("setup.running", { workspacePath: "/repo" }, 3_000),
       ],
       BINDING,
@@ -650,7 +647,6 @@ describe("buildSetupCardRows", () => {
       BINDING,
       [],
     );
-    // Historical (closed) window inactive; the live re-bind window active.
     expect(rows.map((row) => row.isActive)).toEqual([false, true]);
   });
 
@@ -778,7 +774,6 @@ describe("buildSetupCardRows against the host's whole-log partition", () => {
           windowIndex: 0,
           isActive: true,
           hasCreatingEvent: false,
-          // isGenesisPin omitted entirely.
         },
       ],
     );
@@ -979,7 +974,7 @@ describe("buildSetupCardRows against the host's whole-log partition", () => {
     );
 
     expect(rows).toHaveLength(1);
-    // Numbered PAST the host's list: a lifecycle it has not published yet.
+    // The host has yet to publish this lifecycle.
     expect(rows[0].windowIndex).toBe(1);
     expect(rows[0].createdAt).toBe(9_000);
     // This is the FIRST (only) window the local partition of this slice can
@@ -1014,10 +1009,8 @@ describe("buildSetupCardRows against the host's whole-log partition", () => {
   });
 
   it("treats an event stamped exactly AT closedAt as past the boundary", () => {
-    // The tie, pinned. `closedAt` is the closing event's own stamp and the
-    // window's events all strictly precede it, so equality is the boundary's
-    // contemporary - not the closed window's. Undefined edges are how this kind
-    // of comparison gets reopened.
+    // The closing event sets closedAt. Only events strictly before that
+    // timestamp belong to the closed window.
     const rows = buildSetupCardRows(
       [setupEvent("setup.running", { workspacePath: "/repo" }, 3_000)],
       BINDING,
@@ -1043,11 +1036,8 @@ describe("buildSetupCardRows against the host's whole-log partition", () => {
     // the published `null` as an unconditional answer overrides it with a
     // staler one.
     //
-    // The empty-bucket inference gets this right on its own: window 0 already
-    // received an event, so a later local window is not its cold-opening tail.
-    // The `null` short-circuit is what stepped in front of that and merged two
-    // lifecycles into one card - the count defect this file's header calls the
-    // one no per-window correction can reach.
+    // Window 0 already has an event, so the next local window cannot be
+    // its cold-opening tail.
     const rows = buildSetupCardRows(
       [
         setupEvent("setup.running", { workspacePath: "/repo" }, 1_000),
@@ -1068,7 +1058,6 @@ describe("buildSetupCardRows against the host's whole-log partition", () => {
       ],
     );
 
-    expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.windowIndex)).toEqual([0, 1]);
     expect(rows[1].createdAt).toBe(5_000);
     // The second card is its own lifecycle, not a re-run of the first: the

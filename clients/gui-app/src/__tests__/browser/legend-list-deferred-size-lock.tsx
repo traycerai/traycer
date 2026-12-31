@@ -45,7 +45,8 @@ import { isRecord } from "@/lib/editor/prosemirror-json";
  * the deferred frame. `layout-pass-first` runs the list's own plain layout
  * pass there instead, the one its render-range settle timer runs, and then
  * the reader's scroll as `none` does; `layout-pass-queued-report` runs the
- * same pass and then releases as `queued-zero-report` does. `__lateResize` is
+ * same pass and then releases as `queued-zero-report` does. `layout-pass-cancel`
+ * runs that pass before cancelling the pending scroll. `__lateResize` is
  * a row resized in the frame callback of an `after-deferred-frame` release,
  * once the reader has scrolled.
  * `__scrollLocks` is the anchor lock, and whether the deferred size pass
@@ -78,6 +79,7 @@ type Release =
   | "own-write-first"
   | "queued-zero-report"
   | "layout-pass-first"
+  | "layout-pass-cancel"
   | "layout-pass-queued-report"
   | "structural-first";
 
@@ -149,10 +151,15 @@ declare global {
     __zeroReportTrusted?: boolean;
     /** Scrolls the scroller up by `delta`; resolves on its next scroll event. */
     __readerScroll?: (delta: number) => Promise<void>;
+    __plainListLayout?: () => void;
     /** The lock and the deferred frame now; null when the list is gone. */
     __listView?: () => ListView | null;
     /** Non-animated `scrollToIndex` on the list. */
-    __scrollToIndex?: (index: number) => Promise<void>;
+    __scrollToIndex?: (
+      target:
+        | number
+        | { index: number; viewPosition: number; viewOffset: number },
+    ) => Promise<void>;
     /** Whether the list still holds a scroll command (`scrollingTo`). */
     __commandInFlight?: () => boolean;
     /** `__listView()` when the armed sequence started, after the deferral. */
@@ -467,6 +474,13 @@ function runPlainLayoutPass(node: HTMLElement): void {
   Reflect.apply(run, state, []);
 }
 
+function releaseAfterLayout(node: HTMLElement, release: Release): Release {
+  if (release !== "layout-pass-first" && release !== "layout-pass-cancel")
+    return release;
+  runPlainLayoutPass(node);
+  return release === "layout-pass-cancel" ? "cancel-pending-scroll" : "none";
+}
+
 /** The releases that scroll the reader themselves, later than the measure's
  *  microtask. Whether `armed` is one of them. */
 function runLateRelease(node: HTMLElement, armed: ArmPlan): boolean {
@@ -564,12 +578,9 @@ export function Harness() {
       const view = readListView();
       window.__armed = view;
       if (runLateRelease(node, armed)) return;
-      switch (armed.release) {
+      switch (releaseAfterLayout(node, armed.release)) {
         case "structural-first":
           appendRow();
-          break;
-        case "layout-pass-first":
-          runPlainLayoutPass(node);
           break;
         case "content-commit":
           // Registered after the list's own scroll listener, so the commit
@@ -660,10 +671,11 @@ export function Harness() {
         return [{ id, kind: "row", height: 100, label: id }, ...current];
       });
     };
-    window.__scrollToIndex = (index) => {
+    window.__scrollToIndex = (target) => {
       const list = listRef.current;
       if (list === null) throw new Error("missing list");
-      return list.scrollToIndex({ index, animated: false });
+      const position = typeof target === "number" ? { index: target } : target;
+      return list.scrollToIndex({ ...position, animated: false });
     };
     window.__commandInFlight = () => {
       const node = scrollerNode();
@@ -899,6 +911,12 @@ export function Harness() {
         node.addEventListener("scroll", () => resolve(), { once: true });
         node.scrollTop -= delta;
       });
+    window.__plainListLayout = () => {
+      const node = scrollerNode();
+      if (!node || !readListView()?.framePending)
+        throw new Error("expected a deferred size pass");
+      runPlainLayoutPass(node);
+    };
     window.__listView = readListView;
     return () => {
       afterMeasure.current = null;

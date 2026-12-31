@@ -15,10 +15,10 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type { EpicIndexStreamClientFactory } from "@traycer-clients/shared/epic-lanes/epic-index-lane-adapter";
 import { EpicIndexStreamClient } from "@traycer-clients/shared/host-transport/epic-index-stream-client";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-} from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactPageReaders } from "@/stores/epics/artifact-index/artifact-page-readers";
+import type { ArtifactPageSession } from "@/stores/epics/artifact-index/artifact-page-session";
 import { indexHeldRowCount } from "@/stores/epics/artifact-index/artifact-index-store";
 import type { ArtifactIndexAccount } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
@@ -109,7 +109,6 @@ export function artifactsAwaitIndex(
   );
 }
 
-/** Where a task session's index lane comes from. */
 export interface ArtifactIndexLaneSource {
   /**
    * Whether the session on `client` reads its artifacts through the index
@@ -119,7 +118,6 @@ export interface ArtifactIndexLaneSource {
     client: IHostStreamClient<HostStreamRpcRegistry>,
     state: TaskArtifactMode | null,
   ) => boolean | null;
-  /** The stream client the session's index lane subscribes on. */
   readonly streamClientFor: (
     client: IHostStreamClient<HostStreamRpcRegistry>,
   ) => IStreamClient<HostStreamRpcRegistry>;
@@ -146,7 +144,6 @@ export const SESSION_ARTIFACT_INDEX_LANE: ArtifactIndexLaneSource = {
   streamClientFor: (client) => client,
 };
 
-/** Index lane subscriptions on `streamClient`. */
 export function indexLaneOn(
   streamClient: IStreamClient<HostStreamRpcRegistry>,
 ): EpicIndexStreamClientFactory {
@@ -167,18 +164,44 @@ export function openArtifactIndexSession(
   epicId: string,
   streamClient: IStreamClient<HostStreamRpcRegistry>,
   account: ArtifactIndexAccount | null,
+  pages: ArtifactPageSession | null,
 ): ArtifactIndexSession {
-  const session = createArtifactIndexSession({
-    epicId,
-    streamClientFactory: indexLaneOn(streamClient),
-    schedule: queueMicrotask,
-    now: () => performance.now(),
-  });
+  return accountForIndexSession(
+    createArtifactIndexSession({
+      epicId,
+      streamClientFactory: indexLaneOn(streamClient),
+      schedule: queueMicrotask,
+      now: () => performance.now(),
+    }),
+    account,
+    pages,
+  );
+}
+
+export function openArtifactPageReaders(
+  epicId: string,
+  pages: ArtifactPageSession,
+  account: ArtifactIndexAccount | null,
+): ArtifactIndexSession {
+  return accountForIndexSession(
+    createArtifactPageReaders(epicId, pages),
+    account,
+    null,
+  );
+}
+
+function accountForIndexSession(
+  session: ArtifactIndexSession,
+  account: ArtifactIndexAccount | null,
+  separatePages: ArtifactPageSession | null,
+): ArtifactIndexSession {
   const stopCounting = ensureProcessMemoryRuntime(
     createRendererRuntimeEnvironment(),
   ).artifactIndexes.attach(() => indexHeldRowCount(session.store.getState()));
   const stopCharging =
-    account === null ? () => undefined : chargeToBook(session, account);
+    account === null
+      ? () => undefined
+      : chargeToBook(session, account, separatePages);
   return {
     ...session,
     dispose: () => {
@@ -196,20 +219,44 @@ export function openArtifactIndexSession(
 function chargeToBook(
   session: ArtifactIndexSession,
   account: ArtifactIndexAccount,
+  pages: ArtifactPageSession | null,
 ): () => void {
-  const charge = account.charge(session);
+  const charge = account.charge(
+    pages === null
+      ? session
+      : {
+          memory() {
+            const stream = session.memory();
+            const paged = pages.memory();
+            return {
+              heapBytes: stream.heapBytes + paged.heapBytes,
+              cacheBytes: stream.cacheBytes + paged.cacheBytes,
+              pinBytes: stream.pinBytes + paged.pinBytes,
+            };
+          },
+          shedCache(bytes) {
+            const freed = pages.shedCache(bytes);
+            return freed + session.shedCache(Math.max(0, bytes - freed));
+          },
+        },
+  );
   let scheduled = false;
-  const unsubscribe = session.subscribeMemory(() => {
+  const settleSoon = () => {
     if (scheduled) return;
     scheduled = true;
     queueMicrotask(() => {
       scheduled = false;
       charge.settle();
     });
+  };
+  const stopStream = session.subscribeMemory(settleSoon);
+  const stopPages = pages?.store.subscribe((state, before) => {
+    if (state.cache !== before.cache) settleSoon();
   });
   charge.settle();
   return () => {
-    unsubscribe();
+    stopStream();
+    stopPages?.();
     charge.release();
   };
 }

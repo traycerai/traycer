@@ -102,8 +102,6 @@ describe("useHostMutation prepareRequest", () => {
       value: "https://prepared.invalid",
       executableWriteGrant: null,
     });
-    // It saw the mapped value before preparation and the client the
-    // write goes out on.
     expect(seen).toHaveLength(1);
     expect(seen[0]?.request.value).toBe("https://x.invalid");
     expect(seen[0]?.client).toBe(client);

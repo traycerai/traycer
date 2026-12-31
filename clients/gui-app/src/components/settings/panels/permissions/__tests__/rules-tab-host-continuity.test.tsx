@@ -1,9 +1,7 @@
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 /**
- * The Rules editor's unsaved text across a change of host scope, through the
- * REAL panel, `RulesTab`, `AutoModeHostGate` and `HostScopeGate`. Judge and
- * Activity are markers: this is about what survives a transient disconnect, an
- * intent naming the followed host, and a real switch of machine.
+ * Exercise unsaved edits through the real panel, RulesTab, AutoModeHostGate and
+ * HostScopeGate. Judge and Activity are markers.
  */
 import {
   act,
@@ -164,6 +162,7 @@ const savedElsewhere = vi.hoisted(
 );
 vi.mock("@/hooks/auto-mode/use-auto-policy-query", () => ({
   useAutoPolicyQuery: () => ({
+    isEnabled: true,
     data:
       scopeStore.get().hostId === "host-b" && savedElsewhere.current !== null
         ? savedElsewhere.current
@@ -181,7 +180,6 @@ const heldSaves = vi.hoisted((): { current: Array<HeldSave> } => ({
 }));
 vi.mock("@/hooks/auto-mode/use-auto-policy-set-mutation", () => ({
   useAutoPolicySetMutation: () => ({
-    // Held: the write never answers until the test releases it.
     mutate: (
       variables: AutoPolicySave,
       callbacks: {
@@ -398,7 +396,6 @@ describe("Rules editor across host scope changes", () => {
       fireEvent.change(allowField(), { target: { value: "kept edit" } });
 
       await openTab("modes");
-      // Still mounted, hidden.
       expect(allowField().value).toBe("kept edit");
       await openTab("rules");
 
@@ -459,7 +456,7 @@ describe("Rules editor across host scope changes", () => {
     fireEvent.click(screen.getByTestId("auto-policy-save"));
     expect(heldSaves.current).toHaveLength(1);
 
-    // host-b's opening read answers the record the save produced.
+    // Let host-b read the saved record before delivering the write callback.
     const savedBody = joinAutoPolicySections({
       ...EMPTY_AUTO_POLICY_SECTIONS,
       allow: "saved edit",

@@ -137,6 +137,8 @@ export interface ClaimedHostHandoff {
   readonly allowCurrentProcess: boolean;
   /** The ownership the claim ended, `null` when the computer cannot name it. */
   readonly endedGeneration: number | null;
+  readonly requestedPersonal?: boolean;
+  readonly alreadyPersonal?: boolean;
 }
 
 export interface ProvisionHostCredentialOptions {
@@ -172,19 +174,9 @@ const PUSH_DRAIN_MS = 750;
 // capability. It stays a timer (not an instant call) as a belt against the
 // ordering changing again.
 const SILENT_ACK_GRACE_MS = 100;
-// Verification laps run until the DEADLINE, not to a lap count. A fixed cap
-// bounded the wrong axis: four laps of a fast-acking host is a few seconds,
-// so a host that needed longer than that to persist and advertise its
-// credential got `not-adopted` - "did not adopt it in time" - with most of
-// the 30s budget still unspent, and a supersede whose winner was still
-// handing off got `mint-unavailable` the same way. Both reports blame a host
-// for missing a deadline we never actually gave it.
-//
-// What the cap was really protecting is reconnect CHURN, which this paces
-// directly: each lap waits before re-dialing, doubling to a ceiling. That
-// bounds dial rate without capping how long we are willing to keep watching,
-// and the deadline (checked every lap, and passed to each ack wait) remains
-// the single stop condition.
+// A lap limit could cut short the install's 30 s budget when a fast host
+// needs more time to persist a credential or finish a competing mint.
+// Use the shared deadline and cap exponential backoff to pace reconnects.
 const VERIFY_BACKOFF_INITIAL_MS = 250;
 const VERIFY_BACKOFF_MAX_MS = 2_000;
 // A few consecutive silent opens distinguish an absent state from an ack
@@ -524,11 +516,8 @@ export async function provisionInstalledHostCredential(
     const activeClient = new WsStreamClient<HostStreamRpcRegistry>({
       onClientClosed: (message) => options.logger.debug(message, {}),
       registry: hostStreamRpcRegistry,
-      // `null`, and not a stale read of the slot below: `endpoint` is declared
-      // `null` here and filled in by the poller, so at CONSTRUCTION this run
-      // genuinely does not know its host yet. Declining the seed is the honest
-      // answer - and it costs nothing, because a one-shot provisioning probe
-      // has no earlier handshake in this process to seed from anyway.
+      // The endpoint may still be unknown or change between polls. This
+      // one-shot probe has no earlier handshake to seed the host ID from.
       hostId: null,
       endpoint: () => endpoint,
       // `null` while no host-only token can be presented for the host the
@@ -556,10 +545,8 @@ export async function provisionInstalledHostCredential(
             : () => undefined;
         },
       },
-      // No tracker wired yet on the CLI side: this is a short-lived
-      // provisioning probe, not a long-lived session a user could rescue by
-      // fixing their clock mid-run, and nothing here yet feeds server-time
-      // samples. `null` keeps the pre-existing behaviour exactly.
+      // The probe has a fixed budget and no server-time samples. Skip
+      // clock tracking instead of relying on a manual clock correction.
       clock: null,
       hostCredentialMint:
         innerMint === null
@@ -758,15 +745,21 @@ export async function provisionInstalledHostCredential(
           // A personal binding at another generation than the claim's is an
           // earlier tenure's process, not the one this claim brought back.
           if (
-            binding.explicit ||
             binding.environment.ownerKind !== "user" ||
             binding.environment.ownerId !== claimantUserId ||
-            !generationsAgree(
-              binding.sharingGeneration,
-              afterClaim.endedGeneration === null
-                ? null
-                : afterClaim.endedGeneration + 1,
-            )
+            (binding.explicit
+              ? afterClaim.endedGeneration === null ||
+                (!afterClaim.requestedPersonal &&
+                  !afterClaim.alreadyPersonal) ||
+                binding.sharingGeneration !==
+                  afterClaim.endedGeneration +
+                    (afterClaim.requestedPersonal ? 2 : 1)
+              : !generationsAgree(
+                  binding.sharingGeneration,
+                  afterClaim.endedGeneration === null
+                    ? null
+                    : afterClaim.endedGeneration + 1,
+                ))
           )
             return null;
         } catch {

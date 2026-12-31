@@ -1,11 +1,8 @@
 /**
  * FLOATING-EDGE geometry: where an undirected pair edge should meet each node.
  *
- * The previous canvas anchored every edge bottom-of-source → top-of-target,
- * which is only ever right when the target sits directly below the source. A
- * target beside or above its source produced a curve that looped back over the
- * node it started from. Fixed anchors also make no sense for an edge with no
- * direction: there is no "source side" to leave from.
+ * Fixed bottom-to-top anchors can loop back over a node for horizontal or
+ * upward edges. An undirected edge has no preferred source side.
  *
  * So the endpoints are computed instead - each end meets the border of its own
  * box on the side facing the other box. Pure geometry, kept out of the edge
@@ -40,8 +37,7 @@ function centreOf(box: CommGraphEdgeBox): { x: number; y: number } {
  *
  * Scales the centre-to-centre vector down to the box's own half-extents, which
  * lands on whichever edge the vector actually exits through - no per-side
- * casework, and it degenerates gracefully when the boxes overlap (the scale
- * factor just clamps to the centre).
+ * casework. Coincident centres return the centre.
  */
 function borderPoint(
   box: CommGraphEdgeBox,

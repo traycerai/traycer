@@ -154,7 +154,7 @@ vi.mock("@xyflow/react", async () => {
     Background: () => null,
     // Board headers counter-scale by the viewport zoom; jsdom has no
     // viewport, so every read sees the identity transform.
-    useStore: (selector: (state: { transform: number[] }) => number) =>
+    useViewportStore: (selector: (state: { transform: number[] }) => number) =>
       selector({ transform: [0, 0, 1] }),
     NodeToolbar: (props: { children: ReactNode }) => props.children,
     Position: { Top: "top" },
@@ -688,9 +688,7 @@ describe("the frame's mode", () => {
   });
 });
 
-// The fullscreen board promotes the existing Canvas surface in place; there is
-// no separate dialog any more, so a test reads its `data-canvas-fullscreen`
-// marker instead of scoping to a dialog role.
+// Fullscreen promotes the existing Canvas surface in place.
 function canvasSurface(): HTMLElement {
   return screen.getByRole("application", { name: "Canvas" });
 }

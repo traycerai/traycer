@@ -28,16 +28,8 @@ import {
 } from "@traycer/protocol/common/composer-plain-text";
 
 /**
- * The plain-text projection and the mention-attribute decode it runs on now
- * live in `@traycer/protocol/common` - `composer-plain-text.ts` and
- * `composer-mention-attrs.ts` - because the host builds a transcript row's
- * minimap preview with the SAME projection, and a preview computed from a
- * second copy would drift from the label the renderer draws.
- *
- * They are re-exported here under their original names deliberately: this
- * module has ~20 importers across the GUI, and the point of the move was to
- * share one implementation, not to rename every call site. The one exception is
- * `mentionAttachmentFromAttrs` below, which the GUI decodes through.
+ * Share the host's minimap projection so previews match renderer labels.
+ * Keep GUI imports stable, with local normalization for legacy mentions.
  */
 export {
   extractPlainTextFromComposerJSONContent,
@@ -72,9 +64,6 @@ export function mentionAttachmentFromAttrs(
 const LEADING_SLASH_COMMAND_REGEX =
   /^([ \t]*)([/$])([A-Za-z0-9][A-Za-z0-9:_-]*)(?=$|\s)/;
 
-// A text node the scan reads through rather than stopping on. Deliberately the
-// same class the regex above accepts as indent, so "what counts as leading" has
-// one definition whether the indent shares the trigger's node or not.
 const INDENT_ONLY_REGEX = /^[ \t]*$/;
 
 /**
@@ -88,12 +77,7 @@ const INDENT_ONLY_REGEX = /^[ \t]*$/;
  * the prompt reads at its leading position - which is why the scan may, and
  * must, keep going.
  *
- * Exported because `content-recovery` has to answer the same question about a
- * slash chip - "is it in the position the converter rebuilds from?" - and
- * answering it by hand-mirroring this scan has now drifted TWICE: a chip in a
- * leading blockquote, then a chip behind an indent-only text node, which the
- * classifier called lost while this scan happily chipped it. A mirror drifts;
- * a shared predicate cannot. Consume this rather than restating it.
+ * Share this predicate with content recovery so chip detection agrees.
  */
 export function isTransparentToLeadingScan(node: JsonContent): boolean {
   if (node.type === "imageAttachment" || node.type === "attachmentGroup") {
@@ -132,13 +116,8 @@ export interface SubmittedCommandWitness {
  *   fits the command-name grammar. Gating is the only thing that tells them
  *   apart, so with a `null` catalog a `$` prompt stays text.
  *
- *   That is safe to do, and this is the load-bearing part: the host's
- *   `parseProviderSlashPrompt` accepts a leading `$name` as well as `/name` and
- *   validates it against the real catalog. So a `$skill` left as prose here -
- *   because the catalog was still loading, or failed - is still resolved by the
- *   host, and `$20` still finds no command and stays prose. An unresolved
- *   catalog costs the user the pill, never the skill. Without that fallback
- *   every submit path in the app would have to await this catalog.
+ *   The host checks both `$name` and `/name` against its catalog, so a
+ *   missing GUI catalog can hide the pill without losing the skill.
  * - `/` keeps its long-standing ungated lexical fallback, because a message that
  *   opens with `/word` is already a command by convention and the provider
  *   parses it that way regardless of what we chip.
@@ -453,32 +432,21 @@ function nodesWithLeadingSlashCommandNode(
  *
  * Formatting splits a run, so the character that decides this usually lives in
  * a LATER node: a bold `$review` can be followed by a plain `-code`, a plain
- * `.`, or an image atom that serializes to nothing at all. Answering per node
- * type kept getting this wrong in a new way each time, so the question is
- * delegated to the same serializer that builds the prompt - if the remainder
- * starts with whitespace or is empty, the token is closed. Attachments drop out
- * for free (they serialize to `""`), a hard break contributes a newline, and a
- * mention or another chip contributes text that correctly refuses the boundary.
+ * `.`, or an image atom that serializes to nothing at all. Use the prompt
+ * serializer for boundaries so hard breaks supply whitespace and text from
+ * mentions and chips can continue the token.
  */
 function closesLeadingToken(rest: ReadonlyArray<JsonContent>): boolean {
   const text = extractPlainTextFromComposerNodes(rest);
   return text.length === 0 || /^\s/.test(text);
 }
 
-/**
- * Splits the document's leading text node into a chip plus its remainder, when
- * that text opens with a trigger the catalog can back. Reaching a non-empty text
- * node ends the scan either way: whatever it starts with is the leading token.
- */
 function textWithLeadingSlashCommandNode(
   node: JsonContent,
   state: LeadingSlashScanState,
 ): JsonContent[] {
-  // Indent-only text never reaches here - the caller reads through it via
-  // `isTransparentToLeadingScan`, which owns that rule for every node kind at
-  // once. So a text node arriving here carries something, and whatever it
-  // starts with IS the leading token.
   const text = node.text ?? "";
+  // Even a miss ends the scan. A later token would no longer be leading.
   state.complete = true;
   const parsed = parseLeadingSlashCommand(text);
   if (parsed === null) return [node];
@@ -490,8 +458,6 @@ function textWithLeadingSlashCommandNode(
   // full concatenated text lexically, or refuse it exactly as we did.
   if (rest.length === 0 && !state.nextClosesToken) return [node];
   const resolved = state.catalog?.get(parsed.name.toLowerCase()) ?? null;
-  // `$` is meaningless without a catalog hit - see the note on
-  // `buildSubmittedChatJSONContent` - so leave the prose alone.
   if (resolved === null && parsed.trigger === "$") return [node];
   if (resolved !== null)
     state.onResolved?.(parsed.name.toLowerCase(), resolved);
@@ -513,9 +479,6 @@ function nodeWithLeadingSlashCommandNode(
   state: LeadingSlashScanState,
 ): JsonContent[] {
   if (state.complete) return [node];
-  // Read through, don't settle on. One predicate for both members - the atoms
-  // that project to nothing and the indent the regex accepts - so the text
-  // branch below never has to re-ask.
   if (isTransparentToLeadingScan(node)) return [node];
   if (node.type === "slashCommand") {
     state.complete = true;
@@ -605,14 +568,8 @@ function slashCommandNodeFromCommand(
   };
 }
 
-// Builds a paragraph node for a leading `/command` or `$skill` paste (e.g. a
-// next-step prompt copied as plain text). The command becomes a slashCommand
-// chip and the remainder is kept as literal text (split on newlines into
-// hardBreaks) so command arguments are not markdown-transformed - matching what
-// the user gets when typing the command and picking it from the suggestion
-// popover. The caller passes the resolved catalog option so the chip carries the
-// popover's casing, kind and path, and the trigger the paste actually led with
-// so it reads back as what was pasted.
+// Keep pasted arguments literal with hard breaks so Markdown leaves them
+// alone. Preserve the pasted trigger and the catalog casing, kind and path.
 export function slashCommandParagraph(
   command: SlashCommand,
   remainder: string,
@@ -634,7 +591,6 @@ export function slashCommandParagraph(
 }
 
 function literalTextInlineNodes(text: string): JsonContent[] {
-  if (text.length === 0) return [];
   // Split on CRLF, lone CR, and LF so Windows clipboard text (`\r\n`) does not
   // leak carriage returns into the inserted text nodes.
   return text.split(/\r\n?|\n/).flatMap((segment, index) => {
@@ -710,7 +666,7 @@ function dedupeMentions(
 function mentionKey(mention: MentionAttachment): string {
   return [
     mention.contextType,
-    mention.path,
+    mention.contextType === "host" ? mention.hostId : mention.path,
     mention.workspacePath ?? "",
     "epicId" in mention ? mention.epicId : "",
     "artifactId" in mention ? (mention.artifactId ?? "") : "",

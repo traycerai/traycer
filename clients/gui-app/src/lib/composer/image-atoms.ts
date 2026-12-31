@@ -137,15 +137,9 @@ export function hashOnlyImageHashes(
  * Whether this document holds an inline image node that a REWRITE WILL CLAIM -
  * a job still in flight, not merely bytes in the document.
  *
- * The distinction is the whole point and it was missing at first. A
- * rich-clipboard paste inserts bytes in place and a background job flips the
- * node to a hash, so such a node means "withhold the draft write; the small
- * document is seconds away". But a node whose declared format the host's writer
- * REFUSES is left inline deliberately and permanently - no job will ever claim
- * it. Treating that one as pending withheld the entire draft forever, text and
- * settings included, for the life of the composer, with removing the image the
- * only way out. It also silently broke the settled "a BMP keeps today's
- * behaviour" decision, since today's behaviour is that the draft mirrors.
+ * Withhold the draft while a rich paste is being rewritten to a hash.
+ * Formats the host refuses stay inline permanently, so waiting for them
+ * would also prevent the text and settings from syncing.
  *
  * So this asks the same format question the ingest asks, defaulting a missing
  * `mimeType` exactly as `collectImageAtoms` does. The two must agree: if the

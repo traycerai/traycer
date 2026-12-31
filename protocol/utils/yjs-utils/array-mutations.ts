@@ -24,11 +24,8 @@ export function move<T extends object>(
 }
 
 /**
- * Sort a Y.Array in-place using the provided comparator, with minimal Yjs ops.
- *
- * Uses selection-sort order: walks left-to-right, only `move`-ing elements
- * that are out of place.  Generates 0 Yjs ops when already sorted, and
- * exactly 2 ops (1 delete + 1 insert) per out-of-place element otherwise.
+ * Walk the sorted order left to right. Each move deletes and reinserts one
+ * item. Already sorted arrays need no Yjs operations.
  *
  * Position tracking is done in-memory via a permutation array so we never
  * need identity or deep-equality checks on the live Y.Maps (which get

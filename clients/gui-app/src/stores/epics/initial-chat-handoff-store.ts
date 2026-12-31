@@ -1,3 +1,11 @@
+import { carryStopHold } from "@/lib/composer/phone-stop-hold";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { deferRetryStop } from "../home/pending-task";
+import {
+  OpeningStop,
+  type OpeningStopEntry,
+  type OpeningTarget,
+} from "../chats/opening-stop";
 import {
   isEpicCreateIntentChatCommitted,
   type CreateEpicRequestV15,
@@ -219,6 +227,7 @@ interface NewTaskOpening {
 }
 
 interface InitialChatHandoffStore {
+  readonly openingStops: readonly OpeningStopEntry[];
   /** Local to the window that sent the task. Only the delivery record is persisted. */
   readonly newTaskOpenings: ReadonlyMap<string, NewTaskOpening>;
   /**
@@ -298,13 +307,8 @@ interface InitialChatHandoffPersistedState {
 // for a sync storage, so `migrate` executes at MODULE EVALUATION - a `const`
 // declared further down the file would still be in its temporal dead zone.
 //
-// The failure that causes is quiet, which is what makes it worth pinning:
-// zustand catches whatever `migrate` throws, so there is no crash and no
-// import error. Hydration just yields nothing, and the handoff is dropped on
-// exactly the installs holding a v1 blob - the only ones this migration
-// exists for. Measured, not assumed: moving this declaration below `create()`
-// turns the rehydration test into `expected null not to be null`, never a
-// ReferenceError.
+// Zustand catches migration errors, silently dropping the handoff during
+// v1 hydration.
 const HANDOFF_STATUSES: ReadonlySet<string> = new Set<InitialChatHandoffStatus>(
   ["pending", "waitingProjection", "waitingChat", "sending", "failed"],
 );
@@ -438,10 +442,21 @@ function samePendingCreate(
 function withUnsentHandoffs(
   stored: Readonly<Record<string, InitialChatHandoff>>,
   held: Readonly<Record<string, InitialChatHandoff>>,
+  openings: InitialChatHandoffStore["openingStops"],
 ): Readonly<Record<string, InitialChatHandoff>> {
   const kept: Record<string, InitialChatHandoff> = {};
   for (const [key, handoff] of Object.entries(held)) {
-    if (!Object.hasOwn(stored, key)) {
+    // A cancel can beat the storage lock that redirects the original
+    // queue. Keep its confirmed address and content until the draft takes it.
+    if (
+      handoff.sentDraftId &&
+      openings.some(
+        ({ stop }) =>
+          stop.queueCancelled && matchesOpeningSeed(stop.target, handoff),
+      )
+    ) {
+      kept[key] = handoff;
+    } else if (!Object.hasOwn(stored, key)) {
       if (handoff.unsent === true) kept[key] = handoff;
     } else if (
       handoff.unsent === "file-converting" &&
@@ -602,6 +617,7 @@ const handoffState: StateCreator<
   >(
     (set) => ({
       handoffs: {},
+      openingStops: [],
       newTaskOpenings: new Map(),
       sentDrafts: new Map(),
       settledFollowUpIds: new Map(),
@@ -955,6 +971,7 @@ const handoffState: StateCreator<
       resetForTests: () => {
         set({
           handoffs: {},
+          openingStops: [],
           newTaskOpenings: new Map(),
           sentDrafts: new Map(),
           settledFollowUpIds: new Map(),
@@ -991,6 +1008,7 @@ const handoffState: StateCreator<
         handoffs: withUnsentHandoffs(
           migrateInitialChatHandoffState(persisted).handoffs,
           current.handoffs,
+          current.openingStops,
         ),
       }),
       // Serialization boundary: a persisted handoff NEVER carries base64. A
@@ -1035,22 +1053,10 @@ export const useInitialChatHandoffStore =
   create<InitialChatHandoffStore>()(handoffState);
 
 /**
- * The handoff's IDENTITY: the user and the epic it seeds - deliberately NOT
- * the host.
- *
- * `hostId` stays on the record as data (which host created this), but keying
- * on it made the handoff unfindable the moment the two sides disagreed, and
- * per-surface pins made them disagree routinely: `useLandingComposerActions`
- * registers under the composer's PLACEMENT host (the pin - "the composer is
- * placement"), while the canvas that consumes it reads
- * the app-wide pointer. Pin the landing composer to host B while host A is
- * effective and the seeded chat was never eager-opened, its pending mark never
- * cleared, and its projection lifecycle never advanced.
- *
- * Sound because `epicId` is a host-minted UUID: one epic is one epic, and no
- * two hosts can mint the same id, so the user pair is already unique. The
- * epic's own id is what says which host it belongs to - repeating that in the
- * key only created a way for the two to disagree.
+ * A pinned composer can place a chat on a different host from the active
+ * one the canvas reads. Keep hostId on the record but key by user and the
+ * host-minted epic UUID so the canvas can find the handoff. Append the
+ * sent draft ID when present to distinguish sends.
  */
 export function initialChatHandoffKey(scope: InitialChatHandoffScope): string {
   const task = [scope.userId ?? "user:none", scope.epicId].join(KEY_SEPARATOR);
@@ -1326,6 +1332,12 @@ export function refreshInitialHandoff(
     useInitialChatHandoffStore.getState(),
     scope,
   );
+  if (
+    held?.sentDraftId &&
+    interruptedOpening(useInitialChatHandoffStore.getState(), held)
+      ?.queueCancelled
+  )
+    return held;
   const saved = readStoredHandoff(scope);
   if (saved === undefined) return undefined;
   if (held?.opening && !canRefreshOpening(held, saved, acceptRetirement))
@@ -1615,9 +1627,15 @@ export function trackChatView(
 
 /** Delivery survives a sign-in change, but the outgoing renderer presentation ends. */
 export function clearNewTaskOpenings(): void {
-  const { newTaskOpenings, sentDrafts } = useInitialChatHandoffStore.getState();
+  const { newTaskOpenings, sentDrafts, openingStops } =
+    useInitialChatHandoffStore.getState();
+  for (const { stop } of openingStops) stop.finish(false);
   if (newTaskOpenings.size > 0 || sentDrafts.size > 0)
-    setHandoffMemory({ newTaskOpenings: new Map(), sentDrafts: new Map() });
+    setHandoffMemory({
+      openingStops: [],
+      newTaskOpenings: new Map(),
+      sentDrafts: new Map(),
+    });
 }
 
 /** What a draft's Send shows of its first message while it is on its way. */
@@ -1646,10 +1664,17 @@ export function showSentDraft(input: Omit<SentDraftInput, "createdAt">) {
 
 export function openSentDraft(input: SentDraftInput): void {
   const { draftId, ...fields } = input;
+  const previous = useInitialChatHandoffStore
+    .getState()
+    .sentDrafts.get(draftId);
+  const delivered =
+    previous?.status === "sending" &&
+    previous.clientActionId === fields.clientActionId &&
+    previous.chatId === fields.chatId;
   putSentDraft(draftId, {
     ...fields,
     key: draftId,
-    status: "pending",
+    status: delivered ? "sending" : "pending",
     placement: null,
     opensNewTask: false,
     failureReason: null,
@@ -1716,10 +1741,103 @@ export function saveSentDraftQueue(row: InitialChatHandoff): boolean {
   return false;
 }
 
+type DraftSend = Pick<
+  OpeningTarget,
+  "userId" | "epicId" | "hostId" | "messageId" | "clientActionId"
+> & { readonly id: string };
+
+function draftStopFor(draft: DraftSend) {
+  return useInitialChatHandoffStore
+    .getState()
+    .openingStops.find(
+      ({ stop: { target } }) =>
+        target.sentDraftId === draft.id &&
+        target.messageId === draft.messageId &&
+        target.clientActionId === draft.clientActionId &&
+        target.hostId === draft.hostId &&
+        target.userId === draft.userId &&
+        target.epicId === draft.epicId,
+    )?.stop;
+}
+
+export function releaseDraftStop(draft: DraftSend): void {
+  const stop = draftStopFor(draft);
+  if (stop?.reserved) stop.finish(false);
+}
+
+/** Only the create receipt can redirect a press. Saving the editor or its queue may still fail. */
+export function confirmDraftDestination(
+  draft: DraftSend,
+  chatId: string,
+): void {
+  const state = useInitialChatHandoffStore.getState();
+  const sent = state.sentDrafts.get(draft.id);
+  const stop = draftStopFor(draft);
+  if (stop?.reserved) {
+    stop.target = { ...stop.target, chatId };
+    stop.reserved = false;
+    stop.confirmed = true;
+  }
+  carryStopHold(draft.id, chatId);
+  if (sent && matchesOpeningSeed({ ...draft, chatId: sent.chatId ?? "" }, sent))
+    putSentDraft(draft.id, { ...sent, chatId, status: "sending" });
+  if (stop) publishDraftStop(stop);
+}
+
+function publishDraftStop(stop: OpeningStop) {
+  setHandoffMemory((state) => ({
+    openingStops: state.openingStops.map((entry) =>
+      entry.stop === stop ? { ...entry, committed: stop.confirmed } : entry,
+    ),
+  }));
+}
+
+export function confirmDraftStop(stop: OpeningStop): void {
+  if (!stop.confirming || stop.finished) return;
+  if (stop.target.userId !== useAuthStore.getState().profile?.userId) return;
+  stop.confirming = false;
+  publishDraftStop(stop);
+}
+
+export function requestDraftStop(draft: DraftSend, phone: boolean): void {
+  if (draft.userId !== useAuthStore.getState().profile?.userId) return;
+  const row = useInitialChatHandoffStore.getState().sentDrafts.get(draft.id);
+  if (!row?.chatId) return;
+  const target: OpeningTarget = {
+    userId: draft.userId,
+    hostId: draft.hostId,
+    epicId: draft.epicId,
+    chatId: row.chatId,
+    messageId: draft.messageId,
+    clientActionId: draft.clientActionId,
+    sentDraftId: draft.id,
+  };
+  if (!matchesOpeningSeed(target, row) || draftStopFor(draft)) return;
+  captureOpeningStop(target, phone, row.status !== "sending");
+}
+
 /** The host has created the chat with its first message. */
 export function markSentDraftDelivered(draftId: string): void {
   const sent = useInitialChatHandoffStore.getState().sentDrafts.get(draftId);
-  if (sent !== undefined) putSentDraft(draftId, { ...sent, status: "sending" });
+  if (
+    sent &&
+    sent.chatId &&
+    sent.messageId &&
+    sent.clientActionId &&
+    sent.userId &&
+    sent.hostId
+  )
+    confirmDraftDestination(
+      {
+        id: draftId,
+        messageId: sent.messageId,
+        clientActionId: sent.clientActionId,
+        userId: sent.userId,
+        hostId: sent.hostId,
+        epicId: sent.epicId,
+      },
+      sent.chatId,
+    );
 }
 
 function putSentDraft(draftId: string, sent: InitialChatHandoff): void {
@@ -1800,6 +1918,31 @@ export function selectHasActiveInitialChatHandoffForEpic(
       handoff.epicId === epicId &&
       handoff.status !== "failed",
   );
+}
+
+/** Only this window's Send can lend a Stop button to a chat that is still opening. */
+export function localOpeningSeed(
+  state: InitialChatHandoffStore,
+  chat: InitialChatHandoffScope & {
+    readonly hostId: string;
+    readonly chatId: string;
+  },
+): InitialChatHandoff | null {
+  const row = selectOpeningHandoff(state, chat);
+  if (!row) return null;
+  if (row.opensNewTask)
+    return selectNewTaskHandoff(state, chat.epicId, chat.userId) === row
+      ? row
+      : null;
+  const preview = state.sentDrafts.get(row.sentDraftId ?? row.key);
+  return preview?.status === "sending" &&
+    preview.chatId === chat.chatId &&
+    preview.hostId === chat.hostId &&
+    preview.userId === chat.userId &&
+    preview.messageId === row.messageId &&
+    preview.clientActionId === row.clientActionId
+    ? preview
+    : null;
 }
 
 /**
@@ -1899,7 +2042,7 @@ export function pauseChatCreateProjection(
 }
 
 function matchesOpeningIntent(
-  row: InitialChatHandoff,
+  row: Pick<InitialChatHandoff, "epicId" | "chatId" | "messageId">,
   prior: TaskOpening["intent"],
   intent: EpicCreateIntentSummary,
 ): boolean {
@@ -2080,8 +2223,7 @@ export function failPendingInitialChatHandoffByAction(
  * So walking every record unconditionally pinned an image-bearing failed
  * handoff's bytes for the life of the install, across reloads, and repeated
  * failures would accumulate until the shared landing-image budget refused the
- * next attachment. "Until the handoff is consumed or fails" is what the
- * paragraph above promises; this is the half that makes "or fails" true.
+ * next attachment.
  */
 installDesktopUndeliveredSendsFollow(
   useInitialChatHandoffStore,
@@ -2110,3 +2252,257 @@ registerExtraImageRootSource({
       collectAnnotationImageHashes(handoff.browserAnnotations ?? []),
     ),
 });
+
+export function openingStopFor(
+  state: InitialChatHandoffStore,
+  chat: InitialChatHandoffScope & { readonly chatId: string | null },
+): OpeningStop | undefined {
+  return state.openingStops.find(
+    ({ stop: { target, parked, confirming, reserved } }) =>
+      !parked &&
+      !confirming &&
+      (chat.sentDraftId === undefined
+        ? !target.sentDraftId || !reserved
+        : target.sentDraftId === chat.sentDraftId) &&
+      target.userId === chat.userId &&
+      target.epicId === chat.epicId &&
+      target.hostId === chat.hostId &&
+      target.chatId === chat.chatId,
+  )?.stop;
+}
+
+export function matchesOpeningSeed(
+  target: OpeningTarget,
+  row: InitialChatHandoff | null,
+): row is InitialChatHandoff {
+  return (
+    row !== null &&
+    row.userId === target.userId &&
+    row.hostId === target.hostId &&
+    row.epicId === target.epicId &&
+    row.chatId === target.chatId &&
+    row.messageId === target.messageId &&
+    row.clientActionId === target.clientActionId
+  );
+}
+
+// Each mount owns its own upload. A late completion cannot clear another
+// mount's upload or a repeat of the same action after reconnect.
+const supplying = new Set<{ readonly actionId: string }>();
+export function trackSeedUpload(actionId: string): () => void {
+  const upload = { actionId };
+  supplying.add(upload);
+  return () => {
+    supplying.delete(upload);
+  };
+}
+
+export function interruptedOpening(
+  state: InitialChatHandoffStore,
+  row: InitialChatHandoff | null,
+): OpeningStop | undefined {
+  return state.openingStops.find(
+    ({ stop }) =>
+      stop.parked && !stop.returned && matchesOpeningSeed(stop.target, row),
+  )?.stop;
+}
+
+/** A queue cancellation has no message delivery. Let the same handoff
+ * driver that returns interrupted uploads restore the draft, including
+ * when its editor is away or a queue edit still owns it. */
+function holdCancelledDraft(
+  stop: OpeningStop,
+  preview: InitialChatHandoff,
+): void {
+  const target = stop.target;
+  const state = useInitialChatHandoffStore.getState();
+  const saved = selectInitialChatHandoff(state, target);
+  const base = saved ?? preview;
+  if (
+    base.messageId !== target.messageId ||
+    base.clientActionId !== target.clientActionId ||
+    base.hostId !== target.hostId ||
+    base.userId !== target.userId
+  ) {
+    stop.finish(false);
+    return;
+  }
+  const handoff: InitialChatHandoff = {
+    ...base,
+    ...target,
+    key: initialChatHandoffKey(target),
+    status: "sending",
+  };
+  const sentDrafts = new Map(state.sentDrafts);
+  if (target.sentDraftId) sentDrafts.delete(target.sentDraftId);
+  setHandoffMemory({
+    sentDrafts,
+    handoffs: { ...state.handoffs, [handoff.key]: handoff },
+    openingStops: [...state.openingStops],
+    pendingConsumeKeys: withPendingConsumeKey(
+      state.pendingConsumeKeys,
+      handoff,
+    ),
+  });
+}
+
+export function stopOpening(target: OpeningTarget): OpeningStop {
+  return captureOpeningStop(target, false, false);
+}
+
+export function confirmLiveDraftStop(target: OpeningTarget): void {
+  captureOpeningStop(target, true, false);
+}
+
+function interruptsSeedUpload(
+  state: InitialChatHandoffStore,
+  seed: InitialChatHandoff | null,
+  target: OpeningTarget,
+): boolean {
+  return (
+    seed?.opensNewTask === true &&
+    seed.status === "waitingChat" &&
+    !seed.opening &&
+    !isOpeningPendingConsume(state, seed) &&
+    [...supplying].some((upload) => upload.actionId === target.clientActionId)
+  );
+}
+
+function captureOpeningStop(
+  target: OpeningTarget,
+  confirming: boolean,
+  reserved: boolean,
+): OpeningStop {
+  const state = useInitialChatHandoffStore.getState();
+  const row = selectInitialChatHandoff(state, target);
+  const seed = matchesOpeningSeed(target, row) ? row : null;
+  const preview = target.sentDraftId
+    ? state.sentDrafts.get(target.sentDraftId)
+    : undefined;
+  const previous = target.sentDraftId
+    ? draftStopFor({ ...target, id: target.sentDraftId })
+    : openingStopFor(state, target);
+  if (
+    previous &&
+    previous.target.messageId === target.messageId &&
+    previous.target.clientActionId === target.clientActionId
+  )
+    return previous;
+  const stop: OpeningStop = new OpeningStop(
+    target,
+    () => {
+      const latest = selectInitialChatHandoff(
+        useInitialChatHandoffStore.getState(),
+        target,
+      );
+      return (
+        !matchesOpeningSeed(target, latest) ||
+        (latest.opening !== undefined && latest.unsent !== true) ||
+        latest.status === "waitingChat" ||
+        latest.status === "sending" ||
+        latest.status === "failed"
+      );
+    },
+    (retireFallback) => {
+      if (stop.queueCancelled && !stop.finished && preview) {
+        holdCancelledDraft(stop, preview);
+        return;
+      }
+      setHandoffMemory((current) => {
+        const latest = selectInitialChatHandoff(current, stop.target);
+        return {
+          openingStops: current.openingStops.filter(
+            (entry) => entry.stop !== stop || !stop.finished,
+          ),
+          ...(retireFallback &&
+          matchesOpeningSeed(stop.target, latest) &&
+          !latest.opening
+            ? {
+                pendingConsumeKeys: withPendingConsumeKey(
+                  current.pendingConsumeKeys,
+                  latest,
+                ),
+              }
+            : {}),
+        };
+      });
+    },
+  );
+  stop.interrupted = interruptsSeedUpload(state, seed, target);
+  stop.confirming = confirming;
+  if (target.sentDraftId) {
+    stop.reserved = reserved;
+    stop.confirmed = !reserved;
+  } else
+    stop.reserved = deferRetryStop(target.clientActionId, (ids) => {
+      if (stop.finished) return;
+      if (ids?.clientActionId === target.clientActionId) {
+        stop.reserved = false;
+        setHandoffMemory((current) => ({
+          openingStops: [...current.openingStops],
+        }));
+        return;
+      }
+      stop.finish(false);
+      if (ids) stopOpening({ ...target, ...ids });
+    });
+  setHandoffMemory({
+    openingStops: [
+      ...state.openingStops,
+      {
+        stop,
+        intent: seed?.opening?.intent ?? null,
+        committed: stop.confirmed || seed?.opening?.committed === true,
+      },
+    ],
+  });
+  return stop;
+}
+
+function refusedOpening(response: CreateEpicResponseV17): boolean {
+  const kind = response.intent?.step.kind;
+  return (
+    Boolean(response.refusal) || kind === "task-refused" || kind === "abandoned"
+  );
+}
+
+export function noteOpeningAnswer(
+  scope: InitialChatHandoffScope,
+  actionId: string,
+  response: CreateEpicResponseV17,
+): void {
+  const { openingStops } = useInitialChatHandoffStore.getState();
+  const entry = openingStops.find(
+    ({ stop: { target } }) =>
+      target.clientActionId === actionId &&
+      target.epicId === scope.epicId &&
+      target.hostId === scope.hostId &&
+      target.userId === scope.userId,
+  );
+  if (!entry || entry.stop.reserved) return;
+  const { intent } = response;
+  const { target } = entry.stop;
+  if (intent && !matchesOpeningIntent(target, entry.intent, intent)) return;
+  if (refusedOpening(response)) {
+    if (!entry.committed) entry.stop.finish(false);
+    return;
+  }
+  const committed = intent
+    ? isEpicCreateIntentChatCommitted(intent.step)
+    : response.task?.epic?.light?.id === target.epicId;
+  if (!committed && (!intent || entry.committed)) return;
+  const next = {
+    ...entry,
+    committed,
+    intent: intent
+      ? {
+          intentId: intent.intentId,
+          revision: intent.revision,
+          kind: intent.step.kind,
+        }
+      : null,
+  };
+  setHandoffMemory({
+    openingStops: openingStops.map((item) => (item === entry ? next : item)),
+  });
+}

@@ -9,32 +9,14 @@ import {
  * The pills above the composer are a one-at-a-time switcher: clicking another
  * one REPLACES the attached panel (L-141). So a one-line row in Files changed
  * and a one-line row in Background have to measure the same, or every switch
- * between two one-line panels moves the composer's whole upper edge. They did
- * not. The five lists had five recipes, and a row's height was decided by
- * whatever happened to be tallest inside it - a `h-6` Undo button here, a
- * `py-0.5` badge there, an inherited `text-ui` line box in Todo, a `size-7`
- * drag handle and a floated toolbar in the queue.
+ * between two one-line panels moves the composer's whole upper edge.
  *
- * Measured at the app's 15px root, in this file's own panel order, one row
- * each: changed files 41.25px, active agents 37.5px, background 37.5px, the
- * queue 47px (a `py-1.5` row around a float whose margin box was a `size-7`
- * button plus `p-0.5` plus 2px of border plus `mb-1`), todo 41.25px. The
- * queue was the outlier and the one a pill switch made most visible.
+ * At the app's 15px root, min-h-8 sets a 2rem (30px) minimum, leaving
+ * 26.25px inside the padding. The xs button is 22.5px and the queue's
+ * floated toolbar uses -my-0.5 to offset its padding and fit in 24.5px.
  *
- * So the height is stated rather than emergent. {@link CHAT_DOCK_PANEL_ROW}
- * pins it with `min-h-8` - 2rem, 30px - and every row's content is smaller
- * than the 26.25px that leaves inside the padding, so nothing INSIDE a row can
- * decide its height any more. The tallest thing any of them puts in a row is a
- * `size="xs"` button (`h-6`, 22.5px), which is also the one control they all
- * share; the queue's floated toolbar is held to 24.5px by a `-my-0.5` that
- * cancels its frame's padding.
- *
- * `min-h`, not `h`: a row whose content genuinely needs two lines (a queued
- * message long enough to wrap) still grows. The ruling binds the ONE-LINE
- * case, which is the case a pill switch moves between, and L-172 narrowed the
- * exemption L-171 granted - a queued message's provenance badge is a leading
- * chip the text wraps around rather than a line of its own, so a one-message
- * queue measures 41.25px whoever sent the message.
+ * Use a minimum so long messages can wrap and grow. Text wraps around
+ * the leading provenance badge instead of giving it a separate line.
  *
  * Class constants rather than a `DockPanelRow` component, because the rows
  * agree on their box and on nothing else: one is an `li` with a nested button
@@ -79,13 +61,6 @@ export const CHAT_DOCK_PANEL_ROW_BUTTON = `${CHAT_DOCK_PANEL_ROW_CONTENT} rounde
 
 /**
  * The row's own text: one size and one line height across the panels (L-171).
- *
- * Todo's rows carried no size at all and inherited the app's `text-ui` (15px
- * on a 22.5px line box) while the panel beside them drew 11.25px, which is the
- * "difference in text sizes" the owner saw when switching pills. The queue's
- * message text was `text-ui-sm leading-5` for the same reason - nobody had
- * compared the two panels side by side - and the changed-files panel's
- * ARTIFACT branch was a third size again.
  *
  * One exception, and it is a face rather than a size: the changed-files row
  * draws its path and its artifact title in `text-code-sm`, because a path is

@@ -3,7 +3,6 @@ import { Webhook } from "lucide-react";
 import { TraycerIcon } from "@/components/home/pickers/harness-icons";
 import { cn } from "@/lib/utils";
 
-/** Where the marks live, relative to this file. */
 const MARK_DIR = "../../../assets/connector-marks/";
 
 /**
@@ -112,7 +111,6 @@ const MARKS: Readonly<Record<string, ServiceMark>> = {
   figma: single("figma.svg", 36, WHITE_OR_BLACK),
   context7: single("context7.png", 38, NEUTRAL),
   "hugging-face": single("hugging-face.svg", 26, NEUTRAL),
-  canva: single("canva.svg", 30, NEUTRAL),
   asana: single("asana.ico", 24, NEUTRAL),
   monday: single("monday.png", 36, OWN_WHITE),
   clickup: single("clickup.svg", 24, NEUTRAL),

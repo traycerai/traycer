@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,30 +13,19 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-lifecycle-owed-exit-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../store/process-identity");
@@ -131,12 +121,9 @@ describe("readInheritableRunOwnership cannot tell an owed exit from a SIGKILL", 
 
     const inherited = await readInheritableRunOwnership(ENVIRONMENT);
 
-    // A predecessor that was SIGKILLed leaves the exact same kept file as one
-    // that exited 77/76 owing a successor - `adopted: true`, a valid start
-    // identity that would otherwise probe `dead`. The fix gates on the
-    // `owesSuccessor` mark before it ever reaches the identity probe: an
-    // unmarked file fails to parse as an owed run state, so
-    // `readInheritableRunOwnership` returns `null` without probing at all.
+    // SIGKILL can leave an adopted state whose predecessor probes dead.
+    // Require the owesSuccessor mark from an owed exit (77/76) before
+    // probing so a crash alone cannot transfer ownership.
     expect(inherited).toBeNull();
     expect(calls).toHaveLength(0);
   });
@@ -149,9 +136,6 @@ describe("readInheritableRunOwnership cannot tell an owed exit from a SIGKILL", 
 
     const inherited = await readInheritableRunOwnership(ENVIRONMENT);
 
-    // With the `owesSuccessor` mark present, the file parses as owed and the
-    // predecessor's start identity probes `dead` (a verdict inheritance
-    // treats as provably gone), so ownership carries over exactly as before.
     expect(inherited).toEqual({ adopted: true, lastPresence: null });
     expect(calls).toHaveLength(1);
   });
@@ -203,10 +187,6 @@ describe("an owed exit's removeRecords binding marks the run state it keeps", ()
     const raw = await readFile(supervisorRunStatePath(ENVIRONMENT), "utf8");
     const parsed: Record<string, unknown> = JSON.parse(raw);
 
-    // The kept file carries `owesSuccessor: true` from the binding's mark,
-    // so a genuine 77/76 exit can be told apart from a SIGKILL that merely
-    // left the same file on disk - and `supervisor.json` is gone, exactly as
-    // every `keep-run-state` removal leaves it.
     expect(parsed.owesSuccessor).toBe(true);
     expect((await readSupervisorRecord(ENVIRONMENT)).kind).toBe("absent");
   });

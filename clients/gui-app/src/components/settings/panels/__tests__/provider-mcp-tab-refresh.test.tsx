@@ -565,6 +565,80 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
+  it("clears both independent MCP refresh indicators after overlapping discovery RPCs settle", async () => {
+    const fixture = createFixture();
+    fixture.enqueue(globalKey(HOST_A, "codex"), {
+      kind: "success",
+      servers: [server("server-a"), server("server-b")],
+    });
+    const first = Promise.withResolvers<ProvidersListResponse>();
+    const second = Promise.withResolvers<ProvidersListResponse>();
+    fixture.enqueueDiscover({ kind: "pending", promise: first.promise });
+    fixture.enqueueDiscover({ kind: "pending", promise: second.promise });
+    renderTab(fixture, "codex");
+    await screen.findByText("server-a");
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh server-a" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh server-b" }));
+    await waitFor(() => expect(fixture.discoverRequestCount()).toBe(2));
+
+    await act(async () => {
+      second.resolve(discoverResponse(discoveredServer("server-b")));
+      first.resolve(discoverResponse(discoveredServer("server-a")));
+      await Promise.all([first.promise, second.promise]);
+    });
+
+    await waitFor(() => {
+      expect(fixture.queryClient.isMutating()).toBe(0);
+      expect(
+        ["server-a", "server-b"].map((name) =>
+          screen
+            .getByRole("button", { name: `Refresh ${name}` })
+            .hasAttribute("disabled"),
+        ),
+      ).toEqual([false, false]);
+    });
+  });
+
+  it("clears both direct MCP switch indicators after overlapping mutation RPCs settle", async () => {
+    const fixture = createFixture();
+    const servers = [server("server-a"), server("server-b")];
+    const disabled = servers.map((row) => ({ ...row, enabled: false }));
+    fixture.enqueue(globalKey(HOST_A, "codex"), { kind: "success", servers });
+    fixture.enqueue(globalKey(HOST_A, "codex"), {
+      kind: "success",
+      servers: disabled,
+    });
+    const first = Promise.withResolvers<ProvidersNativeMutateResponse>();
+    const second = Promise.withResolvers<ProvidersNativeMutateResponse>();
+    fixture.enqueueMutate({ kind: "pending", promise: first.promise });
+    fixture.enqueueMutate({ kind: "pending", promise: second.promise });
+    renderTab(fixture, "codex");
+    await screen.findByText("server-a");
+
+    fireEvent.click(screen.getByRole("switch", { name: "Disable server-a" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Disable server-b" }));
+    await waitFor(() => expect(fixture.mutateRequestCount()).toBe(2));
+
+    await act(async () => {
+      second.resolve(mutateResponse(disabled));
+      first.resolve(mutateResponse(disabled));
+      await Promise.all([first.promise, second.promise]);
+    });
+
+    await waitFor(() => {
+      expect(fixture.queryClient.isMutating()).toBe(0);
+      expect(fixture.queryClient.isFetching()).toBe(0);
+      expect(
+        ["server-a", "server-b"].map((name) =>
+          screen
+            .getByRole("switch", { name: `Enable ${name}` })
+            .hasAttribute("disabled"),
+        ),
+      ).toEqual([false, false]);
+    });
+  });
+
   it("keeps confirmed rows, stale warning, and Retry through actual mutation pending and failure", async () => {
     const fixture = createFixture();
     const staleServer = server("stale-server");
@@ -1134,8 +1208,7 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
     });
     await waitFor(() => expect(fixture.mutateRequestCount()).toBe(2));
 
-    // Generation stamps were intentionally removed: completion order is
-    // last-write-wins until a successful full read reconciles the catalog.
+    // Last completion wins until a successful full read reconciles the list.
     await act(async () => {
       resolveSecond?.(
         mutateResponse([

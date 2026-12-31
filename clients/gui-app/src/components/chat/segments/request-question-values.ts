@@ -1,8 +1,10 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatRequestFieldValue,
   ChatRequestInput,
   ChatRequestSettlement,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import { drawnAnswerText } from "@/components/chat/segments/answer-mention-doc";
 import { outcomeLook } from "@/components/chat/segments/request-look";
 
 type RequestField = ChatRequestInput["fields"][number];
@@ -118,10 +120,24 @@ export function questionAnswerWords(
   const lines = settledAnswerLines(input, settlement);
   return (
     settlement.outcome === "answered"
-      ? lines.flatMap((line) => [line.asked, line.answer])
+      ? lines.flatMap((line) => [line.asked, drawnAnswerText(line.answer)])
       : [
           ...lines.map((line) => line.asked),
           outcomeLook(settlement.outcome).verdict,
         ]
   ).join("\n");
+}
+
+/** Plain text as a composer doc, one paragraph per line. */
+export function docFromText(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: text
+      .split(/\r\n?|\n/)
+      .map((line) =>
+        line.length === 0
+          ? { type: "paragraph" }
+          : { type: "paragraph", content: [{ type: "text", text: line }] },
+      ),
+  };
 }

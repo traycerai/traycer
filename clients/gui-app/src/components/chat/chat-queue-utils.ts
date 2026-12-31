@@ -8,6 +8,7 @@ import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 
 export type ReceivedAgentQueueItem = OpenChatQueuedPromptItem & {
   readonly sender: Extract<
@@ -48,6 +49,27 @@ export function isManagedCommandQueueItem(
   return item.kind === "managed-command";
 }
 
+function messageCount(count: number): string {
+  return count === 1 ? "1 message" : `${count} messages`;
+}
+
+/**
+ * How many messages wait, split once agents are in it: "2 messages · 12 from
+ * agents" says how much of the queue is people's own pending sends and how
+ * much is replies they only read.
+ */
+export function queueSummary(items: ReadonlyArray<OpenChatQueuedItem>): string {
+  const count = items.length;
+  const agentCount = items.filter(isReceivedAgentResponse).length;
+  if (agentCount === 0) return messageCount(count);
+  if (agentCount === count) {
+    return `${messageCount(count)} from ${count === 1 ? "an agent" : "agents"}`;
+  }
+  const fromAgents =
+    agentCount === 1 ? "1 from an agent" : `${agentCount} from agents`;
+  return `${messageCount(count - agentCount)} · ${fromAgents}`;
+}
+
 export function isWaitingPersonSend(
   item: OpenChatQueuedItem,
 ): item is OpenChatQueuedPromptItem {
@@ -55,6 +77,18 @@ export function isWaitingPersonSend(
     item.kind === "prompt" &&
     item.sender.type === "user" &&
     item.message.kind === "user"
+  );
+}
+
+/** A steer: aimed at the running turn, which takes the message or ends to run
+ * it next. */
+export function goesIntoRunningTurn(item: OpenChatQueuedItem): boolean {
+  return (
+    item.status !== "paused" &&
+    (item.delivery === "same_turn" ||
+      item.status === "steer_requested" ||
+      item.status === "steering" ||
+      item.status === "injected")
   );
 }
 
@@ -85,18 +119,25 @@ export function isHeldPrompt(
   );
 }
 
-/** Focused conversations show typed sends and service activity even when held.
- * Reactions belong with their target in either view. */
+/**
+ * Where a chat's waiting items are drawn. The Detailed view's panel lists every
+ * one. In a focused conversation, what a person typed is drawn in the transcript
+ * from the moment it is sent into the running turn, and listed in the panel while
+ * it is paused or waits for the next turn. Service messages are drawn in their
+ * activity line, held ones too, and other agents' messages and system deliveries
+ * nowhere. Reactions belong with their target in either view.
+ */
 export function splitWaitingPersonSends(
   queue: OpenChatQueueState,
-  steerByDefault: boolean,
+  focused: boolean,
 ): {
   readonly waiting: ReadonlyArray<OpenChatQueuedPromptItem>;
   readonly panel: OpenChatQueueState;
 } {
   const waiting: OpenChatQueuedPromptItem[] = [];
+  const panelItems: OpenChatQueuedItem[] = [];
   for (const item of queue.items) {
-    if (steerByDefault && isWaitingServiceMessage(item)) {
+    if (focused && isWaitingServiceMessage(item)) {
       // The queue can pause while a member is still marked pending or fallback.
       waiting.push({
         ...item,
@@ -104,14 +145,17 @@ export function splitWaitingPersonSends(
       });
     } else if (
       isQueuedPersonReaction(item) ||
-      (steerByDefault && isWaitingPersonSend(item))
+      (focused &&
+        isWaitingPersonSend(item) &&
+        goesIntoRunningTurn(item) &&
+        // A send the host has not answered yet is not held by the pause.
+        (isOptimisticQueuedItem(item) || !isHeldPrompt(item, queue)))
     ) {
       waiting.push(item);
+    } else if (!focused || isWaitingPersonSend(item)) {
+      panelItems.push(item);
     }
   }
-  const panelItems = steerByDefault
-    ? []
-    : queue.items.filter((item) => !isQueuedPersonReaction(item));
   return {
     waiting: waiting.length === 0 ? NO_WAITING_SENDS : waiting,
     panel:

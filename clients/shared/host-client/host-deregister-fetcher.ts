@@ -1,47 +1,24 @@
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 
 /**
- * "Remove from account" — the raw `POST /api/v3/hosts/:hostId/deregister` call.
- * Transport-only, a sibling of `fetchRegisteredHostsViaHttp`
- * (`remote-fetcher.ts`) and `updateHostVersionPolicyViaHttp`
- * (`host-version-policy-fetcher.ts`), and it runs where they run: desktop calls
- * it from Electron main because authn-v3's CORS allow-list is the web dashboard
- * origin, not the app renderer; browser/dev shells call it directly.
+ * Desktop calls through Electron main. The browser mock and mobile
+ * runner call this helper directly.
  *
- * WHAT THE ROUTE ACTUALLY DOES, because the UI copy has to be true of it:
- * it stamps `deregisteredAt` and drops the host's liveness record. It does NOT
- * revoke. The `hostId` survives, so nothing about the machine changes and no
- * data is deleted; the row stops being listed (`GET /api/v3/hosts` filters
- * `deregisteredAt: null`).
- *
- * The computer then stays out of the account, even while it runs and holds its
- * sign-in, until someone signs in on that computer after the removal; that
- * sign-in brings back the same id with its name and settings. The sign-in
- * service decides this when the host enrols, not the client.
- *
- * Deliberately never called "deregister" in user-facing copy: the GUI already
- * uses that word for OS-SERVICE deregistration (`HostController.deregisterService`),
- * which is a different machine-local operation entirely.
+ * “Remove from account” sets `deregisteredAt` and requests a presence clear.
+ * It hides the computer without revoking it or erasing its local data.
+ * The current sign-in cannot restore it. A fresh sign-in lets the owner
+ * reuse the ID and settings. Enrollment can update the display name.
+ * Reserve “deregister” in UI copy for local OS service removal.
  */
 
 /** Per-request budget, mirrors `HOST_LIST_FETCH_TIMEOUT_MS`. */
 const HOST_DEREGISTER_FETCH_TIMEOUT_MS = 10_000;
 
 /**
- * Outcome of the call. A discriminated, structured-clone-safe shape (mirrors
- * `UpdateHostVersionPolicyFetchResult`) so it crosses the Electron IPC boundary
- * unchanged:
- *  - `ok`            — the host is no longer listed under this account. The
- *                      route is idempotent, so a host that was ALREADY removed
- *                      also lands here rather than as an error.
- *  - `not-found`     — no such host, or not owned by the caller (404; never
- *                      leaks existence across owners).
- *  - `revoked`       — the row is a revoked tombstone (409). Removing it is
- *                      meaningless and must not read as a benign removal.
- *  - `unauthorized`  — the bearer was rejected (401/403).
- *  - `network-error` — transient transport/timeout/5xx. NOT a malformed body:
- *                      a 2xx is taken at its word without parsing, because the
- *                      removal is already committed server-side by then.
+ * Keep the result structured-clone-safe for Electron IPC. Removal is
+ * idempotent, so an already removed host succeeds. A 404 also hides other
+ * owners' hosts. A revoked tombstone is a conflict. Trust a 2xx even if
+ * its body is malformed because the removal has already committed.
  */
 export type DeregisterHostFetchResult =
   | { readonly kind: "ok" }

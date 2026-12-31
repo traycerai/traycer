@@ -329,13 +329,9 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
     letterSpacing: 0,
     lineHeight: 1,
     theme,
-    // The host never answers OSC 10/11 background queries (the terminal is
-    // viewed from multiple clients whose themes can disagree, so there is no
-    // single true answer), which means a TUI probing for light/dark can guess
-    // wrong and paint its opposite-mode palette - e.g. bright-white text on
-    // ANSI black in a light terminal. Have xterm nudge any foreground toward
-    // WCAG AA against its cell background so a wrong guess degrades to a
-    // mismatched-but-readable theme instead of invisible text.
+    // The host answers OSC 10/11 with one theme, and a viewer's can differ.
+    // Aim for WCAG AA contrast against the cell background when a TUI
+    // guesses the wrong palette.
     minimumContrastRatio: 4.5,
     // Programs emit arbitrary/binary bytes; xterm's VT parser logs (and
     // recovers from) every malformed sequence. Under a high-rate binary stream
@@ -413,7 +409,10 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
     // Point the engine's live callbacks at this host's current refs. On a
     // reattach this overwrites the previous host's wiring; the refs themselves
     // stay current via the layout effect above.
-    entry.live.onUserInput = (data) => onUserInputRef.current(data);
+    entry.live.onUserInput = (data) =>
+      onUserInputRef.current(
+        applyTerminalKeyBarLatchToTypedInput(data, instanceId),
+      );
     entry.live.onContainerResize = (cols, rows) =>
       onContainerResizeRef.current(cols, rows);
     entry.live.openLink = (uri, event) => {
@@ -956,10 +955,7 @@ function createXtermEntry(
         ? d.replace(OSC_COLOR_REPORT_PATTERN, "")
         : d;
     if (filtered.length === 0 && d.length > 0) return;
-    // A sticky modifier latched on the mobile key bar combines with the next
-    // typed character here. Desktop input takes the empty-latch fast path
-    // (only the bar ever sets a latch).
-    live.onUserInput(applyTerminalKeyBarLatchToTypedInput(filtered));
+    live.onUserInput(filtered);
   });
   const searchResultsDisposable = searchAddon.onDidChangeResults((result) => {
     live.onSearchResults(result);

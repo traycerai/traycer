@@ -25,7 +25,7 @@ interface WorkspaceReactivationTestState {
   readContent: string;
   truncated: boolean;
   supportsWrite: boolean;
-  /** Bumped by `publishReadState`; the mocked query re-renders on it. */
+  /** Notify subscribers after bumping the mocked query revision. */
   revision: number;
   readonly listeners: Set<() => void>;
   readonly writeFile: Mock;
@@ -125,10 +125,7 @@ vi.mock(
               type="button"
               onClick={() => {
                 const file = { name: "src/index.ts", contents: "X" };
-                props.editAdapter.editorOptions.onChange?.(file, undefined, {
-                  changes: [],
-                  file,
-                });
+                props.editAdapter.editorOptions.onChange?.({ file: file });
               }}
             >
               Type without blur

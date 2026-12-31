@@ -92,7 +92,7 @@ function readOf(overrides: {
   readonly localHomeRows?: readonly ComputerLocalHomeHistoryRow[];
   readonly preservedRows?: readonly PreservedCloudHistoryRow[];
   readonly tombstonedEpicIds?: readonly string[];
-}): HistoryHostContribution {
+}): Extract<HistoryHostContribution, { kind: "contributed" }> {
   return {
     kind: "contributed",
     read: completeLocalHistoryRead(
@@ -677,9 +677,6 @@ describe("hostLocalHistoryPage", () => {
       ],
       preservedRows: [preservedRow("b", 2, 2)],
     });
-    if (contribution.kind !== "contributed") {
-      throw new Error("expected a contributed read");
-    }
     const page = hostLocalHistoryPage(contribution.read, "host-1");
 
     expect(ids(page)).toEqual(["a", "b"]);

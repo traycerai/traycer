@@ -106,14 +106,9 @@ function formatSignedIn(
 
 // Resolves the right `login` behaviour from the parsed `--token` flag.
 //   - no `--token` → the interactive device-flow sign-in (`loginCommand`).
-//   - `--token -` → a non-interactive credential-seeding path: read a JSON
-//     `{ token, refreshToken }` payload from stdin, validate the captured bearer
-//     access-only, and persist it to the shared credentials file via the locked
-//     store, then hand an already-running host its credential exactly as the
-//     interactive path does. No browser, no host install or start. (The
-//     Desktop app used to drive this after its own sign-in; that seam was
-//     removed in the credentials-file refactor now that the CLI reads the
-//     same shared file, so this path now serves scripted/support use.)
+//   - `--token -` → validate the access token from stdin, save credentials
+//     under lock and try to provision an already-running host. No browser,
+//     host install or start.
 //
 // `--token` only accepts `-`; passing a literal bearer on argv is rejected so
 // secrets never land in the process list.
@@ -164,19 +159,12 @@ function loginWithToken(rawToken: string): CommandFn {
     }
 
     const { authnBaseUrl } = config;
-    // `--token -` carries a JSON `{ token, refreshToken }` payload; the CLI
-    // persists the paired refresh token so LATER host calls can self-refresh on
-    // a 401 through the locked `rotate` (§7). Back-compat: a non-JSON stdin
-    // string is treated as a bare bearer with no refresh token.
-    //
-    // Validation here is access-only and FAILS FAST (§7): the Desktop pipes a
-    // fresh pair right after sign-in, so a valid access token is expected. This
-    // seam must NEVER spend the refresh token to recover a stale access token -
-    // an expired/invalid token is rejected and the Desktop re-seeds on its own
-    // next sign-in.
+    // Desktop sends a fresh pair after sign-in. Reject stale access tokens
+    // here and reserve any refresh token for later rotation on a 401.
     const validation = await validateAuthTokenIdentityAccessOnly(
       authnBaseUrl,
       token,
+      null,
     );
     if (validation.kind === "network-error") {
       ctx.runtime.logger.warn("Token login validation hit network error", {
@@ -250,10 +238,8 @@ function loginWithToken(rawToken: string): CommandFn {
   };
 }
 
-// Parses the `--token -` stdin payload. The Desktop pipes a JSON
-// `{ token, refreshToken }` bundle so the CLI persists a paired refresh token
-// and can self-refresh on a 401. Back-compat: any input that does not parse to
-// that shape is treated as a bare bearer string with no refresh token.
+// Accept JSON with a string `token` and optional `refreshToken`. Otherwise
+// treat the whole input as a bare bearer for compatibility.
 function parseStdinCredentials(raw: string): {
   token: string;
   refreshToken: string;

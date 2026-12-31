@@ -211,7 +211,6 @@ function traycerRow(skill: TraycerSkill, owner: SkillOwner): ListRow {
   };
 }
 
-/** The key of Traycer's skills among the values of "Source". */
 export const TRAYCER_SOURCE = "traycer";
 
 /**
@@ -255,7 +254,6 @@ export function listPlaces(
   );
 }
 
-/** Who gets a skill, a key for each of its places. */
 export function whoKeys(row: ListRow): readonly string[] {
   return [...new Set(row.places.map(placeKey))];
 }
@@ -284,7 +282,6 @@ function taskKey(taskId: string | null, name: string | null): string {
   return `task:${name === null || taskId === null ? "" : taskId}`;
 }
 
-/** Whose the environment's own skills are. */
 export function environmentOwner(
   environment: SkillsPickEnvironment,
 ): SkillOwner {
@@ -305,7 +302,6 @@ export function ownedHere(
   return !environment.personal || owner.kind === "user";
 }
 
-/** A row the search leaves: its name or its description holds what was typed, in any case. */
 export function rowMatches(row: ListRow, search: string): boolean {
   const needle = search.trim().toLowerCase();
   return `${row.name}\n${row.descriptionLine}`.toLowerCase().includes(needle);
@@ -336,7 +332,6 @@ export interface WaitingRow {
   readonly skill: ListedSkill;
   /** Every waiting change on this skill, newest first. */
   readonly changes: readonly [WaitingChange, ...WaitingChange[]];
-  /** One-line description for the row. */
   readonly descriptionLine: string;
   /** Where the skill or waiting change applies here, for the reach chip. */
   readonly places: readonly ListPlace[];

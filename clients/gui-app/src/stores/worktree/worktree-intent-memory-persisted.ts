@@ -222,10 +222,6 @@ export function folderIntentForMemory(
   return { ...intent };
 }
 
-// Per-epic memory strips the worktree `scripts` override per entry for the same
-// reason `setFolderIntent` does (see `folderIntentForMemory`): a remembered
-// default must never silently re-apply a stale setup/teardown override when the
-// epic is reopened and a new worktree is created.
 export function copyWorktreeIntent(intent: WorktreeIntent): WorktreeIntent {
   return {
     entries: intent.entries.map((entry) => folderIntentForMemory(entry)),

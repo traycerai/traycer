@@ -1,3 +1,4 @@
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import {
   Fragment,
@@ -52,22 +53,11 @@ interface SubagentChatViewProps {
 }
 
 /**
- * One subagent's conversation as a full-height, read-only chat INSIDE the
- * chat tile: a breadcrumb back to the transcript (and to every ancestor card),
- * the task the parent handed over, then the conversation drawn by the same
- * `SubagentConversation` the card uses. It covers the transcript rather than
- * replacing it, so the transcript keeps its scroll position and window.
- *
- * Read-only all the way down: no harness takes a message for a subagent, so
- * the tile swaps the parent chat's composer and dock for a notice while this
- * is open (`useSubagentDockView`). Left in place they read as this
- * subagent's - its model, its running work, a box that messages it.
- *
- * Reads the card from the rendered messages on every render, so a running
- * subagent keeps streaming here exactly as it does in its card.
- *
- * Escape steps back one breadcrumb level, and focus follows every step - see
- * `useStepBackOnEscape` and `useDrillInFocus`.
+ * Overlay the transcript to preserve its scroll position and window. Read
+ * rendered messages on each render so the conversation keeps streaming.
+ * No harness accepts messages for a subagent. Replace the parent composer
+ * and dock with a notice to avoid implying they control the subagent.
+ * Escape goes back one breadcrumb and focus follows each step.
  */
 export function SubagentChatView(props: SubagentChatViewProps) {
   const { bottomInset, drillIn, messages, scrollRef, transcriptRef } = props;
@@ -79,14 +69,14 @@ export function SubagentChatView(props: SubagentChatViewProps) {
     () => (openId === null ? null : subagentCardPath(messages, openId)),
     [messages, openId],
   );
-  const pathIds = useMemo(() => path?.map((card) => card.id) ?? [], [path]);
+  const pathIds = useMemo(() => path?.map(segmentKey) ?? [], [path]);
   // One breadcrumb level, like the crumb to the left of the current one.
   const stepBack = useCallback((): void => {
     const parent = path?.at(-2);
     if (parent === undefined) {
       drillIn.close();
     } else {
-      drillIn.open(parent.id);
+      drillIn.open(segmentKey(parent));
     }
   }, [drillIn, path]);
   useStepBackOnEscape(sectionRef, openId !== null, stepBack);
@@ -138,16 +128,9 @@ export function SubagentChatView(props: SubagentChatViewProps) {
   );
 }
 
-/**
- * Escape steps back one breadcrumb level while focus is inside the view.
- *
- * A NATIVE listener on the view, never a React one: React delivers a portalled
- * dialog's or menu's keydown to its React ancestors, so a dialog opened from
- * inside the conversation would close the view along with itself. A layer that
- * keeps focus in the view (a tooltip) dismisses on the document's capture
- * phase first and marks the event handled - Radix's escape layer
- * `preventDefault`s it - so that Escape is its, and the next one is ours.
- */
+// Use native keydown so React portal events cannot close both the dialog
+// and the view. Honor defaultPrevented when a layer such as a Radix tooltip
+// consumes Escape during document capture.
 function useStepBackOnEscape(
   sectionRef: RefObject<HTMLElement | null>,
   isOpen: boolean,
@@ -282,7 +265,7 @@ function SubagentChatBreadcrumb(props: {
       {path.map((card, index) => {
         const current = index === path.length - 1;
         return (
-          <Fragment key={card.id}>
+          <Fragment key={segmentKey(card)}>
             <ChevronRight
               aria-hidden
               className="size-3 shrink-0 text-muted-foreground/60"
@@ -292,7 +275,7 @@ function SubagentChatBreadcrumb(props: {
               variant={current ? "ghost" : "muted"}
               size="xs"
               aria-current={current ? "page" : undefined}
-              onClick={() => drillIn.open(card.id)}
+              onClick={() => drillIn.open(segmentKey(card))}
             >
               {subagentCardName(card)}
             </Button>
@@ -355,7 +338,9 @@ function SubagentChatBody(props: {
           </span>
           <div
             // Find's anchors for this view: `buildSubagentChatFindRows`.
-            data-chat-find-unit={chatFindSubagentChatTaskUnitId(card.id)}
+            data-chat-find-unit={chatFindSubagentChatTaskUnitId(
+              segmentKey(card),
+            )}
             className="max-w-full whitespace-pre-wrap rounded-lg border border-border/50 bg-muted/30 px-4 py-3 text-ui leading-7 text-foreground [overflow-wrap:anywhere]"
           >
             {task}
@@ -367,14 +352,22 @@ function SubagentChatBody(props: {
         isStreaming={card.isStreaming}
       />
       {shownResult !== null ? (
-        <div data-chat-find-unit={chatFindSubagentChatResultUnitId(card.id)}>
+        <div
+          data-chat-find-unit={chatFindSubagentChatResultUnitId(
+            segmentKey(card),
+          )}
+        >
           <SubagentResultPanel
             result={shownResult}
             isStreaming={card.isStreaming}
           />
         </div>
       ) : null}
-      <ToolImageGallery id={card.id} imageResults={card.toolImageResults} />
+      <ToolImageGallery
+        id={segmentKey(card)}
+        sourceMessageId={card.sourceMessageId}
+        imageResults={card.toolImageResults}
+      />
       {card.children.length === 0 &&
       card.result === null &&
       card.toolImageResults.length === 0 ? (

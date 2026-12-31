@@ -26,9 +26,7 @@ describe("parsePerfRendererLog", () => {
 
   it("returns null when the JSON is malformed or shape is wrong", () => {
     expect(parsePerfRendererLog("[traycer-perf] not-json")).toBeNull();
-    // Missing name.
     expect(parsePerfRendererLog('[traycer-perf] {"tsMs":1}')).toBeNull();
-    // Non-finite / non-number tsMs.
     expect(
       parsePerfRendererLog('[traycer-perf] {"name":"x","tsMs":"nope"}'),
     ).toBeNull();

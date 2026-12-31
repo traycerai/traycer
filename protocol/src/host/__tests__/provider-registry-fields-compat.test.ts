@@ -34,9 +34,11 @@ import {
   providersSetEnabledResponseSchema,
   providersStartTerminalLoginRequestSchema,
   providersStartTerminalLoginRequestSchemaV20,
+  providersStartTerminalLoginRequestSchemaV30,
   providersStartTerminalLoginResponseSchema,
 } from "@traycer/protocol/host/provider-schemas";
 import {
+  providersStartTerminalLoginDowngradeV30ToV20,
   providersStartTerminalLoginDowngradeV20ToV10,
   providersStartTerminalLoginUpgradeV10ToV20,
 } from "@traycer/protocol/host/registry";
@@ -281,9 +283,7 @@ describe("providerManagedInstallStateSchema", () => {
   });
 });
 
-// The whole point of the additive union: `providers.list@6.0` is the carrier
-// line, so the new arms must survive an actual v6.0 response parse rather than
-// only the standalone schema's.
+// Exercise the response carrier as well as the standalone schema.
 describe("the new arms survive the providers.list@6.0 response parse", () => {
   it("carries a null-percent download and a full error arm through the live response schema", () => {
     const parsed = providersListResponseSchema.parse({
@@ -318,12 +318,8 @@ describe("the new arms survive the providers.list@6.0 response parse", () => {
   });
 });
 
-// The accepted residual, asserted rather than merely documented: a client on
-// any RELEASED line never sees the `error` arm at all, because every bridge
-// down to a released target strips `managedInstallState` wholesale. What it
-// renders is the plain `available` fallback - post-T7 a silently-unavailable
-// row with no message. The `.catch(null)` path (below) is the narrower case of
-// a client that negotiates 6.0 but predates this arm.
+// Downgrades to majors 1–6 strip managedInstallState and its error message.
+// The live decoder falls back to null for an unrecognized install state.
 describe("old-client behavior on the error arm", () => {
   const erroredState = providerCliStateSchema.parse({
     ...providerState("claude-code"),
@@ -355,12 +351,6 @@ describe("old-client behavior on the error arm", () => {
     },
   );
 
-  // The unrecognized-DISCRIMINATOR half of this story - a 6.0 client whose
-  // union has no `error` arm at all - is asserted once, generically, by
-  // "tolerates an unknown future managedInstallState/advisory shape" above; it
-  // exercises this same field and its same `.catch(null)`, so repeating it here
-  // would be a second copy of one guard rather than new coverage. What follows
-  // bounds that fallback from the other side, which nothing else covered.
   it("tolerates an additive key on a recognized arm but nulls a malformed one", () => {
     // Why the fallback cannot be read as "any unexpected input nulls the
     // field": each arm is a plain `z.object`, so an unknown EXTRA key is
@@ -737,9 +727,7 @@ describe("providers.list v5.0 is frozen against the registry fields", () => {
 // line. Both their released majors are pinned to frozen shapes that don't
 // model them, so a host whose in-memory state carries the fields (every host
 // after the compatibility change) still emits the exact wire a released
-// 2.0/2.1 peer expects. This is what `providers.list` - the sole carrier,
-// properly versioned at v6.0 -
-// exists for; see `providerMutationCliStateSchemaV21`'s comment.
+// 2.0/2.1 peer expects. Registry fields travel through providers.list.
 describe("provider.* mutation lines never carry the provider-pack-registry fields", () => {
   it("providerMutationCliStateSchemaV20 drops the unmodeled keys on parse", () => {
     const parsed = providerMutationCliStateSchemaV20.parse(
@@ -1139,5 +1127,61 @@ describe("providers.startTerminalLogin gained a scope-based v2.0", () => {
       providersStartTerminalLoginDowngradeV20ToV10,
     );
     expect(entry.degrade).toEqual({ kind: "unsupported" });
+  });
+});
+
+describe("providers.startTerminalLogin profile-aware v3.0 downgrade", () => {
+  it("accepts an ambient login on an older host and refuses to drop a selected profile", () => {
+    const ambient = providersStartTerminalLoginRequestSchemaV30.parse({
+      profileId: null,
+      providerId: "kiro",
+      scope: { kind: "independent" },
+      cols: 120,
+      rows: 40,
+    });
+    expect(
+      providersStartTerminalLoginDowngradeV30ToV20.downgradeRequest(ambient),
+    ).toEqual({
+      ok: true,
+      value: {
+        providerId: "kiro",
+        scope: { kind: "independent" },
+        cols: 120,
+        rows: 40,
+      },
+    });
+
+    const managed = providersStartTerminalLoginRequestSchemaV30.parse({
+      providerId: "kiro",
+      scope: { kind: "independent" },
+      profileId: "account-b",
+      cols: 120,
+      rows: 40,
+    });
+    const refused =
+      providersStartTerminalLoginDowngradeV30ToV20.downgradeRequest(managed);
+    expect(refused).toMatchObject({
+      ok: false,
+      error: { code: "DOWNGRADE_UNSUPPORTED" },
+    });
+  });
+
+  it("refuses through the registry downgrade traversal too", () => {
+    const downgraded = downgradeRequestAcrossMajors(
+      hostRpcRegistry["providers.startTerminalLogin"],
+      3,
+      2,
+      {
+        providerId: "kiro",
+        scope: { kind: "independent" },
+        profileId: "account-b",
+        cols: 120,
+        rows: 40,
+      },
+    );
+    expect(downgraded).toMatchObject({
+      ok: false,
+      error: { code: "DOWNGRADE_UNSUPPORTED" },
+    });
   });
 });

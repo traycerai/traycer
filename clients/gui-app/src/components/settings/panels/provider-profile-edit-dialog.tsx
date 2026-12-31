@@ -1,3 +1,4 @@
+import { KiroProfileSignIn } from "./kiro-profile-dialog";
 import { useSubmittedSecretInput } from "@/hooks/use-submitted-secret-input";
 import {
   SettingsSaveSignInEndedError,
@@ -208,11 +209,8 @@ function signedInMessage(profile: ProviderProfile): string {
  * A PURE FUNCTION the DIALOG applies, rather than an early return inside the
  * form component, and that placement is load-bearing: it makes the gate a MOUNT
  * decision, so the two mutation hooks below only ever run on a host that has
- * the methods. A form component that gated itself would still have called
- * `useQueryClient` on every profile in every surface that opens this dialog -
- * which is exactly what broke the sibling panel suites, none of which wrap this
- * dialog in a `QueryClientProvider` because no profile in their fixtures has a
- * key method.
+ * the methods. A guard inside the form would still require a query client
+ * on surfaces without key support.
  */
 function profileApiKeyFormState(
   profile: ProviderProfile,
@@ -228,7 +226,6 @@ function profileApiKeyFormState(
   return apiKey;
 }
 
-/** The host a key's custody line names, and whether it runs Personal. */
 function useKeyCustodyHost(): {
   readonly hostName: string;
   readonly runsPersonal: boolean;
@@ -244,9 +241,6 @@ function useKeyCustodyHost(): {
 }
 
 /**
- * Per-profile API-key paste form. Only mounted for a `supported: true` state -
- * see `profileApiKeyFormState`, which is the gate.
- *
  * A stored key is never echoed back - `providerProfileApiKeyStateSchema`
  * carries two booleans and nothing else - so the field starts empty on every
  * open and the placeholder, not a masked value, is what says one is stored.
@@ -467,27 +461,29 @@ function ProfileEditAccountSection(props: {
         hostName={null}
         hostPicker={null}
       />
-      <ProfileSwitchAccountButton
-        description={
-          props.switchAddsProfile
-            ? null
-            : "Sign in with a different account for this profile."
-        }
-        disabled={
-          !props.canOauth ||
-          props.savePending ||
-          (!props.switchAddsProfile && props.invalid)
-        }
-        disabledReason={
-          props.canOauth
-            ? null
-            : (props.oauthUnavailableHint ??
-              (props.switchAddsProfile
-                ? "Switch account requires a local computer with browser sign-in available."
-                : "Switch account requires a local host with browser sign-in available."))
-        }
-        onSwitch={props.onStartSwitchingAccount}
-      />
+      {props.providerId !== "kiro" ? (
+        <ProfileSwitchAccountButton
+          description={
+            props.switchAddsProfile
+              ? null
+              : "Sign in with a different account for this profile."
+          }
+          disabled={
+            !props.canOauth ||
+            props.savePending ||
+            (!props.switchAddsProfile && props.invalid)
+          }
+          disabledReason={
+            props.canOauth
+              ? null
+              : (props.oauthUnavailableHint ??
+                (props.switchAddsProfile
+                  ? "Switch account requires a local computer with browser sign-in available."
+                  : "Switch account requires a local host with browser sign-in available."))
+          }
+          onSwitch={props.onStartSwitchingAccount}
+        />
+      ) : null}
     </>
   );
 }
@@ -707,9 +703,6 @@ function useProfileEnvironmentName(
   return providersList?.scope === "personal" ? "Personal" : null;
 }
 
-/**
- * Hold edits while the account is absent from the current list.
- */
 function UnavailableProfileDialog(props: {
   readonly profile: ProviderProfile;
   readonly removed: boolean;
@@ -763,6 +756,22 @@ interface ProfileEditDialogProps {
 
 /** One editor: a Save that renames and recolours edits the colour over its own rename. */
 export function ProfileEditDialog(props: ProfileEditDialogProps): ReactNode {
+  const client = useHostClient();
+  if (props.state.providerId === "kiro" && props.startInReauth) {
+    const hostId = client.getActiveHostId();
+    return props.open && hostId !== null ? (
+      <KiroProfileSignIn
+        key={hostId}
+        canStart={props.canOauth}
+        state={props.state}
+        hostId={hostId}
+        {...(props.profile.kind === "managed"
+          ? { profileId: props.profile.profileId }
+          : {})}
+        onClose={() => props.onOpenChange(false)}
+      />
+    ) : null;
+  }
   return (
     <SettingsSaveEditorProvider>
       <ProfileEditDialogContent {...props} />

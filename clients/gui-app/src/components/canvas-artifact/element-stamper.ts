@@ -65,7 +65,6 @@ export function isLive(page: LivePage, frame: CanvasSelectionFrame): boolean {
   );
 }
 
-/** How long a changed file may take to show as a new page. */
 const RELOAD_WAIT_MS = 15_000;
 
 /** Resolves once another page is shown for the board, or none came in time. */
@@ -91,7 +90,6 @@ function pageReplaced(
   });
 }
 
-/** Keeps what is selected on the board selected as an edit moves its place. */
 export function moveSelection(
   { artifactId, boardPath }: BoardFile,
   sha256: string,
@@ -103,7 +101,6 @@ export function moveSelection(
   if (moved !== null) replace(selection, moved);
 }
 
-/** The change that puts an id on an element of one revision of its file. */
 interface TriedInsertion {
   readonly servedSha256: string;
   readonly result: EditResult;
@@ -259,7 +256,6 @@ export function createElementStamper(
   surface: ElementStamperSurface,
 ): ElementStamper {
   const { registry, queryClient } = surface;
-  /** The ids put on the elements of each bridge's page. */
   const stampedTids = new WeakMap<
     SandboxBridgeHost,
     { readonly page: LivePage; readonly tids: Set<string> }
@@ -302,10 +298,7 @@ export function createElementStamper(
               marker,
               elementId,
             );
-      if (tried?.result.ok === false)
-        return NEEDS_NEW_PICK.has(tried.result.reason)
-          ? "page-changed"
-          : "refused";
+      if (tried?.result.ok === false) return "refused";
       const stamped = await page.bridge
         .stampTid({ marker, tagName, tid: elementId })
         .catch(() => false);

@@ -143,7 +143,6 @@ describe("the Send to button over a terminal selection", () => {
     expect(draftOf("bot-second")).toBe("null");
     expect(tileNavigation.openTile).toHaveBeenCalledOnce();
     expect(tileNavigation.openTile.mock.calls[0][0].node.id).toBe("bot-first");
-    // The person has gone to the chat, so the control leaves.
     expect(screen.queryByRole("button", { name: /^Send to/ })).toBeNull();
   });
 

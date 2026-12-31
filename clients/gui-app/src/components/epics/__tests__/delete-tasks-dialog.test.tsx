@@ -141,7 +141,6 @@ function worktree(
   };
 }
 
-/** Nine worktrees: four clean, two dirty, two ahead and one unread. */
 const NINE_WORKTREES: readonly TaskDeleteWorktreeCandidate[] = [
   ...["clean-1", "clean-2", "clean-3", "clean-4"].map((name) =>
     worktree(name, {}),
@@ -149,12 +148,14 @@ const NINE_WORKTREES: readonly TaskDeleteWorktreeCandidate[] = [
   ...["dirty-1", "dirty-2"].map((name) =>
     worktree(name, { uncommittedCount: 1, provenRemovable: false }),
   ),
-  ...["ahead-1", "ahead-2"].map((name) =>
-    worktree(name, {
-      branchStatus: { ahead: 2, behind: 0, mergedIntoDefault: false },
-      provenRemovable: false,
-    }),
-  ),
+  worktree("ahead", {
+    branchStatus: { ahead: 2, behind: 0, mergedIntoDefault: false },
+    provenRemovable: false,
+  }),
+  worktree("no-upstream", {
+    branchStatus: { ahead: null, behind: null, mergedIntoDefault: false },
+    provenRemovable: false,
+  }),
   worktree("unread", { branchStatus: null, provenRemovable: false }),
 ];
 
@@ -169,11 +170,9 @@ describe("DeleteTasksDialog", () => {
   it("names a single task and lists nothing when nothing applies to it", () => {
     open({});
 
-    expect(
-      screen.getByRole("dialog", { name: 'Delete "Alpha"?' }),
-    ).toBeTruthy();
-    expect(screen.getByText("This can't be undone.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Delete task" })).toBeTruthy();
+    screen.getByRole("dialog", { name: 'Delete "Alpha"?' });
+    screen.getByText("This can't be undone.");
+    screen.getByRole("button", { name: "Delete task" });
     expect(lines()).toEqual([]);
   });
 
@@ -191,7 +190,7 @@ describe("DeleteTasksDialog", () => {
       ],
     });
 
-    expect(screen.getByRole("button", { name: "Delete 4 tasks" })).toBeTruthy();
+    screen.getByRole("button", { name: "Delete 4 tasks" });
     expect(lines()).toEqual([
       "Shared plan is shared. It is deleted for everyone.",
       "Release factory is a factory with an agent working. Its bots stop.",
@@ -280,12 +279,8 @@ describe("DeleteTasksDialog", () => {
 
       open({ tasks, fromSelectAll });
 
-      expect(
-        screen.getByRole("dialog", { name: "Delete 300 tasks?" }),
-      ).toBeTruthy();
-      expect(
-        screen.getByRole("button", { name: "Delete 300 tasks" }),
-      ).toBeTruthy();
+      screen.getByRole("dialog", { name: "Delete 300 tasks?" });
+      screen.getByRole("button", { name: "Delete 300 tasks" });
       expect(lines()).toEqual([
         "10 are shared with other people. They are deleted for everyone.",
         "3 are factories. Their bots stop.",
@@ -299,11 +294,8 @@ describe("DeleteTasksDialog", () => {
         screen.getByRole("button", { name: /^5 have an agent working/ }),
       );
 
-      expect(
-        ["Task 33", "Task 34", "Task 35", "Task 36", "Task 37"].map(
-          (title) => screen.getByText(title).textContent,
-        ),
-      ).toHaveLength(5);
+      const titles = ["Task 33", "Task 34", "Task 35", "Task 36", "Task 37"];
+      for (const title of titles) screen.getByText(title);
       expect(screen.queryByText("Task 32")).toBeNull();
     },
   );
@@ -329,8 +321,8 @@ describe("DeleteTasksDialog", () => {
     ).toEqual([
       "Remove 4 with no uncommitted changes",
       "Remove 2 with uncommitted changes",
-      "Remove 2 with commits that exist only here",
-      "Remove 1 that couldn't be checked",
+      "Remove 1 with commits that exist only here",
+      "Remove 2 that couldn't be checked",
     ]);
     expect(screen.queryAllByTestId("delete-tasks-worktree-checkbox")).toEqual(
       [],
@@ -379,7 +371,7 @@ describe("DeleteTasksDialog", () => {
       environment.computers = computers;
       open({ candidates: NINE_WORKTREES.slice(0, 1) });
 
-      expect(screen.getByText(sentence)).toBeTruthy();
+      screen.getByText(sentence);
     },
   );
 

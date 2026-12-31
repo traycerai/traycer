@@ -7,17 +7,11 @@ import {
 } from "./support/electron-app.ts";
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
-// A long chat while the divider beside it is dragged
-// (`chat-timeline-panel-resize-snapshot.ts`).
-//
-// Only the rows on screen follow the pointer. The rows out of view keep the
-// width they had, so a pointer move lays out none of them, and they stay drawn.
-//
-// They must stay drawn: until December 2026 they were skipped with
-// `content-visibility: hidden`, and Chromium 156, which the desktop app ships
-// from Electron 45.8.1 on, stops the whole page when a skipped box holds a size
-// container and its content changes. Every assistant row holds one. Playwright's
-// Chrome doesn't stop, so that claim runs in the desktop package's Electron.
+// Rows offscreen at drag start must keep their width and stay drawn until
+// release. Chromium 156 in Electron 45.8.1 can freeze when content changes
+// in a row with content-visibility: hidden and a nested size container.
+// Assistant rows have one. Playwright Chrome does not reproduce the freeze,
+// so the test for it runs in Electron.
 
 const ROW = "[data-message-id][data-row-key]";
 

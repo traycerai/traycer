@@ -1,5 +1,5 @@
 import {
-  type HostNotificationCloudEntryV216,
+  type HostNotificationCloudEntryV217,
   type HostNotificationOutcome,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
@@ -47,7 +47,7 @@ export interface HostNotificationPresentation {
  * generic copy instead of throwing or exposing untrusted raw error text.
  */
 export function formatHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV216,
+  entry: HostNotificationCloudEntryV217,
 ): HostNotificationPresentation {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -69,7 +69,7 @@ export function formatHostNotificationPresentation(
  * kind. Use the same result for display and navigation, including null for
  * unknown or malformed payloads. */
 export function formatKnownHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV216,
+  entry: HostNotificationCloudEntryV217,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -384,6 +384,16 @@ export function formatKnownHostNotificationPresentation(
       return known?.kind === "connector_request_ended"
         ? connectorRequestEndedPresentation(known)
         : { title: "Connectors", body: "Settings" };
+    case "team.computer.claimed":
+      return known?.kind === "team_computer_claimed"
+        ? {
+            title: `${known.claimantName} claimed ${known.computerName ?? "a computer"}`,
+            body: `It no longer belongs to ${known.teamName}.`,
+          }
+        : {
+            title: "A computer was claimed",
+            body: "It no longer belongs to the team.",
+          };
   }
 }
 
@@ -668,7 +678,7 @@ function sandboxNoticePresentation(
 
 /**
  * The environments rows. The server no longer writes these kinds and readers
- * drop them, except `team.role.changed` — the center's one named exception,
+ * drop them, except `team.role.changed` — a named exception of the center's,
  * which is written and shown, so the copy composed for it below is read.
  */
 function environmentNotificationPresentation(
@@ -985,16 +995,9 @@ function browserHumanNeededReason(
  *     host-composed copy;
  *  3. generic copy, keyed only off the durable `outcome` column.
  *
- * The chain is per-field on purpose. A first-match-wins branch would let the
- * first real operation arm REGRESS a row that already renders host-composed
- * copy today: recognising the payload would swap "Deleted 3 worktrees" for
- * whatever the known branch produced. Here an arm can only ever add copy, so
- * a known payload is never worse than an unknown one - which is the property
- * that makes the tier ordering safe to activate.
- *
- * Tiers 2 and 3 are what make the frozen outer arm affordable: a future
- * operation is additive at the payload layer and never needs another outer
- * kind. Copy comes from the host, so it reaches email and hooks unchanged.
+ * Resolve each field separately so a missing title or body preserves the
+ * host's copy. Future operations can use the same outer kind and supply
+ * copy for email and hooks through the common fields.
  */
 function hostOperationFinishedPresentation(
   outcome: HostNotificationOutcome,
@@ -1073,6 +1076,7 @@ export function hostOperationKnownCopy(
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
     // The host no longer writes the worktree operations; readers drop them.
     case "worktree_deletion": {
@@ -1220,11 +1224,8 @@ function knownPresentationContext(
  * The task title a chat-scoped payload carries, or `null` for a payload that
  * has no task at all.
  *
- * Read through a switch rather than off the union directly (`known.taskTitle`)
- * because host-WIDE operation payloads are not addressed to an epic/chat and
- * carry no such field. This is the compile-visible seam that stopped the first
- * host-wide arm from being modelled as "a task notification with the task
- * fields left blank".
+ * The switch must cover host-wide payloads too. They can lack a taskTitle
+ * because they address neither an epic nor a chat.
  */
 function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
   switch (payload.kind) {
@@ -1280,6 +1281,7 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1337,6 +1339,7 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1394,6 +1397,7 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1456,6 +1460,7 @@ function knownStoppedReason(
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1517,6 +1522,7 @@ function knownProviderId(
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1597,6 +1603,7 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return false;
   }
 }
@@ -1660,6 +1667,7 @@ function knownAgentStoppedPending(
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return "none";
   }
 }
@@ -1680,9 +1688,6 @@ function knownAgentStoppedPending(
  * - This map is a NOUN PHRASE for a settings matrix row and the fallback cards,
  *   where the provider is already on screen in the identity chip and repeating
  *   it inside the label is noise.
- *
- * Total over the taxonomy by construction (`Record<…, string>`), so a new
- * stopped reason cannot ship without a label here.
  */
 export const FALLBACK_REASON_LABELS: Record<
   HostNotificationStoppedReason,
@@ -1731,8 +1736,6 @@ export function fallbackReasonLabel(reason: AgentFailureReason): string {
  *
  * `"manual"` is not a ladder step - it is what the cursor reads as when the
  * user picked the destination themselves, so the ladder index names no rung.
- *
- * `Record<…, string>` over the union, so a fifth step cannot ship without copy.
  */
 export const FALLBACK_RUNG_LABELS: Record<FallbackRungKind | "manual", string> =
   {

@@ -18,6 +18,7 @@ import type {
 import { TracyGlyph } from "@/components/bots/tracy-glyph";
 import { TaskIcon } from "@/components/epics/task-icon";
 import { MaterialFileIcon } from "@/components/material-file-icon";
+import { CloudChatMark } from "@/components/task-bots/cloud-chat-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useAssistantTaskOwnership } from "@/hooks/epic/use-is-assistant-task";
 import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
@@ -167,7 +168,15 @@ function ChatMentionIcon(props: {
     <TaskChatMark
       chat={{ chatId: props.chatId, ownerUserId: null, hostId: null }}
       className={props.className}
-      fallback={glyph}
+      fallback={
+        <CloudChatMark
+          epicId={props.epicId}
+          chatId={props.chatId}
+          className={props.className}
+          mascotSize="xs"
+          fallback={glyph}
+        />
+      }
     />
   );
 }
@@ -204,8 +213,7 @@ export function ComposerMentionDecorator({
  * tab's title (and even its url) changes as it navigates, so a static chip
  * would go stale the moment the page did. When the tab no longer exists in
  * that live set - closed, or the session gone - the chip falls back to the
- * attachment's captured label and dims, mirroring how `BrowserReferenceChips`
- * degrades a reference whose target is gone rather than erroring.
+ * attachment's captured label and dims.
  *
  * Not the surrounding `BrowserSessionsContext`: inside a chat tile that is
  * bound to a remote host, that context is the TILE host's stream, and the

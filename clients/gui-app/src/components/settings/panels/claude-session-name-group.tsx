@@ -73,8 +73,7 @@ function ClaudeSessionNameGate(props: {
   const { hostId } = props;
   const client = useHostClient();
   const reachability = useHostReachability(hostId ?? "");
-  // Two statements, not one `&&` - a short-circuited hook call is a
-  // rules-of-hooks violation.
+  // Keep both hooks unconditional. Using && could skip the second call.
   const getSupported = useHostMethodSupport(hostId, SESSION_NAMES_GET);
   const setSupported = useHostMethodSupport(hostId, SESSION_NAMES_SET);
   const gate = resolveAutoCleanupGate({
@@ -154,6 +153,16 @@ function ClaudeSessionNameRows(props: {
   );
 }
 
+function previewDraft(draft: string): { draft: string; preview: string } {
+  return {
+    draft,
+    preview: renderSessionName(draft, {
+      ...PREVIEW_VALUES,
+      ...sessionNameClockValues(new Date()),
+    }),
+  };
+}
+
 function ClaudeSessionNameField(props: {
   readonly state: ConfigSessionNamesResponse;
   readonly saving: boolean;
@@ -165,7 +174,7 @@ function ClaudeSessionNameField(props: {
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const resetRef = useRef<HTMLButtonElement | null>(null);
-  const [draft, setDraft] = useState(saved);
+  const [{ draft, preview }, setPreview] = useState(() => previewDraft(saved));
   // Read by the sync effect below without re-running it when a save settles;
   // declared first, so it is current when that effect runs.
   const savingRef = useRef(saving);
@@ -185,20 +194,21 @@ function ClaudeSessionNameField(props: {
   // queued, a read-back is of an earlier save and the queued draft stands.
   useEffect(() => {
     if (savingRef.current || refusedDraft.current) return;
+    const previous = lastSent.current;
+    const focused = document.activeElement === inputRef.current;
     lastSent.current = saved;
-    if (document.activeElement !== inputRef.current) setDraft(saved);
+    const next = previewDraft(saved);
+    setPreview((current) =>
+      focused && current.draft !== previous ? current : next,
+    );
   }, [saved]);
 
   const problem = templateProblem(draft.trim(), state.placeholders);
-  const preview = renderSessionName(draft, {
-    ...PREVIEW_VALUES,
-    ...sessionNameClockValues(new Date()),
-  });
 
   const commit = (next: string): void => {
     if (!canEdit) return;
     const trimmed = next.trim();
-    if (trimmed !== next) setDraft(trimmed);
+    if (trimmed !== next) setPreview(previewDraft(trimmed));
     if (templateProblem(trimmed, state.placeholders) !== null) return;
     if (trimmed === lastSent.current) return;
     refusedDraft.current = false;
@@ -250,7 +260,7 @@ function ClaudeSessionNameField(props: {
             disabled={saving || !canEdit}
             onChange={(event) => {
               refusedDraft.current = false;
-              setDraft(event.target.value);
+              setPreview(previewDraft(event.target.value));
             }}
             onBlur={(event) => {
               // Focus moving to Reset is on its way to discard the draft;
@@ -288,7 +298,7 @@ function ClaudeSessionNameField(props: {
               // saved by the field's blur on the way to the click.
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
-                setDraft(state.defaultClaudeTemplate);
+                setPreview(previewDraft(state.defaultClaudeTemplate));
                 commit(state.defaultClaudeTemplate);
               }}
             >

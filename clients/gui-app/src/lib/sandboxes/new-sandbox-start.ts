@@ -54,13 +54,19 @@ export class NewSandboxStart {
     row: SandboxSummary,
     trigger: RowTrigger,
     source: SandboxSingleRowAnswer["kind"],
-  ): void {
+  ): boolean {
     const now = this.now();
     this.timing.awakeWokenBy ??= trigger;
     this.timing.awakeRowSource ??= source;
     this.timing.awakeAfterCreateMs ??= Math.round(now - this.createdAt);
-    if (row.phase === "ready" && row.guestConfigured === true)
-      this.readyAt ??= now;
+    if (
+      this.readyAt !== undefined ||
+      row.phase !== "ready" ||
+      !row.guestConfigured
+    )
+      return false;
+    this.readyAt = now;
+    return true;
   }
 
   /** The normal paced read counts. An exception never moves the shared clock. */

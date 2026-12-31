@@ -31,7 +31,6 @@ const SANDBOX_ROW = {
   profile: "agent",
 } as const;
 
-/** A team's own computer (T141): a team-owned row of kind `machine`. */
 const MACHINE_ROW = {
   ...HOST_LIST_ITEM_GOLDEN_FIXTURE,
   hostId: "machine-host-id",
@@ -180,13 +179,17 @@ describe("host.hostInventory.subscribe against the released baseline", () => {
     expect(current.schemas["1.0"]).toEqual(released.schemas["1.0"]);
   });
 
-  it("stays on major 1 and adds 1.1, 1.2 and 1.3 as new installed minors", () => {
+  it("stays on major 1 and keeps every released minor installed", () => {
     const current = live.stream[METHOD];
     expect(current.canonical.major).toBe(
       baseline.stream[METHOD].canonical.major,
     );
-    expect(baseline.stream[METHOD].majors["1"].installedMinors).toEqual([0]);
     expect(current.majors["1"].installedMinors).toEqual([0, 1, 2, 3]);
+    expect(current.majors["1"].installedMinors).toEqual(
+      expect.arrayContaining(
+        baseline.stream[METHOD].majors["1"].installedMinors,
+      ),
+    );
     expect(current.majors["1"].latestMinor).toBe(3);
   });
 

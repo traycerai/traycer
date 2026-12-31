@@ -129,18 +129,14 @@ describe("credentials mutation store", () => {
     signOutSyncProbe.events.length = 0;
   });
 
-  function makeStoreWaiting(refresh: RefreshFn, lockWaitMs: number) {
-    return fixture.makeStore(refresh, lockWaitMs, 15);
-  }
-
   function makeStore(refresh: RefreshFn) {
-    return makeStoreWaiting(refresh, 500);
+    return fixture.makeStore(refresh, PRODUCTION_LOCK_WAIT_MS, 15);
   }
 
   // dispose() cannot recall a retry that has already started, and one that
   // outlives a case's frozen directory lands the write the case holds back.
   function makeStoreThatNeverRetries(refresh: RefreshFn) {
-    return fixture.makeStore(refresh, 500, 60_000);
+    return fixture.makeStore(refresh, PRODUCTION_LOCK_WAIT_MS, 60_000);
   }
 
   describe("signIn / signOut", () => {
@@ -253,7 +249,7 @@ describe("credentials mutation store", () => {
           runInitGate({
             paths: { credentialsPath, metaPath },
             lockPath,
-            waitMs: 500,
+            waitMs: PRODUCTION_LOCK_WAIT_MS,
             pollIntervalMs: 15,
           }),
         ).resolves.toBe("ready");
@@ -310,10 +306,7 @@ describe("credentials mutation store", () => {
     it.skipIf(isWindows)(
       "keeps credentials when prepare sync fails, then syncs again before recovery unlinks",
       async () => {
-        const store = makeStoreWaiting(
-          refreshStub(rotateOk).fn,
-          PRODUCTION_LOCK_WAIT_MS,
-        );
+        const store = makeStore(refreshStub(rotateOk).fn);
         await seedSignedIn(store);
         signOutSyncProbe.directoryPath = dirname(metaPath);
         signOutSyncProbe.sidecarPath = metaPath;
@@ -468,7 +461,6 @@ describe("credentials mutation store", () => {
       expect(deleted.outcome).toBe("deleted");
       expect(await readCredentialsFile(credentialsPath)).toBeNull();
 
-      // Absent file: nothing to undo, reported as kept, never an error.
       const absent = await store.signOutIfToken("tok-0", null);
       expect(absent.outcome).toBe("superseded");
       expect(absent.credentials).toBeNull();
@@ -477,14 +469,8 @@ describe("credentials mutation store", () => {
     it("window A's stale undo vs window B's signIn on the shared file: B survives either order", async () => {
       // Two independent stores on the SAME paths model two windows' main-side
       // mutations serialized only by the real file lock.
-      const storeA = makeStoreWaiting(
-        refreshStub(rotateOk).fn,
-        PRODUCTION_LOCK_WAIT_MS,
-      );
-      const storeB = makeStoreWaiting(
-        refreshStub(rotateOk).fn,
-        PRODUCTION_LOCK_WAIT_MS,
-      );
+      const storeA = makeStore(refreshStub(rotateOk).fn);
+      const storeB = makeStore(refreshStub(rotateOk).fn);
       const bPair: StoredCredentials = {
         ...CREDS,
         token: "tok-b",
@@ -500,8 +486,7 @@ describe("credentials mutation store", () => {
       expect(staleUndo.outcome).toBe("superseded");
       expect((await readCredentialsFile(credentialsPath))?.token).toBe("tok-b");
 
-      // Order 2: A's undo lands first (deletes its own stale pair), then B
-      // signs in — B's pair is the end state either way.
+      // Order 2: A undoes before B signs in.
       rmSync(credentialsPath, { force: true });
       await storeA.signIn(CREDS, false, null);
       expect((await storeA.signOutIfToken("tok-0", null)).outcome).toBe(
@@ -510,8 +495,6 @@ describe("credentials mutation store", () => {
       expect((await storeB.signIn(bPair, false, null)).outcome).toBe("applied");
       expect((await readCredentialsFile(credentialsPath))?.token).toBe("tok-b");
 
-      // And concurrently, for good measure: whichever side wins the lock,
-      // the file never ends up without B's pair.
       rmSync(credentialsPath, { force: true });
       await storeA.signIn(CREDS, false, null);
       const [bOut, aOut] = await Promise.all([
@@ -694,7 +677,6 @@ describe("credentials mutation store", () => {
         });
         expect(failed.outcome).toBe("commit-failed");
         store.dispose();
-        // Disk still holds the legacy pair, but read() surfaces the minted one.
         expect((await readCredentialsFile(credentialsPath))?.token).toBe(
           CREDS.token,
         );
@@ -716,7 +698,6 @@ describe("credentials mutation store", () => {
           signal: null,
         }),
       ).rejects.toThrow();
-      // Interactive signIn rebuilds the sidecar and proceeds.
       const back = await store.signIn(
         { ...CREDS, token: "rebuilt" },
         false,

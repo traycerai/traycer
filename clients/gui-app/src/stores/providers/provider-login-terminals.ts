@@ -1,3 +1,7 @@
+import {
+  kiroLoginTarget,
+  type ProviderLoginTarget,
+} from "@/lib/terminals/provider-login-target";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import {
@@ -38,7 +42,7 @@ const PROVIDER_LOGIN_TERMINALS_PERSIST_KEY = persistKey(
 
 interface ProviderLoginTerminalsState {
   readonly providerBySessionKey: Readonly<
-    Record<string, ProviderId | undefined>
+    Record<string, ProviderLoginTarget | undefined>
   >;
   /** Most-recent-first, the eviction order for the bound above. */
   readonly recentKeys: ReadonlyArray<string>;
@@ -47,7 +51,7 @@ interface ProviderLoginTerminalsState {
    * window's own `record()` or a peer window's `storage` event.
    *
    * The reconciliation passes that CLASSIFY tabs read this store imperatively
-   * (`providerLoginTerminalProviderId` is a plain function, called from inside
+   * (`providerLoginTerminalTarget` is a plain function, called from inside
    * an effect keyed on host state), so nothing else would re-run them when
    * provenance arrives. Without a wake, a session another window listed and
    * adopted before its record arrived stays an ordinary tab - importable,
@@ -63,7 +67,7 @@ interface ProviderLoginTerminalsState {
   readonly record: (args: {
     readonly hostId: string;
     readonly sessionId: string;
-    readonly providerId: ProviderId;
+    readonly providerId: ProviderLoginTarget;
   }) => void;
 }
 
@@ -73,7 +77,7 @@ function sessionKey(hostId: string, sessionId: string): string {
 
 interface SharedProviderLoginRecords {
   readonly providerBySessionKey: Readonly<
-    Record<string, ProviderId | undefined>
+    Record<string, ProviderLoginTarget | undefined>
   >;
   readonly recentKeys: ReadonlyArray<string>;
 }
@@ -114,10 +118,14 @@ function sanitizeRecords(state: unknown): SharedProviderLoginRecords {
       ].slice(0, MAX_TRACKED_SESSIONS)
     : [];
   const kept = new Set(recentKeys);
-  const providerBySessionKey: Record<string, ProviderId> = {};
+  const providerBySessionKey: Record<string, ProviderLoginTarget> = {};
   if (isRecord(state.providerBySessionKey)) {
     for (const [entry, value] of Object.entries(state.providerBySessionKey)) {
       if (!kept.has(entry)) continue;
+      if (isRecord(value) && "kiroProfileId" in value) {
+        providerBySessionKey[entry] = kiroLoginTarget(value.kiroProfileId);
+        continue;
+      }
       const providerId = providerIdSchema.safeParse(value);
       if (providerId.success) providerBySessionKey[entry] = providerId.data;
     }
@@ -137,7 +145,7 @@ function mergeRecords(
     ),
   ].slice(0, MAX_TRACKED_SESSIONS);
   const kept = new Set(recentKeys);
-  const providerBySessionKey: Record<string, ProviderId> = {};
+  const providerBySessionKey: Record<string, ProviderLoginTarget> = {};
   for (const [entry, value] of [
     ...Object.entries(other.providerBySessionKey),
     ...Object.entries(preferred.providerBySessionKey),
@@ -149,7 +157,19 @@ function mergeRecords(
   return { providerBySessionKey, recentKeys };
 }
 
-/** Same keys in the same order, mapped to the same providers. */
+function sameTarget(
+  a: ProviderLoginTarget | undefined,
+  b: ProviderLoginTarget | undefined,
+): boolean {
+  return (
+    a === b ||
+    (typeof a === "object" &&
+      typeof b === "object" &&
+      a.kiroProfileId === b.kiroProfileId)
+  );
+}
+
+/** Same keys in the same order, mapped to the same targets. */
 function sameRecords(
   a: SharedProviderLoginRecords,
   b: SharedProviderLoginRecords,
@@ -161,7 +181,7 @@ function sameRecords(
   );
 }
 
-/** Same keys mapped to the same providers, in any order. */
+/** Same keys mapped to the same targets, in any order. */
 function sameRecordSet(
   a: SharedProviderLoginRecords,
   b: SharedProviderLoginRecords,
@@ -169,7 +189,9 @@ function sameRecordSet(
   const aEntries = Object.entries(a.providerBySessionKey);
   return (
     aEntries.length === Object.keys(b.providerBySessionKey).length &&
-    aEntries.every(([entry, value]) => b.providerBySessionKey[entry] === value)
+    aEntries.every(([entry, value]) =>
+      sameTarget(b.providerBySessionKey[entry], value),
+    )
   );
 }
 
@@ -181,8 +203,8 @@ function strictRecordSubset(
   const subsetEntries = Object.entries(subset.providerBySessionKey);
   return (
     subsetEntries.length < Object.keys(superset.providerBySessionKey).length &&
-    subsetEntries.every(
-      ([entry, value]) => superset.providerBySessionKey[entry] === value,
+    subsetEntries.every(([entry, value]) =>
+      sameTarget(superset.providerBySessionKey[entry], value),
     )
   );
 }
@@ -239,7 +261,7 @@ export const useProviderLoginTerminalsStore =
               ),
             ].slice(0, MAX_TRACKED_SESSIONS);
             const kept = new Set(recentKeys);
-            const providerBySessionKey: Record<string, ProviderId> = {
+            const providerBySessionKey: Record<string, ProviderLoginTarget> = {
               [key]: providerId,
             };
             // Shared first so this window's own view wins a genuine conflict;
@@ -265,11 +287,8 @@ export const useProviderLoginTerminalsStore =
           providerBySessionKey: state.providerBySessionKey,
           recentKeys: state.recentKeys,
         }),
-        // The default merge is a shallow spread, so a persisted
-        // `providerBySessionKey: null` would REPLACE the map and the next read
-        // would throw on `null[key]`. Version-gating does not cover it - a
-        // malformed value can carry the current version - so the merge itself
-        // validates.
+        // Malformed current-version data bypasses migration. Validate here so a
+        // shallow merge cannot replace the provider map with null.
         merge: (persisted, current) => ({
           ...current,
           ...sanitizeRecords(persisted),
@@ -296,9 +315,7 @@ export const useProviderLoginTerminalsStore =
 // this window writes the in-memory set back out, so the peer's wipe does not
 // even win the disk for long.
 //
-// This closes the window-to-window gap, not the general one: the durable answer
-// is still an origin field on `terminal.list`, which would also cover a client
-// that never saw the write at all.
+// Covers other windows only, not a client that never saw the write.
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key !== PROVIDER_LOGIN_TERMINALS_PERSIST_KEY) return;
@@ -357,17 +374,34 @@ export function recordProviderLoginTerminal(args: {
   readonly hostId: string;
   readonly sessionId: string;
   readonly providerId: ProviderId;
-}): void {
-  useProviderLoginTerminalsStore.getState().record(args);
+  readonly profileId?: string;
+}): ProviderLoginTarget {
+  const target =
+    args.profileId === undefined
+      ? args.providerId
+      : kiroLoginTarget(args.profileId);
+  useProviderLoginTerminalsStore.getState().record({
+    hostId: args.hostId,
+    sessionId: args.sessionId,
+    providerId: target,
+  });
+  return target;
 }
 
-/** The provider this session was opened to sign in to, or `null` for an
- *  ordinary terminal. Read outside React - the ref builders that need it are
- *  plain functions. */
+/** Epic terminals support only provider-wide login. Never reduce a managed
+ * landing session to a restart on the default account. */
 export function providerLoginTerminalProviderId(
   hostId: string,
   sessionId: string,
 ): ProviderId | null {
+  const target = providerLoginTerminalTarget(hostId, sessionId);
+  return typeof target === "string" ? target : null;
+}
+
+export function providerLoginTerminalTarget(
+  hostId: string,
+  sessionId: string,
+): ProviderLoginTarget | null {
   return (
     useProviderLoginTerminalsStore.getState().providerBySessionKey[
       sessionKey(hostId, sessionId)

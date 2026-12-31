@@ -196,12 +196,7 @@ import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
-// A narrow stand-in for `UseQueryResult`, not the real thing: the tile only
-// ever reads `.data` and `.isPending` off this query, and hand-building a
-// whole `UseQueryResult` (twenty-odd required fields, most meaningless for a
-// synchronous mock) would buy nothing but cast noise. Same convention as
-// `use-epic-collaborators-query.test.tsx`'s `MockQueryResult` - mock at the
-// hook boundary with only the fields the component under test actually uses.
+// Model just the query fields the tile consumes.
 interface MockReplicaQueryResult {
   readonly data: ChatReplicaReadResponse | undefined;
   readonly isPending: boolean;
@@ -449,8 +444,6 @@ const appHost = vi.hoisted(
   }),
 );
 
-// Narrow seam: the named requester over the real `HostClient`, so the REAL
-// `useHostQuery`, readiness gate and transport path run for the owner read.
 vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -1278,7 +1271,20 @@ export function installPublishedChatTileHooks(
               "host-request",
             );
           }
-          const response = servingBehaviour(fixture).resolve();
+          const answered = servingBehaviour(fixture).resolve();
+          const response =
+            answered.chat === null
+              ? answered
+              : {
+                  ...answered,
+                  // The cloud says it for whoever is signed in.
+                  chat: {
+                    ...answered.chat,
+                    isOwnedByViewer:
+                      answered.chat.identity.ownerUserId ===
+                      useAuthStore.getState().profile?.userId,
+                  },
+                };
           if (fixtureState.cloudResolverDeferred !== null) {
             return fixtureState.cloudResolverDeferred.promise;
           }

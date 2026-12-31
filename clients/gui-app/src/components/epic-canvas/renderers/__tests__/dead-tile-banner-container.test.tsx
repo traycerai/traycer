@@ -118,22 +118,12 @@ import {
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 
-/**
+/*
  * THE OWNERSHIP WIRING, against the REAL container.
  *
- * The banner unit tests inject `ownedByViewer` directly and
- * the published tile's suite stubs this container, so before this file a
- * regression in the container's own resolution - the auth-store identity
- * read, the owner comparison, the fail-open default - would
- * leave every touched suite green. Here the real
- * `ChatDeadTileBannerContainer` resolves everything itself: the source owner
- * from the epic doc's chat record (the same local tier
- * `useCloneSourceOwnerUserId` consults first) and the viewer from the auth
- * store.
- *
- * The host-hook mock set mirrors `bounded-loading-catalog.test.tsx`, which
- * already mounts this container the same way: the clone offer's host-runtime
- * and mutation edges are severed, everything the file is about stays real.
+ * The container reads the source owner from the epic's chat record and
+ * the viewer from the auth store. Mock the clone offer's host and
+ * mutation edges so the ownership comparison and fail-open default run.
  */
 
 /** A computer the directory can address as the chat's own, for the cases that
@@ -202,7 +192,7 @@ const WINDOW_COMPUTER = {
 } as const;
 const cloneTargetState = vi.hoisted(() => ({
   client: null as {
-    getActiveHost: () => null;
+    getActiveHost: () => HostDirectoryEntry | null;
     getActiveHostId: () => string;
   } | null,
   hasBinding: false,
@@ -897,7 +887,15 @@ describe("ChatDeadTileBannerContainer - a pooled team chat whose host is gone", 
       }),
     ];
     sandboxHookSources.hostEntry = null;
-    cloneTargetState.client = MOCK_HOST_CLIENT;
+    cloneTargetState.client = Object.assign(
+      MOCK_HOST_CLIENT.createRequester(directoryList.rows[0]),
+      {
+        requestWithSignal: (method: string) => {
+          if (method !== "worktree.getBinding") throw new Error(method);
+          return Promise.resolve({ binding: null, missingWorktreePaths: [] });
+        },
+      },
+    );
     cloneTargetState.hasBinding = true;
     cloneTargetState.continueResponse = response;
     sandboxHookSources.configurations = {
@@ -956,10 +954,21 @@ describe("ChatDeadTileBannerContainer - a pooled team chat whose host is gone", 
 
     openChatTab();
     await user.click(screen.getByRole("button", { name: "Change host" }));
+    await user.click(screen.getByRole("button", { name: "Move to" }));
     await user.click(
       await screen.findByRole("option", { name: /label-team-host/ }),
     );
-    await user.click(screen.getByRole("button", { name: "Move" }));
+    const move = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Move",
+    });
+    await waitFor(() => expect(move.disabled).toBe(false));
+    // The option and Move occupy different places. Two clicks at jsdom's
+    // default (0, 0) are deliberately treated as a double click.
+    await user.pointer({
+      target: move,
+      coords: { clientX: 40, clientY: 120 },
+      keys: "[MouseLeft]",
+    });
 
     await waitFor(() => {
       expect(cloneTargetState.openTile).toHaveBeenCalledTimes(1);
@@ -1034,7 +1043,7 @@ describe("ChatDeadTileBannerContainer - a host that is gone", () => {
         .setup()
         .click(screen.getByRole("button", { name: "Change host" }));
       expect(
-        await screen.findByRole("dialog", { name: "Change host" }),
+        await screen.findByRole("dialog", { name: `Move ${noun}` }),
       ).toBeTruthy();
       expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
     },
@@ -1180,7 +1189,7 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
       .setup()
       .click(screen.getByRole("button", { name: "Change host" }));
     expect(
-      await screen.findByRole("dialog", { name: "Change host" }),
+      await screen.findByRole("dialog", { name: "Move bot" }),
     ).toBeTruthy();
     expect(cloneTargetState.cloneAttempt).not.toHaveBeenCalled();
     const text = screen.getByTestId("banner-under-test").textContent;
@@ -1386,7 +1395,7 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
 
   it.each(MOVERS)(
     "opens the dialog for %s from a destroyed sandbox's line",
-    async (_who, owner) => {
+    async (_who, owner, noun) => {
       destroy();
       const ownerUserId = owner();
       renderContainer({
@@ -1403,7 +1412,7 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
       );
 
       expect(
-        await screen.findByRole("dialog", { name: "Change host" }),
+        await screen.findByRole("dialog", { name: `Move ${noun}` }),
       ).toBeTruthy();
     },
   );
@@ -1416,7 +1425,7 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
 
   it.each(MOVERS)(
     "opens the dialog for %s from a failed sandbox's line, beside its own actions",
-    async (_who, owner) => {
+    async (_who, owner, noun) => {
       fail();
       const ownerUserId = owner();
       renderContainer({
@@ -1437,7 +1446,7 @@ describe("ChatDeadTileBannerContainer - the sandbox's own state", () => {
       );
 
       expect(
-        await screen.findByRole("dialog", { name: "Change host" }),
+        await screen.findByRole("dialog", { name: `Move ${noun}` }),
       ).toBeTruthy();
     },
   );
@@ -1747,8 +1756,6 @@ describe("ChatDeadTileBannerContainer - the clone's run settings", () => {
       ),
     });
     const store = await projected.promise;
-    // A registry row a host can send (revision >= 1), listing the chat's
-    // harness.
     act(() => {
       store.getState().applyChatRecords(
         [

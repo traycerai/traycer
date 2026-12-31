@@ -90,6 +90,7 @@ function fakeEditor(content: JsonContent): ComposerPromptEditorHandle {
     insertMentionAttachment: () => false,
     beginPathInsertion: () => null,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     rewriteImageAttachmentHashById: () => false,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
@@ -224,6 +225,8 @@ describe("browser annotation attach to send", () => {
 
     render(
       <BrowserAnnotationCard
+        layout="card"
+        onOpenPicture={() => undefined}
         record={record}
         onRemove={null}
         imageFetcher={{
@@ -232,6 +235,7 @@ describe("browser annotation attach to send", () => {
             Promise.resolve({ bytes: stub.png, mediaType: "image/png" }),
         }}
         sessionObjectUrl={() => null}
+        opensIn={null}
       />,
     );
     expect(screen.getByTestId("browser-annotation-card")).toBeTruthy();

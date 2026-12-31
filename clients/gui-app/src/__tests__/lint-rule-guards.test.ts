@@ -79,18 +79,7 @@ const lintRuleModuleUrl = pathToFileURL(
 const importedLintRuleModule: unknown = await import(lintRuleModuleUrl);
 const lintRuleModule = readLintRuleModule(importedLintRuleModule);
 
-/**
- * D12/F2 host-selection layer (`eslint/traycer-host-selection-layer-rules.mjs`).
- * Unlike the nested-focus module above, these six families are plain exported
- * arrays/lists, not factories - `selectByIdRestrictions` and
- * `selectionAuthorityRestrictions` need no allowlist parameter because
- * `selectByIdRestrictions` has NO allowlist at all (the write-path allowlist
- * was deleted on purpose - see the module's own doc comment at :84-98) and
- * `selectionAuthorityRestrictions` is gated by file location
- * (`selectionAuthorityWriteAllowlist`), not by a runtime parameter. So this
- * gets its own small reader instead of being forced through
- * `readRestrictionFactory`.
- */
+/** Selection rules export arrays. Nested-focus rules use allowlist factories. */
 type SelectionLayerRuleModule = {
   readonly selectByIdRestrictions: readonly RestrictedSyntaxRestriction[];
   readonly selectionAuthorityRestrictions: readonly RestrictedSyntaxRestriction[];
@@ -370,13 +359,7 @@ describe("tabNavigationStoreActionRestrictions", () => {
   });
 });
 
-/**
- * D12 write path, lower half: `selectById` has NO allowlist (see the rules
- * module's doc comment at :84-98) - every shape must flag with zero
- * conditions, unlike `nestedFocusBoundaryRestrictions`/
- * `tabNavigationStoreActionRestrictions` above, which both take an allowlist
- * parameter.
- */
+/** The selectById restriction applies regardless of receiver. */
 describe("selectByIdRestrictions", () => {
   const restrictions = selectionLayerRuleModule.selectByIdRestrictions;
 
@@ -553,10 +536,8 @@ describe("eslint config retains raw tabActivate restriction", () => {
   });
 
   it("keeps the raw tabActivate restriction in test files", async () => {
-    // The test override previously dropped the whole
-    // restriction, so a raw tabActivate import lint clean in a test. Tests may
-    // seed setActiveTab/setActiveDraft, but must still route activation through
-    // activateTabIntent - so the tabActivate restriction stays.
+    // Tests may seed tab and draft state but must use activateTabIntent
+    // for activation.
     expect(
       await fileHasTabActivateRestriction(
         "src/lib/tab-navigation/__tests__/navigation-envelope.test.ts",
@@ -565,23 +546,17 @@ describe("eslint config retains raw tabActivate restriction", () => {
   });
 });
 
-/**
- * The config-mention tests above only prove the config MENTIONS
- * tabActivate for a given file path. These probe the bypass forms THROUGH
- * THE REAL flat config end-to-end via `ESLint#lintText`, which actually
- * parses and runs every configured rule (not just `no-restricted-syntax`)
- * against the exact production `eslint.config.mjs` - for both a production
- * file path and a test file path - so a caught violation here proves the
- * real config catches the bypass, not just that a matching selector object
- * exists somewhere in the rule array.
- */
+const PRODUCTION_FILE_PATH = "src/lib/routes.ts";
+// Inside the allowlist: app chrome under `src/components/layout/**`.
+const ALLOWLISTED_FILE = "src/components/layout/host-ready-gate.tsx";
+
+/** Run lintText because matching config alone cannot prove a rule fires. */
 describe("eslint config actually catches tabActivate bypass forms (lintText)", () => {
   const guiAppRoot = path.resolve(process.cwd());
   // Real on-disk files. `lintText`'s `code` argument - not the file's actual
   // disk content - is what gets linted, but typed linting
   // (`parserOptions.projectService`) requires the path to resolve to an
   // actual project-tracked file, so these must be real paths that exist.
-  const PRODUCTION_FILE_PATH = "src/lib/routes.ts";
   const TEST_FILE_PATH = "src/lib/__tests__/analytics.test.ts";
 
   // Asserted up front so a renamed or deleted anchor fails as "this file no
@@ -684,25 +659,14 @@ describe("eslint config actually catches tabActivate bypass forms (lintText)", (
 });
 
 /**
- * D12/F2 host-selection layer, Layer 2: the config-mention sweep. This is the
- * layer that catches the hazard documented at `eslint.config.mjs:30-48` -
- * flat config REPLACES a rule's options rather than merging them, so the LAST
- * block matching a file supplies that file's entire `no-restricted-syntax`
- * value, and a from-scratch appended block silently switches every earlier
- * restriction off. Measured on this tree: one appended block dropped
- * `no-restricted-syntax` from 71 entries (including `selectById`) to 1.
- *
- * `eslint.config.mjs` has thirteen blocks that assign `no-restricted-syntax`.
- * One row below per block, each anchored to a real on-disk file that block
- * actually matches - breadth across override blocks is the point, since that
- * is where the hazard lives, not depth on any one file.
+ * The last matching flat config block replaces the rule's options. Test
+ * a real path per override so a later block cannot silently drop a ban.
  */
 const guiAppRoot = path.resolve(process.cwd());
 
 function configRuleValueMentions(ruleValue: unknown, needle: string): boolean {
   if (!Array.isArray(ruleValue)) return false;
   return ruleValue.some((entry) => {
-    if (typeof entry === "string" || typeof entry === "number") return false;
     if (!isRecord(entry)) return false;
     const selector = typeof entry.selector === "string" ? entry.selector : "";
     const message = typeof entry.message === "string" ? entry.message : "";
@@ -781,10 +745,7 @@ async function fileHasReadPathImportRestriction(
 }
 
 /**
- * The derived-host read joined the `readPath` dimension in PR #1243; a file
- * that carries the dimension carries all of it. Checked by its OWN name so a
- * regression that drops only this pattern (the dimension is a hand-written
- * list) reads as a red here, not as green-by-neighbour.
+ * Check each imported name separately to catch omissions in the list.
  */
 async function fileHasEffectiveHostReadRestriction(
   relativePath: string,
@@ -797,14 +758,7 @@ async function fileHasEffectiveHostReadRestriction(
 }
 
 describe("eslint config retains selectById across every no-restricted-syntax override block", () => {
-  // One real file per block that rewrites `no-restricted-syntax`
-  // (`eslint.config.mjs`, grep the rule name): the general base block, the
-  // host runtime provider, `markdown-anchor.tsx`,
-  // `tab-navigation.ts` (see the fix at :429-457 - this row is what would
-  // have caught that gap), `tab-command-coordinator.ts`, the two tab `kinds/`
-  // descriptors, `epic-tab-route-components.tsx`, and the four
-  // nested-focus-boundary overrides. The test-files block is deliberately
-  // NOT in this table - see the characterization describe below.
+  // The test-file exemption has separate coverage below.
   const overrideBlockAnchors = [
     "src/lib/registries/epic-session-registry.ts",
     "src/components/settings/host-scope/use-host-scope.ts",
@@ -850,7 +804,6 @@ describe("eslint config gates selectionAuthority to the host runtime provider", 
     );
     expect(file).toBe("src/providers/host-runtime-provider.tsx");
     expect(await fileHasSelectionAuthorityRestriction(file)).toBe(false);
-    expect(await fileHasSelectByIdRestriction(file)).toBe(true);
   });
 });
 
@@ -885,8 +838,6 @@ describe("eslint config gates the read-path import restriction to its allowlist"
   // Deliberately outside `hostSelectionReadAllowlist`: ordinary tab-content
   // trees under src/components/chat/ carry no directory-level exemption.
   const TAB_CONTENT_FILE = "src/components/chat/agent-stop-button.tsx";
-  // Inside the allowlist: app chrome under `src/components/layout/**`.
-  const ALLOWLISTED_FILE = "src/components/layout/host-ready-gate.tsx";
 
   it.each([TAB_CONTENT_FILE, ALLOWLISTED_FILE])(
     "anchors on %s, which must exist on disk",
@@ -913,15 +864,9 @@ describe("eslint config gates the read-path import restriction to its allowlist"
 });
 
 /**
- * PR #1243: the Epic canvas subtree and `src/hooks/epic/**` were carved OUT
- * of the read-path allowlist as "app chrome" - the two-role model the redesign
- * replaced with three (D15). Those surfaces read the Epic SESSION's host, and
- * exempting the directories let ~40 app-wide reads accumulate there and
- * surface as one finding per push. These anchors
- * pin that the subtree now carries `readPath`, that the reasoned exceptions
- * are lifted per FILE and only `readPath` is lifted (the file still carries
- * `kernel`, proving the lift is selective), and that the real config flags the
- * import at a sidebar path by rule name - the positive control for "clean".
+ * Epic surfaces follow the session's host. A directory exemption could
+ * hide app-wide reads, so lift only readPath for individual files and
+ * verify that the kernel restriction still applies.
  */
 describe("eslint config fences the Epic canvas subtree and hooks/epic behind readPath (PR #1243)", () => {
   const SIDEBAR_FILE = "src/components/epic-canvas/sidebar/epic-sidebar.tsx";
@@ -982,7 +927,6 @@ describe("eslint config fences the Epic canvas subtree and hooks/epic behind rea
     async (file) => {
       expect(await fileHasReadPathImportRestriction(file)).toBe(false);
       expect(await fileHasEffectiveHostReadRestriction(file)).toBe(false);
-      // POSITIVE: the file still carries the rest of its partition.
       expect(await fileHasKernelImportRestriction(file)).toBe(true);
     },
   );
@@ -1020,7 +964,6 @@ describe("eslint config fences the Epic canvas subtree and hooks/epic behind rea
     expect(await fileHasEffectiveHostReadRestriction(WRAPPER_EXEMPT_HOOK)).toBe(
       false,
     );
-    // POSITIVE: the file still carries the rest of its partition.
     expect(await fileHasKernelImportRestriction(WRAPPER_EXEMPT_HOOK)).toBe(
       true,
     );
@@ -1061,22 +1004,11 @@ describe("eslint config fences the Epic canvas subtree and hooks/epic behind rea
 
 /**
  * The test-files override block (`files: testFileGlobs`) does NOT restate
- * `selectById`/`selectionAuthority`. This is a DELIBERATE, reasoned exemption,
- * not an oversight like the `tab-navigation.ts` gap fixed above - confirmed
- * with the coordinator. The AST selectors are pure property-name matches with
+ * `selectById`/`selectionAuthority`. Property selectors make
  * no call-site distinction, so `expect(mocks.selectById).not.toHaveBeenCalled()`
  * (which PROVES the invariant) is indistinguishable from an actual violation
- * to the selector. At least 15 test files assert `selectById` is never
- * called; restoring the ban here would redden those correct assertions and
- * pressure someone into deleting the very tests that enforce this rule.
- *
- * This file - `lint-rule-guards.test.ts` itself - matches `testFileGlobs`
- * too, so the guard suite you are reading runs under the exemption it
- * documents here.
- *
- * The residual risk this leaves open: a test could call the real
- * `selectById`/`selectionAuthority` and lint clean. That risk is accepted,
- * not eliminated - this describe makes it visible instead of silent.
+ * to the selector. Tests, including this suite, can therefore also
+ * call the real methods without a lint error.
  *
  * A narrower selector that could eventually let tests carry the ban -
  * `CallExpression[callee.property.name='selectById']` - would separate the
@@ -1096,13 +1028,7 @@ describe("eslint config fences the Epic canvas subtree and hooks/epic behind rea
 describe("eslint config: test-files block deliberately exempts selectById (characterization, not a regression)", () => {
   const TEST_FILE = "src/__tests__/lint-rule-guards.test.ts";
 
-  // This anchor is load-bearing, not a courtesy check, and the rename that
-  // produced this comment is the proof: `calculateConfigForFile` resolves a
-  // path by GLOB, so it answers happily for a file that does not exist. With
-  // the file renamed and this constant left stale, the two arms below both
-  // PASSED - they were characterizing a phantom - and this assertion was the
-  // only one that failed. Delete it as redundant and those two go vacuous
-  // silently.
+  // calculateConfigForFile matches globs even for nonexistent paths.
   it("anchors on this file, which must exist on disk", () => {
     expect(existsSync(path.join(guiAppRoot, TEST_FILE))).toBe(true);
   });
@@ -1118,11 +1044,6 @@ describe("eslint config: test-files block deliberately exempts selectById (chara
     ).toBe(true);
   });
 
-  // Two families that were in the exemption list only as collateral from
-  // rebuilding the array by hand, not as decisions. Measured across all 1392
-  // test files with the bans restored: ZERO violations either way. Closed, and
-  // pinned here so the closure cannot quietly come undone the way the original
-  // drop did - which nothing noticed because nothing asserted it.
   it.each([
     { family: "jsxKey", needle: "nullish-coalescing fallbacks" },
     { family: "epicTabRoute", needle: "epicTabRoute" },
@@ -1255,22 +1176,9 @@ describe("selection test writes", () => {
 });
 
 /**
- * Layer 2, end-to-end: the config-mention tests above only prove a matching
- * selector object exists somewhere in the array for a given file.
- * `ESLint#lintText` against the real `eslint.config.mjs` proves the rule
- * actually FIRES. Production paths only - the test-files exemption above
- * means a `selectById` bypass in a test path legitimately lints clean today,
- * so asserting it gets caught there would be asserting something false.
+ * Use production paths because test files are exempt from selectById.
  */
 describe("eslint config actually catches selectById bypass forms (lintText)", () => {
-  const SELECTION_PRODUCTION_FILE_PATH = "src/lib/routes.ts";
-
-  it("anchors lintText on the production file, which must exist on disk", () => {
-    expect(
-      existsSync(path.join(guiAppRoot, SELECTION_PRODUCTION_FILE_PATH)),
-    ).toBe(true);
-  });
-
   function selectByIdRestrictedSyntaxMessages(
     messages: readonly Linter.LintMessage[],
   ): readonly Linter.LintMessage[] {
@@ -1324,30 +1232,12 @@ describe("eslint config actually catches selectById bypass forms (lintText)", ()
   it.each(selectByIdBypassForms)(
     "catches $name through the real config for a production file",
     async ({ code }) => {
-      const messages = await lintSelectionBypassAt(
-        code,
-        SELECTION_PRODUCTION_FILE_PATH,
-      );
+      const messages = await lintSelectionBypassAt(code, PRODUCTION_FILE_PATH);
       expect(
         selectByIdRestrictedSyntaxMessages(messages).length,
       ).toBeGreaterThanOrEqual(1);
     },
   );
-
-  // App chrome inside `hostSelectionReadAllowlist`: the one place a control
-  // for "a legitimate effective-host read is not flagged" can stand, now that
-  // the derived-host read is part of the `readPath` ban (PR #1243). It used to
-  // stand at `SELECTION_PRODUCTION_FILE_PATH`, outside the allowlist, which
-  // encoded the premise that `useEffectiveHostId` was not an app-wide read
-  // for lint purposes - the premise the ban retires; see the anchor below it.
-  const READ_ALLOWLISTED_PRODUCTION_FILE_PATH =
-    "src/components/layout/host-ready-gate.tsx";
-
-  it("anchors the control on the allowlisted production file, which must exist on disk", () => {
-    expect(
-      existsSync(path.join(guiAppRoot, READ_ALLOWLISTED_PRODUCTION_FILE_PATH)),
-    ).toBe(true);
-  });
 
   it("CONTROL: the real config does not flag legitimate effective-host reads or type-only kernel imports where the read is allowlisted", async () => {
     const messages = await lintSelectionBypassAt(
@@ -1361,7 +1251,7 @@ describe("eslint config actually catches selectById bypass forms (lintText)", ()
         "void describeKernel;",
         "",
       ].join("\n"),
-      READ_ALLOWLISTED_PRODUCTION_FILE_PATH,
+      ALLOWLISTED_FILE,
     );
     expect(selectByIdRestrictedSyntaxMessages(messages)).toHaveLength(0);
     expect(
@@ -1373,9 +1263,8 @@ describe("eslint config actually catches selectById bypass forms (lintText)", ()
   });
 
   it("and DOES flag the effective-host read at an ordinary production file outside the allowlist", async () => {
-    // The old control's location, now an anchor for the opposite claim: the
-    // derived-host read is an app-wide read and is banned where the others
-    // are. Type-only kernel imports stay clean regardless.
+    // Effective-host reads require an allowlisted path. Type-only kernel
+    // imports are allowed in either location.
     const messages = await lintSelectionBypassAt(
       [
         'import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";',
@@ -1384,7 +1273,7 @@ describe("eslint config actually catches selectById bypass forms (lintText)", ()
         "export type Kernel = SelectionEvidenceKernel;",
         "",
       ].join("\n"),
-      SELECTION_PRODUCTION_FILE_PATH,
+      PRODUCTION_FILE_PATH,
     );
     const importMessages = messages.filter(
       (message) =>

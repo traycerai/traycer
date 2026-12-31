@@ -25,26 +25,16 @@ import type { HostRemovalState } from "../../../ipc-contracts/host-management-ty
  * backing value, mark's readback load sees the post-save value.
  */
 
-type Deferred = {
-  readonly promise: Promise<HostRemovalState>;
-  readonly resolve: (value: HostRemovalState) => void;
-};
-
-function deferred(): Deferred {
-  let resolve: (value: HostRemovalState) => void = () => undefined;
-  const promise = new Promise<HostRemovalState>((r) => {
-    resolve = r;
-  });
-  return { promise, resolve };
-}
-
-// Mutable fake-store state, reset per test. `deferredLoads` holds loads that
+// Mutable fake-store state, reset per test. `capturedLoads` holds loads that
 // were captured instead of resolving immediately; each entry also snapshots
 // the disk value AT CALL TIME, which is what a real slow read would return.
 let diskValue: HostRemovalState;
 let loadCalls: number;
 let deferNextLoad: boolean;
-let capturedLoads: Array<{ gate: Deferred; snapshot: HostRemovalState }>;
+let capturedLoads: Array<{
+  gate: PromiseWithResolvers<HostRemovalState>;
+  snapshot: HostRemovalState;
+}>;
 // Called when a load is captured, so a test waits on the load itself.
 let onLoadCaptured: (() => void) | null;
 
@@ -72,7 +62,10 @@ vi.mock("../../app/json-file-store", () => ({
       loadCalls += 1;
       if (deferNextLoad) {
         deferNextLoad = false;
-        const entry = { gate: deferred(), snapshot: { ...diskValue } };
+        const entry = {
+          gate: Promise.withResolvers<HostRemovalState>(),
+          snapshot: { ...diskValue },
+        };
         capturedLoads.push(entry);
         onLoadCaptured?.();
         return entry.gate.promise;
@@ -135,34 +128,23 @@ describe("host-removal-state: initial load vs completed mutation", () => {
   });
 
   it("a stale initial load cannot overwrite a completed mark", async () => {
-    // 1. First read begins; its disk load is held open (snapshot: false).
     deferNextLoad = true;
     const firstRead = isHostRemovedByUser();
 
-    // 2. The user's removal completes fully while that load is in flight:
-    //    persisted, readback-confirmed, cache installed.
     await markHostRemovedByUser();
 
-    // 3. The slow load finally resolves with its pre-mark snapshot.
     releaseCapturedLoad(0);
 
-    // The in-flight read must yield the post-mutation truth, not its stale
-    // snapshot...
     await expect(firstRead).resolves.toBe(true);
-    // ...and, decisive for the product: later gates must keep seeing it.
-    // Before the adopt-once guard, the stale snapshot overwrote the cache
-    // here and every converge/respawn gate read `false` until restart.
     await expect(isHostRemovedByUser()).resolves.toBe(true);
   });
 
   it("a stale initial load cannot resurrect a cleared sentinel", async () => {
-    // Device starts in the removed state.
     diskValue = { removedByUser: true };
 
     deferNextLoad = true;
     const firstRead = isHostRemovedByUser();
 
-    // Reinstall clears the sentinel while the load is in flight.
     await clearHostRemovedByUser();
 
     releaseCapturedLoad(0);
@@ -186,7 +168,6 @@ describe("host-removal-state: initial load vs completed mutation", () => {
   it("plain first read still adopts the disk value", async () => {
     diskValue = { removedByUser: true };
     await expect(isHostRemovedByUser()).resolves.toBe(true);
-    // Cached now: no further loads.
     await expect(isHostRemovedByUser()).resolves.toBe(true);
     expect(loadCalls).toBe(1);
   });
@@ -197,7 +178,6 @@ describe("host-removal-state: initial load vs completed mutation", () => {
     // readback is released while it is still pending.
     const clearing = clearHostRemovedByUser();
     releaseCapturedLoad(0);
-    // The mark's readback was good and the clear followed it: both succeed.
     await Promise.all([marking, clearing]);
 
     await expect(isHostRemovedByUser()).resolves.toBe(false);

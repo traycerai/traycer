@@ -1,7 +1,3 @@
-/**
- * Where an artifact offers Share: its row menus, inside their real menu frames,
- * and the button on its open tile.
- */
 import {
   act,
   cleanup,
@@ -77,7 +73,6 @@ function serve(input: {
   });
 }
 
-/** A read the test answers when it chooses. */
 function heldRead(): {
   readonly read: () => Promise<GetArtifactShareResponse>;
   readonly answer: (share: GetArtifactShareResponse) => void;
@@ -172,7 +167,7 @@ describe("an artifact row menu's Share", () => {
     {
       name: "there is nothing to share",
       read: (): GetArtifactShareResponse => NOTHING,
-      reason: "Only this task's owner can share its artifacts.",
+      reason: "Only the task's owner can share it.",
       offeredAgain: false,
     },
     {
@@ -180,7 +175,7 @@ describe("an artifact row menu's Share", () => {
       read: (): GetArtifactShareResponse => {
         throw new Error("boom");
       },
-      reason: "Couldn't load how this artifact is shared.",
+      reason: "Couldn't load sharing.",
       offeredAgain: true,
     },
   ])(

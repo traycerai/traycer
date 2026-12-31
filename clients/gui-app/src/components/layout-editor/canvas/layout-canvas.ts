@@ -95,17 +95,6 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
       return label;
     };
 
-    // Fixed chrome the canvas names without it being a setting: the
-    // Message queue says it is always there, and a press on it selects nothing.
-    let cue: HTMLElement | null = null;
-    const setCue = (next: HTMLElement | null): void => {
-      if (next === cue) return;
-      cue?.removeAttribute("data-layout-anchor");
-      cue = next;
-      cue?.setAttribute("data-layout-anchor", "hover");
-      paint();
-    };
-
     const paint = (): void => {
       const state = useLayoutEditorStore.getState();
       const hoveredRegion = decoratedHoverRegion(state);
@@ -113,28 +102,15 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
         hoveredRegion === null
           ? null
           : preferredRegionInstance(state, hoveredRegion);
-      if (hoveredRegion === null && cue !== null)
-        chip.show({
-          label: cue.getAttribute("data-layout-cue") ?? "",
-          node: cue,
-          placement: "above",
-        });
-      else if (hoveredRegion === null || hovered === null) chip.hide();
+      if (hoveredRegion === null || hovered === null) chip.hide();
       else
         chip.show({
           label: labelFor(hoveredRegion),
           node: hovered.node,
           placement: chipPlacement(hoveredRegion),
         });
-      // Identity-guarded inside the controller, so this costs nothing on the
-      // notifications that did not move the selection. Where the ring's node
-      // IS is not this hook's business at all: the controller re-reads the
-      // rect every frame, so every reflow of the canvas under it is followed
-      // without anything here having to notice one (L-90). A placement write
-      // that REMOUNTS a surface (the top strip and the vertical one are two
-      // components) re-registers it, which is a notification; between the
-      // old element leaving and the new one registering the ring is held
-      // rather than put away, so it travels to the new element.
+      // The ring tracks geometry each frame. Keep it through a selected
+      // surface remount gap so it can travel to the replacement node.
       const node = selectedNode(state);
       if (node !== null || state.selectedSurface === null) ring.track(node);
     };
@@ -151,14 +127,10 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
       const state = useLayoutEditorStore.getState();
       if (regionNode !== null) state.setPointed(regionNode);
       state.setHovered(regionId);
-      setCue(regionId === null ? cueNodeUnder(target, column) : null);
     };
 
-    // The one owner of "this press starts a drag". The firewall swallows
-    // `pointerdown` on the column in the capture phase, so the decision is
-    // made here, one level up and still in capture, and the drag it arms
-    // listens on `window` from then on - never a second listener racing the
-    // firewall for the same event.
+    // Arm drags in capture above the column before its firewall swallows
+    // pointerdown. The drag then listens on window.
     const onPointerDown = (event: PointerEvent): void => {
       const target = event.target;
       if (!(target instanceof Node) || !column.contains(target)) return;
@@ -188,7 +160,6 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
     // set it too, and the pointer is already over one by the time this fires.
     const onPointerLeave = (): void => {
       useLayoutEditorStore.getState().setHovered(null);
-      setCue(null);
     };
 
     paint();
@@ -219,19 +190,11 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
       // the transform it put on an element the app owns all go with the
       // session, and it writes nothing on the way out.
       cancelLayoutDrag();
-      setCue(null);
       chip.destroy();
       ring.destroy();
       column.removeAttribute("data-layout-editing");
     };
   }, [column, live]);
-}
-
-/** The fixed-chrome cue under the pointer, if any (`data-layout-cue`). */
-function cueNodeUnder(target: Node, column: HTMLElement): HTMLElement | null {
-  const element = target instanceof Element ? target : target.parentElement;
-  const node = element?.closest("[data-layout-cue]") ?? null;
-  return node instanceof HTMLElement && column.contains(node) ? node : null;
 }
 
 /**
@@ -358,11 +321,7 @@ function chipPlacement(regionId: RegionId): HoverChipPlacement {
  * What the chip says: the region's name AND the state it is in right now -
  * "Browsers · Shown", "Minimap · Right".
  *
- * The name alone made the chip a label for something the pointer was already
- * on. The state word is the answer to the question hovering asks, and it is
- * read through the same `regionStateWord` the inspector's index rows print, so
- * the canvas and the list can never name one region's state two ways. The
- * separator is the app's own middle dot rather than the prototype's ASCII dash.
+ * Use the same state word as the inspector's region search.
  *
  * Off the store rather than out of a render: the chip is a DOM element this
  * module owns, and a hover must not re-render a chat tile. Takes the snapshot

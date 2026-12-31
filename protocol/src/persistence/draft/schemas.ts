@@ -68,9 +68,7 @@ export type DraftComposerMode = z.infer<typeof draftComposerModeSchema>;
  * tab strip stays in the store (and on the host) until an explicit
  * delete. New-chat and chat-composer writers always send `false` — those
  * surfaces keep today's buffer lifecycle. Default `false` is the open
- * state so a 1.0 head written before this field still decodes as open
- * (the drafts minor is unreleased; this is an in-place dialect edit,
- * not a SQLite column / schema_version bump).
+ * state so a 1.0 head written before this field still decodes as open.
  *
  * Run settings are the STRICT tuple: every key required, explicit nulls.
  * There are no legacy draft rows to accommodate, so `.default(null)` would
@@ -297,9 +295,7 @@ export type DraftComposerPortableV11 = z.infer<
  *
  * Both are OPTIONAL because the label-only row is a REAL shape - an answer
  * drafted before indices existed - and requiring them here would force a
- * writer to manufacture evidence its row never held. The drafts minor is
- * unreleased and still pinned at {1,0}, so this is an in-place dialect edit,
- * not a new minor.
+ * writer to manufacture evidence its row never held.
  */
 export const draftInterviewAnswerSchema = lazySchema(() =>
   z.object({

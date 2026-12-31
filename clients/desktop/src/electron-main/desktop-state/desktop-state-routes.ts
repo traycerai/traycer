@@ -61,7 +61,6 @@ const DRAFT_ROUTES: readonly DesktopStateRoute[] = [
   ),
 ];
 
-/** The keys of the unsent-draft records. */
 export const DRAFT_ROUTE_KEYS: readonly string[] = DRAFT_ROUTES.map(
   (route) => route.key,
 );
@@ -138,10 +137,6 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     "bot-rules-list-hidden",
     null,
   ),
-  device("traycer-gui-app:claim-notices-told", "claim-notices-told", {
-    kind: "seen",
-    cap: SEEN_CAP,
-  }),
   device("traycer-gui-app:task-moves-told", "task-moves-told", {
     kind: "seen",
     cap: SEEN_CAP,

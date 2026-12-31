@@ -340,12 +340,10 @@ describe("Side-by-side task mode", () => {
     expect(screen.getAllByTestId("tab-strip-split")).toHaveLength(2);
     expect(screen.queryByTestId("tab-strip-task-panel")).toBeNull();
 
-    // Group into side-by-side view.
     act(() => {
       groupInSideBySide();
     });
 
-    // Single merged pane with all 3 tabs, no inline sidebar, no split/close-group buttons.
     const mergedGroups = screen.getAllByTestId("tab-group");
     expect(mergedGroups).toHaveLength(1);
     expect(mergedGroups[0].dataset.mergedPane).toBe("true");
@@ -382,7 +380,6 @@ describe("Side-by-side task mode", () => {
     ]);
     expect(canvasWhileGrouped?.activePaneId).toBe("pane-2");
 
-    // Ungroup: original 2-pane split layout and inline sidebar return intact.
     act(() => {
       ungroupTabs();
     });
@@ -408,7 +405,6 @@ describe("Side-by-side task mode", () => {
 
     expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
 
-    // Open via the tab-strip task panel button.
     fireEvent.click(screen.getByTestId("tab-strip-task-panel"));
 
     const drawer = within(surface).getByTestId("mobile-task-panel-drawer");
@@ -428,7 +424,6 @@ describe("Side-by-side task mode", () => {
       within(surface).getByTestId("mobile-task-panel-drawer").dataset.side,
     ).toBe("left");
 
-    // Ungrouping closes the modal drawer and restores the desktop sidebar column.
     act(() => {
       ungroupTabs();
     });
@@ -466,7 +461,6 @@ describe("Side-by-side task mode", () => {
     expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_A);
     expect(screen.getByTestId("mobile-task-panel-drawer")).toBeTruthy();
 
-    // Toggling via app.sidebar.toggle closes it, then opens it again.
     const router = makeKeybindingRouter(EPIC_A, TAB_A);
     act(() => {
       dispatchAction("app.sidebar.toggle", router);

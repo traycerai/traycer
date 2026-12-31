@@ -8,6 +8,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { HostUpdateStatusText } from "@/components/host/host-update-status-text";
 import { Button } from "@/components/ui/button";
 import { traycerInfo } from "@traycer-clients/shared/platform/traycer-info";
 import { getMobileAppPlatform, isMobileApp } from "@/lib/mobile-app";
@@ -38,12 +39,8 @@ import type {
  * THE remedy for a host that refused this client at its compatibility-epoch
  * gate: update THIS app.
  *
- * Every arm below leads somewhere that can actually produce a newer build.
- * That is the whole design constraint, and it is why this is not simply the
- * header's update button in a bigger size: this surface is BLOCKING, so an
- * affordance that quietly renders nothing (which the header button correctly
- * does whenever the updater is idle) would leave a user staring at a dialog
- * that names a problem and offers no way out. There is always a link.
+ * This dialog blocks the app. An idle updater can hide the header
+ * action, but the dialog still needs a usable way to get a newer build.
  *
  * What it deliberately never offers: Update host (the host is the newer leg by
  * construction, so re-installing it cannot help and would suggest the user is
@@ -164,17 +161,19 @@ export function ClientUpdateRequiredAction(props: {
   if (recovery.data?.route === "restart-to-clear-staged") {
     return (
       <>
-        <p
-          className="w-full text-left text-xs text-muted-foreground"
-          data-testid="client-update-required-staged-note"
-        >
-          {recovery.data.stagedVersion === null
-            ? "An update is already downloaded and will install the next time you quit Traycer - but it is still too old for this host. "
-            : `Traycer ${recovery.data.stagedVersion} is already downloaded and will install the next time you quit - but it is still too old for this host. `}
-          Quit and reopen Traycer to let it apply, then this dialog will offer
-          the next step. If you would rather install a newer build by hand, quit
-          Traycer first.
-        </p>
+        <HostUpdateStatusText>
+          <p
+            className="w-full text-left text-xs text-muted-foreground"
+            data-testid="client-update-required-staged-note"
+          >
+            {recovery.data.stagedVersion === null
+              ? "An update is already downloaded and will install the next time you quit Traycer - but it is still too old for this host. "
+              : `Traycer ${recovery.data.stagedVersion} is already downloaded and will install the next time you quit - but it is still too old for this host. `}
+            Quit and reopen Traycer to let it apply, then this dialog will offer
+            the next step. If you would rather install a newer build by hand,
+            quit Traycer first.
+          </p>
+        </HostUpdateStatusText>
         <ReleasesPageButton />
       </>
     );
@@ -312,11 +311,11 @@ function renderCachedUpdateAction(input: {
         </Button>
       );
     } else if (
-      snapshot.status === "ready" &&
+      isInstallOffered(snapshot) &&
       snapshot.installBlockedReason === null
     ) {
       const needsManualInstall = snapshot.installGuidance !== null;
-      return (
+      const button = (
         <Button
           type="button"
           size="sm"
@@ -350,9 +349,30 @@ function renderCachedUpdateAction(input: {
           </span>
         </Button>
       );
+      if (snapshot.status !== "error") return button;
+      // The update notice waits while no computer can serve the window, so the
+      // failed install is explained here.
+      return (
+        <>
+          <HostUpdateStatusText>
+            <p role="alert" className="w-full text-xs text-muted-foreground">
+              {snapshot.errorMessage}
+            </p>
+          </HostUpdateStatusText>
+          {button}
+        </>
+      );
     }
   }
   return null;
+}
+
+/** An install to press: a ready build, or a failed one with manual steps left. */
+function isInstallOffered(snapshot: DesktopAppUpdateSnapshot): boolean {
+  return (
+    snapshot.status === "ready" ||
+    (snapshot.status === "error" && snapshot.installGuidance !== null)
+  );
 }
 
 function BrowserReloadButton(): ReactNode {
@@ -407,20 +427,12 @@ function ReleasesPageButton(): ReactNode {
  * `1.3.0` hotfix branched off a pre-epoch line is newer by every version
  * comparison and still does not clear a floor of 2.
  *
- * `null` IS INSUFFICIENT, and this inverts what this function used to do. Its
- * predecessor read `minimumKnownClientAppVersion === null` as "the host named
- * no minimum, so anything satisfies it" - a reasonable reading of a field the
- * host might decline to fill, and a catastrophic one now that epoch-only policy
- * leaves that field permanently null. Here `null` means something different:
+ * A null candidate epoch cannot establish compatibility. It means
  * the candidate's GENERATION could not be established - an unstamped feed, an
  * unparseable one, or a build reached by electron-updater's deep-validation
  * fallback rather than the one the release gate proved. Offering an
  * unknown-generation build as the remedy for a compatibility rejection restarts
  * the app straight back into the same rejection, so the answer is no.
- *
- * The cost of being wrong is asymmetric and points the same way: a needless
- * trip to the releases page is an inconvenience, an install that changes
- * nothing is a converging-on-nothing loop.
  */
 function updateSatisfiesRequirement(
   latestCompatibilityEpoch: number | null,

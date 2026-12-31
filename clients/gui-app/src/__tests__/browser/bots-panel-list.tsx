@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { useDndMonitor } from "@dnd-kit/core";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { SidebarProvider } from "@/components/ui/sidebar";
@@ -72,6 +73,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
+import {
+  applyChatMigrationChange,
+  EMPTY_CHAT_MIGRATION_SLICE,
+} from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
 /**
  * THE BOTS PANEL, in real Chrome: the real `EpicSidebarColumn` on its Bots
@@ -83,6 +88,11 @@ import { createPageQueryClient } from "./page-query-client";
  * agent-activity store is seeded as a host's state frame leaves it.
  * `window.__botsPanelProbe` sets the task's archive view and which workers
  * have an unread failure.
+ * `?archivedPath=1` makes the existing Release reviewer archived and leaves
+ * its worker path idle so the probe can add and clear a real unread failure.
+ * Add `liveParent=1` to leave only that path under its live bot, or
+ * `promotion=1` with `many=101` to add a child under worker 00. The
+ * `lastRootFocus=1` case keeps only the archived Triage helper path.
  *
  * `?pending=` picks what waits on the person: `none`; `all`, two unread
  * replies, a worker's failure and a bot's approval; or `hidden`, an unread
@@ -104,6 +114,8 @@ interface BotsPanelProbe {
   readonly reveal: (chatId: string) => void;
   /** The chats open as tiles on the task's canvas. */
   readonly openedChatIds: () => ReadonlyArray<string>;
+  readonly dragStarts: () => number;
+  readonly menuStarts: () => number;
   /**
    * The canvas's layout, by its tiles' names: a pane as `[a, b]`, a split as
    * `horizontal([a] [b])`.
@@ -115,6 +127,18 @@ declare global {
   interface Window {
     __botsPanelProbe?: BotsPanelProbe;
   }
+}
+
+let dragStartCount = 0;
+let menuStartCount = 0;
+
+function DragStartProbe(): null {
+  useDndMonitor({
+    onDragStart: () => {
+      dragStartCount += 1;
+    },
+  });
+  return null;
 }
 
 useSettingsStore.getState().setTheme("dark");
@@ -161,9 +185,28 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   }),
 };
 
-const NEEDS_YOU_CHAT = "wp-anchor-check";
-
 const PENDING = new URLSearchParams(window.location.search).get("pending");
+const ARCHIVED_PATH =
+  new URLSearchParams(window.location.search).get("archivedPath") === "1";
+const LIVE_PARENT_ARROW =
+  new URLSearchParams(window.location.search).get("liveParent") === "1";
+const LAST_ROOT_FOCUS =
+  new URLSearchParams(window.location.search).get("lastRootFocus") === "1";
+const NEEDS_YOU_CHAT = "wp-anchor-check";
+const MANY_WORKER_COUNT = Number(
+  new URLSearchParams(window.location.search).get("many") ?? 0,
+);
+const PROMOTION =
+  new URLSearchParams(window.location.search).get("promotion") === "1";
+const LOCKED_WORKER = new URLSearchParams(window.location.search).get(
+  "lockedworker",
+);
+const VIRTUAL_BOUNDARY =
+  new URLSearchParams(window.location.search).get("boundary") === "1";
+const THREAD_CROWD =
+  new URLSearchParams(window.location.search).get("threadcrowd") === "1";
+const SET_ASIDE_WORKER =
+  new URLSearchParams(window.location.search).get("setaside") === "1";
 /** Workers that join an unread archived thread, all unread. */
 const HIDDEN_WORKERS = Array.from(
   { length: PENDING === "hidden" ? 24 : 0 },
@@ -172,7 +215,9 @@ const HIDDEN_WORKERS = Array.from(
 
 /** The workers with an unread failure; the probe changes it. */
 let failedChatIds: ReadonlySet<string> = new Set(
-  PENDING === null || PENDING === "all" ? ["wp-glossary"] : [],
+  !LAST_ROOT_FOCUS && (PENDING === null || PENDING === "all")
+    ? ["wp-glossary"]
+    : [],
 );
 
 /**
@@ -194,7 +239,8 @@ function unreadChatIds(): ReadonlySet<string> {
 
 function indicatorAnswer() {
   const flags = (chatId: string) => ({
-    pendingApproval: chatId === NEEDS_YOU_CHAT,
+    pendingApproval:
+      !ARCHIVED_PATH && !LAST_ROOT_FOCUS && chatId === NEEDS_YOU_CHAT,
     pendingInterview: false,
     pendingFork: false,
     unreadFailure: failedChatIds.has(chatId),
@@ -330,6 +376,7 @@ function chat(input: {
   readonly parentId: string | null;
   readonly age: number;
   readonly archived?: boolean;
+  readonly pendingMove?: boolean;
   /** The harness that runs the chat; none when absent. */
   readonly harness?: "claude" | "codex";
 }) {
@@ -340,6 +387,7 @@ function chat(input: {
     // No owner user: the fixture lists no computers, so an owned row would
     // draw the offline lock of a chat whose computer is away.
     userId: null,
+    pendingMove: input.pendingMove === true,
     chatKind: input.kind,
     threadOf:
       input.kind === "thread" ? (input.parentId ?? undefined) : undefined,
@@ -365,6 +413,8 @@ const BASE_CHATS = [
     kind: "agent",
     parentId: "wp-release-bot",
     age: 2000,
+    archived: ARCHIVED_PATH,
+    pendingMove: LOCKED_WORKER !== null,
   }),
   chat({
     id: "wp-changelog",
@@ -396,7 +446,19 @@ const BASE_CHATS = [
     kind: "agent",
     parentId: "wp-release-bot",
     age: 6000,
+    archived: LIVE_PARENT_ARROW,
   }),
+  ...(ARCHIVED_PATH && !LIVE_PARENT_ARROW
+    ? Array.from({ length: 8 }, (_, index) =>
+        chat({
+          id: `wp-anchor-filler-${String(index)}`,
+          title: `Anchor filler ${String(index)}`,
+          kind: "agent",
+          parentId: "wp-release-bot",
+          age: 5000 - index * 100,
+        }),
+      )
+    : []),
   chat({
     id: "wp-deps",
     harness: "claude",
@@ -404,6 +466,7 @@ const BASE_CHATS = [
     kind: "agent",
     parentId: "wp-release-bot",
     age: 7000,
+    archived: LIVE_PARENT_ARROW,
   }),
   chat({
     id: "wp-thread",
@@ -420,6 +483,17 @@ const BASE_CHATS = [
     parentId: "wp-thread",
     age: 9000,
   }),
+  ...(THREAD_CROWD
+    ? Array.from({ length: 80 }, (_, index) =>
+        chat({
+          id: `wp-crowded-thread-${String(index).padStart(2, "0")}`,
+          title: `Crowded thread ${String(index).padStart(2, "0")}`,
+          kind: "thread",
+          parentId: "wp-release-bot",
+          age: 10_000 + index,
+        }),
+      )
+    : []),
   chat({
     id: "wp-docs-bot",
     title: "Docs writer",
@@ -504,7 +578,7 @@ const BASE_CHATS = [
     kind: "agent",
     parentId: "wp-triage-a",
     age: 400,
-    archived: true,
+    archived: !LAST_ROOT_FOCUS,
   }),
   ...(PENDING === "hidden"
     ? [
@@ -574,7 +648,65 @@ const NESTED_FAMILY_ROWS: ReadonlyArray<HeldChatRecordRow> =
 
 const nestedChats = chatRecordsSlice(NESTED_FAMILY_ROWS, VIEWER_ID, null);
 const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
-  INVENTORY === null ? [...BASE_CHATS, ...Object.values(nestedChats.byId)] : [];
+  INVENTORY === null
+    ? [
+        ...(LAST_ROOT_FOCUS
+          ? BASE_CHATS.filter((row) =>
+              ["wp-triage-bot", "wp-triage-a", "wp-triage-b"].includes(row.id),
+            )
+          : BASE_CHATS),
+        ...Object.values(nestedChats.byId),
+        ...(MANY_WORKER_COUNT > 0
+          ? [
+              chat({
+                id: "wp-many-bot",
+                title: "Many workers",
+                kind: "bot",
+                parentId: null,
+                age: 20_000,
+              }),
+              ...Array.from({ length: MANY_WORKER_COUNT }, (_, index) =>
+                chat({
+                  id: `wp-many-worker-${String(index).padStart(2, "0")}`,
+                  title: `Many worker ${String(index).padStart(2, "0")}`,
+                  kind: "agent",
+                  parentId: "wp-many-bot",
+                  age: 30_000 + index,
+                  pendingMove:
+                    LOCKED_WORKER === "all" ||
+                    (LOCKED_WORKER !== null && index === 50),
+                }),
+              ),
+              ...(MANY_WORKER_COUNT === 101 && PROMOTION
+                ? [
+                    chat({
+                      id: "wp-many-worker-00-child",
+                      title: "Many worker zero child",
+                      kind: "agent",
+                      parentId: "wp-many-worker-00",
+                      age: 40_000,
+                    }),
+                  ]
+                : []),
+              ...(MANY_WORKER_COUNT === 101 &&
+              LOCKED_WORKER !== "first" &&
+              LOCKED_WORKER !== "all"
+                ? [
+                    chat({
+                      id: "wp-many-worker-child",
+                      title: "Nested helper worker",
+                      kind: "agent",
+                      parentId: VIRTUAL_BOUNDARY
+                        ? "wp-many-worker-51"
+                        : "wp-many-worker-50",
+                      age: 40_000,
+                    }),
+                  ]
+                : []),
+            ]
+          : []),
+      ]
+    : [];
 const CHATS_SLICE: ChatsSlice = {
   allIds: CHATS.map((chat) => chat.id),
   byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
@@ -585,12 +717,11 @@ const ARTIFACTS_SLICE: ArtifactsSlice = {
 };
 const TREE = projectTreeSlice(ARTIFACTS_SLICE, CHATS_SLICE);
 
-const WORKING = new Set([
-  "wp-changelog",
-  "wp-deps",
-  "wp-api-ref",
-  "wp-screens",
-]);
+const workingChatIds = LAST_ROOT_FOCUS
+  ? []
+  : ["wp-deps", "wp-api-ref", "wp-screens"];
+if (!LAST_ROOT_FOCUS && !ARCHIVED_PATH) workingChatIds.push("wp-changelog");
+const WORKING = new Set(workingChatIds);
 
 useAgentActivityStore.setState((state) => {
   const next = new Map(state.byHost);
@@ -606,13 +737,57 @@ useAgentActivityStore.setState((state) => {
 });
 
 SESSION.store.setState({
-  chatRecordListAuthoritative: INVENTORY === null || INVENTORY === "empty",
+  chatRecordListAuthoritative:
+    new URLSearchParams(window.location.search).get("pendingDiscovery") !==
+      "1" &&
+    (INVENTORY === null || INVENTORY === "empty"),
   chatRecordListFailed: INVENTORY === "failed",
   snapshotLoaded: true,
   tree: TREE,
   artifacts: ARTIFACTS_SLICE,
   chats: CHATS_SLICE,
 });
+const SET_ASIDE_CHAT_IDS = [
+  ...(SET_ASIDE_WORKER ? ["wp-reviewer"] : []),
+  // Rows with nothing to focus, between the first worker and the arrow.
+  ...(VIRTUAL_BOUNDARY
+    ? CHATS.map((row) => row.id).filter(
+        (id) => /^wp-many-worker-\d+$/.test(id) && id !== "wp-many-worker-100",
+      )
+    : []),
+];
+if (SET_ASIDE_CHAT_IDS.length > 0) {
+  const snapshot = applyChatMigrationChange(EMPTY_CHAT_MIGRATION_SLICE, {
+    kind: "snapshot",
+    generation: "bots-panel-migration",
+  });
+  SESSION.store.setState({
+    chatMigration: applyChatMigrationChange(snapshot, {
+      kind: "result",
+      frame: {
+        generation: "bots-panel-migration",
+        seq: 1,
+        runId: 1,
+        quiet: false,
+        outcome: "done",
+        reason: null,
+        kindlessAreUpdating: false,
+        chatCreateReadiness: "ready",
+        uncheckedChatIds: [],
+        setAsideChatIds: SET_ASIDE_CHAT_IDS.map((chatId) => ({
+          ownerUserId: VIEWER_ID,
+          chatId,
+        })),
+        counts: {
+          labelled: 1,
+          unchecked: 0,
+          setAside: SET_ASIDE_CHAT_IDS.length,
+          waiting: 0,
+        },
+      },
+    }),
+  });
+}
 
 if (new URLSearchParams(window.location.search).has("handoff")) {
   registerInitialChatHandoff({
@@ -636,7 +811,10 @@ if (new URLSearchParams(window.location.search).has("handoff")) {
   });
 }
 
-if (PENDING === "all")
+if (PENDING === "all") {
+  const approvalChat =
+    new URLSearchParams(window.location.search).get("approval") ??
+    "wp-release-bot";
   useHostNotificationsStore.getState().applySnapshot({
     attention: { entries: [], nextCursor: null },
     recent: {
@@ -651,12 +829,12 @@ if (PENDING === "all")
           outcome: null,
           resolvedAt: null,
           epicId: EPIC_ID,
-          chatId: "wp-release-bot",
+          chatId: approvalChat,
           payload: {
             kind: "approval",
             epicId: EPIC_ID,
-            chatId: "wp-release-bot",
-            chatTitle: "Release helper",
+            chatId: approvalChat,
+            chatTitle: chatRow(CHATS_SLICE.byId, approvalChat)?.title ?? "",
             taskTitle: "Task",
             approvalId: "bots-panel-approval",
           },
@@ -666,6 +844,7 @@ if (PENDING === "all")
     },
     summary: { unreadCount: 1, attentionCount: 0 },
   });
+}
 
 // One open browser, so the Browsers panel has something to search: the header's
 // search button waits for a row.
@@ -748,6 +927,22 @@ export function Column(): ReactNode {
     return canvas === undefined ? null : (collectPanes(canvas.root)[0] ?? null);
   });
   useEffect(() => {
+    dragStartCount = 0;
+    menuStartCount = 0;
+    const menuObserver = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (!(node instanceof HTMLElement)) continue;
+          if (
+            node.matches('[role="menu"]') ||
+            node.querySelector('[role="menu"]')
+          ) {
+            menuStartCount += 1;
+          }
+        }
+      }
+    });
+    menuObserver.observe(document.body, { childList: true, subtree: true });
     window.__botsPanelProbe = {
       ready: true,
       archive: (view) => {
@@ -769,6 +964,8 @@ export function Column(): ReactNode {
           published: false,
         });
       },
+      dragStarts: () => dragStartCount,
+      menuStarts: () => menuStartCount,
       openedChatIds: () =>
         Object.values(
           useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
@@ -787,6 +984,7 @@ export function Column(): ReactNode {
       },
     };
     return () => {
+      menuObserver.disconnect();
       window.__botsPanelProbe = undefined;
     };
   }, []);
@@ -794,6 +992,7 @@ export function Column(): ReactNode {
     return (
       <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
         <RootDndProvider>
+          <DragStartProbe />
           <div
             data-testid="task-panel-column"
             data-mobile-shell-touch-scope=""
@@ -821,6 +1020,7 @@ export function Column(): ReactNode {
   return (
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
+        <DragStartProbe />
         <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
         <main data-testid="bots-panel-main" className="relative min-w-0 flex-1">
           {DEPTH ? (

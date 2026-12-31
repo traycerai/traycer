@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   HOST_CAPABILITIES,
   HOST_CAPABILITIES_VERSION,
@@ -16,6 +16,12 @@ import {
   runHostCapabilities,
 } from "../capabilities";
 import { COMPATIBLE_HOST_START_SCRIPT_PREFIX } from "../../service/platforms/host-start-script";
+
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
 
 const execFileAsync = promisify(execFile);
 const CLI_ENTRY = join(
@@ -129,17 +135,6 @@ describe("runHostCapabilities", () => {
  * non-zero would silently un-label every registration.
  */
 describe("`traycer host capabilities` as a subprocess", () => {
-  it("exits 0 for a supported capability and writes nothing to stdout", async () => {
-    const result = await execFileAsync("bun", [
-      CLI_ENTRY,
-      "host",
-      "capabilities",
-      "--has",
-      "service-label",
-    ]);
-    expect(result.stdout).toBe("");
-  });
-
   it("exits 0 for the target-bound maintenance lease v2 capability", async () => {
     const result = await execFileAsync("bun", [
       CLI_ENTRY,

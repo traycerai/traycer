@@ -1,14 +1,19 @@
+import { useSettingsVisit } from "@/stores/settings/settings-scope-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 // Import this fixture first so Vitest registers the host boundary mocks
 // before loading the Settings shell and its stores. The real scope hooks,
 // open intent and persistence bridge follow the window's computer through
 // SettingsModalContent. Only the host list inputs and clients are fixtures.
 // Each computer answers its own status and binding while Settings is open.
 
-vi.mock("@/lib/analytics", async () =>
-  (
+vi.mock("@/lib/analytics", async () => ({
+  AnalyticsEvent: { SettingsOpened: "SettingsOpened" },
+  ...(
     await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks")
   ).analyticsModule(),
-);
+}));
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
   async (importOriginal) =>
@@ -19,15 +24,6 @@ vi.mock(
         typeof import("@/components/settings/environment/use-hosts-running-configuration")
       >(),
     ),
-);
-vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) =>
-  (
-    await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks")
-  ).cloudChatQueriesModule(
-    await importOriginal<
-      typeof import("@/hooks/chats/use-cloud-chat-queries")
-    >(),
-  ),
 );
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
@@ -99,10 +95,12 @@ import {
   mountWindowHost,
   type Deferred,
   OTHER_HOST_ID,
+  OTHER_HOST_NAME,
   OTHER_TEAM_ID,
   PERSONAL_ENV,
   PERSONAL_ENVIRONMENT,
   personalStatusHandler,
+  AWAY_HOST_ID,
   recordNameOf,
   recordRegionManifests,
   resetAwayFixture,
@@ -124,8 +122,16 @@ import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dial
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
-import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import type { ProviderDestination } from "@/stores/settings/settings-host-scope-store";
+import {
+  getSystemTabModalApi,
+  setSystemModalsAvailable,
+} from "@/stores/tabs/system-tab-modal-bridge";
 import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
+import {
+  mountSignedInTeamPage,
+  type TeamPageHarness,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { MovedComputerShell } from "./hosts-moved-computer-shell";
 import { installListLayout } from "./hosts-list-layout";
 
@@ -155,20 +161,35 @@ const ON_TEAM_T: MacPlace = {
 export const machine: {
   place: MacPlace;
   /** Status and binding wait here during a restart. Cloud lists still answer. */
+  delaySource: boolean;
   restart: Deferred | null;
+  arrivalList: { readonly started: Deferred; readonly answer: Deferred } | null;
   failStatus: () => boolean;
   failPersonalHostList: () => boolean;
 } = {
   place: ON_TEAM_T,
+  delaySource: false,
   restart: null,
+  arrivalList: null,
   failStatus: () => false,
   failPersonalHostList: () => false,
 };
+
+export function refuseInitialStatusReads(): void {
+  // Bound the outage so repeatedly mounting a live preview fails the Retry
+  // assertion instead of exhausting the worker.
+  let failures = 0;
+  machine.failStatus = () => ++failures <= 2;
+}
 
 let restoreListLayout: (() => void) | null = null;
 
 beforeEach(() => {
   restoreListLayout = installListLayout();
+  useAuthStore.setState({
+    contextMetadata: { userId: "user-me", username: "user-me" },
+  });
+  useSettingsSectionStore.getState().setSection("host");
   setSystemModalsAvailable(true);
 });
 
@@ -190,7 +211,10 @@ afterEach(() => {
   members.clear();
   machine.place = ON_TEAM_T;
   machine.restart?.resolve();
+  machine.delaySource = false;
   machine.restart = null;
+  machine.arrivalList?.answer.resolve();
+  machine.arrivalList = null;
   machine.failStatus = () => false;
   machine.failPersonalHostList = () => false;
 });
@@ -253,23 +277,36 @@ const MAC_PLACE_READS = [
   "environment.host.read",
 ] as const;
 
-type ReviewRoute = "personal_to_team" | "team_to_team" | "team_to_personal";
+type ReviewRoute =
+  | "personal_to_local"
+  | "team_to_local"
+  | "personal_to_team"
+  | "team_to_team"
+  | "team_to_personal";
 
 /**
  * The account's computers (the Mac, which serves the app, and D) and its
  * configurations: Team T runs the Mac, Team U and Personal run D.
  */
-export function mountShell(generation: (() => number) | undefined): {
-  readonly reviewMove: (route: ReviewRoute) => void;
+export function mountShell(
+  input:
+    | (() => number)
+    | { readonly providers: Parameters<typeof mountWindowHost>[0] }
+    | undefined,
+): {
+  readonly reviewMove: (route: ReviewRoute, keepVariable: boolean) => void;
   readonly holdReturningBinding: () => {
     requested: () => boolean;
     release: () => void;
   };
   readonly refresh: () => Promise<void>;
+  readonly readPlacement: () => Promise<void>;
   readonly installVerdict: (read: (url: URL) => unknown) => void;
   readonly retryVerdict: () => Promise<void>;
   readonly holdBinding: () => Deferred;
   readonly freshCache: () => void;
+  readonly harness: TeamPageHarness;
+  readonly tabTree: () => ReactNode;
   readonly tree: () => ReactNode;
 } {
   recordRegionManifests();
@@ -286,6 +323,14 @@ export function mountShell(generation: (() => number) | undefined): {
         "environment.setup.retry",
       ].map((method) => [method, { major: 1, minor: 3 }]),
     ),
+    ...(typeof input === "object"
+      ? {
+          "providers.list": { major: 10, minor: 20 },
+          "providers.startLogin": { major: 1, minor: 5 },
+          "providers.awaitLogin": { major: 2, minor: 5 },
+          "providers.cancelLogin": { major: 1, minor: 0 },
+        }
+      : {}),
     "host.effectiveSettings.read": { major: 1, minor: 0 },
     "environment.move.execute": { major: 1, minor: 0 },
     // The progress dialog needs the sharing generation added in 1.4.
@@ -316,18 +361,28 @@ export function mountShell(generation: (() => number) | undefined): {
   let returningBinding: Deferred | null = null;
   let returningReads = 0;
   let review: ReviewRoute = "personal_to_team";
+  let personalOverrideMove = false;
+  let personalOverrideCommitted = false;
   let stale = false;
+  const fromPersonal = () =>
+    review === "personal_to_team" || review === "personal_to_local";
   const snapshot = () =>
     makeEffectiveSnapshot({
       hostId: WINDOW_HOST_ID,
       hostOs: "macos",
-      bindingKind: review === "personal_to_team" ? "personal" : "team",
-      environmentId: review === "personal_to_team" ? PERSONAL_ENV : TEAM_ID,
-      teamId: review === "personal_to_team" ? null : TEST_TEAM_A_ID,
+      bindingKind: fromPersonal() ? "personal" : "team",
+      environmentId: fromPersonal() ? PERSONAL_ENV : TEAM_ID,
+      teamId: fromPersonal() ? null : TEST_TEAM_A_ID,
       detectedPathVersions: {},
       declarative: { variables: { SOURCE: stale ? "first" : "current" } },
     });
-  const harness = mountWindowHost({
+  const mount =
+    typeof input === "object"
+      ? (handlers: Parameters<typeof mountWindowHost>[0]) =>
+          mountSignedInTeamPage({ kind: "host" }, handlers)
+      : mountWindowHost;
+  const harness = mount({
+    ...(typeof input === "object" ? input.providers : {}),
     "host.effectiveSettings.read": snapshot,
     "environment.move.execute": () => {
       if (stale) {
@@ -337,8 +392,25 @@ export function mountShell(generation: (() => number) | undefined): {
       // The host restarts at the commit. Its directory and the account's
       // old lists can remain visible through the refresh that follows.
       machine.restart = deferred();
+      if (review === "personal_to_local" || review === "team_to_local") {
+        return {
+          outcome: "conflict",
+          reason: "owed",
+          newEnvironmentId: null,
+          newSharingGeneration: 3,
+        };
+      }
       if (review === "team_to_personal") {
         members.set(PERSONAL_ENV, [WINDOW_HOST_ID, OTHER_HOST_ID]);
+        if (personalOverrideMove) {
+          personalOverrideCommitted = true;
+          return {
+            outcome: "completed",
+            newEnvironmentId: PERSONAL_ENV,
+            newSharingGeneration: 3,
+            profileResults: [],
+          };
+        }
         return {
           outcome: "conflict",
           reason: "owed",
@@ -360,7 +432,7 @@ export function mountShell(generation: (() => number) | undefined): {
       if (machine.failStatus()) {
         throw new Error("status read refused");
       }
-      return macStatus(generation?.() ?? null);
+      return macStatus(typeof input === "function" ? input() : null);
     },
     "environment.host.read": async () => {
       const later = returningBinding;
@@ -372,12 +444,22 @@ export function mountShell(generation: (() => number) | undefined): {
     "environment.list": () => ({
       environments: [
         PERSONAL_ENVIRONMENT,
-        teamRow(TEAM_ID, "Team T"),
+        ...(members.has(TEAM_ID) ? [teamRow(TEAM_ID, "Team T")] : []),
         teamRow(OTHER_TEAM_ID, "Team U"),
         teamRow("env-team-v", "Team V"),
       ],
     }),
-    "environment.host.list": (params) => {
+    "environment.host.list": async (params) => {
+      if (
+        machine.delaySource &&
+        params.environmentId === PERSONAL_ENV &&
+        machine.restart
+      )
+        await machine.restart.promise;
+      if (params.environmentId === OTHER_TEAM_ID && machine.arrivalList) {
+        machine.arrivalList.started.resolve();
+        await machine.arrivalList.answer.promise;
+      }
       if (
         params.environmentId === PERSONAL_ENV &&
         machine.failPersonalHostList()
@@ -393,6 +475,31 @@ export function mountShell(generation: (() => number) | undefined): {
       };
     },
   });
+  harness.cloudResponses.set(
+    `GET /api/v3/environments/${PERSONAL_ENV}/host-overrides`,
+    () => jsonEnvironmentAnswer({ overrides: [] }),
+  );
+  harness.cloudResponses.set(
+    `GET /api/v3/environments/${PERSONAL_ENV}/host-overrides/summary`,
+    () =>
+      jsonEnvironmentAnswer({
+        hosts: personalOverrideCommitted
+          ? [
+              {
+                hostId: WINDOW_HOST_ID,
+                overrideRevision: "2",
+                entries: [
+                  { kind: "variable", key: "SOURCE", effectiveEnvOs: "any" },
+                ],
+              },
+            ]
+          : [],
+      }),
+  );
+  harness.cloudResponses.set(
+    `GET /api/v3/environments/${PERSONAL_ENV}/items`,
+    () => jsonEnvironmentAnswer({ items: [] }),
+  );
   return {
     retryVerdict: () =>
       harness.queryClient.refetchQueries({
@@ -401,11 +508,14 @@ export function mountShell(generation: (() => number) | undefined): {
     holdReturningBinding: () => {
       const hold = deferred();
       returningBinding = hold;
+      returningReads = 0;
       onTestFinished(hold.resolve);
       return { requested: () => returningReads > 0, release: hold.resolve };
     },
-    reviewMove: (route) => {
+    reviewMove: (route, keepVariable) => {
       review = route;
+      personalOverrideMove = keepVariable;
+      personalOverrideCommitted = false;
       // The owner and membership can change before the host returns its
       // next binding. Keep that cached source through the keyed page remount.
       harness.queryClient.setDefaultOptions({
@@ -428,7 +538,8 @@ export function mountShell(generation: (() => number) | undefined): {
             sharingGeneration: null,
             environmentId: null,
             owner:
-              machine.restart !== null && route !== "team_to_personal"
+              machine.restart !== null &&
+              (route === "personal_to_team" || route === "team_to_team")
                 ? { kind: "team", id: TEST_TEAM_B_ID, name: "Team U" }
                 : { kind: "user", id: "user-me" },
           },
@@ -444,6 +555,30 @@ export function mountShell(generation: (() => number) | undefined): {
             path.endsWith("/move-acceptances")
           ) {
             const source = snapshot();
+            const toLocal =
+              route === "personal_to_local" || route === "team_to_local";
+            const destination = () =>
+              route === "team_to_personal"
+                ? makeCloudSnapshot({
+                    environmentId: PERSONAL_ENV,
+                    hostCount: personalOverrideMove ? 1 : 0,
+                    items: personalOverrideMove
+                      ? [
+                          {
+                            kind: "variable",
+                            key: "SOURCE",
+                            os: "any",
+                            value: { value: "different" },
+                          },
+                        ]
+                      : [],
+                  })
+                : makeCloudSnapshot({
+                    kind: "team",
+                    teamId: TEST_TEAM_B_ID,
+                    environmentId: OTHER_TEAM_ID,
+                    label: "Team U",
+                  });
             const { response } = buildServerMovePlanResponse({
               planIndex: 1,
               hostId: WINDOW_HOST_ID,
@@ -451,21 +586,12 @@ export function mountShell(generation: (() => number) | undefined): {
               sourceHostOs: "macos",
               direction: route,
               sourceEnvironmentId: source.environmentId,
-              sourceEnvironmentLabel:
-                route === "personal_to_team" ? "Personal" : "Team T",
+              sourceEnvironmentLabel: fromPersonal() ? "Personal" : "Team T",
               sourceTeamId: source.teamId ?? null,
               sourceSnapshot: source,
               skills: { before: [], after: [] },
               storedSourceTeamSnapshot: null,
-              destSnapshot:
-                route === "team_to_personal"
-                  ? makeCloudSnapshot({ environmentId: PERSONAL_ENV })
-                  : makeCloudSnapshot({
-                      kind: "team",
-                      teamId: TEST_TEAM_B_ID,
-                      environmentId: OTHER_TEAM_ID,
-                      label: "Team U",
-                    }),
+              destSnapshot: toLocal ? null : destination(),
               isThisHost: true,
               sourceOnline: true,
             });
@@ -527,6 +653,19 @@ export function mountShell(generation: (() => number) | undefined): {
       });
       return old;
     },
+    readPlacement: () =>
+      act(async () => {
+        await harness.queryClient.refetchQueries({
+          predicate: (query) =>
+            MAC_PLACE_READS.some((method) =>
+              hostQueryKeys.matchesMethodOnAnyHost(query.queryKey, method),
+            ) ||
+            hostQueryKeys.matchesMethodOnAnyHost(
+              query.queryKey,
+              "environment.host.list",
+            ),
+        });
+      }),
     // The confirm's refresh, which runs before the follow, as
     // `useRefreshAfterMove` asks it: the Mac's status and binding (which
     // answer only once the Mac is back), and the host lists, which answer now.
@@ -549,6 +688,14 @@ export function mountShell(generation: (() => number) | undefined): {
     freshCache: () => {
       harness.queryClient.clear();
     },
+    harness,
+    tabTree: () =>
+      createElement(MovedComputerShell, {
+        harness,
+        tab: true,
+        probePersonal: false,
+        children: null,
+      }),
     tree: () =>
       createElement(MovedComputerShell, {
         harness,
@@ -620,4 +767,112 @@ export function reload(tree: () => ReactNode, freshCache: () => void): void {
   resetSettingsOpenIntentForTests();
   useHostsPageStore.getState().reset();
   render(tree());
+}
+
+export const SAVED_MAC = { hostId: WINDOW_HOST_ID, name: MAC_NAME };
+export const SAVED_OTHER = { hostId: OTHER_HOST_ID, name: OTHER_HOST_NAME };
+
+export function renderSavedPersonal(
+  saved: { readonly hostId: string; readonly name: string } | null,
+  computers: readonly string[],
+  holdStatus: boolean,
+): () => Promise<void> {
+  const { tree, refresh } = mountShell(undefined);
+  savePersonalChoice(saved, computers, holdStatus);
+  render(tree());
+  return refresh;
+}
+
+export function savePersonalChoice(
+  saved: { readonly hostId: string; readonly name: string } | null,
+  computers: readonly string[],
+  holdStatus: boolean,
+): void {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-me", username: "user-me" },
+  });
+  machine.restart = holdStatus ? deferred() : null;
+  setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+  world.registry = world.registry.map((item) =>
+    item.hostId === WINDOW_HOST_ID ? { ...item, displayName: MAC_NAME } : item,
+  );
+  members.set(TEAM_ID, []);
+  members.set(PERSONAL_ENV, computers);
+  window.localStorage.setItem(
+    recordNameOf(browserTabId()),
+    JSON.stringify({
+      state: {
+        pick: { kind: "personal" },
+        host: saved === null ? null : { environment: "personal", ...saved },
+      },
+      version: 1,
+    }),
+  );
+}
+
+export function preparePersonalHosts(): void {
+  useAuthStore.setState({ status: "signed-in" });
+  setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+  members.set(TEAM_ID, []);
+  members.set(PERSONAL_ENV, [WINDOW_HOST_ID, OTHER_HOST_ID, AWAY_HOST_ID]);
+  machine.place = { kind: "personal" };
+  window.localStorage.setItem(
+    recordNameOf(browserTabId()),
+    JSON.stringify({
+      state: { pick: { kind: "personal" }, host: null },
+      version: 1,
+    }),
+  );
+}
+
+export function openProviderLink(
+  hostId: string | null,
+  provider: ProviderDestination,
+): void {
+  const api = getSystemTabModalApi();
+  if (!api) throw new Error("Settings has no opener");
+  act(() =>
+    api.openSettings({
+      section: "providers",
+      hostId,
+      provider,
+      tab: null,
+      draft: null,
+      resetToGeneral: false,
+    }),
+  );
+}
+
+export function PersistentVisit(props: {
+  readonly surface: "modal" | "tab" | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  useSettingsVisit(props.surface);
+  return props.children;
+}
+
+export async function expectRestarting() {
+  await waitFor(() =>
+    expect(
+      useSettingsEnvironmentPickStore.getState().pendingMoves,
+    ).toMatchObject([
+      {
+        committed: true,
+        executing: false,
+        move: { hostId: WINDOW_HOST_ID, commitGeneration: 3 },
+      },
+    ]),
+  );
+  expect(screen.getByTestId("move-progress-dialog")).toBeTruthy();
+  expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+}
+
+export async function finishRestart() {
+  const restart = machine.restart;
+  if (restart === null) throw new Error("Expected a restart");
+  await act(async () => {
+    restart.resolve();
+    await restart.promise;
+  });
 }

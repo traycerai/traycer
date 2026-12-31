@@ -1,3 +1,4 @@
+import { publishedRowOwners } from "./drawn-screen";
 import type { ActivityItem } from "@/components/courier/outside-activity";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -65,11 +66,8 @@ const NO_PART_CUTS: readonly string[] = [];
  * `ChatMessage` would have to lie about `content`, `segments` and `createdAt`,
  * and every consumer that reads those would silently get the lie. Worse, the
  * renderer's row comparators are keyed on `ChatMessage` fields: a row that went
- * from "empty content" to "real content" without changing any compared field
- * would keep its stale rendering, which is the `CHAT_MESSAGE_FIELD_UNCHANGED`
- * freeze-stale-row class this feature has already been bitten by. A distinct
- * `kind` sidesteps the whole class - a hydration transition changes the row's
- * `kind`, which nothing can compare its way past.
+ * from empty to real content without changing a compared field would stay
+ * stale. Replacing a placeholder with a hydrated row changes its kind.
  *
  * ## Placement comes from the SPANS, not from the skeleton
  *
@@ -117,18 +115,9 @@ const NO_PART_CUTS: readonly string[] = [];
  * renderer inferred them from a sibling row's records, so their bodies are this
  * client's guesses at ordinals the host declined to serve.
  *
- * The one case where the skeleton is overruled: a LIVE split turn the skeleton
- * still knows only in its unsplit shape. A same-turn steer renames every slice
- * of its turn (`assistant:<key>` becomes `assistant:<key>:part:<n>`) and nests
- * the steered user row between two of them, and the client can learn that from
- * a live record before the index naming the new shape arrives. Seating the
- * rows one by one against that skeleton puts the steered user at its old
- * top-level ordinal while the slices - ids the skeleton has never heard of -
- * fall to the tail, and the interjection draws ABOVE the turn it interrupted.
- * So the turn's rows are held together at the unsplit turn's former position,
- * in rendered order, and the ordinals the stale skeleton assigned them are
- * suppressed ({@link preSplitSkeletonTurnRows}). Narrow by construction: only
- * a turn whose slices a live record backs, which is the streaming turn.
+ * When a live-backed turn splits before the index catches up, keep its
+ * slices and steers together at the unsplit row's old ordinal. See
+ * {@link preSplitSkeletonTurnRows} for the stale ordinals to suppress.
  *
  * ## A hydrated row the renderer withheld is OMITTED, not placeholder'd
  *
@@ -346,10 +335,7 @@ function spanBackedRowIds(
 }
 
 /**
- * Which tier a backing channel may serve. The two tiers ask ONE question -
- * "is this rendered model backed by something you hold?" - and previously
- * answered it through two hand-written lookups held in step by doc
- * convention. The registry below is that convention made structural.
+ * Which tier a channel can supply with evidence for a rendered model.
  */
 type BackingTier = "live" | "stale";
 
@@ -387,11 +373,9 @@ interface BackingTierSources {
  * the channel, not the tier: the active-or-pending shortcut is live-only BY
  * CONSTRUCTION (a model the renderer marks Pending, Streaming, or an active
  * assistant turn carrying a non-null `runState` is live whatever the record
- * plumbing says - and precisely because it says
- * nothing about records, it can never place a row in the stale tier, which
- * drives SUPPRESSION; handing it there is the over-suppression defect this
- * pass has been bitten by twice). A channel added without a tier declaration
- * does not exist, which is the point.
+ * plumbing says. Because it says nothing about records, it must never place a
+ * row in the stale tier: that tier suppresses rows, so it could hide an active
+ * one).
  */
 interface BackingChannel {
   readonly servesTiers: readonly BackingTier[];
@@ -530,9 +514,6 @@ function projectedRowsFor(
 /**
  * The steer rows the projection draws for a given set of turns.
  *
- * The two tiers ask one question of one projection and differ only in the turn
- * set, so they share this rather than each carrying a copy of the filter.
- *
  * No turns, no fold: the filter could not match anything, so the answer is
  * empty without projecting. Worth stating because the caller cannot always tell
  * - {@link transientLiveSteerRowIds} builds a set that is empty whenever no
@@ -555,10 +536,6 @@ function steerRowIdsForTurnKeys(
 
 /**
  * Steer rows projected from a turn ONLY the stale tier holds.
- *
- * The stale-tier counterpart of {@link transientLiveSteerRowIds}: same
- * projection and same filter, reached through {@link steerRowIdsForTurnKeys},
- * with only the turn set differing. Keep the two in step.
  */
 function staleOnlySteerRowIds(window: TranscriptWindow): ReadonlySet<string> {
   const turnKeys = new Set<string>();
@@ -674,10 +651,8 @@ function isActiveOrPendingRow(model: ChatMessageModel): boolean {
  * {@link appendUnplacedRenderedRows} asks it to decide whether a model the
  * STALE tier also backs is nonetheless the newest thing the client holds, and
  * {@link seatLiveRecords} asks it to decide which models seat at the ordinals
- * the index has started naming. A narrower answer in any of them hides an
- * active row behind a placeholder until replacement hydration arrives, which
- * is the failure the stale tier exists to prevent - and consuming a channel
- * SUBSET was exactly how `seatLiveRecords` lost setup cards and steer splits.
+ * the index has started naming. A narrower test in any pass can hide an
+ * active row behind a placeholder until replacement hydration arrives.
  *
  * The channels are the live rows of {@link BACKING_CHANNELS}, in that order.
  */
@@ -739,7 +714,7 @@ const placeholderRowsByScope = new WeakMap<
 function placeholderRowsFor(
   window: TranscriptWindow,
   isDrawn: (rowId: string) => boolean,
-): (ordinal: number) => TranscriptListRow {
+): (ordinal: number) => Placeholder {
   const scope = window.screenScope ?? window.skeleton;
   const current = !isSupersededSkeleton(window.skeleton);
   const rows = placeholderRowsByScope.get(scope) ?? [];
@@ -1020,10 +995,6 @@ function seatStaleRows(input: StaleRowSeats): void {
       let ordinal =
         input.skeletonOrdinals.get(effectiveRowId) ??
         input.skeletonOrdinals.get(rowId);
-      // Whether the REPLACEMENT index still names this id, which is the only
-      // evidence here that it is a current row id and not a pre-rebase one.
-      // Read below, where a missing model has to be told apart from a
-      // renamed row.
       const namedByIndex = ordinal !== undefined;
       if (ordinal === undefined) {
         const oldOrdinal = span.fromOrdinal + offset;
@@ -1554,9 +1525,6 @@ export function heldOrdinalLookup(
 /**
  * Seat the live records the index has started naming, in place.
  *
- * Extracted rather than inlined only because the merge below is already at the
- * lint's complexity ceiling; the reasoning for it lives at the call site.
- *
  * Consumes {@link liveBackingLookup}'s FULL channel set, not an id subset.
  * The two-channel version of this pass (row ids + persistent ids) left a
  * skeleton-named setup card, steer split, or active working / Pending model behind
@@ -1566,9 +1534,7 @@ export function heldOrdinalLookup(
  * which ordinal it seats at stays this pass's own judgement (the skeleton
  * gate below).
  *
- * Writes into `modelByOrdinal` and `placedRowIds` - the same two structures the
- * span pass fills - so everything downstream reads one answer per ordinal
- * regardless of which pass produced it.
+ * Share occupancy with the span pass so each ordinal has one answer.
  */
 function seatLiveRecords(input: {
   readonly window: TranscriptWindow;
@@ -1599,8 +1565,6 @@ function seatLiveRecords(input: {
 }
 
 /**
- * The invalidated-window merge, extracted for the complexity ceiling.
- *
  * The index identities are void, but the frame that voided them still
  * authoritatively announced how many rows exist in the replacement space.
  * Keep the virtualized list mounted with a placeholder per ordinal so a known
@@ -1734,6 +1698,7 @@ function invalidatedTranscriptListRows(
  * and pending rows, in display order.
  */
 export function transcriptListRows(input: {
+  readonly gaps?: PublishedGaps | null;
   readonly window: TranscriptWindow | null;
   readonly rendered: readonly ChatMessageModel[];
   /**
@@ -1757,16 +1722,16 @@ export function transcriptListRows(input: {
   readonly oldHistory: OldHistoryFold | null;
 }): readonly TranscriptListRow[] {
   const { window, rendered, splitLongTurns, oldHistory } = input;
-  return foldOldHistory(
-    unfoldedTranscriptListRows(
-      window,
-      rendered,
-      input.projected ?? rendered,
-      splitLongTurns,
-    ),
-    oldHistory,
-    window,
-  );
+  const gaps = input.gaps ?? publishedRowGaps(window, null);
+  const rows = gaps
+    ? publishedTranscriptRows(gaps, rendered, splitLongTurns)
+    : unfoldedTranscriptListRows(
+        window,
+        rendered,
+        input.projected ?? rendered,
+        splitLongTurns,
+      );
+  return foldOldHistory(rows, oldHistory, window);
 }
 
 /** {@link transcriptListRows}' `oldHistory`. */
@@ -1864,6 +1829,254 @@ function foldedTurnKey(
   const turn = assistantRowTurnKey("rowId" in row ? row.rowId : row.id);
   foldedTurnKeys.set(row, turn);
   return turn;
+}
+
+// A tile remembers only the IDs which already take space: its opening
+// history, published rows (even if evicted later), and explicit denials.
+// Keep the last complete index unchanged while its replacement arrives.
+// Two IDs can temporarily share an ordinal when a chunk splits a swap.
+export interface PublishedGaps {
+  readonly rowCount: number;
+  readonly scope: object | undefined;
+  readonly seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"];
+  readonly skeleton: TranscriptWindow["skeleton"];
+  readonly unavailableRowOrdinals: TranscriptWindow["unavailableRowOrdinals"];
+  readonly unavailableRowIds: TranscriptWindow["unavailableRowIds"];
+  readonly before: ReadonlyMap<string | null, readonly Placeholder[]>;
+  readonly waiting: ReadonlySet<number>;
+  readonly history: ReadonlyMap<string, number>;
+  /** A null entry suppresses a retired slice still in the carried index. */
+  readonly working: ReadonlyMap<string, number | null> | null;
+  readonly stream: TranscriptWindow["screenStream"];
+  readonly epoch: number;
+  readonly openingCount: number;
+}
+
+function sameIndexStream(
+  last: PublishedGaps,
+  window: TranscriptWindow,
+): boolean {
+  return last.stream === window.screenStream && last.epoch === window.epoch;
+}
+
+// On a body-only change the published seats are shared. Reuse all gaps
+// without traversing the index or comparing the content of any row.
+function sameGapInputs(last: PublishedGaps, window: TranscriptWindow): boolean {
+  return (
+    sameIndexStream(last, window) &&
+    (last.working === null) === window.skeletonComplete &&
+    last.rowCount === window.rowCount &&
+    last.seats === window.turnLayout?.rows &&
+    last.skeleton === window.skeleton &&
+    last.unavailableRowOrdinals === window.unavailableRowOrdinals &&
+    last.unavailableRowIds === window.unavailableRowIds
+  );
+}
+
+// A new publication can retire an old slice before the replacement
+// index reaches it. Only eviction restores its placeholder.
+function retiredSlices(
+  window: TranscriptWindow,
+  previous: PublishedGaps | null,
+  owners: ReadonlyMap<string, string>,
+): ReadonlySet<string> {
+  const retired = new Set<string>();
+  for (const { rowId, turnId } of previous?.seats ?? []) {
+    if (!owners.has(rowId) && window.turns?.published.has(turnId)) {
+      retired.add(rowId);
+    }
+  }
+  return retired;
+}
+
+function indexHistory(
+  window: TranscriptWindow,
+  previous: PublishedGaps | null,
+  owners: ReadonlyMap<string, string>,
+) {
+  const retired = retiredSlices(window, previous, owners);
+  const history = previous?.history ?? new Map<string, number>();
+  const working =
+    previous && sameIndexStream(previous, window) ? previous.working : null;
+  // Record only additions and moves during this rebuild. The last chunk
+  // records every known row and becomes the next complete history.
+  const completed = window.skeletonComplete ? new Map<string, number>() : null;
+  const changes = window.skeletonComplete
+    ? null
+    : new Map<string, number | null>();
+  function remember(id: string, ordinal: number): void {
+    if (completed) completed.set(id, ordinal);
+    else if (history.get(id) !== ordinal) changes?.set(id, ordinal);
+  }
+  return {
+    history: completed ?? history,
+    working: changes,
+    remember,
+    known(id: string) {
+      return working?.has(id) || history.has(id);
+    },
+    // The stream can restart before the last chunk. Only a row still
+    // drawn can bring its position from that interrupted rebuild.
+    drawnPosition(id: string) {
+      if (
+        previous?.working &&
+        (working || publishedRowOwners(previous.seats).has(id))
+      )
+        return previous.working.get(id) ?? history.get(id);
+      return history.get(id);
+    },
+    retired(id: string) {
+      if (!retired.has(id) && working?.get(id) !== null) return false;
+      changes?.set(id, null);
+      return true;
+    },
+  };
+}
+
+export function publishedRowGaps(
+  window: TranscriptWindow | null,
+  last: PublishedGaps | null,
+): PublishedGaps | null {
+  if (!window?.turnLayout) return null;
+  const { rows: seats } = window.turnLayout;
+  const {
+    screenScope: scope,
+    skeleton,
+    unavailableRowOrdinals,
+    unavailableRowIds,
+  } = window;
+  const previous = last?.scope === scope ? last : null;
+  if (previous && sameGapInputs(previous, window)) return previous;
+
+  const owners = publishedRowOwners(seats);
+  const placeholderAt = placeholderRowsFor(window, (id) => owners.has(id));
+  const greetingEnd = courierGreetingEndRowId(window);
+  const before = new Map<string | null, Placeholder[]>();
+  const openingCount = previous?.openingCount ?? window.rowCount;
+  const index = indexHistory(window, previous, owners);
+  const waiting = new Set<number>();
+  let next = 0;
+  const fill = (id: string | null, end: number) => {
+    const run: Placeholder[] = [];
+    for (; next < end && next < window.rowCount; next++) {
+      const indexed = skeleton[next] ?? window.carriedSkeleton[next];
+      if (indexed && owners.has(indexed.rowId)) continue;
+      if (omitsReactionPlaceholder(window, next, greetingEnd)) continue;
+      const gap = placeholderAt(next);
+      if (index.retired(gap.key)) continue;
+      if (next >= openingCount && !index.known(gap.key) && !gap.unavailable) {
+        waiting.add(next);
+        continue;
+      }
+      index.remember(gap.key, next);
+      run.push(gap);
+    }
+    if (run.length) before.set(id, run);
+  };
+  for (const { rowId, ordinal } of seats) {
+    // Unconfirmed rows preserve history in front of them without
+    // consuming an ordinal of the new index.
+    const position = ordinal ?? index.drawnPosition(rowId);
+    if (position !== undefined) {
+      fill(rowId, position);
+      index.remember(rowId, position);
+    }
+    if (ordinal !== null) next = Math.max(next, ordinal + 1);
+  }
+  fill(null, window.rowCount);
+  return {
+    scope,
+    rowCount: window.rowCount,
+    seats,
+    skeleton,
+    unavailableRowOrdinals,
+    unavailableRowIds,
+    before,
+    waiting,
+    history: index.history,
+    working: index.working,
+    stream: window.screenStream,
+    epoch: window.epoch,
+    openingCount: window.skeletonComplete ? 0 : openingCount,
+  };
+}
+
+// A waiting run has no list items to report visibility. Request it with
+// its visible neighbour so a missing body can still be read or refused.
+export function includeWaitingRows(
+  range: OrdinalRange | null,
+  gaps: PublishedGaps | null,
+): OrdinalRange | null {
+  if (!range || !gaps?.waiting.size) return range;
+  const { waiting } = gaps;
+  function extend({ fromOrdinal, toOrdinal }: OrdinalRange) {
+    while (waiting.has(fromOrdinal - 1)) fromOrdinal--;
+    while (waiting.has(toOrdinal)) toOrdinal++;
+    return { fromOrdinal, toOrdinal };
+  }
+  if (!range.runs) {
+    // The ordinary tail has its own read. Including it in the viewport
+    // can swallow a separate read for the last already visible turn.
+    const expanded = extend(range);
+    if (expanded.toOrdinal === gaps.rowCount)
+      expanded.toOrdinal = range.toOrdinal;
+    return expanded;
+  }
+  const runs: OrdinalRange[] = [];
+  for (const run of range.runs) {
+    const next = extend(run);
+    const last = runs.at(-1);
+    if (last && next.fromOrdinal <= last.toOrdinal)
+      runs[runs.length - 1] = {
+        fromOrdinal: last.fromOrdinal,
+        toOrdinal: next.toOrdinal,
+      };
+    else runs.push(next);
+  }
+  return { ...extend(range), runs };
+}
+
+// The published manifest already names every slice of the turn and every
+// steer. Only holes need the index. In particular a replacement index cannot
+// move a frozen row to the tail or turn it into two placeholders.
+function publishedTranscriptRows(
+  gaps: PublishedGaps,
+  rendered: readonly ChatMessageModel[],
+  splitLongTurns: boolean,
+): readonly TranscriptListRow[] {
+  const models = new Map(rendered.map((model) => [model.id, model]));
+  const { seats } = gaps;
+  const names = publishedRowOwners(seats);
+  const rows: TranscriptListRow[] = [];
+  const append = (model: ChatMessageModel, ordinal: number | null) => {
+    rows.push({ kind: "hydrated", key: model.id, model, ordinal, part: null });
+  };
+  const dependents = new Map<string, ChatMessageModel[]>();
+  const pending: ChatMessageModel[] = [];
+  for (const model of rendered) {
+    if (names.has(model.id)) continue;
+    const owner = rowBeforeRowBetweenTurns(model.id);
+    if (owner !== null && names.has(owner)) {
+      const following = dependents.get(owner) ?? [];
+      following.push(model);
+      dependents.set(owner, following);
+    } else if (isUnstoredLocalSend(model) || model.persistentMessageId === null)
+      pending.push(model);
+  }
+  function fillBefore(id: string | null) {
+    const run = gaps.before.get(id);
+    if (run) for (const gap of run) rows.push(gap);
+  }
+  for (const { rowId, ordinal, hidden } of seats) {
+    fillBefore(rowId);
+    if (hidden) continue;
+    const model = models.get(rowId);
+    if (model) append(model, ordinal);
+    for (const extra of dependents.get(rowId) ?? []) append(extra, null);
+  }
+  fillBefore(null);
+  for (const model of pending) append(model, null);
+  return expandAssistantTurnParts(splitLongTurns, rows);
 }
 
 /** Whether a described row is a person's reaction, drawn or only described. */
@@ -1983,16 +2196,8 @@ function unfoldedTranscriptListRows(
     suppressedOrdinals,
   });
 
-  // A live record the index has just started naming, seated at the ordinal it
-  // names rather than dropped.
-  //
-  // `placedRowIds` comes only from the SPANS, so between the `indexChanged`
-  // that first names a live record's row id and the range response that
-  // delivers its authoritative body there is a gap where the row is neither
-  // placed (no span covers it) nor unplaced (the skeleton names it) - and the
-  // trailing loop below, which drops every skeleton-named model, would drop the
-  // one copy of the body this client has. What the user sees is a message they
-  // just sent turning into a skeleton placeholder until the range lands.
+  // Seat live rows between the index naming them and their range arriving
+  // so a just-sent message does not turn into a placeholder.
   //
   // Live rows, held user records, and the slices and steers of a served turn
   // can draw before their own range lands. A projected row alone is
@@ -2204,11 +2409,6 @@ function unplacedRenderedRows(input: {
       continue;
     }
     if (isStaleBacked(model)) {
-      // The SAME live-backed question the invalidated merge asks, from the
-      // same predicate. Asking a narrower one here - row ids only - suppresses
-      // a streaming assistant, a projected setup card or a steer split whose
-      // pre-rebase copy happens to sit in the stale tier, and the row vanishes
-      // from the tail until replacement hydration arrives.
       if (heldOrdinal === undefined && !input.isLiveBacked(model)) continue;
     }
     rowIds.add(model.id);
@@ -2327,9 +2527,27 @@ function appendRowsWithoutOrdinals(
     while (next < displaced.length) appendWithoutOrdinal(displaced[next++]);
   }
   const moved = insertSplitSiblings(rows, unplaced);
+  // A steer takes its delivery time on acceptance. Until the split arrives
+  // that can sort it below the next send, which still has its queue time.
+  // Within each run of unplaced sends, emit accepted rows before waiting
+  // ones, preserving the order of each and never crossing an assistant row.
+  const waiting: ChatMessageModel[] = [];
   for (const model of unplaced) {
-    if (!moved?.has(model.id)) appendWithoutOrdinal(model);
+    if (moved?.has(model.id)) continue;
+    if (model.queuedPrompt) {
+      waiting.push(model);
+      continue;
+    }
+    if (
+      waiting.length &&
+      (model.role !== "user" || model.persistentMessageId === null)
+    ) {
+      waiting.forEach(appendWithoutOrdinal);
+      waiting.length = 0;
+    }
+    appendWithoutOrdinal(model);
   }
+  waiting.forEach(appendWithoutOrdinal);
 }
 
 function siblingSeats(rows: readonly TranscriptListRow[]): ReadonlySet<string> {
@@ -2448,11 +2666,8 @@ function splitSendPrecedes(
  * The final pass: a hydrated assistant row the reader would have to mount
  * whole becomes several list items, one per text-led slice.
  *
- * Runs over the FINISHED list, after every seating pass, so nothing above it
- * has to know parts exist: placement, suppression, the live tail and the
- * stale-carry tier all reason about rows, and a row is still exactly one
- * entry in `rowCount`'s space. Each part repeats its row's ordinal, which is
- * what leaves {@link visibleOrdinalRange} - and with it hydration - unchanged.
+ * Split after placement and preserve each row's ordinal on every part so
+ * {@link visibleOrdinalRange} and hydration still count rows.
  *
  * Placeholders and user rows pass through untouched, as does an assistant turn
  * with nothing to cut at; those are the overwhelming majority, and the array is
@@ -2584,8 +2799,6 @@ export function visibleOrdinalRange(
   let lowest: number | null = null;
   let highest: number | null = null;
   for (let index = start; index < end; index += 1) {
-    // `number` on a placeholder, `number | null` on a hydrated row - the union
-    // narrows to `number | null`, which is exactly the check below.
     const row = rows[index];
     if (row.kind === "hydrated" && row.activity)
       return activityOrdinalRange(rows, start, end);

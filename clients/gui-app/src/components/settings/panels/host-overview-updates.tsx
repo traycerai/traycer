@@ -133,17 +133,9 @@ const TONE_CLASSES: Record<
 };
 
 /**
- * Updates ▸ Answer card: the update answer, only when it has something to
- * say. It leads the Updates tab, above the auto-update switch and the version
- * list, and draws NOTHING for a host that is current or still on its first
- * check: the version is the header's, "latest" is the installed row's, and
- * Check now is the version list's.
- *
- * Every other answer is a card: an icon tile, a title, the answer's own
- * sentence under it, and the answer's one control (Update now, or the
- * command-line-tools fix) on the right. An available update reads
- * `v1.4.0 → v1.5.1` in place of "v1.5.1 is available.", which stays the
- * text a screen reader gets.
+ * Show an arrow from the reported version, falling back to the host
+ * row's version when available. Keep the availability sentence for
+ * screen readers.
  *
  * ONE STANDING LIVE REGION. The check runs on its own, so the answer changes
  * with no user action to anchor it, and a live region is the only way a
@@ -157,7 +149,7 @@ const TONE_CLASSES: Record<
  * region is announced twice.
  *
  * While an update runs, waits or restarts the card is withheld: the update
- * card in the notices strip above the tab bar is on screen for exactly that
+ * card in the notices strip under the tab bar is on screen for exactly that
  * span and is the one place that describes the update. The catalog's answer
  * mid-update ("v1.5.1 is available.") would contradict it, and activation
  * debt's ("v1.5.1 is installed — restart host to finish.") would repeat it.

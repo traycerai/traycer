@@ -1,7 +1,6 @@
 import type { ThemePreset } from "../theme-presets";
 import type { ThemeColors, ThemeToken } from "./theme-definition";
 
-/** Built-in overrides, migrated verbatim from the former CSS selectors. */
 export const builtinPalettes: Partial<
   Record<
     ThemePreset,
@@ -941,25 +940,17 @@ export const baseThemeColors: Record<
     accent: "oklch(0.97 0 0)",
     "accent-foreground": "oklch(0.205 0 0)",
     destructive: "oklch(0.577 0.245 27.325)",
-    // Text ON the solid destructive fill (the unread-count badges), not red
-    // text on a surface - that is `text-destructive`. Three call sites already
-    // asked for this class; until now it named nothing and the badges inherited
-    // whatever their parent painted, which on a light surface was dark text on
-    // red. Near-white reads on both appearances' destructive, so it is one
-    // value rather than a light/dark pair.
+    // Near-white text works on solid destructive fills in both appearances.
+    // Use text-destructive for red text on a surface.
     "destructive-foreground": "oklch(0.985 0 0)",
     success: "oklch(0.58 0.13 142)",
     "success-foreground": "oklch(0.42 0.13 145)",
     warning: "oklch(0.68 0.16 75)",
     "warning-foreground": "oklch(0.38 0.11 65)",
-    // The third status role, built the same way as the two above: the base is
-    // the tint a surface is washed with (`bg-info/10`, `border-info/30`) and
-    // the foreground is the text that has to stay readable ON that wash. Hue
-    // 250 splits the blue-500 and sky-500 the notice surfaces used before this
-    // token existed, so neither reads as having changed family. Worst measured
-    // contrast for the foreground is 5.14:1 light and 5.46:1 dark across every
-    // preset's background, canvas, card and popover - the same band the
-    // success and warning foregrounds already sit in.
+    // Use info for surface tints and info-foreground for text on the tint.
+    // Hue 250 sits between blue-500 and sky-500. Across preset backgrounds,
+    // canvases, cards and popovers, the lowest measured text contrast was
+    // 5.14:1 in light mode and 5.46:1 in dark mode.
     info: "oklch(0.58 0.15 250)",
     "info-foreground": "oklch(0.45 0.15 255)",
     border: "oklch(0.922 0 0)",

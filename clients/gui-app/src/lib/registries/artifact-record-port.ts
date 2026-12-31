@@ -1,14 +1,25 @@
-import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
-  confirmedLevelArtifacts,
   indexPinOf,
-  isHeldRangeCurrent,
-  type ArtifactIndexState,
   type ArtifactPinAnswer,
 } from "@/stores/epics/artifact-index/artifact-index-store";
-import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { readArtifactPin } from "@/stores/epics/artifact-index/artifact-index-pin";
+import { artifactIndexPinConfirmsAbsence } from "@/stores/epics/artifact-index/artifact-index-record-evidence";
+import {
+  drawablePin,
+  identityRowsInSession,
+  listedArtifactsInSession,
+  readLaggingArtifactCopies,
+  readDrawableArtifactParents,
+  readKnownArtifactParents,
+} from "@/stores/epics/artifact-index/artifact-index-record-rows";
+
+import { artifactPageFolderCount } from "@/stores/epics/artifact-index/artifact-page-cache";
+
+export { readPressedArtifact } from "@/stores/epics/artifact-index/artifact-index-record-rows";
+export { listedArtifactsOf } from "@/stores/epics/artifact-index/artifact-index-stream-records";
+
 import {
   PENDING_ARTIFACT_RECORD,
   type ArtifactIdentityAnswer,
@@ -18,6 +29,25 @@ import {
 
 import { sameLaneIdentity } from "@/stores/epics/open-epic/runtime/epic-write-command";
 
+function pinnedIdentity(
+  session: ArtifactIndexSession,
+  artifactId: string,
+  identity: LaneArtifactIdentity | null,
+): ArtifactIdentityAnswer {
+  if (!session.pinAnswerConfirmed(artifactId)) return null;
+  const pin = readArtifactPin(session, artifactId, "row");
+  if (
+    pin.state === "pending" ||
+    (pin.state === "unknownId" &&
+      !artifactIndexPinConfirmsAbsence(session, pin.state))
+  )
+    return null;
+  if (pin.state !== "live") return "refuted";
+  return identity === null || sameLaneIdentity(identity, pin.row.artifact)
+    ? pin.row.artifact
+    : "refuted";
+}
+
 /** The present pin takes precedence over held levels for the pressed creation. */
 export function readArtifactIdentity(
   session: ArtifactIndexSession | null,
@@ -25,17 +55,11 @@ export function readArtifactIdentity(
   identity: LaneArtifactIdentity | null,
 ): ArtifactIdentityAnswer {
   if (session === null) return null;
-  if (session.pinAnswerConfirmed(artifactId)) {
-    const pin = readArtifactPin(session, artifactId, "row");
-    if (pin.state !== "pending") {
-      return pin.state === "live" &&
-        (identity === null || sameLaneIdentity(identity, pin.row.artifact))
-        ? pin.row.artifact
-        : "refuted";
-    }
-  }
+  const pin = pinnedIdentity(session, artifactId, identity);
+  if (pin !== null) return pin;
   let sawAnother = false;
-  for (const row of confirmedLevelArtifacts(session.store.getState())) {
+  const rows = identityRowsInSession(session, artifactId);
+  for (const row of rows) {
     if (row.id !== artifactId) continue;
     if (identity === null || sameLaneIdentity(identity, row)) return row;
     sawAnother = true;
@@ -118,7 +142,6 @@ export function createArtifactRecordPort(
     return true;
   }
 
-  /** Watches the handle's session while anything listens or holds. */
   function settleWatching(): void {
     const wanted = listeners.size > 0 || holds.size > 0;
     if (wanted && stopWatching === null) {
@@ -133,7 +156,6 @@ export function createArtifactRecordPort(
     }
   }
 
-  /** The index session the handle reads through now, `null` if none. */
   function laneSession(): ArtifactIndexSession | null {
     return sources.readsThroughLane() === true ? sources.session() : null;
   }
@@ -154,9 +176,34 @@ export function createArtifactRecordPort(
     },
     listedArtifact(artifactId) {
       const session = laneSession();
+      if (session === null) return null;
+      return listedArtifactsInSession(session, artifactId)[0] ?? null;
+    },
+    laggingCopies(artifactId) {
+      const session = laneSession();
       return session === null
         ? null
-        : (listedArtifactsOf(session.store.getState(), artifactId)[0] ?? null);
+        : readLaggingArtifactCopies(session, artifactId);
+    },
+    knownParents() {
+      const session = laneSession();
+      return session === null ? new Map() : readKnownArtifactParents(session);
+    },
+    drawableParents() {
+      const session = laneSession();
+      return session === null
+        ? new Map()
+        : readDrawableArtifactParents(session);
+    },
+    folderCountAt(parentId, path, publication) {
+      const pages = laneSession()?.pages?.store.getState();
+      return pages?.scope?.current() === true
+        ? artifactPageFolderCount(pages.cache, parentId, path, publication)
+        : null;
+    },
+    drawnPin(artifactId) {
+      const session = laneSession();
+      return session === null ? null : drawablePin(session, artifactId);
     },
     identityAnswer: (artifactId, identity) =>
       readArtifactIdentity(laneSession(), artifactId, identity),
@@ -164,7 +211,7 @@ export function createArtifactRecordPort(
       const session = laneSession();
       return (
         session !== null &&
-        listedArtifactsOf(session.store.getState(), artifactId).some(
+        listedArtifactsInSession(session, artifactId).some(
           (artifact) =>
             artifact.parentId === parentId &&
             artifact.kind === identity.kind &&
@@ -230,25 +277,6 @@ export function createArtifactRecordPort(
   };
 }
 
-/** Every row current ranges of held levels list for the artifact. */
-export function listedArtifactsOf(
-  state: ArtifactIndexState,
-  artifactId: string,
-): EpicIndexArtifact[] {
-  const listed: EpicIndexArtifact[] = [];
-  for (const level of Object.values(state.levels)) {
-    for (const range of level.ranges) {
-      if (!isHeldRangeCurrent(level, range)) continue;
-      for (const row of range.rows) {
-        if (row.row === "artifact" && row.artifact.id === artifactId) {
-          listed.push(row.artifact);
-        }
-      }
-    }
-  }
-  return listed;
-}
-
 function recordOf(
   session: ArtifactIndexSession,
   artifactId: string,
@@ -260,7 +288,9 @@ function recordOf(
     case "deleted":
       return { state: "deleted" };
     case "unknownId":
-      return { state: "unknown" };
+      return artifactIndexPinConfirmsAbsence(session, view.state)
+        ? { state: "unknown" }
+        : PENDING_ARTIFACT_RECORD;
     case "pending":
       return PENDING_ARTIFACT_RECORD;
   }

@@ -34,7 +34,7 @@ import {
   epicStatusSubscribeClientFrameSchemaV10,
   epicStatusSubscribeServerFrameSchemaV10,
   epicStatusSubscribeServerFrameSchemaV11,
-  EPIC_STATUS_LESSON_MINOR,
+  EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR,
 } from "@traycer/protocol/host/epic/status-subscribe";
 import {
   epicCloudSyncStatusSchema,
@@ -90,7 +90,9 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // `@1.2` (the epic files arm) and `@1.3` (the html, canvas and file
     // artifact kinds) and `@1.4` (anchor fields on comment thread records),
     // `@1.5` through `@1.8` (point anchors, markdown heads, the cancelled
-    // status and the drawn item a comment is on),
+    // status and the drawn item a comment is on), `@1.9` (who removed an
+    // artifact), `@1.10` (the words beside a reader's quote) and `@1.11` (the
+    // spot of a board that a comment is on),
     // `epic.status.subscribe` grew `@1.1` to `@1.4` after `@1.0` shipped, and
     // `artifact.subscribe` grew `@1.1` for `bodySync`, `@1.2` for `bodyMoved`,
     // `@1.3` for the optional read-only mark, `@1.4` for seed coverage and
@@ -99,8 +101,8 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     // client placed again, `@1.9` for the artifact identity guard and `@1.10`
     // for records that could not be read.
     for (const [method, latestMinor] of [
-      ["epic.state.subscribe", 9],
-      ["epic.status.subscribe", 6],
+      ["epic.state.subscribe", 11],
+      ["epic.status.subscribe", 7],
       ["artifact.subscribe", 10],
     ] as const) {
       const majorLine = hostStreamRpcRegistry[method][1];
@@ -110,15 +112,10 @@ describe("registry shape: the epic lane surface installs at the versions the spl
         minor: 0,
       });
     }
-    // `@1.0` staying INSTALLED is the durable half of what the split promised;
-    // the top of each line is not. cli-v1.3.0 shipped all three at `@1.0`;
-    // `epic.status.subscribe` has since grown `@1.1` for the durability legs
-    // `@1.2` for `artifactSync`, `@1.3` for the chat migration and `@1.4` for the artifact pair, and
-    // `epic.state.subscribe` `@1.1` for tombstone metadata - which is the
-    // correct way for a shipped lane to grow, so the table above pins each
-    // line's top rather than a flat `latestMinor: 0`.
+    // Keep `@1.0` installed on all three lanes for cli-v1.3.0 peers.
+    // Each lane can add minors independently.
     expect(hostStreamRpcRegistry["epic.status.subscribe"][1].latestMinor).toBe(
-      EPIC_STATUS_LESSON_MINOR,
+      EPIC_STATUS_ARTIFACT_READ_PAIR_MINOR,
     );
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(
       ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR,
@@ -222,13 +219,8 @@ describe("registry shape: the epic lane surface installs at the versions the spl
   it("keeps epic.subscribe pinned to exactly major 1, with @2.0 gone and @1 intact at latestMinor 6", () => {
     const epicSubscribeMajors = hostStreamRpcRegistry["epic.subscribe"];
     expect(Object.keys(epicSubscribeMajors)).toEqual(["1"]);
-    // The `@1` line is six minors tall here: the local-room branch mints
-    // @1.4-@1.6 (durability, promotion, the s5 status pass) above mainline's
-    // released @1.3. What this assertion is about is that the line SURVIVES
-    // the lane split rather than being replaced by it - both its mainline
-    // floor and its current top are pinned so a regression either way is
-    // visible. (This carries the registry coverage of the deleted
-    // `epic-subscribe-v2.test.ts` forward.)
+    // `epic.subscribe` must survive the lane split with both the released
+    // `@1.3` and current `@1.6` contracts.
     expect(epicSubscribeMajors[1].latestMinor).toBe(6);
     expect(epicSubscribeMajors[1].versions[3]?.contract).toBe(epicSubscribeV13);
     expect(epicSubscribeMajors[1].versions[6]?.contract).toBe(epicSubscribeV16);
@@ -401,7 +393,6 @@ const commentThreadFixture = {
   revision: 0,
 };
 
-/** A delta that upserts one comment thread row, and nothing else. */
 function threadDelta(thread: typeof commentThreadFixture) {
   return {
     kind: "delta" as const,
@@ -416,7 +407,6 @@ function threadDelta(thread: typeof commentThreadFixture) {
   };
 }
 
-/** A snapshot that holds one comment thread row, and no artifact. */
 function threadSnapshot(thread: typeof commentThreadFixture) {
   return {
     kind: "snapshot" as const,
@@ -1344,7 +1334,6 @@ describe("epic.status.subscribe@1.0", () => {
       (kind) => kind !== "snapshot" && kind !== "pong",
     );
 
-    // Every projectable kind is mapped, and the map contains nothing stale.
     expect(new Set(Object.keys(kindToSnapshotFields))).toEqual(
       new Set(projectableKinds),
     );
@@ -1929,10 +1918,10 @@ describe("epic.state.subscribe@1.4: comment thread records carry anchor fields; 
     ).toBe(true);
   });
 
-  it("stays installed at minor 4, below the @1.9 head, with @1.3 still installed", () => {
+  it("stays installed at minor 4, below the head, with @1.3 still installed", () => {
     expect(epicStateSubscribeV14.schemaVersion).toEqual({ major: 1, minor: 4 });
     const line = hostStreamRpcRegistry["epic.state.subscribe"][1];
-    expect(line.latestMinor).toBe(9);
+    expect(line.latestMinor).toBe(11);
     expect(line.versions[4].contract).toBe(epicStateSubscribeV14);
     expect(line.versions[3].contract.serverFrameSchema).toBe(
       epicStateSubscribeServerFrameSchemaV13,
@@ -2175,10 +2164,10 @@ describe("epic.state.subscribe@1.9: tombstone removal attribution and takeover p
     revision: 3,
   };
 
-  it("registers @1.9 at latestMinor 9 while keeping @1.8 frozen", () => {
+  it("registers @1.9 below the head while keeping @1.8 frozen", () => {
     expect(epicStateSubscribeV19.schemaVersion).toEqual({ major: 1, minor: 9 });
     const line = hostStreamRpcRegistry["epic.state.subscribe"][1];
-    expect(line.latestMinor).toBe(9);
+    expect(line.latestMinor).toBe(11);
     expect(line.versions[9].contract).toBe(epicStateSubscribeV19);
     expect(line.versions[8].contract.serverFrameSchema).toBe(
       epicStateSubscribeServerFrameSchemaV18,
@@ -2378,9 +2367,6 @@ describe("artifact.subscribe@1.1 bodySync frame (O1)", () => {
   });
 
   describe("V11 is a strict superset of every @1.0 server frame kind", () => {
-    // The kind list below is checked against the V10 union itself, so a kind
-    // added to @1.0 without a fixture in `artifactV10FrameFixtures` fails that
-    // test rather than going unexercised.
     const fixtures = artifactV10FrameFixtures;
 
     it("has a fixture for exactly the kinds the V10 union declares", () => {

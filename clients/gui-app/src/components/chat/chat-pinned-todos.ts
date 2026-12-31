@@ -151,8 +151,6 @@ export function pinnedTodoSnapshotsEqual(
   return (
     left.id === right.id &&
     left.items.length === right.items.length &&
-    // `noUncheckedIndexedAccess` is off, and the lengths already match, so
-    // this index is a value rather than a value-or-undefined.
     left.items.every((item, index) => todoItemsEqual(item, right.items[index]))
   );
 }
@@ -180,19 +178,10 @@ function todoItemsEqual(
 /**
  * Whether this row is part of the turn running right now.
  *
- * Turn MEMBERSHIP, not `runState !== null`, and the difference is a whole
- * slice. The renderer puts `runState` on the trailing assistant slice only, so
- * a turn split by a safe-point steer has a pre-steer slice with no `runState` -
- * and that is exactly where the turn's `TaskCreate` lives when the task was
- * created before the steer. Filtering on `runState` dropped it, so the trailing
- * `TaskUpdate` looked for a task the seed had never heard of: the host's own
- * seed predates the live tool call (derived snapshots update at turn
- * boundaries), so nothing had it. The dock then stayed on the stale host todo,
- * or empty, until the turn settled.
- *
- * Matched through `assistantRowTurnKey` rather than a local parse of the row
- * id, for the reason the projection module keeps that helper exported: a second
- * implementation of the id format is the drift it exists to prevent.
+ * Only the trailing assistant slice carries runState. A TaskCreate before a
+ * steer can be in an earlier slice missing from the host's turn-boundary
+ * snapshot. Use assistantRowTurnKey to include it without duplicating the
+ * row ID format.
  */
 function liveTurnSlice(
   message: ChatMessageModel,
@@ -226,30 +215,19 @@ function liveTurnSlice(
  * ## The overlay RESUMES the host's fold rather than restarting it
  *
  * The task tools are a delta protocol: an `update`/`complete`/`cancel` payload
- * carries an id and a status, not the task's text. Folded onto an empty state
- * those payloads name nothing and are dropped, so a turn that only advances
- * tasks created before the last snapshot used to produce no live todo at all -
- * and the dock sat on the host's baseline, showing the OLD statuses, for the
- * whole streaming turn. That is precisely the freeze this overlay exists to
- * prevent, and the legacy fold does not have it: running over the whole
- * history, it still holds the items those updates refer to.
+ * carries an id and a status without the prior task text. Starting empty
+ * would drop updates to tasks created before the last snapshot.
  *
  * So the live fold starts from the host's TASK ACCUMULATOR
  * ({@link seedTaskTodoState}), which is the same state the legacy fold would be
  * carrying at this point in the transcript.
  *
- * That accumulator is `hostTaskItems`, and it is deliberately not
- * `hostTodo.items`. The two coincide only when the host's selection happened
- * to come from the task tools; a semantic `todo` block outranks the task list
- * for display while the accumulator keeps running underneath it, so reading
- * the selection as the accumulator seeds the fold with an unrelated checklist.
- * An update-only turn then either drops its delta (that id is not in the
- * semantic items) or renames a semantic item that collides - the dock shows
- * the wrong checklist for the rest of the turn, which is worse than the freeze
- * this overlay exists to prevent.
+ * Seed from hostTaskItems (see PinnedTodoAuthority.taskItems). The displayed
+ * hostTodo may be an unrelated semantic checklist. A delta against that list
+ * could miss the task or rename the wrong item on an ID collision.
  *
- * It starts from the host's PINNED TODO too, rather than falling back to it
- * when the live fold pins nothing. A live turn that says nothing about todos
+ * The fold also starts from the host's PINNED TODO. Falling back to it
+ * when the fold pins nothing would undo a clear. A turn with no todo changes
  * keeps the host's list, and one that clears it ends with nothing pinned; a
  * fallback cannot tell the two apart and would bring a cleared list back.
  *
@@ -266,8 +244,17 @@ function hostAuthorityPinnedTodo(
   hostTaskItems: ReadonlyArray<SegmentTodoItem>,
   activeTurnId: string | null,
 ): DerivedPinnedTodo {
+  const isLive = (message: ChatMessageModel) =>
+    liveTurnSlice(message, activeTurnId);
+  const first = messages.findIndex(isLive);
+  const last = messages.findLastIndex(isLive);
   return derivePinnedTodo(
-    messages.filter((message) => liveTurnSlice(message, activeTurnId)),
+    messages.filter(
+      (message, index) =>
+        index >= first &&
+        index <= last &&
+        (message.role === "user" || isLive(message)),
+    ),
     {
       todo: hostTodo,
       taskItems: hostTaskItems,

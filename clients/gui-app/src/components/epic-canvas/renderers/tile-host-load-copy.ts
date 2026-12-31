@@ -42,15 +42,14 @@ export function tileLoadNoun(subject: TileLoadSubject): string {
  */
 const DEAD_MESSAGE: Record<
   HostLeaseDeadState["reason"],
-  /** `named` arrives pre-quoted, or as "the host" when no label resolved. */
   (noun: string, named: string) => string
 > = {
   offline: (noun, named) =>
-    `Host ${named} is offline, so this ${noun} can't be loaded. It will load once that host is back.`,
+    `${named} is offline, so this ${noun} can't be loaded. It will load once that host is back.`,
   removed: (noun, named) =>
-    `Host ${named} was removed from your account, so this ${noun} can't be loaded.`,
+    `${named} was removed from your account, so this ${noun} can't be loaded.`,
   incompatible: (noun, named) =>
-    `Host ${named} needs to be updated before this ${noun} can be loaded.`,
+    `${named} needs to be updated before this ${noun} can be loaded.`,
 };
 
 /**
@@ -73,15 +72,12 @@ export function tileDeadMessage(
   noun: string,
   hostLabel: string | null,
 ): string {
-  return DEAD_MESSAGE[dead.reason](noun, tileHostName(hostLabel));
+  const named =
+    hostLabel === null ? "The host" : `Host ${tileHostName(hostLabel)}`;
+  return DEAD_MESSAGE[dead.reason](noun, named);
 }
 
-/**
- * The sentence for one bounded load state. Asserted directly by the
- * catalog suite: "no spinner is on screen" passes vacuously when nothing
- * rendered at all, and that is the exact shape an empty mount produces, so
- * the pins assert the WORDS.
- */
+/** Assert the message because an empty mount also has no spinner. */
 export function tileHostLoadMessage(
   load: Exclude<BoundedHostLoad, { kind: "ready" }>,
   noun: string,
@@ -99,6 +95,6 @@ export function tileHostLoadMessage(
       // `useHostReachability` exists to avoid.
       return `This ${noun} hasn't loaded from ${named} yet. That host hasn't answered.`;
     case "dead":
-      return DEAD_MESSAGE[load.dead.reason](noun, named);
+      return tileDeadMessage(load.dead, noun, load.hostLabel);
   }
 }

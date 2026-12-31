@@ -36,21 +36,9 @@ const sha256HexSchema = lazySchema(() => z.string().regex(/^[0-9a-f]{64}$/));
  *
  * ## Why this method exists at all
  *
- * The renderer's chat record set - which chats exist, what they are called,
- * where they sit in the agent tree, whether they are archived - had exactly one
- * producer: the epic Y.Doc's `chats` map. That was true while the document was
- * the registry. It stopped being true in chat-sync-v2: creation no longer writes
- * a doc record (ticket 19, single-write) and the upgrade sweep DELETES the
- * records that are already published (ticket 20). "No doc record" became the
- * ordinary steady state, and the renderer's record layer became a shrinking set
- * of pre-upgrade frozen entries converging on empty - so a migrated chat lost
- * its tree row, its rename/archive affordances, and (through a record-gated
- * subscribe) its live open, on its own owning host.
- *
- * This read is the missing half: the host serves the store-backed rows, and the
- * client folds them into the same record table the doc projection feeds. The
- * document keeps whatever frozen entries it still has - the client's union is
- * what makes the two populations one list.
+ * New chats live in the store. A document alone misses their tree rows,
+ * rename and archive actions, and record-gated subscriptions. Use the host
+ * list for registry rows and replicas.
  *
  * ## What a row is, and what it deliberately is not
  *
@@ -63,12 +51,8 @@ const sha256HexSchema = lazySchema(() => z.string().regex(/^[0-9a-f]{64}$/));
  *
  * ## Scope: everything this host may show the viewer, own AND foreign
  *
- * Originally the viewer's OWN rows only, because the host's registry held
- * nothing else. With the record layer's two-way SQLite <-> cloud sync it also
- * holds FOREIGN rows - replicas of chats owned by other hosts (or other
- * identities) that the server delivered into this host's per-viewer inbox. So
- * the response is the complete, ALREADY-AUTHORIZATION-FILTERED list, and
- * `origin` is what tells the two populations apart.
+ * `origin` distinguishes own rows from foreign replicas delivered to the
+ * viewer's inbox by SQLite/cloud sync. Both are already access-filtered.
  *
  * The authorization decision is not made here and never was. Own rows are the
  * caller's by construction; foreign rows are in the local store only because
@@ -112,6 +96,10 @@ export type ListChatRecordsRequest = z.infer<
  * `originHostId`, which names the MINTING host and answers a different
  * question than "may this host write the row". The host knows which of its
  * rows its outbox owns; that fact is what ships.
+ *
+ * One replica reads `own`: a chat of the viewer's team, which has no owner
+ * among its members. It is every member's alike, whoever started it and
+ * whichever computer serves the list.
  */
 export const chatRecordOriginSchema = lazySchema(() =>
   z.enum(["own", "foreign"]),
@@ -133,18 +121,10 @@ export type ChatRecordOrigin = z.infer<typeof chatRecordOriginSchema>;
  * pushes the same rows to its clients, so a poll and a push that disagreed
  * about the shape would be a bug with two places to fix.
  *
- * BOTH surfaces have now shipped (`epic.listChatRecords@1.0`,
- * `host.chatRecords.subscribe@1.0`-`@1.2`), so this const is FROZEN: it is the
- * row those released minors promised, and editing it in place would silently
- * rewrite four released shapes at once. Every further field goes onto a fork,
- * never here.
- *
- * The two surfaces' live rows have since DIVERGED, and the fork is per
- * surface rather than shared: the list serves
- * {@link chatRecordSummaryV12Schema} (this row plus `docResident` plus `head`)
- * and the stream carries {@link chatRecordSummaryStreamV13Schema} (this row
- * plus `head` alone). `docResident` is the field that cannot be shared - see
- * the stream row's note for why a delta may not state it.
+ * Freeze the shared row for `epic.listChatRecords@1.0` and
+ * `host.chatRecords.subscribe@1.0`–`@1.2`. Extend each surface separately.
+ * The list adds docResident at 1.1 and head at 1.2. The 1.3 stream adds
+ * only head because a delta cannot establish residency.
  */
 export const chatRecordSummarySchema = lazySchema(() =>
   z.object({
@@ -237,64 +217,26 @@ export type ChatRecordSummary = z.infer<typeof chatRecordSummarySchema>;
 //
 // ## The failure it prevents
 //
-// `epic.listChatRecords@1.0` answers out of this host's chat registry. That was
-// the whole population while every client also held an epic-doc replica and
-// unioned the doc's `chats` subtree in itself. The lanes DELETE that replica -
-// `epic.state.subscribe` carries typed rows, not a document - so any chat that
-// lives only in the doc reaches a lane client here or nowhere.
-//
-// Two populations are still doc-resident and neither is hypothetical:
-//
-//   1. NOT-YET-SWEPT rows. The chat-sync-v2 upgrade sweep deletes doc records
-//      once they are published; until an epic has been opened by an upgraded
-//      host, its pre-upgrade entries are still only in the document.
-//   2. FOREIGN-HOST rows. The sweep is gated on the BINDING host - it refuses
-//      to touch an entry another host owns, because that host may still be
-//      writing it. So a serving host's doc map legitimately holds entries bound
-//      to un-upgraded PEER hosts, and no registry read can produce them.
-//
-// They do not error; they are simply absent.
+// epic.state.subscribe carries typed rows. On hosts with unswept document
+// entries, clients without a document replica depend on the list to see
+// document-only chats, including those bound to another host.
 //
 // ## The gate is the CALLER'S DECLARATION, not its version
 //
-// Serving the remainder is correct for a caller with no doc replica and WRONG
-// for one that has it - duplicate rows, and a union that must then choose
-// between its live doc entry and this host's poll-time copy of the same entry.
-// That choice has no good answer.
-//
-// Gating on this method's own negotiated minor CANNOT answer the question:
-// whether a caller holds a replica is decided by which epic READ LANE it
-// subscribed to, negotiated independently on the same connection. A renderer
-// speaking `listChatRecords@1.1` while still on the monolith is not
-// hypothetical - it is every build between this change and the lane cutover.
-//
-// So `@1.1` grows its REQUEST. The client is the only party that knows, and a
-// fact it declares cannot drift out of step with a version it negotiated
-// elsewhere.
+// The epic read lane negotiates independently of this method. Use the
+// caller's `hasDocReplica` flag to avoid duplicating a live document entry
+// with a potentially stale poll result.
 
 /**
- * The `@1.1` row: the `@1.0` summary plus its ORIGIN PLANE.
- *
- * Not to be confused with `origin`, which is already on the row and answers a
- * different question - `own` / `foreign` is about WRITE AUTHORITY (does this
- * host's outbox own the row), while `docResident` is about WHICH STORE the row
- * was read out of. A foreign registry replica and a doc-resident entry are both
- * un-writable here and are not the same thing: the first is addressable through
- * the record-backed affordances by routing to its owning host, the second is
- * not addressable through them at all.
+ * `origin` (`own` or `foreign`) identifies write authority. `docResident`
+ * identifies the source store. Neither a foreign replica nor a document
+ * entry is writable here.
  *
  * ## Why the client is told, rather than handed a seamless union
  *
- * A `@1.0` client derived exactly this bit from its own doc replica, and the
- * GUI still routes on it: a doc-resident chat is NOT addressable through the
- * registry-backed mutations, so a client that could not tell the two apart
- * would send `epic.renameChat` / `epic.reparentChat` an id naming no registry
- * row. Serving the union without the marker would fix the disappearance and
- * silently introduce that mis-route - the worse bug of the two, because it
- * fails on WRITE instead of on render.
- *
- * So the marker is not metadata. It is the doc-replica-derived distinction,
- * preserved for a client that no longer has a doc replica to derive it from.
+ * Route registry mutations such as `epic.renameChat` and `epic.reparentChat`
+ * to the owning host for foreign replicas. A document-only chat has no
+ * registry row to address, even there.
  */
 export const chatRecordSummaryV11Schema = lazySchema(() =>
   chatRecordSummarySchema.extend({
@@ -370,44 +312,19 @@ export type ChatRecordHeadStamp = z.infer<typeof chatRecordHeadStampSchema>;
 
 // ─── `epic.listChatRecords@1.2` - the publication head on the row ───────────
 //
-// The live-sync half of the published-copy tile. A viewer holding a published
-// COPY of a chat - a collaborator's, or an owner's whose host is unreachable -
-// read the cloud once per tile mount and never again, because nothing in the
-// record row told it a new turn had been published. This carries the cloud
-// head stamp, so the copy can follow completed turns off a plane that already
-// exists.
-//
-// Additive minor on `@1.1`, whose REQUEST it takes unchanged: `hasDocReplica`
-// answers a question this change does not touch, and re-asking it would be a
-// second spelling of one fact. The `@1.1 -> @1.2` upgrade is therefore the
-// IDENTITY, leaving `head` absent rather than writing `null` - see the row's
-// own note on why those two are not the same statement.
+// The cloud head lets collaborators and owners whose host is unreachable
+// follow published turns. Keep the `@1.1` request, including `hasDocReplica`.
+// Leave `head` absent on upgrade.
 
 /**
- * The `@1.2` row: the `@1.1` row plus the chat's cloud publication head.
- *
- * `.extend()`ed off {@link chatRecordSummaryV11Schema} rather than hand-copied
- * BECAUSE that const is the released `@1.1` shape (the
- * `tuiAgentRecordSummaryV11Schema` idiom, one file over): the derivation runs
- * from the released shape into the new one, so nothing can flow the other way
- * and rewrite a shipped line. The hand-copy discipline
- * `chatRunSettingsSchemaV10` follows is the opposite direction - pinning a
- * frozen copy of a schema that is still LIVE - and does not apply.
+ * Extend the frozen `@1.1` row so changes to `@1.2` cannot widen it.
  *
  * ## `head` is optional AND nullable, and the two absences are not the same
  *
- * `null` is the host's positive statement that the row has no publication to
- * point at: an own row (this host's live chat - the tile never reads a copy of
- * something it is already serving), or a foreign row whose owner has never
- * published. ABSENT is the wire's older story - a `@1.0`/`@1.1` peer's row
- * upgraded onto this shape, which never carried the field at all. Consumers
- * collapse the two (`record.head ?? null`); the schema keeps them apart so an
- * upgrade path is never forced to put an affirmative "no head" claim in an
- * older peer's mouth.
- *
- * The optionality is also what makes this a MINOR: an added key on a
- * non-strict object is stripped by an older peer's schema, so the row still
- * projects onto every released minor.
+ * `null` explicitly reports no publication to read, as for an own row or
+ * an unpublished foreign chat. Older `@1.0`/`@1.1` rows make no claim.
+ * Consumers may use `record.head ?? null` but upgrades must preserve absence.
+ * Older non-strict schemas strip the optional key, allowing a minor bump.
  */
 export const chatRecordSummaryV12Schema = lazySchema(() =>
   chatRecordSummaryV11Schema.extend({
@@ -420,22 +337,14 @@ export type ChatRecordSummaryV12 = z.infer<typeof chatRecordSummaryV12Schema>;
 //
 // ## What it costs today
 //
-// The list is polled on a fixed 20s cadence per open epic tab, and neither
-// request carries anything but `{ epicId, hasDocReplica }`. The host
-// re-assembles every row, re-parses it, JSON-encodes the body and ships it -
-// on a large epic a multi-MB answer that is almost always identical to the
-// previous one. Over a megabyte the transport classifies the body BULK, so
-// each answer also occupies the relay uplink for seconds and can mute other
-// subscribers behind it.
+// Rebuilding and sending the full list on each open tab's 20s poll can
+// block other relay traffic for seconds. Bodies over 1 MiB are BULK.
 //
 // ## The shape, and where the reasoning lives
 //
-// The client sends the stamp it holds; the host answers `snapshot` (the `@1.2`
-// body plus the new keys) or `unchanged` (the stamp plus recency patches).
-// `record-list-revision.ts` carries the vocabulary - why the epoch is
-// load-bearing, why quiet writes get a second counter.
-//
-// The row is UNCHANGED from `@1.2`.
+// The client sends its stamp. The host replies with a `snapshot` of the
+// negotiated rows or `unchanged` with a stamp and recency patches. See
+// `record-list-revision.ts` for the epoch and separate quiet-write counter.
 
 /**
  * The `@1.2` request plus the stamp the caller holds.
@@ -498,8 +407,8 @@ export type ChatRecordSummaryV14 = z.infer<typeof chatRecordSummaryV14Schema>;
 
 /**
  * Who the chat's work is attributed to: its recorded creator, else a person owner,
- * else `"system"`. Absent on a record saved before the field and on every foreign
- * replica row. Set with the record and never patched, so no list revision moves for it.
+ * else `"system"`. Absent on a record saved before the field and on the replica row
+ * of another person's own chat. Set with the record and never patched, so no list revision moves for it.
  */
 const chatRecordStarterUserIdSchema = lazySchema(() =>
   z.string().min(1).optional(),
@@ -1127,22 +1036,10 @@ export type ListChatRecordsResponseV116 = z.infer<
  *
  * ## Why the stream row does not carry `docResident`
  *
- * `docResident` is a LIST-only field, and adding it here would make the host
- * assert something it cannot know. The delta plane's own reasoning, in
- * `chat-record-table.ts`'s `applyDelta`: this stream carries the base row,
- * which says nothing about the home, and - unlike the terminal-agent twin -
- * "a doc-homed row cannot produce a delta" is FALSE for chats, because
- * `ChatRegistryService.acquire` deliberately announces doc-homed chats through
- * `hydrateLegacyDocSecondary`. Stamping `docResident: false` on those rows
- * would route their renames to a writer that cannot address them. So the
- * consumer seeds `docResident: null` from a delta and lets the next `@1.1`+
- * list answer state the home; `HeldChatRecordRow.docResident` is nullable for
- * exactly that reason, and `chatRowSupersedesOnSnapshot` carries the waiver
- * that lets the answer fill it.
- *
- * Do not "unify" this with the list row. The two surfaces answer different
- * questions about provenance, and collapsing them re-introduces the routing
- * bug above.
+ * A delta does not say which store holds the chat. Keep docResident
+ * list-only so renames wait for a known registry row. For a new copy,
+ * applyDelta seeds it with null until the list can fill it, even at the
+ * same revision.
  *
  * `head` has the same optional-and-nullable meaning it has on the list row.
  */
@@ -1300,21 +1197,9 @@ export type ChatRecordSummaryStreamV116 = z.infer<
  *
  * ## Why a second read exists next to the row above
  *
- * The row carries `runSettingsSummary` - the harness id and nothing else -
- * because the registry index it is served from must hold every chat in an epic
- * at once, and a growing chat-shaped settings object has no place in it (see
- * `chat-registry-row.ts`). That was the whole tuple's only client-side source
- * once the single-write pivot stopped writing doc chat entries, so every
- * surface that renders resolved settings for a chat it has not opened - the
- * sidebar's agent hover card is the one that exists - lost model, reasoning
- * effort, service tier, profile and permission mode at the same moment.
- *
- * This is the narrow read that gives them back WITHOUT widening the list: it is
- * keyed on one chat, it is issued only when such a surface actually asks (the
- * hover card fetches on open, beside `worktree.getBinding`), and it answers
- * from the same store the row does - one keyed `json_extract`, no transcript
- * materialized. A list read would pay that cost for every chat in the epic to
- * serve the one the pointer is resting on.
+ * Keep the registry index small. `runSettingsSummary` is just a harness id
+ * or null. This method fetches one chat's settings on demand without
+ * reading every chat's settings or materializing its transcript.
  *
  * ## `settings` is nullable, and the two nulls mean different things
  *
@@ -1430,16 +1315,9 @@ export type GetChatRunSettingsBatchResponseV22 = z.infer<
  *
  * ## No snapshot frame, no resume cursor - deliberately, at 1.0
  *
- * `epic.listChatRecords` IS the snapshot, and the client already polls it. So
- * the stream carries deltas only, and (re)connect means: re-read the list,
- * then apply what arrives. Deltas are self-describing and revision-guarded, so
- * a client that missed some while disconnected converges on its next poll
- * rather than on a replay this host would have to retain a log to serve.
- *
- * A cursor is exactly the kind of thing a later ADDITIVE MINOR can add to the
- * open request once a delta log exists to resume from; shipping the field now,
- * against a host with nothing to seek in, would be a promise the wire made and
- * the implementation could not keep.
+ * `epic.listChatRecords` supplies snapshots. Polling repairs gaps in the
+ * delta stream, including after reconnect. A resume cursor would require
+ * a retained delta log.
  *
  * ## Ordering and staleness
  *

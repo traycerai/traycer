@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // CLI audit CLI-012: `host start`'s foreground console must give an
 // interactive user terminal feedback BEFORE the command does anything that
 // can block (probe authority, incumbent check, target resolution, spawn) -
@@ -15,7 +21,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   order: [] as string[],
   startTailCalls: [] as string[],
-  writes: [] as string[],
 }));
 
 // The foreground console writes synchronously through `writeStdoutSync` so its
@@ -26,7 +31,6 @@ vi.mock("../../runner/std-write", async (importOriginal) => {
   return {
     ...actual,
     writeStdoutSync: (chunk: Buffer) => {
-      mocks.writes.push(chunk.toString("utf8"));
       mocks.order.push(`write:${chunk.toString("utf8")}`);
     },
   };
@@ -82,7 +86,6 @@ describe("host start - foreground console wiring", () => {
     originalIsTty = process.stdout.isTTY;
     mocks.order = [];
     mocks.startTailCalls = [];
-    mocks.writes = [];
   });
 
   afterEach(() => {
@@ -110,7 +113,6 @@ describe("host start - foreground console wiring", () => {
     const banner = beforeRunHostStart
       .filter((entry) => entry.startsWith("write:"))
       .join("");
-    expect(banner.length).toBeGreaterThan(0);
     expect(banner).toContain("Running the Traycer host in the foreground");
     expect(banner).toContain("Ctrl-C");
     expect(banner).toContain("traycer host service start");

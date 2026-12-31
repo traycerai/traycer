@@ -218,17 +218,8 @@ function readyLocalHostEnsurePort(): LocalHostEnsurePort {
 
 /**
  * A local `ensure` port whose promise NEVER settles - a hung provisioning
- * lane (the same shape the B2 suite drives via `createDeferredEnsure()` with
- * its `resolve` never called, made a named one-liner here because the P1 fix
- * pins need it at the point a host FIRST becomes effective, not only at its
- * own B2 ceiling).
- *
- * This is the exact mechanism behind the P1 regression: `deriveLease`'s
- * in-flight-ensure arm reports the local host `connecting` - usable - for as
- * long as this promise is outstanding, which is proof of NOTHING (no dial,
- * no session, no announcement has ever reached the host). Only the engine's
- * own {@link LOCAL_EXPECTED_OUTAGE_CEILING_MS}-equal B2 ceiling ever moves a
- * lease held by a port like this one; the port itself never will.
+ * lane. A pending ensure can make a host usable as `connecting` without
+ * proving it is alive. The engine must enforce its own outage ceiling.
  */
 function neverResolvingLocalHostEnsurePort(): LocalHostEnsurePort {
   return { ensureReady: () => new Promise(() => undefined) };
@@ -1806,8 +1797,7 @@ describe("SelectionAuthorityEngineImpl - bounded per-incarnation state", () => {
     expect(findLease(engine.snapshot().leases, "H")?.status).not.toBe("dead");
 
     // The delayed incompatible verdict for the EVICTED session must not win.
-    // Before the floor rule, an unknown anchor was minted as the newest
-    // ordinal, so eviction alone would have flipped this lease to dead.
+    // Eviction must leave an unknown anchor at the floor of the ranking.
     engine.ingestEvidence(
       "A",
       attachA.incarnationId,
@@ -3610,7 +3600,6 @@ describe("SelectionAuthorityEngineImpl - P1.3 failover scenarios", () => {
       (event) => event.kind === "selection",
     );
     for (const event of afterRestart) {
-      if (event.kind !== "selection") continue;
       expect(event.change.effectiveHostId).not.toBe("R2");
     }
     expect(engine.snapshot().effectiveHostId).toBe("R1");
@@ -4276,19 +4265,9 @@ describe("SelectionAuthorityEngineImpl - completeLocalEnsure fences on the local
 
 describe("SelectionAuthorityEngineImpl - compat eligibility (B3)", () => {
   /**
-   * B3's eligibility half, which `ade7fe0f` did not touch. That mitigation
-   * fixed FRESHNESS - a stale `compatible` suppressing a fresh `incompatible`.
-   * This is the other half: `isUsableForSelection` answers on lease status
-   * alone, and a host whose compatibility has NEVER been established derives
-   * as `connecting`, which is usable. So candidate enumeration takes the first
-   * usable host in MRU-then-fleet order and cannot tell "proved compatible"
-   * from "never asked".
-   *
-   * The harm is not that an unknown host may be tried - it must be, or nothing
-   * is selectable on a cold start where no verdict exists yet. It is that an
-   * unknown host is taken **over a host already proved compatible**, which is
-   * D13's "never a candidate" in the sense that bites: failing over onto an
-   * unproven machine while a proven one sits in the same fleet.
+   * Cold starts must allow a usable host with unknown compatibility. On
+   * failover, prefer a proven compatible candidate even if an unprobed
+   * host appears first in MRU or fleet order.
    */
   it("prefers a host proved compatible over one never probed, when failing over", async () => {
     const clock = createFakeAuthorityClock(0);
@@ -6294,20 +6273,8 @@ describe("SelectionAuthorityEngineImpl - a dead host reaches `dead` (B1/C6)", ()
 });
 
 describe("SelectionAuthorityEngineImpl - an in-flight ensure is bounded (B2)", () => {
-  /**
-   * B2 was filed PLAUSIBLE - derived end to end, never executed. This is the
-   * execution.
-   *
-   * `nextDeadline()` has an arm for the cooldown after a FAILED ensure and no
-   * arm for an ensure still running, and the in-flight arm of `deriveHostStatus`
-   * reports `connecting`, which is usable. So a `convergeReady()` that never
-   * settles holds the local lease selectable with no bound at all, and the
-   * empty state the user needs in order to act is unreachable.
-   *
-   * The advance below is 30 minutes - twice `LOCAL_EXPECTED_OUTAGE_CEILING_MS`
-   * - deliberately. A small advance would leave "the ceiling is too short" as
-   * an explanation; this size can only be read as unbounded.
-   */
+  // Advance twice the outage ceiling so a still-usable lease cannot be
+  // explained by stopping the clock just short of the deadline.
   it("an ensure that never settles stops holding the local lease usable", () => {
     const clock = createFakeAuthorityClock(0);
     const ensure = createDeferredEnsure();
@@ -6384,23 +6351,10 @@ describe("SelectionAuthorityEngineImpl - compat anchor must displace, not merely
     authority.dispose();
   });
 
-  // INVERTED, and the inversion is the record of a D13 defect this test used
-  // to pin as correct.
-  //
-  // It was written as the CONTRAST for T5a: proof that an unanchored verdict
-  // loses to an anchored one, offered as the reason the failure arm of the
-  // GUI producer had to carry an anchor at all. The reasoning was sound and
-  // the conclusion was backwards, because the case it describes is not
-  // hypothetical - it is the ONE case that matters. A handshake rejected as
-  // INCOMPATIBLE fails before the transport ready boundary, so it never
-  // announces a session and its verdict is NECESSARILY unanchored; the
-  // preceding `compatible` verdict, produced while the now-dead session was
-  // live, is anchored. Ranking absence beneath an ordinal therefore dropped
-  // every real incompatibility behind a stale compatible one, and no retry
-  // could clear it because the rejection reproduces identically forever.
-  //
-  // The engine now orders two verdicts only when BOTH name a session. An
-  // unanchored verdict lands, latest-received. See `ingestCompat`.
+  // A handshake rejected before transport readiness announces no session.
+  // Its unanchored incompatibility must override stale anchored success,
+  // since retries can fail at the same point. Unanchored success cannot
+  // clear an anchored incompatibility.
   it("T5b/P7: an incompatible verdict with no session anchor LANDS against a held session-anchored compatible", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = createTestAuthority({
@@ -6525,14 +6479,8 @@ describe("SelectionAuthorityEngineImpl - compat anchor must displace, not merely
 /**
  * The dial-evidence path's instrumentation.
  *
- * These exist because "a pinned host stopped answering and its lease never
- * reached `dead`" was not diagnosable from a production log. Six of
- * `ingestDial`'s seven exits were indistinguishable from outside - two logged
- * at `debug` (which the renderer drops in production, where the level defaults
- * to `info`) and four logged nothing - so a refusal that was dropped,
- * deduplicated or classified inert left exactly the same trace as a dial that
- * never happened. Those two have opposite fixes, so the instrument's whole job
- * is telling them apart.
+ * The production renderer defaults to info. Distinguish a refused dial
+ * that was ignored, deduplicated or classified inert from one that never ran.
  *
  * Every disposition gets its own arm deliberately: an instrument asserted only
  * on its happy path is the one that reports "nothing found" when the truth is
@@ -6572,30 +6520,24 @@ describe("selection authority dial-evidence instrumentation", () => {
     const { authority, incarnationId } = attachedAuthority(log);
     const { engine } = authority;
 
-    // 1. counted
     engine.ingestEvidence("A", incarnationId, dialRefusal("H", "a1", 0));
-    // 2. dropped-duplicate-attempt (same attempt id)
     engine.ingestEvidence("A", incarnationId, dialRefusal("H", "a1", 1));
-    // 3. inert-indeterminate
     engine.ingestEvidence(
       "A",
       incarnationId,
       dialOutcome("H", "a2", "indeterminate", 2),
     );
-    // 4. cleared-by-success
     engine.ingestEvidence(
       "A",
       incarnationId,
       dialOutcome("H", "a3", "success", 3),
     );
-    // 5. suppressed-live-session
     engine.ingestEvidence(
       "A",
       incarnationId,
       sessionEvidence("H", "s1", "established", 4),
     );
     engine.ingestEvidence("A", incarnationId, dialRefusal("H", "a4", 5));
-    // 6. dropped-outside-fleet
     engine.ingestEvidence("A", incarnationId, dialRefusal("GONE", "a5", 6));
 
     expect(
@@ -6649,9 +6591,7 @@ describe("selection authority dial-evidence instrumentation", () => {
     const { authority, incarnationId } = attachedAuthority(log);
     const { engine } = authority;
 
-    // A live session suppresses every refusal (invariant 5), so the host fails
-    // repeatedly while its lease can never move. This is the shape that
-    // strands a pinned surface, and it is silent in production today.
+    // A live session suppresses refusals even when dials keep failing.
     engine.ingestEvidence(
       "A",
       incarnationId,
@@ -6868,22 +6808,9 @@ describe("selection authority dial-evidence instrumentation", () => {
 
 describe("SelectionAuthorityEngineImpl - cold-start hold: a restarting LOCAL target is waited for, not failed over", () => {
   /**
-   * Builds an engine with a CONTROLLABLE {@link LocalHostOutageSignal}, seeded
-   * on an EMPTY fleet (`localHostId: null, hosts: []`). `createTestAuthority`
-   * cannot be used here: it hardcodes `inertLocalHostOutageSignal`, and this
-   * suite drives the signal itself - sometimes already `true` before the
-   * fleet ever names a local host (the TARGET-side hold: L is never usable,
-   * never effective, and the hold answers ∅), sometimes flipped `true` only
-   * AFTER a local host has already become effective some other way (the
-   * INCUMBENT-side hold, P1 fix: the per-host proof-of-life gate is what
-   * decides whether that incumbent's restart is bounded or not).
-   *
-   * `initialOutage` and `localHostEnsure` are REQUIRED, not defaulted (this
-   * repo's type-safety rules: no optional/defaulted params) - every caller
-   * states its own premise rather than inheriting one silently. A caller
-   * proving the TARGET-side hold passes `true` (matching the original
-   * fixture); a caller proving the INCUMBENT-side P1 fix passes `false` and
-   * flips it after the incumbent already exists.
+   * Seed an empty fleet. Set the outage before the first local host appears
+   * to test the target hold, or after it becomes effective to test the
+   * incumbent hold. Proof of life determines whether that hold is bounded.
    *
    * The empty seed matters as much as the signal: the constructor's own
    * fleet-seed commit runs with `localHostId: null` (no target, no local
@@ -7373,12 +7300,8 @@ describe("SelectionAuthorityEngineImpl - cold-start hold: a restarting LOCAL tar
     expect(engine.snapshot().effectiveHostId).toBe("L");
 
     // At the ceiling, with NO new evidence, the engine's own deadline timer
-    // falls through to the usable remote - the exact regression this pins:
-    // before the fix, `mruEffectiveHostIds` already held L (from the very
-    // first `noteEffective`, the moment L first read `connecting`), so the
-    // OLD gate read "already served" and took the unbounded arm, pinning the
-    // startup screen for the outage's full 15-minute ceiling with R sitting
-    // right there, usable.
+    // falls through to the usable remote. An MRU entry from `connecting`
+    // alone must not extend the hold to the full 15-minute outage ceiling.
     clock.advance(1);
     expect(engine.snapshot().effectiveHostId).toBe("R");
 

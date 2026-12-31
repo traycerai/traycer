@@ -185,7 +185,6 @@ async function start(
   return { pending: Promise.resolve(pending) };
 }
 
-/** What a promise settled with, once it has; `null` while pending. */
 function watch<T>(promise: Promise<T>): { readonly outcome: () => string } {
   let outcome = "pending";
   promise.then(

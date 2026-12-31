@@ -368,6 +368,7 @@ export function openStreamInTurn(
     readonly managedCommands: readonly ManagedCommand[] | undefined;
     readonly ownerUserId: string;
     readonly turn: "streaming" | "settled";
+    readonly hostId?: string;
   },
 ): void {
   const { managedCommands, ownerUserId, turn } = options;
@@ -394,7 +395,7 @@ export function openStreamInTurn(
           id: CHAT_ARTIFACT.id,
           parentId: null,
           userId: ownerUserId,
-          hostId: HOST_ID,
+          hostId: options.hostId ?? HOST_ID,
           title: CHAT_ARTIFACT.name,
           createdAt: 0,
           updatedAt: 0,
@@ -615,7 +616,7 @@ export interface Mounted {
   readonly authority: SelectionAuthorityFixture;
 }
 
-function mountListedTile(input: {
+export function mountListedTile(input: {
   readonly source: ChatSourceFixture;
   readonly tabHostId: string;
   readonly evicted: boolean;
@@ -624,12 +625,26 @@ function mountListedTile(input: {
   readonly frameTile: (tile: ReactNode) => ReactNode;
   /** The app's own computer, which serves it; `null` leaves the chat's host to. */
   readonly ownComputer: string | null;
+  readonly pool?: "ready" | "disabled";
 }): Mounted {
-  const { source, tabHostId, evicted, tagged, frameTile, ownComputer } = input;
+  const {
+    source,
+    tabHostId,
+    evicted,
+    tagged,
+    frameTile,
+    ownComputer,
+    pool = "ready",
+  } = input;
   const authority = mountTestSelectionAuthority({
     hosts: [
-      { hostId: HOST_ID, kind: "remote", teamOwned: false, route: "relay" },
-      ...(ownComputer === null
+      {
+        hostId: HOST_ID,
+        kind: ownComputer === HOST_ID ? "local" : "remote",
+        teamOwned: false,
+        route: ownComputer === HOST_ID ? "direct" : "relay",
+      },
+      ...(ownComputer === null || ownComputer === HOST_ID
         ? []
         : [
             {
@@ -641,7 +656,11 @@ function mountListedTile(input: {
           ]),
     ],
     localHostId: ownComputer,
-    readyComputers: ownComputer === null ? [HOST_ID] : [ownComputer, HOST_ID],
+    readyComputers:
+      ownComputer === null || ownComputer === HOST_ID
+        ? [HOST_ID]
+        : [ownComputer, HOST_ID],
+    pool,
   });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -763,6 +782,25 @@ export async function mountOnItsHost(
     ownComputer: null,
   });
   await openFirstStream(access, source);
+  expect(sessionPeers()).toEqual([HOST_ID]);
+  return mounted;
+}
+
+/** A personal chat on the local computer with no pool fallback. */
+export async function mountPersonalLocalChat(
+  source: ChatSourceFixture,
+  pool: "ready" | "disabled",
+): Promise<Mounted> {
+  const mounted = mountListedTile({
+    source,
+    tabHostId: HOST_ID,
+    evicted: false,
+    tagged: false,
+    frameTile: unframed,
+    ownComputer: HOST_ID,
+    pool,
+  });
+  await openFirstStream(ADMITTED_SAVED_CREATOR_ACCESS, source);
   expect(sessionPeers()).toEqual([HOST_ID]);
   return mounted;
 }

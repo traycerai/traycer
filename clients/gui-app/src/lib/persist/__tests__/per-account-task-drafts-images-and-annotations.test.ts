@@ -325,7 +325,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       newChatCaptureAnnHash,
     ];
 
-    // 1. Sign out -> in-memory draft stores empty -> reconcile must keep all 4 A hashes and reclaim orphan.
+    // 1. Sign-out empties the in-memory stores but leaves A's images rooted.
     authMod.useAuthStore.getState().setSignedOut();
     gcMod.markLandingDraftsReady();
     await gcMod.reconcile();
@@ -337,7 +337,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
     }
     expect(keysAfterSignOut).not.toContain(orphanHash);
 
-    // 2. Switch to Account B with B's own text-only draft -> reconcile must still keep all 4 A hashes.
+    // 2. B's text-only draft must not displace A's image roots.
     signInVerified(authMod.useAuthStore, ACCT_B, EMAIL_B);
     composerMod.useComposerDraftStore
       .getState()
@@ -573,6 +573,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-a-capture", "Stale capture A", null),
       captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
+      guard: null,
       awaitPickerClosed: () => pickerGate.promise,
     });
 
@@ -628,6 +629,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-signed-out", "No owner", null),
       captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
+      guard: null,
       awaitPickerClosed: () => Promise.resolve(),
     });
     expect(signedOutCapture).toBeNull();
@@ -646,6 +648,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-a-ok", "Same-account A", null),
       captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
+      guard: null,
       awaitPickerClosed: () => Promise.resolve(),
     });
     expect(attachedA).not.toBeNull();
@@ -680,6 +683,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
         isReady: () => true,
         getJSON: () => typed(""),
         removeImageAttachmentById: vi.fn(),
+        changeAttachments: vi.fn(),
         rewriteImageAttachmentHashById,
       },
     };

@@ -4,8 +4,7 @@
  * callers pick which sources participate:
  *
  *   - `CommandPalette` (prod) feeds items from every registered source.
- *   - `CommandPaletteTestShell` skips React-backed sources so palette tests
- *     don't need a full host + query provider stack.
+ *   - `CommandPaletteTestShell` skips sources needing host or query providers.
  *
  * The cmdk view/sub-page machinery is shared with the inline in-pane opener via
  * `palette-cmdk.tsx`; this file owns only the modal chrome + the global root
@@ -82,11 +81,6 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
 const PLACEHOLDER_HINT = "Search commands…";
 
-/**
- * Props the shell hands to the injected root-list component. The shell renders
- * `RootList` ONLY inside the open dialog content, so whatever command sources it
- * subscribes to run only while the palette is open.
- */
 export interface PaletteRootListProps {
   readonly ctx: CommandContext;
   readonly effectiveQuery: string;
@@ -155,6 +149,10 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
   const { activeSubpage, runItem, popSubpage, resetStack } =
     usePaletteController({ ctx, resetQuery, recordUse, close });
 
+  useEffect(() => {
+    if (!open && activeSubpage !== null) resetStack();
+  }, [open, activeSubpage, resetStack]);
+
   // Typing re-filters the list; `handleQueryChange` snaps back to the top so the
   // auto-selected first match stays in view instead of cmdk's scroll landing
   // off-target.
@@ -168,15 +166,14 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
-      if (!next) resetStack();
-      else
+      if (next)
         Analytics.getInstance().track(
           AnalyticsEvent.CommandPaletteOpened,
           null,
         );
       setOpen(next);
     },
-    [setOpen, resetStack],
+    [setOpen],
   );
 
   return (

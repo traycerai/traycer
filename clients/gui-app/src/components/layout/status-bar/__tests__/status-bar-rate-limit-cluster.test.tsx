@@ -50,8 +50,6 @@ interface MockState {
   cluster: StatusBarRateLimitClusterModel;
   refresh: StatusBarRateLimitRefreshModel;
   retryTargets: ReadonlyArray<StatusBarScheduledTransientRead>;
-  // `null` by default, exactly as the host-less rows below expect: only a row
-  // about reading gives the cluster a scope to read through.
   scope: { readonly hostId: string } | null;
   fetch: Mock<
     (scope: unknown, target: unknown, opts: unknown) => Promise<void>
@@ -62,11 +60,7 @@ interface MockState {
   >;
 }
 
-/**
- * The episode a row's transient account is in: the stamp of the last answer it
- * got, which is what the one-shot is remembered against. Any fixed value does
- * for a row that stays inside one run of failures.
- */
+/** A fixed last-answer timestamp keeps retries in one failure episode. */
 const EPISODE = 1_700_000_000_000;
 
 const mocks = vi.hoisted<MockState>(() => ({
@@ -96,10 +90,7 @@ vi.mock(
       useStatusBarRateLimitSegments: () => ({
         cluster: mocks.cluster,
         mountTargets: [],
-        // A row declares which accounts are transient and eligible; the
-        // episode half of the real rule runs for real on top of it, so a row
-        // can take an account through its lifecycle instead of pinning the
-        // list the hook would hand over.
+        // Mock eligibility but let the real episode filter track each account.
         retryTargets: mocks.retryTargets.filter((target) =>
           mocks.scope === null
             ? false
@@ -122,10 +113,8 @@ vi.mock("@/hooks/rate-limits/use-provider-rate-limit-fetch-scope", () => ({
   useProviderRateLimitFetchScope: () => mocks.scope,
 }));
 
-// The one way the GUI reads the ephemeral lane, and the boundary that talks to
-// the host - so the spy is what proves which read a gesture made. `force` is
-// the whole claim: a click passes the host's read floors, the state's own one
-// re-read does not.
+// At the host boundary, force lets a click bypass the read floors.
+// The automatic retry must respect them.
 vi.mock("@/lib/rate-limits/provider-rate-limit-fetch", () => ({
   fetchProviderRateLimits: (scope: unknown, target: unknown, opts: unknown) =>
     mocks.fetch(scope, target, opts),
@@ -133,8 +122,7 @@ vi.mock("@/lib/rate-limits/provider-rate-limit-fetch", () => ({
     mocks.collect(scope, target),
 }));
 
-// A click's reads all go to ONE list refetch, which is what moves each card's
-// Updated time; the refetch's own ordering is pinned in its own test.
+// One list refresh after all reads settle updates the profile card times.
 vi.mock("@/lib/rate-limits/refetch-providers-list-after-refresh", () => ({
   refetchProvidersListAfterRefresh: (
     scope: unknown,
@@ -197,12 +185,8 @@ function clusterTree(
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        {/*
-          The cluster no longer owns the Popover root - it only renders a
-          `PopoverTrigger`, so a real `Popover` has to wrap it here for that
-          trigger to have anything to open. `AppStatusBar` is the real owner in
-          production; `app-status-bar.test.tsx` covers that wiring end to end.
-        */}
+        {/* The trigger needs a real Popover. AppStatusBar supplies it
+            in production and its tests cover that wiring. */}
         <Popover>
           <StatusBarRateLimitCluster
             hostId="host-a"
@@ -225,9 +209,7 @@ function renderCluster(props: {
   const view = render(clusterTree(props, queryClient));
   return {
     ...view,
-    // The same tree again, for a test that changes what the mocks answer and
-    // needs the cluster to re-render rather than to mount afresh - a remount
-    // would restart every timer whether or not its key moved.
+    // Remounting would restart timers even with unchanged keys.
     rerenderCluster: (): void => {
       view.rerender(clusterTree(props, queryClient));
     },
@@ -236,21 +218,15 @@ function renderCluster(props: {
 
 beforeEach(() => {
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
-  // The retry bound's floor is the WINDOW's, and one vitest file is one
-  // window, so a row that stamped a bound would otherwise hand it to the next
-  // one. A stamp at the epoch binds nothing and is dropped on the first read;
-  // storage is then emptied, so a row reads only what it wrote itself.
+  // Tests share a window. Reset Codex's in-memory bound with an epoch stamp
+  // that expires on first read. Clear stored bounds, spent episodes and
+  // reservations left by failed tests.
   for (const hostId of ["host-a", "host-b"]) {
     recordManualRateLimitRetry(
       rateLimitAccountLedgerKey(hostId, "codex", null),
       0,
     );
-    // The episode one-shot is this renderer's too, and a row that spent one
-    // would otherwise hand a spent episode to the next row.
     pruneScheduledTransientReads(hostId, new Set());
-    // Likewise the in-flight reservation: a row that failed before its read
-    // settled would otherwise leave the account reserved for the rows after
-    // it, which refuses their clicks for a reason that is not theirs.
     for (const providerId of ["codex", "openrouter"]) {
       releaseManualRateLimitRetry(
         rateLimitAccountLedgerKey(hostId, providerId, null),
@@ -294,12 +270,8 @@ describe("<StatusBarRateLimitCluster />", () => {
     expect(trigger.getAttribute("data-state")).toBe("open");
   });
 
-  // Pinned as its own structural check: the trigger has to be INSIDE the
-  // scroller - it is what scrolls - and the control that refreshes these
-  // numbers has to sit right after the scroller, outside it, so it never
-  // scrolls away with the readings it refreshes. Checked by DOM structure
-  // rather than class strings, since a class rename should not silently
-  // stop this from failing.
+  // Check DOM order so refresh stays outside the scrolling readings and a
+  // class rename cannot invalidate the test.
   it("wraps the trigger in the scroller and pins the refresh control after it, outside", () => {
     renderCluster({});
 
@@ -516,17 +488,9 @@ describe("<StatusBarRateLimitCluster />", () => {
 });
 
 /**
- * The cluster scrolls instead of shortening or folding its readings: every
- * drawn account's segment is in the DOM at every width, printing every part
- * the preferences ask for, and what the strip has no room for is a scroll
- * away.
- *
- * jsdom lays nothing out, so `scrollWidth` / `clientWidth` are 0 unless a
- * test says otherwise - which the wheel case does, on the scroller node
- * alone, with the same per-node `defineProperties` the wheel hook's own suite
- * uses. Whether the scroller actually overflows at a real width, and which
- * edge fades when it does, is a layout claim and lives in the Chromium
- * fixture, not here.
+ * Even offscreen segments must render all requested parts at every width.
+ * jsdom reports zero widths, so the wheel test sets them on the scroller.
+ * The Chromium fixture checks actual overflow and edge fades.
  */
 describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
   const SCROLLER_TESTID = "status-bar-rate-limit-scroller";
@@ -544,9 +508,8 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
         mutations: { retry: false },
       },
     });
-    // A fresh element per render: React bails out of an element it has
-    // already rendered by reference, and the point of `rerenderSame` is to
-    // let the mocked segments hook be read again.
+    // React can skip an identical element, so create a fresh one to reread
+    // mocked segments.
     const tree = (hostId: string | null) => (
       <QueryClientProvider client={queryClient}>
         <TooltipProvider delayDuration={0}>
@@ -593,7 +556,6 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
     };
   }
 
-  /** Six drawn accounts across three providers - more than any strip fits. */
   function sixAccountCluster(resetsAt: number | null): void {
     mocks.cluster = {
       kind: "segments",
@@ -661,8 +623,6 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
       "personal",
     ]);
     expect(screen.queryByTestId("status-bar-folded-providers")).toBeNull();
-    // And every one of them is in the trigger's name: a segment that has to
-    // be scrolled to is still a reading the control is named by.
     const name = screen.getByTestId(TRIGGER_TESTID).getAttribute("aria-label");
     for (const segment of mocks.cluster.kind === "segments"
       ? mocks.cluster.segments
@@ -743,7 +703,6 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
     const view = renderScrollingCluster();
     scroller().scrollLeft = 120;
 
-    // A countdown tick: the same six segments, one minute later.
     act(() => {
       vi.advanceTimersByTime(MINUTE_MS);
     });
@@ -752,7 +711,6 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
     ).toContain("4h 14m");
     expect(scroller().scrollLeft).toBe(120);
 
-    // A percentage update: the same six segments, one of them re-read.
     sixAccountCluster(resetsAt);
     if (mocks.cluster.kind === "segments") {
       const [first, ...rest] = mocks.cluster.segments;
@@ -775,7 +733,6 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
     ).toBe("35%");
     expect(scroller().scrollLeft).toBe(120);
 
-    // A set change: one account unchecked.
     sixAccountCluster(resetsAt);
     if (mocks.cluster.kind === "segments") {
       mocks.cluster = {
@@ -789,18 +746,13 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
   });
 
   it("scrolls back to the start on a host switch even when the new host draws the same segment ids", () => {
-    // The strip keeps this subtree across a switch, and two hosts each
-    // drawing the same providers' same accounts produce identical segment
-    // keys - so the host has to be part of what the reset is keyed on, or a
-    // strip that now reads a different machine would open scrolled to
-    // wherever the last one was left.
+    // The strip stays mounted across hosts that can share segment keys.
+    // The reset key must also include the host.
     sixAccountCluster(null);
     const view = renderScrollingCluster();
     const before = drawnProfileIds();
     scroller().scrollLeft = 120;
 
-    // Same mocked cluster, same ids, on the same mounted scroller - only the
-    // host changes.
     view.rerenderOnHost("host-b");
 
     expect(drawnProfileIds()).toEqual(before);
@@ -814,7 +766,6 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
   });
 
   describe("accounts", () => {
-    /** Codex twice - Work and Personal - then Claude. Three segments. */
     function twoAccountCluster(): void {
       mocks.cluster = {
         kind: "segments",
@@ -897,7 +848,6 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
           screen.getByTestId("status-bar-provider-segment-claude-code"),
         ),
       ).toBeUndefined();
-      // The trigger's name tells the two accounts apart too.
       expect(
         screen.getByTestId(TRIGGER_TESTID).getAttribute("aria-label"),
       ).toBe(
@@ -943,8 +893,6 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
 
       fireEvent.click(screen.getByTestId("status-bar-provider-segment-codex"));
 
-      // The ephemeral lane: one forced read of that account, through the one
-      // function that may read it.
       expect(mocks.fetch).toHaveBeenCalledTimes(1);
       expect(mocks.fetch.mock.calls[0][1]).toEqual({
         providerId: "codex",
@@ -956,7 +904,6 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
       expect(mocks.refetchProvidersList).toHaveBeenCalledWith(mocks.scope, [
         expect.any(Promise),
       ]);
-      // The click is still the deep link it was.
       expect(useRateLimitPopoverStore.getState().revealProfile).toEqual({
         providerId: "codex",
         profileId: null,
@@ -1013,8 +960,6 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
         await Promise.resolve();
       });
       expect(manualRateLimitRetryWithheld(key, Date.now())).toBe(true);
-      // Keyed by the host the read went to, so the same account elsewhere is
-      // untouched.
       expect(
         manualRateLimitRetryWithheld(
           rateLimitAccountLedgerKey("host-b", "codex", null),
@@ -1049,18 +994,14 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
         httpRefetches: [{ providerId: "openrouter", profileId: null, refetch }],
       };
       const key = rateLimitAccountLedgerKey("host-a", "openrouter", null);
-      // The row above stamped this account's bound when its read settled, and
-      // the floor is this WINDOW's - so release it the way the file's setup
-      // does: a stamp at the epoch binds nothing and is dropped on first read.
+      // Expire any OpenRouter bound from an earlier test on first read.
       recordManualRateLimitRetry(key, 0);
       window.localStorage.clear();
       renderCluster({});
 
-      // The persisted bound is dated at SETTLEMENT, so while this read runs
-      // there is no stamp for a second click to meet. On the ephemeral lane the
-      // fetch function coalesces a forced read with the one in flight; the http
-      // lane refetches an observer, where a second refetch cancels and restarts
-      // the first - so the account has to be reserved for the duration here.
+      // Until settlement there is no stamp. Two forced ephemeral reads for
+      // the same account can coalesce. Reserve the account so a second HTTP
+      // refetch cannot cancel and restart the first.
       const segment = screen.getByTestId(
         "status-bar-provider-segment-openrouter",
       );
@@ -1096,9 +1037,7 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
         ],
       };
       renderCluster({});
-      // That sibling's settlement, landing after the render: the click is the
-      // gate, so it has to read the bound itself rather than trust the
-      // affordance it arrived through.
+      // A sibling can settle after render, so recheck the bound on click.
       recordManualRateLimitRetry(
         rateLimitAccountLedgerKey("host-a", "codex", null),
         Date.now(),
@@ -1136,23 +1075,15 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
           },
         ],
       };
-      // Quota exhausted, or site data blocked. The cross-window layer is gone
-      // for this read, and the bound still has to hold where the click was.
-      //
-      // Spied on the PROTOTYPE, because jsdom's storage is a proxy whose `set`
-      // trap writes an own property as a stored ITEM rather than defining one,
-      // so an instance spy is never the function the code calls. Only the
-      // ledger's own keys are refused: this click also persists the panel's
-      // reveal, and a store that threw there would never reach the read.
+      // The local bound must survive a failed cross-window write. Spy on the
+      // prototype because jsdom stores instance overrides as storage items.
+      // Throw only for ledger keys or saving the reveal blocks the read.
       const setItem = vi
         .spyOn(Storage.prototype, "setItem")
         .mockImplementation((name: string) => {
           if (name.startsWith("traycer.rateLimits.manualRead.")) {
             throw new Error("QuotaExceededError");
           }
-          // Anything else this click persists - the panel's reveal - is
-          // dropped rather than stored: the bound is what this row reads, and
-          // a store that threw there would never reach the read.
         });
       onTestFinished(() => setItem.mockRestore());
       const key = rateLimitAccountLedgerKey("host-a", "codex", null);
@@ -1167,7 +1098,6 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
 
       expect(setItem.mock.calls.some(([name]) => name === key)).toBe(true);
       expect(window.localStorage.getItem(key)).toBeNull();
-      // Refused by storage, held here anyway.
       expect(manualRateLimitRetryWithheld(key, Date.now())).toBe(true);
     });
 
@@ -1195,10 +1125,8 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
       act(() => {
         vi.advanceTimersByTime(TRANSIENT_RATE_LIMIT_RETRY_DELAY_MS);
       });
-      // Through the COLLECTION path, which is the only unforced read that
-      // reaches the host for an entry this renderer just wrote: a plain
-      // `force: false` fetch is answered by the renderer's own freshness
-      // guard, so the host never hears the question the words promise.
+      // Collection reaches the host even for a fresh entry. A plain unforced
+      // fetch would stop at the renderer's freshness check.
       expect(mocks.collect).toHaveBeenCalledTimes(1);
       expect(mocks.collect.mock.calls[0][1]).toEqual({
         providerId: "codex",
@@ -1243,12 +1171,9 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
         vi.advanceTimersByTime(TRANSIENT_RATE_LIMIT_RETRY_DELAY_MS);
       });
 
-      // An observer refetch is not an unforced read: its params carry no
-      // `force`, and absent `force` is what the host reads as a person asking,
-      // so it passes the read floor that bounds automatic callers. The
-      // collection path is the one that asks the way this read means to -
-      // once per episode here, and no oftener than the host's http floor from
-      // the host's side.
+      // Observer refetch omits force, which the host treats as a manual read
+      // that bypasses its HTTP floor. Collection respects that floor and the
+      // renderer limits retries to one per episode.
       expect(refetch).not.toHaveBeenCalled();
       expect(mocks.fetch).not.toHaveBeenCalled();
       expect(mocks.collect).toHaveBeenCalledTimes(1);
@@ -1329,9 +1254,7 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
       });
       mocks.scope = { hostId: "host-b" };
       view.rerenderCluster();
-      // Host A's half-spent timer went with the account it was started for:
-      // at A's deadline nothing is read, because the read would have gone to
-      // B's scope while counting A's wait.
+      // A's timer must not fire against B's scope.
       act(() => {
         vi.advanceTimersByTime(TRANSIENT_RATE_LIMIT_RETRY_DELAY_MS / 2);
       });
@@ -1358,7 +1281,6 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
         providerId: "codex",
         profileId: "personal",
       });
-      // And the click still reached the trigger, so the panel is opening.
       expect(
         screen.getByTestId(TRIGGER_TESTID).getAttribute("data-state"),
       ).toBe("open");
@@ -1366,12 +1288,9 @@ describe("<StatusBarRateLimitCluster /> scrolls its readings", () => {
   });
 
   it("keeps the trigger scrollable inside a real popover anchor, where Radix re-wraps it after the first commit", () => {
-    // `AppStatusBar` anchors the popover on its own slot span via a real
-    // `PopoverAnchor`, not the trigger - which flips `PopoverTrigger`'s
-    // `hasCustomAnchor` context after mount and swaps its child out from
-    // under a Popper `Anchor` wrapper on the second commit. The scroller sits
-    // OUTSIDE the trigger, so the swap must leave the trigger inside the
-    // scroller and the scroller still the one that scrolls.
+    // AppStatusBar uses a slot anchor. After mount, hasCustomAnchor makes
+    // Radix remove the trigger's Popper wrapper. The outer scroller must
+    // still contain the trigger and handle scrolling.
     sixAccountCluster(null);
     const queryClient = new QueryClient({
       defaultOptions: {

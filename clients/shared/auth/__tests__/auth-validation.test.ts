@@ -49,7 +49,7 @@ interface MockSpec {
 let originalFetch: typeof globalThis.fetch;
 let calls: MockFetchCall[];
 
-function installMockFetch(specs: ReadonlyArray<MockSpec>): MockFetchCall[] {
+function installMockFetch(specs: ReadonlyArray<MockSpec>): void {
   let index = 0;
   const fetchMock = (async (
     input: RequestInfo | URL,
@@ -81,7 +81,6 @@ function installMockFetch(specs: ReadonlyArray<MockSpec>): MockFetchCall[] {
     });
   }) as typeof fetch;
   globalThis.fetch = fetchMock;
-  return calls;
 }
 
 // A real `Response` (so it stays `Response`-typed with no casts) whose body read
@@ -355,6 +354,28 @@ describe("refreshOnceAbortable", () => {
     },
   );
 
+  it("distinguishes an explicit needs_reauth verdict from a bare 401", async () => {
+    installMockFetch([
+      {
+        status: 401,
+        body: { statusCode: 401, error: "Expired", reason: "needs_reauth" },
+      },
+    ]);
+    const result = await refreshOnceAbortable({
+      authnBaseUrl: AUTHN_BASE_URL,
+      token: "stale-bearer",
+      refreshToken: "dead-refresh",
+      rotationCode: null,
+      clientKind: null,
+      signal: null,
+    });
+    expect(result).toEqual({
+      kind: "rejected",
+      needsReauth: true,
+      rejection: { kind: "credential", revocation: null },
+    });
+  });
+
   it("maps a 401 to rejected (dead refresh credential) in a single attempt", async () => {
     installMockFetch([{ status: 401, body: { error: "Unauthorized" } }]);
 
@@ -369,7 +390,7 @@ describe("refreshOnceAbortable", () => {
 
     // 401 classifies CREDENTIAL-scoped, with no `revocation_scope` on the
     // body - so `revocation` is null, which is the same value an
-    // unrecognised scope would produce. See `readRefreshRejectionScope`.
+    // unrecognised scope would produce. See `readRefreshRejection`.
     expect(result).toEqual({
       kind: "rejected",
       rejection: { kind: "credential", revocation: null },
@@ -618,6 +639,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     const result = await validateAuthTokenIdentityAccessOnly(
       AUTHN_BASE_URL,
       "token",
+      null,
     );
 
     expect(result.kind).toBe("valid");
@@ -663,6 +685,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     const result = await validateAuthTokenIdentityAccessOnly(
       AUTHN_BASE_URL,
       "token",
+      null,
     );
 
     expect(result.kind).toBe("valid");
@@ -697,6 +720,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     const result = await validateAuthTokenIdentityAccessOnly(
       AUTHN_BASE_URL,
       "token",
+      null,
     );
 
     expect(result.kind).toBe("valid");
@@ -727,6 +751,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     const result = await validateAuthTokenIdentityAccessOnly(
       AUTHN_BASE_URL,
       "token",
+      null,
     );
 
     expect(result.kind).toBe("valid");
@@ -755,6 +780,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     const result = await validateAuthTokenIdentityAccessOnly(
       AUTHN_BASE_URL,
       "token",
+      null,
     );
 
     // The frozen major-1 schema's providerType enum has no APPLE value, so a
@@ -782,6 +808,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     const result = await validateAuthTokenIdentityAccessOnly(
       AUTHN_BASE_URL,
       "token",
+      null,
     );
 
     expect(result.kind).toBe("valid");
@@ -809,6 +836,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     const result = await validateAuthTokenIdentityAccessOnly(
       AUTHN_BASE_URL,
       "token",
+      null,
     );
 
     expect(result.kind).toBe("rejected");
@@ -821,6 +849,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     const result = await validateAuthTokenIdentityAccessOnly(
       AUTHN_BASE_URL,
       "token",
+      null,
     );
 
     expect(result.kind).toBe("rejected");
@@ -833,6 +862,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     const result = await validateAuthTokenIdentityAccessOnly(
       AUTHN_BASE_URL,
       "token",
+      null,
     );
 
     expect(result.kind).toBe("rejected");
@@ -891,6 +921,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
       const result = await validateAuthTokenIdentityAccessOnly(
         AUTHN_BASE_URL,
         "token",
+        null,
       );
 
       expect(result.kind).toBe("valid");
@@ -932,7 +963,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
         ],
       ]),
     );
-    await validateAuthTokenIdentityAccessOnly(AUTHN_BASE_URL, "token");
+    await validateAuthTokenIdentityAccessOnly(AUTHN_BASE_URL, "token", null);
     expect(urlCalls[0].headers.get(USER_RECORD_MAJORS_REQUEST_HEADER)).toBe(
       "1,2,3",
     );
@@ -982,6 +1013,7 @@ describe("negotiated user record route, and frozen-route recovery", () => {
     const promise = validateAuthTokenIdentityAccessOnly(
       AUTHN_BASE_URL,
       "token",
+      null,
     );
     for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
       await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));

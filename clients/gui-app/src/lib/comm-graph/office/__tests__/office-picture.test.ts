@@ -53,7 +53,6 @@ import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-st
 
 const EVERYWHERE: OfficeRect = { x: 0, y: 0, width: 8000, height: 8000 };
 
-/** A scene of `view` that says how many plans it has made. */
 function sceneCounting(view: OfficeView): {
   readonly scene: OfficeScene;
   readonly plans: () => number;
@@ -69,7 +68,6 @@ function sceneCounting(view: OfficeView): {
   return { scene: new OfficeScene(counted, null), plans: () => plans };
 }
 
-/** Where in the world each agent's seat is found. */
 function placesOf(
   scene: OfficeScene,
   agents: ReadonlyArray<OfficeAgentInput>,
@@ -83,7 +81,6 @@ function placesOf(
   );
 }
 
-/** Who is drawn at the desks, whichever desks they are, and each empty one. */
 function occupants(
   drawn: ReadonlyMap<string, string | null>,
 ): ReadonlyArray<string> {
@@ -282,7 +279,6 @@ describe("Building view: rooms and the quiet stack follow the messages", () => {
       return roomId;
     };
     const roomA = roomOf("a1");
-    /** Who each room plate is for, and whose name it carries. */
     const plates = () =>
       layoutOf(scene).signs.flatMap((sign) =>
         sign.kind === "plate"
@@ -845,7 +841,6 @@ function sceneThrough(
   return scene;
 }
 
-/** What the office says about who is where, wherever it has put them. */
 function saidBy(scene: OfficeScene, picture: Picture) {
   const layout = layoutOf(scene);
   const lettering = layout.signs.filter((sign) =>
@@ -1301,12 +1296,10 @@ describe.each(["towers", "building"] as const)(
   },
 );
 
-/** Everybody in `agents` there and named, as a message would leave them. */
 function allNamed(agents: ReadonlyArray<OfficeAgentInput>): Picture {
   return { ...PICTURE, agents, named: agents.map((one) => one.id) };
 }
 
-/** A scene of `viewId` that has been shown each of these in turn. */
 function shownInTurn(
   viewId: OfficeViewId,
   steps: ReadonlyArray<ReadonlyArray<OfficeAgentInput>>,
@@ -1316,7 +1309,6 @@ function shownInTurn(
   return counting;
 }
 
-/** The same list with these agents now under somebody else. */
 function reparented(
   agents: ReadonlyArray<OfficeAgentInput>,
   parents: Readonly<Record<string, string | null>>,
@@ -1326,7 +1318,6 @@ function reparented(
   );
 }
 
-/** Every sign of these kinds: what it reads, whose it is and where it hangs. */
 function signsIn(scene: OfficeScene, kinds: ReadonlyArray<string>) {
   return layoutOf(scene)
     .signs.filter((sign) => kinds.includes(sign.kind))
@@ -1435,7 +1426,6 @@ describe("Campus view: two groups in one room", () => {
 });
 
 describe("Campus view: a cabin of solos", () => {
-  /** The names of the rooms, and what the plates of the solos say. */
   function cabins(steps: ReadonlyArray<ReadonlyArray<OfficeAgentInput>>) {
     const { rooms, signs } = layoutOf(shownInTurn("campus", steps).scene);
     return {
@@ -1846,7 +1836,6 @@ function inputAhead(
   };
 }
 
-/** What the office says of anybody, to somebody looking at it. */
 function saidOfPeople(scene: OfficeScene) {
   const layout = layoutOf(scene);
   const city = readCityFrozen(layout);
@@ -2891,7 +2880,6 @@ describe.each(OFFICE_VIEW_IDS)(
       };
     }
 
-    /** An office taken through these positions in turn. */
     function officeThrough(
       history: ReadonlyArray<CommGraphEvent>,
       indexes: ReadonlyArray<number>,

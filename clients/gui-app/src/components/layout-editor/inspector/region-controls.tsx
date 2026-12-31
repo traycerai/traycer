@@ -19,6 +19,7 @@ import {
   DISCLOSURE_HIDDEN_OPTIONS,
   DISCLOSURE_OPTIONS,
   DOCK_DISPLAY_OPTIONS,
+  MESSAGE_QUEUE_DISPLAY_OPTIONS,
   EDGE_SIDE_OPTIONS,
   SHOWN_HIDDEN_OPTIONS,
   type SegmentOption,
@@ -55,6 +56,7 @@ import { useLayoutStore } from "@/stores/layout/layout-store";
  * | --- | --- |
  * | Pull requests, Comments | `Auto` `Shown` `Hidden` (L-47) |
  * | dock row | `Full row` `Chip` `Hidden` |
+ * | Message queue | `Full row` `Chip` (never hidden) |
  * | Access | `Icon and label` `Icon only` (never hidden) |
  * | Thinking | `Open` `Closed` `Hidden` |
  * | Tool activity | `Open` `Closed` (never hidden) |
@@ -81,10 +83,7 @@ export function RegionDisplayControl(props: {
   // switcher's More menu rather than disappearing, so the off state says so.
   const rail = RAIL_REGION_IDS.find((id) => id === regionId) ?? null;
   const inMore = narrow && rail !== null;
-  // Bots, and the last panel the rail draws (T3), cannot leave Shown, not
-  // even for Auto, which counts as not shown and would let every panel be
-  // hidden next. Its row says why, and the rail's own menu refuses the same
-  // press by the same rule.
+  // Bots must stay shown. Apply the same lock as the rail menu.
   const locked =
     rail !== null &&
     railPanelLockReason(rail, (candidate) =>
@@ -137,12 +136,7 @@ export function RegionDisplayControl(props: {
   );
 }
 
-/**
- * A region's Shown options as a rail panel's row offers them: on a phone,
- * where the switcher has no rail, `hidden` means "In More"; on the last panel
- * shown, every option but `shown` is off. Every other region's options pass
- * through.
- */
+/** On phones label hidden rail panels In More. Locks allow only Shown. */
 function railOptions(
   options: ReadonlyArray<SegmentOption>,
   inMore: boolean,
@@ -163,13 +157,14 @@ function sizeOptions(
   if (regionId === "thinking" || regionId === "toolActivity") {
     return hides ? DISCLOSURE_HIDDEN_OPTIONS : DISCLOSURE_OPTIONS;
   }
+  if (regionId === "messageQueue") return MESSAGE_QUEUE_DISPLAY_OPTIONS;
   return hides ? DOCK_DISPLAY_OPTIONS : ACCESS_DISPLAY_OPTIONS;
 }
 
 /**
- * Whether a region can be hidden at all: it has a `shown` leaf. Access and
- * Model do not - each is a floor the composer always draws - so they get
- * no Hidden option.
+ * Whether a region can be hidden at all: it has a `shown` leaf. Access,
+ * Model and the Message queue do not - each is always drawn - so they get no
+ * Hidden option.
  */
 function regionHides(regionId: RegionId): boolean {
   return "shown" in PRESET_VALUES.default[regionId];

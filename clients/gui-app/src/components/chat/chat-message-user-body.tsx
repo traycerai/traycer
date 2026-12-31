@@ -86,22 +86,10 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import {
-  TabHostContext,
-  useTabHostId,
-} from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import {
-  composerClipboardPlainText,
-  copyComposerContentToClipboard,
-} from "@/lib/composer/composer-clipboard";
-import { bytesToBase64 } from "@/lib/composer/image-base64";
-import {
-  containsImageAtoms,
-  hashOnlyImageHashes,
-  inlineHashOnlyImageBytes,
-} from "@/lib/composer/image-atoms";
+import { sentPrQuotes } from "@/lib/composer/attached-pr-quotes";
+import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import type { ChatNameJump } from "@/components/epic-canvas/dnd/dnd";
 import { cn } from "@/lib/utils";
@@ -129,7 +117,10 @@ import {
   useCourierPointerBubbles,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
-import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
+import {
+  COURIER_DOTS_INSET,
+  COURIER_PERSON_BUBBLE_WIDTH,
+} from "@/components/courier/courier-cards";
 import {
   CourierStampedBubble,
   type CourierBubbleWaiting,
@@ -185,6 +176,7 @@ import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow
 import {
   chatFindA2AReceivedBodyUnitId,
   chatFindAnnotationsUnitId,
+  chatFindPrQuotesUnitId,
   chatFindMessageContentUnitId,
   chatFindMessageSenderUnitId,
   chatFindOmittedFilesUnitId,
@@ -218,6 +210,10 @@ import {
 } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
+  useSentImageBytesResolver,
+  useUserMessageCopy,
+} from "./use-user-message-copy";
+import {
   type HeldSend,
   type LocalSend,
   type ReconnectingSend,
@@ -236,7 +232,6 @@ import {
   UserMessageBubble,
 } from "./chat-user-message-content";
 import { UserMessageAttachmentGallery } from "./user-message-attachment-gallery";
-import { BrowserReferenceChips } from "./browser-reference-chips";
 import { ComposerArea } from "@/components/home/composer/composer-shell";
 import { useTimestampsShown } from "./use-timestamp-drawn";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
@@ -266,6 +261,7 @@ import {
   type RecordedRequest,
 } from "./segments/use-request-session";
 import { requestDayWord } from "./segments/request-answer-links";
+import { AnswerContent } from "./segments/answer-content";
 import { settledAnswerLines } from "./segments/request-question-values";
 import { useRequestJump } from "./use-open-chat-requests";
 import { useTombstonedProfileLabel } from "./use-tombstoned-profile-label";
@@ -273,7 +269,6 @@ import { AccentDot } from "@/components/providers/accent-dot";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import type { ReplyQuoteTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
-import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { useCourierCopiedToast } from "@/components/courier/use-copy-text-entry";
 import {
   composerAttachmentsHoldSend,
@@ -288,9 +283,6 @@ import {
   hasLandingImageBytes,
   landingImageWithheld,
 } from "@/lib/composer/landing-image-store";
-import { useChatAttachmentByteReader } from "@/lib/attachments/use-chat-image-fetcher";
-import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
-import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 
@@ -307,17 +299,6 @@ function visibleUserSteerBadge(
 // Keep long prompts compact: ~3-4 lines (leading-7 ≈ 28px/line) stay visible
 // before the bubble clamps and fades, with "Show more" revealing the rest.
 const DISPLAY_MAX_HEIGHT_PX = 120;
-
-const COPIED_RESET_MS = 1600;
-
-const handleCopyError = (): void => {
-  reportableErrorToast("Couldn't copy to clipboard.", undefined, {
-    title: "Could not copy to clipboard",
-    message: null,
-    code: null,
-    source: "Clipboard",
-  });
-};
 
 interface UserBodyProps {
   message: ChatMessageModel;
@@ -337,6 +318,8 @@ export function UserMessageBody({
         <UserMessageAttachmentGallery
           attachments={message.attachments}
           browserAnnotations={message.browserAnnotations}
+          annotationsFindUnitId={null}
+          prQuotes={null}
           align="end"
         />
         <div className="w-full rounded-lg border border-border/40 bg-muted/20 px-4 py-3 text-ui leading-7 text-muted-foreground">
@@ -382,6 +365,8 @@ export function UserMessageBody({
         <UserMessageAttachmentGallery
           attachments={message.attachments}
           browserAnnotations={message.browserAnnotations}
+          annotationsFindUnitId={null}
+          prQuotes={null}
           align="end"
         />
         <SlackMessageDisplayView
@@ -413,6 +398,8 @@ export function UserMessageBody({
         <UserMessageAttachmentGallery
           attachments={message.attachments}
           browserAnnotations={message.browserAnnotations}
+          annotationsFindUnitId={null}
+          prQuotes={null}
           align="end"
         />
         <AgentMessageDisplayView
@@ -762,7 +749,6 @@ function ExternalEventDisplayView(props: {
 }): ReactNode {
   const { message, sender, event } = props;
   const [card, setCard] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const courierSkin = useCourierSkin();
   const touch = useCourierTouchLine();
   const scoped = useCourierChatScope() !== null;
@@ -779,13 +765,11 @@ function ExternalEventDisplayView(props: {
     author: userMessageReplyAuthor(message),
     shownSentAt: userMessageShownSentAt(message),
     bubble: card,
-    column,
   };
   return (
     // Nobody in this chat wrote it, so it stands where the others' messages do.
     <CourierOtherPersonContext value>
       <div
-        ref={setColumn}
         className={userMessageColumnClass(courierSkin, true)}
         data-user-message-display=""
         data-courier-bubble-group=""
@@ -835,7 +819,6 @@ function WebhookMessageDisplayView(props: {
 }): ReactNode {
   const { message, request } = props;
   const [box, setBox] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const courierSkin = useCourierSkin();
   const scoped = useCourierChatScope() !== null;
   const touch = useCourierTouchLine();
@@ -854,13 +837,11 @@ function WebhookMessageDisplayView(props: {
     author: parts.name,
     shownSentAt,
     bubble: box,
-    column,
   };
   return (
     // It stands at the row's start in every chat, and so do its actions.
     <CourierOtherPersonContext value>
       <div
-        ref={setColumn}
         className={userMessageColumnClass(courierSkin, true)}
         data-user-message-display=""
         data-courier-bubble-group=""
@@ -929,6 +910,7 @@ function RequestAnswerBubble(props: {
   const columnClass = cn(
     "flex w-full min-w-0 flex-col",
     otherPerson ? "items-start" : "items-end",
+    courierSkin && COURIER_DOTS_INSET,
   );
   const words = (
     <RequestAnswerContent messageId={props.messageId} recorded={recorded} />
@@ -963,7 +945,6 @@ function RequestAnswerBubble(props: {
   );
 }
 
-/** The answer bubble's own content: the link up to the request, then the answer. */
 function RequestAnswerContent(props: {
   readonly messageId: string;
   readonly recorded: RecordedRequest | null;
@@ -1025,7 +1006,6 @@ function ActionableRequestAnswer(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   // Read once for the frame and its focus: off a touch screen the frame keeps
   // a pointer's width, as `useCourierPointerBubbles` has a person's own
   // bubble do in a bot's conversation.
@@ -1042,11 +1022,9 @@ function ActionableRequestAnswer(props: {
     details: false,
     shownSentAt: props.sentAt,
     bubble,
-    column,
   };
   return (
     <div
-      ref={setColumn}
       className={cn(props.columnClass, "group/courier-bubble")}
       data-user-message-display=""
       data-request-answer=""
@@ -1155,7 +1133,6 @@ function AnswerChip(props: { readonly children: string }): ReactNode {
   );
 }
 
-/** The answer as the person gave it, by the kind of request. */
 function RequestAnswerWords(props: {
   readonly recorded: RecordedRequest;
 }): ReactNode {
@@ -1183,7 +1160,12 @@ function RequestAnswerWords(props: {
       return settledAnswerLines(recorded.input, settlement).map((line) => (
         <div key={line.key} className="flex min-w-0 flex-col">
           <p className="m-0 text-ui-sm text-muted-foreground">{line.asked}</p>
-          <p className="m-0">{line.answer}</p>
+          <AnswerContent
+            text={line.answer}
+            variant="message"
+            className="gap-0"
+            plain={<p className="m-0">{line.answer}</p>}
+          />
         </div>
       ));
     }
@@ -1599,7 +1581,6 @@ function UserMessageDisplayView({
 }): ReactNode {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   // Null until measured, and capped until then: the transcript measures a row
   // in the commit that mounts it, and one first drawn at its full height moves
   // the reader by that height.
@@ -1658,11 +1639,10 @@ function UserMessageDisplayView({
       : content;
   }, [message, batch]);
   const replyQuote = useCourierReplyQuote(displayContent);
+  const written = replyQuote?.rest ?? displayContent;
+  const { quotes, text } = useMemo(() => sentPrQuotes(written), [written]);
   const body = (
-    <UserMessageDisplayBody
-      message={message}
-      displayContent={replyQuote?.rest ?? displayContent}
-    />
+    <UserMessageDisplayBody message={message} displayContent={text} />
   );
 
   const confirmingDelete = actions?.confirmingDelete === true;
@@ -1693,12 +1673,10 @@ function UserMessageDisplayView({
     author: userMessageReplyAuthor(message),
     shownSentAt: userMessageShownSentAt(message),
     bubble,
-    column,
   };
 
   return (
     <div
-      ref={setColumn}
       className={userMessageColumnClass(courierSkin, otherPerson)}
       data-user-message-display=""
       data-courier-bubble-group=""
@@ -1727,17 +1705,18 @@ function UserMessageDisplayView({
             status={status}
             waitingQueueItemId={message.waitingForTurn?.queueItemId ?? null}
           >
+            <UserMessageReplyQuote quote={replyQuote} message={message} />
             <UserMessageAttachmentGallery
               messageId={message.id}
               attachments={message.attachments}
               browserAnnotations={message.browserAnnotations}
+              annotationsFindUnitId={chatFindAnnotationsUnitId(message.id)}
+              prQuotes={{
+                quotes,
+                findUnitId: chatFindPrQuotesUnitId(message.id),
+              }}
               align="start"
             />
-            <BrowserReferenceChips
-              findUnitId={chatFindAnnotationsUnitId(message.id)}
-              annotations={message.browserAnnotations ?? []}
-            />
-            <UserMessageReplyQuote quote={replyQuote} message={message} />
             <div
               ref={contentRef}
               data-chat-find-unit={findUnitId}
@@ -1980,7 +1959,7 @@ function userMessageColumnClass(
   return cn(
     "group/user-message flex min-w-0 w-full flex-col",
     otherPerson ? "items-start" : "items-end",
-    courierSkin && "group/courier-bubble",
+    courierSkin && cn("group/courier-bubble", COURIER_DOTS_INSET),
   );
 }
 
@@ -2130,10 +2109,8 @@ interface UserMessageCourierInput {
   readonly author: string;
   /** The send time Message details names; differs from `at` only for an external message. */
   readonly shownSentAt: number;
-  /** The bubble's frame, beside which its actions stand. */
+  /** The bubble's frame anchors its actions. */
   readonly bubble: HTMLElement | null;
-  /** The column the bubble stands in, where the room beside it is measured. */
-  readonly column: HTMLElement | null;
 }
 
 /** Who a reply to a person's message names, as the viewer sees it. */
@@ -2194,7 +2171,7 @@ function CourierUserMessageActionsLine(props: {
   readonly align: "start" | "end";
 }): ReactNode {
   const { input } = props;
-  const { copied, onCopy } = useUserMessageCopy(
+  const { copying, copied, onCopy } = useUserMessageCopy(
     input.copyText,
     input.structuredContent,
     useCourierCopiedToast(),
@@ -2202,14 +2179,13 @@ function CourierUserMessageActionsLine(props: {
   // With no text to copy, More would hold nothing: the bubble draws none.
   const more: ReadonlyArray<CourierBubbleMoreEntry> =
     input.copyText.trim().length > 0
-      ? [{ kind: "copy-text", copied, onCopy }]
+      ? [{ kind: "copy-text", copying, copied, onCopy }]
       : [];
   return (
     <CourierBubbleLine
       align={props.align}
       actions={userMessageCourierLineActions(props.scope, input, more)}
       bubble={input.bubble}
-      column={input.column}
     />
   );
 }
@@ -2421,8 +2397,6 @@ function ShowMoreToggle({
   return (
     // The time in a bot's conversation takes its own line after it, and the
     // room the text keeps for the time stays whether it is drawn or not.
-    // The capsule of a bubble's actions never stands over it
-    // (`data-courier-capsule-stop`).
     <div
       data-courier-stamp-skip=""
       data-courier-capsule-stop=""
@@ -2516,7 +2490,10 @@ function CourierUserMessageEditor({
   const phone = useIsMobileViewport();
   return (
     <div
-      className="flex w-full min-w-0 flex-col items-end gap-1.5"
+      className={cn(
+        "flex w-full min-w-0 flex-col items-end gap-1.5",
+        COURIER_DOTS_INSET,
+      )}
       data-courier-user-message-editor=""
     >
       <div className={cn("w-full min-w-0", !phone && "max-w-[86%]")}>
@@ -2656,6 +2633,9 @@ function InlineUserMessageEditor(props: {
   const removeImageAttachment = useCallback((id: string) => {
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
+  const replaceContent = useCallback((content: JsonContent) => {
+    editorRef.current?.changeAttachments(content);
+  }, []);
 
   const openImagePicker = useCallback(() => {
     const input = imageInputRef.current;
@@ -2704,9 +2684,7 @@ function InlineUserMessageEditor(props: {
   useLayoutEffect(() => {
     const focusFrame = focusFrameRef;
     const visibilityFrame = visibilityFrameRef;
-    // ComposerMenu is now caret-anchored (portal'd to body, positioned by
-    // floating-ui), so it picks the best direction at open-time on its own.
-    // No headroom-reserving scroll needed.
+    // The caret-anchored menu picks its direction, so reserve no headroom.
     let attempt = 0;
     const focusWhenReady = (): void => {
       if (!focusedRef.current) {
@@ -2806,6 +2784,8 @@ function InlineUserMessageEditor(props: {
           onCancelQueueEdit={null}
           queueEditNote={null}
           onRemoveImage={removeImageAttachment}
+          onReplaceContent={replaceContent}
+          locked={editing.pending}
         />
         {editor}
       </>
@@ -2813,9 +2793,11 @@ function InlineUserMessageEditor(props: {
     [
       editing.currentChatId,
       editing.currentContent,
+      editing.pending,
       editor,
       quote,
       removeImageAttachment,
+      replaceContent,
     ],
   );
   const toolbar = useMemo(
@@ -3029,122 +3011,6 @@ function MessageActionButton(props: {
 }
 
 /**
- * Rewrite each hash-only `imageAttachment` node to carry inline `b64content`
- * (resolved from the epic's attachments store) so the copied clipboard payload
- * is self-contained. A hash whose bytes are unresolvable (a dangling ref) is
- * left hash-only — the destination composer's paste validation strips it.
- */
-async function inlineCopiedImageBytes(
-  content: JsonContent,
-  resolveBytes: (hash: string) => Promise<Uint8Array | null>,
-): Promise<JsonContent> {
-  const hashes = hashOnlyImageHashes(content);
-  if (hashes.length === 0) return content;
-  const base64ByHash = new Map<string, string>();
-  await Promise.all(
-    hashes.map(async (hash) => {
-      const bytes = await resolveBytes(hash);
-      if (bytes !== null) base64ByHash.set(hash, bytesToBase64(bytes));
-    }),
-  );
-  return inlineHashOnlyImageBytes(content, base64ByHash);
-}
-
-/**
- * Resolves a sent message's image hash to its bytes, for a copy that has to
- * carry them: the message's Copy button, and a selection copied out of the
- * message. Chat-plane read with the reader's own bound: the bytes are not
- * answerable synchronously, so a timeout keeps a missing hash from hanging the
- * clipboard write, and a hash that does not resolve stays hash-only, which
- * downstream paste validation drops.
- */
-function useSentImageBytesResolver(): (
-  hash: string,
-) => Promise<Uint8Array | null> {
-  const readChatAttachmentBytes = useChatAttachmentByteReader();
-  // The tab's host, read through the context directly rather than
-  // `useTabHostId()`: a copy is not a tile-only affordance, and the right
-  // answer outside one is "no host to ask", not a thrown render.
-  const tabHostId = use(TabHostContext);
-  // Chat plane first, draft custody behind it. The chat reader answers for a
-  // SENT image; a hash the message carries that a composer is still holding -
-  // one copied out of a draft, or re-copied before its send settled - is in
-  // neither the chat plane nor the epic doc, and a bare hash pasted elsewhere
-  // resolves nowhere. Purely additive: this leg only runs where the chat
-  // reader already answered `null`.
-  return useCallback(
-    async (hash: string): Promise<Uint8Array | null> => {
-      const fromChat = await readChatAttachmentBytes(hash);
-      if (fromChat !== null) return fromChat;
-      return resolveDraftImageBytes(
-        hash,
-        draftImageByteTargetForHost(tabHostId),
-      );
-    },
-    [readChatAttachmentBytes, tabHostId],
-  );
-}
-
-/**
- * Copy behavior shared by the hover chip's copy button and the coarse-pointer
- * "…" menu's Copy item, so both entry points write the identical clipboard
- * payload (rich composer content with re-inlined image bytes when the message
- * is structured, plain text otherwise).
- */
-function useUserMessageCopy(
-  text: string,
-  structuredContent: JsonContent | null,
-  onCopied: (() => void) | null,
-): { readonly copied: boolean; readonly onCopy: () => void } {
-  const { copied, copy, copyWith } = useClipboardCopy({
-    resetMs: COPIED_RESET_MS,
-    onSuccess: onCopied,
-    onError: handleCopyError,
-  });
-  const resolveAttachmentBytes = useSentImageBytesResolver();
-  const onCopy = useCallback(() => {
-    if (structuredContent === null) {
-      copy(text);
-      return;
-    }
-    // Re-inline each hash-only image node's bytes as `b64content` before writing
-    // to the clipboard, so a paste onto the start page (or into another epic's
-    // chat) carries real bytes instead of a bare hash that resolves nowhere.
-    copyWith(async () => {
-      const content = await inlineCopiedImageBytes(
-        structuredContent,
-        resolveAttachmentBytes,
-      );
-      const result = await copyComposerContentToClipboard({
-        content,
-        plainText: text,
-      });
-      // Plain text names each image but cannot carry it, so a rich-write
-      // failure that silently degrades to plain text would drop every image
-      // while still resolving "copied". Surface that instead of a clean-looking
-      // success.
-      if (!result.richContentWritten && containsImageAtoms(content)) {
-        reportableErrorToast(
-          "Images weren't copied",
-          {
-            description:
-              "The text was copied, but this device couldn't place the images on the clipboard.",
-          },
-          {
-            title: "Images were not copied",
-            message: null,
-            code: null,
-            source: "Message",
-          },
-        );
-      }
-    });
-  }, [copy, copyWith, resolveAttachmentBytes, structuredContent, text]);
-
-  return { copied, onCopy };
-}
-
-/**
  * Copy-to-clipboard button for the user message action chip. Sits alongside
  * edit/delete but stays available even while a turn is streaming (when those
  * two are gated off), so a user can always grab their own prompt text.
@@ -3158,7 +3024,11 @@ function MessageCopyButton({
   structuredContent: JsonContent | null;
   size: MessageActionIconSize;
 }): ReactNode {
-  const { copied, onCopy } = useUserMessageCopy(text, structuredContent, null);
+  const { copying, copied, onCopy } = useUserMessageCopy(
+    text,
+    structuredContent,
+    null,
+  );
 
   return (
     <MessageActionButton
@@ -3166,17 +3036,33 @@ function MessageCopyButton({
       variant="ghost"
       size={size}
       tooltip={false}
-      disabled={false}
+      disabled={copying}
       beforeAccess
       className={undefined}
       onClick={onCopy}
     >
-      {copied ? (
-        <Check className="size-3.5" aria-hidden />
-      ) : (
-        <Copy className="size-3.5" aria-hidden />
-      )}
+      <MessageCopyGlyph copying={copying} copied={copied} />
     </MessageActionButton>
+  );
+}
+
+function MessageCopyGlyph(props: {
+  readonly copying: boolean;
+  readonly copied: boolean;
+}): ReactNode {
+  if (props.copying) {
+    return (
+      <AgentSpinningDots
+        className="size-3.5"
+        testId={undefined}
+        variant={undefined}
+      />
+    );
+  }
+  return props.copied ? (
+    <Check className="size-3.5" aria-hidden />
+  ) : (
+    <Copy className="size-3.5" aria-hidden />
   );
 }
 
@@ -3194,10 +3080,8 @@ function MessageCopyButton({
  * confirm on every pointer type - so this trigger unmounts while that confirm
  * occupies the same corner, and no second confirm surface is introduced.
  *
- * Mirrors the chip's gating: Edit/Delete only while `actions` is present and
- * enabled (`canModifyMessages`, not pending), each only on a message that
- * offers it (`onEdit`, `onDeleteRequest`); Copy whenever there is text,
- * including mid-stream when `actions` is null.
+ * Match chip gating for Edit and Delete. Copy needs only nonblank text,
+ * even while streaming with no actions.
  */
 function UserMessageTouchMenu({
   confirmingDelete,

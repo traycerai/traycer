@@ -1,3 +1,5 @@
+import type { MessageSegment } from "@/stores/composer/chat-store";
+import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { use, type ReactNode } from "react";
 import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
@@ -25,7 +27,18 @@ import { useServerClockSkew } from "@/lib/clock/use-server-clock-skew";
  * no line (see `isCourierLine`).
  */
 export function CourierLine(props: {
-  readonly item: { readonly id: string };
+  readonly item: MessageSegment;
+}): ReactNode {
+  const line = courierLineContent(props);
+  if (!props.item.blockAddresses || !line) return line;
+  return (
+    <ChatBlockNavigationAnchor blockId={props.item.id} segment={props.item}>
+      {line}
+    </ChatBlockNavigationAnchor>
+  );
+}
+function courierLineContent(props: {
+  readonly item: MessageSegment;
 }): ReactNode {
   const findUnitId = courierLineFindUnitId(props.item.id);
   const exchange = courierExchangeOf(props.item);

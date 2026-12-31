@@ -7,7 +7,7 @@ import { READERS, textsOf, type IngestReader } from "./artifact-ingest-readers";
 /**
  * Growth rows for the whitespace trims the patched tiptap packages run while a
  * Markdown or HTML body is read (`patches/@tiptap%2F{core,extension-list,
- * markdown}@3.31.4.patch`). Each row reads one input at N and at 4N through the
+ * markdown}@3.35.3.patch`). Each row reads one input at N and at 4N through the
  * real readers and requires the larger run to cost about 4x the smaller, not
  * 16x: `.replace(/[ \t\n]+$/, "")` retries a long whitespace run that sits
  * INSIDE the text from every position of the run, which is quadratic. There is
@@ -30,18 +30,12 @@ interface Reading {
 interface Row {
   readonly name: string;
   /**
-   * Whether the host reader takes this row. Its parse runs on the stock
-   * `marked` singleton, whose own inline text scan is quadratic in a run of
-   * spaces or tabs inside a line (`Lexer.lex("a" + " ".repeat(n) + "b")` costs
-   * about 14 ms at 4k and 220 ms at 16k with the patches out of the picture),
-   * so a row that puts the run in a paragraph's text measures marked there
-   * and not the trims. The gui reader's isolated `marked` does not have that
-   * cost, so it takes every row; the host reader takes the rows whose run
-   * never reaches an inline text scan.
+   * Skip host rows where stock marked's quadratic inline whitespace scan
+   * would dominate the trim growth ratio. The GUI's isolated lexer runs
+   * every row.
    */
   readonly hostReads: boolean;
   readonly build: (size: number) => string;
-  /** Throws (via expect) when the document read for `build(size)` is wrong. */
   readonly expectShape: (doc: JsonContent) => void;
 }
 

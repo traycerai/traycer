@@ -25,8 +25,8 @@ afterEach(async () => {
 function cliEnv(home: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    HOME: home,
-    USERPROFILE: home,
+    HOME: home, // home-use HOME child retired command CLI
+    USERPROFILE: home, // home-use USERPROFILE child retired command CLI
   };
   delete env.TRAYCER_DATA_DIR;
   delete env.TRAYCER_AGENT_CLI_SURFACE;

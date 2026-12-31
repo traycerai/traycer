@@ -116,6 +116,7 @@ describe("a failed comment with no pin and no card in the panel", () => {
       order: [],
       drawn: { pages: [""], boards: [] },
       notePages: new Map(),
+      placedBoards: new Map(),
     });
 
   const restoreBoard = (boards: LiveBoards) =>
@@ -126,6 +127,7 @@ describe("a failed comment with no pin and no card in the panel", () => {
       order: [BOARD],
       drawn: { pages: [""], boards: [BOARD] },
       notePages: new Map(),
+      placedBoards: new Map(),
     });
 
   /** Time passing with the pages answering, so they stay up and are measured. */
@@ -321,6 +323,7 @@ describe("a failed comment with no pin and no card in the panel", () => {
       order,
       drawn: { pages: [""], boards: drawn },
       notePages: new Map(),
+      placedBoards: new Map(),
     });
     await wait(RAISED_MS);
 
@@ -361,6 +364,7 @@ describe("a failed comment with no pin and no card in the panel", () => {
         order: [BOARD],
         drawn: { pages, boards: [BOARD] },
         notePages: new Map(),
+        placedBoards: new Map(),
       });
     drawPages(["flow"]);
     session.answer = (request) => ({
@@ -395,6 +399,7 @@ describe("a failed comment with no pin and no card in the panel", () => {
         order: [BOARD],
         drawn: { pages, boards: [BOARD] },
         notePages: new Map(itemPage === null ? [] : [["box", itemPage]]),
+        placedBoards: new Map(),
       });
     draw(["flow", "details"], "flow");
     session.answer = (request) => ({
@@ -498,6 +503,12 @@ describe("a failed comment with no pin and no card in the panel", () => {
     if (page === null) throw new Error("no board");
     fireEvent.click(within(page).getByRole("button", { name: "Retry" }));
     await boards.settle();
+    // A replacement can itself be retired before a board can carry the pin.
+    for (const status of ["loading", "disposed", "loading"] as const) {
+      boards.reportStatus(BOARD, status);
+      await wait(RAISED_MS);
+      expect(onlyToast().textContent).toContain(UNCONFIRMED);
+    }
     await boards.serve(BOARD);
     await boards.until(() => expect(pinNames()).toEqual(pinned));
     await wait(RAISED_MS);

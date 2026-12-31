@@ -586,6 +586,7 @@ export function Fixture(): ReactElement {
         <ChatSessionMessagesSurface
           oldHistory={null}
           teamChat={false}
+          teammateChat={false}
           workerSkillChanges={NO_WORKER_SKILL_CHANGES}
           snapshotLoaded={state.snapshotLoaded}
           messageInput
@@ -646,6 +647,7 @@ export function Fixture(): ReactElement {
               folded={chrome.folded}
               dockOrder={chrome.dockOrder}
               hotspots={chrome.hotspots}
+              queueRegion={chrome.queueRegion}
               backgroundItems={[]}
               runningManagedCommandCount={0}
               heldManagedCommandCount={0}

@@ -16,8 +16,7 @@ describe("buildSnapshotUnifiedPatch", () => {
     expect(patch).toContain("--- a/src/app.ts");
     expect(patch).toContain("+++ b/src/app.ts");
     expect(patch).toContain("@@");
-    // @pierre/diffs must be able to parse the synthesized patch into a file.
-    const parsed = parsePatchFiles(patch, "test-key");
+    const parsed = parsePatchFiles(patch, { cacheKeyPrefix: "test-key" });
     const files = parsed.flatMap((group) => group.files);
     expect(files.length).toBe(1);
   });
@@ -42,7 +41,6 @@ describe("buildSnapshotUnifiedPatch", () => {
     expect(
       buildSnapshotUnifiedPatch({ ...args, ignoreWhitespace: true }),
     ).not.toContain("@@");
-    // Without the flag the trailing-whitespace edit still shows as a hunk.
     expect(
       buildSnapshotUnifiedPatch({ ...args, ignoreWhitespace: false }),
     ).toContain("@@");
@@ -65,8 +63,29 @@ describe("buildSnapshotUnifiedPatch", () => {
       ignoreWhitespace: false,
     });
 
-    const parsed = parsePatchFiles(patch, "bundle-key");
+    const parsed = parsePatchFiles(patch, { cacheKeyPrefix: "bundle-key" });
     const files = parsed.flatMap((group) => group.files);
     expect(files.map((file) => file.name)).toEqual(["src/a.ts", "src/b.ts"]);
+  });
+
+  it("preserves trailing spaces and a final blank context row in a bundle", () => {
+    const patch = buildSnapshotUnifiedPatchBundle({
+      entries: [
+        {
+          filePath: "src/notes.txt",
+          beforeContent: "keep\nold\n",
+          afterContent: "keep\nx   \n",
+        },
+        {
+          filePath: "src/next.txt",
+          beforeContent: "old\n\n",
+          afterContent: "next\n\n",
+        },
+      ],
+      ignoreWhitespace: false,
+    });
+
+    expect.soft(patch).toContain("+x   \ndiff --git a/src/next.txt");
+    expect(patch).toMatch(/\+next\n $/);
   });
 });

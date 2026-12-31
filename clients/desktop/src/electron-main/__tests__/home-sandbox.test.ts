@@ -1,31 +1,18 @@
 import { mkdtempSync, rmSync } from "node:fs";
-import os, { homedir, tmpdir } from "node:os";
+import os, { homedir, tmpdir } from "node:os"; // home-use homedir read verify desktop sandbox
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { sandboxHome } from "./sandbox-home";
 
 // Pins the contract of vitest.setup.ts + sandboxHome(): the suite's notion
 // of "home" must be impossible to point at the real `~` - on ANY runtime.
-// The escape this closes wrote the `cli-bytes-v2` fixture into the real
-// `~/.traycer/cli/bin/traycer` (a dead CLI in the field on v1.1.9-rc.3)
-// and "Studio Mac" into the real `~/.traycer/host/host-name.json`, because
 // Bun's `os.homedir()` ignores a mid-process `process.env.HOME` mutation
 // while Node's follows it.
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
 });
 
 describe("home sandbox (vitest.setup.ts + sandboxHome)", () => {
@@ -33,7 +20,7 @@ describe("home sandbox (vitest.setup.ts + sandboxHome)", () => {
     // The setup file must have redirected home before this file loaded, so
     // even a suite that never touches HOME (or writes through electron-log)
     // resolves a sandbox, never the real user home.
-    expect(homedir()).toContain("traycer-desktop-tests-home-");
+    expect(homedir()).toContain("traycer-desktop-tests-home-"); // home-use homedir read verify desktop sandbox
   });
 
   it("homedir() follows a mid-test sandboxHome() redirect on every runtime", () => {
@@ -42,8 +29,8 @@ describe("home sandbox (vitest.setup.ts + sandboxHome)", () => {
     // contract is the same: after sandboxHome(dir), homedir() IS dir.
     const dir = mkdtempSync(join(tmpdir(), "home-sandbox-contract-"));
     try {
-      sandboxHome(dir);
-      expect(homedir()).toBe(dir);
+      restoreHome = sandboxHome(dir);
+      expect(homedir()).toBe(dir); // home-use homedir read verify desktop sandbox
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -53,15 +40,14 @@ describe("home sandbox (vitest.setup.ts + sandboxHome)", () => {
     // Simulates the escape: a runtime whose homedir() ignores the env
     // redirect (Bun without the setup re-point). The tripwire must refuse
     // to hand control to a test body that would write home-relative paths.
-    const patched = os.homedir;
-    (os as { homedir: () => string }).homedir = () =>
-      "/definitely/not/the/sandbox";
+    const spy = vi.spyOn(os, "homedir"); // home-use homedir fixture simulate an ignored redirect
+    spy.mockReturnValue("/definitely/not/the/sandbox");
     try {
       expect(() => sandboxHome("/tmp/some-sandbox")).toThrowError(
         /refusing to run a suite that writes home-relative paths/,
       );
     } finally {
-      (os as { homedir: () => string }).homedir = patched;
+      spy.mockRestore();
     }
   });
 

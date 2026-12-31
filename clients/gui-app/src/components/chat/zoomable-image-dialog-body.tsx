@@ -1,13 +1,15 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import type { ReactZoomPanPinchRef } from "react-zoom-pan-pinch";
 import { fitInstance } from "@/components/epic-canvas/image-preview/fit-instance";
-import { zoomInstanceTo } from "@/components/epic-canvas/image-preview/zoom-instance-to";
+import {
+  zoomInstanceByStep,
+  zoomInstanceTo,
+} from "@/components/epic-canvas/image-preview/zoom-instance-to";
 import { ImagePreview } from "@/components/epic-canvas/image-preview/image-preview";
 import {
   DEFAULT_ANIMATION_MS,
   MAX_SCALE,
   SCALE_EPSILON,
-  ZOOM_STEP,
   type ImagePreviewTransformReport,
 } from "@/components/epic-canvas/image-preview/image-preview-transform";
 import { ZoomControls } from "@/components/epic-canvas/zoom-controls/zoom-controls";
@@ -16,9 +18,11 @@ import { cn } from "@/lib/utils";
 /**
  * The box an expanded chat image occupies whatever its state. Loading and
  * unavailable images take it too, so moving through a set of images never
- * resizes the dialog or shifts the arrows from under the pointer.
+ * resizes the dialog or shifts the arrows from under the pointer. A dialog that
+ * draws something beside the image sets the height it leaves it.
  */
-export const EXPANDED_IMAGE_STAGE_BOX = "h-[min(88vh,52rem)] w-full";
+export const EXPANDED_IMAGE_STAGE_BOX =
+  "h-[var(--image-stage-height,min(88vh,52rem))] w-full";
 
 /**
  * The body every expanded chat image shares - the message lightbox and the
@@ -27,10 +31,8 @@ export const EXPANDED_IMAGE_STAGE_BOX = "h-[min(88vh,52rem)] w-full";
  * with the shared zoom cluster floating at the bottom right beside the
  * image's own actions, where a thumb reaches.
  *
- * The stage takes a fixed viewport-capped height rather than hugging the
- * image, as the SVG lightbox already does: a zoomable image needs room to
- * be zoomed into, and a stage that grew with the image would jump as the
- * fit changed.
+ * A fixed, viewport-capped stage leaves room to zoom without jumping when
+ * the fit changes.
  */
 export function ZoomableImageDialogBody(props: {
   readonly src: string;
@@ -100,10 +102,18 @@ export function ZoomableImageDialogBody(props: {
               report.state.scale > report.minScale + SCALE_EPSILON
             }
             onZoomIn={() => {
-              transformRef.current?.zoomIn(ZOOM_STEP, DEFAULT_ANIMATION_MS);
+              zoomInstanceByStep(
+                transformRef.current,
+                "in",
+                DEFAULT_ANIMATION_MS,
+              );
             }}
             onZoomOut={() => {
-              transformRef.current?.zoomOut(ZOOM_STEP, DEFAULT_ANIMATION_MS);
+              zoomInstanceByStep(
+                transformRef.current,
+                "out",
+                DEFAULT_ANIMATION_MS,
+              );
             }}
             onZoomTo={(percent) => {
               const instance = transformRef.current;
@@ -115,7 +125,7 @@ export function ZoomableImageDialogBody(props: {
             onFit={handleFit}
             actualSizeActive={report?.isActualSize ?? false}
             onActualSize={() => {
-              transformRef.current?.centerView(1, DEFAULT_ANIMATION_MS);
+              void transformRef.current?.centerView(1, DEFAULT_ANIMATION_MS);
             }}
             stepGroupClassName={undefined}
             anchorGroupClassName={undefined}

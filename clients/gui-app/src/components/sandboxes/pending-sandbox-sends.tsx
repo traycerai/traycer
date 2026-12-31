@@ -1,3 +1,8 @@
+import { usePendingTaskStatus } from "@/hooks/host/use-pending-task-status";
+import { useSendInterest } from "@/hooks/host/use-send-interest";
+import { withListTrigger } from "@/lib/list-reads";
+import { useSignInLifetimeWhile } from "@/hooks/auth/use-verified-session";
+import { signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
@@ -6,6 +11,7 @@ import {
   markSandboxDelivery,
   markSandboxDeliveryListed,
   markSandboxDeliveryReadiness,
+  type AgentGate,
   type SandboxDeliveryOutcome,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
 import {
@@ -69,7 +75,7 @@ import {
   pendingSandboxSendMessageId,
 } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { create, useStore } from "zustand";
+import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
@@ -99,6 +105,7 @@ import {
   type SandboxSetupLineActions,
   type SandboxSetupLineFacts,
 } from "@/components/composer/sandbox-setup-line";
+import { usePreparingDeliveries } from "./preparing-deliveries";
 import { KeptPicksAfterSend } from "@/components/sandboxes/kept-picks-after-send";
 import { RestedTaskMessageLine } from "@/components/sandboxes/rested-task-message-line";
 import { useTabOpeningSendIds } from "@/components/epic-canvas/hooks/use-tab-openings";
@@ -217,7 +224,10 @@ import {
 } from "@/lib/chat/opencode-line";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { openChatClone } from "@/lib/chats/chat-clone-registry";
-import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
+import {
+  chatModelPickerSurfaceKey,
+  openActiveModelPickerForHarness,
+} from "@/lib/commands/active-model-picker-registry";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
 import {
   confirmAttachmentsByHash,
@@ -239,7 +249,10 @@ import {
   type SendableContent,
 } from "@/lib/composer/message-files";
 import { resolveSeededProfileId } from "@/lib/composer/resolve-seeded-profile-id";
-import { useFirstMessageDefaultProfileId } from "@/hooks/providers/use-first-message-default-profile-id";
+import {
+  useFirstMessageDefaultProfileId,
+  type PendingOpeningScope,
+} from "@/hooks/providers/use-first-message-default-profile-id";
 import {
   removedProfilesForProvider,
   type RemovedProviderProfile,
@@ -1277,6 +1290,46 @@ function PendingMessageReturnDriver(props: {
   return null;
 }
 
+function ownsNewTask(send: PendingSandboxSend | null): boolean {
+  return (
+    !!send?.epicConfirmed &&
+    send.request.kind === "chat" &&
+    !send.ended &&
+    !send.stopRequested &&
+    !send.delivery &&
+    send.dispatch?.status !== "uncertain"
+  );
+}
+
+function canOpenTask(stage: StagedSandbox | null): stage is StagedSandbox {
+  return (
+    stage?.failure === null &&
+    stage.target.configuration.kind !== "team" &&
+    (stage.phase === "creating" || stage.phase === "handoff")
+  );
+}
+
+function useDestinationTask(
+  send: PendingSandboxSend | null,
+  stage: StagedSandbox | null,
+) {
+  const hostId = stage?.createdHostId ?? null;
+  const stamp = setup.useSetupAfter((rows) => {
+    const admission = rows.get(hostId ?? "");
+    return admission?.proof && admission.report?.id === stage?.createdSandboxId
+      ? (admission.stamp ?? null)
+      : null;
+  });
+  const current = ownsNewTask(send) && canOpenTask(stage) && stamp !== null;
+  usePendingTaskStatus({
+    epicId: send?.epicId ?? null,
+    userId: send?.userId ?? null,
+    hostId: current ? hostId : null,
+    waiting: !send?.dispatch && stage?.phase === "creating",
+    admission: stamp,
+  });
+}
+
 function ActivePendingSendDriver(props: { readonly id: string }): ReactNode {
   const send = usePendingSandboxSendStore(
     (state): PendingSandboxSend | null => state.sends[props.id] ?? null,
@@ -1284,6 +1337,7 @@ function ActivePendingSendDriver(props: { readonly id: string }): ReactNode {
   const surfaceKey = pendingSendSurfaceKey(props.id);
   const observedStage = useStagedSandbox(surfaceKey);
   const stage = observedStage ?? send?.stopStage ?? null;
+  useDestinationTask(send, stage);
   usePendingSendRecovery(props.id, send, stage);
   usePendingStagedRun(send, stage, surfaceKey);
   const dispatch = send?.dispatch ?? null;
@@ -1488,17 +1542,18 @@ function PendingSendDelivery(
     surfaceKey,
     send,
   );
-  const { rowState } = sandbox;
+  const { rowState, opening, confirmedStart } = sandbox;
   const { client, requested, model, environment } = usePendingDeliveryReadiness(
     send,
     stage,
-    sandbox.environment,
+    sandbox,
     props.chatLineReady,
   );
   useEarlyImageUpload(send, stage, client);
   const delivering = stage.phase === "handoff" && stage.failure === null;
-  const { agentsAnswered, providersAnswered } = requested;
-  useEffect(() => {
+  const { agentsAnswered, providersAnswered, gate } = requested;
+  // Open the delivery before the scoped query's mount dispatch can attach its hint.
+  useLayoutEffect(() => {
     if (delivering)
       markSandboxDeliveryReadiness(
         send.id,
@@ -1506,6 +1561,7 @@ function PendingSendDelivery(
         {
           agents: agentsAnswered,
           providers: providersAnswered,
+          gate,
         },
         stage,
       );
@@ -1515,20 +1571,38 @@ function PendingSendDelivery(
     environment,
     agentsAnswered,
     providersAnswered,
+    gate,
     stage,
   ]);
+  const [mountToken] = useState(() => Symbol());
   const waitingForEarlierRequest = usePreparingDeliveries((running) => {
     const earlier = running.get(send.id);
-    return earlier !== undefined && !sameHandoffTarget(earlier, stage);
+    return (
+      earlier !== undefined &&
+      (earlier.mountToken !== mountToken ||
+        !sameHandoffTarget(earlier.stage, stage) ||
+        earlier.openingId !== opening?.identity)
+    );
   });
-  // Preparation can outlive the settings read, the connection or this row.
-  const liveSettings = useRef<(() => ConfirmedClaim | null) | null>(null);
+  // A new settings receipt cannot confirm an account chosen before the
+  // sign-in or admission changed while this send was preparing its files.
+  const liveSettings = useRef<
+    ((captured: PendingOpeningScope | null) => ConfirmedClaim | null) | null
+  >(null);
   useLayoutEffect(() => {
-    liveSettings.current = client === null ? null : sandbox.confirmedStart;
+    liveSettings.current = (captured) => {
+      if (
+        client === null ||
+        captured?.identity !== opening?.identity ||
+        (captured && !captured.current())
+      )
+        return null;
+      return confirmedStart();
+    };
     return () => {
       liveSettings.current = null;
     };
-  }, [client, sandbox.confirmedStart]);
+  }, [client, opening, confirmedStart]);
   const event = sandboxObservation(stageBlocker(stage), environment);
   const plan = transitionPendingSend(
     pendingSendState(send, stageBlocker(stage)),
@@ -1572,10 +1646,12 @@ function PendingSendDelivery(
       return;
     function settingsCurrent(latest: StagedSandbox) {
       return sameHandoffTarget(latest, stage)
-        ? (liveSettings.current?.() ?? null)
+        ? (liveSettings.current?.(opening) ?? null)
         : null;
     }
     executePendingReadiness({
+      mountToken,
+      opening,
       settingsCurrent,
       decision: resolved.decision,
       send: resolved.send,
@@ -1610,6 +1686,8 @@ function PendingSendDelivery(
     requested.readiness,
     requested.removedProfiles,
     waitingForEarlierRequest,
+    mountToken,
+    opening,
     prepareFixFile,
     rowState,
     send,
@@ -1759,6 +1837,8 @@ type SupplyHeldFiles = (
 /** Executes the query and preparation effects after the owner checked identity and mailbox. */
 function executePendingReadiness(input: {
   readonly decision: PendingSendTransition;
+  readonly mountToken: symbol;
+  readonly opening: PendingOpeningScope | null;
   readonly settingsCurrent: SettingsCurrent;
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
@@ -1789,6 +1869,8 @@ function executePendingReadiness(input: {
     return;
   clearPendingSandboxFailure(surfaceKey);
   preparePendingReadySend({
+    mountToken: input.mountToken,
+    opening: input.opening,
     send,
     settingsCurrent: input.settingsCurrent,
     stage: current,
@@ -1806,6 +1888,8 @@ function executePendingReadiness(input: {
 /** Executes preparation against the same destination observation the kernel authorized. */
 function preparePendingReadySend(input: {
   readonly send: PendingSandboxSend;
+  readonly mountToken: symbol;
+  readonly opening: PendingOpeningScope | null;
   readonly settingsCurrent: SettingsCurrent;
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -1845,6 +1929,8 @@ function preparePendingReadySend(input: {
     });
   else if (client !== null)
     prepareAndDeliverSend({
+      mountToken: input.mountToken,
+      opening: input.opening,
       send,
       stage,
       settingsCurrent: input.settingsCurrent,
@@ -1900,6 +1986,7 @@ function usePendingProbeRefresh(
 }
 
 interface PendingAgentReadiness {
+  readonly gate: AgentGate | undefined;
   readonly readiness: RequestedAgentReadiness | null;
   readonly profileId: string | null;
   readonly profiles: ReadonlyArray<ProviderProfile> | undefined;
@@ -1915,7 +2002,13 @@ interface PendingAgentReadiness {
 function usePendingDeliveryReadiness(
   send: PendingSandboxSend,
   stage: StagedSandbox | null,
-  sandbox: PendingSendFacts,
+  {
+    environment: sandbox,
+    opening,
+  }: {
+    readonly environment: PendingSendFacts;
+    readonly opening: PendingOpeningScope | null;
+  },
   chatLineReady: boolean,
 ): {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -1936,6 +2029,7 @@ function usePendingDeliveryReadiness(
     hostId,
     active,
     early,
+    opening,
     send,
     opencodeLine,
   });
@@ -1971,17 +2065,36 @@ function usePendingDeliveryReadiness(
   return { client, requested, model, environment };
 }
 
+function accountClient(
+  input: {
+    readonly client: HostClient<HostRpcRegistry> | null;
+    readonly early: boolean;
+    readonly opening: PendingOpeningScope | null;
+    readonly send: PendingSandboxSend;
+  },
+  activeChat: boolean,
+) {
+  if (activeChat) return input.client;
+  return input.early &&
+    input.opening &&
+    input.send.accountFollowsDefault &&
+    input.client?.getRequestContextUserId() === input.send.userId
+    ? input.client
+    : null;
+}
+
 /**
  * The agent's setup readiness on the sandbox. Requests with an inherited
- * profile also resolve it here. Requests start once the sandbox is active; only
- * the agents are asked for early. The provider list is not: accounts still
- * arrive while the settings apply, and an account is chosen from that list.
+ * profile also resolve it here. A filtered lookup can start with the harness
+ * check. Keep the full list and the account decision at handoff because
+ * accounts can still change while settings apply.
  */
 function useRequestedAgentOnHost(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly active: boolean;
   readonly early: boolean;
+  readonly opening: PendingOpeningScope | null;
   readonly send: PendingSandboxSend;
   readonly opencodeLine: OpencodeLine | null;
 }): PendingAgentReadiness {
@@ -2018,10 +2131,18 @@ function useRequestedAgentOnHost(input: {
     answeredAt: harnesses.dataUpdatedAt,
     askAgain: refetchHarnesses,
   });
+  const activeChat = active && isNewChat;
+  const launchReady = baseReadiness?.kind === "ready";
   const defaultAccount = useFirstMessageDefaultProfileId({
-    client: active && isNewChat ? client : null,
+    pendingSandbox: {
+      opening: input.opening,
+      fullEntryHash: providers.entryHash,
+      hintBuilt: (attempt) =>
+        markSandboxDelivery(send.id, attempt === 1 ? "hint1" : "hint2"),
+    },
+    client: accountClient(input, activeChat),
     requestId: send.id,
-    active: active && isNewChat && baseReadiness?.kind === "ready",
+    active: activeChat && launchReady,
     hostId,
     harnessId,
     profileId: send.settings.profileId,
@@ -2056,8 +2177,10 @@ function useRequestedAgentOnHost(input: {
     void refetchProviders({ cancelRefetch: false });
     void refetchScopedProvider?.({ cancelRefetch: false });
   }, [refetchHarnesses, refetchProviders, refetchScopedProvider]);
+  const gate = launchReady ? defaultAccount.decision : "pending-executable";
   return {
     readiness,
+    gate: isNewChat ? gate : undefined,
     profileId: defaultAccount.profileId,
     profiles,
     removedProfiles,
@@ -2093,6 +2216,7 @@ interface PendingSandboxRowFacts {
   readonly readSequence: number | null;
   readonly row: SandboxSummary | null;
   readonly issuingRow: SandboxSummary | null;
+  readonly waitingRow: SandboxSummary | null;
   readonly observation: PendingSandboxObservation;
   readonly known: boolean;
   readonly ready: boolean;
@@ -2239,6 +2363,9 @@ function usePendingSandboxRowFacts(
   const known = identityMatches && !(row && stale && setup.needsSetup(row));
   return {
     ...pendingSandboxRowProjection(send, row, observation, known),
+    // A stale Awake can keep a verified connection, but can never admit
+    // setup, start another dial, or supply account or delivery evidence.
+    waitingRow: identityMatches ? row : null,
     readSequence: sequence,
     refetch,
     readNow,
@@ -2266,7 +2393,10 @@ function pendingSandboxRowProjection(
   row: SandboxSummary | null,
   observation: PendingSandboxObservation,
   identityMatches: boolean,
-): Omit<PendingSandboxRowFacts, "refetch" | "readNow" | "readSequence"> {
+): Omit<
+  PendingSandboxRowFacts,
+  "refetch" | "readNow" | "readSequence" | "waitingRow"
+> {
   const host = identityMatches ? pendingRowHost(row) : "unknown";
   const observedHost =
     send === null
@@ -2338,9 +2468,11 @@ function stageRestedAt(
 const readyStamp = (row: SandboxSummary | null) =>
   row && setup.setupFor(row.hostId)?.stamp;
 
-/** The row's setup stamp as a render input: a new admission or a dropped guard re-renders. */
-const useReadyStamp = (row: SandboxSummary | null) =>
-  setup.useSetupAfter((setups) => row && setups.get(row.hostId)?.stamp);
+/** The same row object can be admitted again under a different guard. */
+function useAdmission(row: SandboxSummary | null) {
+  const guard = setup.useSetupAfter((setups) => row && setups.get(row.hostId));
+  return { stamp: guard?.stamp, proof: guard?.proof ?? null };
+}
 
 /** Confirming settings episode per send id on this page only; cleared when the claim ends. */
 const confirmedClaimEpisodes = new Map<string, string>();
@@ -2432,6 +2564,109 @@ function admittedSettingsProof(
     : null;
 }
 
+function useOpeningScope(
+  row: PendingSandboxRowFacts,
+  send: PendingSandboxSend | null,
+  stage: StagedSandbox | null,
+  admission: {
+    readonly stamp: number | undefined;
+    readonly proof: WeakSet<object> | null;
+    readonly episode: string;
+    readonly episodeNow: () => string;
+  },
+): PendingOpeningScope | null {
+  const binding = useHostBinding();
+  const target = row.row;
+  const { stamp, proof, episode, episodeNow } = admission;
+  const signIn = useSignInLifetimeWhile(
+    !!stamp &&
+      !!proof &&
+      send?.request.kind === "chat" &&
+      send.accountFollowsDefault === true,
+  );
+  if (
+    !binding ||
+    !signIn ||
+    !send?.userId ||
+    !target?.environmentId ||
+    !row.ready ||
+    target.id !== stage?.createdSandboxId ||
+    target.hostId !== stage.createdHostId ||
+    !setup.admitted(target)
+  )
+    return null;
+  return {
+    environmentId: target.environmentId,
+    identity: JSON.stringify([
+      send.userId,
+      signIn,
+      target.id,
+      target.environmentId,
+      stamp,
+      episode,
+    ]),
+    current: () =>
+      signInLifetimeKey(binding.auth) === signIn &&
+      useAuthStore.getState().profile?.userId === send.userId &&
+      admittedSettingsProof(target, stamp) === proof &&
+      episodeNow() === episode,
+  };
+}
+
+function awaitingDestination(send: PendingSandboxSend | null): boolean {
+  return (
+    send !== null &&
+    send.delivery === null &&
+    !send.dispatch &&
+    !send.stopRequested &&
+    !send.ended &&
+    !send.returnRequested
+  );
+}
+
+function destinationObservation(
+  hostId: string | null,
+  facts: PendingSandboxRowFacts,
+) {
+  if (facts.waitingRow && !canWatchDestination(facts.waitingRow))
+    return "blocked";
+  const target = facts.row;
+  if (!target) return "unknown";
+  if (target.hostId !== hostId || !canWatchDestination(target))
+    return "blocked";
+  return target.phase === "attaching" ? "arriving" : "eligible";
+}
+
+function useWaitingDestination(
+  send: PendingSandboxSend | null,
+  stage: StagedSandbox | null,
+  sandboxId: string | null,
+  facts: PendingSandboxRowFacts,
+): void {
+  const waiting =
+    awaitingDestination(send) &&
+    stage?.failure === null &&
+    sandboxId !== null &&
+    sandboxId === stage.createdSandboxId;
+  const hostId =
+    waiting && stage.phase === "creating" ? stage.createdHostId : null;
+  const userId = send?.userId ?? null;
+  const observation = destinationObservation(hostId, facts);
+  useSendInterest({ hostId, userId, sendId: send?.id ?? null, observation });
+}
+
+function canWatchDestination(target: SandboxSummary): boolean {
+  return (
+    !target.capacityWait &&
+    !target.rateLimit &&
+    !target.frozen &&
+    (target.state === "creating" ||
+      target.state === "starting" ||
+      target.state === "resuming" ||
+      target.state === "awake")
+  );
+}
+
 function useWatchedSandboxRow(
   sandboxId: string | null,
   surfaceKey: string,
@@ -2442,19 +2677,22 @@ function useWatchedSandboxRow(
   readonly refetch: () => Promise<unknown>;
   readonly environment: PendingSendFacts;
   readonly confirmedStart: () => ConfirmedClaim | null;
+  readonly opening: PendingOpeningScope | null;
   readonly rowState: HostSandboxState | null;
 } {
-  const stage = readStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
+  const stage = useStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
   const row = usePendingSandboxRowFacts(
     sandboxId,
     send?.userId ?? null,
     stage?.createdHostId ?? null,
     send === null ? null : send.id,
   );
+  useWaitingDestination(send, stage, sandboxId, row);
   const settings = useSandboxSettingsStatus(row.row, true);
   const rowState = row.row?.state ?? null;
-  const stamp = useReadyStamp(row.row);
+  const { stamp, proof } = useAdmission(row.row);
   const { episode, episodeNow, failureNow } = settings;
+
   const renderedFailure = settings.isError ? null : settings.failure;
   useEffect(() => {
     if (!row.ready || !renderedFailure) return;
@@ -2547,6 +2785,12 @@ function useWatchedSandboxRow(
     ready: row.ready,
     refetch: row.refetch,
     environment,
+    opening: useOpeningScope(row, send, stage, {
+      stamp,
+      proof,
+      episode,
+      episodeNow,
+    }),
     confirmedStart: () =>
       environment.host === "awake" &&
       !environment.frozen &&
@@ -2795,6 +3039,8 @@ function heldContentToDeliver(
 function prepareAndDeliverSend(input: {
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
+  readonly mountToken: symbol;
+  readonly opening: PendingOpeningScope | null;
   readonly settingsCurrent: SettingsCurrent;
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry>;
@@ -2831,10 +3077,15 @@ function prepareAndDeliverSend(input: {
     return;
   }
   usePreparingDeliveries.setState(
-    new Map(running).set(send.id, input.stage),
+    new Map(running).set(send.id, {
+      mountToken: input.mountToken,
+      stage: input.stage,
+      openingId: input.opening?.identity,
+    }),
     true,
   );
   const stillPreparing = () =>
+    input.opening?.current() !== false &&
     isCurrentHandoff(surfaceKey, input.stage) &&
     preparingSendCurrent(send) &&
     sendsAsQueueOwner(input.client, send.userId);
@@ -3012,12 +3263,6 @@ function preparingSendCurrent(send: PendingSandboxSend): boolean {
     }),
   ).effects.includes("persist-claim");
 }
-
-/** Only a replacement waits for release. Same-request rerenders must not
- * schedule another preparation when their own work finishes. */
-const usePreparingDeliveries = create<ReadonlyMap<string, StagedSandbox>>(
-  () => new Map(),
-);
 
 function sameHandoffTarget(left: StagedSandbox, right: StagedSandbox): boolean {
   return (
@@ -6179,10 +6424,20 @@ function pendingMessageRemedies(
   if (request.kind !== "message") return otherwise;
   return {
     onChooseModel: () => {
-      void returnPendingSandboxMessage(send.id, false, true).catch(
+      void returnPendingSandboxMessage(send.id, false, true).then(
+        (returned) => {
+          if (returned.kind === "chat" && returned.chatId === request.chatId) {
+            openActiveModelPickerForHarness(
+              "traycer",
+              chatModelPickerSurfaceKey({
+                epicId: send.epicId,
+                chatId: returned.chatId,
+              }),
+            );
+          }
+        },
         () => undefined,
       );
-      openActiveModelPickerForHarness("traycer", null);
     },
     onChooseAnotherHost: () => {
       // Another host is the person's choice: a draft keeps no sandbox.
@@ -6294,6 +6549,7 @@ function PendingStagedSendItem(props: {
   const activeVerbs = useIsMutatingOf({
     mutationKey: sandboxMutationKeys.verb(sandboxId),
   });
+  const queryClient = useQueryClient();
   const sandboxList = useSandboxList();
   const { openTileReportingPlacement } = useEpicTileNavigation();
   const epicId = send.epicId;
@@ -6394,7 +6650,10 @@ function PendingStagedSendItem(props: {
         stopAttention.set(send.id, attention.current);
         noteOpeningPressed(send, props.tabId, null);
       },
-      () => sandboxList.refetch({ cancelRefetch: false }),
+      () =>
+        withListTrigger(queryClient, "sandbox-query:mutation", () =>
+          sandboxList.refetch({ cancelRefetch: false }),
+        ),
     );
   };
   const name =

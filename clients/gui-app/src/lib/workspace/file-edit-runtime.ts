@@ -272,9 +272,13 @@ export class FileEditRuntime {
       error: blockedStatus ? current.error : null,
     });
 
-    if (isDirty || current.status === "conflict") {
+    if (
+      isDirty ||
+      current.status === "conflict" ||
+      this.drainPromise !== null
+    ) {
       this.queueRecoveryWrite();
-    } else if (this.drainPromise === null) {
+    } else {
       this.cancelAutosave();
       this.queueRecoveryDelete();
     }
@@ -333,7 +337,11 @@ export class FileEditRuntime {
     if (current.status !== "conflict") return;
     const contentRevision = current.contentRevision + 1;
     this.cancelAutosave();
+    // The action may come from another tile. Retire the editor holding
+    // the discarded text in the same update that installs the disk revision.
+    this.detachedOwnerWriter = null;
     this.store.setState({
+      ownerSurfaceId: null,
       baselineContent: disk.content,
       baselineRevision: disk.revision,
       draftContent: disk.content,

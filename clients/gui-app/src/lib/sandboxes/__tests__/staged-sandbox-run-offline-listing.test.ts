@@ -1,3 +1,5 @@
+import { waitingSends } from "@/lib/host/send-interest";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -105,7 +107,7 @@ async function offlineListing(
 
 /** A send's start on `surfaceKey`, over `listing` and a scripted control plane. */
 function start(
-  listing: OfflineListing,
+  listing: Listing,
   input: {
     readonly surfaceKey: string;
     readonly target: StagedSandboxTarget;
@@ -121,7 +123,8 @@ function start(
   useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
   onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
   onTestFinished(() => useStagedSandboxStore.getState().cancel(surfaceKey));
-  void runStagedSandbox(
+  const paused = Promise.withResolvers<void>();
+  const completed = runStagedSandbox(
     surfaceKey,
     false,
     { taskId: null, resume: false },
@@ -131,10 +134,15 @@ function start(
       readSettings: input.readSettings ?? base.deps.readSettings,
       directory: listing.directory,
       now: () => Date.now(),
-      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      sleep: (ms) => {
+        paused.resolve();
+        return new Promise((resolve) => setTimeout(resolve, ms));
+      },
     },
   );
   return {
+    paused: paused.promise,
+    completed,
     wake: base.wake,
     queryClient: base.deps.queryClient,
     stage: () => readStagedSandbox(surfaceKey),
@@ -258,6 +266,44 @@ it("refreshes the directory immediately for the first ready row even inside the 
   await vi.advanceTimersByTimeAsync(1);
   expect(listing.reads.length).toBe(before + 1);
   expect(run.stage()?.phase).toBe("creating");
+});
+
+it("asks once more when a pre-configuration directory read finishes offline", async () => {
+  const oldListing = Promise.withResolvers<RemoteHostDirectoryEntry>();
+  let reads = 0;
+  const listing = listingDirectory(() => {
+    reads += 1;
+    if (reads === 1) return offlineSandboxHost(NEW_HOST_ID);
+    if (reads === 2) return oldListing.promise;
+    return sandboxHostEntry(NEW_HOST_ID, null);
+  });
+  listing.directory.onChange(() => {
+    observeSandboxSetup(listing.directory.snapshot(), new Set());
+  });
+  await listing.directory.start();
+  observeSandboxSetup(listing.directory.snapshot(), new Set());
+  const run = start(listing, {
+    surfaceKey: composerSurfaceKey("joined-stale-directory-read"),
+    target: PERSONAL_NEW,
+    userId: null,
+    list: awake,
+  });
+  // Keep the Create-time listing out until the configured row has joined it.
+  await run.paused;
+  expect(run.stage()?.step).toBe("applying");
+  expect(listing.directory.isRefreshing()).toBe(true);
+  const joined = listing.directory.refresh();
+  const followUp = vi.spyOn(listing.directory, "refreshForEra");
+  oldListing.resolve(offlineSandboxHost(NEW_HOST_ID));
+  await joined;
+  expect(listing.directory.isRefreshing()).toBe(true);
+  await run.completed;
+  expect(listing.reads).toHaveLength(3);
+  expect(followUp).toHaveBeenCalledWith(
+    expect.anything(),
+    "registry-directory:mismatch",
+  );
+  expect(run.stage()?.phase).toBe("handoff");
 });
 
 it("keeps an offline task terminal on the main directory cadence when its row becomes ready", async () => {
@@ -579,3 +625,95 @@ it("shares one pace between two starts waiting on the same directory", async () 
   const together = listing.startReads().filter((at) => at > joinedAt);
   expect(Math.min(...gaps(together))).toBeGreaterThanOrEqual(PACE_MS);
 });
+
+it.each(["missing", "dialable"])(
+  "preserves the Awake refresh across an attaching listing that answers %s",
+  async (answer) => {
+    setup.observeHostRegistration(NEW_HOST_ID, null);
+    onTestFinished(() => {
+      setup.observeHostRegistration(NEW_HOST_ID, null);
+    });
+    const held = Promise.withResolvers<RemoteHostDirectoryEntry>();
+    const started = Promise.withResolvers<void>();
+    const missing = sandboxHostEntry("other-host", null);
+    const dialable = sandboxHostEntry(NEW_HOST_ID, null);
+    let reads = 0;
+    const listing = listingDirectory(() => {
+      reads += 1;
+      if (reads <= 2) return missing;
+      if (reads === 3) {
+        started.resolve();
+        return held.promise;
+      }
+      return dialable;
+    });
+    const { directory } = listing;
+    directory.onChange(() =>
+      observeSandboxSetup(directory.snapshot(), new Set()),
+    );
+    await directory.start();
+    const hold = waitingSends(directory).hold(directory, {
+      userId: "user-1",
+      hostId: NEW_HOST_ID,
+      current: () => true,
+    });
+    onTestFinished(hold.release);
+    const list = vi
+      .fn(awake)
+      .mockResolvedValueOnce(
+        listOf(row({ state: "creating", phase: "attaching" })),
+      );
+    const settings = vi.fn(() => Promise.resolve(LEGACY_READY_SETTINGS));
+    const run = start(listing, {
+      surfaceKey: composerSurfaceKey("discovery-across-awake"),
+      target: PERSONAL_NEW,
+      userId: null,
+      list,
+      readSettings: settings,
+    });
+    await run.paused;
+    expect(reads).toBe(2);
+    hold.observe("arriving");
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(PACE_MS);
+    expect(run.stage()?.step).toBe("applying");
+    expect(settings).not.toHaveBeenCalled();
+    expect(reads).toBe(3);
+    held.resolve(answer === "missing" ? missing : dialable);
+    await run.completed;
+    expect(reads).toBe(answer === "missing" ? 4 : 3);
+    expect(settings).toHaveBeenCalledOnce();
+    expect(run.stage()?.phase).toBe("handoff");
+  },
+);
+
+it.each(["active", "released", "found"])(
+  "rechecks a listing older than attaching only on a live miss (%s)",
+  async (mode) => {
+    const held = Promise.withResolvers<RemoteHostDirectoryEntry>();
+    const missing = sandboxHostEntry("elsewhere", null);
+    const target = sandboxHostEntry(NEW_HOST_ID, null);
+    let reads = 0;
+    const { directory } = listingDirectory(() => {
+      reads++;
+      if (reads === 2) return held.promise;
+      return missing;
+    });
+    await directory.start();
+    const old = directory.refresh();
+    const hold = waitingSends(directory).hold(directory, {
+      userId: "user-1",
+      hostId: NEW_HOST_ID,
+      current: () => true,
+    });
+    onTestFinished(hold.release);
+    hold.observe("arriving");
+    hold.observe("unknown");
+    hold.observe("arriving");
+    if (mode === "released") hold.release();
+    held.resolve(mode === "found" ? target : missing);
+    await old;
+    if (mode === "active") await vi.waitFor(() => expect(reads).toBe(3));
+    expect(reads).toBe(mode === "active" ? 3 : 2);
+  },
+);

@@ -6,7 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
@@ -124,8 +124,9 @@ function Tile(props: {
   readonly person: Role;
   readonly children: ReactNode;
 }) {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <ChatViewerContext value={props.person === "viewer"}>
         <TriggerProposalProvider
           bot={BOT}
@@ -594,6 +595,19 @@ describe.each(VIEWS)("DeferredTriggerProposal in the $view view", (target) => {
         expect(screen.getAllByText(text).length).toBeGreaterThan(0);
       }
       expect(screen.queryByText(WAITING_STAMP.reason)).toBeNull();
+    });
+
+    it("does not direct someone to connect a hidden service", async () => {
+      await mount(
+        stamped("disconnected", {
+          catalogueId: "pagerduty",
+          scopeKey: "all",
+          eventKind: "incident.triggered",
+          filters: {},
+        }),
+        { role: "viewer", view, attending },
+      );
+      expect(screen.getByText("Not connected")).not.toBeNull();
     });
 
     it("falls back to the plain sentence for a service with no known name", async () => {

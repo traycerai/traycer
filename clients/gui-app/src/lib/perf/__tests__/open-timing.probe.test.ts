@@ -10,6 +10,7 @@ import {
 import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   IDS,
+  recordSnapshot,
   snapshotEnvelope,
   stubClientAtVersion,
 } from "@traycer-clients/shared/host-transport/__tests__/chat-stream-client-test-support";
@@ -29,6 +30,7 @@ import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
+import { openChatSubscribeWindowedServerFrameSchemaV183 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
 import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
@@ -291,7 +293,9 @@ it.each(["eager", "lazy", "replay"])(
         });
         await host.sendStreamFrame(
           host.subscribeStreamIds[1],
-          snapshotEnvelope([], []),
+          openChatSubscribeWindowedServerFrameSchemaV183.parse(
+            recordSnapshot([]),
+          ),
           null,
           QosClass.INTERACTIVE,
         );

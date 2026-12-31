@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { promises as fs, readdirSync, readFileSync } from "node:fs";
+import { promises as fs, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -13,9 +13,7 @@ import { fileURLToPath } from "node:url";
  * `src/` via the `@/` alias. Vite only resolves these when a matching entry
  * lives in the renderer config's `resolve.alias` block. A missing alias
  * surfaces at dev-server startup as `Failed to run dependency scan ... could
- * not be resolved` - exactly how the notifications-store /
- * notification-formatter / notification-room imports broke the stack
- * previously.
+ * not be resolved`.
  *
  * Rather than rely on an in-browser reproducer, this test parses the vite
  * config, walks every production source file under `gui-app/src`, and
@@ -50,14 +48,12 @@ async function readText(filePath: string): Promise<string> {
   return fs.readFile(filePath, "utf8");
 }
 
-/**
- * Synchronous on purpose. The scan reads every gui-app source file (about
- * 3,700 files, 34 MB), and awaiting each read one at a time put thousands of
- * threadpool and event-loop round trips on the test's critical path. On a
- * busy CI runner that alone took this test past its 5s budget. Read
- * synchronously, the same bytes cost tens of milliseconds, with nothing to
- * queue behind.
- */
+const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set([
+  "node_modules",
+  "dist",
+  "__tests__",
+]);
+
 function walkFiles(root: string, extensions: ReadonlySet<string>): string[] {
   const out: string[] = [];
   const stack: string[] = [root];
@@ -65,7 +61,7 @@ function walkFiles(root: string, extensions: ReadonlySet<string>): string[] {
     const current = stack.pop() as string;
     const entries = readdirSync(current, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.name === "node_modules" || entry.name === "dist") continue;
+      if (SKIPPED_DIRECTORIES.has(entry.name)) continue;
       const full = path.join(current, entry.name);
       if (entry.isDirectory()) {
         stack.push(full);
@@ -78,6 +74,8 @@ function walkFiles(root: string, extensions: ReadonlySet<string>): string[] {
   return out;
 }
 
+const READS_IN_FLIGHT = 32;
+
 const IMPORT_REGEX =
   /\b(?:import|export)[^'"]*?\bfrom\s+["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|import\s+["']([^"']+)["']/g;
 
@@ -88,6 +86,29 @@ function extractImportSpecifiers(source: string): string[] {
     if (specifier !== undefined) specifiers.push(specifier);
   }
   return specifiers;
+}
+
+/**
+ * The scan reads every production gui-app source, thousands of files. Reading
+ * them one after another took most of the test's time, so up to
+ * `READS_IN_FLIGHT` reads overlap.
+ */
+async function readImportSpecifiers(
+  filePaths: readonly string[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  const specifiersByFile = new Map<string, readonly string[]>();
+  const queue = filePaths.values();
+  await Promise.all(
+    Array.from({ length: READS_IN_FLIGHT }, async () => {
+      for (const filePath of queue) {
+        specifiersByFile.set(
+          filePath,
+          extractImportSpecifiers(await readText(filePath)),
+        );
+      }
+    }),
+  );
+  return specifiersByFile;
 }
 
 function crossesWorkspaceBoundary(specifier: string): boolean {
@@ -161,15 +182,12 @@ describe("vite renderer alias coverage", () => {
       "vite.renderer.config.ts resolve.alias block parsed to zero entries - parser is broken.",
     ).toBeGreaterThan(0);
 
-    const sources = walkFiles(
-      path.join(GUI_APP_ROOT, "src"),
-      new Set([".ts", ".tsx"]),
+    const specifiersByFile = await readImportSpecifiers(
+      walkFiles(path.join(GUI_APP_ROOT, "src"), new Set([".ts", ".tsx"])),
     );
     const unaliased = new Map<string, string[]>();
-    for (const source of sources) {
-      if (source.includes(`${path.sep}__tests__${path.sep}`)) continue;
-      const contents = readFileSync(source, "utf8");
-      for (const specifier of extractImportSpecifiers(contents)) {
+    for (const [source, specifiers] of specifiersByFile) {
+      for (const specifier of specifiers) {
         if (!crossesWorkspaceBoundary(specifier)) continue;
         if (findMatchingAlias(specifier, aliasKeys) !== null) continue;
         const relSource = path.relative(GUI_APP_ROOT, source);

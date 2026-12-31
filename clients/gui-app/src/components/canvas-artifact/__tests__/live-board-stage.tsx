@@ -97,7 +97,7 @@ export function LiveBoardStage(props: {
           {events?.renderOverlay?.(path, editing)}
         </div>
       ))}
-      {events?.renderCommentDraft?.()}
+      {events?.renderCommentDraft?.(null)}
       {store === null ? null : events?.renderTextUndo?.(store)}
     </CanvasNodeContext.Provider>
   );

@@ -52,8 +52,8 @@ export type PendingThreadChange =
       readonly kind: "edit";
       readonly variables: EditCommentVariables;
       readonly editedAt: number;
-      /** The comment's `updatedAt` when the edit was sent. */
-      readonly listedUpdatedAt: number | null;
+      /** The comment as the thread list had it when the edit was sent. */
+      readonly listed: Pick<ThreadComment, "content" | "updatedAt">;
       /** The submitted text belongs back in the edit box. */
       readonly returned: boolean;
     })

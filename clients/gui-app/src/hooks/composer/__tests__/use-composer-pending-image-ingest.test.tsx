@@ -35,6 +35,7 @@ import {
 } from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
 import {
   LANDING_IMAGE_BUDGET_BYTES,
+  LANDING_IMAGE_MAX_BYTES_PER_IMAGE,
   registerExtraImageRootSource,
   resetLandingImageBudgetReservationsForTesting,
   type LandingImageBudgetReservation,
@@ -115,7 +116,6 @@ registerExtraImageRootSource({
     return [];
   },
 });
-
 const landingImageStoreMocks = vi.hoisted(() => ({
   put: vi.fn<(bytes: ImageBytes) => Promise<string>>(),
   actualPut: null as ((bytes: ImageBytes) => Promise<string>) | null,
@@ -307,12 +307,8 @@ describe("ingestPastedComposerImages (rich-clipboard channel)", () => {
 
 describe("ingestPastedComposerImages - F3: format verdict runs before budget admission", () => {
   it("charges the budget for a storable sibling but NOT for a non-storable one in the same batch", async () => {
-    // Pre-fix (e1bdceff5): reservation was taken for every DECODED image
-    // before the format was consulted, so a non-storable image - which starts
-    // no job and therefore releases nothing - still charged capacity it would
-    // hold forever. Repeated BMP pastes drained the 64 MiB ledger with no
-    // bytes ever stored, and near the cap a fallback node could consume the
-    // very reservation its storable sibling needed.
+    // A non-storable image starts no job to release its charge, so it
+    // could exhaust the 64 MiB budget and crowd out a storable sibling.
     //
     // Both halves live in ONE batch on purpose. "The BMP took no reservation"
     // asserted alone is satisfied by a broken mock, a removed call site, or an
@@ -374,13 +370,9 @@ describe("ingestPastedComposerImages - F3: format verdict runs before budget adm
   });
 
   it("in a mixed [PNG, BMP, PNG] batch, each storable image's job releases exactly ITS OWN reservation - never a sibling's", async () => {
-    // Pre-fix (e1bdceff5): reservations were tracked by a running counter that
-    // advanced only for storable images, so in a mixed batch the counter's
-    // value at completion time did not match the image's position in the
-    // batch - one image's job released another image's handle. Keying by the
-    // image's own INDEX (as the fix does) is what this test proves: gating the
-    // first PNG's store call lets the second PNG's job settle first, and its
-    // release must land on the SECOND reservation only.
+    // Match each job to its image index even across a skipped BMP. Hold
+    // the first PNG so the second finishes first and releases only its own
+    // reservation.
     const releaseSpies: Array<Mock<() => void>> = [];
     landingImageBudgetMocks.reserveLandingImageBudget.mockImplementation(
       (draftId, candidates) => {
@@ -720,12 +712,8 @@ describe("F5: the 15s deadline and abort responsiveness (use-composer-pending-im
   });
 
   it("an image write that never resolves fails at the 15s deadline: the node is removed, a toast fires, and the reservation is released", async () => {
-    // Pre-fix (e1bdceff5): `putImage(bytes)` was awaited directly, with no
-    // deadline wrapper. A stalled store left `pendingImageCount` positive
-    // forever - Send disabled, the reservation charged, with no way to settle
-    // it. There is also nothing here BEFORE the deadline that this test could
-    // pass on trivially: `LandingImageWrite.put` never settles on its own, so only the
-    // 15s timeout can end this job.
+    // A hung write holds the reservation and disables Send. The store
+    // never settles here, so only the 15s timeout can end the job.
     let putImageEntered: () => void = () => undefined;
     const entered = new Promise<void>((resolve) => {
       putImageEntered = resolve;
@@ -768,12 +756,8 @@ describe("F5: the 15s deadline and abort responsiveness (use-composer-pending-im
   });
 
   it("aborting mid-flight releases the reservation immediately, without waiting for the stalled write to ever settle", async () => {
-    // Pre-fix, the only abort check was `signal.throwIfAborted()` - which the
-    // module doc calls out as NOT a substitute, because it only runs once the
-    // wrapped promise settles. A stalled `LandingImageWrite.put` meant the abort could
-    // never be observed at all, so this reservation would sit held for the
-    // life of the renderer. This test never advances the 15s deadline timer -
-    // it proves the SEPARATE, faster abort path settles the job on its own.
+    // Checking for abort after a stalled write settles would wait forever.
+    // Leave the 15s timer untouched to isolate the faster abort path.
     let putImageEntered: () => void = () => undefined;
     const entered = new Promise<void>((resolve) => {
       putImageEntered = resolve;
@@ -925,8 +909,7 @@ describe("noteContentImages: edge-triggered, safe to call on every change", () =
     const [rewrittenId] = editor.rewriteImageAttachmentHashById.mock.calls[0];
     expect(rewrittenId).toBe("shot-1");
 
-    // And changes arriving after the job settled do not restart it either -
-    // by then the node is hash-only, so the scan skips it for a second reason.
+    // The fake retains inline bytes, so the started ID must prevent a rerun.
     result.current.noteContentImages(withScreenshot);
     expect(counter.count).toBe(1);
   });
@@ -1147,6 +1130,45 @@ describe("preparation runs INSIDE the job, and its output is what lands", () => 
     // complement of the fallback cases above.
     expect(rewrite.byHashEligible).toBe(true);
   });
+
+  it("admits a compressible rich paste when only its capped reservation fits", async () => {
+    installCodecDoubles();
+    const held = realReserve()(null, [
+      { hash: null, bytes: LANDING_IMAGE_BUDGET_BYTES - 6 * 1024 * 1024 },
+    ]);
+    if (held === null) throw new Error("Could not reserve the draft budget");
+    const sourceBytes = pngBytesWithHeader(3000, 1000, 10 * 1024 * 1024);
+    const editor = fakeEditor({ type: "doc", content: [] });
+    const { result } = renderHook(() =>
+      useComposerPendingImageIngest({
+        editorRef: { current: editor.handle },
+        runPendingImageJob: immediateRunPendingImageJob,
+        draftId: null,
+      }),
+    );
+
+    const outcomes = result.current.ingestPastedComposerImages([
+      {
+        fileName: "compressible.png",
+        mimeType: "image/png",
+        b64content: bytesToBase64(sourceBytes),
+      },
+    ]);
+
+    expect(outcomes.at(0)?.kind).toBe("accepted");
+    expect(
+      landingImageBudgetMocks.reserveLandingImageBudget.mock.calls[0]?.[1],
+    ).toEqual([{ hash: null, bytes: LANDING_IMAGE_MAX_BYTES_PER_IMAGE }]);
+    await waitFor(() =>
+      expect(editor.rewriteImageAttachmentHashById).toHaveBeenCalledTimes(1),
+    );
+    const afterRewrite = realReserve()(null, [
+      { hash: null, bytes: 6 * 1024 * 1024 - 1024 },
+    ]);
+    expect(afterRewrite).not.toBeNull();
+    afterRewrite?.release();
+    held.release();
+  });
 });
 
 describe("a full budget does not delete an image the draft already holds", () => {
@@ -1271,11 +1293,6 @@ describe("the budget's admission while the image roots cannot be read", () => {
     expect(toastMocks.reportableErrorToast).toHaveBeenCalledTimes(1);
     expect(toastMocks.reportableErrorToast).toHaveBeenCalledWith(
       "Couldn't attach the image.",
-      expect.anything(),
-      expect.anything(),
-    );
-    expect(toastMocks.reportableErrorToast).not.toHaveBeenCalledWith(
-      "Couldn't add the image.",
       expect.anything(),
       expect.anything(),
     );

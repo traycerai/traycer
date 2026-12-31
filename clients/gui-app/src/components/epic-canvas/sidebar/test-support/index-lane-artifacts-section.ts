@@ -195,34 +195,39 @@ function renameError(code: "FORBIDDEN" | "E_IDEMPOTENCY_OUTCOME_UNKNOWN") {
  */
 export function holdRenames(): RenameComputer {
   const sent: unknown[] = [];
-  const waiting: PromiseWithResolvers<{ updated: boolean }>[] = [];
+  const waiting: PromiseWithResolvers<{
+    updated: boolean;
+    committedSeq: null;
+  }>[] = [];
   const request = Object.getOwnPropertyDescriptors(MockHostMessenger.prototype)
     .request.value;
   if (request === undefined)
     throw new Error("expected a messenger request method");
-  vi.spyOn(MockHostMessenger.prototype, "request").mockImplementation(
-    function (
-      this: MockHostMessenger<HostRpcRegistry>,
-      method,
-      params,
-      options,
-    ) {
-      if (method === "epic.renameArtifact") {
-        const answer = Promise.withResolvers<{ updated: boolean }>();
-        sent.push(params);
-        waiting.push(answer);
-        // The handler is looked up as the request is made.
-        this.setHandlers({ "epic.renameArtifact": () => answer.promise });
-      }
-      return request.call(this, method, params, options);
-    },
-  );
+  vi.spyOn(MockHostMessenger.prototype, "request").mockImplementation(function (
+    this: MockHostMessenger<HostRpcRegistry>,
+    method,
+    params,
+    options,
+  ) {
+    if (method === "epic.renameArtifact") {
+      const answer = Promise.withResolvers<{
+        updated: boolean;
+        committedSeq: null;
+      }>();
+      sent.push(params);
+      waiting.push(answer);
+      // The handler is looked up as the request is made.
+      this.setHandlers({ "epic.renameArtifact": () => answer.promise });
+    }
+    return request.call(this, method, params, options);
+  });
   return {
     sent,
     reply: (reply) => {
       const answer = waiting.shift();
       if (answer === undefined) throw new Error("no rename is waiting");
-      if (reply === "updated") answer.resolve({ updated: true });
+      if (reply === "updated")
+        answer.resolve({ updated: true, committedSeq: null });
       else if (reply === "refused") answer.reject(renameError("FORBIDDEN"));
       else answer.reject(renameError("E_IDEMPOTENCY_OUTCOME_UNKNOWN"));
     },

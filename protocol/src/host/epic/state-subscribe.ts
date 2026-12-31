@@ -62,10 +62,8 @@
  * One `delta` frame is one commit. A reorder, a move, or a delete ships ALL
  * affected rows and tombstones in that single frame, so no client ever observes
  * an impossible intermediate tree (two artifacts claiming one folder name, a
- * child whose parent has already been removed). This is why the envelope
- * carries arrays rather than the per-row `artifactRecordUpsert` /
- * `artifactRecordRemove` frames `@2` used: those could not express atomicity at
- * all, and a consumer had no way to know a reparent was half-applied.
+ * child whose parent has already been removed). Per-row frames could expose a
+ * partially applied reparenting.
  *
  * ## Two orders, and they are not interchangeable
  *
@@ -110,11 +108,8 @@
  *   serving host may have restarted seed-only since the cursor was persisted);
  * - as `trustChanged`, when the background reconcile flips it mid-subscription.
  *
- * The transition frame is not a nicety. A reconcile changes no row, so the
- * delta path cannot carry it and no snapshot is re-emitted - which left an
- * attached client labelling its data seed-only forever, with privileged actions
- * gated on a marker that could be set but never cleared. See
- * {@link epicStateSubscribeServerFrameSchemaV10}'s `trustChanged` variant.
+ * Reconciliation can change trust without a row delta or a fresh snapshot.
+ * Send trustChanged so clients can lift gates on privileged actions.
  *
  * Trust stays on THIS lane and is never derived from the control lane's
  * `cloudSyncStatus`: that is the host's connection state, this is whether these
@@ -128,13 +123,12 @@
  *
  * ## Comment threads are records here, not invalidation pings
  *
- * `@2` shipped a `commentThreadsChanged` frame carrying only the artifact ids
- * whose threads had moved, which forced a refetch stampede on exactly the links
- * least able to absorb one. Threads travel as rows on this lane so a cached
+ * Sending rows avoids refetch bursts after invalidations. A cached
  * thread stays renderable across a flaky connection. `epic.listCommentThreads`
  * remains for cold reads and for surfaces that never open the lane.
  */
 import { z } from "zod";
+import { epicArtifactsChangedSchema } from "@traycer/protocol/host/epic/index-read";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   epicLaneAuthorityEpochSchema,
@@ -149,6 +143,8 @@ import {
   commentThreadWireSchemaPreAnchor,
   commentThreadWireSchemaPreCanvasPoint,
   commentThreadWireSchemaPreNoteId,
+  commentThreadWireSchemaPreBesideQuote,
+  commentThreadWireSchemaPreBoardSpot,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   deletedHtmlArtifactSchema,
@@ -208,9 +204,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  * construct. Shipping it would make the client's dependence on host-internal
  * topology invisible until the topology changed.
  *
- * Inherited unchanged from `epic.subscribe@2.0`, which minted this shape and
- * was never released - so this is the first line to carry it, and it is frozen
- * from here.
+ * Keep the pre-HTML artifact shape frozen.
  */
 export const epicArtifactRecordSchemaPreHtml = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -596,9 +590,8 @@ export type EpicMeta = z.infer<typeof epicMetaSchema>;
  * `epicLight`, which carries the epic TITLE. So a slow workspace-context answer
  * can land after a newer title push, and without a per-entity fence the client
  * has no way to reject it - the exact "a slow answer can never regress a newer
- * push" case the guard exists for. The host already mints the number
- * (`journal.recordEntity(epicMetaEntityKey(), ...)`); it simply was not on the
- * wire.
+ * push" case the guard exists for. The host records the revision with
+ * recordEntity(epicLaneEpicMetaEntityKey(), ...).
  *
  * ## Why ONE revision for the whole record, not one per field
  *
@@ -690,10 +683,24 @@ export const epicCommentThreadRecordSchemaPreNoteId = lazySchema(() =>
     ...epicLaneRowRevisionFields,
   }),
 );
+/** 1.8 adds the drawn item a canvas-point anchor is on; 1.5 to 1.7 stay frozen. */
+export const epicCommentThreadRecordSchemaPreBesideQuote = lazySchema(() =>
+  commentThreadWireSchemaPreBesideQuote.extend({
+    artifactId: z.string().min(1),
+    ...epicLaneRowRevisionFields,
+  }),
+);
+/** 1.10 adds the words beside the quote of an artifact anchor; 1.8 and 1.9 stay frozen. */
+export const epicCommentThreadRecordSchemaPreBoardSpot = lazySchema(() =>
+  commentThreadWireSchemaPreBoardSpot.extend({
+    artifactId: z.string().min(1),
+    ...epicLaneRowRevisionFields,
+  }),
+);
 /**
- * 1.8 adds the drawn item a canvas-point anchor is on; 1.5 to 1.7 stay frozen.
- * 2.0 carries it too: no release speaks 2.0 and no client asks for it, so its
- * rows still grow in place.
+ * 1.11 adds the board a canvas-point anchor is on; 1.10 stays frozen. On the
+ * second major both arrive with 2.1: 2.0.0 released 2.0, which stays at the
+ * rows of 1.8.
  */
 export const epicCommentThreadRecordSchema = lazySchema(() =>
   commentThreadWireSchema.extend({
@@ -901,11 +908,8 @@ const epicStateSubscribeResumedFrameSchemaV10 = lazySchema(() =>
  * every row to move one boolean is the whole-document behaviour these lanes
  * exist to retire.
  *
- * So the fact had no way to reach a client that was already attached. Observed
- * end to end: a seed-only snapshot, then the cloud connects, then zero events -
- * and the client labels its data seed-only forever. Wire-lane invariant 7's
- * freshness marker could be set but never cleared, so any privileged action
- * gated on it stayed gated for the life of the subscription.
+ * Without a transition frame, privileged actions could stay blocked for the
+ * entire subscription.
  *
  * ## Why it is not read off the control lane
  *
@@ -1089,7 +1093,8 @@ export const epicStateSubscribeV10 = defineStreamRpcContract({
 });
 
 /**
- * `@1.1`: the `@1.0` frames with the LIVE tombstone union in both slots.
+ * `@1.1` uses `@1.0` frames with the frozen pre-HTML tombstone union in both
+ * slots.
  *
  * Tombstones carry the deleted artifact's metadata so a revive can restore
  * it (see {@link epicDeletedArtifactRecordSchema}); every other frame, the
@@ -1328,12 +1333,12 @@ export const epicStateSubscribeV17 = defineStreamRpcContract({
 /** 1.8 carries the drawn item a comment is on; older minors strip the key. */
 const epicStateSubscribeSnapshotFrameSchemaV18 = lazySchema(() =>
   epicStateSubscribeSnapshotFrameSchemaV17.extend({
-    commentThreads: z.array(epicCommentThreadRecordSchema),
+    commentThreads: z.array(epicCommentThreadRecordSchemaPreBesideQuote),
   }),
 );
 const epicStateSubscribeDeltaFrameSchemaV18 = lazySchema(() =>
   epicStateSubscribeDeltaFrameSchemaV17.extend({
-    commentThreadUpserts: z.array(epicCommentThreadRecordSchema),
+    commentThreadUpserts: z.array(epicCommentThreadRecordSchemaPreBesideQuote),
   }),
 );
 export const epicStateSubscribeServerFrameSchemaV18 = lazySchema(() =>
@@ -1388,6 +1393,72 @@ export const epicStateSubscribeV19 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 9 } as const,
   openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
   serverFrameSchema: epicStateSubscribeServerFrameSchemaV19,
+  clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
+});
+
+/** 1.10 carries the words beside a quote; older minors strip the keys. */
+const epicStateSubscribeSnapshotFrameSchemaV110 = lazySchema(() =>
+  epicStateSubscribeSnapshotFrameSchemaV19.extend({
+    commentThreads: z.array(epicCommentThreadRecordSchemaPreBoardSpot),
+  }),
+);
+const epicStateSubscribeDeltaFrameSchemaV110 = lazySchema(() =>
+  epicStateSubscribeDeltaFrameSchemaV19.extend({
+    commentThreadUpserts: z.array(epicCommentThreadRecordSchemaPreBoardSpot),
+  }),
+);
+export const epicStateSubscribeServerFrameSchemaV110 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      epicStateSubscribeSnapshotFrameSchemaV110,
+      epicStateSubscribeResumedFrameSchemaV10,
+      epicStateSubscribeDeltaFrameSchemaV110,
+      epicStateSubscribeTrustChangedFrameSchemaV10,
+      z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
+    ])
+    .superRefine(refineDeltaCarriesChange),
+);
+export type EpicStateSubscribeServerFrameV110 = z.infer<
+  typeof epicStateSubscribeServerFrameSchemaV110
+>;
+export const epicStateSubscribeV110 = defineStreamRpcContract({
+  method: "epic.state.subscribe",
+  schemaVersion: { major: 1, minor: 10 } as const,
+  openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: epicStateSubscribeServerFrameSchemaV110,
+  clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
+});
+
+/** 1.11 carries the board a spot is on; older minors strip the keys. */
+const epicStateSubscribeSnapshotFrameSchemaV111 = lazySchema(() =>
+  epicStateSubscribeSnapshotFrameSchemaV110.extend({
+    commentThreads: z.array(epicCommentThreadRecordSchema),
+  }),
+);
+const epicStateSubscribeDeltaFrameSchemaV111 = lazySchema(() =>
+  epicStateSubscribeDeltaFrameSchemaV110.extend({
+    commentThreadUpserts: z.array(epicCommentThreadRecordSchema),
+  }),
+);
+export const epicStateSubscribeServerFrameSchemaV111 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      epicStateSubscribeSnapshotFrameSchemaV111,
+      epicStateSubscribeResumedFrameSchemaV10,
+      epicStateSubscribeDeltaFrameSchemaV111,
+      epicStateSubscribeTrustChangedFrameSchemaV10,
+      z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
+    ])
+    .superRefine(refineDeltaCarriesChange),
+);
+export type EpicStateSubscribeServerFrameV111 = z.infer<
+  typeof epicStateSubscribeServerFrameSchemaV111
+>;
+export const epicStateSubscribeV111 = defineStreamRpcContract({
+  method: "epic.state.subscribe",
+  schemaVersion: { major: 1, minor: 11 } as const,
+  openRequestSchema: epicStateSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: epicStateSubscribeServerFrameSchemaV111,
   clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
 });
 
@@ -1479,7 +1550,7 @@ const epicStateSubscribeSnapshotFrameSchemaV20 = lazySchema(() =>
     reconciledWithCloud: z.boolean(),
     epicMeta: epicStateMetaProjectionSchema,
     /** Every LIVE thread on this epic. Removed threads are simply absent. */
-    commentThreads: z.array(epicCommentThreadRecordSchema),
+    commentThreads: z.array(epicCommentThreadRecordSchemaPreBesideQuote),
     ...epicLaneTextFrameFields,
   }),
 );
@@ -1491,7 +1562,7 @@ const epicStateSubscribeDeltaFrameSchemaV20 = lazySchema(() =>
     ...epicLaneEpochFrameFields,
     /** Exactly the held position plus one; see the cursor note above. */
     seq: epicLanePositionSchema,
-    commentThreadUpserts: z.array(epicCommentThreadRecordSchema),
+    commentThreadUpserts: z.array(epicCommentThreadRecordSchemaPreBesideQuote),
     commentThreadRemovals: z.array(epicCommentThreadRemovalSchema),
     epicMeta: epicStateMetaPatchSchema.nullable(),
     ...epicLaneTextFrameFields,
@@ -1508,6 +1579,7 @@ type EmptinessCheckedFrameV20 =
   | { readonly kind: "snapshot" }
   | { readonly kind: "resumed" }
   | { readonly kind: "trustChanged" }
+  | { readonly kind: "artifactsChanged" }
   | { readonly kind: "pong" };
 
 /** As on `@1`: an empty envelope would consume a position for no commit. */
@@ -1550,5 +1622,46 @@ export const epicStateSubscribeV20 = defineStreamRpcContract({
   schemaVersion: { major: 2, minor: 0 } as const,
   openRequestSchema: epicStateSubscribeOpenRequestSchemaV20,
   serverFrameSchema: epicStateSubscribeServerFrameSchemaV20,
+  clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
+});
+
+/** The minor supporting artifact change notices outside the projected cursor. */
+export const EPIC_STATE_ARTIFACT_NOTICES_MINOR = 1;
+
+/** 2.1 also carries the words beside a quote and the board a spot is on. */
+const epicStateSubscribeSnapshotFrameSchemaV21 = lazySchema(() =>
+  epicStateSubscribeSnapshotFrameSchemaV20.extend({
+    commentThreads: z.array(epicCommentThreadRecordSchema),
+  }),
+);
+const epicStateSubscribeDeltaFrameSchemaV21 = lazySchema(() =>
+  epicStateSubscribeDeltaFrameSchemaV20.extend({
+    commentThreadUpserts: z.array(epicCommentThreadRecordSchema),
+  }),
+);
+export const epicStateSubscribeServerFrameSchemaV21 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      epicStateSubscribeSnapshotFrameSchemaV21,
+      epicStateSubscribeResumedFrameSchemaV10,
+      epicStateSubscribeDeltaFrameSchemaV21,
+      epicStateSubscribeTrustChangedFrameSchemaV10,
+      z.object({ kind: z.literal("pong"), ...epicLaneTextFrameFields }),
+      epicArtifactsChangedSchema,
+    ])
+    .superRefine(refineDeltaCarriesChangeV20),
+);
+export type EpicStateSubscribeServerFrameV21 = z.infer<
+  typeof epicStateSubscribeServerFrameSchemaV21
+>;
+
+export const epicStateSubscribeV21 = defineStreamRpcContract({
+  method: "epic.state.subscribe",
+  schemaVersion: {
+    major: 2,
+    minor: EPIC_STATE_ARTIFACT_NOTICES_MINOR,
+  } as const,
+  openRequestSchema: epicStateSubscribeOpenRequestSchemaV20,
+  serverFrameSchema: epicStateSubscribeServerFrameSchemaV21,
   clientFrameSchema: epicStateSubscribeClientFrameSchemaV10,
 });

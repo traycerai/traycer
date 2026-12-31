@@ -1,20 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// int#4840. `finishAndExit` replaced the `process.exit(...)` call sites: the
-// win32 SEA aborted inside libuv teardown (`uv_async_send` on an already
-// closing handle, src\win\async.c:76) AFTER the command had succeeded, so a
-// finished `host available` reported failure to Desktop.
-//
-// Four properties carry that fix and none is observable from a command test:
-//   1. the code lands on `process.exitCode` and the loop is left to drain
-//   2. the code and the watchdog are in place BEFORE the first blocking await.
-//      The first version of this module armed the watchdog last, so the two
-//      steps most likely to hang were the two the backstop did not cover.
-//   3. every teardown step is bounded and escalates to a forced release, so a
-//      stalled socket cannot turn "let the loop drain" into "never exit"
-//   4. the watchdog is UNREF'd, so it cannot itself keep the process alive -
-//      if it could, every CLI run would sit there for the full timeout and the
-//      fix would read as a hang.
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
+// Forced exit can abort Windows SEA teardown when libuv sends to a closing
+// handle, making Desktop report failure after success. Set exitCode and arm
+// the watchdog before flushing output. Unref it so the loop can drain.
+// Bound network shutdown, drop outstanding Sentry requests and destroy
+// the dispatcher if its close times out.
 
 const sentryClose = vi.fn<(timeout: number) => Promise<boolean>>();
 const destroySentryTransportRequests = vi.fn<() => number>();
@@ -75,10 +71,7 @@ describe("finishAndExit", () => {
   });
 
   it("records the code and arms the watchdog BEFORE the teardown awaits", async () => {
-    // Both teardown clients hang forever. Under the original ordering nothing
-    // was recorded or armed until they resolved, so this is the regression
-    // test for the cold-review P1: the guard has to exist before the steps it
-    // is supposed to guard.
+    // The watchdog must cover both hanging clients.
     sentryClose.mockReturnValue(never());
     dispatcherClose.mockReturnValue(never());
     const exitSpy = vi
@@ -94,8 +87,6 @@ describe("finishAndExit", () => {
     expect(process.exitCode).toBe(9);
     expect(exitSpy).not.toHaveBeenCalled();
 
-    // The watchdog is real and armed: it fires even though teardown is still
-    // stuck, and carries the code the command earned.
     await vi.advanceTimersByTimeAsync(15_000);
     expect(exitSpy).toHaveBeenCalledWith(9);
 
@@ -250,14 +241,9 @@ describe("finishAndExit", () => {
     });
 
     it("does not close the global dispatcher when the exit is process-fatal", async () => {
-      // A fatal lets the interrupted work KEEP RUNNING (a non-runner path
-      // takes this exit at once; a runner command reaches it after settling,
-      // and the skip is memoized). It shares this one dispatcher, and
-      // undici answers every dispatch after a close with `ClientClosedError`,
-      // so closing here does not clean up after the failure - it invents a
-      // second one, and the invented one (a registry download that never
-      // reached the network reporting `E_REGISTRY_UNAVAILABLE`) is the line
-      // the user reads.
+      // Interrupted work can continue after a fatal error. Closing its shared
+      // dispatcher would turn later requests into undici ClientClosedError
+      // and could misreport an unavailable registry.
       const { finishAndExit, markProcessFatal } = await import("../exit");
 
       markProcessFatal();
@@ -273,12 +259,9 @@ describe("finishAndExit", () => {
     });
 
     it("a fatal while a command is in flight records the 1 but arms nothing; the command's own finish arms the watchdog", async () => {
-      // The real-host matrix watched `host update` take an undici assertion
-      // mid-download, carry on, and complete the install-directory swap and
-      // service restart 14 s later - one second inside a watchdog the fatal
-      // handler had armed. Ablation: make `finishAfterProcessFatal` call
-      // `finishAndExit(1)` unconditionally and the no-exit / no-teardown
-      // assertions redden; drop its `recordExitCode(1)` and the first one does.
+      // A host update can spend another 14 s swapping the install directory
+      // and restarting after a fatal error. Starting the 15 s watchdog then
+      // risks interrupting that work.
       const exitSpy = vi
         .spyOn(process, "exit")
         .mockImplementation((() => undefined) as never);
@@ -294,17 +277,13 @@ describe("finishAndExit", () => {
       markProcessFatal();
       await finishAfterProcessFatal();
 
-      // The code is recorded at once - a command whose resolver died with the
-      // throw never settles, and the drained loop would otherwise exit 0 - but
-      // nothing is armed: a full watchdog period passes and the process is
-      // still the command's to finish.
+      // Record failure immediately in case the resolver died and the loop
+      // drains before the command settles.
       expect(process.exitCode).toBe(1);
       await vi.advanceTimersByTimeAsync(60_000);
       expect(exitSpy).not.toHaveBeenCalled();
       expect(sentryClose).not.toHaveBeenCalled();
 
-      // The runner's own finish, after the command's work: watchdog armed
-      // from HERE.
       markCommandSettled();
       await finishAndExit(1);
       expect(process.exitCode).toBe(1);
@@ -325,11 +304,9 @@ describe("finishAndExit", () => {
       // A second fatal inside the same command arms no second ceiling.
       await finishAfterProcessFatal();
 
-      // Well past any swap-plus-restart and still the command's process.
       await vi.advanceTimersByTimeAsync(10 * 60_000 - 1);
       expect(exitSpy).not.toHaveBeenCalled();
-      // The ceiling finishes the process the way the runner would have: the
-      // watchdog is armed from there and fires 15 s later with the fatal 1.
+      // The ten-minute ceiling starts the 15 s watchdog if the runner stalls.
       await vi.advanceTimersByTimeAsync(1);
       expect(exitSpy).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(15_000);
@@ -338,9 +315,7 @@ describe("finishAndExit", () => {
     });
 
     it("the runner brackets the command body: a fatal inside it is deferred to the runner's own finish", async () => {
-      // The two rows above call `markCommandStarted` by hand; this one pins
-      // that `runCommand` is what calls it. Ablation: delete the
-      // `markCommandStarted()` in runner.ts and the in-body assertion reddens.
+      // Exercise the runner itself so a missing markCommandStarted is visible.
       const exitSpy = vi
         .spyOn(process, "exit")
         .mockImplementation((() => undefined) as never);
@@ -368,7 +343,6 @@ describe("finishAndExit", () => {
       );
 
       expect(exitsInsideBody).toBe(0);
-      // The runner's process-fatal envelope path armed the watchdog.
       await vi.advanceTimersByTimeAsync(15_000);
       expect(exitSpy).toHaveBeenCalledWith(1);
     });
@@ -389,10 +363,8 @@ describe("finishAndExit", () => {
     });
 
     it("closes the global dispatcher on a failing exit that is NOT process-fatal", async () => {
-      // The control for the case above, and it deliberately uses the SAME exit
-      // code: the skip has to key on the fatal FLAG, not on "the code is
-      // non-zero". A command that failed normally has finished with its
-      // dispatcher and still wants its keep-alive sockets retired.
+      // Use the same code to isolate the fatal flag. Ordinary failures still
+      // need to close keep-alive sockets.
       const { finishAndExit } = await import("../exit");
 
       await finishAndExit(1);

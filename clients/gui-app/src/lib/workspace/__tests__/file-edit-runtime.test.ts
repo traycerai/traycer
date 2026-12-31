@@ -295,12 +295,8 @@ describe("FileEditRuntimeRegistry", () => {
     expect(attachment.runtime.store.getState().status).toBe("offline");
     expect(journal.entries.size).toBe(1);
 
-    // The user, seeing the offline error, edits the draft back to what they
-    // read from disk before attempting the change. Without the ambiguous-
-    // offline fix, this content now matches `baselineContent` again, so
-    // `isDirty` would flip to false: the recovery journal would be deleted
-    // and a subsequent `retry()` would no-op (`canStartSave()` requires
-    // `isDirty`), silently abandoning reconciliation.
+    // Even a draft reverted to baseline after an offline error must stay
+    // dirty so the journal survives and retry() can reconcile it.
     attachment.runtime.setDraft("surface-a", "base");
     expect(attachment.runtime.store.getState()).toMatchObject({
       status: "offline",
@@ -457,6 +453,45 @@ describe("FileEditRuntimeRegistry", () => {
     expect(attachment.runtime.store.getState().status).toBe("clean");
   });
 
+  it("recovers an undo made during a save that failed after teardown", async () => {
+    const journal = new MemoryRecoveryJournal();
+    const initialDisk = await snapshot("base");
+    const registry = makeRegistry(journal);
+    const started = deferred<void>();
+    const write = deferred<WorkspaceWriteFileResponse>();
+    const { runtime } = registry.attach({
+      identity: IDENTITY,
+      initialDisk,
+      surfaceId: "surface-a",
+      writer: () => {
+        started.resolve(undefined);
+        return write.promise;
+      },
+    });
+    await runtime.whenRecovered();
+    runtime.claimOwnership("surface-a");
+    runtime.setDraft("surface-a", "edited");
+    const saving = runtime.flush();
+    await started.promise;
+    runtime.setDraft("surface-a", "base");
+    await registry.teardown();
+    write.reject(new Error("offline"));
+    await saving;
+
+    const reopened = makeRegistry(journal).attach({
+      identity: IDENTITY,
+      initialDisk,
+      surfaceId: "surface-b",
+      writer: null,
+    });
+    await reopened.runtime.whenRecovered();
+    expect(reopened.runtime.store.getState()).toMatchObject({
+      draftContent: "base",
+      isDirty: false,
+      status: "clean",
+    });
+  });
+
   it("restores a journaled draft when disk still matches its baseline", async () => {
     const journal = new MemoryRecoveryJournal();
     const initialDisk = await snapshot("base");
@@ -477,14 +512,19 @@ describe("FileEditRuntimeRegistry", () => {
     await registryOne.teardown();
 
     const registryTwo = makeRegistry(journal);
+    const writer = vi.fn<FileEditWriter>(() =>
+      Promise.resolve(savedResponse("unexpected")),
+    );
     const reopened = registryTwo.attach({
       identity: IDENTITY,
       initialDisk,
       surfaceId: "surface-b",
-      writer: null,
+      writer,
     });
     await reopened.runtime.whenRecovered();
 
+    await registryTwo.flushForWindowClose(IDENTITY.userId);
+    expect(writer).not.toHaveBeenCalled();
     expect(reopened.runtime.store.getState()).toMatchObject({
       baselineContent: "base",
       draftContent: "recovered draft",

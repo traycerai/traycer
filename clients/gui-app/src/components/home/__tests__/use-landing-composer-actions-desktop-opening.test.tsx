@@ -135,12 +135,10 @@ function epicRef(epicId: string): TabRef {
   return { kind: "epic", id: tabId };
 }
 
-/** The strip key of the tab another task was opened in. */
 function epicTabKey(epicId: string): string {
   return tabRefKey(epicRef(epicId));
 }
 
-/** Another task's tab beside the source draft's. */
 function showEpicTab(epicId: string): void {
   useEpicCanvasStore.getState().openEpicTab(epicId, "Other task");
 }
@@ -235,7 +233,6 @@ async function sendWhileCreating(
         onTransferStopped: () => undefined,
         draftId: SOURCE_DRAFT_ID,
         owner: null,
-        sandboxTeamId: null,
         text: SUBMITTED_PROMPT,
         hand: (epicId) => {
           sentEpicId = epicId;

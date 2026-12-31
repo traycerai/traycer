@@ -4270,12 +4270,6 @@ describe("BrowserPeekTile quiet stream status", () => {
   );
 });
 
-/**
- * The viewer-side half of the RTT probe: the tile answers every
- * `rttProbe` the host sends with exactly one `rttProbeAck` carrying the same
- * `probeId`, and doing so must not disturb any other frame handling on the
- * same subscription.
- */
 describe("BrowserPeekTile rttProbe handling", () => {
   beforeEach(() => {
     clearPeekFrameCache();

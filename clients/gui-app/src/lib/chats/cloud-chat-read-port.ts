@@ -7,12 +7,8 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
 /**
  * The shared reader's transport port, bound to this device's host client.
  *
- * The whole binding is two calls forwarded, and that thinness is the design.
- * Everything a reader DECIDES - the version gate, per-part digest and length
- * verification, head-order assembly, the content-addressed cache - lives in
- * `@traycer-clients/shared/cloud-chat`, environment-agnostic, so the renderer
- * and the CLI cannot drift on any of it. What differs between them is which
- * wire the bytes come off, and that is exactly what this file is.
+ * Keep version checks, part verification, head ordering and caching in
+ * @traycer-clients/shared/cloud-chat so the GUI and CLI agree.
  *
  * ## Which host
  *
@@ -44,10 +40,7 @@ export function createHostCloudChatReadPort(
   signal: AbortSignal | undefined,
 ): CloudChatReadPort {
   const refuse = cloudChatReadRefusedWithoutVerdict;
-  const request: HostRequester<HostRpcRegistry>["request"] = (
-    method,
-    params,
-  ) =>
+  const request: HostRequester<HostRpcRegistry>["request"] = (method, params) =>
     signal !== undefined && client.requestWithSignal !== undefined
       ? client.requestWithSignal(method, params, signal)
       : client.request(method, params);

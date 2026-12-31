@@ -8,15 +8,8 @@ import type { ChatRunSettingsPreUltracode as ChatRunSettings } from "@traycer/pr
 /**
  * The `rung`/`target` coupling on `chat.fallback.runManualRung`.
  *
- * Before the schema carried it, every combination parsed and the two illegal
- * ones failed SILENTLY, in opposite directions. `{ rung: "switch", target: null }`
- * reached the engine, which had nothing to switch to and could only answer
- * `rung_unavailable` - the deliberately NEUTRAL outcome, which renders as "that
- * action isn't available right now" over a menu the user had just picked from.
- * A `target` sent with `retry` or `wait_once` produced no refusal at all: both
- * rungs read the chat's own settings, so the destination was discarded and the
- * chat carried on against the tuple that had just failed - re-dispatched now
- * for `retry`, parked on that tuple's reset boundary for `wait_once`.
+ * A switch needs a non-null destination. Require null for retry and
+ * wait_once because they would silently discard a supplied destination.
  *
  * Every rejection below is checked by its ISSUE PATH rather than by
  * `success: false` alone. A fixture malformed for some unrelated reason would

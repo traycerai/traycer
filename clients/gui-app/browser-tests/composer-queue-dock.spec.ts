@@ -1,12 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { openQueue, QUEUE_CHIP } from "./support/message-queue.ts";
 
-// Browser regression: the message queue is never a pill (staging round 2,
-// G1-G2). While it holds anything it sits attached directly above the
-// composer - its rows, their actions and Pause - with no click, in every
-// preset; and when it empties it leaves no gap behind. Every one-line queue
-// row, a badged agent reply included, is held to the dock's one row metric
+// Browser regression: the message queue's list sits attached directly above
+// the composer, from its chip in the Compact preset and as the dock's last row
+// in the Detailed one; and when it empties it leaves no gap behind. Every
+// one-line queue row, a badged agent reply included, is held to the dock's one row metric
 // (L-171, L-172).
 //
 // Staging round 4 adds the pill row: it starts at the composer's left edge and
@@ -21,9 +21,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // member, so the queue is always read beside a surface that folds into a pill
 // in Compact.
 //
-// What is NOT here, because a DOM test decides it: that the queue is not a
-// pill, that its rows, Pause and Delete are drawn without a click, that an
-// agent's reply is a queued row and is not counted by the Workers pill,
+// What is NOT here, because a DOM test decides it: what the queue's chip says,
+// that it opens and closes the list, that an agent's reply is a queued row and is not counted by the Workers pill,
 // that every combination of pills is drawn. Those are jsdom tests next to the
 // dock (`components/chat/__tests__/`). This file keeps the claims only a real
 // layout engine can measure: where the boxes are.
@@ -93,7 +92,11 @@ async function readDock(page: Page): Promise<DockReading> {
       strip: box(
         document.querySelector('[data-testid="chat-dock-compact-strip"]'),
       ),
-      queue: box(document.querySelector('[data-testid="queued-message-rows"]')),
+      queue: box(
+        document.querySelector(
+          '[data-testid="queued-message-rows"], [data-testid="chat-dock-attached-panel"]',
+        ),
+      ),
       composer,
       rowHeights: [
         ...document.querySelectorAll('[data-testid="queued-message-row"]'),
@@ -172,7 +175,7 @@ async function openDock(page: Page, preset: Preset): Promise<void> {
   await page.evaluate(
     `window.__probePreset(${JSON.stringify(preset)}); window.__probeTheme("light")`,
   );
-  // Compact folds Todo into a pill, Default draws it as a row of the dock.
+  // Compact folds Todo into a pill. Detailed draws a dock row.
   await expect(
     page.getByTestId("chat-dock-compact-strip"),
     `${preset}: the fixture's Todo is ${preset === "compact" ? "a pill" : "a dock row"}`,
@@ -182,12 +185,14 @@ async function openDock(page: Page, preset: Preset): Promise<void> {
 /** Types into the composer and presses Enter, the way a send during a turn does. */
 async function queueMessage(
   page: Page,
+  preset: Preset,
   text: string,
   rowsAfter: number,
 ): Promise<void> {
   await page.locator("[data-probe-composer]").focus();
   await page.keyboard.insertText(text);
   await page.keyboard.press("Enter");
+  if (preset === "compact") await openQueue(page);
   await expect(
     page.getByTestId("queued-message-row"),
     `queueing "${text}"`,
@@ -210,7 +215,7 @@ for (const preset of PRESETS) {
         [1, "hi"],
         [2, "and then the tests"],
       ] as const) {
-        await queueMessage(page, text, count);
+        await queueMessage(page, preset, text, count);
         const reading = await settledReading(page);
         const step = `${preset} after queueing ${String(count)}`;
         expect(reading.rowHeights, `${step}: rows drawn`).toHaveLength(count);
@@ -227,6 +232,7 @@ for (const preset of PRESETS) {
       await page.evaluate("window.__probeQueueClear()");
       await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
       await page.evaluate(`window.__probeQueueAgentReply("ok")`);
+      if (preset === "compact") await openQueue(page);
       await expect(page.getByTestId("queued-message-row")).toHaveCount(1);
       const reply = await settledReading(page);
       const step = `${preset} with an agent's reply queued`;
@@ -252,6 +258,7 @@ for (const preset of PRESETS) {
           `window.__probeQueueAgentReply(${JSON.stringify(reply(index))})`,
         );
       }
+      if (preset === "compact") await openQueue(page);
       await expect(page.getByTestId("queued-message-row")).toHaveCount(20);
       const reading = await settledReading(page);
       const step = `${preset} with twenty agent replies`;
@@ -304,7 +311,7 @@ for (const preset of PRESETS) {
         [1, "hi"],
         [2, "and then the tests"],
       ] as const) {
-        await queueMessage(page, text, count);
+        await queueMessage(page, preset, text, count);
         const reading = await settledReading(page);
         const step = `${preset} after queueing ${String(count)}`;
         expect(
@@ -323,8 +330,8 @@ for (const preset of PRESETS) {
     test(`emptying the queue leaves no gap behind`, async ({ page }) => {
       await openDock(page, preset);
       const empty = await settledReading(page);
-      await queueMessage(page, "hi", 1);
-      await queueMessage(page, "and then the tests", 2);
+      await queueMessage(page, preset, "hi", 1);
+      await queueMessage(page, preset, "and then the tests", 2);
 
       for (const remaining of [1, 0]) {
         const step = `${preset} after deleting down to ${String(remaining)}`;
@@ -339,7 +346,7 @@ for (const preset of PRESETS) {
       }
 
       await expect(
-        page.getByTestId("queued-message-rows"),
+        page.getByTestId("queued-message-list"),
         `${preset}: the queue is still drawn`,
       ).toHaveCount(0);
       const after = await settledReading(page);
@@ -370,6 +377,36 @@ for (const preset of PRESETS) {
     });
   });
 }
+
+test("Escape puts a dragged row back and leaves the list open, and closes it once nothing is dragged", async ({
+  page,
+}) => {
+  await openDock(page, "compact");
+  await queueMessage(page, "compact", "first", 1);
+  await queueMessage(page, "compact", "second", 2);
+  const rows = page.getByTestId("queued-message-row");
+  await page.locator(QUEUE_CHIP).focus();
+
+  const grip = await centreOf(
+    page.getByTestId("queued-message-drag-handle").first(),
+  );
+  await page.mouse.move(grip.x, grip.y);
+  await page.mouse.down();
+  await page.mouse.move(grip.x, grip.y + 30, { steps: 6 });
+  await expect(
+    page.locator('[data-testid="queued-message-row"][data-dragging="true"]'),
+  ).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(
+    page.locator('[data-testid="queued-message-row"][data-dragging="true"]'),
+  ).toHaveCount(0);
+  await expect(rows).toHaveCount(2);
+  await page.mouse.up();
+
+  await page.locator(QUEUE_CHIP).focus();
+  await page.keyboard.press("Escape");
+  await expect(rows).toHaveCount(0);
+});
 
 test("compact preset: a lone pill arrives fully drawn, joined at the composer's right edge", async ({
   page,

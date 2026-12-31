@@ -11,7 +11,10 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
-import { sentBoxText } from "@/lib/bots-in-tasks/sent-draft-box";
+import {
+  laterTextAfterRemoval,
+  sentBoxText,
+} from "@/lib/bots-in-tasks/sent-draft-box";
 import { contentHasInput } from "@/lib/composer/composer-content";
 import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { ThreadFork } from "@/lib/bots-in-tasks/start-thread";
@@ -123,7 +126,27 @@ export const useChatDrafts = create<ReadonlyMap<string, ChatDraft>>(
   () => new Map(),
 );
 
+// A frozen request can survive several definite refusals. Only carry that
+// proof to its next attempt in this window. A missing reply breaks the chain.
+const refusedAttempts = new Map<string, string>();
+
+export function knownUnsentDraft(draft: ChatDraft): boolean {
+  return (
+    draft.submission === null || refusedAttempts.get(draft.id) === draft.token
+  );
+}
+
+export function noteDraftRefusal(draft: ChatDraft): void {
+  if (
+    draft.token &&
+    useChatDrafts.getState().get(draft.id)?.token === draft.token
+  )
+    refusedAttempts.set(draft.id, draft.token);
+}
+
 function publish(id: string, draft: ChatDraft | undefined): void {
+  if (!draft || draft.token !== refusedAttempts.get(id))
+    refusedAttempts.delete(id);
   if (
     draft === undefined ||
     boundAccountPreferences()?.accountId === draft.userId
@@ -213,23 +236,37 @@ export async function readChatDraft(
 /** Compare and write inside one transaction, including between windows. */
 export async function changeChatDraft(
   address: Pick<ChatDraft, "userId" | "id">,
-  change: (current: ChatDraft) => ChatDraft | null,
+  change:
+    | ((current: ChatDraft) => ChatDraft | null)
+    | {
+        /** Null removes the draft. Undefined leaves the window's copy alone. */
+        includingMissing: (
+          current: ChatDraft | undefined,
+        ) => ChatDraft | null | undefined;
+      },
 ): Promise<ChatDraft | undefined> {
   const key = [address.userId, address.id];
   const result = await storage()("readwrite", async (store) => {
     const current = await promisifyRequest<ChatDraft | undefined>(
       store.get(key),
     );
-    if (current === undefined) return undefined;
-    const next = change(current);
+    let next: ChatDraft | null | undefined;
+    if (typeof change === "function") {
+      if (current === undefined) return null;
+      next = change(current);
+    } else {
+      next = change.includingMissing(current);
+      if (next === undefined || (current === undefined && next === null))
+        return next;
+    }
     if (next === current) return current;
     if (next === null) store.delete(key);
     else store.put(next, key);
     await promisifyRequest(store.transaction);
-    return next ?? undefined;
+    return next;
   });
-  publish(address.id, result);
-  return result;
+  if (result !== undefined) publish(address.id, result ?? undefined);
+  return result ?? undefined;
 }
 
 export async function editChatDraft(
@@ -365,9 +402,22 @@ export async function saveChatDraftLater(
   draft: Pick<ChatDraft, "userId" | "id">,
   read: () => JsonContent | null,
 ): Promise<void> {
-  await changeChatDraft(draft, (current) => {
-    const later = read();
-    return (current.later ?? null) === later ? current : { ...current, later };
+  await changeChatDraft(draft, {
+    includingMissing(current) {
+      if (current === undefined) {
+        // Another window can remove the delivered draft before this window sees the chat.
+        const delivered = useChatDrafts.getState().get(draft.id);
+        if (delivered?.userId !== draft.userId || !awaitsHandOver(delivered))
+          return null;
+        const later = laterTextAfterRemoval(delivered, read());
+        // Keep the editor mounted until the chat arrives, even with nothing to save.
+        return later === null ? undefined : { ...delivered, later };
+      }
+      const later = read();
+      return (current.later ?? null) === later
+        ? current
+        : { ...current, later };
+    },
   });
 }
 

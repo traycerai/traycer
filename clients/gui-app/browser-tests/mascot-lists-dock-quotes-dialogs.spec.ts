@@ -326,7 +326,6 @@ for (const viewport of VIEWPORTS) {
     await expect(unrecorded).toHaveCount(1);
     await expect(unrecorded.locator("*")).toHaveCount(0);
 
-    // The status glyphs the marks sit beside stay.
     await expect(
       surface(page, "n20-hover-card").locator("[data-status-glyph]"),
     ).not.toHaveCount(0);

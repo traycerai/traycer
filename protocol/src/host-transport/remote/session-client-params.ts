@@ -2,7 +2,7 @@ import type {
   ConnectionManifest,
   SchemaVersion,
 } from "@traycer/protocol/framework/index";
-import type { ServedMajorsByMethod } from "@traycer/protocol/framework/capability-manifest";
+import type { ServedStreamVersionsByMethod } from "@traycer/protocol/framework/capability-manifest";
 
 /** Probe sizing for {@link IRemoteSession.wake}. */
 export type WakeProbeTuning = {
@@ -30,7 +30,7 @@ export function clockSkewStreamReason(state: ServerClockState): string {
   return state.verdict;
 }
 
-export type ServedStreamMajors = ServedMajorsByMethod;
+export type ServedStreamMajors = ServedStreamVersionsByMethod;
 
 export type NegotiatedManifestRecorder = (
   hostId: string,
@@ -38,16 +38,9 @@ export type NegotiatedManifestRecorder = (
 ) => void;
 
 /**
- * The STREAM counterpart of {@link NegotiatedManifestRecorder}: what a
- * subscribe on each named method would negotiate with this host, published at
- * the same `openAck`.
- *
- * A computed map rather than the peer's raw manifest, because a stream version
- * is not a manifest lookup - it is the result of checking the two manifests
- * against this composition's served majors, which only the session can do. A
- * method the pairing cannot bridge is ABSENT from the map rather than present
- * with a null, so a reader can tell "this host cannot serve it" from "this host
- * has not been asked yet".
+ * At `openAck`, publish the stream versions this session can use alongside the
+ * unary manifest. Omit methods without a compatible version or required
+ * capability. Before the first handshake there is no map.
  */
 export type NegotiatedStreamVersionRecorder = (
   hostId: string,

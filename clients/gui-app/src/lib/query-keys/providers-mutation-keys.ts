@@ -1,6 +1,7 @@
 export const providersMutationKeys = {
   profileRecordAction: (action: "sign-out" | "remove", hostId: string | null) =>
     ["providers.profileRecordAction", action, hostId] as const,
+  createKiroProfile: () => ["providers.createKiroProfile"] as const,
   signOutProfile: () => ["providers.signOutProfile"] as const,
   setSelection: () => ["providers.setSelection"] as const,
   addCustomPath: () => ["providers.addCustomPath"] as const,
@@ -8,7 +9,7 @@ export const providersMutationKeys = {
   setEnabled: () => ["providers.setEnabled"] as const,
   promoteToPersonal: () =>
     ["providers.nativeMutate", "promoteToPersonal"] as const,
-  // One Update press on a provider's out-of-date command-line tool (T71).
+  // One Update press on a provider's out-of-date command-line tool.
   updateProvider: (hostId: string | null) =>
     ["providers.update", hostId] as const,
   setProfileEnabled: (hostId: string | null, providerId: string | null) =>
@@ -54,6 +55,8 @@ export const providersMutationKeys = {
   removeProfile: () => ["providers.removeProfile"] as const,
   refresh: () => ["providers.refresh"] as const,
   mcpMutate: () => ["providers.mcpMutate"] as const,
+  connectorArrival: (hostId: string | null) =>
+    ["providers.connectorArrival", hostId] as const,
   mcpDiscover: () => ["providers.mcpDiscover"] as const,
   awaitMcpAuth: () => ["providers.awaitMcpAuth"] as const,
   mcpAuth: () => ["providers.mcpAuth"] as const,

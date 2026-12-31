@@ -79,12 +79,7 @@ import {
 } from "@/components/layout-editor/inspector/region-control-io";
 
 /**
- * The rows that belong to an AREA rather than to a region: where the task tabs
- * sit and how they overflow; which side of the
- * task canvas the sidebar takes, whether a new task tab opens with it
- * collapsed, which buttons show by the task title and whether agent rows carry
- * resource readings; the reading width; which unread messages stand out; the
- * composer toolbar's style; and the small-screen status bar.
+ * Area settings live outside individual regions.
  *
  * Neither the tab strip nor the sidebar column is a region, so these rows sit
  * in their area's form in both hosts, drawn as a `LayoutFormRow`. Each reads

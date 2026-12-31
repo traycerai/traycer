@@ -102,6 +102,40 @@ async function expectPictureFits(page: Page): Promise<void> {
   expect(spill).toEqual([]);
 }
 
+/** The light's switch is whole, and off the words, the picture and the way out. */
+async function expectSwitchClear(page: Page): Promise<void> {
+  const window_ = page.viewportSize();
+  if (window_ === null) throw new Error("no viewport");
+  const wall = await boxOf(page.getByRole("switch"));
+  expect(wall.x).toBeGreaterThanOrEqual(0);
+  expect(wall.y).toBeGreaterThanOrEqual(0);
+  const others = page.locator(
+    ".whats-new-copy, .whats-new-leave, .whats-new-lift, .whats-new-scene > *, .whats-new-lamp",
+  );
+  for (const each of await others.all()) {
+    if (!(await each.isVisible())) continue;
+    const box = await boxOf(each);
+    const apart =
+      wall.x + wall.width <= box.x ||
+      box.x + box.width <= wall.x ||
+      wall.y + wall.height <= box.y ||
+      box.y + box.height <= wall.y;
+    const name = await each.getAttribute("class");
+    expect(apart, `${name}: ${JSON.stringify([wall, box])}`).toBe(true);
+  }
+  // Pressing the lamp works the switch too, but never from the way out.
+  const taken = await page.locator(".whats-new-leave").evaluate((leave) => {
+    const { left, right, top, bottom } = leave.getBoundingClientRect();
+    const middle = (top + bottom) / 2;
+    return [
+      [left + 2, middle],
+      [left + 6, bottom - 3],
+      [right - 2, middle],
+    ].filter(([x, y]) => !leave.contains(document.elementFromPoint(x, y)));
+  });
+  expect(taken).toEqual([]);
+}
+
 /** What plays in a floor's picture is made of CSS animations: this ends them. */
 async function endPicture(page: Page): Promise<void> {
   await page.locator(".whats-new-window").evaluate((node) => {
@@ -109,6 +143,26 @@ async function endPicture(page: Page): Promise<void> {
       if (animation.effect?.getComputedTiming().endTime !== Infinity)
         animation.finish();
     }
+  });
+}
+
+/** Where the violet bot's feet are painted: nothing else has its deep violet. */
+async function paintedFeet(page: Page): Promise<number> {
+  return page.locator(".whats-new-world").evaluate((node) => {
+    if (!(node instanceof HTMLCanvasElement)) throw new Error("no canvas");
+    const { width, height } = node;
+    const pixels = node.getContext("2d")?.getImageData(0, 0, width, height);
+    if (pixels === undefined) throw new Error("no picture");
+    for (let y = height - 1; y >= 0; y--) {
+      let violet = 0;
+      for (let x = 0; x < width; x++) {
+        const at = (y * width + x) * 4;
+        const [r, g, b] = pixels.data.subarray(at, at + 3);
+        if (b > 150 && b - g > 100 && b - r > 70) violet++;
+      }
+      if (violet >= 6) return ((y + 1) * node.clientHeight) / height;
+    }
+    throw new Error("no violet bot in the picture");
   });
 }
 
@@ -140,6 +194,7 @@ for (const opening of ["from-v1", "new"] as const) {
           await nextFrames(page, 3);
           await expectFits(page);
           await expectPictureFits(page);
+          await expectSwitchClear(page);
           await picture(page, info, `floor-${floor + 1}-in-v1`);
           await page.getByRole("button", { name: "Turn on the light" }).click();
         }
@@ -155,6 +210,7 @@ for (const opening of ["from-v1", "new"] as const) {
         await nextFrames(page, 3);
         await expectFits(page);
         await expectPictureFits(page);
+        if (opening === "from-v1") await expectSwitchClear(page);
         await picture(page, info, `floor-${floor + 1}`);
         await page.locator(".whats-new-go").click();
       }
@@ -176,6 +232,62 @@ for (const opening of ["from-v1", "new"] as const) {
       await picture(page, info, "end-making");
     });
   }
+}
+
+test("the light's switch keeps its room beside a notch", async ({
+  page,
+}, info) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await open(page, "phone-on-its-side", "?opening=from-v1");
+  await page.addStyleTag({
+    content:
+      ".whats-new { --safe-area-inset-left: 59px; --safe-area-inset-right: 59px; --safe-area-inset-bottom: 21px; }",
+  });
+  await page.getByRole("button", { name: "Show me around" }).click();
+  for (const floor of FLOORS) {
+    await expect(page.locator(".whats-new")).toHaveAttribute(
+      "data-step",
+      String(floor),
+    );
+    await page.getByRole("button", { name: "Turn on the light" }).click();
+    await nextFrames(page, 3);
+    await expectFits(page);
+    await expectPictureFits(page);
+    await expectSwitchClear(page);
+    await picture(page, info, `floor-${floor + 1}`);
+    if (floor < 5) await page.locator(".whats-new-go").click();
+  }
+});
+
+for (const { name, size, top, bottom } of [
+  { name: "phone", size: "phone", top: 0, bottom: 0 },
+  { name: "phone with a notch", size: "phone", top: 47, bottom: 34 },
+  { name: "small phone", size: "small-phone", top: 0, bottom: 0 },
+  { name: "small phone with bars", size: "small-phone", top: 24, bottom: 24 },
+] as const) {
+  test(`the bots stand above the words: ${name}`, async ({ page }, info) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await open(page, size, "?opening=from-v1");
+    await page.addStyleTag({
+      content: `.whats-new { --safe-area-inset-top: ${top}px; --safe-area-inset-bottom: ${bottom}px; }`,
+    });
+    await page.getByRole("button", { name: "Show me around" }).click();
+    for (const floor of FLOORS) {
+      await expect(page.locator(".whats-new")).toHaveAttribute(
+        "data-step",
+        String(floor),
+      );
+      await page.getByRole("button", { name: "Turn on the light" }).click();
+      await nextFrames(page, 3);
+      await picture(page, info, `floor-${floor + 1}`);
+      const label = await boxOf(page.locator(".whats-new-label"));
+      expect(await paintedFeet(page), `floor ${floor + 1}`).toBeLessThan(
+        label.y,
+      );
+      if (floor === 5) return;
+      await page.locator(".whats-new-go").click();
+    }
+  });
 }
 
 for (const size of [
@@ -239,6 +351,12 @@ test("the lamp of a floor lights it, and its switch goes back", async ({
   await picture(page, info, "b-lit");
   await lamp.click();
   await expect(lamp).not.toBeChecked();
+  await expect(page.locator(".whats-new-before")).toHaveCSS("opacity", "1");
+  await expect(page.locator(".whats-new-now")).toHaveCSS("opacity", "0");
+  await expect(
+    page.getByRole("button", { name: "Turn on the light" }),
+  ).toBeVisible();
+  await picture(page, info, "c-dark-again");
 });
 
 test("covers the window from inside another dialog, and gives it back", async ({
@@ -379,10 +497,11 @@ test("the message on the Sandboxes floor sends the work", async ({
   await expect(work).toBeHidden();
   await expect(reply).toBeHidden();
   await page.locator(".whats-new-send").click();
-  await expect(work.locator("li > span").last()).toHaveCSS("opacity", "1", {
-    timeout: 10_000,
-  });
+  const lastResult = work.locator("li > span").last();
+  await expect(lastResult).toHaveCSS("opacity", "1", { timeout: 10_000 });
+  await expect(lastResult).toBeVisible();
   await expect(reply).toHaveCSS("opacity", "1", { timeout: 10_000 });
+  await expect(reply).toBeVisible();
   await expectPictureFits(page);
   await picture(page, info, "sent");
 });

@@ -551,7 +551,6 @@ describe("desktop app update UI", () => {
       expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
     });
     expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
-    // The event the deleted modal used to own now rides the gesture.
     expect(track).toHaveBeenCalledWith(AnalyticsEvent.UpdateRestartRequested, {
       source: "direct_ui",
     });
@@ -638,9 +637,12 @@ describe("desktop app update UI", () => {
     expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
   });
 
-  it("opens install guidance instead of the restart confirmation when the ready update needs a manual step", async () => {
+  it.each([
+    ["ready update needs a manual step", readySnapshot(1)],
+    ["install failed and needs a manual step", errorSnapshot(1)],
+  ])("opens install guidance when the %s", async (_state, snapshot) => {
     const bridge = new FakeAppUpdatesBridge({
-      ...readySnapshot(1),
+      ...snapshot,
       installGuidance: READY_GUIDANCE,
     });
     renderWithHost(<AppUpdateHeaderButton layout="icon" />, bridge);

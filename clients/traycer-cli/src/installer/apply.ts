@@ -40,6 +40,7 @@ import type { ServiceRegistrationWarning } from "../service/registration-owner";
 import {
   purgeHostStage,
   reconcileHostStageWithAttempt,
+  requireSafeStageMutation,
 } from "./stage-reconcile";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
 import {
@@ -51,8 +52,7 @@ import { damagedProgramError } from "./extract";
 import { hashFileSha256 } from "./sha256";
 import { readExtractedStoreFormats } from "./version-sidecar";
 
-// `host apply` core - Host Update Layer Redesign Tech Plan, "New/changed
-// commands" > `host apply`. Promotes the single-slot staged tree over the
+// `host apply` promotes the single-slot staged tree over the
 // current install: no download, no extraction - the stage was already
 // verified by `host download`. The stop -> swap -> start tail is
 // `commitInstallFromSource` (installer/install.ts), shared with
@@ -61,8 +61,7 @@ import { readExtractedStoreFormats } from "./version-sidecar";
 // Concurrency: like `installHost`, this assumes the caller already holds
 // the environment's `cli-lock` (see `commands/host-apply.ts`) - reconcile,
 // the record reads, the no-op/busy checks, and the commit all run inside
-// ONE lock span, per the Tech Plan's "the final idle decision happens
-// inside an acquired lock immediately before the disruptive step".
+// one lock span through the final idle decision and disruptive step.
 
 export interface ApplyHostOptions {
   readonly environment: Environment;
@@ -182,11 +181,9 @@ export interface ApplyHostOptions {
    * it, and each is a durable write the attempt executor must land before
    * the next irreversible step.
    *
-   * Ordering, for the four in one place: `onWillCommitStaged` before the
-   * lifecycle exists (so before the cooperative stop), `onWillDisruptHost`
-   * at the pre-stop/pre-swap capability check, `hooks.beforeSwapCommit`
-   * after the stop succeeded, `hooks.afterSwap` after the swap. A stop
-   * denial therefore reaches the first two and neither of the last two.
+   * `onWillCommitStaged` precedes lifecycle creation. The disruption
+   * callback's timing depends on the stop path. A rejected stop skips both
+   * swap hooks.
    * `--no-service` builds no lifecycle at all and reaches neither barrier.
    * Callers driving no attempt record pass `NO_INSTALL_PHASE_HOOKS`.
    */
@@ -358,9 +355,10 @@ export async function applyHost(
     });
   }
 
-  await reconcileHostStageWithAttempt(
+  const reconciliation = await reconcileHostStageWithAttempt(
     opts.environment,
     opts.verifyMutationCapability,
+    "newest-whole",
   );
 
   const installed = await readHostInstallRecord(opts.environment);
@@ -373,13 +371,8 @@ export async function applyHost(
     });
   }
 
-  // Reconcile above already applies the Version Identity policy for us:
-  // its own "stale-or-equal-version" deletion rule removes a `comparable
-  // staged <= installed` stage before this read ever sees it, and its
-  // orphan rule guarantees a surviving stage never outlives its install
-  // record. So if a stage is still here, it's already either incomparable
-  // to `installed` (proceeds - D6 parity) or strictly newer - there is no
-  // separate "staged but not newer" case left to check.
+  // Only a completed reconciliation has ruled out stale or invalid stages.
+  await requireSafeStageMutation(opts.environment, reconciliation);
   const staged = await readHostStagedRecord(opts.environment);
   const expectedStageFingerprint = opts.expectedStageFingerprint;
   if (
@@ -469,10 +462,8 @@ export async function applyHost(
         environment: opts.environment,
         command: opts.command,
         bootstrap: null,
-        // Threaded through to the pre-swap stop, not just the busy
-        // pre-check above: without it, a busy Desktop-managed host still
-        // denied the cooperative shutdown claim and `--force` aborted
-        // anyway.
+        // A busy Desktop-managed host can still deny a cooperative stop
+        // unless the stop itself receives `force`.
         force: opts.force,
         stagedUpdate: true,
         ...(shutdown === undefined ? {} : { shutdown }),
@@ -544,14 +535,8 @@ export async function applyHost(
           postSwapAction: lifecycleHandle.state.postSwapAction,
         };
 
-  // The RECORD, not a literal rebuilt from it (cold review B, F1). The
-  // fingerprint this returns is compared byte-for-byte against one another
-  // module computed - `host start`'s relaunch admission, the claim baseline a
-  // park records - so byte-identical construction is the whole contract, and a
-  // hand-built literal makes that contract a convention six sites have to keep
-  // remembering. `HostInstallRecord` satisfies `InstallGenerationIdentity`
-  // structurally, so a field added to one side can no longer be forgotten on
-  // the other.
+  // Encode the record directly so the fingerprint matches relaunch admission
+  // and parked claims byte for byte, even as identity fields change.
   const installGeneration = encodeInstallGeneration(record);
 
   logger.info("Host apply completed", {

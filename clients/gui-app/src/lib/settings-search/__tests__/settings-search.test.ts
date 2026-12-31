@@ -152,14 +152,11 @@ describe("settings search", () => {
   );
 
   it("tolerates a typo", () => {
-    // The whole reason this runs through Fuse rather than `includes`.
     expect(labelsFor("minmap", DESKTOP)[0]).toBe("Minimap");
     expect(labelsFor("typograpy", DESKTOP)).toContain("Text and size");
   });
 
   it("finds a setting by a word its label does not contain", () => {
-    // The keyword list earning its keep. None of these queries appear in the
-    // label of the thing they must reach.
     // "dark mode" is the page's vocabulary, not a row's, so it lands on the page.
     expect(landingFor("dark mode", DESKTOP)).toBe("appearance#<top>");
     expect(landingFor("caffeinate", DESKTOP)).toBe(
@@ -175,7 +172,6 @@ describe("settings search", () => {
   it.each([
     "buttons by the task title",
     "dashboard",
-    "worker office",
     "clean up worktrees",
     "pin",
   ])("finds the task title's buttons with %s", (query) => {
@@ -411,9 +407,6 @@ describe("settings search", () => {
       "appearance#appearance-agent-office-default-view",
     );
 
-    // "layout" is a keyword, not a word the label contains - the same
-    // distinction "finds a setting by a word its label does not contain"
-    // makes above, pinned for this row specifically.
     expect(labelsFor("layout", DESKTOP)).toContain("Office default view");
   });
 
@@ -463,6 +456,9 @@ describe("settings search", () => {
       // A region result carries the region rather than an element's anchor:
       // the landing finds that region's row.
       expect(regionsFor("minimap", DESKTOP)).toContain("minimap");
+      expect(regionsFor("message buttons", DESKTOP)).toContain(
+        "messageButtons",
+      );
       expect(regionsFor("context usage", DESKTOP)).toContain("contextUsage");
       expect(regionsFor("microphone", DESKTOP)).toContain("mic");
       for (const query of ["call", "phone", "voice", "talk"]) {
@@ -488,13 +484,7 @@ describe("settings search", () => {
       ).toEqual([]);
     });
 
-    it("withholds only the microphone, the minimap and Access in the installed mobile app", () => {
-      // A region the strip does not host is hosted by the header instead, so
-      // no shell withholds one for that reason - the switch that used to gate
-      // the whole page is gone with the page. Three regions follow their own
-      // row's availability, which the mobile app lacks: the mic (it refuses
-      // dictation), the minimap (its edge rail is never drawn there) and
-      // Access (a desktop-layout row).
+    it("omits regions the installed mobile app cannot configure", () => {
       const cases: ReadonlyArray<readonly [string, string]> = [
         ["usage limits", "usageLimits"],
         ["resource monitor", "resourceMonitor"],
@@ -505,6 +495,9 @@ describe("settings search", () => {
       expect(regionsFor("call", MOBILE)).toContain("call");
       expect(regionsFor("microphone", MOBILE)).not.toContain("mic");
       expect(regionsFor("minimap", MOBILE)).not.toContain("minimap");
+      expect(regionsFor("message buttons", MOBILE)).not.toContain(
+        "messageButtons",
+      );
       expect(regionsFor("access", MOBILE)).not.toContain("access");
     });
 
@@ -577,6 +570,9 @@ describe("settings search", () => {
         phoneLayout: true,
       };
 
+      expect(regionsFor("message buttons", NARROW_BROWSER)).toContain(
+        "messageButtons",
+      );
       expect(regionsFor("minimap", NARROW_BROWSER)).toContain("minimap");
       for (const label of [
         "Tab overflow",
@@ -596,8 +592,8 @@ describe("settings search", () => {
       expect(labelsFor("status bar on small screens", MOBILE)).toContain(
         "Status bar on small screens",
       );
-      // Not on desktop: every other build draws the strip whenever the usage
-      // host says so, so the switch would pick between two identical outcomes.
+      // The desktop fixture uses a wide layout. A narrow browser can also show
+      // this setting.
       expect(labelsFor("status bar on small screens", DESKTOP)).not.toContain(
         "Status bar on small screens",
       );

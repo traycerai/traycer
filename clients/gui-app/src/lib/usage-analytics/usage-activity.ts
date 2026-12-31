@@ -11,6 +11,7 @@ export interface UsageActivityCell {
   /** The selected metric's total for the day - what sets `level`. */
   readonly value: number;
   readonly costUsd: number;
+  readonly hasPricedCost: boolean;
   readonly tokens: number;
   /**
    * Turns recorded that day, independent of `value`. A day can hold real
@@ -84,6 +85,7 @@ export function buildUsageActivityCalendar(
 ): UsageActivityCalendar {
   const valueByDay = new Map<string, number>();
   const costByDay = new Map<string, number>();
+  const pricedDays = new Set<string>();
   const tokensByDay = new Map<string, number>();
   const factsByDay = new Map<string, number>();
   for (const bucket of buckets) {
@@ -91,6 +93,7 @@ export function buildUsageActivityCalendar(
       bucket.day,
       (valueByDay.get(bucket.day) ?? 0) + bucketMetricValue(bucket, metric),
     );
+    if (bucket.costProvenance !== "unpriced") pricedDays.add(bucket.day);
     costByDay.set(
       bucket.day,
       (costByDay.get(bucket.day) ?? 0) + bucket.knownCostUsd,
@@ -108,6 +111,7 @@ export function buildUsageActivityCalendar(
     day,
     value: valueByDay.get(day) ?? 0,
     costUsd: costByDay.get(day) ?? 0,
+    hasPricedCost: pricedDays.has(day),
     tokens: tokensByDay.get(day) ?? 0,
     factCount: factsByDay.get(day) ?? 0,
   }));
@@ -136,11 +140,7 @@ function quartileThresholds(
   if (nonZeroValues.length === 0) return null;
   const sorted = [...nonZeroValues].sort((a, b) => a - b);
   const at = (fraction: number): number => {
-    const index = Math.min(
-      sorted.length - 1,
-      Math.floor(fraction * sorted.length),
-    );
-    return sorted[index] ?? 0;
+    return sorted[Math.floor(fraction * sorted.length)];
   };
   return [at(0.25), at(0.5), at(0.75)];
 }

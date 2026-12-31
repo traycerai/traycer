@@ -48,12 +48,6 @@ export function annotationStalenessHint(
   return null;
 }
 
-/**
- * A canvas card's two lines: its title (the comment, or the board's file
- * name and the first element's tag when there is none) and its label (the
- * first element's quoted text, accessible name or text preview, else the
- * comment).
- */
 export function canvasAnnotationCardText(record: CanvasAnnotationRecord): {
   readonly title: string;
   readonly label: string;

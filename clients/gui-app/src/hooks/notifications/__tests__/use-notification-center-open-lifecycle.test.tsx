@@ -46,10 +46,7 @@ vi.mock("@/hooks/host/use-addressable-host-id", () => ({
   useAddressableHostId: () => activeHostIdRef.value,
 }));
 
-// The notification centre reads its host from `useNotificationResolveHost` (the local
-// host that owns the streams), not from the app-wide active host. Projected
-// from this suite's existing host ref so the scenario it was already
-// describing is unchanged.
+// The centre follows the host serving its streams across selection changes.
 vi.mock("@/hooks/notifications/use-notification-host", () => ({
   useNotificationResolveHostId: () => activeHostIdRef.value,
   useNotificationResolveHost: () => ({
@@ -291,9 +288,8 @@ describe("useNotificationCenterOpenLifecycle", () => {
     if (heading === null) throw new Error("missing heading");
     expect(document.activeElement).not.toBe(heading);
 
-    act(() => {
-      useNotificationsPopoverStore.getState().setOpen(false);
-    });
+    fireEvent.pointerDown(bell);
+    fireEvent.click(bell);
     await waitFor(() => {
       expect(screen.queryByTestId("notifications-popover")).toBeNull();
     });

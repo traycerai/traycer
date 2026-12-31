@@ -38,34 +38,24 @@ import {
   catalogOpencodeLineParam,
   useChatOpencodeLine,
 } from "@/hooks/harnesses/chat-opencode-line-context";
+import { isOpencodeFamilyHarness } from "@/lib/chat/opencode-line";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
 
 /**
- * How much of a profile id stands in for a label that cannot be resolved.
- *
- * Mirrors the host's `FALLBACK_PROFILE_ID_PREFIX_LENGTH` (D118). Kept in step
- * deliberately: the same profile can be named by a host-written transcript
- * notice and by a card rendered here, and two different truncations of one id
- * read as two different accounts.
+ * Match the host's FALLBACK_PROFILE_ID_PREFIX_LENGTH so unresolved
+ * profile IDs have the same prefix in notices and cards.
  */
 const PROFILE_ID_PREFIX_LENGTH = 8;
 
-/** What names an account: a whole `providers.list` has it too. */
 type AccountsList = Pick<FollowedAccounts, "providers"> &
   Partial<Pick<FollowedAccounts, "removedProfiles">>;
 
 /**
- * The label map for one providers read, as a pure function.
- *
- * Split out of {@link useFallbackProfileLabels} so a surface that ALREADY holds
- * a providers read can apply this rule without taking a second one - Settings ▸
- * Model routing's Test a model is the case. Pulling it out rather than
- * restating it in the other tree is the whole point: two implementations of the
- * disambiguation would be two ways to name one account, and two truncations of
- * one id read as two different accounts.
+ * Settings can reuse its providers read and apply the same account
+ * disambiguation as chat without a second query.
  */
 export function buildFallbackProfileLabels(
   list: AccountsList,
@@ -97,12 +87,8 @@ function rowLabels(
 }
 
 /**
- * One id against a built map, with the host's own degradation.
- *
- * An unresolvable id becomes a short PREFIX rather than the full identifier
- * (D118): a profile deleted mid-traversal still has to be named on the surface
- * describing it, and a prefix stays recognisable against Settings without
- * printing a raw uuid at a person.
+ * If a profile disappears mid-traversal, show a prefix recognisable in Settings
+ * without exposing the full ID.
  */
 export function resolveFallbackProfileLabel(
   labels: ReadonlyMap<string, string>,
@@ -111,32 +97,17 @@ export function resolveFallbackProfileLabel(
   return labels.get(profileId) ?? profileId.slice(0, PROFILE_ID_PREFIX_LENGTH);
 }
 
-/**
- * Profile id -> the name a card shows for it.
- *
- * Takes only the id: profile ids are unique across providers, so a provider
- * argument would be a parameter the implementation ignores - and one that a
- * caller could get wrong without anything noticing.
- */
+/** Profile IDs are unique across providers, so the ID alone suffices. */
 export type FallbackProfileLabelResolver = (profileId: string | null) => string;
 
 /**
- * Provider display names keyed by the WIRE id, as a map.
+ * The fallback-wait row accepts new provider IDs as strings so a released
+ * client can still parse the frame. Use a string-keyed map to avoid casting
+ * unknown IDs. ORDERED_PROVIDERS covers known IDs and providerDisplayName keeps
+ * labels consistent with the cards, including traycer.
  *
- * The `fallback-wait` background row carries `providerId` as an open `string`
- * (`subscribe.ts`), for the same reason the traversal's `reason` is one: a
- * strict enum on a field that is only ever rendered as a label would fail the
- * whole frame on a provider a released client has not heard of. Indexing
- * `Record<ProviderId, string>` with that string is the cast the type-safety
- * table forbids, so the lookup goes through a map whose key type is `string`
- * by construction - built from `ORDERED_PROVIDERS`, which is exhaustive over
- * `ProviderId`, and through `providerDisplayName` so this agrees with
- * {@link fallbackTupleIdentity} rather than diverging on `traycer`.
- *
- * An unrecognised id degrades to itself. That is deliberately NOT the reason
- * label's `null`: a label the card can omit is optional, but the account being
- * waited on is the row's whole subject, and a row titled "Waiting for 's
- * limit" is worse than one naming an id the user can at least recognise.
+ * Unlike an optional reason, the provider is the subject of the wait. Show an
+ * unknown ID verbatim to keep the row meaningful.
  */
 const PROVIDER_LABEL_BY_WIRE_ID: ReadonlyMap<string, string> = new Map(
   ORDERED_PROVIDERS.map((provider) => [
@@ -150,15 +121,9 @@ export function fallbackProviderLabelFor(providerId: string): string {
 }
 
 /**
- * The harness behind a provider DISPLAY NAME, or `null`.
- *
- * For the settled receipt, whose steps carry host-rendered strings and no ids:
- * `providerLabel` is `PROVIDER_DISPLAY_NAMES`' own word ("Claude Code"), and
- * the step's `modelLabel` is the raw slug the host did not resolve (it does not
- * read the catalogue on the settle path). Naming that slug the way every other
- * routing surface does needs the harness whose catalogue to ask, and the
- * display name is the only key the step has. An unrecognised name - a provider
- * this build does not know - answers `null`, and the slug stays a slug.
+ * Settled receipt steps have a provider display name and raw model slug but no
+ * IDs. Reverse the name to find the harness catalogue because the host skips
+ * that lookup on settlement. Unknown names leave the slug unresolved.
  */
 export function fallbackHarnessForProviderLabel(
   providerLabel: string,
@@ -171,40 +136,18 @@ export function fallbackHarnessForProviderLabel(
 }
 
 /**
- * The provider display name for a GUI harness - "Claude Code", never `claude`.
- *
- * Pulled out of {@link fallbackTupleIdentity} so a surface that needs the words
- * and nothing else can have them without a providers read: the account label is
- * what forces that query, and a sentence about a MODEL does not name an
- * account. Same rule, one definition, so a card cannot call one provider two
- * things.
+ * Naming a provider for a model needs no account lookup or providers query.
  */
 function fallbackProviderLabelForHarness(harnessId: GuiHarnessId): string {
   const providerId = guiHarnessIdToProviderId(harnessId);
-  // A harness outside `ORDERED_PROVIDERS` has no display name to give, so the
-  // harness id is the honest fallback rather than a blank. This is the
-  // degradation for a future harness, not a case a user meets today.
+  // Keep an unrecognised harness visible by showing its ID.
   return providerId === null ? harnessId : providerDisplayName(providerId);
 }
 
 /**
- * "Claude Code · default" - a chat's provider and model, and nothing else.
- *
- * The subject of a sentence about what a chat IS rather than where it is
- * going. One surface uses it now: the Model routing settings page's line for
- * a model with nothing set up ("No other model is set up for …"). The
- * failed-turn card's explanation of a withheld switch was the other, and is
- * gone (clutter cuts, 2026-09-27). Deliberately WITHOUT the account and
- * without the effort that {@link fallbackDestinationSentence} carries - "No
- * other model is set up for Claude Code · opus · high on work" reads as a
- * claim about that account at that effort, when the fact is about the model.
- *
- * `modelLabelFor` is REQUIRED rather than optional, and that is the whole point
- * of the parameter: an optional resolver is a raw slug by default, and the
- * default is what every call site quietly took. Every routing card resolves
- * its models ({@link fallbackTupleIdentity}), so a model named "Claude Fable"
- * on a card and "claude-fable-5-1[1m]" on the settings page is exactly the
- * disagreement this module exists to prevent.
+ * Settings describes the model alone. Adding account or effort would imply the
+ * routing rule depends on them. Require the same model resolver as cards so
+ * callers cannot silently default to raw slugs.
  */
 export function fallbackProviderModelLabel(
   tuple: ChatRunSettings,
@@ -227,19 +170,9 @@ export interface FallbackTupleIdentity {
 }
 
 /**
- * Resolves profile ids to labels for one host.
- *
- * Returns a FUNCTION rather than a resolved value because the surfaces resolve
- * several tuples from one providers read - the grace card's failed and target
- * tuples, the return banner's preferred and fallback pair, a menu's worth of
- * rows - and a hook per tuple would issue a query per chip.
- *
- * Unresolvable ids degrade to a short PREFIX, matching the host's own rule
- * (D118): a profile the user deleted mid-traversal still has to be named on the
- * card that is describing it, and a prefix stays recognisable against Settings
- * without printing a full identifier into the UI. Duplicate labels are
- * disambiguated the same way the host does, so a chat showing two accounts
- * called "work" can tell them apart.
+ * Share one providers read across every tuple on a surface. As on the host,
+ * disambiguate non-ambient profiles with an ID prefix when a label repeats
+ * within a provider.
  */
 export function useFallbackProfileLabels(
   client: HostClient<HostRpcRegistry> | null,
@@ -315,13 +248,8 @@ function withAliasLabels(
 }
 
 /**
- * Resolves a run tuple's model SLUG to the catalogue label a user recognises.
- *
- * `(harnessId, model) => label` - "claude-fable-5-1[1m]" becomes "Claude
- * Fable". Returns the slug unchanged when nothing can say otherwise, which is
- * the only honest degradation: a harness the user has since disabled, a cold
- * catalogue slot, a model the provider has dropped. A slug is ugly; a blank or
- * an invented name is wrong.
+ * Keep the slug when a disabled harness, cold catalogue or removed model leaves
+ * no label to show.
  */
 export type FallbackModelLabelResolver = (
   harnessId: string,
@@ -336,11 +264,7 @@ export type FallbackEffortLabelResolver = (
 ) => string;
 
 /**
- * The resolvers every routing surface needs to name a tuple.
- *
- * They always travel together - an account label with a raw model slug beside
- * it is exactly the half-resolved state this exists to prevent - so helpers
- * take this rather than positional arguments.
+ * Pass these together so resolving an account also requires a model resolver.
  */
 export interface FallbackIdentityResolvers {
   readonly labelFor: FallbackProfileLabelResolver;
@@ -350,41 +274,25 @@ export interface FallbackIdentityResolvers {
 
 const NO_MODEL_HARNESSES: readonly GuiHarnessId[] = [];
 
-/** One harness's model catalogue, as `agent.gui.listModels` answers it. */
 type GuiModelCatalogue = ResponseOfMethod<
   HostRpcRegistry,
   "agent.gui.listModels"
 >["models"];
 
-/** What one harness's catalogue read has produced so far. */
 interface ModelCatalogueRead {
   readonly models: GuiModelCatalogue | undefined;
   /**
-   * Loaded, or failed and not coming - never "still in flight".
-   *
-   * SETTLED rather than loaded, and the distinction is a bound rather than a
-   * nicety. The only caller that asks is one that must decide whether WAITING
-   * would help, and a catalogue whose read failed will never resolve; a caller
-   * that waited for "loaded" would wait forever and say nothing at all. Failed
-   * counts as settled, that caller proceeds with the raw slug, and the user is
-   * told something true rather than left in silence.
+   * A terminal failure also settles the read. The announcer can then use the
+   * slug instead of waiting forever.
    */
   readonly settled: boolean;
 }
 
 /**
- * The questions a surface can ask of a set of model catalogues.
- *
- * Almost every caller wants only the label and takes {@link
- * useFallbackModelLabels}: a card renders whatever is resolved now and
- * repaints when more arrives, so "not yet" costs it nothing.
- * The routing chooser also reads the failed model's advertised tier labels
- * from this same availability-gated, null-directory catalogue.
- *
- * `settledFor` exists for the one surface that cannot repaint - the transcript
- * announcer CONSUMES a confirmed manual switch, advancing a sequence counter so
- * the event is never observed again, which makes whatever name it held at that
- * instant the name that user hears permanently.
+ * Cards can repaint when labels arrive. The chooser also reads tier labels from
+ * the same availability-gated catalogue with no working directory. The
+ * transcript announcer needs settledFor because consuming a confirmed switch
+ * advances its sequence and the spoken name cannot be corrected.
  */
 export interface FallbackModelCatalogues {
   readonly labelFor: FallbackModelLabelResolver;
@@ -399,19 +307,9 @@ export interface FallbackModelCatalogues {
 }
 
 /**
- * Every harness a pending fallback can NAME a model for. Three, not two.
- *
- * The account that failed, where the chat has BEEN moved (`targetTuple`), and
- * where it is still only PLANNED to move (`impendingAction.target`). That third
- * one is the whole cancellation window: the host writes `targetTuple` only once
- * a destination is committed, so throughout the grace hold - exactly while the
- * user is deciding - the destination exists only as the planned tuple. A
- * subject list without it leaves that catalogue unsubscribed and the planned
- * model named by its raw slug for the entire window it is being approved in.
- *
- * Shared rather than spelled out per caller because the card and the transcript
- * announcer must name the same places; two hand-written lists is how one of
- * them silently ends up a tuple short, which is the bug this replaced.
+ * Subscribe the card and announcer to both planned and committed destinations
+ * as well as the failed harness. During the cancellation window only
+ * impendingAction.target may name the proposed model.
  */
 export function pendingFallbackHarnessSubjects(
   pending: PendingFallback,
@@ -424,49 +322,29 @@ export function pendingFallbackHarnessSubjects(
 }
 
 /**
- * Resolves model slugs to catalogue labels for the tuples one surface renders.
+ * Resolve model labels for the harnesses a surface names.
  *
  * ## Why this exists
  *
- * Every routing surface printed `tuple.model` raw, so a countdown card read
- * "Switching to claude-fable-5-1[1m] · medium on Simar Personal" - a provider's
- * internal identifier, bracket suffix and all, in a sentence a user is supposed
- * to make a decision from. The settings page has resolved slugs to labels since
- * it shipped (`catalogModelForFamily(models, resolved)?.label`); the chat
- * surfaces simply never did, so one product named one model two ways depending
- * on which screen you were looking at.
+ * Share catalogue names across Chat and Settings so a model is recognisable
+ * even when its slug differs from its display name.
  *
  * ## Shape
  *
- * A resolver FUNCTION, exactly like {@link useFallbackProfileLabels} beside it,
- * and for the same reason: a surface names several tuples from one read - the
- * countdown card's failed and target pair, the return banner's preferred and
- * fallback pair, a menu's worth of rows - and a hook per tuple would issue a
- * query per chip.
+ * Resolve multiple labels from one set of reads instead of querying per chip.
  *
  * ## Cost
  *
- * One `agent.gui.listModels` per DISTINCT harness named in `tuples`, which is
- * one or two in practice and never the rail. It rides the shared cache slot the
- * app-load prefetcher already fills with the same cache-only contract
- * (`staleTime`/`gcTime: Infinity`), so on a warm host this adds no request at
- * all - this is the "label surfaces warming their one subject harness" lane the
- * catalogue module documents, widened only to the two subjects a hop has.
- *
- * Gated on AVAILABILITY as that lane requires: a failed tuple is durable and
- * can name a harness the user has since disabled or never installed, and an
- * availability-blind read would hit that provider's `listModels` and retry the
- * failure on every mount of the card.
+ * One listModels query per distinct available, enabled GUI harness reuses the
+ * warmup cache with infinite stale and GC times. Where supported, a separate
+ * listProviderModels query checks other accounts on each mount. Disabled or
+ * missing harnesses in persisted tuples must not trigger failing reads.
  */
 export function useFallbackModelCatalogues(
   client: HostClient<HostRpcRegistry> | null,
   /**
-   * The harnesses whose catalogues this surface needs, `null` entries ignored.
-   *
-   * Harness IDS rather than tuples, because that is all the hook reads and a
-   * caller does not always hold a tuple: the transcript announcer resolves its
-   * subjects inside an effect event, off live store state, so it subscribes to
-   * the ids it needs and never assembles an array of tuples at render.
+   * Ignore null IDs. The announcer subscribes by ID because it reads the actual
+   * tuples from live state inside an effect event.
    */
   harnessIdsInPlay: ReadonlyArray<string | null>,
   enabled: boolean,
@@ -477,29 +355,14 @@ export function useFallbackModelCatalogues(
   });
   const available = harnessesQuery.data?.harnesses;
 
-  // What ends a wait is a read that CANNOT RUN - not one that failed. Both
-  // query hooks below disable on `client === null || !readiness.canExecute`
-  // (`use-host-query.ts`, `use-host-queries.ts`), and a disabled query sits at
-  // `isPending` with nothing scheduled behind it, so every settlement arm in
-  // this hook has to treat that as answered or hold forever. Read from the same
-  // hook those two use, against the same client, so the three cannot disagree.
-  //
-  // `canExecute` alone is the whole gate, not half of it: the snapshot sets
-  // `hasRpcEndpoint` to `client !== null && ...`, so a null client already
-  // forces `canExecute` false. Restating the client test would be a second
-  // spelling of one condition, free to drift from it.
+  // Match both query hooks' readiness gate. A null client already makes
+  // canExecute false. Disabled queries can stay pending forever, so settle the
+  // wait when reads cannot run.
   const readsFrozen = !useReactiveHostReadiness(client).canExecute;
 
-  // The wanted harnesses as a stable STRING, computed every render rather than
-  // memoised on `tuples`.
-  //
-  // `tuples` is a fresh array literal at most call sites - a card assembles it
-  // from its own props each render - so a memo keyed on it would rebuild on
-  // every frame anyway, and keying a memo on a value DERIVED from it is the
-  // shape that needs a lint suppression. Deriving the string directly is both
-  // honest and cheaper: it is a set over one to three ids, and the string is
-  // what the memos below actually depend on. A harness id is an enum slug and
-  // cannot contain a space, so the join and split are exact inverses.
+  // Callers often pass fresh arrays each render. Derive a stable sorted key
+  // directly for the memos. Harness slugs contain no spaces, so splitting
+  // recovers the IDs exactly.
   const wantedKey = [
     ...new Set(harnessIdsInPlay.flatMap((id) => (id === null ? [] : [id]))),
   ]
@@ -508,32 +371,17 @@ export function useFallbackModelCatalogues(
 
   const harnessIds = useMemo<readonly GuiHarnessId[]>(() => {
     if (available === undefined || wantedKey === "") return NO_MODEL_HARNESSES;
-    // `available && enabled`, not `available` alone. The two are separate wire
-    // fields and a DISABLED harness can still report itself available, so the
-    // bare check let one into `requests` and issued `listModels` against a
-    // provider the user had switched off. That is not merely a wasted call:
-    // `useGuiHarnessModelsWarmup`'s contract spells out the consequence - an
-    // errored query refetches on the next enabled mount, so the failure retries
-    // for as long as the surface keeps mounting. `available && enabled` is also
-    // exactly how the catalog itself defines a settled-usable row
-    // (`lastSettledAvailable`), so this agrees with its own source.
-    //
-    // The cost is accepted and documented in that same contract: a tuple
-    // persisted by a historical chat can name a harness that is now disabled,
-    // and its model then shows as the raw slug. A slug for a provider the user
-    // turned off is the honest answer; a retrying request for it is not.
+    // A disabled harness may still report available. Match the catalogue's
+    // usable rows to avoid retrying failures on remount. Older chats can
+    // display the raw slug for disabled providers.
     const availableIds = new Set(
       available.flatMap((harness) =>
         harness.available && harness.enabled ? [harness.id] : [],
       ),
     );
     return wantedKey.split(" ").flatMap((harnessId) => {
-      // `safeParse` rather than trusting the id: a tuple's harness is typed as
-      // the wire's `HarnessId`, and only a `GuiHarnessId` has a GUI model
-      // catalogue to ask about. The two unions list the same members today, so
-      // this refuses nothing - it is here because they are SEPARATELY declared,
-      // and the first terminal-only vendor would otherwise reach `listModels`
-      // for a harness that has no catalogue.
+      // The wire and GUI harness unions are separate. A terminal-only harness
+      // would have no GUI catalogue to query.
       const parsed = guiHarnessIdSchema.safeParse(harnessId);
       return parsed.success && availableIds.has(parsed.data)
         ? [parsed.data]
@@ -607,15 +455,9 @@ export function useFallbackModelCatalogues(
     [harnessIds, opencodeLine],
   );
 
-  // `combine` projects to catalogue DATA rather than handing back the result
-  // array, and it is not an optimisation. `useQueries` returns a FRESH
-  // result-array reference on every render, so without this the memo below -
-  // and therefore the resolver it returns - was rebuilt every frame. For the
-  // cards that is only wasted work; for the transcript announcer it is a
-  // correctness problem, because that surface lists this resolver in an
-  // effect's dependencies, and an unstable resolver would re-run the effect on
-  // every render. TanStack structurally shares the COMBINED value, so this
-  // array stays referentially stable for as long as the catalogues do.
+  // useQueries returns a new array each render. TanStack structurally shares
+  // the combined data, keeping the resolver stable so the announcer effect does
+  // not rerun on unrelated renders.
   const modelCatalogues = useHostQueries<
     HostRpcRegistry,
     "agent.gui.listModels",
@@ -641,45 +483,24 @@ export function useFallbackModelCatalogues(
     ): ReadonlyArray<ModelCatalogueRead> =>
       results.map((result) => ({
         models: result.data?.models,
-        // Answered, failed, or not running. The last two arms read the
-        // CONDITIONS that disable the query rather than inferring idleness from
-        // the result, and that is the load-bearing choice: a DISABLED query
-        // sits at `isPending` with `isFetching` false forever, so a
-        // `!isFetching` test would call it settled - but so is a query that has
-        // mounted and not yet started its fetch, and calling THAT settled is
-        // precisely the premature answer this flag exists to prevent.
-        //
-        // `enabled` alone was not the whole condition: `useHostQueries`
-        // disables on an unbound client and on un-settled readiness too, so a
-        // cold slot on a restarting host held every caller indefinitely.
-        //
-        // `isError` DOES belong here, unlike in the availability wait below,
-        // and the difference is a fact about the method rather than a judgement
-        // call: `agent.gui.listModels` is declared `poll: null`, so a failure
-        // is the end of that read. `agent.gui.listHarnesses` is a condition-
-        // poll method whose error lanes re-issue, so there the same flag means
-        // the opposite thing. See the note in `unsettled`.
+        // Check the actual disable gates. A newly mounted query can be idle
+        // before its first fetch. listModels has no poll, so an error ends this
+        // read, unlike listHarnesses below.
         settled: result.isSuccess || result.isError || !enabled || readsFrozen,
       })),
   });
 
-  // One map per catalogue read rather than a linear scan per chip: a menu
-  // resolves one label per row, and re-walking a provider's whole model array
-  // for each of them is the accidental O(rows x models) this avoids - the same
-  // argument the profile resolver's own memo makes.
-  // NESTED maps rather than one map under a composite `harness<sep>slug` key.
-  // A composite key needs a separator that appears in neither half, and a model
-  // slug is provider-authored free text - `claude-fable-5-1[1m]` already
-  // carries brackets - so any separator choice is an assumption about a string
-  // we do not own. Nesting has no separator to choose and no pair of distinct
-  // inputs can collide.
+  // Index once to avoid scanning every model per chip. Nested maps need no
+  // delimiter that could collide with provider-authored slugs.
   const byHarness = useMemo(() => {
     const outer = new Map<string, ReadonlyMap<string, GuiAgentModelOption>>();
     harnessIds.forEach((harnessId, index) => {
       const models = [
         ...(modelCatalogues[index].models ?? []),
-        // Last, so the merged list's name for a model wins.
-        ...(mergedCatalogues.at(index)?.models ?? []),
+        // The merged catalogue has no line and can describe a different binary.
+        ...(opencodeLine !== null && isOpencodeFamilyHarness(harnessId)
+          ? []
+          : (mergedCatalogues.at(index)?.models ?? [])),
       ];
       const inner = new Map<string, GuiAgentModelOption>();
       for (const model of models) {
@@ -688,33 +509,16 @@ export function useFallbackModelCatalogues(
       outer.set(harnessId, inner);
     });
     return outer;
-  }, [harnessIds, mergedCatalogues, modelCatalogues]);
+  }, [harnessIds, mergedCatalogues, modelCatalogues, opencodeLine]);
 
-  // Keyed off the WANTED ids, not off `harnessIds`, and that distinction is the
-  // whole of this memo.
-  //
-  // `harnessIds` is what survived two filters - the harness list having
-  // arrived, and the row being available - so an id still waiting on EITHER is
-  // absent from it. Walking only `harnessIds` therefore reported every such id
-  // settled: before `agent.gui.listHarnesses` answers, that is every id in
-  // play, which is exactly the premature answer the model-catalogue `settled`
-  // flag exists to prevent, one layer higher up. The manual-switch announcer
-  // CONSUMES its event, so a single settled-too-early read there names the raw
-  // slug permanently.
+  // Track wanted IDs even before they qualify for a model request. Otherwise
+  // the announcer could consume a switch with a raw slug while availability is
+  // still pending.
   const unsettled = useMemo(() => {
     const pendingIds = new Set<string>();
-    // Nothing is in flight when the hook is off, matching `settled`'s own third
-    // arm - a disabled query sits at `isPending` forever and waiting on it
-    // would never end.
     if (!enabled) return pendingIds;
-    // The same `safeParse` gate `harnessIds` applies, and for the same reason
-    // turned around: a harness with no GUI catalogue never has `listModels`
-    // called for it, so there is nothing here to wait FOR. Deferring on one
-    // would hold an announcement open against a request that is never going to
-    // be made - the failure `settledFor`'s own note below warns about, arrived
-    // at from the other direction. Applied to the WANTED list rather than per
-    // branch, because it is a fact about the id alone and holds before the
-    // harness list has said anything.
+    // Apply the GUI gate even before availability arrives. No catalogue request
+    // will ever follow for a non-GUI ID.
     const wanted =
       wantedKey === ""
         ? []
@@ -722,57 +526,25 @@ export function useFallbackModelCatalogues(
             .split(" ")
             .filter((id) => guiHarnessIdSchema.safeParse(id).success);
 
-    // A FROZEN harness read settles the availability wait. Note what this
-    // deliberately does not test: `isError`.
-    //
-    // `agent.gui.listHarnesses` is a condition-poll method, and BOTH of its
-    // error lanes - `harnesses.initial-error` and `harnesses.stale-error` -
-    // are spreads of the 800ms `harnesses.pending` lane
-    // (`host-method-policy-table.ts`), which the episode coordinator enters on
-    // a failure with or without retained data. Those queries are pinned
-    // `retry: false`, so one dropped frame reaches `status: "error"` by itself.
-    // An `isError` test here therefore fires on the COMMONEST failure there is
-    // - a single missed tick mid-probe - and settling then consumes the
-    // announcement with a raw slug that the answer arriving 800ms later can no
-    // longer correct. That is the unrecoverable direction of this trade, spent
-    // on a condition that repairs itself.
-    //
-    // The wait it looks like it is protecting against is not indefinite either:
-    // the announcer HOLDS rather than consumes, returning the old sequence so a
-    // later observation sees the event as new again, and it lists these
-    // catalogues among its dependencies precisely so the frame an answer lands
-    // on re-observes. A failing poll makes the sentence LATE, bounded by the
-    // lane's 5s ceiling. Only a read that cannot run at all makes it silent,
-    // and that is the condition tested here.
+    // Frozen reads end the availability wait. A listHarnesses error alone
+    // does not. With retries off, a single missed tick can report an error.
+    // Both error lanes start with an 800 ms poll delay capped at 5 s.
+    // The announcer keeps its old sequence so a catalogue update can
+    // retry the announcement.
     if (available === undefined) {
       if (!readsFrozen) for (const id of wanted) pendingIds.add(id);
       return pendingIds;
     }
 
-    // Model reads below are still honoured: this gate is only about waiting for
-    // an AVAILABILITY verdict that genuinely is not coming.
+    // This gate covers availability only. Check requested catalogues below.
     if (!readsFrozen) {
       const rowById = new Map(available.map((row) => [String(row.id), row]));
       for (const id of wanted) {
         const row = rowById.get(id);
-        // Pending is not an unavailable verdict. A row still deciding gets left
-        // out of `harnessIds` by the `available` filter above, so without this
-        // it would read settled while its answer - and the catalogue fetch that
-        // follows it - are both still outstanding.
-        //
-        // `row.enabled`, and NOT `lastSettledAvailable !== false`, which this
-        // used to test. That field answers "what did we last conclude", and the
-        // question here is "is an answer still coming" - a re-probe of a row
-        // that previously answered unavailable can succeed, and settling on its
-        // stale negative consumed the announcement with a raw slug that no
-        // later resolution could correct. The accumulator's own negative guard
-        // exists to stop stale MODELS being resurrected mid-probe, which is a
-        // different question from whether a one-shot sentence should wait.
-        //
-        // The `enabled` gate has to be explicit because dropping the old field
-        // would otherwise let disabled rows through: the accumulator forces
-        // `lastSettledAvailable` false whenever `enabled` is false, so that
-        // test had been doing this filtering as a side effect.
+        // An enabled row still probing without an error may become available
+        // even after a negative lastSettledAvailable. That flag keeps stale
+        // models out of the catalogue. It cannot decide when to speak. Exclude
+        // disabled rows explicitly.
         if (
           row !== undefined &&
           row.enabled &&
@@ -788,7 +560,8 @@ export function useFallbackModelCatalogues(
     harnessIds.forEach((harnessId, index) => {
       if (
         !modelCatalogues[index].settled ||
-        mergedCatalogues.at(index)?.settled === false
+        ((opencodeLine === null || !isOpencodeFamilyHarness(harnessId)) &&
+          mergedCatalogues.at(index)?.settled === false)
       )
         pendingIds.add(harnessId);
     });
@@ -799,6 +572,7 @@ export function useFallbackModelCatalogues(
     harnessIds,
     mergedCatalogues,
     modelCatalogues,
+    opencodeLine,
     readsFrozen,
     wantedKey,
   ]);
@@ -826,25 +600,14 @@ export function useFallbackModelCatalogues(
           effort,
           byHarness.get(harnessId)?.get(model.toLowerCase()) ?? null,
         ),
-      // An id NOBODY asked about reads settled, and that is the safe default
-      // rather than an oversight: this set holds the subjects a caller listed
-      // and is still waiting on, so an id outside it has no read in flight for
-      // anyone to wait for. A caller that treated "unknown" as unsettled would
-      // block on a request that was never going to be made.
+      // Unrequested IDs count as settled because no read will answer.
       settledFor: (harnessId: string): boolean => !unsettled.has(harnessId),
     }),
     [byHarness, unsettled],
   );
 }
 
-/**
- * The label half of {@link useFallbackModelCatalogues}, for the surfaces that
- * only ever need to name a model.
- *
- * Which is nearly all of them: a card, a chip or a menu row renders whatever is
- * resolved at this frame and repaints when the catalogue lands, so it has no
- * use for `settledFor` and should not have to destructure past it.
- */
+/** Cards, chips and menus can repaint when a catalogue arrives. */
 export function useFallbackModelLabels(
   client: HostClient<HostRpcRegistry> | null,
   harnessIdsInPlay: ReadonlyArray<string | null>,
@@ -854,22 +617,14 @@ export function useFallbackModelLabels(
 }
 
 /**
- * A DESTINATION as every fallback surface names it.
- *
- * One description feeding a menu row's title, a card's headline and the
- * transcript announcer's sentence, because those three were saying different
- * things about one place. The card said "Switching to Local sign-in" - an
- * account name with no provider and no model - while the menu row beside it
- * said `Codex · gpt`, the equivalence-group FAMILY rather than the model the
- * click would actually launch. A user could not tell from either which model
- * they were about to run, and the two surfaces disagreed about the same row.
+ * Share the destination model across menus, cards and announcements.
+ * The family or account alone cannot identify what a switch would run.
  */
 export interface FallbackDestinationDescription {
   /** "Claude Code" - `PROVIDER_DISPLAY_NAMES`, never a harness id. */
   readonly providerLabel: string;
   /** The profile's label, "Local sign-in", or a short id prefix. */
   readonly profileLabel: string;
-  /** The model's label, resolved through the catalogue. */
   readonly modelLabel: string;
   /** The effort as it was configured, or `null` when the tuple carries none. */
   readonly effortLabel: string | null;
@@ -885,12 +640,7 @@ function normalizedEffort(reasoningEffort: string | null): string | null {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-/**
- * A committed run tuple as a destination - the card's and the announcer's side.
- *
- * A tuple's `model` IS resolved by construction: it is what the engine will
- * launch.
- */
+/** Resolve labels for the model named by a planned or committed tuple. */
 export function fallbackDestinationOfTuple(
   tuple: Pick<
     ChatRunSettings,
@@ -916,14 +666,9 @@ export function fallbackDestinationOfTuple(
 }
 
 /**
- * "Codex · gpt-6-astra · high on Local sign-in" - the one sentence a card
- * headline and the transcript announcer both name a destination with.
- *
- * `includeProvider` is the caller's fact, not this function's: only the caller
- * knows what the chat is moving FROM. A same-provider account switch reading
- * "Claude Code · … on work" would put the provider in front of a user for whom
- * nothing about the provider changed, and a cross-provider one that omitted it
- * would hide the only part that did.
+ * The caller decides whether to include the provider. A route can omit
+ * it when the harness stays the same. Manual switch announcements include
+ * it even without a comparison.
  */
 export function fallbackDestinationSentence(
   destination: FallbackDestinationDescription,
@@ -940,29 +685,17 @@ export function fallbackDestinationSentence(
 }
 
 /**
- * Which pending offer a sentence is being asked for.
- *
- * A union rather than two functions because the announcer wants one call and
- * one dedupe key, and because the two share every rule that matters: the
- * destination is named the same way, and the provider clause appears iff the
- * chat is crossing providers. What differs is only which tuple is the source
- * and which is the destination - and for a return those are the exact reverse
- * of the forward switch.
+ * Use one naming rule in both directions. A return goes from the fallback
+ * to the preferred tuple. Include the provider when the harness changes.
  */
 export type FallbackIdentitySubject =
   | { readonly kind: "fallback"; readonly pending: PendingFallback }
   | { readonly kind: "return"; readonly pending: PendingReturn };
 
 /**
- * The resolved-identity sentence for a pending fallback or a return offer.
- *
- * The SAME string the grace card's headline renders, which is the point of
- * exporting it: an announcement that named a destination differently from the
- * row the user is looking at would be a second voice describing one event.
- *
- * `null` for a fallback the host has not named a destination for yet - a hold
- * whose candidate walk is still running, or a `notify` rung with nowhere to go.
- * A return always has one: the preferred tuple is where the chat came from.
+ * Use the card's destination labels in the announcement. A pending walk
+ * or notify rung can lack a destination and yield null. A return names
+ * the preferred tuple.
  */
 export function fallbackResolvedIdentitySentence(
   subject: FallbackIdentitySubject,
@@ -986,23 +719,8 @@ export function fallbackResolvedIdentitySentence(
 }
 
 /**
- * Where a pending fallback is heading, or `null`.
- *
- * The COMMITTED target first, the host's PREDICTION second, and the order is
- * the contract rather than a preference: `targetTuple` is written once a
- * destination is settled (by the user's pick or the engine's own commit),
- * while `impendingAction.target` is what the host expects to do when the
- * window ends. Once a destination is settled both carry it, so the fallback
- * only ever supplies an answer where there would otherwise be none.
- *
- * That "otherwise none" was the whole of the cancel window until the host
- * began publishing a plan: the frame carried `targetTuple: null` for the
- * entire hold, because the engine resolved and committed only after expiry -
- * so a card could count down at the user without ever saying what it was
- * counting down to.
- *
- * The single place that decision is made, so the card, the menu and the
- * transcript announcer cannot end up naming three different destinations.
+ * A user or engine commitment takes precedence over the host's plan. During the
+ * cancellation window, use the prediction if no target has been committed.
  */
 function pendingFallbackDestinationTuple(
   pending: PendingFallback,
@@ -1013,19 +731,9 @@ function pendingFallbackDestinationTuple(
 }
 
 /**
- * Whether a pending fallback is RESUMING the tuple that failed rather than
- * moving the chat off it.
- *
- * The wait rung's resume is the pending fallback shaped like that: once the
- * reset arrives, the host commits the FAILED tuple as the target and runs the
- * same switching phases a move runs, so `switching` names a destination that is
- * where the chat already is. Every surface that said "Switching to …" off that
- * destination told the user the chat had moved to the model it never left.
- *
- * The host's sameness rule - provider, model and account, the triple the
- * restamps select by - applied to the destination
- * {@link pendingFallbackDestinationTuple} names, so this cannot disagree with
- * the sentence it stands in for about which tuple is the destination.
+ * After a wait resets, the host can enter switching phases to resume the failed
+ * tuple. Match the host's harness, model and account against the same
+ * destination the sentence uses to avoid announcing a move.
  */
 export function pendingFallbackResumesFailedTuple(
   pending: PendingFallback,
@@ -1041,14 +749,9 @@ export function pendingFallbackResumesFailedTuple(
 }
 
 /**
- * Whether the countdown's refusal is "Sign in instead" rather than a plain
- * "Don't switch".
- *
- * Only a signed-out traversal, and only one that HAS somewhere to sign in: a
- * harness with no provider-CLI account (`providerCliIdForHarness` → `null`)
- * would cancel the switch and then open nothing. One predicate for the card
- * that draws the button and the announcer that names it, so the spoken
- * instruction can never point at a button the card does not have.
+ * The card and announcer offer sign-in for auth failures only where a provider
+ * CLI can open it. Otherwise cancelling would leave the user nowhere to sign
+ * in.
  */
 export function pendingFallbackOffersSignIn(pending: PendingFallback): boolean {
   return (
@@ -1058,10 +761,8 @@ export function pendingFallbackOffersSignIn(pending: PendingFallback): boolean {
 }
 
 /**
- * A run tuple as a card names it.
- *
- * Pure, taking the label resolver as an argument, so one providers read serves
- * every tuple a surface renders and so this is testable without a host.
+ * Inject resolvers to reuse a providers read across tuples and allow tests
+ * without a host.
  */
 export function fallbackTupleIdentity(
   tuple: Pick<ChatRunSettings, "harnessId" | "model" | "profileId">,
@@ -1069,14 +770,8 @@ export function fallbackTupleIdentity(
   modelLabelFor: FallbackModelLabelResolver,
 ): FallbackTupleIdentity {
   const harnessId = tuple.harnessId;
-  // Two questions, deliberately answered by two different projections. The
-  // LABEL asks "what do we call this provider", and every shipped harness has
-  // an answer - `traycer` included, which is why the total projection is the
-  // one that feeds it. `providerId` asks "is there a provider-CLI account
-  // behind this", which is what the sign-in affordance routes on, and there
-  // the honest answer for `traycer` is no. Reading one from the other would
-  // either print a harness id in the copy or offer a sign-in that leads
-  // nowhere.
+  // traycer has a display name but no provider CLI. Keep the label separate
+  // from the ID that enables sign-in.
   return {
     providerLabel: fallbackProviderLabelForHarness(harnessId),
     profileLabel: labelFor(tuple.profileId),

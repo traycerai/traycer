@@ -22,6 +22,7 @@ import {
   RELAY_FUSE_MAX_ATTACH_MS,
   type RemoteHostFetchOutcome,
   type RemoteHostFetcher,
+  type DirectoryRead,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   HostDirectoryService,
@@ -34,9 +35,7 @@ import {
 } from "@/stores/settings/__tests__/settings-host-scope-test-support";
 import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 
-// Matches the production constant of the same name in `host-directory-service.ts`
-// — the app's ONE background cadence for `GET /api/v3/hosts`, moved from 15s to
-// 60s to actually match the Settings observer's poll (see that file's comment).
+// Mirror the shared 60 s registry polling interval used by Settings.
 const HOST_DIRECTORY_REFRESH_POLL_MS = 60_000;
 const LAST_LOCAL_HOST_ID_STORAGE_KEY = lastLocalHostIdKey();
 
@@ -81,14 +80,8 @@ function makeHost(localHost: LocalHostSnapshot | null): MockRunnerHost {
 }
 
 /**
- * `MockRunnerHost.onRegisteredHostsChange` always answers `null` (it models
- * no shell registry cadence - see the mock's own doc comment), which is
- * exactly right for every OTHER test in this file but wrong for the P4.1/F22
- * push-cadence arms below, which need to drive a real subscription. The
- * override matches how other tests in this codebase substitute a single
- * bridge method on an otherwise-real double (e.g.
- * `desktop-runner-host.test.ts`'s `fake.bridge.listUserSessions = ...`)
- * rather than hand-rolling a whole second `IRunnerHost`.
+ * The mock runner has no shell registry cadence. Override its null
+ * subscription so the push cases can drive the real listener.
  */
 function makeHostWithRegistryPush(localHost: LocalHostSnapshot | null): {
   readonly host: MockRunnerHost;
@@ -124,10 +117,7 @@ function makeDirectory(
   options: Omit<HostDirectoryServiceOptions, "onRegistryPollTick"> &
     Partial<Pick<HostDirectoryServiceOptions, "onRegistryPollTick">>,
 ): HostDirectoryService {
-  // Defaulted here rather than at every call site: these cases are about the
-  // directory's own behavior, and the poll-tick callback is the F22 wiring
-  // that belongs to whoever composes the service. A case that cares passes
-  // its own.
+  // Only tests of the composition callback need a poll listener.
   const directory = new HostDirectoryService({
     onRegistryPollTick: null,
     ...options,
@@ -609,10 +599,7 @@ describe("HostDirectoryService", () => {
   });
 
   it("does NOT auto-default to a remote entry when the mobile directory has multiple entries (Flow 6)", async () => {
-    // Regression: previously `getDefaultEntry()` fell through to
-    // `remoteEntries[0]`, which silently bound the first remote on mobile
-    // and bypassed the mounted `<HostPicker />` UX. Mobile must wait for
-    // an explicit pick when cardinality is "many".
+    // Multiple mobile entries require an explicit choice in the host picker.
     const host = makeHost(null);
     const secondRemote: HostDirectoryEntry = {
       hostId: "mock-remote-2",
@@ -655,10 +642,7 @@ describe("HostDirectoryService", () => {
   });
 
   it("reports cardinality 'unknown' until a registry listing has actually been delivered", async () => {
-    // The relay-only launch bug: a first fetch that FAILED left the merged
-    // directory empty, and an empty directory read as "you own no hosts" - so
-    // a phone whose Mac was registered and online was told to go connect one,
-    // until the 15s poll silently replaced the screen.
+    // A failed first fetch gives no evidence that the user owns zero hosts.
     const host = makeHost(null);
     const { fetcher } = queuedFetcher([
       { kind: "failed" },
@@ -1178,10 +1162,8 @@ describe("HostDirectoryService", () => {
   });
 
   it("un-settles the directory when a later fetch comes back signed-out", async () => {
-    // The other side of the race above: a bearer that rotates out from under
-    // a directory that has already seen a real listing must not report
-    // "zero" - that told a user with a live, registered Mac "No host
-    // connected" over what is really a mid-rotation 401.
+    // A mid-rotation 401 must not turn a known listing into a claim that
+    // the user has no hosts.
     const host = makeHost(null);
     const { fetcher } = queuedFetcher([
       { kind: "hosts", entries: [mockRemoteHostEntry] },
@@ -1588,11 +1570,8 @@ describe("HostDirectoryService", () => {
     const host = makeHost(null);
     const { fetcher } = queuedFetcher([
       { kind: "hosts", entries: [mockRemoteHostEntry] },
-      // Fresh object literals, field-identical to the previous batch - what a
-      // real 15s poll produces when nothing about the registry changed. An
-      // unconditional emit here re-rendered/refetched every `onChange`
-      // consumer app-wide on every tick (terminal tiles unmounted through
-      // the reachability gate and reset to "Starting terminal session…").
+      // Fresh objects with identical fields must not wake every consumer
+      // or remount terminals through the reachability gate.
       { kind: "hosts", entries: [{ ...mockRemoteHostEntry }] },
       {
         kind: "hosts",
@@ -1629,13 +1608,8 @@ describe("HostDirectoryService", () => {
     expect(observed[1]).toHaveLength(2);
   });
 
-  // R-1's key-rotation sweep (`host-key-rotation-sweep.ts`) can only ever see
-  // a rotation if THIS emit happens at all: `hostDirectoryEntriesEqual`'s
-  // `remotePublicKeyOf(a) === remotePublicKeyOf(b)` comparison is the single
-  // line that makes a key-only change observable rather than swallowed as a
-  // field-identical poll tick. Nothing states that outside the source
-  // comment, and every suite pinning the sweep itself supplies its own
-  // directory double - none of them would notice this comparison deleted.
+  // The rotation sweep depends on key-only changes emitting here.
+  // Its own tests use a directory double and cannot catch a missed emit.
   // The REAL projection (`hostListItemToDirectoryEntry`), not a hand-built
   // `RemoteHostDirectoryEntry`, so a change to what the projector reads as
   // "the key" is caught here too.
@@ -1854,11 +1828,6 @@ describe("HostDirectoryService", () => {
   });
 
   it("retains the last-known remote entries when a refresh fails (T20 / audit P4)", async () => {
-    // This used to also assert the bound SELECTION survived the failed
-    // refresh (`selectById` / `getSelected()` / `onSelectionChange`). P4.2
-    // deleted selection from `HostDirectoryService` - that half of the claim
-    // has no post-slot equivalent here and is dropped; entry retention is
-    // the surviving contract.
     const host = makeHost(null);
     const { fetcher } = queuedFetcher([
       { kind: "hosts", entries: [mockRemoteHostEntry] },
@@ -2334,8 +2303,6 @@ describe("HostDirectoryService", () => {
       await bRefreshAgain;
 
       // Let A's stale flight resolve too, late, so nothing is left dangling.
-      // Its outcome must never have reached the directory - covered precisely
-      // by the next test, asserted lightly here for completeness.
       resolve(0, { kind: "hosts", entries: [accountAHostEntry] });
       await aRefresh;
       await aRefreshJoined;
@@ -2554,13 +2521,8 @@ describe("HostDirectoryService", () => {
     // through `DefaultRequestContextProvider` — not a local variable the test
     // increments where it thinks a rotation would be.
     //
-    // That distinction is the reason this pair is here at all. The previous
-    // version of these tests hand-drove a number, so they passed while
-    // production was wired to an identity-transition counter that does not
-    // move on a rotation at all: they proved the fence works GIVEN a credential
-    // counter, never that the thing wired into it is one. What they still do
-    // not reach is the wiring from `AuthService` down to the credential a fetch
-    // actually uses — `auth-era-composition.test.ts` covers that end to end.
+    // An identity counter misses same-user rotations. See
+    // auth-era-composition.test.ts for AuthService through fetch coverage.
     function signedInProvider(): DefaultRequestContextProvider {
       const provider = new DefaultRequestContextProvider({
         origin: "renderer",
@@ -2768,7 +2730,6 @@ describe("HostDirectoryService", () => {
       });
 
       expect(directory.getLocalHostId()).toBe("re-enrolled-host-id");
-      expect(directory.getLocalHostId()).not.toBe(localSnapshot.hostId);
     });
   });
 
@@ -2808,7 +2769,9 @@ describe("HostDirectoryService", () => {
     it("a push with a MATCHING identityKey drives both refresh() and onRegistryPollTick()", async () => {
       const { host, push } = makeHostWithRegistryPush(null);
       let fetchCalls = 0;
-      const fetcher: RemoteHostFetcher = () => {
+      const reads: (DirectoryRead | void)[] = [];
+      const fetcher: RemoteHostFetcher = (_era, read) => {
+        reads.push(read);
         fetchCalls += 1;
         return Promise.resolve({ kind: "hosts", entries: [] });
       };
@@ -2829,16 +2792,17 @@ describe("HostDirectoryService", () => {
 
       expect(fetchCalls).toBe(fetchCallsAfterStart + 1);
       expect(onRegistryPollTick).toHaveBeenCalledTimes(1);
+      expect(reads.at(-1)).toBe("registry-directory:ring");
     });
 
     it("a push arriving while the window is HIDDEN is held, and acted on once when the window becomes visible", async () => {
-      // The push path returned from `start()` before `visibilityDocument` was
-      // assigned, so `isDocumentHidden()` was permanently false on desktop and
-      // every background window refetched `GET /api/v3/hosts` on each of
-      // main's ticks - the fetch the removed per-window timer used to skip.
+      // Hidden desktop windows must defer registry fetches even when
+      // main supplies the ticks.
       const { host, push } = makeHostWithRegistryPush(null);
       let fetchCalls = 0;
-      const fetcher: RemoteHostFetcher = () => {
+      const reads: (DirectoryRead | void)[] = [];
+      const fetcher: RemoteHostFetcher = (_era, read) => {
+        reads.push(read);
         fetchCalls += 1;
         return Promise.resolve({ kind: "hosts", entries: [] });
       };
@@ -2868,6 +2832,7 @@ describe("HostDirectoryService", () => {
       await flushPromises();
       expect(fetchCalls).toBe(fetchCallsAfterStart + 1);
       expect(onRegistryPollTick).toHaveBeenCalledTimes(1);
+      expect(reads.at(-1)).toBe("registry-directory:focus");
 
       // A resume with nothing missed does nothing.
       document.dispatchEvent(new Event("visibilitychange"));
@@ -2947,13 +2912,6 @@ describe("HostDirectoryService", () => {
 });
 
 /**
- * Boot-ordering convergence (int #48).
- *
- * The 2026-08-11 lock was not reproducible on demand: one launch of the same
- * install came up locked and STAYED locked through a renderer reload, the next
- * came up clean. That is the signature of a startup race whose bad outcome
- * LATCHES - and the latch here is an ask that happens exactly once.
- *
  * `start()` asks the shell for this machine's durable host id a single time.
  * The ask crosses an IPC boundary with `retry: false`, its answer is cacheable
  * for a minute, and on a fresh profile there is no persisted fallback - so
@@ -3055,8 +3013,7 @@ describe("HostDirectoryService boot-ordering convergence", () => {
     await directory.start();
     expect((await directory.list())[0].websocketUrl).toBeNull();
 
-    // Late arrival - the case the whole ticket is about. The local arm must
-    // win over the registry twin and the row must become dialable.
+    // The late local row must supersede its registry twin and be dialable.
     host.setLocalHost(localSnapshot);
 
     const converged = await directory.list();
@@ -3070,16 +3027,8 @@ describe("HostDirectoryService boot-ordering convergence", () => {
   });
 
   it("projects a busy shell verdict into a DIALABLE local entry", async () => {
-    // A host that lost a probe is still the host: dialable URL, `busy`
-    // availability. Publishing it as anything else is what put the registry
-    // twin - and its hardcoded `unavailable` - in front of the user in the
-    // first place.
-    //
-    // The entry no longer carries the shell's three-valued availability; it
-    // carries the projection (`toLocalEntry`), which is the one seam where a
-    // `HostAvailability` becomes a `HostTransportDialability`. Pinning it here
-    // is what keeps `busy` from ever reaching a consumer as death: every
-    // downstream reason (`hostUnavailability`) derives from this field.
+    // A busy shell is still dialable. Consumers derive unavailability
+    // from toLocalEntry's transport projection.
     const host = makeHost(null);
     const directory = makeDirectory({
       authContextId: null,

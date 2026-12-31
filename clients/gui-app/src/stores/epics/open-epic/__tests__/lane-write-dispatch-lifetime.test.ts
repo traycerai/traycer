@@ -145,11 +145,13 @@ interface HeldHost {
 function openMessenger(): HeldHost {
   const blocked: { release: () => void } = { release: () => undefined };
   let first = true;
-  const answer = (): Promise<{ updated: true }> | { updated: true } => {
-    if (!first) return { updated: true };
+  const answer = ():
+    | Promise<{ updated: true; committedSeq: null }>
+    | { updated: true; committedSeq: null } => {
+    if (!first) return { updated: true, committedSeq: null };
     first = false;
     return new Promise((resolve) => {
-      blocked.release = () => resolve({ updated: true });
+      blocked.release = () => resolve({ updated: true, committedSeq: null });
     });
   };
   let requests = 0;
@@ -1036,7 +1038,7 @@ function openPoolWire(
     socket.sendResponse(streamId, {
       requestId: json.requestId,
       method: json.method,
-      result: { updated: true },
+      result: { updated: true, committedSeq: null },
       error: null,
     });
   };
@@ -1433,7 +1435,6 @@ async function queueSessionBehindBlocker() {
     commandId,
     marks,
     calls: host.messenger.calls,
-    /** Answers the blocker. */
     release: async () => {
       host.release();
       await blocker;
@@ -1766,19 +1767,22 @@ describe("a session's own write path", () => {
  * Answers the first write it is given with `first`, a failure or an answer the
  * case still owes, and each one after it as done.
  */
-function answeringFirst(first: HostRpcError | Promise<{ updated: true }>) {
+function answeringFirst(
+  first: HostRpcError | Promise<{ updated: true; committedSeq: null }>,
+) {
   let given = false;
-  return (): Promise<{ updated: true }> | { updated: true } => {
-    if (given) return { updated: true };
+  return ():
+    | Promise<{ updated: true; committedSeq: null }>
+    | { updated: true; committedSeq: null } => {
+    if (given) return { updated: true, committedSeq: null };
     given = true;
     if (first instanceof Promise) return first;
     throw first;
   };
 }
 
-/** A host whose first write is answered as {@link answeringFirst} says. */
 function openFailingMessenger(
-  first: HostRpcError | Promise<{ updated: true }>,
+  first: HostRpcError | Promise<{ updated: true; committedSeq: null }>,
 ) {
   let requests = 0;
   return new MockHostMessenger<typeof hostRpcRegistry>({
@@ -1990,7 +1994,8 @@ function openApplyingMessenger() {
       handlers: {
         "epic.renameArtifact": () => {
           const key = messenger.calls.at(-1)?.idempotencyKey ?? null;
-          if (applied.includes(key)) return { updated: true };
+          if (applied.includes(key))
+            return { updated: true, committedSeq: null };
           applied.push(key);
           throw lostReply();
         },
@@ -2018,7 +2023,7 @@ async function takeRetryNearDeadline() {
   /** Moves the clock to `ms` after the first reply was lost. */
   const advanceTo = (ms: number) =>
     vi.advanceTimersByTimeAsync(lostAt + ms - Date.now());
-  const answer = Promise.withResolvers<{ updated: true }>();
+  const answer = Promise.withResolvers<{ updated: true; committedSeq: null }>();
   write.messenger.setHandlers({
     "epic.renameArtifact": answeringFirst(answer.promise),
   });
@@ -2094,7 +2099,10 @@ describe("a write an attempt of which may have run", () => {
     "stays in doubt, its retry never sent, when %s while that retry waits behind another request",
     async (_, change, later) => {
       const write = await failFirstAttempt(lostReply(), "unknown-outcome");
-      const held = Promise.withResolvers<{ updated: true }>();
+      const held = Promise.withResolvers<{
+        updated: true;
+        committedSeq: null;
+      }>();
       write.messenger.setHandlers({
         "epic.renameArtifact": () => held.promise,
       });
@@ -2113,7 +2121,7 @@ describe("a write an attempt of which may have run", () => {
       });
       later?.(write.records);
       write.records.settle();
-      held.resolve({ updated: true });
+      held.resolve({ updated: true, committedSeq: null });
       await blocker;
 
       await vi.waitFor(() =>
@@ -2225,7 +2233,7 @@ describe("a write an attempt of which may have run", () => {
   it("reads Outcome unknown while it waits for its keyed replay and while that is under way, and then commits", async () => {
     installFakeClock();
     const write = await failFirstAttempt(droppedSend(true), "queued");
-    const held = Promise.withResolvers<{ updated: true }>();
+    const held = Promise.withResolvers<{ updated: true; committedSeq: null }>();
     write.messenger.setHandlers({ "epic.renameArtifact": () => held.promise });
     expect(shownFor(write.command())).toEqual(UNKNOWN_WHILE_RETRYING);
 
@@ -2235,7 +2243,7 @@ describe("a write an attempt of which may have run", () => {
       attempts: 2,
     });
     expect(shownFor(write.command())).toEqual(UNKNOWN_WHILE_RETRYING);
-    held.resolve({ updated: true });
+    held.resolve({ updated: true, committedSeq: null });
 
     await vi.waitFor(() =>
       expect(write.command()).toMatchObject({ state: "committed" }),
@@ -2424,7 +2432,7 @@ describe("a write an attempt of which may have run", () => {
     const { write, behind, answer, advanceTo } = await takeRetryNearDeadline();
 
     await advanceTo(31_000);
-    answer.resolve({ updated: true });
+    answer.resolve({ updated: true, committedSeq: null });
 
     await expect(
       write.store.getState().waitForWriteCommand(write.commandId),
@@ -2491,7 +2499,7 @@ describe("a write an attempt of which may have run", () => {
         "epic.renameArtifact": () => {
           const isFirst = host.calls.at(-1)?.idempotencyKey === first;
           if (isFirst && !failsDials && !outage.over) throw cacheSaturated();
-          return { updated: true };
+          return { updated: true, committedSeq: null };
         },
       });
       const behind = await write.store
@@ -2631,7 +2639,10 @@ describe("a write the host took and answered it did not run", () => {
     async (_, refusal) => {
       installFakeClock();
       const records = openRecords([entryOf(ARTIFACT, { title: "base" })]);
-      const answer = Promise.withResolvers<{ updated: true }>();
+      const answer = Promise.withResolvers<{
+        updated: true;
+        committedSeq: null;
+      }>();
       const host = openFailingMessenger(answer.promise);
       const handle = await openSessionHandle(
         records,

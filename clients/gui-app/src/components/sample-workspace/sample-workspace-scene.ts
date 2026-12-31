@@ -260,8 +260,8 @@ export const SAMPLE_TODO: PinnedTodoSnapshot = {
 };
 
 /**
- * One queued prompt, so the canvas shows the queue where it always sits:
- * directly on the composer, in every preset (it is not a region, G1-G2).
+ * One queued prompt, so the canvas has the Message queue to point at in every
+ * preset.
  */
 export const SAMPLE_QUEUE: OpenChatQueueState = {
   status: "running",
@@ -312,17 +312,8 @@ export const SAMPLE_QUEUE: OpenChatQueueState = {
 /** Nothing in the sample dock has a stop in flight. */
 export const SAMPLE_NO_PENDING_STOPS: ReadonlySet<string> = new Set<string>();
 
-/**
- * The dictation control the mic slot needs before it draws anything (L-116).
- *
- * `ComposerMicSlot` returns null without one whatever Layout ▸ Microphone says,
- * because withholding the control is how `voiceInputEnabled` turns the feature
- * off - right for the real composer, wrong for a scene whose job is to depict
- * the toolbar in each state (L-98). `idle` is the state the chip rests in, so
- * the sample draws the plain mic the user is choosing to keep or remove, and
- * `getStream` answers the recording bar's one question with "no stream" - a
- * question it never asks, since nothing in this scene can start recording.
- */
+// Supply an idle control so the sample mic can render even when voice input
+// is disabled. The sample cannot start recording.
 export const SAMPLE_DICTATION: ComposerDictationControl = {
   state: "idle",
   onToggle: sampleNoop,
@@ -823,6 +814,19 @@ export const SAMPLE_MINIMAP_ITEMS: ReadonlyArray<ChatTurnMinimapItem> =
     level: 1,
     label: turn.prompt,
   }));
+/** The Message queue's chip, which leads the others. */
+export const SAMPLE_QUEUE_CHIP = {
+  section: "queue",
+  glyph: "queue",
+  working: false,
+  text: `${SAMPLE_QUEUE.items.length}`,
+  lineDeltas: null,
+  awake: false,
+  label: "Sample: one queued message",
+  detail: "1 message",
+  pulseToken: null,
+} satisfies Omit<ChatDockCompactChipModel, "hotspotRef">;
+
 export const SAMPLE_DOCK = [
   {
     section: "filesChanged",
@@ -894,18 +898,11 @@ export const SAMPLE_DOCK = [
 ] satisfies ReadonlyArray<Omit<ChatDockCompactChipModel, "hotspotRef">>;
 export function sampleNoop(): void {}
 
-/**
- * The stop-action string every sample dock handler returns.
- *
- * The real handlers answer with an action id the caller tracks, and `null` is
- * their "handled, nothing to track" - which is exactly what a sample gesture
- * is, so the sample passes `null` rather than inventing an id no store holds.
- */
+/** Null means handled with no action ID to track. */
 export function sampleNoopAction(): string | null {
   return null;
 }
 
-/** The sample composer records nothing, so it holds no microphone stream. */
 function sampleNoStream(): MediaStream | null {
   return null;
 }

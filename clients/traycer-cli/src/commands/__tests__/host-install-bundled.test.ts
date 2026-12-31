@@ -112,7 +112,7 @@ const fake = vi.hoisted(() => ({
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => fake.home || actual.homedir() };
+  return { ...actual, homedir: () => fake.home || actual.homedir() }; // home-use homedir read fallback before the mock home is set
 });
 
 vi.mock("../../service/home-binding", async (importOriginal) => {

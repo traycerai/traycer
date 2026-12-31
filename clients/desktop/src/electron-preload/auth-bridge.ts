@@ -1,3 +1,5 @@
+import type { SandboxListTransport } from "@traycer-clients/shared/host-client/sandbox-control";
+import { type ListRead } from "@traycer/protocol/common/list-read";
 import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   type SandboxSetupBuildCalls,
@@ -159,8 +161,13 @@ function subscribeAuthCallback(handler: Listener<void>): Disposable {
 export interface AuthBridgeSurface {
   validateAuthTokenIdentity(
     token: string,
+    requestId: string,
   ): Promise<AuthIdentityValidationResult>;
-  listRegisteredHosts(bearerToken: string): Promise<DesktopHostListFetchResult>;
+  cancelAuthTokenValidation(requestId: string): Promise<void>;
+  listRegisteredHosts(
+    bearerToken: string,
+    read: ListRead | "arrival" | void,
+  ): Promise<DesktopHostListFetchResult>;
   listUserSessions(bearerToken: string): Promise<ListUserSessionsFetchResult>;
   revokeUserSession(
     bearerToken: string,
@@ -217,7 +224,11 @@ export interface AuthBridgeSurface {
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
   cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
+  readonly sandboxListTransport: SandboxListTransport;
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   saveAutoPolicy(
     bearerToken: string,
@@ -347,16 +358,24 @@ export interface AuthBridgeSurface {
 
 export function buildAuthBridge(): AuthBridgeSurface {
   return {
-    validateAuthTokenIdentity: (token) =>
+    validateAuthTokenIdentity: (token, requestId) =>
       invokeRunnerHost(
         RunnerHostInvoke.validateAuthTokenIdentity,
         token,
+        requestId,
       ) as Promise<AuthIdentityValidationResult>,
 
-    listRegisteredHosts: (bearerToken) =>
+    cancelAuthTokenValidation: (requestId) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.cancelAuthTokenValidation,
+        requestId,
+      ) as Promise<void>,
+
+    listRegisteredHosts: (bearerToken, read) =>
       invokeRunnerHost(
         RunnerHostInvoke.listRegisteredHosts,
         bearerToken,
+        read,
       ) as Promise<DesktopHostListFetchResult>,
 
     listUserSessions: (bearerToken) =>
@@ -493,10 +512,23 @@ export function buildAuthBridge(): AuthBridgeSurface {
         turnOnCount,
       ) as SandboxSetupBuildReturn<"useSandboxSetupBuild">,
 
-    listSandboxes: (bearerToken) =>
+    sandboxListTransport: {
+      prepare: () => invokeRunnerHost(RunnerHostInvoke.prepareSandboxList),
+      send: (id, request) =>
+        invokeRunnerHost(RunnerHostInvoke.sendSandboxList, id, request),
+      finish: (id, outcome, patch) =>
+        invokeRunnerHost(
+          RunnerHostInvoke.finishSandboxList,
+          id,
+          outcome,
+          patch,
+        ),
+    },
+    listSandboxes: (bearerToken, read) =>
       invokeRunnerHost(
         RunnerHostInvoke.listSandboxes,
         bearerToken,
+        read,
       ) as Promise<SandboxListFetchResult>,
 
     listEnvironments: (bearerToken) =>
@@ -740,10 +772,8 @@ export function buildAuthBridge(): AuthBridgeSurface {
 }
 
 /**
- * Renderer-side `ITokenStore` backed by the main-process `FileTokenStore`
- * (tech plan §3). `rotate` performs the refresh spend in main under the file
- * lock; `subscribe` receives the owned-watcher change events (source lands in
- * §4). The renderer wraps this exactly as its `ITokenStore` implementation.
+ * Main's FileTokenStore spends refreshes under its file lock and reports
+ * changes through its own watcher to renderer subscribers.
  */
 export interface AuthTokenStoreBridgeSurface {
   readonly retiresAccountsInMain?: true;

@@ -5,8 +5,8 @@ import process from "node:process";
 // Setup runs again for each file, including files sharing an unisolated worker.
 const allowed = new Set([
   "PATH", // locate Bun/Node/Git and the executable fixtures used by subprocess tests.
-  "HOME", // seed existing private-home setup and POSIX path tests.
-  "USERPROFILE", // Windows equivalent for home resolution and its sandbox setup.
+  "HOME", // home-use HOME read retain the launcher's POSIX home for test setup
+  "USERPROFILE", // home-use USERPROFILE read retain the launcher's Windows home for test setup
   "TMPDIR", // POSIX test scratch and the host run's private temp root.
   "TMP", // Windows OS scratch directory fallback.
   "TEMP", // Windows primary OS scratch directory.
@@ -39,6 +39,7 @@ const allowed = new Set([
   "TRAYCER_RUN_REAL_SUPERVISOR_MACOS", // real-supervisor workflow's explicit launchd integration switch.
   "TRAYCER_SEND_TIMING_REPRO", // opt in to the GUI send-timing reproduction.
   "TRAYCER_REQUIRE_LAYER0", // explicit internal runner's requirement for a packaged host fixture.
+  "TRAYCER_REACT_COMPILER_CACHE_DIR", // compiled renderer module cache directory for the desktop packaging test.
   "PROTOCOL_BASELINE_SURFACES_DIR", // protocol-compat's released surfaces for the released-baseline handshake suite.
   "PROTOCOL_BASELINE_EPOCHS_PATH", // protocol-compat's client epoch per released surface, for the same suite.
 ]);

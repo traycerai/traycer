@@ -318,8 +318,6 @@ function chatRows(
     }
     if (!input.liveSessionHostIds.has(ownerHostId)) continue;
     if (isEmptyLandingDraftContent(draft.content)) continue;
-    // A textless chat draft falls back to the chat it belongs to - which is
-    // itself `Chat` when no local composer has named it yet.
     const chatTitle = draft.chatTitle ?? CHAT_TITLE_FALLBACK;
     rows.push({
       kind: "chat",
@@ -446,5 +444,6 @@ export function neighbourRowId(
 ): string | null {
   const index = rows.findIndex((row) => row.id === deletedId);
   if (index === -1) return null;
-  return rows.at(index + 1)?.id ?? rows.at(index - 1)?.id ?? null;
+  const remaining = rows.filter((row) => row.id !== deletedId);
+  return remaining.at(Math.min(index, remaining.length - 1))?.id ?? null;
 }

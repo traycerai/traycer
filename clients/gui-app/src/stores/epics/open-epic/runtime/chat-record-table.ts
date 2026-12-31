@@ -322,7 +322,6 @@ function latestCopies(
  *
  * ## 2. Doc over doc
  *
- * The twin's clause, which this plane needed just as much and did not have.
  * `chatRecordSummaryOfDocEntry` reports `revision: 0` on every answer, because
  * `revision` is the registry head seq and a doc entry has no seq - so "strictly
  * exceeds" rejects each refresh and freezes the row at whatever the session's
@@ -557,10 +556,6 @@ function preserveEqualRevisionCreatorPointRead(
     : preserved;
 }
 
-/**
- * The delta path's bare guard: a strictly newer revision, or a same-revision
- * creator ownership change, replaces the row.
- */
 function upsertReplacesHeld(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
@@ -1214,13 +1209,9 @@ export function createChatRecordTable(
     return dropped;
   };
 
-  // EXPLICIT type arguments, not inference. `TRow` has exactly one annotated
-  // inference site among these callbacks - `onRowServed` - so before this the
-  // whole table silently inferred the BASE wire row from that one parameter,
-  // and every `docResident` read in the plane config was a property access on a
-  // type that does not have it. The `RecordTable<…>` annotation on the binding
-  // does not prevent that: it is checked against the inferred result rather
-  // than driving it.
+  // Specify the held row type here so callbacks can read `docResident`
+  // even if a hook accepts the wider wire type. A result annotation alone
+  // can leave the generic argument to inference from the callbacks.
   const table: RecordTable<HeldChatRecordRow, ChatsSlice> = createRecordTable<
     HeldChatRecordRow,
     ChatsSlice
@@ -1606,7 +1597,6 @@ export function createChatRecordTable(
   function landPointRead(
     record: CompatibleChatRecordSummary,
   ): ChatRecordPublication | null {
-    // An answer from a host that states no watermark is recorded nothing.
     if (!statesWatermark(record)) return null;
     const key = chatRefKey(record);
     if (confirmedDeletions.has(key)) return null;
@@ -1763,7 +1753,7 @@ export function createChatRecordTable(
       return published(table.republish());
     },
 
-    applyUnlistedRows: ({ read, kept, ended }) => {
+    applyUnlistedRows: ({ read, kept, streamed, ended }) => {
       observeViewer();
       return published(
         table.applyTogether(() => {
@@ -1786,6 +1776,7 @@ export function createChatRecordTable(
             table.holdUnlisted(key);
           }
           for (const row of kept) table.holdUnlisted(chatRefKey(row));
+          for (const row of streamed) table.holdStreamed(chatRefKey(row));
         }),
       );
     },
@@ -1886,8 +1877,7 @@ export function createChatRecordTable(
       // No signed-in user means no identity to retain this under, and an
       // unattributed stand-in is worse than none: it could be retired by a
       // stranger's same-id row, or rendered to whoever signs in next. The chat
-      // still surfaces when its own record arrives - i.e. exactly the behavior
-      // that existed before this registry.
+      // still surfaces when its own record arrives.
       //
       // Taken from the CALLER, who captured it when the request left, rather
       // than read live here. This runs when the host answers, and a profile

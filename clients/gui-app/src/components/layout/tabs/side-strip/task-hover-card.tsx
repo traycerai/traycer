@@ -369,7 +369,6 @@ function cardReasonLine(
   return CHAT_POWERS_ROW_LINE[powers];
 }
 
-/** The card, under the notification indicators of the task's chats, which its bots' states read. */
 /**
  * What a person may do with the task's chat `row`, as its message box would
  * say: a thread is started only under a bot that is `full`, whose computer
@@ -657,6 +656,7 @@ function CardBotRow(props: {
   const { bot } = props;
   const pausedService = usePausedService(props.taskId, bot.chat.id);
   const move = useChatRowMove(props.taskId, bot.chat.id);
+  const reason = move ? null : props.reason;
   // With no hover in the phone's drawer, the + is always drawn.
   const inDrawer = useTaskListInDrawer();
   return (
@@ -680,7 +680,7 @@ function CardBotRow(props: {
           taskId={props.taskId}
           size="xs"
         />
-        {props.reason === null ? (
+        {reason === null ? (
           <BotNameBesideMarks
             title={displayTitle(bot.chat.title, "bot")}
             className="text-ui-sm text-foreground"
@@ -692,10 +692,10 @@ function CardBotRow(props: {
             </span>
           </span>
         )}
-        {props.reason !== null ? (
+        {reason !== null ? (
           <span className="flex min-w-0 shrink items-center gap-1.5 text-ui-xs text-muted-foreground">
             <Lock className="size-3 shrink-0" aria-hidden />
-            <span className="truncate">{props.reason}</span>
+            <span className="truncate">{reason}</span>
           </span>
         ) : (
           <BotStateMarks

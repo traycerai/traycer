@@ -179,8 +179,6 @@ export const agentCreateUpgradeV10ToV20 = defineUpgradePath<
  * sender inheritance). `ambient` and `last_used` fail because v1.0 cannot
  * represent their profile semantics.
  *
- * Batch-1 review correction: the original plan treated explicit `ambient` as
- * downgrade-compatible (also projecting to `profileId: null`), but frozen
  * v1.0 already gives `null` a fixed meaning - sender inheritance for a
  * same-surface/same-harness child. Silently reusing `null` for an explicit
  * ambient choice could route the new agent onto the sender's managed
@@ -659,9 +657,7 @@ export const agentListV50 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 5, minor: 0 } as const,
   requestSchema: listAgentsRequestSchema,
-  // Frozen: the v1.1.8 tags shipped this line, so it must serve the v5.0
-  // harness id set rather than the live one. Before that release it pointed at
-  // the canonical schema, which is exactly how `omp` first tried to ride v5.0.
+  // Keep the v5.0 harness ids frozen for v1.1.8 peers.
   responseSchema: listAgentsResponseSchemaV50,
 });
 
@@ -758,10 +754,7 @@ export const agentListV60 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 6, minor: 0 } as const,
   requestSchema: listAgentsRequestSchema,
-  // Frozen: the v1.1.9 tags shipped this line, so it must serve the v6.0
-  // harness id set rather than the live one. Before that release it pointed at
-  // the canonical schema - the same defect that let `omp` first try to ride
-  // v5.0, one line later.
+  // Keep the v6.0 harness ids frozen for v1.1.9 peers.
   responseSchema: listAgentsResponseSchemaV60,
 });
 
@@ -878,10 +871,7 @@ export const agentListV70 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 7, minor: 0 } as const,
   requestSchema: listAgentsRequestSchema,
-  // Frozen: the v1.2.0 tags shipped this line, so it must serve the v7.0
-  // harness id set rather than the live one. Before that release it pointed at
-  // the canonical schema - the same defect that let `omp` first try to ride
-  // v5.0 and `huggingface` v6.0, one line later each time.
+  // Keep the v7.0 harness ids frozen for v1.2.0 peers.
   responseSchema: listAgentsResponseSchemaV70,
 });
 
@@ -1021,9 +1011,8 @@ export const agentListV80 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 8, minor: 0 } as const,
   requestSchema: listAgentsRequestSchema,
-  // Frozen: `cli-v1.3.0` / `host-v1.3.0` shipped this line without Antigravity
-  // (the release branch was cut before the id landed), so it must serve the
-  // twenty-id row those peers negotiate. v9.0 is the head line.
+  // Keep the twenty harness ids negotiated by v1.3.0 peers. They exclude
+  // Antigravity.
   responseSchema: listAgentsResponseSchemaV80,
 });
 
@@ -1202,8 +1191,7 @@ export const agentListUpgradeV8ToV9 = defineUpgradePath<
 // on a non-strict row, so a @9.0 peer's schema strips them; the reasoning
 // lives on `agentSummarySchemaV91`.
 //
-// RELEASED (`host-v1.4.2` registers it), so it names its own frozen response
-// and never grows again. `@9.2` took the canonical alias.
+// host-v1.4.2 registers this response, so it must stay frozen.
 export const agentListV91 = defineRpcContract({
   method: "agent.list",
   schemaVersion: { major: 9, minor: 1 } as const,

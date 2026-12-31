@@ -1,4 +1,5 @@
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
+import { noteName } from "@traycer/protocol/comments/canvas-comment-places";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import {
   ownsAnchoredDraft,
@@ -6,7 +7,6 @@ import {
   type AnchoredDraftOwner,
 } from "@/stores/comments/anchored-draft-store";
 import { cn } from "@/lib/utils";
-import { noteName } from "./canvas-model";
 import { titleWords, useTitleWidth } from "./canvas-title-fit";
 
 /** What a press would pick, by name: an element of a board, or a drawn item. */
@@ -66,7 +66,6 @@ export function SelectionOutline(props: { readonly box: CanvasBox }) {
   );
 }
 
-/** A drawn item's outline: while its comment box is open here, or hovered. */
 export function CanvasNoteOutline({
   epicId,
   artifactId,

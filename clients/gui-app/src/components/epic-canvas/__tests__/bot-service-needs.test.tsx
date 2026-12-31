@@ -36,7 +36,7 @@ class ServicesServer implements BotConnectorSettingsClient {
   reads = 0;
   status = 200;
   service: ChatService = SLACK_SERVICE;
-  private readonly identity: BotConnectorSignIn = {
+  identity: BotConnectorSignIn = {
     identity: "user-1",
     session: 1,
     credential: 1,
@@ -147,8 +147,12 @@ function needs() {
 }
 
 describe("BotServiceNeeds", () => {
-  it("files what Jira says under Atlassian, whose row the chat draws", async () => {
-    server.service = { ...SLACK_SERVICE, provider: "jira", removed: true };
+  it("files Jira permission needs under Atlassian, whose row the chat draws", async () => {
+    server.service = {
+      ...SLACK_SERVICE,
+      provider: "jira",
+      permissions: "refused",
+    };
     openTask();
     await answered();
 
@@ -157,32 +161,18 @@ describe("BotServiceNeeds", () => {
 
   it.each<{
     readonly when: string;
-    readonly answer: Pick<ChatService, "removed" | "permissions" | "canEdit">;
-    readonly reason: "removed" | "permissions";
+    readonly answer: Pick<ChatService, "permissions" | "canEdit">;
   }>([
     {
-      when: "the bot was removed there",
-      answer: { removed: true, permissions: null, canEdit: undefined },
-      reason: "removed",
-    },
-    {
-      when: "the bot was removed there and this person may not change it",
-      answer: { removed: true, permissions: null, canEdit: false },
-      reason: "removed",
-    },
-    {
       when: "the service refused its permissions",
-      answer: { removed: false, permissions: "refused", canEdit: undefined },
-      reason: "permissions",
+      answer: { permissions: "refused", canEdit: undefined },
     },
     {
       when: "its permissions have to be asked for",
       answer: {
-        removed: false,
         permissions: "needs_request",
         canEdit: undefined,
       },
-      reason: "permissions",
     },
   ])("has the task wait on a person when $when", async (row) => {
     server.service = { ...SLACK_SERVICE, ...row.answer };
@@ -194,9 +184,35 @@ describe("BotServiceNeeds", () => {
         epicId: BOT.taskId,
         chatId: BOT.botChatId,
         provider: "slack",
-        reason: row.reason,
+        reason: "permissions",
       },
     ]);
+    expect(result.current.get(BOT.taskId)).toBe("approval");
+  });
+
+  it.each([true, false])(
+    "leaves a removed service alone when canEdit is %s",
+    async (canEdit) => {
+      server.service = { ...SLACK_SERVICE, removed: true, canEdit };
+      const { result } = openTask();
+      await answered();
+
+      expect(needs()).toBeUndefined();
+      expect(result.current.has(BOT.taskId)).toBe(false);
+    },
+  );
+
+  it("keeps Discord permissions when that service also reports removal", async () => {
+    server.service = {
+      ...SLACK_SERVICE,
+      provider: "discord",
+      removed: true,
+      permissions: "refused",
+    };
+    const { result } = openTask();
+    await answered();
+
+    expect(needs()?.map(({ reason }) => reason)).toEqual(["permissions"]);
     expect(result.current.get(BOT.taskId)).toBe("approval");
   });
 
@@ -247,7 +263,7 @@ describe("BotServiceNeeds", () => {
   });
 
   it("stops the task waiting once a later read finds nothing wanted", async () => {
-    server.service = { ...SLACK_SERVICE, removed: true };
+    server.service = { ...SLACK_SERVICE, permissions: "refused" };
     const { result } = openTask();
     await answered();
     expect(result.current.get(BOT.taskId)).toBe("approval");
@@ -315,6 +331,42 @@ describe("BotServiceNeeds", () => {
     await advance(60_000);
 
     expect(server.reads).toBe(1);
+  });
+
+  it.each([200, 403])(
+    "keeps the last need until a reopened task answers with %i",
+    async (status) => {
+      server.service = { ...SLACK_SERVICE, permissions: "refused" };
+      const first = openTask();
+      await answered();
+      first.unmount();
+      queryClient.clear();
+      server.status = status;
+      server.service = SLACK_SERVICE;
+
+      openTask();
+      expect(needs()?.map((entry) => entry.reason)).toEqual(["permissions"]);
+      await answered();
+      expect(needs()).toBeUndefined();
+    },
+  );
+
+  it("does not show the previous viewer's approval when the new viewer is denied access", async () => {
+    server.service = { ...SLACK_SERVICE, permissions: "refused" };
+    const first = openTask();
+    await answered();
+    expect(first.result.current.get(BOT.taskId)).toBe("approval");
+    first.unmount();
+    signOut();
+
+    server.identity = { identity: "user-2", session: 2, credential: 2 };
+    server.status = 403;
+    signIn("user-2");
+    const second = openTask();
+    expect.soft(second.result.current.get(BOT.taskId)).toBeUndefined();
+    await answered();
+    expect(server.reads).toBe(2);
+    expect(second.result.current.get(BOT.taskId)).toBeUndefined();
   });
 
   it("forgets the pause once the task leaves the screen", async () => {

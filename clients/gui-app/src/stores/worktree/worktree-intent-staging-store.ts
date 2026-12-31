@@ -11,6 +11,7 @@ import {
   accountPreferenceStorage,
   accountPreferencesServedByMainProcess,
   applyAccountWrite,
+  captureAccountWriteLifetime,
   withPreferenceOperation,
   withPreferenceOperationOutcome,
   type PreferenceSendResult,
@@ -71,15 +72,8 @@ import {
  * host there are no resolved folders to pick), and exists so a surface can key
  * a slot before its host settles.
  *
- * MOST `owner` slots' `ownerId` implies one host for life, so their host
- * segment is redundant for isolation - it is carried anyway so the purge can
- * scope by host without asking each slot's owner which host it belongs to.
- *
- * The fork-chat scratch slot is the exception, and the reason this is worded as
- * "most" rather than "every": the fork dialog lets the user retarget another
- * machine while it is open, so that slot's host is a live choice rather than a
- * property of its owner, and the segment is its ONLY isolation. Treat a new
- * scratch slot as this case unless its owner id is minted per host.
+ * A moved chat keeps its owner id across computers. The host segment also
+ * isolates fork choices while the person switches the target computer.
  */
 export type WorktreeStagingKey =
   | {
@@ -136,13 +130,6 @@ export function newConversationModalStagingKey(
  * Scratch slot for the fork-chat dialog, which configures a worktree for a chat
  * that does not exist yet (its id is minted on submit). Scoped by the epic the
  * fork lands in, so folders staged for one epic never show in another.
- *
- * This is the one `owner` slot whose host segment is NOT redundant. The type's
- * own doc notes that an `ownerId` usually implies one host for life — true of
- * every other owner slot, and false here: the fork dialog lets the user retarget
- * another machine while it is open, so this slot's host is a live choice rather
- * than a property of its owner. The host coordinate is what keeps folders staged
- * against one machine out of a submit against another.
  */
 export function pendingForkChatStagingKey(
   hostId: string | null,
@@ -632,9 +619,6 @@ interface WorktreeIntentStagingStore {
 /**
  * The one outstanding dispatch for a slot: which action took it.
  *
- * THE STATE MACHINE, in full, because three defects came from parts of it
- * living in different heads:
- *
  *  - A dispatch RECORDS a mark, whether or not it took a pick. An intent-free
  *    send is still this slot's current state, and skipping it left an earlier
  *    action's mark standing so that action could hand back a choice the user
@@ -670,17 +654,14 @@ export interface DispatchConsumptionMark {
  * against them later ({@link partitionSweptIntent}) - the moment
  * the correct entries are actually in hand.
  *
- * No filtering here, and no "purged" state on the mark: an earlier design
- * decided at PURGE time and either refused a hand-back whose worktree
- * survived, or spared one whose worktree was gone. Deciding at hand-back time
- * is what makes the refusal - and the statement that now accompanies it -
- * true of the intent it is about.
+ * Decide at hand-back so a sweep cannot reject a surviving pick or
+ * restore one it removed.
  *
  * A slot whose host segment is EMPTY is the unresolved-host bucket, which no
  * host can claim and any host's sweep may concern, so it accumulates from
  * every sweep rather than being skipped.
  *
- * Extracted so the purge updater stays under its complexity budget.
+ * Keep this separate to bound the purge updater's complexity.
  */
 function accumulateSweptRefs(
   swept: Readonly<Record<string, RemovedWorktreeRefs | undefined>>,
@@ -712,13 +693,9 @@ function accumulateSweptRefs(
  *
  * `WorktreeIntent` permits one entry PER WORKSPACE FOLDER, so a multi-repo
  * staging is several independent bindings that happen to travel together.
- * Answering "was this swept" for the whole intent - an any-match boolean, as
- * this once was - made one removed worktree forfeit every surviving folder's
- * binding, and then told the user "its staged worktree no longer exists" as
- * though there had been one. Every caller NAMES folders, so no caller can use
- * the coarser answer; the boolean is gone rather than left as a second way to
- * ask. The ordinary purge loop has always filtered
- * per entry; this is the same granularity for the hand-back.
+ * Partition at hand-back as in the purge loop, so removing one worktree
+ * preserves the other folders. Report removal only for swept bindings.
+ * A newer user choice can also block restoration without any deletion.
  *
  * Both halves are returned because the founding invariant is now per ENTRY:
  * each binding is either restored or stated, and a partial sweep produces one
@@ -752,18 +729,8 @@ function withoutStagedPaths(
   }
   const branchKeys = new Set<string>();
   for (const entry of entries) {
-    // An existing-branch checkout re-staged is the same assertion about a
-    // BRANCH that staging a path is about a directory. Leaving branch records
-    // behind meant a recreated existing-branch selection stayed marked swept
-    // forever, which is the same defect the path clearing exists to fix, one
-    // field over.
-    //
-    // The shape is the one `worktreeFolderIntentReferencesRemoved` reads, not
-    // a bare string: a `kind: "worktree"` entry carries
-    // `branch: {type: "existing", name} | {type: "new", source}`. An earlier
-    // version tested `typeof entry.branch === "string"`, which matches NO
-    // entry in this union, so the branch half of this clearing never ran at
-    // all - it read as implemented and did nothing.
+    // A staged existing branch or fork source asserts that branch exists
+    // again. Clear its repo-qualified mark as well as the path's.
     const branchName = stagedBranchName(entry);
     if (branchName !== null) {
       branchKeys.add(branchRecordKey(entry.repoIdentifier, branchName));
@@ -868,10 +835,7 @@ export function mergeRemovedWorktreeRefs(
   if (observed === null) return held;
   if (held === null) return observed;
   const paths = new Set([...held.worktreePaths, ...observed.worktreePaths]);
-  // DEDUPED by repo-qualified identity. Plain concatenation made this grow
-  // without bound for a caller that folds the same observation repeatedly -
-  // 101 identical records after 101 unchanged observations - and identity, not
-  // arrival count, is what every reader of this list asks about.
+  // Deduplicate by repo and branch so repeated observations stay bounded.
   const branches = [...held.branches];
   const seen = new Set(
     held.branches.map((ref) => branchRecordKey(ref.repoIdentifier, ref.branch)),
@@ -941,15 +905,9 @@ function withoutDispatchMark<T>(
 }
 
 /**
- * Whether the slot is empty because THIS action's dispatch took it and nothing
- * has touched it since - the only state in which it may hand its pick back.
- *
- * It deliberately does NOT record which action consumed the slot. The last
- * consumer is not the one owed a hand-back: two sends can each consume a pick
- * and die, and the one whose PROMPT comes back to the composer is the one
- * whose binding must come with it, whichever consumed last. Precedence between
- * several dead claimants is decided by the caller (see the snapshot handler),
- * not by ownership of the mark.
+ * The slot must be empty and still hold the mark for its current consume
+ * token. The caller decides which failed prompt returns, so this gate
+ * ignores action ownership. The last consumer may be a different action.
  */
 export function stagedWorktreeIntentAwaitsDispatchOutcome(
   key: WorktreeStagingKey,
@@ -965,19 +923,12 @@ export function stagedWorktreeIntentAwaitsDispatchOutcome(
 }
 
 /**
- * Whether a hand-back is being refused because a sweep removed worktrees while
- * the dispatch was in flight, rather than because the user made a newer
- * choice. Only the former is worth stating - telling someone their worktree
- * was deleted when they simply re-picked would be a lie.
- */
-/**
  * The slot state a consume DISPLACES rather than reads - everything
  * {@link WorktreeIntentStagingState.consumeForDispatch} drops that the pick
  * itself does not carry.
  *
- * Captured as one value so the rollback cannot restore a proper subset of it:
- * the first version of this restored the mark alone and left the suspended
- * paths behind, which fails the dispatch gate open.
+ * Restore the mark and suspended paths together. Omitting the paths
+ * would leave the dispatch gate open.
  */
 export interface DisplacedDispatchState {
   readonly mark: DispatchConsumptionMark | undefined;
@@ -1917,7 +1868,6 @@ export const useWorktreeIntentStagingStore =
                 stagingKeyHostSegment(hostId),
                 removed,
               );
-              // And the same removals against the HOST - see `sessionSweptRefsByHost`.
               const priorForHost = state.sessionSweptRefsByHost[hostId];
               const mergedForHost: RemovedWorktreeRefs =
                 mergeRemovedWorktreeRefs(priorForHost ?? null, removed) ??
@@ -1978,6 +1928,29 @@ export function applyWorktreeStagingWrite(
   }
   return applyAccountWrite(lifetime, () => {
     write(useWorktreeIntentStagingStore.getState());
+  });
+}
+
+/** Discard only the destination choice observed when the move was requested. */
+export function clearMoveDestinationPick(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly targetHostId: string;
+}): void {
+  const slot = worktreeStagingKeyString({
+    surface: "owner",
+    hostId: input.targetHostId,
+    epicId: input.epicId,
+    ownerKind: "chat",
+    ownerId: input.chatId,
+  });
+  applyWorktreeStagingWrite(captureAccountWriteLifetime(), (observed) => {
+    if (observed.intentByKey[slot] === undefined) return;
+    stageOperation(
+      guardedStagingSet(observed, slot, null, null),
+      (state) => clearStagingSlots(state, [slot]),
+      null,
+    );
   });
 }
 

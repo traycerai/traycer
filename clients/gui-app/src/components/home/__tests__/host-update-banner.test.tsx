@@ -277,9 +277,7 @@ const HOST_UPDATE_FOREGROUND_SENTENCE =
  * The foreground-sentence ruling: the sentence above is true only when THIS APP
  * can finish the update itself
  * (`applied.localHostCapability === "managed" && pending !== "restart-app"`).
- * Otherwise a foreground run gets this one instead - the constant this names
- * (`HOST_FOREGROUND_UPDATE_READY_SELF_SERVE` or similar) does not exist yet,
- * so the literal is asserted directly.
+ * Otherwise a foreground run gets this sentence instead.
  */
 const HOST_UPDATE_FOREGROUND_SELF_SERVE_SENTENCE =
   "Update ready. A host you started in a terminal is running; update it yourself.";
@@ -429,6 +427,7 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
   });
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     useLocalUpdateCardDrawn.setState(false);
   });
 
@@ -839,6 +838,63 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
     expect(banner.getAttribute("aria-live")).toBe("assertive");
   });
 
+  it("keeps the local action through a restart until a compatible host answers", async () => {
+    const statusBridge = createStatusBridge();
+    const oldHost = {
+      ...UP_TO_DATE_STATUS,
+      installedVersion: "1.5.5",
+      runningRuntimeVersion: "1.5.5",
+      latestVersion: "1.5.5",
+    };
+    const management = makeManagement({ status: oldHost });
+    const host = Object.assign(makeHost(management), {
+      hostControllerStatus: statusBridge.bridge,
+    });
+    renderBannerWithStatusListener(host);
+    const action = await screen.findByRole("button", { name: "Update now" });
+    expect(screen.queryByTestId("host-update-banner-snooze")).toBeNull();
+
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    expect(action.isConnected).toBe(false);
+    act(() => useLocalUpdateCardDrawn.setState(false));
+    expect(
+      await screen.findByRole("button", { name: "Update now" }),
+    ).toBeTruthy();
+
+    // The install has advanced, but its new process has not answered yet.
+    const restarting = {
+      ...oldHost,
+      installedVersion: "2.0.0-rc.2",
+      runningRuntimeVersion: null,
+      reachable: false,
+      activation: "unavailable" as const,
+      mutation: {
+        kind: "apply" as const,
+        progress: null,
+        startedAt: oldHost.checkedAt,
+      },
+    };
+    act(() => statusBridge.emit(restarting));
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: "Update now" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    });
+
+    act(() =>
+      statusBridge.emit({
+        ...oldHost,
+        installedVersion: "2.0.0-rc.2",
+        runningRuntimeVersion: "2.0.0-rc.2",
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("host-update-banner")).toBeNull();
+    });
+  });
+
   it("hides when a pushed controller-status status clears updateReady", async () => {
     const statusBridge = createStatusBridge();
     const management = makeManagement({ status: READY_STATUS });
@@ -895,6 +951,19 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
     const queryClient = renderBanner(makeHost(management));
     await waitForHostControllerStatusReady(management, queryClient);
     expect(queryHostUpdateBanner()).toBeNull();
+  });
+
+  it("shows a snoozed offer at its deadline without remounting", async () => {
+    renderBanner(makeHost(makeManagement({ status: READY_STATUS })));
+    await findHostUpdateBanner();
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole("button", { name: /Remind me later/i }));
+    await act(() =>
+      vi.advanceTimersByTimeAsync(HOST_UPDATE_BANNER_SNOOZE_MS - 1),
+    );
+    expect(queryHostUpdateBanner()).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(queryHostUpdateBanner()).not.toBeNull();
   });
 
   it("re-appears when the snooze entry has expired (snoozeUntil < now)", async () => {

@@ -970,7 +970,6 @@ export class CdpScreencastSource implements NativeCaptureSource {
     if (replaced !== null) this.sessions?.retire(replaced);
   }
 
-  /** The value the next frame goes out with. */
   private stampNavigation(): number {
     if (!this.unstable) return this.navigationGeneration;
     this.navigationGeneration += 1;
@@ -1409,7 +1408,6 @@ export class CdpScreencastSource implements NativeCaptureSource {
     const unanswered = (): void => {
       this.layoutCommitted(probe, false);
     };
-    // No events session to ask: the probe ends unanswered.
     if (sessions === null || events === null) {
       unanswered();
       return;
@@ -1538,7 +1536,6 @@ const DOCUMENT_DRAWN_PROBE = `new Promise((resolve) => {
   else drawn();
 })`;
 
-/** Whether a `Runtime.evaluate` answer's value is `true`. */
 function readEvaluatedTrue(answer: unknown): boolean {
   return (
     isRecord(answer) && isRecord(answer.result) && answer.result.value === true

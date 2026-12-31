@@ -16,7 +16,6 @@ export interface BeforeNowChat {
   readonly isUnder: string | null;
   /** The bot a thread belongs to. */
   readonly threadOf: string | null;
-  /** It was not there before. */
   readonly isNew: boolean;
   /**
    * Drawn only while another chat stands under it, so that one keeps its
@@ -41,6 +40,8 @@ export interface NowGroup {
    * them is here too, at its place.
    */
   readonly workers: readonly BeforeNowRow[];
+  /** How many archived workers it has that are not among them. */
+  readonly archivedWorkers: number;
 }
 
 /**
@@ -72,12 +73,18 @@ export function beforeNowPairs(
   );
   const nowLinks = linksNow(chats);
   const lowerNow = lowerChats(chats, nowLinks);
+  const archived = archivedWorkers(chats, nowLinks, lowerNow);
+  const nowGroup = (top: BeforeNowChat): NowGroup => ({
+    top,
+    ...chatsUnder(top, lowerNow),
+    archivedWorkers: archived.get(top.id) ?? 0,
+  });
   const topsNow = new Set(lowerNow.get(null));
   const pairs = (lowerBefore.get(null) ?? []).map((top): BeforeNowPair => {
     const before: BeforeNowRow[] = [];
     addBefore(before, top, 0, lowerBefore);
     const now = before.flatMap(({ chat }) =>
-      topsNow.delete(chat) ? [nowGroup(chat, lowerNow)] : [],
+      topsNow.delete(chat) ? [nowGroup(chat)] : [],
     );
     const first = firstCounted(before);
     return {
@@ -93,7 +100,7 @@ export function beforeNowPairs(
   const others = [...topsNow].map((top): BeforeNowPair => ({
     id: top.id,
     before: [],
-    now: [nowGroup(top, lowerNow)],
+    now: [nowGroup(top)],
     movedUnder: null,
   }));
   return [...pairs, ...others];
@@ -129,26 +136,76 @@ export function archivedChats(
   };
 }
 
-/**
- * What a search for a name leaves of the groups: the chats that have `text` in
- * theirs, each with the chat at its top.
- */
-export function groupsWithName(
-  groups: readonly NowGroup[],
+/** The chats with `text` in their name, and those that are `kept`. */
+export function chatsWithName(
+  chats: readonly BeforeNowChat[],
   text: string,
-): readonly NowGroup[] {
+  kept: ReadonlySet<string>,
+): readonly BeforeNowChat[] {
   const wanted = text.toLowerCase();
-  const fits = ({ name }: BeforeNowChat): boolean =>
-    name.toLowerCase().includes(wanted);
-  // The chats a row stood under can be gone, so it is no step further in.
-  const found = (rows: readonly BeforeNowRow[]) =>
-    rows.flatMap(({ chat }) => (fits(chat) ? [{ chat, depth: 0 }] : []));
-  return groups.flatMap(({ top, threads, workers }) => {
-    const group = { top, threads: found(threads), workers: found(workers) };
-    return fits(top) || group.threads.length + group.workers.length > 0
-      ? [group]
+  return chats.filter(
+    ({ id, name }) => name.toLowerCase().includes(wanted) || kept.has(id),
+  );
+}
+
+/** The rows of some chats. Those above can be gone: all stand at `depth`. */
+function rowsOf(
+  rows: readonly BeforeNowRow[],
+  ids: ReadonlySet<string>,
+  depth: number,
+): readonly BeforeNowRow[] {
+  return rows.flatMap(({ chat }) =>
+    ids.has(chat.id) ? [{ chat, depth }] : [],
+  );
+}
+
+/** What the groups have of some chats, each with the chat at its top. */
+function groupsWithChats(
+  groups: readonly NowGroup[],
+  ids: ReadonlySet<string>,
+): readonly NowGroup[] {
+  return groups.flatMap((group) => {
+    const threads = rowsOf(group.threads, ids, 0);
+    const workers = rowsOf(group.workers, ids, 0);
+    return ids.has(group.top.id) || threads.length + workers.length > 0
+      ? [{ ...group, threads, workers }]
       : [];
   });
+}
+
+/** The same for the pairs: one stays with such a chat on either side. */
+export function pairsWithChats(
+  pairs: readonly BeforeNowPair[],
+  ids: ReadonlySet<string>,
+): readonly BeforeNowPair[] {
+  return pairs.flatMap((pair) => {
+    const top = pair.before.slice(0, 1);
+    const inside = rowsOf(pair.before.slice(1), ids, 1);
+    const now = groupsWithChats(pair.now, ids);
+    return rowsOf(top, ids, 0).length + inside.length + now.length > 0
+      ? [{ ...pair, before: [...top, ...inside], now }]
+      : [];
+  });
+}
+
+/** The chats of both sides, pair by pair. One can be there twice. */
+export function chatsOfPairs(
+  pairs: readonly BeforeNowPair[],
+): readonly BeforeNowChat[] {
+  return pairs.flatMap((pair) => [
+    ...pair.before.map(chatOf),
+    ...chatsOfGroups(pair.now),
+  ]);
+}
+
+export function chatsOfGroups(
+  groups: readonly NowGroup[],
+): readonly BeforeNowChat[] {
+  return groups.flatMap(({ top, threads, workers }) => [
+    top,
+    ...threads.map(chatOf),
+    ...workers.map(chatOf),
+  ]);
 }
 
 /** The chat and all that goes along with it, nothing for one not among them. */
@@ -174,12 +231,7 @@ function chatOf(row: BeforeNowRow): BeforeNowChat {
 }
 
 function chatsNow(pairs: readonly BeforeNowPair[]): readonly BeforeNowChat[] {
-  return pairs
-    .flatMap((pair) => pair.now)
-    .flatMap(({ top, threads, workers }) => [
-      top,
-      ...[...threads, ...workers].map(chatOf),
-    ]);
+  return chatsOfGroups(pairs.flatMap((pair) => pair.now));
 }
 
 /** "5 bots, 2 threads, 1 not updated yet", without a part that has none. */
@@ -280,7 +332,10 @@ function addBefore(
     addBefore(rows, next, depth + 1, lower);
 }
 
-function nowGroup(top: BeforeNowChat, lower: Lower): NowGroup {
+function chatsUnder(
+  top: BeforeNowChat,
+  lower: Lower,
+): Pick<NowGroup, "threads" | "workers"> {
   const threads: BeforeNowRow[] = [];
   const workers: BeforeNowRow[] = [];
   const addUnderWorker = (chat: BeforeNowChat, depth: number): void => {
@@ -301,7 +356,23 @@ function nowGroup(top: BeforeNowChat, lower: Lower): NowGroup {
     }
   };
   addUnder(top, 0);
-  return { top, threads, workers };
+  return { threads, workers };
+}
+
+/** The archived workers `lower` leaves out, by the chat at their top. */
+function archivedWorkers(
+  chats: Chats,
+  links: Links,
+  lower: Lower,
+): ReadonlyMap<string, number> {
+  const drawn = new Set([...lower.values()].flat());
+  const counts = new Map<string, number>();
+  for (const chat of chats.values()) {
+    if (chat.kind !== "worker" || drawn.has(chat)) continue;
+    const { id } = topNow(chats, links, chat);
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
 }
 
 function topNow(

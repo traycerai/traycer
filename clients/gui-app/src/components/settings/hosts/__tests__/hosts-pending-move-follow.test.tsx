@@ -23,6 +23,8 @@ import {
   TEAM_PICK,
   WINDOW_HOST_ID,
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
+import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
@@ -79,7 +81,7 @@ describe("Settings after the window's computer moved out of a team", () => {
     },
   ])("an unanswered move from Team T to Team U with $name", async (spec) => {
     let generation = 5;
-    const { tree, freshCache, refresh, installVerdict } = mountShell(
+    const { tree, freshCache, refresh, installVerdict, harness } = mountShell(
       () => generation,
     );
     installVerdict(() =>
@@ -108,7 +110,14 @@ describe("Settings after the window's computer moved out of a team", () => {
       commitGeneration: 6,
       destinationKind: "team" as const,
     };
-    // Same handoff as the review in one-plan-move-dialog-e2e-and-errors.
+    const overrides = [TEAM_ID, OTHER_TEAM_ID, PERSONAL_ENV].map(
+      (environmentId) =>
+        hostOverrideQueryKeys.host(environmentId, WINDOW_HOST_ID, userId),
+    );
+    for (const key of overrides) {
+      harness.queryClient.setQueryDefaults(key, { gcTime: Infinity });
+      harness.queryClient.setQueryData(key, []);
+    }
     act(() => {
       const picks = useSettingsEnvironmentPickStore.getState();
       picks.waitForMove({
@@ -157,6 +166,12 @@ describe("Settings after the window's computer moved out of a team", () => {
         useSettingsEnvironmentPickStore.getState().pendingMoves,
       ).toHaveLength(0),
     );
+    if (!spec.reloadWindow)
+      expect(
+        overrides.map(
+          (key) => harness.queryClient.getQueryState(key)?.isInvalidated,
+        ),
+      ).toEqual([spec.committed, spec.committed, false]);
     const expected = spec.committed
       ? { kind: "team", environmentId: OTHER_TEAM_ID }
       : TEAM_PICK;
@@ -440,4 +455,51 @@ describe("Settings after the window's computer moved out of a team", () => {
       expect(useMoveProgressDialogStore.getState().target).toBeNull();
     },
   );
+});
+
+it("keeps a confirmed return to Local through a restart while Personal still lists the Mac", async () => {
+  const { tree, refresh, harness } = mountShell(() => 6);
+  // As in the live app, the last membership can outlive the old Overview.
+  harness.queryClient.setDefaultOptions({
+    ...harness.queryClient.getDefaultOptions(),
+    queries: {
+      ...harness.queryClient.getDefaultOptions().queries,
+      gcTime: 60_000,
+    },
+  });
+  const userId = "user-me";
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId, username: userId },
+  });
+  machine.place = { kind: "personal" };
+  members.set(TEAM_ID, []);
+  members.set(PERSONAL_ENV, [WINDOW_HOST_ID]);
+  render(tree());
+  await showsMac("before Local");
+  await findSettingsElement("host-settings-source");
+  const store = useSettingsEnvironmentPickStore;
+  machine.restart = deferred();
+  machine.place = { kind: "local" };
+  await refresh();
+  act(() => {
+    followMovedComputer({
+      hostId: WINDOW_HOST_ID,
+      hostName: MAC_NAME,
+      destination: { kind: "local" },
+      targetEnvironmentId: null,
+      commitGeneration: 6,
+      act: store.getState().startMove(WINDOW_HOST_ID),
+    });
+  });
+  expect(store.getState().pick?.kind).toBe("local");
+  members.set(PERSONAL_ENV, []);
+  await refresh();
+  await act(async () => {
+    machine.restart?.resolve();
+    await machine.restart?.promise;
+  });
+  await waitFor(() => expect(store.getState().pick?.kind).toBe("local"));
+  await showsMac("after Local");
+  expectNoDeadEnd();
 });

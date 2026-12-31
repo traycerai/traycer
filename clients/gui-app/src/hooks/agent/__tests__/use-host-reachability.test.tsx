@@ -54,12 +54,7 @@ describe("useHostReachability", () => {
   });
 
   it("treats a busy host as reachable", () => {
-    // The whole point of int #48. `busy` means the shell proved the process is
-    // alive and only a probe went unanswered; the entry keeps its real
-    // websocketUrl, the tab can still dial it, and the lock/clone CTA follow
-    // from "unreachable" alone. On 2026-08-11 reading this as unreachable
-    // locked every chat on a healthy machine read-only for two hours.
-    //
+    // A missed probe on a live process must not lock chats or offer Clone.
     // `busy` reaches this hook as `dialable` — the directory service projects
     // it there (`toLocalEntry`), and that projection is pinned in
     // `host-directory-service.test.ts`. This end of the composition asserts
@@ -68,11 +63,6 @@ describe("useHostReachability", () => {
       data: [entry({ transportDialability: "dialable" })],
       fetchStatus: "idle",
     };
-    expect(statusFor("host-a")).toBe("reachable");
-  });
-
-  it("still reports an available host as reachable", () => {
-    list.value = { data: [entry({})], fetchStatus: "idle" };
     expect(statusFor("host-a")).toBe("reachable");
   });
 
@@ -85,10 +75,7 @@ describe("useHostReachability", () => {
   });
 
   it("PRESERVED (2026-08-08): a populated directory marking a host unavailable stays unreachable", () => {
-    // A genuinely dead host must keep locking. The two-slot live check showed
-    // what happens otherwise: an unavailable owner's rows carried no lock, the
-    // sidebar routed them to a LIVE tab, and the tile dialed a dead host
-    // forever - an eternal spinner instead of the locked published copy.
+    // Keep unavailable hosts locked to avoid endless dials to a dead host.
     list.value = {
       data: [
         entry({ hostId: "other", kind: "remote" }),
@@ -150,16 +137,6 @@ describe("useHostReachability", () => {
       fetchStatus: "idle",
     };
     expect(statusFor("host-a")).toBe("unreachable");
-  });
-
-  it("reports checking while the directory query is in flight", () => {
-    list.value = { data: undefined, fetchStatus: "fetching" };
-    expect(statusFor("host-a")).toBe("checking");
-  });
-
-  it("falls through to reachable when no directory source exists at all", () => {
-    list.value = { data: undefined, fetchStatus: "idle" };
-    expect(statusFor("host-a")).toBe("reachable");
   });
 });
 

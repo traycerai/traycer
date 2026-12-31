@@ -1,7 +1,5 @@
 import { useEffect, type ReactNode } from "react";
 import { MoveSheet } from "@/components/settings/move-sheet";
-import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
-import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import { StopNotes } from "@/components/settings/move/stop-notes";
 import { RetrospectiveSession } from "@/components/settings/move/retrospective-session";
 import { statusPlanesSupported } from "@/components/settings/move/status-planes-supported";
@@ -17,34 +15,25 @@ import { useRetrospectiveSheetStore } from "@/stores/settings/retrospective-shee
 import type { RetrospectiveSheetTarget } from "@/stores/settings/retrospective-sheet-store";
 
 /**
- * The environment sheets, mounted once for the whole app rather than inside
- * Settings: the retrospective sheet has to open by itself on the first launch
- * after the update, whatever the window shows, and the move sheet is opened
- * from outside Settings too (the Start toast's move invitation, the
- * retrospective sheet's `Move to Personal`). The sign-ins a Stop whose answer
- * was lost could not keep are said from here too.
+ * Mount once outside Settings for launch-time review, move invitations and
+ * sign-in notices after a lost Stop response.
  */
 export function EnvironmentSheetsHost(): ReactNode {
   return (
     <>
       <RetrospectiveShowOnce />
       <RetrospectiveSheetFromStore />
-      <OnePlanMoveDialog />
       <MoveSheet />
-      <MoveProgressDialog />
       <StopNotes />
     </>
   );
 }
 
 /**
- * Shown once on a computer whose settings an earlier version uploaded
- * (design, first run and the move › The retrospective sheet): this computer
- * has a plane `shared_unrecorded` and its `environment.review@1.1` record
- * says the sheet was never shown. The sheet records `shown` when it renders,
- * so the next launch finds `shownAt` and opens nothing. Decided once per
- * computer per window; a host below `environment.status@1.1` has no planes
- * and is never asked.
+ * Decide once per computer per window. With environment.status@1.1+
+ * planes, prompt for a shared_unrecorded plane if the review response
+ * has the record fields and shownAt is null. An open sheet requests
+ * `shown` once its inventory is ready so later launches can skip it.
  */
 function RetrospectiveShowOnce(): ReactNode {
   const computer = useThisComputer();

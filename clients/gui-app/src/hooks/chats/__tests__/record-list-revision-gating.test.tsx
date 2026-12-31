@@ -337,9 +337,7 @@ function wrapperFor(
  * store, exactly as a mid-life session rebuild (self-heal, clone-not-migrate)
  * re-points a mounted tab without unmounting its consumers. The box may also
  * hold no session at all (`null`), as for a tab that renders before its epic
- * session exists. Two cases need this: R7 (one store to another) and the
- * late-session case at the end of R11 (no store to a store). Every other case
- * mounts once and never swaps.
+ * session exists.
  */
 function wrapperForHandleBox(
   queryClient: QueryClient,
@@ -834,7 +832,6 @@ describe("R2 - an unchanged answer's patches move only the rows they name", () =
     expect(
       fixture.handle.store.getState().chats.byId["chat-b"]?.updatedAt,
     ).toBe(66);
-    // Retracts nothing: every id from the original snapshots is still present.
     expect(
       Object.keys(fixture.handle.store.getState().chats.byId).sort(),
     ).toEqual(["chat-a", "chat-b", "chat-c"]);
@@ -994,8 +991,6 @@ describe("R3 - a new touchRevision is what the next dispatch carries", () => {
     await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(3);
     });
-    // The THIRD dispatch must carry the stamp the SECOND answer just gave,
-    // not the one the first snapshot gave.
     expect(chatCalls(fixture.messenger)[2]?.knownRevision).toEqual(chatStampV2);
 
     view.unmount();
@@ -1490,11 +1485,8 @@ describe("R8 - an answer the store did not take whole does not license `unchange
 /**
  * `useRecordListStreamStamp` keeps a held stamp current from the PUSH
  * channel (`publishRecordListDeltaStamp`), so an ordinary change stops costing
- * a snapshot. Reuses the existing harness verbatim: the same fixture, the same real
- * hooks, the same `chatCalls` dispatch log - the only new
- * ingredient is publishing directly onto the per-epic channel the mount would
- * otherwise announce on, since this file has no `ChatRecordsStreamMount`
- * mounted.
+ * a snapshot. These cases publish directly on the per-epic channel
+ * because the harness has no ChatRecordsStreamMount.
  *
  * Downstream of R8, and the pairing is the point: R8 decides when a stamp may
  * be HELD at all, and this one advances a held stamp without a read.
@@ -2739,6 +2731,43 @@ describe("publication targets follow the real chat-record revision", () => {
     });
     expect(store.getState().chatRecordRefs.byKey).toEqual({});
     expect(view.result.current).toBeNull();
+  });
+
+  it("says who started a team's chat the pool lists as another's", async () => {
+    const pool = poolHostDirectoryEntry("wss://pool.example.test");
+    if (pool === null) throw new Error("expected the pool requester");
+    fixture.handle.dispose();
+    fixture = createFixture(false, pool);
+    handleHostIds.set(fixture.handle, pool.hostId);
+    const starters = { mine: VIEWER_ID, theirs: "teammate", nobody: "system" };
+    fixture.chatHandler.impl = () => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: null,
+      chats: Object.entries(starters).map(([chatId, starterUserId]) => ({
+        ...chatRow({ chatId, ownerUserId: "env_team" }),
+        origin: "foreign" as const,
+        visibility: "task" as const,
+        starterUserId,
+      })),
+    });
+    const view = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+      wrapper: fixture.Wrapper,
+    });
+    await vi.waitFor(() => {
+      expect(view.result.current).toHaveLength(3);
+    });
+
+    expect(
+      view.result.current?.map((row) => [
+        row.identity.chatId,
+        row.creatorUserId,
+      ]),
+    ).toEqual([
+      ["mine", VIEWER_ID],
+      ["theirs", "teammate"],
+      ["nobody", undefined],
+    ]);
   });
 
   it("asks for a snapshot, and gets the chat refs back, when the viewer changes and changes back within the stale time with the first viewer's cached answer still held", async () => {

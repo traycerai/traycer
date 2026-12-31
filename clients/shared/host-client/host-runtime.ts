@@ -25,12 +25,8 @@ import { HostRequestCoordinator } from "./host-request-coordinator";
 import type { RpcSchedulingPolicy } from "./rpc-scheduling-policy";
 
 /**
- * Minimal host-directory surface the shared runtime depends on.
- *
- * The concrete `HostDirectoryService` lives in `gui-app`; it composes the
- * runner-host's local-host snapshot with the stubbed remote fetcher (see
- * `remote-fetcher.ts`) and owns selection state. Shared code only needs the
- * read/observe subset below.
+ * The selection authority chooses the serving peer. This directory resolves
+ * host IDs, including pinned destinations.
  */
 export interface IHostDirectoryService {
   list(): Promise<readonly HostDirectoryEntry[]>;
@@ -65,33 +61,18 @@ export interface HostRuntimeOptions<Registry extends VersionedRpcRegistry> {
    */
   readonly singleAttemptMessenger: IHostMessenger<Registry> | null;
   /**
-   * Client `RequestContextProvider` boundary. The runtime threads
-   * `provider.current()` into `HostClient` on `start()` and rebinds on
-   * every `provider.onChange(...)` emission (sign-in, sign-out, cross-user
-   * transition). Same-user credential rotation does NOT emit through the
-   * provider - the lease is mutated in place - so the host-scoped cache
-   * survives token refreshes intact.
-   *
-   * The runtime also takes `onSessionVerified`, which is neither of those: it
-   * is the post-commit edge for a session the servers have just confirmed, and
-   * it is what refreshes the directory when a promotion rotates in place (so
-   * `onChange` is silent) or when `onChange` fires one commit too early to be
-   * allowed to read the registry.
+   * Apply the current context on start and rebind on identity changes.
+   * Same-user rotation updates the lease in place, preserving the host
+   * cache. Refresh the directory on session verification too because a
+   * context change can be silent or precede the committed verdict.
    */
   readonly requestContextProvider: RequestContextProvider;
   readonly directory: IHostDirectoryService;
   readonly invalidator: IHostQueryInvalidator;
   readonly schedulingPolicy: RpcSchedulingPolicy<Registry>;
   /**
-   * The window's connection-registry wiring (connection-registry §1), or
-   * `null` for a shell that runs without one (the standalone/test path).
-   *
-   * REQUIRED rather than optional on purpose. The registry carries the
-   * per-host "row changed" signal that replaces the active slot's change
-   * event, so a shell that forgets to wire it produces windows whose pinned
-   * consumers never re-read when a host's row lands - a silent staleness
-   * bug, not a crash. A required field turns "did you wire it" into a
-   * compile error at every shell, which is the only census that cannot rot.
+   * Require an explicit registry or null for standalone shells. Missing
+   * row-change signals would silently leave pinned consumers stale.
    */
   readonly connectionRegistry: HostConnectionRegistrySource | null;
   /**
@@ -134,22 +115,9 @@ function keyOf(userId: string, hostId: string): string {
 }
 
 /**
- * Shared orchestrator consumed by desktop, mobile, and browser-preview shells.
- *
- * `HostRuntime`:
- * 1. Builds a `HostClient<Registry>` around the messenger the shell built
- *    (shells pick their transport: `WsRpcClient` on desktop/mobile,
- *    `MockHostMessenger` under dev/preview).
- * 2. On `start()`, applies the current `RequestContext` and current host
- *    selection, then subscribes to context, selection, and local-host
- *    transitions. Each signal maps to a `HostClient` call so the
- *    TanStack query cache invalidates coherently on every identity change.
- * 3. Releases all subscriptions on `dispose()`.
- *
- * The runtime does not own transport construction: it receives the messenger
- * from its caller. That keeps the shared module free of `globalThis.fetch`
- * coupling and lets tests drive the full lifecycle with an in-memory
- * `MockHostMessenger`.
+ * Each shell supplies its messenger so the runtime needs no global fetch
+ * and tests can use an in-memory transport. Keep the client and query cache
+ * in sync with identity changes from start until disposal.
  */
 export class HostRuntime<Registry extends VersionedRpcRegistry> {
   readonly hostClient: HostClient<Registry>;
@@ -232,13 +200,8 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
     }
     this.started = true;
 
-    // BEFORE anything else reads it, so a consumer that subscribes during the
-    // opening commit sees the registry already answering off the live
-    // directory rather than the empty answers an uninstalled source gives.
-    // This used to be sequenced "before the first bind"; there is no bind, and
-    // the registry is now the ONLY thing that tells a pinned consumer its row
-    // arrived, which makes the ordering more load-bearing than it was, not
-    // less.
+    // Install first so pinned consumers subscribing during the opening
+    // commit read live directory rows instead of an empty registry.
     if (this.connectionRegistry !== null) {
       installHostConnectionRegistrySource(this.connectionRegistry);
     }
@@ -249,30 +212,17 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
       (ctx, era) => {
         this.latestRenewal.clear();
         this.hostClient.setRequestContext(ctx);
-        // The era comes FROM the emission and is passed through untouched -
-        // not rebuilt here out of `ctx` plus a generation read, and not left
-        // for the directory to read off its own accessors. Those accessors
-        // answer for a transition that may not have finished landing: this is
-        // the one refresh whose entire job is to load the INCOMING account,
-        // and every previous attempt to key it ambiently picked up one field
-        // from after the switch and another from before it.
-        // On sign-out the era's identity is `null`, which is exactly right:
-        // `null` IS the incoming identity, and stamping it is what lets the
-        // signed-out clear commit instead of being discarded as stale.
+        // Pass the incoming era unchanged. During a switch, ambient reads
+        // can mix accounts. On sign-out, the incoming null identity lets
+        // the directory commit the clear.
         void this.directory.refreshForEra(era);
       },
     );
 
-    // Same-user token refresh rotates the lease in place (silent on `onChange`);
-    // forward it so stream transports can push the fresh credential onto open
-    // connections without a reconnect.
-    // The verdict counterpart of the rotation forward below. It is a SEPARATE
-    // subscription rather than extra work inside that one because the two
-    // events do not coincide: a demotion rotates and withdraws together, but a
-    // promotion can assert a verdict on a bearer that did not move, and every
-    // ordinary refresh rotates with the verdict untouched. Folding them would
-    // make each refresh push a redundant verdict frame and still miss the
-    // rotation-free changes.
+    // Forward changed bearers to open streams without reconnecting.
+    // Keep verdicts separate. Promotion can leave the bearer unchanged,
+    // ordinary refresh can leave the verdict unchanged, and demotion can
+    // change both.
     this.cloudVerdictUnsubscribe =
       this.requestContextProvider.onCloudVerdictChanged(() => {
         this.hostClient.notifyCloudVerdictChanged();
@@ -305,22 +255,10 @@ export class HostRuntime<Registry extends VersionedRpcRegistry> {
         }
       });
 
-    // A session that has just been CONFIRMED by the account's servers, with the
-    // verdict already committed everywhere it is readable. Two shapes reach
-    // here and both need this, which is why it is not filtered further:
-    //
-    //  - `unverified` -> verified for the same user. The lease rotates in
-    //    place, so `onChange` above is silent by contract and nothing else
-    //    would ever refresh the directory.
-    //  - signed-out -> signed-in. `onChange` DOES fire, but it fires from
-    //    inside the context transition, one commit before the verdict lands -
-    //    so that refresh asks the fetcher for a credential it is told this
-    //    session may not spend yet, and comes back empty.
-    //
-    // In both cases the previous read is worthless rather than merely stale, so
-    // the in-flight slot is DROPPED before re-asking: `refreshForEra` coalesces
-    // on the era, this era is the same era, and joining is how the second
-    // attempt would inherit the first one's empty answer.
+    // Refresh after the verified verdict commits. Same-user promotion
+    // can skip onChange and sign-in can fire it before cloud access is
+    // allowed. Invalidate first or coalescing on the same era can reuse
+    // the empty pre-verification response.
     this.sessionVerifiedUnsubscribe =
       this.requestContextProvider.onSessionVerified((era) => {
         this.directory.invalidateInFlightRefresh();

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -9,6 +10,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
 import type { WorktreeHostEntryV14 } from "@traycer/protocol/host/index";
+import type { SweepWorktreesResult } from "@/hooks/epic/use-epic-sweep-worktrees-mutation";
 import { formatUnknownHolderConsequence } from "@/lib/worktree/teardown-holder-copy";
 import { useSweepSessionStore } from "@/stores/epics/sweep-session-store";
 
@@ -75,8 +77,6 @@ const testState = vi.hoisted(() => {
       worktrees: [] as SweepKickoff["worktrees"],
     },
     removed: [] as string[],
-    // Structured since the cleanup runner started keeping the host's reason for
-    // the toast. The dialog's own row state is still per-path.
     failed: [] as Array<{ worktreePath: string; reason: string }>,
     uncertain: [] as string[],
     rows: [] as TestRow[],
@@ -85,15 +85,18 @@ const testState = vi.hoisted(() => {
     taskTitles: new Map<string, string>(),
     sweepingPaths: new Set<string>(),
     deferOutcome: false,
-    deferredOutcome: null as ((result: unknown) => void) | null,
+    deferredOutcome: null as PromiseWithResolvers<SweepWorktreesResult> | null,
     refresh: vi.fn(() => Promise.resolve(testState.rows)),
   };
 });
 
 vi.mock("@/hooks/epic/use-epic-sweep-worktree-candidates-query", () => ({
-  useEpicSweepWorktreeCandidatesForClient: () => ({
+  useEpicSweepWorktreeCandidatesForClient: (
+    _client: unknown,
+    epicIds: readonly string[] | null,
+  ) => ({
     hostId: testState.hostId,
-    rows: testState.rows,
+    rows: epicIds === null ? [] : testState.rows,
     isPending: false,
     isError: false,
     checkedAt: Date.now(),
@@ -106,17 +109,15 @@ vi.mock("@/hooks/epic/use-epic-sweep-worktree-candidates-query", () => ({
 vi.mock("@/hooks/epic/use-epic-sweep-worktrees-mutation", () => ({
   useEpicSweepWorktrees: () => ({
     isPending: testState.sweepingPaths.size > 0,
-    mutate: (
-      variables: unknown,
-      options: { onSuccess?: (result: unknown) => void } | undefined,
-    ) => {
+    mutateAsync: (variables: unknown) => {
       testState.lastVariables = testState.parseSweepVariables(variables);
       testState.mutate(variables);
       if (testState.deferOutcome) {
-        testState.deferredOutcome = options?.onSuccess ?? null;
-        return;
+        testState.deferredOutcome =
+          Promise.withResolvers<SweepWorktreesResult>();
+        return testState.deferredOutcome.promise;
       }
-      options?.onSuccess?.({
+      return Promise.resolve({
         hostId: "host-1",
         removed: testState.removed,
         failed: testState.failed,
@@ -226,6 +227,51 @@ describe("SweepWorktreesDialog ergonomics", () => {
       expect(testState.mutate).toHaveBeenCalledTimes(1);
     });
     expect(testState.lastVariables.worktrees[0]?.stopOwners).toBe(false);
+  });
+
+  it("keeps an unchecked idle worktree unchecked across a closed interval", () => {
+    testState.rows = [
+      {
+        entry: worktreeEntry({
+          worktreePath: "/wt/idle",
+          branch: "feat-idle",
+          inUse: false,
+        }),
+        tier: "merged",
+        defaultChecked: true,
+        disabled: false,
+        note: null,
+        holders: [],
+        holdersStatus: "none",
+      },
+    ];
+    const onOpenChange = vi.fn();
+    const renderFor = (epicIds: string[] | null) => (
+      <SweepWorktreesDialog
+        epicIds={epicIds}
+        hostClient={null}
+        hostChoice={null}
+        fleetPending={false}
+        taskTitle="Task"
+        onOpenChange={onOpenChange}
+      />
+    );
+    const view = render(renderFor(["epic-1"]));
+    const checkbox = screen.getByRole("checkbox", {
+      name: "Sweep worktree feat-idle",
+    });
+    expect(checkbox.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(checkbox);
+    expect(checkbox.getAttribute("aria-checked")).toBe("false");
+
+    view.rerender(renderFor(null));
+    view.rerender(renderFor(["epic-1"]));
+
+    expect(
+      screen
+        .getByRole("checkbox", { name: "Sweep worktree feat-idle" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
   });
 
   it("closes at kickoff so a safe sweep runs in the background", async () => {
@@ -1779,7 +1825,8 @@ describe("SweepWorktreesDialog ergonomics", () => {
     await waitFor(() => {
       expect(onOpenChange).toHaveBeenCalledWith(false);
     });
-    expect(testState.deferredOutcome).not.toBeNull();
+    const outcome = testState.deferredOutcome;
+    if (outcome === null) throw new Error("Expected the sweep to start");
 
     view.rerender(
       <SweepWorktreesDialog
@@ -1803,13 +1850,15 @@ describe("SweepWorktreesDialog ergonomics", () => {
       />,
     );
 
-    testState.deferredOutcome?.({
-      hostId: "host-a",
-      removed: [],
-      failed: [{ worktreePath: path, reason: "Removing it failed." }],
-      uncertain: [],
+    await act(async () => {
+      outcome.resolve({
+        hostId: "host-a",
+        removed: [],
+        failed: [{ worktreePath: path, reason: "Removing it failed." }],
+        uncertain: [],
+      });
+      await outcome.promise;
     });
-
     const onB = screen.getByRole("checkbox", {
       name: "Sweep worktree feat-wt",
     });

@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import { describe, expect, it, vi } from "vitest";
 import { chatActiveTurnSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  subscribeChatTurnCompletions,
   advanceTurnNotify,
   seedTurnNotifyState,
   toChatTurnPhase,
@@ -94,6 +97,28 @@ describe("toChatTurnPhase", () => {
     userMessageId: "msg-1",
     startedAt: 0,
     updatedAt: 0,
+  });
+
+  it("reports the running harness when the completed turn leaves the session", ({
+    onTestFinished,
+  }) => {
+    const { store } = holdChatSession({
+      epicId: "epic",
+      chatId: "chat",
+      connectionStatus: "open",
+      pendingApprovals: [],
+    });
+    const completed = vi.fn();
+    const unsubscribe = subscribeChatTurnCompletions(completed);
+    onTestFinished(() => {
+      unsubscribe();
+      disposeAllChatSessions();
+    });
+    store.setState({ runStatus: "running", activeTurn });
+    store.setState({ runStatus: "idle", activeTurn: null });
+    expect(completed).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: "chat", harnessId: "claude" }),
+    );
   });
 
   it("projects a running turn", () => {

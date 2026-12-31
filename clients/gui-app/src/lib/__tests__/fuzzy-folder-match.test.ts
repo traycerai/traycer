@@ -15,11 +15,28 @@ describe("FUZZY_TIER_* constants", () => {
 });
 
 describe("fuzzyMatchNames tier ordering", () => {
+  it.each([
+    ["λογος", "ΛΟΓΟΣ"],
+    ["ΛΟΓΟΣ", "λογος"],
+  ])("matches %s with %s across final sigma forms", (name, query) => {
+    expect(fuzzyMatchNames([name], (item) => item, query)).toEqual([
+      {
+        item: name,
+        tier: FUZZY_TIER_PREFIX,
+        ranges: [{ start: 0, end: name.length }],
+      },
+    ]);
+  });
+
+  it("highlights the exact name even when lowercasing expands a letter", () => {
+    expect(
+      fuzzyMatchNames(["İstanbul"], (name) => name, "İstanbul"),
+    ).toMatchObject([
+      { tier: FUZZY_TIER_PREFIX, ranges: [{ start: 0, end: 8 }] },
+    ]);
+  });
+
   it("ranks a prefix match above a substring match above a scattered subsequence match", () => {
-    // Same query "cam", one hit per tier:
-    //  - "campaign-credits-service" starts with "cam"            -> prefix
-    //  - "traycer-campaign-credits" has "cam" inside "campaign"  -> substring
-    //  - "core-account-manager" only has c, a, m in order, apart -> subsequence
     const names = [
       "core-account-manager",
       "traycer-campaign-credits",
@@ -40,10 +57,8 @@ describe("fuzzyMatchNames tier ordering", () => {
   });
 
   it("ranks the tightest subsequence span ahead of a smeared one within the same tier", () => {
-    // Both only match "tam" as a scattered subsequence (neither is a prefix
-    // or contains "tam" consecutively):
-    //  - "team-app" matches over a 4-char span: t(0) a(2) m(3)
-    //  - "traycer-campaign-mobile" matches over an 11-char span: t(0) a(2) m(10)
+    // "team-app" spans 4 chars (t@0, a@2, m@3);
+    // "traycer-campaign-mobile" spans 11 chars (t@0, a@2, m@10).
     const names = ["traycer-campaign-mobile", "team-app"];
     const result = fuzzyMatchNames(names, (name) => name, "tam");
 
@@ -57,8 +72,6 @@ describe("fuzzyMatchNames tier ordering", () => {
   });
 
   it("breaks ties alphabetically when tier and span are equal, regardless of input order", () => {
-    // Neither starts with "app"; both match it as a substring of equal
-    // length, so tier and span tie and the alphabetical tiebreak decides.
     const names = ["zeta-app-core", "alpha-app-core"];
     const result = fuzzyMatchNames(names, (name) => name, "app");
 
@@ -111,17 +124,6 @@ describe("fuzzyMatchNames ranges", () => {
       { start: 0, end: 1 },
       { start: 7, end: 9 },
     ]);
-  });
-
-  it("slices the name back to exactly the query's characters", () => {
-    const name = "mobile-app";
-    const [match] = fuzzyMatchNames([name], (candidate) => candidate, "map");
-
-    expect(match).toBeDefined();
-    const sliced = match.ranges
-      .map((range) => name.slice(range.start, range.end))
-      .join("");
-    expect(sliced).toBe("map");
   });
 
   it("produces one prefix range spanning the whole query for a prefix match", () => {

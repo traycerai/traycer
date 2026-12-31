@@ -1,10 +1,6 @@
 /**
- * Plain-data mirror of `LocalHostSnapshot` from
- * `@traycer-clients/shared/platform/runner-host`. The Electron bridge must not
- * import the shared module directly (Electron main/preload are CommonJS and
- * live outside the shared package's module resolution) - we duplicate the
- * shape here so `contextBridge` serializes a plain object while the renderer
- * consumes the fully typed shared interface.
+ * Mirror the shared runner-host `LocalHostSnapshot` as plain data for
+ * serialization through Electron's `contextBridge`.
  */
 import type { LiveHostAvailability } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
@@ -31,9 +27,7 @@ export interface DesktopLocalHostSnapshot {
  *
  * There is no `"unavailable"` member: absence of a host is carried by the
  * snapshot being `null`. `busy` exists so that a live-but-unresponsive host is
- * no longer indistinguishable from that null - before this field the ONLY
- * signal the desktop could send the renderer was "snapshot or nothing", which
- * is why a single timed-out loopback probe read as a dead machine.
+ * distinguishable from an absent one even when a probe times out.
  */
 export interface DesktopPublishedHostSnapshot extends DesktopLocalHostSnapshot {
   readonly availability: LiveHostAvailability;
@@ -75,24 +69,19 @@ export type { HostListFetchResult } from "@traycer-clients/shared/host-client/re
  * without issuing a duplicate `refreshHostFleet` and reject it as soon as a
  * newer fleet adoption publishes.
  */
-export type DesktopHostListFetchResult =
+export type DesktopHostListFetchResult = { readonly joined?: true } & (
   | {
       readonly kind: "ok";
       readonly response: HostListResponse;
       readonly adoptedInFleetRevision?: number;
     }
   | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
-  | { readonly kind: "network-error" };
+  | { readonly kind: "network-error" }
+);
 
 /**
- * One registry read, fanned out to every window (redesign P4.1/F22, §1b).
- *
- * Main owns the poll cadence, so N windows produce ONE `GET /api/v3/hosts`
- * instead of one per window. These are the same rows the renderer used to
- * fetch for itself - the transport moved, the trust level did not: the
- * selection authority still derives leases from transport evidence and never
- * from these bytes (invariant 5), and the authority's own fleet port still
- * projects ids only.
+ * Main shares a registry poll across windows. The fleet port projects host IDs,
+ * kind, team ownership and route. Leases still require transport evidence.
  *
  * `identityKey` is the signed-in user id captured when the FETCH STARTED, and
  * it is the whole fence. A renderer compares it against its own auth context

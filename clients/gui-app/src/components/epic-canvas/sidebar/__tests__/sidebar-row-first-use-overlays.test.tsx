@@ -3,9 +3,8 @@ import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-an
  * First-use overlay mounting for desktop sidebar artifact rows.
  *
  * Overlay roots must stay unmounted on a never-touched row, and the FIRST
- * gesture that needs one must still open it on that same event. The
- * context-menu cases are the coordinator's stop condition: if the first
- * `contextmenu` cannot open the menu at the pointer, C is dropped.
+ * gesture that needs one must still open it on that same event. The first
+ * context menu must open at the pointer.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -591,14 +590,17 @@ describe("sidebar row first-use overlays", () => {
 
   it("applies two New spec menu presses while the first answer is pending", async () => {
     const user = userEvent.setup();
-    const first = Promise.withResolvers<{ artifactId: string }>();
+    const first = Promise.withResolvers<{
+      artifactId: string;
+      committedSeq: null;
+    }>();
     let count = 0;
     const host = createKeyedLostAnswerHost("local", (keyed) => ({
       "epic.createArtifact": keyed("epic.createArtifact", () => {
         count++;
         return count === 1
           ? first.promise
-          : Promise.resolve({ artifactId: "second" });
+          : Promise.resolve({ artifactId: "second", committedSeq: null });
       }),
     }));
     const press = async () => {
@@ -632,10 +634,10 @@ describe("sidebar row first-use overlays", () => {
       await waitFor(() => expect(count).toBe(1));
       one.unmount();
       await press();
-      first.resolve({ artifactId: "first" });
+      first.resolve({ artifactId: "first", committedSeq: null });
       await waitFor(() => expect(count).toBe(2));
     } finally {
-      first.resolve({ artifactId: "first" });
+      first.resolve({ artifactId: "first", committedSeq: null });
       host.dispose();
     }
   });

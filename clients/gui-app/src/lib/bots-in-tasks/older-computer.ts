@@ -1,9 +1,16 @@
 import { useMemo, useSyncExternalStore } from "react";
+import { isHostVersionBelow } from "@traycer/protocol/host/minimum-host-version";
+import { isStrictlyNewerHostVersion } from "@traycer/protocol/host/version-order";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   readHostDirectoryEntry,
   subscribeAnyHostRowChanged,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  cloudChatListQueryKey,
+  cloudChatViewerIdSnapshot,
+  type CachedCloudChatList,
+} from "@/lib/chats/cloud-chat-list-cache";
 import {
   hostLabelAtSentenceStart,
   hostNameFromLabel,
@@ -13,6 +20,8 @@ import {
   hostNeedsUpdateToStart,
   hostRunsOlderTraycer,
 } from "@/lib/host/older-host";
+import { hostAppVersionFromDirectoryEntry } from "@/lib/host/version-skew-copy";
+import { queryClient } from "@/lib/query-client";
 import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -51,10 +60,7 @@ export function useOlderTraycerHostIds(
   );
 }
 
-/**
- * What a task whose own computer runs an older Traycer says, at its top and
- * when a chat would be started there: nothing can be typed into it from here.
- */
+/** Shown at the task top and when starting a chat on its older computer. */
 export const OLDER_TASK_COMPUTER_NOTICE =
   "This task's computer runs an older Traycer. Update Traycer there to work in this task from here.";
 
@@ -82,9 +88,65 @@ export function olderComputerCreateRefusal(
 }
 
 function createNoticeNaming(hostId: string): string {
+  return olderComputerCreateNotice(computerNameAtSentenceStart(hostId));
+}
+
+function computerNameAtSentenceStart(hostId: string): string {
   const label = readHostDirectoryEntry(hostId)?.label ?? null;
-  return olderComputerCreateNotice(
-    hostLabelAtSentenceStart(hostNameFromLabel(label, hostId)),
+  return hostLabelAtSentenceStart(hostNameFromLabel(label, hostId));
+}
+
+/**
+ * The first host release that lists a team's chat as every member's, and the
+ * staging build that first did. Before them a host listed it as its starter's.
+ */
+const TEAM_CHATS_LISTED_VERSION = "2.0.1";
+const TEAM_CHATS_LISTED_STAGING_BUILD = "2.0.1-staging.713";
+
+/**
+ * Why the task's list lacks the team's chat `chatId` or its bot for good, or
+ * `null` when it may only be late: the computer that serves the task says the
+ * chat is not the person's and runs a Traycer from before a team's bot was
+ * every member's. A newer one can say so too, such as before it has read the
+ * person's teams, and an update would not change that.
+ */
+export function olderComputerHidesTeamChat(
+  taskId: string,
+  chatId: string,
+): string | null {
+  const hostId = getEpicSessionHostId(taskId);
+  if (hostId === null || !predatesSharedTeamChats(hostId)) return null;
+  const rows =
+    queryClient.getQueryData<CachedCloudChatList>(
+      cloudChatListQueryKey({
+        hostId,
+        viewerUserId: cloudChatViewerIdSnapshot(),
+        taskId,
+      }),
+    )?.chats ?? [];
+  const teamRow = (id: string) =>
+    rows.find(
+      ({ identity }) =>
+        identity.chatId === id && identity.ownerUserId.startsWith("env_"),
+    );
+  const chat = teamRow(chatId);
+  const bot = chat?.threadOf === undefined ? chat : teamRow(chat.threadOf);
+  if (chat?.isOwnedByViewer !== false && bot?.isOwnedByViewer !== false)
+    return null;
+  return `${computerNameAtSentenceStart(hostId)} runs an older Traycer. Update it in Settings → Hosts to start a thread on this bot.`;
+}
+
+function predatesSharedTeamChats(hostId: string): boolean {
+  const version = hostAppVersionFromDirectoryEntry(
+    readHostDirectoryEntry(hostId),
+  );
+  if (version === null) return false;
+  // A release candidate sorts below the staging builds of its own line, so
+  // only a staging build is placed among them.
+  return (
+    isHostVersionBelow(version, TEAM_CHATS_LISTED_VERSION) ||
+    (version.startsWith(`${TEAM_CHATS_LISTED_VERSION}-staging.`) &&
+      isStrictlyNewerHostVersion(TEAM_CHATS_LISTED_STAGING_BUILD, version))
   );
 }
 
@@ -147,10 +209,7 @@ export function refuseChatOnOlderComputer(
   if (refusal !== null) throw new OlderComputerError(refusal);
 }
 
-/**
- * What a chat on such a host says in place of its message box, naming it by
- * its kind ("This bot is on…").
- */
+/** Replaces the message box here when the chat's host runs older Traycer. */
 export function olderComputerNotice(
   computerName: string | null,
   chatKind: ChatTitleKind,

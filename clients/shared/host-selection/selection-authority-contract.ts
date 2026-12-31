@@ -1,6 +1,5 @@
 /**
- * Selection-authority contract (host-lifecycle redesign, D16). Revision 9,
- * after the P1.0 design review rounds 1-8.
+ * Selection authority contract.
  *
  * One per-app authority owns host selection: it aggregates connection evidence
  * reported by every window, runs the automatic routing and failover
@@ -339,9 +338,9 @@ export interface SelectionIncompatibility {
  *   orders verdicts per host by its own observation order of those sessions;
  *   a verdict probed on the host's latest session supersedes all earlier
  *   ones, whatever the version strings say.
- * - A verdict with `probedOnSessionId: null` (no live session context) is
- *   weakest: superseded by any session-anchored verdict, and only ever
- *   replaces another null-anchored one (latest received wins).
+ * - A null anchor can report incompatibility over an anchored success,
+ *   but cannot clear an anchored incompatibility. Between two null
+ *   anchors the latest verdict wins.
  * - Compat evidence for a host is CLEARED on fleet removal.
  *
  * `hostVersion` is descriptive (display + the incompatibility detail),
@@ -681,11 +680,8 @@ export type HostLeaseSnapshot =
     };
 
 /**
- * VALUE equality over the complete {@link HostLeaseSnapshot} shape - exhaustive
- * by construction: `hostId` and `status` are compared directly, and `dead` is
- * walked to the bottom of its union, including
- * {@link SelectionIncompatibility}'s three fields. No field escapes it, so
- * "equal here" and "the same verdict" are the same statement.
+ * Compare the full {@link HostLeaseSnapshot} by value, including the client
+ * compatibility requirement.
  *
  * ⚠ IT HAS TWO READERS AND THEY MUST NOT DIVERGE - which is why it lives here,
  * beside the type, rather than in either of them:
@@ -735,23 +731,8 @@ export function leaseEquals(
  * per-method blocking reason. So without this, two materially different
  * verdicts compare equal and the newer one is never delivered.
  *
- * Two reachable ways that bites, both ending in a blocking dialog showing the
- * WRONG remedy:
- *
- *  - A host raises its floor (epoch 2 -> 3) and its minimum-known build moves
- *    with it. Same code, both versions null - so every window keeps telling
- *    the user to install the build that satisfied the OLD floor.
- *  - A requirement that failed to parse dropped to `null`
- *    (`parseClientCompatibility` is deliberately lossy rather than fatal), and
- *    a later well-formed one arrives. Same code again, so the UI never leaves
- *    the generic `update-host` variant for `update-client` - and "Update host"
- *    cannot fix an outdated client.
- *
- *  - Failover moves the window from a rejecting STABLE host to a rejecting RC
- *    one at the same floor. Every other member matches; only
- *    `hostReleaseChannel` moved - and that member is exactly what decides
- *    whether the recovery surface may offer an RC opt-in at all, so dropping
- *    the event leaves the dialog offering the wrong route.
+ * A higher floor, a newly parsed requirement or a different release
+ * channel can change the recommended update or whether to offer RC opt-in.
  *
  * Compared MEMBER BY MEMBER rather than by identity: these objects cross an
  * IPC boundary and are re-parsed per delivery, so reference equality is always
@@ -1592,14 +1573,8 @@ export interface LocalHostOutageSignal {
  *
  * `reporterId` identifies the reporting window and is supplied by the
  * BINDING (IPC sender / constant in-process id), never by the renderer.
- * `attachSeq` is ENGINE-ISSUED via {@link allocateAttachSeq} (module
- * header rules 1 and 4): allocation advances the reporter's supersession
- * fence, so an attach is accepted only when its seq equals the LATEST
- * ISSUED seq and that seq is unconsumed; anything else returns
- * `superseded`. Acceptance and version-mismatch both consume the seq.
- * An accepted attach atomically retires the previous attachment and
- * installs `liveSessions` as the reporter's session inventory (rule 5); a
- * version-mismatch retires without installing (rule 6).
+ * See module rules 1 and 4–6 for `attachSeq` issuance, consumption,
+ * retirement and atomic session inventory replacement.
  * `ingestEvidence` drops reports when `incarnationId` is not the
  * reporter's current one. `reporterDetached` is the binding's obligation on
  * hard teardown (webContents destroyed, render-process-gone); soft

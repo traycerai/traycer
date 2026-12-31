@@ -255,12 +255,6 @@ const EMPTY_GUI_MODEL_REQUESTS: ReadonlyArray<{
 /**
  * WHICH SURFACES MAY USE THE DEFAULT-HOST WRAPPERS BELOW.
  *
- * This rule used to live on a `useDefaultHostClient()` hook here. That hook was
- * deleted: once `HostRuntimeBinding` carries its own `hostId`, it resolved
- * exactly what `useDefaultHostClient()` resolves, and a wrapper that adds nothing
- * is one more place for this to drift. The rule is not about the hook, so it
- * outlives it.
- *
  * App-wide surfaces (the app-load prefetcher, Settings, and the command palette
  * WHEN NO COMPOSER IS FOCUSED) read the catalog through the wrappers below. A
  * COMPOSER never does: every composer surface has a target host - the tab's
@@ -278,11 +272,8 @@ const EMPTY_GUI_MODEL_REQUESTS: ReadonlyArray<{
  * SCOPED one.
  */
 function useDefaultHostClient(): HostClient<HostRpcRegistry> | null {
-  // MODULE-PRIVATE, and no longer exported. It used to be, and as an export it
-  // was a second name for `useHostClient()` that could drift from it - which is
-  // what the deleted version had done. What survives is the null-tolerance the
-  // three wrappers below need (`null` DISABLES their query) and the rule above.
-  //
+  // Allow a null client without a runtime binding. A query that requires a
+  // computer can still run to report that refusal.
   // The binding is read HERE rather than inside a shared hook. Roughly forty
   // suites inject a binding by overriding `useHostBinding` on `@/lib/host`, and
   // a hook that read the binding through its own module import would bypass
@@ -650,14 +641,15 @@ export function useGuiHarnessCatalogForClientLine(
   // them.
   const attached = activity.subscribed;
 
+  const catalogHarnesses = harnessesQuery.data?.harnesses;
   const harnessIds = useMemo(() => {
     if (!attached) return EMPTY_GUI_HARNESS_IDS;
     return (
-      harnessesQuery.data?.harnesses.flatMap((harness) =>
+      catalogHarnesses?.flatMap((harness) =>
         harness.available ? [harness.id] : [],
       ) ?? EMPTY_GUI_HARNESS_IDS
     );
-  }, [attached, harnessesQuery.data?.harnesses]);
+  }, [attached, catalogHarnesses]);
 
   const requests = useMemo(() => {
     if (harnessIds.length === 0) return EMPTY_GUI_MODEL_REQUESTS;
@@ -703,7 +695,7 @@ export function useGuiHarnessCatalogForClientLine(
   const pendingRequests = useMemo(
     () =>
       attached
-        ? (harnessesQuery.data?.harnesses.flatMap((harness) =>
+        ? (catalogHarnesses?.flatMap((harness) =>
             harness.enabled &&
             harness.availabilityPending &&
             harness.lastSettledAvailable !== false &&
@@ -727,7 +719,7 @@ export function useGuiHarnessCatalogForClientLine(
         : EMPTY_GUI_MODEL_REQUESTS,
     [
       attached,
-      harnessesQuery.data?.harnesses,
+      catalogHarnesses,
       workingDirectory,
       opencodeLine,
       activity.modelProfile,

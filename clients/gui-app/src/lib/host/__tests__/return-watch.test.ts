@@ -1,4 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { waitingSends } from "@/lib/host/send-interest";
+import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
+import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remote/remote-stream-client";
+import { openHostNotificationsStream } from "@/stores/notifications/host-notifications-store";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   createHostTokenSource,
   createMemoryHostTokenPersistence,
@@ -25,6 +37,19 @@ import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/
 import { silentAuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { TransportEvidenceRelay } from "@traycer-clients/shared/host-selection/transport-evidence";
+import {
+  acquireRemoteSession,
+  retireAllRemoteSessions,
+} from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import { FakeRelayHost } from "@traycer-clients/shared/host-transport/remote/__tests__/fake-relay-host";
+import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
+import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import { defineVersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capability-manifest";
+import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
+import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { OtherOriginDial } from "@/providers/other-origin-feed-admission";
 import { hostRpcRegistry } from "@traycer/protocol/host";
 import type { AwakeChatSandboxes } from "@/lib/host/awake-chat-sandboxes";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
@@ -37,6 +62,7 @@ const sessions = vi.hoisted(() => ({
   ready: new Set<string>(),
   waiting: new Set<string>(),
   readinessListeners: new Set<() => void>(),
+  closed: new Map<string, "fatal" | "retryable">(),
 }));
 
 vi.mock("@/lib/host/host-messenger", () => ({
@@ -47,8 +73,11 @@ vi.mock("@/lib/host/host-messenger", () => ({
       session: {
         start: () => sessions.acquired.push(params.target.hostId),
         close: () => sessions.released.push(params.target.hostId),
-        isClosed: () => false,
-        terminalFatal: () => null,
+        isClosed: () => sessions.closed.has(params.target.hostId),
+        terminalFatal: () =>
+          sessions.closed.get(params.target.hostId) === "fatal"
+            ? { code: "team-membership-required" }
+            : null,
       },
     },
   }),
@@ -156,8 +185,10 @@ function mountWithDirectory(
     origin: "renderer",
     bearerToken: "token",
   });
-  vi.spyOn(requestContextProvider, "current").mockReturnValue(context);
-  return mountReturnWatch({
+  const current = vi
+    .spyOn(requestContextProvider, "current")
+    .mockReturnValue(context);
+  const watch = mountReturnWatch({
     kernel,
     directory,
     awakeChatSandboxes: awake,
@@ -176,12 +207,14 @@ function mountWithDirectory(
     }),
     requestId: () => "request-1",
   });
+  return { ...watch, current };
 }
 
 beforeEach(() => {
   sessions.acquired.length = 0;
   sessions.released.length = 0;
   sessions.ready.clear();
+  sessions.closed.clear();
   sessions.waiting.clear();
   sessions.readinessListeners.clear();
 });
@@ -438,6 +471,147 @@ describe("an idle, reachable fleet", () => {
     },
   );
 
+  it.each(["cloud returns", "binding closes first"])(
+    "ends five startup copy feeds when %s",
+    async (order) => {
+      const { ids, clock, kernel, dispose } = await fleetWithOwners(5, 0);
+      const evidence = new TransportEvidenceRelay();
+      const unbind = evidence.bind(kernel);
+      const retired = vi.spyOn(kernel, "relayRetired");
+      const lost = vi.spyOn(kernel, "sessionLost");
+      const listeners = new Set<() => void>();
+      let copyVersion: number | null = 7;
+      const feeds = ids.map((hostId) => {
+        const relay = new FakeRelayHost();
+        relay.streamManifest = buildStreamManifest(
+          hostStreamRpcRegistry,
+          SERVES_EVERY_INSTALLED_MAJOR,
+        );
+        const demand = new OtherOriginDial(hostId, () => copyVersion !== null);
+        const unmount = demand.mount();
+        const attachBaseUrl = "wss://relay.test/attach";
+        const view = acquireRemoteSession(
+          {
+            hostId,
+            userId: "user-1",
+            authEpoch: "lease",
+            hostPublicKey: Buffer.from(relay.hostStaticPublicKey).toString(
+              "hex",
+            ),
+            hostPqPublicKey: relay.hostPqPublicKeyWire,
+            relayAttachUrl: attachBaseUrl,
+            authRecovery: "revalidate",
+            openAuth: "session-grant-or-sign-in",
+            localGeneration: "",
+          },
+          { proactiveWakeEligible: false, dialDemand: demand },
+          (hasObserver, _identityCurrent, dialDemand) =>
+            new RemoteSession({
+              hostId,
+              attachBaseUrl,
+              hasObserver,
+              dialDemand,
+              hostStaticPublicKey: relay.hostStaticPublicKey,
+              hostStaticPqPublicKey: relay.hostPqPublicKeyBytes,
+              grantProvider: () =>
+                Promise.resolve({
+                  kind: "ok",
+                  grant: { grant: "test-grant", expiresInSeconds: 300 },
+                }),
+              releasedSignOn: null,
+              hostToken: () => "test-host",
+              auth: null,
+              door: null,
+              showsNobodySignedIn: false,
+              clock: null,
+              rpcRegistry: defineVersionedRpcRegistry({}),
+              streamRegistry: hostStreamRpcRegistry,
+              webSocketFactory: relay.factory,
+              requestId: () => "request",
+              clientIdentity: TEST_CLIENT_IDENTITY,
+              livenessProbe: null,
+              evidence,
+            }),
+        );
+        const ready = new Promise<void>((resolve) => {
+          const off = view.subscribeAvailabilityRecovered(() => {
+            off();
+            resolve();
+          });
+        });
+        demand.start(false);
+        const closeFeed = openHostNotificationsStream(
+          createHostReconnectEngine(),
+          new RemoteStreamClient(view),
+          null,
+          {
+            windowId: "",
+            now: () => clock.now(),
+            displayChannelEmission: () => undefined,
+            onFeedFrame: () => undefined,
+            onPresenceChanged: () => undefined,
+            onStreamOpened: () => undefined,
+            cloudLane: {
+              serving: () => false,
+              copyVersion: () => copyVersion,
+              subscribe: (listener) => {
+                listeners.add(listener);
+                return () => listeners.delete(listener);
+              },
+            },
+            role: {
+              kind: "otherOrigin",
+              hostId,
+              onNotServed: () => {
+                throw new Error("Expected a copy feed");
+              },
+            },
+          },
+        );
+        return { view, closeFeed, ready, unmount, demand };
+      });
+      try {
+        await Promise.all(feeds.map((feed) => feed.ready));
+        clock.advance(4500);
+        // When cloud delivery returns the store withdraws the copy report
+        // before React releases the binding. Plain unmount reverses the order.
+        const withdrawn = order === "cloud returns";
+        if (withdrawn) {
+          copyVersion = null;
+          for (const notify of listeners) notify();
+        }
+        for (const { view, closeFeed, demand, unmount } of feeds) {
+          expect(view.isHostAttached()).toBe(true);
+          unmount();
+          expect(demand.read()).toBe("waiting");
+          view.close();
+          expect(view.isClosed()).toBe(true);
+          closeFeed();
+        }
+        clock.advance(89_999);
+        expect(sessions.acquired).toEqual([]);
+        clock.advance(1);
+        expect.soft(sessions.acquired).toEqual(withdrawn ? [] : ids);
+        expect
+          .soft(
+            kernel
+              .snapshot()
+              .leases.filter((l) => l.dead?.reason === "offline"),
+          )
+          .toHaveLength(withdrawn ? 0 : 5);
+        expect(retired).toHaveBeenCalledTimes(withdrawn ? 5 : 0);
+        expect(lost).toHaveBeenCalledTimes(withdrawn ? 0 : 5);
+        clock.advance(90_000);
+        expect(sessions.acquired).toEqual(withdrawn ? [] : ids);
+      } finally {
+        for (const feed of feeds) feed.unmount();
+        unbind();
+        retireAllRemoteSessions();
+        dispose();
+      }
+    },
+  );
+
   it.each([
     { personal: 21, team: 0, recovered: 0 },
     { personal: 5, team: 15, recovered: 5 },
@@ -575,3 +749,151 @@ describe("an idle, reachable fleet", () => {
     }
   });
 });
+
+it("spends one discovery read for overlapping arrivals, then uses a later listing only for the live sender", async () => {
+  let rows: RemoteHostDirectoryEntry[] = [];
+  const fetcher = vi.fn<RemoteHostFetcher>(() =>
+    Promise.resolve({ kind: "hosts", entries: rows }),
+  );
+  const directory = createDirectory(fetcher);
+  await directory.startSeeded();
+  await directory.refresh();
+  const kernel = createKernel();
+  const watch = mountWithDirectory(
+    createAwake([]).sandboxes,
+    kernel,
+    directory,
+  );
+  const sends = waitingSends(directory);
+  const userId = createRequestContextFixture({}).identity.userId;
+  let current = true;
+  const a = sends.hold(directory, {
+    hostId: SANDBOX,
+    userId,
+    current: () => current,
+  });
+  const b = sends.hold(directory, {
+    hostId: OTHER_SANDBOX,
+    userId,
+    current: () => true,
+  });
+  const refresh = vi.spyOn(directory, "refresh");
+  try {
+    a.observe("arriving");
+    await refresh.mock.results[0]?.value;
+    b.observe("arriving");
+    a.observe("arriving");
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(sessions.acquired).toEqual([]);
+    current = false;
+    rows = [remoteEntry(SANDBOX, null), remoteEntry(OTHER_SANDBOX, null)];
+    await directory.refresh();
+    expect(sessions.acquired).toEqual([OTHER_SANDBOX]);
+    b.release();
+    expect(sessions.released).toEqual([OTHER_SANDBOX]);
+  } finally {
+    a.release();
+    b.release();
+    watch.dispose();
+    kernel.dispose();
+    directory.dispose();
+  }
+});
+
+async function pendingWatch() {
+  let listing = 0;
+  const directory = createDirectory(() =>
+    Promise.resolve({
+      kind: "hosts",
+      entries: [
+        { ...remoteEntry(SANDBOX, null), label: "listing-" + ++listing },
+      ],
+    }),
+  );
+  await directory.startSeeded();
+  await directory.refresh();
+  const kernel = createKernel();
+  const awake = createAwake([]);
+  const watch = mountWithDirectory(awake.sandboxes, kernel, directory);
+  const hold = waitingSends(directory).hold(directory, {
+    userId: createRequestContextFixture({}).identity.userId,
+    hostId: SANDBOX,
+    current: () => true,
+  });
+  onTestFinished(() => {
+    hold.release();
+    watch.dispose();
+    kernel.dispose();
+    directory.dispose();
+  });
+  return { hold, awake, watch, directory };
+}
+
+it.each(["dialing", "parked", "live", "fatal", "retryable"] as const)(
+  "only retains a matching %s watch while the row is unknown",
+  async (state) => {
+    const { hold, awake } = await pendingWatch();
+    hold.observe("unknown");
+    expect(sessions.acquired).toEqual([]);
+    hold.observe("eligible");
+    if (state === "live") becomeReady(SANDBOX);
+    if (state === "parked") sessions.waiting.add(SANDBOX);
+    if (state === "fatal" || state === "retryable")
+      sessions.closed.set(SANDBOX, state);
+    hold.observe("unknown");
+    expect(sessions.released).toEqual(state === "retryable" ? [SANDBOX] : []);
+    expect(sessions.acquired).toEqual([SANDBOX]);
+    if (state === "retryable") sessions.closed.delete(SANDBOX);
+    hold.observe("eligible");
+    const expected = state === "retryable" ? [SANDBOX, SANDBOX] : [SANDBOX];
+    expect(sessions.acquired).toEqual(expected);
+    hold.release();
+    awake.set([]);
+    expect(sessions.released).toEqual(expected);
+  },
+);
+
+it("drops an old credential lease without redialing until the send has current evidence", async () => {
+  const { hold, awake, watch } = await pendingWatch();
+  hold.observe("eligible");
+  hold.observe("unknown");
+  watch.current.mockReturnValue(
+    createRequestContextFixture({
+      origin: "renderer",
+      bearerToken: "replacement",
+    }),
+  );
+  awake.set([]);
+  expect(sessions.released).toEqual([SANDBOX]);
+  expect(sessions.acquired).toEqual([SANDBOX]);
+  hold.observe("eligible");
+  expect(sessions.acquired).toEqual([SANDBOX, SANDBOX]);
+});
+
+it("does not build for an unknown send on a directory retry, but allows independent demand", async () => {
+  const { hold, awake, directory } = await pendingWatch();
+  hold.observe("eligible");
+  sessions.closed.set(SANDBOX, "fatal");
+  hold.observe("unknown");
+  await directory.refresh();
+  expect(sessions.released).toEqual([SANDBOX]);
+  expect(sessions.acquired).toEqual([SANDBOX]);
+  sessions.closed.delete(SANDBOX);
+  awake.set([SANDBOX]);
+  expect(sessions.acquired).toEqual([SANDBOX, SANDBOX]);
+});
+
+it.each(["eligible", "gone"])(
+  "replaces a retryable close only with live demand (%s)",
+  async (interest) => {
+    const { hold, awake } = await pendingWatch();
+    hold.observe("eligible");
+    sessions.closed.set(SANDBOX, "retryable");
+    if (interest === "gone") hold.release();
+    else awake.set([]);
+    expect(sessions.released).toEqual([SANDBOX]);
+    expect(sessions.acquired).toEqual(
+      interest === "gone" ? [SANDBOX] : [SANDBOX, SANDBOX],
+    );
+  },
+);

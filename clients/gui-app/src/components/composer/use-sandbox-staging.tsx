@@ -72,6 +72,8 @@ import {
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useSampledNowForDisplay } from "@/lib/relative-time";
+import { scopeTakesHost } from "@/lib/sandboxes/task-sandbox-scope";
+import { useTaskSandboxScope } from "@/hooks/sandboxes/use-task-sandbox-scope";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { supersedeReturnedSandbox } from "@/lib/sandboxes/returned-sandbox";
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
@@ -329,6 +331,7 @@ export function useSandboxStaging(input: {
   const task = surface === null ? null : surface.task;
   const viewerUserId = useCloudChatViewerId();
   const teamBalanceMc = useTeamBundleBalances();
+  const scope = useTaskSandboxScope(task === null ? null : task.epicId);
   // Neither read without a surface: nothing prices or shapes a stage.
   const reads = surface !== null;
   const {
@@ -359,8 +362,14 @@ export function useSandboxStaging(input: {
 
   const rows = useMemo(
     () =>
-      newRowFacts({ user, teamBalanceMc, catalogue, defaults: defaultsFor }),
-    [catalogue, defaultsFor, teamBalanceMc, user],
+      newRowFacts({
+        user,
+        teamBalanceMc,
+        catalogue,
+        defaults: defaultsFor,
+        scope,
+      }),
+    [catalogue, defaultsFor, scope, teamBalanceMc, user],
   );
   const audienceFor = useCallback(
     (configuration: StageConfiguration): StageAudience =>
@@ -511,6 +520,7 @@ export function useSandboxStaging(input: {
       showConnectComputer: poolUnavailable && surface?.stageAction === "send",
       inThisTask,
       refusalFor: restingStageRefusal,
+      offersHost: (host) => scopeTakesHost(scope, host),
       isInTaskAtDispatch: (host) => {
         if (task === null) return false;
         const summary = host.sandbox?.summary;
@@ -576,7 +586,8 @@ export function useSandboxStaging(input: {
       stagedBusy:
         stage !== null && stage.phase !== "staged" && stage.failure === null,
       onPickHost: (host) => {
-        if (restingStageRefusal(host) !== null) return false;
+        if (restingStageRefusal(host) !== null || !scopeTakesHost(scope, host))
+          return false;
         if (transfer) {
           wakeSandboxOnPick(host, null);
           return;
@@ -638,6 +649,7 @@ export function useSandboxStaging(input: {
     surface,
     reachFor,
     rows,
+    scope,
     setSheetKey,
     stage,
     stagedFacts,
@@ -1030,7 +1042,6 @@ function sandboxRowLines(
   return terms === null ? [todayLine] : [terms, todayLine];
 }
 
-/** The New row of `configurationKey`; `null` for none, or no key. */
 function newRowOf(
   rows: readonly NewRowFacts[],
   configurationKey: string | null,
@@ -1043,7 +1054,6 @@ function newRowOf(
   );
 }
 
-/** The staged New target, when it is the one of `configurationKey`. */
 function stagedNewTargetOf(
   stage: StagedSandbox | null,
   configurationKey: string | null,

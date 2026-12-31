@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,14 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Each test still evaluates its own copy after `vi.resetModules()`.
 import "../engine";
 
-// Wiring pin: `probeUpdateAttemptLock` existing is not the same thing as
-// runDoctor consulting it. This writes a REAL lock file at the environment's
-// real `updateAttemptLockPath(hostHomeDir(env))` and lets `runDoctor` run the
-// REAL probe end to end (real `verifyProcessIdentityAsync`, real
-// `lockHolderLivenessGivenPublisher`) against a genuinely exited pid - unlike
-// the marker-lock wiring test, the probe module itself is deliberately left
-// unmocked here, since the point is to prove the engine's own wiring reaches
-// the real rule, not to pin a call shape against a stub.
+// Use a real lock file for an exited PID so runDoctor exercises the
+// environment's lock path, process identity check and liveness rule together.
 
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
@@ -23,30 +18,19 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-attempt-lock-wiring-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../launchd-wedge");

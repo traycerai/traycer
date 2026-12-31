@@ -1,4 +1,4 @@
-import { access, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname, join, relative } from "node:path";
 import {
@@ -77,16 +77,17 @@ import { invalidateAsideDir } from "./aside-dirs";
 import { renameWithRetry } from "./rename-retry";
 import {
   purgeHostStage,
+  installPathExists,
   reconcileHostStageWithAttempt,
+  requireSafeStageMutation,
 } from "./stage-reconcile";
 
-// `host download` - the CLI's half of the two-phase split (Host Update
-// Layer Redesign Tech Plan, "CLI: two-phase split with a staged store").
 // Download+verify+extract runs with NO `cli-lock` held (no busy check
 // either - the running host is never touched); only the brief
 // eligibility-check-and-promote sections take the lock.
 
 export interface DownloadAndStageHostOptions {
+  readonly authorizeParkReplacement?: (generation: string) => Promise<boolean>;
   readonly environment: Environment;
   // `null` requests the manifest's `latest` pointer. A concrete string is
   // an explicit version request - `host download <v>` without
@@ -236,15 +237,6 @@ function progressStage(
 // Yank-heal: a staged version that is no longer a valid, non-yanked
 // manifest entry is discarded - "the desktop-scheduled yank-heal" that
 // must run even when no download follows this invocation.
-async function pathExists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function discardIneligibleStagedVersion(
   environment: Environment,
   manifest: HostVersionsManifest,
@@ -278,7 +270,7 @@ async function replaceStagedDir(
   await ensureHostHomeDirForStaged(environment);
   const target = hostStagedDir(environment);
   const aside = `${target}.old-${Date.now()}`;
-  const targetExists = await pathExists(target);
+  const targetExists = await installPathExists(target);
   if (targetExists) {
     await verifyMutationCapability();
     await renameWithRetry(target, aside, verifyMutationCapability);
@@ -287,12 +279,8 @@ async function replaceStagedDir(
   await renameWithRetry(tempDir, target, verifyMutationCapability);
   await flushRename(dirname(target));
   if (targetExists) {
-    // Layered invalidation (rename to a `.dead-*` sibling, else unlink
-    // just the sidecar, else a full recursive removal) so a partial
-    // failure can never leave a fully intact, restorable aside behind -
-    // shared with `stage-reconcile.ts`'s own pure-litter cleanup, which
-    // creates and discards asides via the identical explicit-replace
-    // shape.
+    // Invalidate the replaced stage so partial cleanup is less likely to
+    // leave stale bytes eligible for restore.
     await verifyMutationCapability();
     await invalidateAsideDir(
       target,
@@ -341,6 +329,12 @@ async function replaceStagedDirWithAttempt(
   );
 }
 
+// Desktop pins prereleases by version without --automatic. A terminal
+// download of the same version retains ordinary maintenance admission.
+function unattendedDownload(opts: DownloadAndStageHostOptions): boolean {
+  return opts.automatic || (opts.versionRequest !== null && runByDesktop());
+}
+
 // Phase 0 - brief lock, zero network: fail fast with HOST_NOT_INSTALLED
 // before any WAN call, so an uninstalled host + an unreachable registry
 // reports the correct, actionable error instead of a misleading
@@ -349,13 +343,16 @@ async function replaceStagedDirWithAttempt(
 // manifest fetch completes, so phase 1's read remains the authoritative
 // decision snapshot; this is purely a fast-fail precondition.
 async function ensureHostInstalledPrecondition(
-  environment: Environment,
+  opts: DownloadAndStageHostOptions,
   capability: UpdateMutationCapability,
   contenderOptions: StageMaintenanceContenderOptions,
 ): Promise<void> {
+  const { environment } = opts;
   await withCliAttemptMutation(capability, contenderOptions, async () => {
-    await reconcileHostStageWithAttempt(environment, () =>
-      requireCliUpdateMutationCapability(capability, contenderOptions),
+    await reconcileHostStageWithAttempt(
+      environment,
+      () => requireCliUpdateMutationCapability(capability, contenderOptions),
+      unattendedDownload(opts) ? "preserve" : "newest-whole",
     );
     const installed = await readHostInstallRecord(environment);
     if (installed === null) {
@@ -380,18 +377,14 @@ export async function downloadAndStageHost(
     pollIntervalMs: 100,
     admission: "stage-maintenance" as const,
   };
-  // Desktop pins prereleases by version without --automatic. A terminal
-  // download of the same version retains ordinary maintenance admission.
-  if (
-    park !== null &&
-    (opts.automatic || (opts.versionRequest !== null && runByDesktop()))
-  ) {
+  if (park !== null && unattendedDownload(opts)) {
     const { client, targetVersion } = await resolveDownload(opts);
     const replacement = await snapshotParkReplacement(
       contenderOptions,
       park,
       targetVersion,
     );
+    await requireReplacementPermission(opts, replacement);
     // Force, Continue and Defer must remain available during the transfer.
     return transferHostStage(opts, client, targetVersion, replacement);
   }
@@ -417,7 +410,7 @@ export async function downloadAndStageHostInSegment(
 ): Promise<HostDownloadOutcome> {
   const logger = createCliLogger(opts.environment);
 
-  await ensureHostInstalledPrecondition(opts.environment, capability, {
+  await ensureHostInstalledPrecondition(opts, capability, {
     ...contenderOptions,
     reason: "host-download-precondition",
   });
@@ -442,9 +435,10 @@ export async function downloadAndStageHostInSegment(
           ...contenderOptions,
           reason: "host-download-precheck",
         });
-      await reconcileHostStageWithAttempt(
+      const reconciliation = await reconcileHostStageWithAttempt(
         opts.environment,
         verifyMutationCapability,
+        unattendedDownload(opts) ? "preserve" : "newest-whole",
       );
       const installed = await readHostInstallRecord(opts.environment);
       if (installed === null) {
@@ -455,6 +449,7 @@ export async function downloadAndStageHostInSegment(
           exitCode: 1,
         });
       }
+      await requireSafeStageMutation(opts.environment, reconciliation);
       await discardIneligibleStagedVersion(
         opts.environment,
         manifest,
@@ -474,12 +469,9 @@ export async function downloadAndStageHostInSegment(
       // an installed 2.0.0), or another build of the same release
       // (`2.0.0+bar` over a requested `2.0.0+foo`: the comparator ignores
       // build metadata) - is not the artifact the caller named. Reporting
-      // it as up to date handed `host update` a no-op, exit 0, with the
-      // requested artifact never delivered: a request that delivered
-      // nothing does not report success, the rule the promote gate and the
-      // version binding under the activation lock already apply to the same
-      // fact. Refused HERE, before `onWillDownload` and any transfer, with
-      // the code that fact carries everywhere else and its remedy. An
+      // a different artifact as up to date would falsely signal success.
+      // Refuse before `onWillDownload` and transfer, with the same code and
+      // remedy as at promotion and activation. An
       // implicit "latest" keeps the at-or-above reading: the registry's
       // release is installed, in a build the promote gate would not
       // replace.
@@ -587,6 +579,27 @@ async function resolveDownload(opts: DownloadAndStageHostOptions): Promise<{
     });
   }
   return { client, manifest, targetVersion };
+}
+
+// The snapshot and the final locked check in promoteOverPark bind both
+// answers to this exact install, waiting attempt and stage. Ordinary stage
+// maintenance never gets to replace a waiting attempt.
+async function requireReplacementPermission(
+  opts: DownloadAndStageHostOptions,
+  replacement: ParkReplacement,
+): Promise<void> {
+  if (
+    opts.authorizeParkReplacement &&
+    !(await opts.authorizeParkReplacement(
+      encodeInstallGeneration(replacement.snapshot.installed),
+    ))
+  ) {
+    throw nonterminalCliAttemptError(
+      replacement.options.reason,
+      "yield",
+      replacement.park,
+    );
+  }
 }
 
 async function transferHostStage(
@@ -753,6 +766,7 @@ async function transferHostStage(
         "promote",
         `staging host ${stagedRecord.version}`,
       );
+      await requireReplacementPermission(opts, owner);
       const result = await promoteOverPark(owner, stagedRecord, tempPath);
       ownedConsumed = true;
       archiveConsumed = true;
@@ -835,11 +849,14 @@ async function transferHostStage(
           });
         }
 
-        await reconcileHostStageWithAttempt(opts.environment, () =>
-          requireCliUpdateMutationCapability(capability, {
-            ...contenderOptions,
-            reason: "host-download-promote",
-          }),
+        const reconciliation = await reconcileHostStageWithAttempt(
+          opts.environment,
+          () =>
+            requireCliUpdateMutationCapability(capability, {
+              ...contenderOptions,
+              reason: "host-download-promote",
+            }),
+          unattendedDownload(opts) ? "preserve" : "newest-whole",
         );
         const freshInstalled = await readHostInstallRecord(opts.environment);
         if (freshInstalled === null) {
@@ -862,6 +879,7 @@ async function transferHostStage(
           } satisfies HostDownloadOutcome;
         }
 
+        await requireSafeStageMutation(opts.environment, reconciliation);
         const explicitVersionRequested = !requestedLatest;
         // Installed-monotonicity, re-evaluated against this fresh locked
         // read (the installed version can change during the unlocked
@@ -936,10 +954,7 @@ async function transferHostStage(
         } satisfies HostDownloadOutcome;
       },
     );
-    // Reached only by a normal return from the promote phase - promoted, or
-    // deliberately discarded because the install record vanished or the
-    // version is not newer. Either way this download is over and the archive
-    // will not be wanted again.
+    // Both promotion and deliberate discard finish with the archive.
     archiveConsumed = true;
     return outcome;
   } catch (err) {
@@ -961,7 +976,6 @@ async function transferHostStage(
     // runs, it must never be a plain `rm(dirname(...))` - that directory is
     // now the SHARED download cache, not a private per-invocation temp.
     if (archiveConsumed) {
-      // Drop the archive AND the claim on it.
       if (await cleanupAdmitted("host-download-archive-release")) {
         await releaseDownloadSlot(opts.environment, verified.archivePath).catch(
           () => undefined,
@@ -1052,9 +1066,6 @@ export interface HostUpdatePlanIdentity {
 }
 
 /**
- * The advisory outcome. Every variant but `not-installed` carries the
- * identity facts.
- *
  * The RUNNING half of an activation debt is deliberately absent: reading the
  * live host is the activation reading's job, and it belongs to the caller
  * that owns the run (it pairs `activate` - or an `install` plan that turned
@@ -1097,7 +1108,6 @@ export type HostUpdatePlan =
       readonly identity: HostUpdatePlanIdentity;
     }
   | {
-      // The `activate` intent: nothing to fetch, nothing to stage.
       readonly kind: "activate";
       readonly identity: HostUpdatePlanIdentity;
     }
@@ -1278,13 +1288,9 @@ export async function resolveUpdatePlan(
 // (`registry/client.ts`'s `resolveAsset`), so "manifest, asset, floor" is one
 // call, not three.
 async function resolvePlanAsset(
-  // Threaded rather than created here (CodeRabbit T5). A second client means a
-  // second trusted-key load and a second `versions.json` fetch for a plan that
-  // is already resolved - a second chance for a registry hiccup to fail a run
-  // whose target version is already decided. It is NOT an integrity fix: the
-  // manifest fetch above yields only a version STRING, and both the entry and
-  // its digest come from this call, so there is no earlier snapshot for a
-  // later one to disagree with.
+  // Reuse the client to avoid another key load and fallible manifest fetch.
+  // When a prior lookup selects a version, this call supplies both the entry
+  // and digest, so reuse is independent of the integrity check.
   client: RegistryClient,
   opts: ResolveUpdatePlanOptions,
   versionRequest: string,

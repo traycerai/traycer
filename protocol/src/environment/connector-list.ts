@@ -62,6 +62,10 @@ export function slackDisconnectReach(names: readonly string[]): string {
     : `${botNames.format(names)} leave Slack. Added again, they start with no channels.`;
 }
 
+function jiraSiteNames(siteUrls: readonly string[]): string | null {
+  return siteUrls.map(jiraSiteName).join(", ") || null;
+}
+
 export const CONNECTOR_LIST_COPY = {
   title: "Connectors",
   search: "Search connectors",
@@ -82,7 +86,10 @@ export const CONNECTOR_LIST_COPY = {
   connected: (place: string | null) => withPlace("Connected", place),
   /** With bots in Jira under their own names. The row's button counts them. */
   jiraConnected: (siteUrls: readonly string[]) =>
-    withPlace("Jira connected", siteUrls.map(jiraSiteName).join(", ") || null),
+    withPlace("Jira connected", jiraSiteNames(siteUrls)),
+  /** The same, with the tools for Jira and Confluence connected too. */
+  jiraAndToolsConnected: (siteUrls: readonly string[]) =>
+    withPlace("Jira and tools connected", jiraSiteNames(siteUrls)),
   openJira: "Open Jira",
   notConnected: "Not connected",
   noBrowserLogin: "This connector doesn’t offer a browser login",
@@ -228,7 +235,6 @@ export function disconnectedFrom(
     : entry;
 }
 
-/** A connector's bot with the computer it answers from, where that is known. */
 interface BotOnComputer {
   readonly botChatId: string;
   readonly computer?: {
@@ -498,7 +504,6 @@ function connectorPlaceNoun(catalogueId: string | null): string {
   }
 }
 
-/** The accounts a refusal is about, by name. */
 export interface ConnectorRefusedAccounts {
   readonly signedIn: string;
   /** The one the bots use, when it is another one. */
@@ -642,7 +647,6 @@ function pagerDutyFailureLine(
   }
 }
 
-/** A failed connection's line in the list, and what its row offers. */
 export function connectorFailureLine(
   failure: ConnectorFailure,
   connector: ConnectorEnvironment & {
@@ -815,7 +819,6 @@ export function sentryAdminMessage(
   return url === null ? request : `${request}\n${url}`;
 }
 
-/** What a person sends to the owner a GitHub request waits for. */
 export function githubOwnerMessage(login: string | null): string {
   return login === null
     ? "Can you approve Traycer on GitHub?"

@@ -70,11 +70,7 @@ export type ReplicaReplacementReason =
    * The connection came back advertising a different lane manifest - typically
    * a host that upgraded under an open tab, taking it from the legacy `@1`
    * adapter to the lane adapters.
-   *
-   * Every long-lived tab hits this exactly once, which makes it the single most
-   * likely path to ship untested. It is a replacement, not a migration and not
-   * a reconnect: epoch bump, fresh snapshot through the new adapter, same
-   * machinery as any other member here.
+   * Bump the epoch and take a fresh snapshot through the new adapter.
    */
   | "manifest-changed"
   /** The session moved to a different host; nothing carries over. */
@@ -96,19 +92,16 @@ export type ReplicaReplacementReason =
  *   correctly describing.
  * - One reason covers EVERY later occurrence of its kind. The second genuine
  *   epoch change of a session carries the same string as the first, so a
- *   reason-keyed guard has to be cleared between them - and what cleared it was
- *   the first lane's own accompanying snapshot, which arrives synchronously
- *   right after the request and therefore before the other lane has reported at
- *   all. The guard was spent before it could do the one job it had.
+ *   reason-keyed guard would need clearing between them. The first lane's
+ *   synchronous snapshot can clear it before the second lane reports.
  *
  * A token names the occurrence, so both problems go away and nothing has to be
  * cleared: two reports of one transition share a token, and a later transition
  * simply has a different one.
  *
- * The three builders below are the only way to make one. Their prefixes are
- * fixed and pairwise distinct at the first character, so no payload - an epoch
- * id containing a colon included - can make a token of one kind equal a token
- * of another.
+ * Use the builders below to name transitions. Their prefixes are fixed,
+ * and none starts another, so no payload - an epoch id containing a colon
+ * included - can make a token of one kind equal a token of another.
  */
 export type ReplicaTransitionToken = string;
 
@@ -117,6 +110,20 @@ export function authorityEpochTransition(
   authorityEpoch: string,
 ): ReplicaTransitionToken {
   return `authority-epoch:${authorityEpoch}`;
+}
+
+/**
+ * A body lane refused under `authorityEpoch`. Not a transition INTO an epoch:
+ * the refusal may come from a replica that serves this client nothing, and
+ * settling that one's epoch here would hide a later real move into it.
+ * `connection` counts the status stream's connections, because a lasting
+ * refusal is answered once on each.
+ */
+export function authorityRefusedTransition(
+  authorityEpoch: string,
+  connection: number,
+): ReplicaTransitionToken {
+  return `authority-refused:${authorityEpoch}:${connection}`;
 }
 
 /** The transition INTO `securityEpoch`, within one authority epoch. */
@@ -186,7 +193,6 @@ export type ReplicaIgnoreReason =
   | "stale-revision"
   /**
    * A removal is TERMINAL AND ABSORBING: no later upsert resurrects the row.
-   * The one lifecycle rule the record model has.
    */
   | "absorbed-tombstone"
   /** The frame belongs to a stream generation this replica has replaced. */
@@ -215,7 +221,6 @@ export type ReplicaIgnoreReason =
   | "duplicate"
   /** The cursor's epoch is not this replica's; caller must replace instead. */
   | "epoch-mismatch"
-  /** The replica has been disposed. */
   | "disposed";
 
 export type ReplicaApplyOutcome =
@@ -260,7 +265,6 @@ export interface Replica<TEvent, TProjection> {
    */
   project(): void;
 
-  /** The sink this replica publishes through. */
   readonly sink: ProjectionSink<TProjection>;
 
   /** Highest applied cursor, or `null` before the first snapshot. */

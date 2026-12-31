@@ -13,9 +13,8 @@
  *     non-null (env var validated as a bare variable name);
  *   - `costUsd`: the latest non-null, drawn only when above 0 (zeroed token
  *     counts, no optional token keys);
- *   - `profileLabel`: drawn from `turnProfile.labelSnapshot`, else `profileId`
- *     null gives `"Terminal account"` and non-null gives `"profile"`.
- * - `messageId`, `turnId`, `startedAt`; `imageResolutions` always `[]`.
+ *   - `profileLabel` uses `profileLabelFromSnapshot` for fallback labels.
+ * - `messageId`, `turnId`, `startedAt`; image resolutions referenced by visible replies.
 - A credential variable keeps any variable name at any length; one that is not
   a name makes the whole copy `null` (the row is sent whole).
 - `blocks` are deep-copied, never shared.
@@ -495,5 +494,75 @@ describe("focused-copies assistant envelope", () => {
         JSON.stringify(envelope(early, [], SAMPLE_DETAILS, false)),
       ).not.toBe(JSON.stringify(envelope(later, [], SAMPLE_DETAILS, false)));
     });
+  });
+
+  it("keeps only image resolutions used by the visible reply on this record", () => {
+    const image = (source: string) => ({
+      source,
+      canonicalSource: source,
+      state: "resolved",
+      width: 96,
+      height: 52,
+      mediaType: "image/png",
+      attachmentHash: "a".repeat(64),
+    });
+    const plot = image("file:///tmp/plot.png");
+    const other = image("/hidden/plot.png");
+    const label = image("/home/chart 2.png");
+    const blocked = {
+      ...image("file:///home/blocked.png"),
+      state: "blocked",
+      width: null,
+      height: null,
+      mediaType: null,
+      attachmentHash: null,
+    };
+    const remote = "https://example.org/chart.png";
+    const encoded = image("file:///tmp/p%20x.png");
+    const literal = image("file:///tmp/p%2520x.png");
+    const visible = [
+      `![remote](${remote}) ![space](${encoded.source}) ![percent](${literal.source})`,
+      "![plot](file:///tmp/plot.png) ![again](file:///tmp/plot.png) ![chart][figure]",
+      "[figure]: /home/chart%202.png",
+      "![blocked](file:///home/blocked.png)",
+      "`![hidden](/hidden/plot.png)`",
+      "<!-- ![hidden](/hidden/plot.png) -->",
+      "[link](/hidden/plot.png)",
+    ].join("\n\n");
+    const call = sendToPerson({
+      toolName: "traycer_reply",
+      reading: "must_read",
+      agentMessageSend: {
+        receiverAgentId: "person",
+        message: visible,
+        responseId: null,
+        expectReply: false,
+      },
+    });
+    const original = assistantTurnWith(
+      [text({ text: "![private](/hidden/plot.png)" }), call],
+      "turn-1",
+      {
+        imageResolutions: [
+          other,
+          plot,
+          label,
+          blocked,
+          { ...blocked, source: remote, canonicalSource: remote },
+          encoded,
+          literal,
+        ],
+      },
+    );
+    const copy = envelope(original, [parseBlock(call)], null, false);
+    expect(assertParsesAsAssistantMessage(copy).imageResolutions).toEqual([
+      plot,
+      label,
+      blocked,
+      encoded,
+      literal,
+    ]);
+    expect(copy.imageResolutions[0]).not.toBe(original.imageResolutions[1]);
+    expect(envelope(original, [], null, false).imageResolutions).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -6,6 +7,7 @@ import {
   parseWindowsWmiCreationDate,
 } from "@traycer/protocol/host/lifecycle";
 import {
+  getPublishedProcessIdentityVerdict,
   matchLiveProcessStartIdentity,
   readProcessStartIdentity,
 } from "../process-identity";
@@ -237,34 +239,10 @@ function tokenFromUtcMicros(utcMicros: number, seventhDigit: string): string {
 describe.skipIf(process.platform !== "win32")(
   "matchLiveProcessStartIdentity: a real denied read on this Windows machine",
   () => {
-    // No `test.retry`/`hookTimeout` override in this project's vitest.config.ts
-    // (clients/shared), so the effective outer budget is vitest's 5_000ms
-    // default. Retained CI (cold review, 2026-09-29): 3 successful runs at
-    // 3_224/4_123/2_849ms, all under 5_000; the branch-head run timed out at
-    // 5_947ms. 85_000ms below is a conservative first-owned-child-route
-    // ALLOCATION (a sum of configured subprocess timeout ALLOWANCES, not an
-    // observed or expected elapsed time) - its headroom over the measured
-    // runs is by design, not evidence that the route normally takes anywhere
-    // near 85s.
-    //
-    // This budget is sized for ONE specific normal passing route - the
-    // OWNED-CHILD route, where `spawnDeniedReadChild()` succeeds on its
-    // first attempt (spawn a child, DACL-deny it, confirm the deny via WMI,
-    // all in that one call). It is NOT sized for the FALLBACK-SCAN route:
-    // `samplePrecondition`'s retry loop (up to `PRECONDITION_SAMPLE_ATTEMPTS`
-    // = 3 attempts) and `findDeniedReadCandidate()`'s scan of already-running
-    // processes are real, legitimate ways this test can ALSO pass (not only
-    // failure recovery - a loaded runner where the owned-child DACL write
-    // races something, or a machine where the scan finds a candidate faster,
-    // both pass through this route too), and are deliberately left
-    // unbudgeted here: each extra attempt adds up to 45_000ms
-    // (spawnDeniedReadChild 30_000 + findDeniedReadCandidate 15_000), which
-    // would push this test's real-worst-case well past any budget this file
-    // can reasonably carry without evidence that the fallback route actually
-    // fires often. If retained CI history ever shows this test routinely
-    // taking the fallback/retry route, this budget needs revisiting to
-    // include it explicitly rather than relying on the margin below to
-    // absorb it.
+    // CI exceeded the 5s default. The 85s allowance covers success on the
+    // first owned-child attempt. A fallback scan can add 15s and each retry
+    // up to 45s (30s for the child plus 15s for the scan). Revisit the
+    // budget if these paths become common in CI.
     //
     // Owned-child route, sequential:
     //  - seDebugHeld(): execFileSync timeout 15_000.
@@ -305,5 +283,30 @@ describe.skipIf(process.platform !== "win32")(
       // as `different` against every later exact read of the same process.
       expect(readProcessStartIdentity(candidate.pid)).toBeNull();
     }, 85_000);
+
+    it("checks a live child's published creation stamp and detects its exit", async () => {
+      const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+        stdio: ["pipe", "ignore", "ignore"],
+        windowsHide: true,
+      });
+      await once(child, "spawn");
+      const pid = child.pid;
+      if (pid === undefined) throw new Error("child did not get a pid");
+      const exited = once(child, "exit");
+      const stamp = readProcessStartIdentity(pid);
+      try {
+        expect(await getPublishedProcessIdentityVerdict(pid, stamp)).toBe(
+          "current",
+        );
+        const wrong = tokenFromUtcMicros(1_700_000_000_000_000, "0");
+        expect(await getPublishedProcessIdentityVerdict(pid, wrong)).toBe(
+          "mismatch",
+        );
+      } finally {
+        child.stdin.end();
+        await exited;
+      }
+      expect(await getPublishedProcessIdentityVerdict(pid, stamp)).toBe("dead");
+    }, 45_000);
   },
 );

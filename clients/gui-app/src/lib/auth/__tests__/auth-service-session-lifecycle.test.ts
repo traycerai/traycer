@@ -201,9 +201,6 @@ describe("AuthService", () => {
 
   describe("credentials file write before signed-in (owner gate)", () => {
     it("writes tokenStore.signIn BEFORE flipping to signed-in on the device happy path", async () => {
-      // Device happy-path characterization:
-      //   signIn → device poll authorized → applyTokenInternal →
-      //   tokenStore.signIn (file write) → applySignedIn.
       // Pins that the credentials file is written while the store is still
       // "signing-in" (BEFORE the signed-in projection enables host RPCs).
       const { service, host } = makeService();
@@ -819,9 +816,7 @@ describe("AuthService", () => {
 
       const outcome = await service.revalidateCurrentContext();
       expect(outcome?.kind).toBe("rejected");
-      // Demoted rather than signed out - see the sibling test above.
-      // The file was already kept before this change; what is new is that the
-      // UI no longer throws the user out of local work while it happens.
+      // Keep local work accessible despite the rejected refresh.
       expect(useAuthStore.getState().status).toBe("unverified");
       expect(service.getLastError()).toBe(AUTH_ERROR_SESSION_EXPIRED);
       expect(await host.tokenStore.get()).toEqual(
@@ -1566,6 +1561,7 @@ describe("AuthService", () => {
     const SERVER_URL =
       "http://localhost:5005/api/v3/environments/env-1/mcp-servers/srv-1";
 
+    const SEEN_ITEM = { key: "github", revision: 3 };
     const SAVE: EnvironmentConfigurationMcpServerPutRequestV11 = {
       environmentId: "env-1",
       serverId: "srv-1",
@@ -1611,10 +1607,9 @@ describe("AuthService", () => {
           items: [
             {
               kind: "mcp_server",
-              key: "github",
+              ...SEEN_ITEM,
               os: null,
               value: { mcpServerId: "srv-1", toolToggles: {} },
-              revision: 3,
               updatedAt: 1,
               writtenBy: { source: "dashboard", hostId: null, hostName: null },
             },
@@ -1639,7 +1634,12 @@ describe("AuthService", () => {
       const sent = installEnvironmentFetch(() => Promise.resolve());
 
       await expect(
-        putConfigurationMcpServer(service.environmentCloud(), SAVE, 3, null),
+        putConfigurationMcpServer(
+          service.environmentCloud(),
+          SAVE,
+          SEEN_ITEM,
+          null,
+        ),
       ).resolves.toEqual({
         outcome: "refused",
         reason: "item_refused",
@@ -1671,7 +1671,7 @@ describe("AuthService", () => {
       });
 
       await expect(
-        putConfigurationMcpServer(cloud, SAVE, 3, null),
+        putConfigurationMcpServer(cloud, SAVE, SEEN_ITEM, null),
       ).rejects.toThrow("Connect to manage settings.");
 
       expect(service.getCurrentSessionSnapshot().token).toBe("account-b-token");
@@ -1686,7 +1686,7 @@ describe("AuthService", () => {
       );
 
       await expect(
-        putConfigurationMcpServer(cloud, SAVE, 3, null),
+        putConfigurationMcpServer(cloud, SAVE, SEEN_ITEM, null),
       ).rejects.toThrow("Connect to manage settings.");
 
       expect(sent.map((request) => request.url)).toEqual([ITEMS_URL]);

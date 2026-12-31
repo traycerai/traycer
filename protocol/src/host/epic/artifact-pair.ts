@@ -23,14 +23,11 @@
  *   conversion, a source replacement or a history becoming eligible, ends the
  *   epoch first. The client then reopens the state lane and the index lane
  *   together, under the new snapshot's selection.
- * - **`state1` only where it is complete.** A server selects `state1` only
- *   where it can serve a complete v1 view of the task. A task whose records
- *   hold a file only the index carries has no complete v1 view, on the cloud
- *   or on a computer. Which servers still serve `state1` at all is each
- *   server's serving decision. A task that can still need the legacy local
- *   recovery export stays on `state1` while recovery depends on that view.
- *   The server applies this rule when selecting the pair, including for a
- *   task already paused at open.
+ * - **`state1` carries the legacy whole-list projection.** The server selects
+ *   it where it serves that projection for the task. It can lack artifact
+ *   kinds or records represented only on the newer index. A task that can
+ *   still need the legacy local recovery export stays on `state1` while
+ *   recovery depends on that view.
  * - **Eligibility is not freshness.** A task whose history is eligible for
  *   `state2Index1` keeps that selection while its index catches up. The index
  *   lane's `standing` says `indexConfirmed: false` until the index is
@@ -115,7 +112,13 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 export const epicArtifactPairSchema = lazySchema(() =>
   z.enum(["state1", "state2Index1"]),
 );
-export type EpicArtifactPair = z.infer<typeof epicArtifactPairSchema>;
+export type ReleasedEpicArtifactPair = z.infer<typeof epicArtifactPairSchema>;
+
+/** Status 1.7 can select reads on state 2.1 with epic.index.read 1.0. */
+export const epicArtifactPairSchemaV17 = lazySchema(() =>
+  z.enum(["state1", "state2Index1", "state2Read1"]),
+);
+export type EpicArtifactPair = z.infer<typeof epicArtifactPairSchemaV17>;
 
 /**
  * The fatal code that ends an authorized `epic.state.subscribe` or
@@ -124,3 +127,10 @@ export type EpicArtifactPair = z.infer<typeof epicArtifactPairSchema>;
  * the peer and never selects a pair.
  */
 export const EPIC_ARTIFACT_PAIR_NOT_SELECTED_CODE = "PAIR_NOT_SELECTED";
+
+/** Both pairs select a projected state lane and bounded artifact records. */
+export function isIndexedArtifactPair(
+  pair: EpicArtifactPair | "none" | null | undefined,
+): pair is "state2Index1" | "state2Read1" {
+  return pair === "state2Index1" || pair === "state2Read1";
+}

@@ -29,6 +29,7 @@ import { refreshConnectorReturns } from "@/components/settings/environment/conne
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   mountConnectorReturns,
+  offerPagerDuty,
   WIRE_PHASE_ID,
   wireEnvelope,
   wireRefusal,
@@ -104,6 +105,7 @@ function mountPagerDuty(
   role: "editor" | "viewer",
   first: EnvironmentConnectorSummary,
 ) {
+  if (first === NEVER_CONNECTED) offerPagerDuty();
   let pagerDuty = first;
   const harness = mountServiceRows(role, () => [pagerDuty]);
   return {
@@ -262,11 +264,7 @@ describe("PagerDuty's row while its webhook sends nothing", () => {
   });
 
   it("is not hidden by a Connect that failed before the list said connected", async () => {
-    const { harness, change } = mountPagerDuty("editor", {
-      ...disconnectedService("pagerduty"),
-      tools: null,
-      events: { status: "disconnected", installs: [] },
-    });
+    const { harness, change } = mountPagerDuty("editor", NEVER_CONNECTED);
     await mountConnectorReturns(harness, {
       prepare: () => wireRefusal(409, "connector_access_denied", null),
     });
@@ -383,6 +381,40 @@ describe("Switching PagerDuty's webhook on", () => {
       expect(screen.queryByText(line)).toBeNull();
     },
   );
+
+  it("shows Disconnecting over a Switch on refusal and restores it on failure", async () => {
+    const { harness } = mountPagerDuty(
+      "editor",
+      connectedRow("webhook_deleted"),
+    );
+    harness.cloudResponses.set(SWITCH_ON_ROUTE, () =>
+      jsonAnswer(403, {
+        code: "connector_provider_refused",
+        reason: "webhook_limit",
+      }),
+    );
+    const route = disconnectRoute("pagerduty");
+    harness.cloudResponses.set(route, () =>
+      jsonAnswer(503, { code: "connector_unavailable" }),
+    );
+    const held = holdNext(harness, route);
+    renderPage(harness);
+    await pagerDutyRow(DELETED);
+    await press("PagerDuty", SWITCH_ON);
+    const line = "acme already has 10 webhooks, PagerDuty's limit";
+    await pagerDutyRow(line);
+    await settled(harness);
+    await press("PagerDuty", "Disconnect for Acme");
+    confirmDisconnect();
+    try {
+      await held.asked();
+      await pagerDutyRow("Disconnecting");
+    } finally {
+      held.release(null);
+    }
+    await screen.findByText("Couldn't disconnect. Try again.");
+    await pagerDutyRow(line);
+  });
 
   it.each([
     {

@@ -184,6 +184,22 @@ describe("formatWorktreeListTable", () => {
     expect(line).toContain("-");
   });
 
+  it("distinguishes unknown and partial Git results from a clean detached worktree", () => {
+    const table = formatWorktreeListTable(
+      [
+        row({ gitUnreadable: true, branch: null }, null),
+        row({ gitUnreadable: true, branch: "pay", uncommittedCount: 3 }, null),
+        row({ branch: null }, null),
+      ],
+      true,
+      null,
+    );
+    const lines = table.split("\n");
+    expect(lines[1]).toMatch(/unknown\s+-\s+no\s+unknown\s/);
+    expect(lines[2]).toMatch(/pay \(partial\)\s+-\s+no\s+3 \(partial\)\s/);
+    expect(lines[3]).toMatch(/\(detached\)\s+-\s+no\s+0\s/);
+  });
+
   it("normalises a seconds-based epoch up to a real date", () => {
     const table = formatWorktreeListTable(
       [row({ lastActivityAt: 1_700_000_000 }, "review")],
@@ -284,6 +300,8 @@ describe("buildWorktreeListCommand", () => {
 
     const result = await buildWorktreeListCommand(defaultOpts)(ctx);
 
+    // A stale schema can strip `gitUnreadable` and `presence` from the row
+    // that `--json` callers consume.
     expect(result.data).toEqual({
       worktrees: [
         {
@@ -293,14 +311,6 @@ describe("buildWorktreeListCommand", () => {
       ],
       nextCursor: null,
     });
-    const listedWorktrees = (result.data as { worktrees: WorktreeListRow[] })
-      .worktrees;
-    expect(listedWorktrees[0]?.tier).toBe("review");
-    expect(listedWorktrees[0]?.tier).not.toBe("orphaned");
-    // `--json` callers read these two fields straight off the row; a stale
-    // schema silently drops both.
-    expect(listedWorktrees[0]?.gitUnreadable).toBe(true);
-    expect(listedWorktrees[0]?.presence).toBe("present");
   });
 
   it("round-trips gitUnreadable and presence through the canonical v1.6 response parse", () => {

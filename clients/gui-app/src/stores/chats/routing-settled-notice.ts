@@ -1,3 +1,4 @@
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
 /**
@@ -8,8 +9,6 @@ import type { MessageSegment } from "@/stores/composer/chat-store";
  * - the row whose error block carries the recovery actions
  * (`manualRungAnchorSegmentId`). That pair renders as one card: the notice's
  * headline and receipt above the error card's actions, where the error was.
- * Three dividers and a red error, the shape this replaces, told the user four
- * times that something ended and never in one place what to do next.
  *
  * ## The predicate
  *
@@ -33,7 +32,7 @@ export function routingSettledNoticeSegmentId(
   for (const segment of segments) {
     if (segment.kind !== "provider_notice") continue;
     if (segment.parentId !== null || segment.receipt === null) continue;
-    last = segment.id;
+    last = segmentKey(segment);
   }
   return last;
 }

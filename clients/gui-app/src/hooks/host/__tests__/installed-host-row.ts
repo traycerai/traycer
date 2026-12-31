@@ -2,7 +2,6 @@ import { installHostConnectionRegistrySource } from "@traycer-clients/shared/hos
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 
 export interface InstalledHostRow {
-  /** The directory describes the host with `next` from now on. */
   readonly report: (next: HostDirectoryEntry | null) => void;
 }
 

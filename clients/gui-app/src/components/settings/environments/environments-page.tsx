@@ -729,15 +729,12 @@ export function EnvironmentsPage(): ReactNode {
     host: EnvironmentHostPreviewItem,
   ): void => {
     const envVal = environmentPickValue(targetEnv);
-    useSettingsHostScopeStore.setState((state) => ({
-      hostByEnvironment: {
-        ...state.hostByEnvironment,
-        [envVal]: { hostId: host.hostId, name: host.name },
-      },
-    }));
     if (environmentPickValue(activePick) !== envVal) {
       setPick(targetEnv);
     }
+    useSettingsHostScopeStore
+      .getState()
+      .selectHost(targetEnv, { hostId: host.hostId, name: host.name });
     clearAfterSwitch();
     navigateToSettingsSection("host");
   };
@@ -1189,7 +1186,6 @@ function TeamsListHeading(props: TeamsListSectionProps): ReactNode {
   );
 }
 
-/** The last row of a list that starts folded: it opens the list, then folds it. */
 function ShowMoreRow(props: {
   readonly testId: string;
   readonly expanded: boolean;

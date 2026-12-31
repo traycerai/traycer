@@ -341,22 +341,12 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
       isFetching: false,
     };
   },
-  // Backs the create-profile gate's host-scoped read. `client` is whatever
-  // the mocked `useHostClientForHostId` below returned - a sentinel string,
-  // not a real `HostClient` - so this just looks it up in
-  // `providerStatesByClient`, falling back to the same `providerStates` list
-  // `useProvidersList` serves when a test hasn't set up a per-host override.
+  // For a resolved client, use its override or the default providerStates.
   useProvidersListForClient: (
     client: MockHostClient | null,
     activity: QueryActivity,
   ) => {
-    // The picker now issues TWO `useProvidersListForClient` calls (the rail,
-    // and the create-profile capability gate) where it used to issue ONE
-    // `useProvidersList` call for the rail - recording both here keeps
-    // `calls.providers` a faithful "every providers-list observer this
-    // render created" log. Both calls share the same `activityEnabled` in
-    // every fixture in this file, so existing `.at(-1)` assertions on
-    // enabled/subscribed are unaffected by which call lands last.
+    // Record each observer. The rail and create-profile gate both call here.
     queryMock.calls.providers.push({
       enabled: activity.enabled,
       subscribed: activity.subscribed,
@@ -832,7 +822,6 @@ import {
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
@@ -1486,7 +1475,6 @@ describe("<HarnessModelPicker />", () => {
     profileUsageHookMock.runTargetHostIds = [];
     profileUsageHookMock.calls = [];
     openSettingsMock.mockClear();
-    useProvidersFocusStore.getState().clearFocusHarnessId();
     useKeybindingStore.getState().resetAll();
     // Memory is a module singleton read by `commitSelection`; reset so a
     // seeded record can't leak between tests.
@@ -3519,14 +3507,8 @@ describe("<HarnessModelPicker />", () => {
     expect(useProviderProfileAddFlowStore.getState().hostId).toBe("tab-host-1");
   });
 
-  // Before the rail was host-scoped this asserted `profiles: []`: the rail's
-  // visible rows came from the default host ("Work") while the dropdown's
-  // comparison query read the tab host ("Remote Work"), and
-  // `resolveHostConsistentUsageProfiles` collapsed the disagreement to
-  // identity-only. Both now read `tab-host-1`, so the default host's
-  // divergent snapshot is simply never consulted - and with the identities
-  // still unresolved (`identity: null`, the fixture default) the join no
-  // longer demands a resolved account to recognize the same host's rows.
+  // Both rail and usage comparison read `tab-host-1`, ignoring the default
+  // host's snapshot even when identities are unresolved (`identity: null`).
   it("feeds usage comparison the run target's own unresolved-identity rows and ignores a divergent default-host snapshot", async () => {
     const defaultHostProfiles = claudeProfilesForDropdown();
     const targetProfiles = defaultHostProfiles.map((profile) =>
@@ -3564,22 +3546,8 @@ describe("<HarnessModelPicker />", () => {
     expect(comparisonCall?.profiles).not.toEqual(defaultHostProfiles);
   });
 
-  // Historically this modeled "same label, different underlying account":
-  // the rail's OWN visible profiles came from the app-wide DEFAULT host
-  // while `PickerProfileDropdown`'s usage-comparison query already scoped to
-  // an explicit `runTargetHostId`, so the two could genuinely disagree and
-  // `resolveHostConsistentUsageProfiles` existed to collapse that to
-  // identity-only. This migration makes the rail ALSO resolve through
-  // `runTargetHostId` (`useProvidersListForClient(runTargetClient, …)`
-  // replacing the old unscoped `useProvidersList()`), and every current
-  // caller passes the identical id for `createProfileHostId` /
-  // `runTargetHostId` - so the rail and the dropdown's own comparison query
-  // now always read the SAME host-scoped `providers.list` response. The
-  // divergence this test modeled is therefore no longer reachable through
-  // this component; rewritten to guard the new invariant it implies instead
-  // - a DIFFERENT default-host snapshot must never leak into the comparison
-  // once a run target is set, and the dropdown must resolve real usage data
-  // (not identity-only) once the two consistently-scoped reads agree.
+  // Both rail and dropdown read `runTargetHostId`'s `providers.list`, so a
+  // divergent default-host snapshot never leaks into usage comparison.
   it("shows real usage data, not identity-only, once the rail and the profile dropdown both resolve through the same run-target host", async () => {
     const targetProfiles = claudeProfilesForDropdown().map((profile) => ({
       ...profile,
@@ -3625,11 +3593,8 @@ describe("<HarnessModelPicker />", () => {
     expect(comparisonCall?.profiles).toEqual(targetProfiles);
   });
 
-  // The second arm of the retired resolved-identity requirement: a RESOLVED
-  // identity object that carries no account key (`accountUuid` and `email`
-  // both null) used to be "unproven" on an explicit run target and emptied
-  // the whole dropdown to identity-only. Same host on both sides now, so the
-  // structural compare accepts it and the target's summaries flow through.
+  // Same-host structural comparison accepts a resolved identity with null
+  // `accountUuid` and `email`.
   it("feeds usage comparison the run target's summaries for profiles whose resolved identity carries no account key", async () => {
     const targetProfiles = claudeProfilesForDropdown().map((profile) => ({
       ...profile,
@@ -3967,10 +3932,6 @@ describe("<HarnessModelPicker />", () => {
     expect(row.disabled).toBe(true);
   });
 
-  // Both profiles below are on the DEFAULT host's provider state so the
-  // dropdown always renders (`profilesByHarnessId`, which the strip's profile
-  // list draws from, deliberately stays default-host-scoped) - only the
-  // capability data feeding the create-profile gate differs per host.
   it("enables the create-new-profile row from the target host's capability even when the default host lacks it (S8)", async () => {
     // Default host: no OAuth login capability - if the gate read this (the
     // pre-fix bug) the row would be wrongly disabled.
@@ -3981,12 +3942,8 @@ describe("<HarnessModelPicker />", () => {
         profiles: claudeProfilesForDropdown(),
       }),
     ];
-    // Target host: DOES advertise OAuth login capability. The rail's own
-    // visible profiles now ALSO resolve through `runTargetHostId` (this
-    // migration; it used to read the app-wide default's `providers.list`
-    // unconditionally). Claude can have profiles, so the account dropdown
-    // and its "Add a profile" row render from one row; this fixture keeps
-    // two profiles, the shape the clicks below are written against.
+    // Both hosts supply the same two Claude profiles. Only the target host
+    // advertises OAuth login, so the enabled row identifies the lookup host.
     queryMock.providerStatesByClient.set("tab-host-1", [
       providerCliStateWithProfiles({
         providerId: "claude-code",
@@ -4381,25 +4338,15 @@ describe("<HarnessModelPicker />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Add API key" }));
 
-    expect(useProvidersFocusStore.getState().focusHarnessId).toBe("openrouter");
-    expect(useProvidersFocusStore.getState().focusTab).toBe("account");
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    expect(openSettingsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hostId: "default",
+        section: "providers",
+        provider: { harnessId: "openrouter", tab: "account" },
+      }),
+    );
   });
 
-  // The end-to-end half of the Set up CLI destination, through the REAL
-  // `openProviderSettings`. The seam is asserted in
-  // `pickers/__tests__/harness-model-picker-empty-setup-cta.test.tsx`, but with
-  // a stand-in callback that honours the argument by construction - so a
-  // regression INSIDE this callback (the unconditional `setFocusTab("usage")`
-  // this replaced) would leave that file green, and the sibling test below,
-  // which asserts the "usage" destination, would stay green by definition.
-  // Only a click through the real picker can tell the two apart.
   it("sends Set up CLI to General through the picker's own settings callback", async () => {
     // Built on OpenRouter rather than OpenCode because an unavailable provider
     // is only kept in the rail when it takes an API key - which is what the
@@ -4423,23 +4370,24 @@ describe("<HarnessModelPicker />", () => {
       },
     ];
 
-    renderPicker(undefined);
+    renderPicker({ createProfileHostId: "host-b" });
 
     await openPicker();
     fireEvent.click(screen.getByRole("tab", { name: "OpenRouter" }));
     fireEvent.click(screen.getByRole("button", { name: "Set up CLI" }));
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "openrouter",
-      focusTab: "general",
-    });
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "host-b",
+          provider: {
+            harnessId: "openrouter",
+            tab: "general",
+          },
+        },
+      ],
+    ]);
   });
 
   it("opens settings on the picker's exact provider, profile, and host", async () => {
@@ -4463,21 +4411,21 @@ describe("<HarnessModelPicker />", () => {
       screen.getByRole("button", { name: "Provider CLI settings" }),
     );
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "claude",
-      focusHostId: "host-b",
-      focusTargetHostId: "host-b",
-      focusProfileId: "work-profile",
-      startSignIn: false,
-      focusTab: "usage",
-    });
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "host-b",
+          provider: {
+            harnessId: "claude",
+
+            profileId: "work-profile",
+            startSignIn: false,
+            tab: "usage",
+          },
+        },
+      ],
+    ]);
   });
 
   function refuseWorkSlot(
@@ -4551,20 +4499,193 @@ describe("<HarnessModelPicker />", () => {
     await openPickerByTriggerName("Select model, Work");
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "claude",
-      focusHostId: "host-b",
-      focusTargetHostId: "host-b",
-      focusProfileId: "work-profile",
-      startSignIn: true,
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "host-b",
+          provider: {
+            harnessId: "claude",
+
+            profileId: "work-profile",
+            startSignIn: true,
+          },
+        },
+      ],
+    ]);
+  });
+
+  describe("Kiro catalog sign-in", () => {
+    const advice =
+      "Open Settings → Providers, select this Kiro account, and sign in again or update its API key.";
+    afterEach(() =>
+      useDesktopDialogStore.setState({ reportIssueAvailable: false }),
+    );
+
+    beforeEach(() => {
+      const kiro: HarnessOption = {
+        ...CLAUDE_HARNESS,
+        id: "kiro",
+        label: "Kiro",
+      };
+      queryMock.harnesses = [kiro];
+      queryMock.catalogHarnesses = [catalogHarness(kiro, [])];
+      queryMock.providerStates = [
+        providerCliStateWithProfiles({
+          providerId: "kiro",
+          profiles: claudeProfilesForDropdown(),
+          loginCapability: {
+            oauthArgs: ["login"],
+            terminalLogin: {},
+            remoteSafe: null,
+            codePaste: null,
+            token: { vars: ["KIRO_API_KEY"] },
+            selfOpensBrowser: null,
+          },
+        }),
+      ];
     });
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
+
+    function signOutDefault(
+      workStatus: "authenticated" | "unauthenticated",
+    ): void {
+      queryMock.providerStates = queryMock.providerStates.map((state) => ({
+        ...state,
+        auth: { ...state.auth, status: "unauthenticated" },
+        localSignIn: { status: "signed-out", needsSignIn: true },
+        profiles: [
+          legacyProfile({
+            profileId: "work-profile",
+            label: "Work",
+            kind: "managed",
+            enabled: true,
+            authStatus: workStatus,
+          }),
+        ],
+      }));
+    }
+
+    async function openKiroFailure(
+      profileId: string | null,
+      message: string,
+    ): Promise<void> {
+      queryMock.refusedModelSlots.set(
+        `kiro:${profileId ?? "<ambient>"}`,
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message,
+          requestId: "req-kiro",
+          method: "agent.gui.listModels",
+          fatalDetails: null,
+        }),
+      );
+      useDesktopDialogStore.setState({ reportIssueAvailable: true });
+      recordNegotiatedHostManifest("host-b", {
+        "providers.startTerminalLogin": { major: 3, minor: 0 },
+      });
+      renderPickerWithTerminalLogin({
+        terminalLoginSurface: landingTerminalSurface(),
+        selection: { harnessId: "kiro", modelSlug: "", profileId },
+        createProfileHostId: "host-b",
+      });
+      await openPickerByTriggerName(/^Select model/);
+      screen.getByText(message);
+    }
+
+    it.each(["signed in", "signed out"])(
+      "opens only the browsed account for sign-in when the default is %s",
+      async (status) => {
+        if (status === "signed out") signOutDefault("unauthenticated");
+        await openKiroFailure("work-profile", advice);
+        expect(screen.getAllByRole("button", { name: "Sign in" })).toHaveLength(
+          1,
+        );
+        expect(
+          screen.queryByRole("button", { name: "Report issue" }),
+        ).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+        expect(openSettingsMock.mock.calls).toMatchObject([
+          [
+            {
+              section: "providers",
+              hostId: "host-b",
+              provider: {
+                harnessId: "kiro",
+
+                profileId: "work-profile",
+                startSignIn: true,
+                tab: "usage",
+              },
+            },
+          ],
+        ]);
+
+        expect(queryMock.terminalLoginRequests).toHaveLength(0);
+      },
+    );
+
+    it.each(["loading", "loaded"])(
+      "hides default sign-in while the managed catalog is %s",
+      async (status) => {
+        signOutDefault("authenticated");
+        if (status === "loading") queryMock.heldModelHarnesses.add("kiro");
+        queryMock.selectedModelsByProfile.set("kiro:work-profile", [
+          model({ harnessId: "kiro", slug: "work-only", label: "Work only" }),
+        ]);
+        renderPicker({
+          selection: {
+            harnessId: "kiro",
+            modelSlug: "",
+            profileId: "work-profile",
+          },
+          createProfileHostId: "host-b",
+        });
+        await openPickerByTriggerName(/, Work$/);
+        await screen.findByRole("option", {
+          name: status === "loading" ? /Loading models/ : /Work only/,
+        });
+        expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+      },
+    );
+
+    it("still signs in the default account when browsing it", async () => {
+      signOutDefault("unauthenticated");
+      renderPicker({
+        selection: { harnessId: "kiro", modelSlug: "", profileId: null },
+        createProfileHostId: "host-b",
+      });
+      await openPickerByTriggerName(/^Select model/);
+      fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+      expect(openSettingsMock.mock.calls).toMatchObject([
+        [
+          {
+            section: "providers",
+            hostId: "host-b",
+            provider: {
+              harnessId: "kiro",
+
+              profileId: "ambient",
+              startSignIn: true,
+            },
+          },
+        ],
+      ]);
     });
+
+    it.each([
+      { profileId: null, message: advice },
+      {
+        profileId: "work-profile",
+        message: "Kiro model discovery failed: session timed out",
+      },
+    ])(
+      "keeps a report action for an unrelated failure on $profileId",
+      async ({ profileId, message }) => {
+        await openKiroFailure(profileId, message);
+        screen.getByRole("button", { name: "Report issue" });
+        expect(screen.queryByRole("button", { name: "Sign in" })).toBeNull();
+      },
+    );
   });
 
   it("starts a listed account's sign-in in Settings from its row in the account list", async () => {
@@ -4593,20 +4714,20 @@ describe("<HarnessModelPicker />", () => {
     await openPickerByTriggerName(/^Claude Opus 4\.7/);
     fireEvent.click(screen.getByRole("button", { name: "Sign in to Work" }));
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "claude",
-      focusHostId: "host-b",
-      focusTargetHostId: "host-b",
-      focusProfileId: "work-profile",
-      startSignIn: true,
-    });
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "host-b",
+          provider: {
+            harnessId: "claude",
+
+            profileId: "work-profile",
+            startSignIn: true,
+          },
+        },
+      ],
+    ]);
   });
 
   it("withholds Sign in once the account's row reads waiting, before any models refetch", async () => {
@@ -4691,12 +4812,19 @@ describe("<HarnessModelPicker />", () => {
       screen.getByRole("button", { name: "Provider CLI settings" }),
     );
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "claude",
-      focusHostId: "default-host-1",
-      focusTargetHostId: "default-host-1",
-      focusProfileId: "work-profile",
-    });
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "default-host-1",
+          provider: {
+            harnessId: "claude",
+
+            profileId: "work-profile",
+          },
+        },
+      ],
+    ]);
   });
 
   it("keeps the query when switching harness, re-scopes the results, and commits", async () => {
@@ -5100,9 +5228,8 @@ describe("<HarnessModelPicker />", () => {
   });
 
   it("sets the thinking level on the now-committed model after a rail switch", async () => {
-    // The old "browse a different provider without committing" premise is gone -
-    // a rail switch now COMMITS. Once the new harness's catalog loads, the footer
-    // reflects the committed model and ⌥-digit sets ITS effort.
+    // Switching to this available, healthy provider commits immediately.
+    // Once its catalog loads, ⌥-digit sets effort on the committed model.
     const { store, reasoningChanges } = renderPicker({
       storeModels: [
         model({

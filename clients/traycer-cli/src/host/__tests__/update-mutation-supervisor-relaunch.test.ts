@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { rmSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir read verify mocked home
 import { join } from "node:path";
 import {
   afterAll,
@@ -66,7 +66,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 beforeAll(async () => {
   expect(osHome.current).not.toBe("");
-  expect(homedir()).toBe(osHome.current);
+  expect(homedir()).toBe(osHome.current); // home-use homedir read verify mocked home
   const paths =
     await vi.importActual<typeof import("../../store/paths")>(
       "../../store/paths",
@@ -293,14 +293,9 @@ describe("startHostServiceWithAttempt - the crash-relaunch race with `host ensur
     expect(calls.start).toBe(1);
   });
 
-  // The facade's half of "a parked supervisor never gates a start": with no
-  // record on disk this start is not gated, and it goes through the adoption
-  // proof (`hostStartAdoptionLabel` is `runWithHostStartAdoption`'s first
-  // call) before the manager's start. That a parked supervisor never writes a
-  // record is decided in `host start`, before `publishSupervisorRecords`, and
-  // is pinned there: `host-start.test.ts`, "supervisor.json lifecycle across
-  // outcomes" > "is never written when the lifecycle policy parks the start".
-  // No supervisor parks here - this row used to claim one did.
+  // Without a supervisor record, the facade looks up the adoption label
+  // and starts the service. See `supervisor.json lifecycle across outcomes`
+  // in `host-start.test.ts` for why a parked start leaves no record.
   it("with no supervisor record on disk, the start is not gated: it publishes its adoption proof and starts", async () => {
     const hostHomeDir = await freshHome();
     homeRef.current = hostHomeDir;

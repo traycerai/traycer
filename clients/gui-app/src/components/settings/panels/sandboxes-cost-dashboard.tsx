@@ -91,7 +91,7 @@ function TopChargeItem(props: {
       <div className="flex items-baseline justify-between gap-3">
         {row.name === undefined ? (
           <span className="min-w-0 truncate text-ui-sm text-muted-foreground">
-            Unavailable
+            Sandbox
           </span>
         ) : (
           <button
@@ -167,11 +167,6 @@ function TopChargesPaneBody(props: {
   );
 }
 
-/**
- * Cost dashboard card above the sandbox list on Settings › Sandboxes:
- * left half shows the period total, 7/30/90 switch, and daily cost bars;
- * right half shows the top 5 highest-charged sandboxes with "See all".
- */
 export function SandboxesCostDashboard(props: {
   readonly state: SandboxesCostDashboardState;
 }): ReactNode {

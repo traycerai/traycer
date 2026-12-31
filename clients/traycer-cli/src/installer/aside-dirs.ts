@@ -1,22 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { readdir, rm, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { isMissingInstallationPath } from "@traycer/protocol/config/installation";
 import type { ILogger } from "../logger";
 import { renameWithRetry } from "./rename-retry";
 
 /** Explicit compatibility verifier for non-contender cleanup callers only. */
 export const legacyMutationVerifier = async (): Promise<void> => undefined;
 
-// Generic `<target>.<infix>*` sibling helpers shared by every tree that
-// keeps rename-aside copies next to a canonical target - `install/`
-// (`.old-*`, ticket 2's install-trash parity) and `staged/` (`.old-*` for
-// pure litter/restore candidates, `.dead-*` for invalidated ones; ticket
-// 1's `stage-reconcile.ts`). Standalone (not defined in either
-// `install.ts` or `stage-reconcile.ts`) so both of those can depend on it
-// without depending on each other - `install.ts`'s own aside handling
-// otherwise couldn't reuse `stage-reconcile.ts`'s layered-invalidation
-// logic without an import cycle (that module already imports
-// `renameWithRetry`/`currentInstallPlatform`/etc. FROM `install.ts`).
+// `install/` and `staged/` use `.old-*` for potential restores and `.dead-*`
+// for invalidated copies. Keep these helpers separate to avoid adding a
+// dependency cycle between `install.ts` and `stage-reconcile.ts`.
 
 // `<target>.<infix>*` siblings, newest first. The suffix is a
 // `Date.now()` millisecond timestamp (see the various rename-aside call
@@ -31,8 +25,9 @@ export async function listAsideDirsNewestFirst(
   let names: string[];
   try {
     names = await readdir(parent);
-  } catch {
-    return [];
+  } catch (error) {
+    if (isMissingInstallationPath(error)) return [];
+    throw error;
   }
   return names
     .filter((name) => name.startsWith(prefix))
@@ -44,12 +39,8 @@ export async function listAsideDirsNewestFirst(
 // never for a crash-recovery restore path, which needs the sidecar intact
 // to validate a candidate.
 //
-// Layered so a partial failure at any one layer can never leave a fully
-// intact, restorable aside behind (the vulnerability a single "unlink
-// sidecar, then best-effort rm" pass still had: if BOTH steps failed -
-// e.g. a Windows open-file handle blocking both - the aside stayed
-// completely valid and could resurrect an explicitly-replaced tree on a
-// later reconcile pass):
+// A Windows handle can block both sidecar removal and recursive deletion,
+// leaving a replaced tree eligible for restore. Try these layers in order.
 //   1. Rename to a `.dead-*` sibling - a structurally different name the
 //      `.old-*` prefix scan never matches, so a restore step can never
 //      again consider it a candidate regardless of what happens to its

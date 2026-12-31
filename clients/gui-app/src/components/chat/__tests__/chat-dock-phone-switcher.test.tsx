@@ -245,6 +245,11 @@ function PhoneDockHarness(props: PhoneDockHarnessProps) {
                       queue={EMPTY_QUEUE}
                       folded={sectionSet}
                       dockOrder={props.sections}
+                      queueRegion={{
+                        hotspotRef: null,
+                        editing: false,
+                        folded: false,
+                      }}
                       hotspots={{
                         filesChanged: hotspot(sectionSet.has("filesChanged")),
                         activeAgents: hotspot(sectionSet.has("activeAgents")),
@@ -539,7 +544,6 @@ describe("phone single chip and switcher", () => {
       document.querySelectorAll('[data-testid="chat-dock-attached-panel"]'),
     ).toHaveLength(0);
 
-    // Swap to filesChanged in place: one list only, aria-selected moves.
     fireEvent.mouseDown(screen.getByTestId("chat-dock-switcher-filesChanged"), {
       button: 0,
     });
@@ -562,7 +566,6 @@ describe("phone single chip and switcher", () => {
       "filesChanged",
     );
 
-    // Pressing the phone chip again while any list is open closes it.
     fireEvent.click(phoneChip);
     expect(screen.queryByTestId("chat-dock-switcher")).toBeNull();
     expect(document.querySelectorAll("[data-worker-list]")).toHaveLength(0);
@@ -570,7 +573,6 @@ describe("phone single chip and switcher", () => {
       document.querySelectorAll('[data-testid="chat-dock-attached-panel"]'),
     ).toHaveLength(0);
 
-    // Reopen, focus a switcher tab, and press Escape: closes and focuses chip.
     fireEvent.click(phoneChip);
     const workingTab = screen.getByTestId("chat-dock-switcher-working");
     workingTab.focus();
@@ -580,7 +582,6 @@ describe("phone single chip and switcher", () => {
     expect(document.querySelectorAll("[data-worker-list]")).toHaveLength(0);
     expect(document.activeElement).toBe(phoneChip);
 
-    // Escape inside the open attached list's actions bar also returns focus to the phone chip.
     fireEvent.click(phoneChip);
     fireEvent.mouseDown(screen.getByTestId("chat-dock-switcher-filesChanged"), {
       button: 0,
@@ -620,7 +621,6 @@ describe("phone single chip and switcher", () => {
     expect(document.querySelector("[data-dock-phone-chip]")).toBeNull();
     expect(screen.queryByTestId("chat-dock-switcher")).toBeNull();
 
-    // Opening a list on desktop still renders no switcher.
     fireEvent.click(screen.getByTestId("courier-failed-workers-chip"));
     expect(
       document.querySelectorAll('[data-worker-list="failed"]'),
@@ -785,8 +785,6 @@ describe("phone single chip and switcher", () => {
     expect(wrapperClasses()).not.toContain("shrink-0");
     expect(wrapperClasses()).not.toContain("min-w-0");
 
-    // With the todo on top, the phone chip is the todo's: no caption, and
-    // its width kept.
     rerender(
       <PhoneDockHarness
         view="detailed"
@@ -821,7 +819,6 @@ describe("phone single chip and switcher", () => {
     expect(tabpanel.getAttribute("aria-labelledby")).toBe(workersTab.id);
     cleanup();
 
-    // On desktop (no switcher), the attached panel's accessible name is Workers.
     viewport.mobile = false;
     render(
       <PhoneDockHarness

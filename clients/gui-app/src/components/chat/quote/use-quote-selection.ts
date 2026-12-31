@@ -25,6 +25,8 @@ export interface QuoteSelectionSnapshot {
   readonly text: string;
   readonly fenceLanguage: string | null;
   readonly range: Range;
+  /** Android clears its selection as soon as the native menu closes. */
+  readonly fromNativeMenu?: true;
   /** The `[data-quotable]` root both endpoints resolved into. The popover uses
    *  it to confirm the live selection still belongs here before showing. */
   readonly root: Element;
@@ -33,6 +35,7 @@ export interface QuoteSelectionSnapshot {
 export interface QuoteSelectionState {
   readonly snapshot: QuoteSelectionSnapshot | null;
   readonly dismiss: () => void;
+  readonly showNative: (snapshot: QuoteSelectionSnapshot) => void;
 }
 
 const QUOTABLE_SELECTOR = "[data-quotable]";
@@ -44,14 +47,10 @@ const EXCLUDED_SELECTOR =
   "[data-md-streaming],[data-md-unstable],[data-quote-exclude]";
 
 /**
- * Tracks text selections inside a chat transcript and, at `mouseup`, resolves +
- * validates them into a {@link QuoteSelectionSnapshot}. `selectionchange` is
- * used for DISMISSAL ONLY: when the selection collapses (a click elsewhere, a
- * virtualized row unmounting) the snapshot is dropped.
- *
- * The listeners are passive observers - the hook never calls `focus()`,
- * `blur()`, or `preventDefault()`. When `enabled` is false no listeners are
- * attached, nothing is snapshotted, and any open snapshot is torn down.
+ * Mouseup captures a quote. `selectionchange` can update or dismiss an
+ * existing snapshot but cannot open one or alter a native menu choice.
+ * Listeners never focus, blur or prevent defaults. Disabling removes them,
+ * hides ordinary snapshots and clears native menu choices.
  */
 export function useQuoteSelection(params: {
   readonly containerRef: RefObject<HTMLElement | null>;
@@ -60,6 +59,7 @@ export function useQuoteSelection(params: {
   const { containerRef, enabled } = params;
   const [snapshot, setSnapshot] = useState<QuoteSelectionSnapshot | null>(null);
 
+  if (!enabled && snapshot?.fromNativeMenu) setSnapshot(null);
   const dismiss = useCallback(() => setSnapshot(null), []);
 
   useEffect(() => {
@@ -99,7 +99,7 @@ export function useQuoteSelection(params: {
       cancelPending();
       pendingFrame = requestAnimationFrame(() => {
         pendingFrame = null;
-        const next = resolveLiveQuoteSelection();
+        const next = resolveLiveQuoteSelection(container);
         // Summon (or replace) the snapshot; reuse the previous reference when
         // unchanged so an equivalent re-read - e.g. a preceding selectionchange
         // for the same shift-extend gesture - doesn't churn the popover.
@@ -108,13 +108,13 @@ export function useQuoteSelection(params: {
     };
 
     const handleSelectionChange = (): void => {
-      const next = resolveLiveQuoteSelection();
+      const next = resolveLiveQuoteSelection(container);
       setSnapshot((prev) => {
         // Release-only trigger: a selection change never summons the popover on
         // its own - it only tracks or dismisses one that mouseup already opened.
         // This also keeps a purely keyboard-built selection (no prior mouseup)
         // from showing it.
-        if (prev === null) return null;
+        if (prev === null || prev.fromNativeMenu) return prev;
         // Re-snapshot so the anchor AND captured text stay consistent with the
         // live highlight when the user extends/adjusts the selection (Shift+
         // Arrow/End/click). A null result - collapsed, multi-range, moved out of
@@ -134,7 +134,11 @@ export function useQuoteSelection(params: {
     };
   }, [containerRef, enabled]);
 
-  return { snapshot: enabled ? snapshot : null, dismiss };
+  return {
+    snapshot: enabled ? snapshot : null,
+    dismiss,
+    showNative: (quote) => setSnapshot({ ...quote, fromNativeMenu: true }),
+  };
 }
 
 export interface UsableSelectionInfo {
@@ -156,10 +160,14 @@ export function isSingleUsableSelection(info: UsableSelectionInfo): boolean {
  *  empty, multi-range, or fails validation. Also the entry a native shell's
  *  quote request takes (`use-native-quote-request.ts`), so a phone's edit
  *  menu quotes exactly what the popover would. */
-export function resolveLiveQuoteSelection(): QuoteSelectionSnapshot | null {
+export function resolveLiveQuoteSelection(
+  container: HTMLElement,
+): QuoteSelectionSnapshot | null {
   const selection = window.getSelection();
   if (selection === null || !isSingleUsableSelection(selection)) return null;
-  return resolveQuoteSelection(selection.getRangeAt(0), selection.toString());
+  const range = selection.getRangeAt(0);
+  if (!container.contains(range.startContainer)) return null;
+  return resolveQuoteSelection(range, selection.toString());
 }
 
 /** Preserves referential stability: when `next` is equivalent to `prev` (same

@@ -76,10 +76,6 @@ import type {
   HostRequester,
 } from "@traycer-clients/shared/host-client/host-client";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
-import type {
-  RequestOfMethod,
-  RequiredHostMethodVersion,
-} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { SendableEpicCreate } from "@/lib/composer/message-files";
 
 interface TaskWorkspaceInput {
@@ -150,18 +146,6 @@ interface CapturedMutationConfig {
     cause: unknown,
     variables: CapturedMutationVariables,
   ) => unknown;
-  readonly mapVariables: (
-    variables: CapturedMutationVariables,
-  ) => RequestOfMethod<HostRpcRegistry, "epic.create">;
-  readonly dispatchSignalFor: (
-    variables: CapturedMutationVariables,
-  ) => AbortSignal | undefined;
-  readonly idempotencyKey: (
-    variables: CapturedMutationVariables,
-  ) => string | null;
-  readonly requiredHostMethodVersion: (
-    variables: CapturedMutationVariables,
-  ) => RequiredHostMethodVersion | null;
 }
 
 const testState = vi.hoisted(() => ({
@@ -172,16 +156,6 @@ const testState = vi.hoisted(() => ({
   directoryEntries: [] as readonly HostDirectoryEntry[],
   capturedMapDispatchError: null as
     | ((cause: unknown, variables: CapturedMutationVariables) => unknown)
-    | null,
-  capturedMapVariables: null as CapturedMutationConfig["mapVariables"] | null,
-  capturedDispatchSignalFor: null as
-    | CapturedMutationConfig["dispatchSignalFor"]
-    | null,
-  capturedIdempotencyKey: null as
-    | CapturedMutationConfig["idempotencyKey"]
-    | null,
-  capturedRequiredHostMethodVersion: null as
-    | CapturedMutationConfig["requiredHostMethodVersion"]
     | null,
 }));
 
@@ -204,11 +178,6 @@ vi.mock("@/hooks/host/use-host-query", async (importOriginal) => {
       if (testState.useRealHostMutation) return actual.useHostMutation(args);
       testState.capturedOptions = args.options;
       testState.capturedMapDispatchError = args.mapDispatchError;
-      testState.capturedMapVariables = args.mapVariables;
-      testState.capturedDispatchSignalFor = args.dispatchSignalFor;
-      testState.capturedIdempotencyKey = args.idempotencyKey;
-      testState.capturedRequiredHostMethodVersion =
-        args.requiredHostMethodVersion;
       return { mutate: vi.fn(), isPending: false };
     },
   };
@@ -690,10 +659,6 @@ describe("useEpicCreateForClient", () => {
     testState.requestContextUserId = "user-1";
     testState.capturedOptions = null;
     testState.capturedMapDispatchError = null;
-    testState.capturedMapVariables = null;
-    testState.capturedDispatchSignalFor = null;
-    testState.capturedIdempotencyKey = null;
-    testState.capturedRequiredHostMethodVersion = null;
     testState.useRealHostMutation = false;
   });
 
@@ -860,6 +825,75 @@ describe("useEpicCreateForClient", () => {
       "new",
     ]);
   });
+
+  it.each([
+    { sort: "recent", activity: true },
+    { sort: "recent", activity: false },
+    { sort: "last-viewed", activity: false },
+  ] as const)(
+    "keeps $sort order on creation (activity keys $activity)",
+    ({ sort, activity }) => {
+      const queryClient = new QueryClient();
+      const task = (id: string, updatedAt: number) =>
+        makeTask({
+          id,
+          title: id,
+          createdBy: "user-1",
+          updatedAt,
+          repos: [],
+          workspaces: [],
+        });
+      const queryKey = cloudEpicTasksQueryKey("host-1", "user-1", {
+        ...LIST_CLOUD_TASKS_REQUEST,
+        sort,
+      });
+      queryClient.setQueryData<ListTasksResponse>(queryKey, {
+        tasks: [
+          { ...task("activity-a", 10), ...(activity ? { recentAt: 300 } : {}) },
+          {
+            ...task("activity-b", 200),
+            ...(activity ? { recentAt: 250 } : {}),
+          },
+        ],
+        hasMore: false,
+      });
+      renderHook(() => useEpicCreateForClient(useHostClient()), {
+        wrapper: makeWrapper(queryClient),
+      });
+      const options = testState.capturedOptions;
+      if (options === null) throw new Error("expected mutation options");
+      const stagedVariables = {
+        epic: { id: "epic-1" },
+        chat: null,
+        workspaces: [],
+      };
+      options.onSuccess(
+        { task: task("created", 400) },
+        stagedVariables,
+        options.onMutate(stagedVariables),
+      );
+
+      expect(taskIds(queryClient.getQueryData(queryKey))).toEqual([
+        "created",
+        "activity-a",
+        "activity-b",
+      ]);
+      if (activity) {
+        const delayed = { ...stagedVariables, epic: { id: "delayed" } };
+        options.onSuccess(
+          { task: task("delayed", 275) },
+          delayed,
+          options.onMutate(delayed),
+        );
+        expect(taskIds(queryClient.getQueryData(queryKey))).toEqual([
+          "created",
+          "activity-a",
+          "delayed",
+          "activity-b",
+        ]);
+      }
+    },
+  );
 
   it("lands a new task atop a created-desc page below pinned rows, whatever an existing row's updatedAt", () => {
     const queryClient = new QueryClient();
@@ -1124,7 +1158,7 @@ describe("useEpicCreateForClient", () => {
       LIST_CLOUD_TASKS_REQUEST,
     );
     queryClient.setQueryData<ListTasksResponse>(queryKey, {
-      tasks: [cachedGeneratedTask],
+      tasks: [{ ...cachedGeneratedTask, pinned: true, recentAt: 333 }],
       hasMore: false,
     });
 
@@ -1146,9 +1180,12 @@ describe("useEpicCreateForClient", () => {
     );
 
     expect(
-      queryClient.getQueryData<ListTasksResponse>(queryKey)?.tasks[0]?.epic
-        ?.light?.title,
-    ).toBe("Generated history title");
+      queryClient.getQueryData<ListTasksResponse>(queryKey)?.tasks[0],
+    ).toMatchObject({
+      epic: { light: { title: "Generated history title" } },
+      pinned: true,
+      recentAt: 333,
+    });
   });
 });
 

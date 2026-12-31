@@ -4,7 +4,7 @@ import {
 } from "./t7-environment-providers-test-support";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   PROVIDER_PACK_ID,
   harnessIdsForPack,
@@ -32,12 +32,16 @@ import {
   reachableHost,
 } from "./mcp-skills-test-support";
 import {
+  admitCurrentUserToTeamWindow,
   configurationItem,
   hostIdsOf,
+  mountSignedInTeamPage,
+  poolSource,
   registerBorrowableRemoteSession,
+  teamPageSignedIn,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
-import { railButton } from "./team-providers-test-support";
+import { handlers, railButton } from "./team-providers-test-support";
 
 function packPutValues(harness: TeamPageHarness): Array<{
   readonly pinnedVersion: string | null;
@@ -79,6 +83,171 @@ function override(
 }
 
 describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_options, permissions & model providers", () => {
+  it("passes cli_path focus when choosing a host from the CLI path menu", async () => {
+    const items: EnvironmentConfigurationItem[] = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "claude",
+        value: { enabled: true },
+        revision: 1,
+      }),
+    ];
+    const harness = await mountProvidersPage({
+      items: () => items,
+      extraHandlers: {
+        "environment.host.list": () => ({
+          hosts: [{ ...reachableHost, hostId: "host-a", hostLabel: "Mac" }],
+        }),
+      },
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () =>
+        jsonEnvironmentAnswer({
+          overrides: [
+            {
+              hostId: "host-a",
+              kind: "cli_path",
+              key: "claude",
+              value: {
+                selection: "custom",
+                path: "/opt/claude",
+                customPaths: ["/opt/claude"],
+              },
+              revision: "1",
+              updatedAt: "2026-12-20T00:00:00.000Z",
+            },
+          ],
+        }),
+    );
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await selectProvider("Claude Code");
+    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: /CLI path: 1 host/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: /claude/ }),
+    );
+
+    const selected = await screen.findByRole("radio", {
+      name: "Use /opt/claude",
+      checked: true,
+    });
+    await waitFor(() => expect(document.activeElement).toBe(selected));
+  });
+
+  it("focuses the model list timeout select after choosing its host", async () => {
+    const items: EnvironmentConfigurationItem[] = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "claude",
+        value: { enabled: true },
+        revision: 1,
+      }),
+      configurationItem({
+        kind: "provider_options",
+        key: "claude",
+        value: { catalogProbeTimeoutSeconds: 120 },
+        revision: 2,
+      }),
+    ];
+    const harness = await mountProvidersPage({
+      items: () => items,
+      extraHandlers: {
+        "environment.host.list": () => ({
+          hosts: [{ ...reachableHost, hostId: "host-a", hostLabel: "Mac" }],
+        }),
+      },
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () =>
+        jsonEnvironmentAnswer({
+          overrides: [
+            override("host-a", {
+              catalogProbeTimeoutSeconds: 60,
+            }),
+          ],
+        }),
+    );
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await selectProvider("Claude Code");
+    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Model list timeout: 1 host has its own",
+      }),
+    );
+    await userEvent.click(await screen.findByRole("menuitem"));
+
+    const timeout = await screen.findByTestId(
+      "cloud-provider-model-list-timeout-select",
+    );
+    await waitFor(() => expect(document.activeElement).toBe(timeout));
+  });
+
+  it("focuses and scrolls the model list timeout row for a viewer", async () => {
+    const items: EnvironmentConfigurationItem[] = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "claude",
+        value: { enabled: true },
+        revision: 1,
+      }),
+      configurationItem({
+        kind: "provider_options",
+        key: "claude",
+        value: { catalogProbeTimeoutSeconds: 120 },
+        revision: 2,
+      }),
+    ];
+    const harness = mountSignedInTeamPage(poolSource("viewer"), {
+      ...handlers(() => items),
+      "providers.list": () => {
+        throw new Error("providers.list must not be dialed in cloud mode");
+      },
+      "environment.host.list": () => ({
+        hosts: [{ ...reachableHost, hostId: "host-a", hostLabel: "Mac" }],
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () =>
+        jsonEnvironmentAnswer({
+          overrides: [
+            override("host-a", {
+              catalogProbeTimeoutSeconds: 60,
+            }),
+          ],
+        }),
+    );
+    const scrollIntoView = vi.fn();
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(
+      scrollIntoView,
+    );
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await selectProvider("Claude Code");
+    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Model list timeout: 1 host has its own",
+      }),
+    );
+    await userEvent.click(await screen.findByRole("menuitem"));
+
+    const timeout = await screen.findByTestId(
+      "cloud-provider-model-list-timeout-select",
+    );
+    expect(timeout).toHaveProperty("disabled", true);
+    const row = timeout.closest("[data-settings-row]");
+    expect(row).not.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(row));
+    expect(scrollIntoView.mock.contexts).toContain(row);
+  });
+
   it("names the hosts that differ beside the setting they differ on, and nowhere else", async () => {
     const items = [
       configurationItem({
@@ -134,16 +303,16 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       { wrapper: harness.Wrapper },
     );
     await screen.findByRole("button", {
-      name: "Allow native subagents: 2 hosts differ",
+      name: "Allow native subagents: 2 hosts have their own",
     });
     expect(
       screen
         .getAllByTestId("hosts-differ-button")
         .map((button) => button.getAttribute("aria-label")),
     ).toEqual([
-      "Allow native subagents: 2 hosts differ",
-      "Use a shorter skill list in agents started by another agent: 1 host differs",
-      "Session name template: 1 host differs",
+      "Allow native subagents: 2 hosts have their own",
+      "Use a shorter skill list in agents started by another agent: 1 host has its own",
+      "Session name template: 1 host has its own",
     ]);
     expect(screen.queryByText(/^Used by/)).toBeNull();
 
@@ -152,15 +321,19 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       return screen.findByRole("menu");
     };
     const leanSkills = await openMenu(
-      "Use a shorter skill list in agents started by another agent: 1 host differs",
+      "Use a shorter skill list in agents started by another agent: 1 host has its own",
     );
     expect(within(leanSkills).getByText("On for these hosts")).toBeTruthy();
     await userEvent.keyboard("{Escape}");
-    const template = await openMenu("Session name template: 1 host differs");
+    const template = await openMenu(
+      "Session name template: 1 host has its own",
+    );
     expect(within(template).getByText("Different on these hosts")).toBeTruthy();
     expect(within(template).getByText("other-{id}")).toBeTruthy();
     await userEvent.keyboard("{Escape}");
-    const subagents = await openMenu("Allow native subagents: 2 hosts differ");
+    const subagents = await openMenu(
+      "Allow native subagents: 2 hosts have their own",
+    );
     expect(within(subagents).getByText("Off on these hosts")).toBeTruthy();
     expect(within(subagents).getAllByRole("menuitem")).toHaveLength(2);
     const waitingFollow = useSettingsEnvironmentPickStore
@@ -211,12 +384,12 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     );
     expect(
       await screen.findByRole("button", {
-        name: "Session name template: 1 host differs",
+        name: "Session name template: 1 host has its own",
       }),
     ).toBeTruthy();
     expect(
       screen.getByRole("button", {
-        name: "Model list timeout: 1 host differs",
+        name: "Model list timeout: 1 host has its own",
       }),
     ).toBeTruthy();
   });
@@ -691,7 +864,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       ]);
     });
 
-    // Claude Code Permissions vs non-Claude read-only Permissions.
     await userEvent.click(screen.getByRole("tab", { name: "Permissions" }));
     expect(screen.getByTestId("provider-auto-judge-help").textContent).toBe(
       "Uses Traycer's judge and your rules from Permissions.",
@@ -865,7 +1037,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       />,
       { wrapper: harness.Wrapper },
     );
-    await userEvent.click(screen.getByRole("button", { name: "Use default" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Use .*’s$/ }));
     const dialog = await screen.findByRole("dialog");
     expect(
       within(dialog).getByText("Same for all providers (60 s)"),

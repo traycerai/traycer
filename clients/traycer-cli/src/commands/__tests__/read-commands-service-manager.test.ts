@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { homedir } from "node:os";
+import { homedir } from "node:os"; // home-use homedir fixture private executable path
 import {
   afterEach,
   beforeAll,
@@ -24,6 +24,13 @@ import {
 } from "@traycer-clients/shared/host-lock/process-identity";
 import { noopLogger } from "../../logger";
 import type { CommandContext, CommandFn } from "../../runner/runner";
+
+const privateHome = await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  return usePrivateHome();
+});
 
 // The read-only contract of the commands that ask about the OS service, on
 // each service manager, with a host installed, its job ABSENT and the default
@@ -89,15 +96,14 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, platform: () => mocks.platform };
 });
 
-// Every test file runs on a temp HOME (`vitest.setup.ts`). Here that home
-// stands for the account's own, the one its service manager runs.
+// The service manager sees the suite's private home as its account home.
 vi.mock("../../service/home-binding", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../service/home-binding")>();
   const os = await import("node:os");
   return {
     ...actual,
-    OS_HOME_PROBE: { ...actual.OS_HOME_PROBE, accountHome: () => os.homedir() },
+    OS_HOME_PROBE: { ...actual.OS_HOME_PROBE, accountHome: () => os.homedir() }, // home-use homedir fixture service account path
   };
 });
 
@@ -207,6 +213,7 @@ import {
 import {
   cliCredentialsPath,
   cliLogPath,
+  hostHomeDir,
   hostDoctorLeasePath,
 } from "../../store/paths";
 import { hostDoctorCommand } from "../host-doctor";
@@ -225,7 +232,8 @@ const BOOKKEEPING = [
 
 function homeFiles(): Record<string, string> {
   const files: Record<string, string> = {};
-  const entries = readdirSync(homedir(), {
+  const home = homedir(); // home-use homedir read snapshot of private home
+  const entries = readdirSync(home, {
     recursive: true,
     withFileTypes: true,
   });
@@ -278,6 +286,10 @@ beforeAll(async () => {
 let filesBefore: Record<string, string>;
 
 beforeEach(async () => {
+  expect(credentialsPath).toBe(
+    join(privateHome, ".traycer", "cli", "credentials"),
+  );
+  expect(hostHomeDir("production")).toBe(join(privateHome, ".traycer", "host"));
   await writeHostInstallRecord("production", {
     installId: "install-1",
     version: "1.2.3",
@@ -291,7 +303,7 @@ beforeEach(async () => {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1234,
-    executablePath: join(homedir(), "traycer-host"),
+    executablePath: join(homedir(), "traycer-host"), // home-use homedir fixture private executable path
   });
   // Without one the doctor's Windows ACL probe has nothing to read.
   mkdirSync(dirname(credentialsPath), { recursive: true });
@@ -409,7 +421,7 @@ describe.each([
     // are not an empty recorder.
     it("install registers the job", async () => {
       usePlatform(platform);
-      const cli = join(homedir(), "traycer");
+      const cli = join(homedir(), "traycer"); // home-use homedir fixture private executable path
       writeFileSync(cli, "", { mode: 0o755 });
       setWindowsTaskUserSidReaderForTests(() => "S-1-5-21-1-2-3-1001");
       // No host answers the fake's `/Run`; the install would wait out the
@@ -448,7 +460,7 @@ describe.each([
 it("host doctor adds exactly two version reads with another CLI ahead of the slot", async () => {
   usePlatform("darwin");
   const slot = wellKnownCliBinaryPath("production");
-  const other = join(homedir(), "elsewhere/traycer");
+  const other = join(homedir(), "elsewhere/traycer"); // home-use homedir fixture private executable path
   for (const cli of [slot, other]) {
     mkdirSync(dirname(cli), { recursive: true });
     writeFileSync(cli, "", { mode: 0o755 });

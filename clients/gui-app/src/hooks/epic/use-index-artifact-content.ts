@@ -1,26 +1,22 @@
+import {
+  artifactIndexPinConfirmsAbsence,
+  artifactIndexReadAttachment,
+  artifactIndexReadAttachmentCurrent,
+  retainedIndexReferences,
+  artifactIndexAttachmentSubscription,
+} from "@/stores/epics/artifact-index/artifact-index-record-evidence";
 /**
- * A pinned artifact's content, for a viewer on a task read through the index
- * lane: the row and the references of one content pin answer, and a byte
- * reader bound to the requester and authority they were answered under.
+ * Show confirmed and local references with the row that supplied them.
+ * An answer without references keeps the last pair while the pin retains
+ * that content. Otherwise an answered row is unavailable. Pending reads
+ * can wait. Deletion and unknownId keep the last pair until confirmation
+ * closes the body.
  *
- * - An answer with references (`confirmed` or `local`, drawn alike) is shown
- *   with its own row, which says where the content sits.
- * - An answer without them keeps the pair shown last, its row with it, while
- *   the pin still retains exactly that content: a later answer is never
- *   paired with earlier references. A viewer that showed nothing says the
- *   content is unavailable.
- * - `deleted` and `unknownId` close it; a pin not answered yet waits.
- *
- * A read is sent only while the requester, the session and its authority
- * epoch are the ones the reader was made for, and the pin's own answer names
- * the object. While the pin waits, or answers without references while it
- * retains the object, the read waits for an answer that says. A reply
- * is dropped, whatever bytes it carries, once any of them moves or the pin
- * names the object no longer. The reader is fenced
- * (`fenceArtifactReadSpan`), so a server keeping its bytes serves them under
- * the same check up to the hand-off. A new requester or authority makes a
- * new reader, under a new `scope`, so nothing read under the old one is
- * reused.
+ * Dispatch only when the active pin's own answer names the object.
+ * A retained object without current references must wait. Check the
+ * requester, session, authority epoch and object through reply and byte
+ * handoff with `fenceArtifactReadSpan`. Discard stale replies. A changed
+ * requester or authority needs a fresh reader scope to prevent reuse.
  */
 import {
   useLayoutEffect,
@@ -76,12 +72,10 @@ import {
  * have.
  */
 export interface IndexContentReader extends ArtifactObjectGuard {
-  /** The serving computer the reads go to. */
   readonly hostId: string;
   readonly readSpan: ArtifactReadSpan;
 }
 
-/** References with the row they were answered with, and how to read them. */
 export interface IndexShownContent {
   /** Where the content sits: the row of the answer that carried it. */
   readonly row: EpicIndexPinnedRow;
@@ -181,10 +175,9 @@ function pinNames(
   sha256: string,
 ): boolean {
   const view = readArtifactPin(session, artifactId, "content");
-  if (view.state === "deleted" || view.state === "unknownId") return false;
   return (
     contentNames(answerOf(view)?.content ?? null, sha256) ||
-    contentNames(view.retained, sha256)
+    contentNames(retainedIndexReferences(session, artifactId, view), sha256)
   );
 }
 
@@ -293,10 +286,11 @@ async function liveAnswerNames(
  * while the pin retains exactly the content shown with it.
  */
 function pairToShow(
-  view: ArtifactPinView,
+  view: ArtifactPinView | null,
   last: ShownPair | null,
   confirmed: boolean,
 ): ShownPair | null {
+  if (view === null) return null;
   if (view.state === "deleted" || view.state === "unknownId")
     return confirmed ? null : last;
   const answer = answerOf(view);
@@ -320,6 +314,7 @@ function createIndexContentReader(input: {
     readonly hostId: string;
     readonly userId: string | null;
     readonly epoch: string | null;
+    readonly attachment: object | null;
   };
   readonly artifactId: string;
 }): {
@@ -337,6 +332,7 @@ function createIndexContentReader(input: {
     binding.hostId,
     binding.userId,
     binding.epoch,
+    binding.attachment === null ? null : tokenOf(binding.attachment),
     artifactId,
   ]);
   const self = {};
@@ -360,6 +356,7 @@ function createIndexContentReader(input: {
             session.epicId,
           ) === session)) &&
       session.store.getState().authorityEpoch === binding.epoch &&
+      artifactIndexReadAttachmentCurrent(session, binding.attachment) &&
       pinNames(session, artifactId, sha256)
     );
   };
@@ -466,7 +463,6 @@ function createIndexContentReader(input: {
   };
 }
 
-/** The reader for `artifactId`'s objects under the task session's requester. */
 function useIndexContentReader(
   artifactId: string,
   source: IndexArtifactPathSource | null,
@@ -479,6 +475,10 @@ function useIndexContentReader(
     session === null ? NO_SUBSCRIPTION : session.store.subscribe,
     () => session?.store.getState().authorityEpoch ?? null,
   );
+  const attachment = useSyncExternalStore(
+    artifactIndexAttachmentSubscription(session),
+    () => artifactIndexReadAttachment(session),
+  );
   const made = useMemo(
     () =>
       session === null || client === null || hostId === null
@@ -486,10 +486,10 @@ function useIndexContentReader(
         : createIndexContentReader({
             session,
             client,
-            binding: { hostId, userId, epoch },
+            binding: { hostId, userId, epoch, attachment },
             artifactId,
           }),
-    [session, client, hostId, userId, epoch, artifactId],
+    [session, client, hostId, userId, epoch, attachment, artifactId],
   );
   // A replaced or unmounted reader reads only for another viewer still
   // holding a reader of its cohort.
@@ -524,8 +524,12 @@ export function useDisplayedIndexArtifactContent(
   } | null>(null);
   const kept = last !== null && last.scope === scope ? last.pair : null;
   const answered = usePinAnswerConfirmed(session, artifactId);
-  const confirmed = active && (!TASK_STATE_SELECTION_SUPPORTED || answered);
-  const pair = view === null ? null : pairToShow(view, kept, confirmed);
+  const confirmed =
+    active &&
+    (!TASK_STATE_SELECTION_SUPPORTED || answered) &&
+    (view?.state !== "unknownId" ||
+      artifactIndexPinConfirmsAbsence(session, view.state));
+  const pair = pairToShow(view, kept, confirmed);
   if (
     last === null ? pair !== null : last.pair !== pair || last.scope !== scope
   )
@@ -568,13 +572,10 @@ function contentFromPin(
 }
 
 /**
- * A page held to where its artifact is placed: only while the artifact's pin
- * answers, under the present confirmation of the index, with the folder the
- * page is mounted in does the page resolve its relative links against where
- * the artifact is.
+ * Resolve relative links only while the confirmed live pin places the
+ * artifact in the page's mounted folder.
  */
 export interface PagePlacement {
-  /** Whether the page is where its artifact is placed now. */
   readonly holds: () => boolean;
 }
 
@@ -586,10 +587,8 @@ export interface PagePlacement {
 const UNPLACED_PAGE: PagePlacement = { holds: () => false };
 
 /**
- * The placement of `artifactId`'s page mounted at `page`'s folder, or of a
- * page mounted where its artifact is not (`treePath` `null`), which never
- * holds. `null` where the task is not read through the index lane, or there
- * is no page.
+ * Return null outside the index lane or without a page. A mounted page
+ * without a tree path has a placement that never holds.
  */
 export function useIndexPagePlacement(
   artifactId: string,

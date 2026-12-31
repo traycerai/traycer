@@ -112,7 +112,6 @@ function renderSheet(open: boolean, onOpenChange: (open: boolean) => void) {
 describe("<TabSwitcherSheet />", () => {
   beforeEach(() => {
     mobileState.value = true;
-    // Reset every input the bar is derived from, so nothing leaks.
     resetSwitcherInputs();
   });
   afterEach(() => {
@@ -356,11 +355,7 @@ describe("<TabSwitcherSheet />", () => {
   });
 
   it("opens straight onto a persisted sharing selection instead of clamping it away", async () => {
-    // `sharing` is shared with the desktop rail through this one store, so a
-    // selection made on a desktop lands here on the phone. While the category
-    // was uncurated `clampToSwitcherCategory` sent it back to Chats, which is
-    // the regression this guards: the tab must be the active one on first
-    // paint, with no click to get there.
+    // The phone must honor the desktop rail's shared selection on first paint.
     useLeftPanelStore.setState({
       activePanelIdByTabId: { [TAB_ID]: "sharing" },
     });

@@ -27,6 +27,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   useCloudChatViewerId: () => "user-me",
 }));
 
+import * as mutations from "@/hooks/environment/team/use-secret-value-mutations";
 import { onlineManager, type QueryClient } from "@tanstack/react-query";
 import {
   act,
@@ -114,10 +115,7 @@ interface Held<Response> {
 }
 
 function held<Response>(): Held<Response> {
-  let release: (response: Response) => void = () => undefined;
-  const promise = new Promise<Response>((resolve) => {
-    release = resolve;
-  });
+  const { promise, resolve: release } = Promise.withResolvers<Response>();
   return { promise, release };
 }
 
@@ -250,6 +248,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
   resetTeamPageHarness();
   openLinkMock.mockReset();
@@ -348,7 +347,11 @@ describe("a team secret's writes go to authn on the person's sign-in", () => {
     ).toBe("success");
   });
 
-  it("verifies the typed value through the candidate verify mutation, disabled while in flight", async () => {
+  it("verifies the typed value through the candidate verify mutation and forgets it on close", async () => {
+    const verify = vi.spyOn(
+      mutations,
+      "useEnvironmentSecretsVerifyCandidateMutation",
+    );
     const host = teamSecretsHost();
     const harness = mountTeam(host);
     await openFilledApiKeyForm();
@@ -382,9 +385,57 @@ describe("a team secret's writes go to authn on the person's sign-in", () => {
       "Reached the destination. The key is checked the first time an agent uses it.",
     );
     expect(buttonOf("secret-form-verify").disabled).toBe(false);
+    const read = verify.mock.calls[0][1];
+    fireEvent.keyDown(screen.getByTestId("add-secret-dialog"), {
+      key: "Escape",
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("add-secret-dialog")).toBeNull(),
+    );
+    expect(read).toThrow("Nothing to send.");
+  });
+
+  it("drops verification feedback when Back chooses a different secret kind", async () => {
+    const host = teamSecretsHost();
+    const harness = mountTeam(host);
+    await openFilledApiKeyForm();
+    fireEvent.click(buttonOf("secret-form-verify"));
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.secrets.verify")).toHaveLength(1),
+    );
+    host.verify.release({ evidence: "probe_accepted" });
+    await screen.findByTestId("secret-form-verify-line");
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    fireEvent.click(await screen.findByTestId("secret-kind-option-database"));
+
+    expect(screen.queryByTestId("secret-form-verify-line")).toBeNull();
+  });
+
+  it("does not show an earlier Verify result after the form is edited", async () => {
+    const host = teamSecretsHost();
+    const harness = mountTeam(host);
+    await openFilledApiKeyForm();
+    fireEvent.click(buttonOf("secret-form-verify"));
+    await waitFor(() =>
+      expect(harness.paramsOf("environment.secrets.verify")).toHaveLength(1),
+    );
+    fireEvent.change(screen.getByTestId("secret-form-value"), {
+      target: { value: "replacement-draft" },
+    });
+    host.verify.release({ evidence: "probe_accepted" });
+
+    await waitFor(() =>
+      expect(buttonOf("secret-form-verify").disabled).toBe(false),
+    );
+    expect(screen.queryByTestId("secret-form-verify-line")).toBeNull();
   });
 
   it("replaces through the replace mutation, disabled while in flight, then re-reads the team's secrets", async () => {
+    const replace = vi.spyOn(
+      mutations,
+      "useEnvironmentSecretsReplaceValueMutation",
+    );
     const host = teamSecretsHost();
     const harness = mountTeam(host);
     await openReplaceWithValue();
@@ -429,6 +480,7 @@ describe("a team secret's writes go to authn on the person's sign-in", () => {
     await waitFor(() => {
       expect(listReads(harness)).toBe(readsBefore + 1);
     });
+    expect(replace.mock.calls[0][1]).toThrow("Nothing to send.");
   });
 });
 

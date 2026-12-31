@@ -137,11 +137,8 @@ export const GENERAL = defineSettingsSection("general", {
     keywords: ["steer", "interrupt", "end turn", "confirm", "don't ask again"],
   },
 
-  // One group for everything about running agents. Each of its rows used to
-  // have a heading and a card of its own (Running agents, When you quit
-  // Traycer, Worktrees, Experimental), which drew four borders around four
-  // settings. Every row is gated on its own, and the branch prefix is drawn in
-  // every shell, so the group never renders empty.
+  // Availability varies by row. The branch prefix renders in every shell,
+  // keeping the group visible even when other rows are unavailable.
   agents: {
     kind: "group",
     search: { anchor: "general-agents" },
@@ -169,11 +166,9 @@ export const GENERAL = defineSettingsSection("general", {
       "suspend",
     ],
   },
-  // Machine-local, so it lives here rather than under a host scope: it has to
-  // work before any host is installed and with no local host. Signed out this
-  // page is not reachable; the full card renders on its own at
-  // `/when-you-quit`. The row shows the chosen mode's own sentence as its
-  // `status`, so this description is what search reads.
+  // Machine-local (works before any host is installed); signed out, it renders
+  // standalone at `/when-you-quit`. The row displays the chosen mode's status
+  // sentence, so `description` is for settings search.
   hostLifecycle: {
     kind: "row",
     group: "agents",
@@ -198,9 +193,8 @@ export const GENERAL = defineSettingsSection("general", {
       "no local host",
     ],
   },
-  // The same setting drawn as a card of its own at `/when-you-quit`, the one
-  // page a signed-out desktop can reach. It has no entry: settings search does
-  // not exist there, and signed in the row above is where a result lands.
+  // Signed out, the standalone card at `/when-you-quit` has no settings
+  // search. Signed in, search results land on the hostLifecycle row.
   hostLifecycleCard: {
     kind: "group",
     search: { contributesTo: "hostLifecycle" },
@@ -250,6 +244,17 @@ export const GENERAL = defineSettingsSection("general", {
       "When off, one press deletes the bot for good and removes its triggers and channels.",
     availableWhen: alwaysAvailable,
     keywords: ["delete", "remove", "confirm", "don't ask again"],
+  },
+  closeMigrationWindowWhenDone: {
+    kind: "row",
+    group: "agents",
+    // Drawn only for a person with a migrated task.
+    search: { contributesTo: "agents" },
+    label: "Close the migration window when done",
+    description:
+      'When off, an old task stays on "What changed in this task" until you press Continue.',
+    availableWhen: alwaysAvailable,
+    keywords: ["migrate", "migrated", "migration", "old tasks", "what changed"],
   },
   beta: {
     kind: "group",

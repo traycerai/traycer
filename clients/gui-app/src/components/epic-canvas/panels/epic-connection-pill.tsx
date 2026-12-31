@@ -1,3 +1,5 @@
+import { useTaskComputerMove } from "@/hooks/epic/use-task-computer-move";
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useEffect, useState, type ReactNode } from "react";
 import { shallow } from "zustand/shallow";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
@@ -54,20 +56,11 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
  * truth for the epic (local, promoting, an offline mirror, a stale local copy
  * - `epic-durability-plane.ts`), chat publication, remote-terminal
  * discovery, the communication-graph feed, and agent-activity presence.
- * Secondary-plane failures live here rather than only in the panel whose data
- * happened to expose them - or, in the graph's case, captioned onto every
- * agent node, and in presence's, nowhere at all. The routing plane used to be
- * its own pill beside this one, saying everything inline; it is one dot now,
- * and its sentence rides the hover like every other secondary plane.
- *
- * It is deliberately NOT a connection indicator. It used to be one - it read
- * the renderer↔host stream status alone - and that is why it read "All changes
- * synced" through the incident where an Epic's artifact bodies existed nowhere
- * but the authoring host. Its durability claim now rests on the five inputs of
- * wire-lane invariant 8, and resolves every ambiguous case toward "not
- * synced": (i) the GUI↔host transport, (ii) the control lane's cloud-sync
- * status and its per-cycle freshness, (iii) the control lane's aggregate dirty
- * bit, (iv) runtime-local divergence, and (v) refused or superseded writes.
+ * Show secondary failures here so they remain visible outside their panels.
+ * An open stream cannot prove durability. Treat ambiguous evidence as
+ * unsynced. Consider (i) GUI to host transport, (ii) cloud sync status and
+ * freshness this cycle, (iii) the aggregate dirty bit, (iv) runtime-local
+ * divergence and (v) refused or superseded writes.
  * Whether artifact rooms are behind is a sixth input that gates `synced`.
  * Past its own grace the plane speaks for itself
  * (`use-artifact-sync-status.ts`): still retrying, it is the same quiet
@@ -262,7 +255,10 @@ function usePillReading(props: EpicConnectionStatusInput): PillReading {
   // this Epic's activity itself - passing the canvas host here would amber
   // permanently on any remote-bound canvas.
   const presenceDegraded = useAgentActivityPresenceDegraded();
-  const servedByPool = useMaybeOpenEpicHandle()?.hostId === POOL_HOST_ID;
+  const servingId = useMaybeOpenEpicHandle()?.hostId;
+  const servedByPool = servingId === POOL_HOST_ID;
+  const movingHost = useMovingHost(servingId ?? resolvedCanvasHostId);
+  const moving = useTaskComputerMove() ?? movingHost;
   // Input (v), read as its own plane. It bypasses `useSyncPillDisplayState`
   // entirely: the settle hold exists to stop routine save churn from strobing,
   // and a terminal write outcome is neither routine nor transient.
@@ -281,17 +277,22 @@ function usePillReading(props: EpicConnectionStatusInput): PillReading {
     artifactSync,
     durability: props.durability,
     chatBackupStatus,
-    terminalCatalogUnavailable,
+    terminalCatalogUnavailable: !moving && terminalCatalogUnavailable,
     liveUpdatesDelayed,
     commGraphFeedHealth,
     presenceDegraded,
     presenceMayLead: !servedByPool || presenceDegraded !== "stream-down",
   };
+  const displayed =
+    moving &&
+    (state === "connecting" || state === "reconnecting" || state === "offline")
+      ? "reloading"
+      : state;
   const selected = highestSeverityIndicator({
-    artifactIndicator: indicatorFor(state, linkDownTooLong),
+    artifactIndicator: indicatorFor(displayed, linkDownTooLong),
     ...secondarySignals,
   });
-  return { state, selected, linkDownTooLong };
+  return { state: displayed, selected, linkDownTooLong };
 }
 
 function warningAnnouncement(
@@ -299,11 +300,8 @@ function warningAnnouncement(
   selected: SelectedIndicator,
   linkDownTooLong: boolean,
 ): string | null {
-  // Warning OR WORSE. Reading `=== "warning"` here meant a `danger` plane that
-  // is not the artifact leg - a refused write, most of all - fell through to
-  // the artifact switch below and was announced only if the LINK happened to
-  // be in a state worth announcing. A rejected write beside a healthy link
-  // said nothing at all.
+  // Announce secondary warnings and dangers even on a healthy link.
+  // A refused write needs attention regardless of connection state.
   if (
     selected.source !== "artifact" &&
     SEVERITY_RANK[selected.indicator.severity] >= SEVERITY_RANK.warning
@@ -412,17 +410,10 @@ interface SelectedIndicator {
    * label - and these ride the hover and the accessible name, so a second
    * outage is never hidden behind the first.
    *
-   * "Something to report" is degraded (warning or worse), PLUS the durability
-   * plane at any severity: that plane already decides for itself whether it
-   * has anything to say (`deriveEpicDurabilityPlane` returns null when it does
-   * not), and the state that forced this exception is a calm one - a
-   * mirror-first cloud epic whose freshness is `local-copy` produces a steady
-   * "Local copy · never synced" that loses the light to `connected`'s
-   * activity. Dropping it left the pill saying only "Connected" over a
-   * document the protocol had just stated has never been checked against the
-   * cloud, which is the one distinction the plane was added to expose. The
-   * severity stays steady on purpose - a local copy of a cloud epic is not a
-   * fault, and pulsing the dot for an ordinary mirror-first open would be.
+   * Include warnings and dangers, plus any non-null durability reading.
+   * A steady local copy may never have synced. Keep that fact available
+   * when connection activity wins the dot without treating an ordinary
+   * mirror-first open as a fault.
    */
   readonly alsoReported: ReadonlyArray<PillIndicator>;
 }
@@ -489,12 +480,7 @@ const SEVERITY_RANK: Record<PillIndicator["severity"], number> = {
   danger: 3,
 };
 
-/**
- * The secondary planes weighed against the artifact/Yjs verdict. An object
- * rather than a parameter list: there are seven of them now, and a positional
- * call site stops being readable (and trips `max-params`) well before the
- * pill runs out of planes to report.
- */
+/** Named signals keep the call readable and within the parameter limit. */
 interface PillSignals {
   readonly artifactIndicator: PillIndicator;
   readonly writeCommandAlert: EpicWriteCommandAlert | null;
@@ -639,15 +625,9 @@ function highestSeverityIndicator(signals: PillSignals): SelectedIndicator {
 /**
  * Input (v), and the ambiguous arm of input (iv), as copy.
  *
- * All three carry a LABEL rather than a bare dot, which the other secondary
- * planes do not: those describe a plane that is degraded but healing, while
- * each of these describes one of the user's own edits that is not in the epic.
- * None of them is discoverable by hovering a light the user has no reason to
- * hover.
- *
- * A refused write is `danger` because it is terminal and no reconnect resolves
- * it. The other two are `warning`: a superseded write lost a race it may win
- * on a reapply, and an ambiguous delivery may still settle on its own.
+ * Label edits at risk. A refusal is final even after reconnect, so use
+ * danger. Warn for superseded writes that can be retried and for unknown
+ * outcomes, including those whose confirmation window has expired.
  */
 const WRITE_COMMAND_ALERT_COPY: Record<
   EpicWriteCommandAlert,
@@ -752,13 +732,9 @@ function indicatorForArtifactSync(
 }
 
 /**
- * Dot-only, deliberately: the routing truth used to be its own pill beside
- * this one and said its whole three-clause reading inline for the length of
- * an outage. The sentence is the hover and the accessible name now, and the
- * dot keeps the pill's palette - red for a stated loss, amber for doubt, the
- * grey dot for a promotion or reconciliation in flight. A steady reading
- * ("Not synced yet") is never selected over the artifact leg's own steady
- * verdict, which already says the same thing in its tooltip.
+ * Keep the row compact with a dot. The tooltip and accessible name carry
+ * the full sentence. A steady durability reading loses ties to the artifact
+ * verdict but remains available in the combined description.
  */
 function indicatorForDurability(plane: EpicDurabilityPlane): PillIndicator {
   return {
@@ -854,9 +830,6 @@ function indicatorFor(
   switch (state) {
     // Icon-only: the steady state is the one users see ~always, so it earns no
     // permanent copy in the status row - the green dot plus its tooltip say it.
-    // Every OTHER state keeps its label: they are transient or alerting, and
-    // the amber/red ones are precisely the ones that must not be reduced to a
-    // glyph the user has to hover to read.
     case "synced":
       return {
         severity: "steady",
@@ -918,12 +891,8 @@ function indicatorFor(
         ariaLabel:
           "Offline. Your changes are saved and sync when the connection is back.",
       };
-    // The epic is not in the cloud at all. This used to render as `synced`
-    // — "All changes synced", beside the durability plane's "Not synced
-    // yet", about an epic no cloud has ever seen. The copy is now the true
-    // statement, and it agrees with the plane instead of contradicting it
-    // inches away. Like every clause on that plane it says what the person
-    // sees (saved, not synced), not where the bytes are.
+    // Local storage proves the task is saved but cannot justify a sync
+    // claim. Keep the wording consistent with the durability reading.
     case "storedLocally":
       return {
         severity: "steady",

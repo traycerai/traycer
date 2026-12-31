@@ -7,6 +7,12 @@ import {
   buildChatActivityTimeline,
   type ChatActivityTimelineItem,
 } from "@/components/chat/chat-activity-groups";
+import {
+  segmentKey,
+  segmentSources,
+  sourceRecord,
+  sourceId,
+} from "@/stores/chats/segment-block-ids";
 import { assistantTurnPartIndexes } from "@/components/chat/chat-turn-parts";
 import {
   assistantTurnPartCuts,
@@ -189,7 +195,7 @@ import { SubagentSegment } from "./segments/subagent-segment";
 import { TextSegment } from "./segments/text-segment";
 import { TodoSegment } from "./segments/todo-segment";
 import { ToolSegment } from "./segments/tool-segment";
-import { distinctRenderKeys } from "./segment-render-keys";
+import { timelineRenderKeys } from "./segment-render-keys";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
 const COPIED_RESET_MS = 1600;
@@ -290,7 +296,6 @@ interface AssistantBodyProps {
   part?: TranscriptRowPart | null;
 }
 
-/** The recovery props one timeline item renders with. */
 interface RecoveryProps {
   readonly turnId: string | null;
   readonly settledNotice: RoutingSettledNotice | null;
@@ -334,7 +339,6 @@ function recoveryRoleOf(
   };
 }
 
-/** What the body needs to know about the slice it is drawing. */
 interface TurnPartView {
   /** 0-based part index; 0 for a turn drawn whole. */
   readonly index: number;
@@ -402,7 +406,6 @@ export function AssistantMessageBody({
   const partView = turnPartView(part);
   const courierSkin = useCourierSkin();
   const activityTimelineTurnState = runState === null ? "complete" : "active";
-  // A ghost while the editor points at hidden Thinking (L-14).
   const thinkingShown = useRegionShown("thinking");
   const thinkingGhost = useRegionGhost("thinking");
   const queuePauseReasonSupport = useTranscriptQueuePauseReasonSupport();
@@ -437,16 +440,7 @@ export function AssistantMessageBody({
   // it, so a hidden notice among them leaves each line drawn once. Only the
   // bot view's projection marks lines.
   const leadingLines = leadingLineCount(segments);
-  const timelineKeys = useMemo(
-    () =>
-      distinctRenderKeys(
-        timeline.map((item) => ({
-          id: item.id,
-          kind: item.kind === "segment" ? item.segment.kind : item.kind,
-        })),
-      ),
-    [timeline],
-  );
+  const timelineKeys = useMemo(() => timelineRenderKeys(timeline), [timeline]);
   // The items THIS list item draws, with the keys the WHOLE turn assigned
   // them: `distinctRenderKeys` disambiguates across the turn, so slicing the
   // timeline before keying would let two parts mint the same key.
@@ -560,7 +554,7 @@ export function AssistantMessageBody({
               return <SandboxGroupSegment key={key} segments={item.segments} />;
             }
             if (item.kind === "worker_skills") {
-              return (
+              const skills = (
                 <SkillsLine
                   key={key}
                   lineId={item.id}
@@ -569,17 +563,29 @@ export function AssistantMessageBody({
                   drawsProposal={null}
                 />
               );
+              const [first, ...rest] = item.segments;
+              if (!first.blockAddresses) return skills;
+              return (
+                <ChatBlockNavigationAnchor
+                  key={key}
+                  blockId={item.id}
+                  segment={{ ...first, ...segmentSources(first, rest) }}
+                >
+                  {skills}
+                </ChatBlockNavigationAnchor>
+              );
             }
             if (item.kind === "promoted_subagent") {
               return (
                 <PromotedSubagentItem
                   key={key}
-                  id={item.id}
+                  id={item.renderId}
+                  savedId={item.id}
                   segment={item.segment}
                 />
               );
             }
-            const recovery = recoveryRoleOf(item.id, {
+            const recovery = recoveryRoleOf(segmentKey(item.segment), {
               manualRungAnchorId,
               turnId,
               settled,
@@ -628,7 +634,11 @@ export function AssistantMessageBody({
               if (ownItem !== null) return ownItem;
             }
             return (
-              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
+              <ChatBlockNavigationAnchor
+                key={key}
+                blockId={item.id}
+                segment={item.segment}
+              >
                 <AssistantSegment
                   id={item.id}
                   segment={item.segment}
@@ -644,25 +654,9 @@ export function AssistantMessageBody({
                   harnessId={
                     meta === null ? null : knownHarnessId(meta.provider)
                   }
-                  // ONE segment, not every error row on the turn, and not one per
-                  // row of a split turn. A failed turn routinely carries several
-                  // error blocks that all share this `turnId` - the queue-pause
-                  // notice the host appends beside the failure, a non-terminal
-                  // extension error before the real terminal - and handing the id to
-                  // each of them rendered a full recovery group under each,
-                  // including under "Resume the queue to send them", where Retry
-                  // retried the failed prompt instead.
-                  //
-                  // The anchor names the segment that describes the failed ATTEMPT.
-                  // It is resolved over the WHOLE turn, but not before the split -
-                  // `planAssistantTurnRows` splits first and the rows are built, then
-                  // `withManualRungAnchor` runs LAST and rebuilds the ordered
-                  // whole-turn segment list from those finished rows
-                  // (`assistantTurnSegments`). Whole-turn is a claim about the INPUT
-                  // to the walk, not about its position in the pipeline. Either way a
-                  // turn rendered as several rows still names exactly one. On every
-                  // other row `manualRungAnchorId` is null and nothing here matches
-                  // - the same answer a row with no turn identity already gets.
+                  // After splitting, withManualRungAnchor scans the whole
+                  // turn so Retry appears on the failed attempt alone.
+                  // A queue-pause notice can share the same turn ID.
                   turnId={recovery.turnId}
                   settledNotice={recovery.settledNotice}
                   settledNoticeFindUnitId={recovery.settledNoticeFindUnitId}
@@ -746,7 +740,11 @@ function courierOwnItem(
     ),
   ];
   return (
-    <ChatBlockNavigationAnchor key={key} blockId={segment.id}>
+    <ChatBlockNavigationAnchor
+      key={key}
+      blockId={sourceId(segment)}
+      segment={segment}
+    >
       <FailureRun failures={failures} />
     </ChatBlockNavigationAnchor>
   );
@@ -800,12 +798,13 @@ function courierRequestItem(
   ) {
     const renderRequest: RenderProposalRequest = (request) => (
       <CourierRequestBubble
+        segment={segment}
         blockId={blockId}
-        quotedBlockId={segment.id}
+        quotedBlockId={sourceId(segment)}
         text={request.subject}
       >
         <ProposalRequestShell
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           request={request}
           askedAt={segment.startedAt}
         />
@@ -815,7 +814,7 @@ function courierRequestItem(
       return (
         <DeferredTriggerProposal
           key={itemKey}
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           proposal={segment.deferredTriggerProposal}
           renderRequest={renderRequest}
         />
@@ -825,7 +824,7 @@ function courierRequestItem(
       return (
         <TriggerProposalLive
           key={itemKey}
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           proposal={segment.triggerProposal}
           renderRequest={renderRequest}
         />
@@ -836,7 +835,7 @@ function courierRequestItem(
       return (
         <ChannelRequest
           key={itemKey}
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           catalogueId={connector.catalogueId}
           channel={connector.channel}
           dismissed={connector.dismissed}
@@ -848,7 +847,7 @@ function courierRequestItem(
       return (
         <ConnectorProposalLive
           key={itemKey}
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           catalogueId={connector.catalogueId}
           purpose={connector.purpose}
           dismissed={connector.dismissed}
@@ -880,9 +879,10 @@ function courierRequestItem(
   ) {
     return (
       <CourierRequestBubble
+        segment={segment}
         key={itemKey}
         blockId={blockId}
-        quotedBlockId={segment.id}
+        quotedBlockId={sourceId(segment)}
         text={questionReplyText(segment.request.input)}
       >
         <RequestQuestionCard
@@ -895,9 +895,10 @@ function courierRequestItem(
   if (segment.kind === "interview") {
     return (
       <CourierRequestBubble
+        segment={segment}
         key={itemKey}
         blockId={blockId}
-        quotedBlockId={segment.id}
+        quotedBlockId={sourceId(segment)}
         text={questionReplyText({
           title: null,
           fields: segment.questions.map((question) => ({
@@ -914,11 +915,12 @@ function courierRequestItem(
 
 /**
  * A request card (open or settled) in a bot's conversation: the bot bubble's
- * width and actions, which show on its top edge (and dock on touch), and its
+ * width and actions (docked on touch), and its
  * own box marked so a keyboard jump from a reply quote strip lands focus on
  * it.
  */
 function CourierRequestBubble(props: {
+  readonly segment: MessageSegment;
   readonly blockId: string;
   readonly quotedBlockId: string;
   readonly text: string;
@@ -928,11 +930,11 @@ function CourierRequestBubble(props: {
   const touch = useCourierTouchLine();
   const pointerBubbles = useCourierPointerBubbles();
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   if (scope === null) {
     return (
       <ChatBlockNavigationAnchor
         blockId={props.blockId}
+        segment={props.segment}
         className="rounded-4xl"
       >
         {props.children}
@@ -944,30 +946,33 @@ function CourierRequestBubble(props: {
       data-courier-bubble-group=""
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
-      <div ref={setColumn} className="relative w-full min-w-0">
-        <ChatBlockNavigationAnchor
-          blockId={props.blockId}
+      <ChatBlockNavigationAnchor
+        blockId={props.blockId}
+        segment={props.segment}
+        className={cn(
+          "relative w-full rounded-4xl",
+          // Give up the pointer margin before squeezing a request below
+          // 16rem, but for what the three dots at its right need. The
+          // transcript still owns its gutters and minimap.
+          pointerBubbles
+            ? cn(
+                COURIER_BOT_BUBBLE_WIDTH,
+                "min-w-[min(calc(100%_-_var(--courier-dots-inset,0px)),16rem)]",
+              )
+            : "max-w-full",
+        )}
+      >
+        <div
+          ref={setBubble}
+          data-courier-bubble-box=""
+          tabIndex={courierBubbleTabIndex(touch)}
           className={cn(
-            "w-full rounded-4xl",
-            // Give up the pointer margin before squeezing a request below
-            // 16rem. The transcript still owns its gutters and minimap.
-            pointerBubbles
-              ? cn(COURIER_BOT_BUBBLE_WIDTH, "min-w-[min(100%,16rem)]")
-              : "max-w-full",
+            "w-full min-w-0 rounded-4xl outline-none",
+            COURIER_TAP_RING,
           )}
         >
-          <div
-            ref={setBubble}
-            data-courier-bubble-box=""
-            tabIndex={courierBubbleTabIndex(touch)}
-            className={cn(
-              "w-full min-w-0 rounded-4xl outline-none",
-              COURIER_TAP_RING,
-            )}
-          >
-            {props.children}
-          </div>
-        </ChatBlockNavigationAnchor>
+          {props.children}
+        </div>
         <CourierBubbleLine
           align="start"
           actions={
@@ -978,25 +983,24 @@ function CourierRequestBubble(props: {
             />
           }
           bubble={bubble}
-          column={column}
         />
-      </div>
+      </ChatBlockNavigationAnchor>
     </div>
   );
 }
 
 /**
  * The anchor around a bot's bubble: the bubble's own fit/max-width cap, so a
- * highlight hugs the bubble; over next steps, the width it shares with them,
- * where that cap then stands.
+ * highlight hugs the bubble and anchors its actions. Over next
+ * steps, the width it shares with them, where that cap then stands.
  */
 function courierBubbleAnchorClass(
   pointerBubbles: boolean,
   hasNextSteps: boolean,
 ): string {
-  if (hasNextSteps) return "w-full max-w-full rounded-4xl";
+  if (hasNextSteps) return "relative w-full max-w-full rounded-4xl";
   return cn(
-    "w-fit rounded-4xl",
+    "relative w-fit rounded-4xl",
     pointerBubbles ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
   );
 }
@@ -1025,9 +1029,7 @@ function CourierBubbleWithNextSteps(props: {
           : "min-w-[min(100%,16rem)] max-w-full",
       )}
     >
-      {/* Holds just the bubble, so the actions on its top edge stand on
-          the bubble and not on its steps. */}
-      <div className="relative">{props.children}</div>
+      {props.children}
       {/* Zero intrinsic width: a long step wraps at the bubble's width
           instead of widening the bubble's column. */}
       <div className="w-0 min-w-full">
@@ -1063,8 +1065,12 @@ function CourierTextItem(props: CourierTextItemProps) {
   return post === undefined || !isBarePost(segment) ? (
     <CourierTextBubble {...props} />
   ) : (
-    <ChatBlockNavigationAnchor blockId={id} className="w-fit max-w-full">
-      <ConnectorPostMark blockId={segment.id} post={post} />
+    <ChatBlockNavigationAnchor
+      blockId={id}
+      segment={segment}
+      className="w-fit max-w-full"
+    >
+      <ConnectorPostMark blockId={sourceId(segment)} post={post} />
     </ChatBlockNavigationAnchor>
   );
 }
@@ -1096,14 +1102,18 @@ function CourierTextBubble({
   const liftedFrom = courierLiftedSendCard(segment);
   const pointerBubbles = useCourierPointerBubbles();
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
         scope={scope}
         author={scope.botName}
         more={[copyText]}
-        react={<CourierSendReactPicker blockId={segment.id} />}
+        react={
+          <CourierSendReactPicker
+            sourceMessageId={sourceRecord(segment)}
+            blockId={sourceId(segment)}
+          />
+        }
         edit={null}
         anchor={{
           messageId: segment.id,
@@ -1112,7 +1122,7 @@ function CourierTextBubble({
           from: "bot",
         }}
         rowId={liftedFrom === null ? messageId : null}
-        quoted={{ kind: "block", blockId: segment.id }}
+        quoted={{ kind: "block", blockId: sourceId(segment) }}
         details={
           <CourierMessageDetailsButton
             details={{
@@ -1144,59 +1154,58 @@ function CourierTextBubble({
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
       <div className="flex w-full min-w-0 flex-col gap-2">
-        {/* Holds the bubble in the column's full width, which the bubble's
-            actions stay inside. */}
-        <div ref={setColumn} className="relative">
-          <CourierBubbleWithNextSteps
-            blockId={segment.id}
-            nextSteps={nextSteps}
-            nextStepActions={nextStepActions}
-            pointerBubbles={pointerBubbles}
+        <CourierBubbleWithNextSteps
+          blockId={segmentKey(segment)}
+          nextSteps={nextSteps}
+          nextStepActions={nextStepActions}
+          pointerBubbles={pointerBubbles}
+        >
+          <ChatBlockNavigationAnchor
+            segment={segment}
+            blockId={id}
+            className={courierBubbleAnchorClass(pointerBubbles, hasNextSteps)}
           >
-            <ChatBlockNavigationAnchor
-              blockId={id}
-              className={courierBubbleAnchorClass(pointerBubbles, hasNextSteps)}
+            <CourierBotBubble
+              focusable={actions !== null}
+              pointerBubbles={false}
+              fills={hasNextSteps}
+              ref={setBubble}
             >
-              <CourierBotBubble
-                focusable={actions !== null}
-                pointerBubbles={false}
-                fills={hasNextSteps}
-                ref={setBubble}
+              <CourierStampedBubble
+                side="bot"
+                time={time}
+                faded={false}
+                waiting={null}
               >
-                <CourierStampedBubble
-                  side="bot"
-                  time={time}
-                  faded={false}
-                  waiting={null}
-                >
-                  {quote === null ? null : <CourierBubbleQuote quote={quote} />}
-                  <TextSegment
-                    findUnitId={chatFindSegmentUnitId(id)}
-                    markdown={segment.markdown}
-                    isStreaming={segment.isStreaming}
-                    nextStepActions={nextStepActions}
-                    imageContext={segment.assistantImageContext}
-                  />
-                  <ConnectorPostFiles
-                    blockId={segment.id}
-                    files={segment.connectorPost?.files ?? NO_FILES}
-                  />
-                </CourierStampedBubble>
-              </CourierBotBubble>
-            </ChatBlockNavigationAnchor>
+                {quote === null ? null : <CourierBubbleQuote quote={quote} />}
+                <TextSegment
+                  findUnitId={chatFindSegmentUnitId(segmentKey(segment))}
+                  markdown={segment.markdown}
+                  isStreaming={segment.isStreaming}
+                  nextStepActions={nextStepActions}
+                  imageContext={segment.assistantImageContext}
+                />
+                <ConnectorPostFiles
+                  blockId={sourceId(segment)}
+                  files={segment.connectorPost?.files ?? NO_FILES}
+                />
+              </CourierStampedBubble>
+            </CourierBotBubble>
             <CourierBubbleLine
               align="start"
               actions={actions}
               bubble={bubble}
-              column={column}
             />
-          </CourierBubbleWithNextSteps>
-        </div>
+          </ChatBlockNavigationAnchor>
+        </CourierBubbleWithNextSteps>
         <CourierTextDelivery
           segment={segment}
           inConversation={inConversation}
         />
-        <CourierSendReactions blockId={segment.id} />
+        <CourierSendReactions
+          sourceMessageId={sourceRecord(segment)}
+          blockId={sourceId(segment)}
+        />
         {scope === null ? null : (
           <CourierThreadChip
             scope={scope}
@@ -1225,7 +1234,10 @@ function CourierTextDelivery({
       )}
       {segment.connectorPost === undefined ||
       (inConversation && segment.connectorPost.status === "posted") ? null : (
-        <ConnectorPostMark blockId={segment.id} post={segment.connectorPost} />
+        <ConnectorPostMark
+          blockId={sourceId(segment)}
+          post={segment.connectorPost}
+        />
       )}
     </>
   );
@@ -1345,16 +1357,13 @@ function lastSegmentDrawnOnItsOwn(
 ): MessageSegment | undefined {
   return segments.findLast(
     (segment) =>
-      segment.id !== absorbedNoticeId && !isWorkerSkillSegment(segment),
+      segmentKey(segment) !== absorbedNoticeId &&
+      !isWorkerSkillSegment(segment),
   );
 }
 
-/**
- * Stop-button pictogram for a stopped turn - a faint destructive circle with
- * a smaller solid destructive rounded square centered inside, matching the
- * composer's stop button in miniature. A plain outline square at footer size
- * previously read as an empty checkbox.
- */
+// Match the composer's stop button. An outline square at footer size
+// looks like an empty checkbox.
 function StopBadge() {
   return (
     <span
@@ -1527,13 +1536,8 @@ function AssistantElapsedFooter({
   // In Focused the stop can be all that remains after hiding a turn's tools.
   const courierSkin = useCourierSkin();
   if (completedAt === null || (courierSkin && stopped === null)) return null;
-  // One rule for both endings: a Stop gets no separate truncated-at-click
-  // timer, it uses the same `completedAt - createdAt - pausedDurationMs` as a
-  // natural finish. It still READS as truncated at the click, because the
-  // projection resolves a stopped turn's `completedAt` to the stop instant
-  // itself - `assistantTurnTiming` takes `stoppedAt ?? persistedCompletedAt`,
-  // and its one call site always passes `stoppedAt` when the row is stopped.
-  // So the stop's wind-down is excluded by the DATA, not by a second formula.
+  // assistantTurnTiming already excludes wind-down for stopped turns.
+  // With a lifecycle start, an autonomous resume cannot end before it.
   const elapsedMs = completedAt - createdAt - pausedDurationMs;
   const verb = pickElapsedVerb(messageId);
   const nonStoppedElapsedLabel = `${verb} for ${formatWorkedFor(elapsedMs)}`;
@@ -1550,14 +1554,8 @@ function AssistantElapsedFooter({
       )}
     </>
   );
-  // Hovering the whole footer reveals the turn's details (provider, model,
-  // reasoning effort, fast mode, and when it ran) - no separate info icon, so
-  // the row stays clean. `w-fit` keeps the hover target tight to the text.
-  //
-  // Always a button, never a bare div: every completed turn now has timing to
-  // disclose, so there is no such thing as a footer with nothing behind it,
-  // and the button is what puts the card on the keyboard path as well as the
-  // pointer's.
+  // Every completed footer has timing to disclose. A button keeps it
+  // keyboard accessible and w-fit limits hover to the icon and label.
   const elapsed = (
     <button
       type="button"
@@ -1707,7 +1705,6 @@ function ReplyReadAloudButton({
   return <BoundaryReplyReadAloudButton segments={boundaryReplySegments} />;
 }
 
-/** The row draws its reply: read what it shows, from its own DOM. */
 function readRenderedReply(
   button: HTMLButtonElement | null,
 ): ReadonlyArray<string> {
@@ -1782,8 +1779,7 @@ function AssistantForkButton({
  * states a DURATION, and a single clock time next to a duration cannot say
  * which end of it it names. Two labelled rows can, and they also cover the
  * turns whose start no user row records - a queued message, an autonomous
- * wakeup, an agent-to-agent send. Every completed footer has it, which is why
- * the footer no longer has an un-hoverable variant.
+ * wakeup, an agent-to-agent send.
  *
  * A stopped turn's end row is `Stopped at`, REPLACING `Finished` rather than
  * joining it. The projection resolves a stopped turn's `completedAt` to the
@@ -1907,12 +1903,7 @@ function assistantProfileMetaValue(meta: AssistantTurnMeta): string {
   return `${meta.profileLabel} (bypassed — env: ${meta.envCredentialVar})`;
 }
 
-/**
- * How a turn ENDED, named for the way it ended rather than for the slot it
- * occupies. A stopped turn's end is the stop itself: the projection resolves
- * its `completedAt` to the stop instant, so "Finished" and "Stopped at" would
- * be one time printed twice. `null` is a turn with no end yet.
- */
+/** A null row means the turn has no end yet. */
 function assistantTurnEndRow(
   stopped: ChatMessageStoppedInfo | null,
   completedAt: number | null,
@@ -2068,9 +2059,6 @@ function AssistantRunIndicator({
       data-run-state={runState}
       className="flex w-fit items-center gap-1.5 py-1 text-ui-sm text-muted-foreground"
     >
-      {/* Leading icon names the running provider; the 3-dot loader trails the
-          shimmering verb at the text baseline (like "Pondering…") to carry the
-          "in progress" cue. */}
       {meta === null ? null : (
         <HarnessIcon harnessId={meta.provider} className="size-3.5" />
       )}
@@ -2078,8 +2066,6 @@ function AssistantRunIndicator({
         <WorkingShimmerText className="text-ui-sm" animationOrigin={createdAt}>
           {verb}
         </WorkingShimmerText>
-        {/* 3-dot typing loader rather than the braille spinner: three steady,
-            sequentially-pulsing dots instead of a morphing glyph. */}
         <AgentSpinningDots
           className={undefined}
           testId="assistant-run-dots"
@@ -2187,14 +2173,17 @@ function ApprovalSegmentCard({
  */
 function PromotedSubagentItem(props: {
   readonly id: string;
+  readonly savedId: string;
   readonly segment: Extract<MessageSegment, { kind: "subagent" }>;
 }) {
   const { id, segment } = props;
   return (
-    <ChatBlockNavigationAnchor blockId={segment.id}>
+    <ChatBlockNavigationAnchor blockId={sourceId(segment)} segment={segment}>
       <SubagentSegment
         id={id}
-        cardId={segment.id}
+        savedId={props.savedId}
+        cardId={segmentKey(segment)}
+        sourceMessageId={segment.sourceMessageId}
         toolImageResults={segment.toolImageResults}
         name={segment.name}
         agentType={segment.agentType}
@@ -2266,7 +2255,9 @@ export function AssistantSegment({
   settledNoticeFindUnitId,
   backgroundCard,
 }: AssistantSegmentProps) {
-  const findUnitId = chatFindSegmentUnitId(id);
+  const findUnitId = chatFindSegmentUnitId(
+    segment.kind === "text" ? segmentKey(segment) : id,
+  );
   // Read here rather than taken as a prop: this renderer also draws every
   // subagent card's conversation, at any depth, under the same row.
   const reportTurnId = useChatRowTurnId();
@@ -2322,7 +2313,7 @@ export function AssistantSegment({
       if (past?.kind === "waited")
         return (
           <WaitedEventsCard
-            blockId={segment.id}
+            blockId={segmentKey(segment)}
             waited={past}
             readAt={segment.startedAt}
           />
@@ -2330,7 +2321,7 @@ export function AssistantSegment({
       if (past !== null)
         return (
           <PastEventsCard
-            blockId={segment.id}
+            blockId={segmentKey(segment)}
             past={past}
             actionHandler={nextStepActions}
           />
@@ -2368,7 +2359,7 @@ export function AssistantSegment({
       if (segment.connectorPost !== undefined)
         return (
           <PostedMessage
-            blockId={segment.id}
+            blockId={sourceId(segment)}
             post={segment.connectorPost}
             findUnitId={findUnitId}
           />
@@ -2395,11 +2386,14 @@ export function AssistantSegment({
         <>
           <ToolSegment
             id={segment.id}
+            imageCardId={segment.imageCardId}
+            sourceMessageId={sourceRecord(segment)}
             toolName={segment.toolName}
             inputSummary={segment.inputSummary}
             inputDetail={segment.inputDetail}
             error={segment.error}
             agentMessageSend={segment.agentMessageSend}
+            assistantImageContext={segment.assistantImageContext}
             externalReply={segment.externalReply}
             managedCommand={segment.managedCommand}
             agentMessageReceipt={segment.agentMessageReceipt}
@@ -2425,7 +2419,7 @@ export function AssistantSegment({
             personNextSteps={
               segment.nextSteps === undefined ? null : (
                 <ReplyNextSteps
-                  blockId={segment.id}
+                  blockId={segmentKey(segment)}
                   steps={segment.nextSteps}
                   actionHandler={nextStepActions}
                   // The Detailed view draws the message as plain text, with no
@@ -2499,8 +2493,10 @@ export function AssistantSegment({
     case "subagent":
       return (
         <SubagentSegment
-          id={id}
-          cardId={segment.id}
+          id={segmentKey(segment)}
+          savedId={id}
+          cardId={segmentKey(segment)}
+          sourceMessageId={segment.sourceMessageId}
           toolImageResults={segment.toolImageResults}
           name={segment.name}
           agentType={segment.agentType}
@@ -2573,10 +2569,8 @@ export function AssistantSegment({
           />
         );
       }
-      // Every notice kind is the one hairline divider, `fallback_wait_resumed`
-      // included (clutter cuts, 2026-09-27): "Resumed on Surya 2 after the
-      // limit reset" reads the way the applied notice does, with its details
-      // under the same chevron, rather than as a bordered card of its own.
+      // fallback_wait_resumed shares the divider and shows the same chevron
+      // when details are available.
       return (
         <ProviderNoticeSegment
           status={segment.status}
@@ -2601,7 +2595,7 @@ export function AssistantSegment({
     case "interview":
       return (
         <InterviewSegment
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           status={segment.status}
           questions={segment.questions}
           answers={segment.answers}

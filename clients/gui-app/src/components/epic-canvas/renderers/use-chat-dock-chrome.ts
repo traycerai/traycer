@@ -7,7 +7,11 @@ import type {
   HeldManagedCommandUpdate,
   ManagedCommandStatus,
 } from "@traycer/protocol/host/managed-command/unary-schemas";
-import type { DockRowHotspot } from "@/components/chat/chat-lower-dock";
+import type {
+  DockQueueRegion,
+  DockRowHotspot,
+} from "@/components/chat/chat-lower-dock";
+import { useChatQueueChip } from "@/components/chat/use-chat-queue-chip";
 import { dockMemberFolded } from "@/components/chat/chat-dock-fold";
 import type {
   ChatDockCompactChipModel,
@@ -59,6 +63,8 @@ export interface ChatDockChrome {
   readonly dockOrder: ReadonlyArray<ChatDockSection>;
   /** This tile's layout region for each dock member. */
   readonly hotspots: Readonly<Record<ChatDockSection, DockRowHotspot>>;
+  /** This tile's layout region for the Message queue, and its shape. */
+  readonly queueRegion: DockQueueRegion;
 }
 
 interface ChatDockChromeInput {
@@ -144,10 +150,8 @@ function managedCommandFailed(status: ManagedCommandStatus): boolean {
  * Which dock rows are folded into a chip, what those chips say, and how the
  * user gets a row back.
  *
- * Expansion is component state, so it dies with the tile and is never written
- * to the setting: `compact` is a statement about how a chat OPENS, and having
- * one glance at a row silently redefine that for every chat is the failure a
- * per-tile reveal exists to avoid.
+ * Keep expansion per chat across tile remounts. Revealing a row must
+ * not change the compact setting for other chats.
  */
 export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   const courierLine = useCourierLine();
@@ -158,6 +162,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   const sandboxesValues = useRegionValues("sandboxes");
   const todoValues = useRegionValues("todo");
   const goalValues = useRegionValues("goal");
+  const queueFolded = useRegionValues("messageQueue").size === "chip";
   const dockOrder = useMemo(
     () => dockRegionOrder.map(chatDockSection),
     [dockRegionOrder],
@@ -221,6 +226,15 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     regionId: "goal",
     instanceId: input.chatId,
   });
+  const queueHotspot = useLayoutRegion({
+    regionId: "messageQueue",
+    instanceId: input.chatId,
+  });
+  const queueChipModel = useChatQueueChip({
+    queue: input.queue,
+    hotspotRef: queueHotspot.ref,
+  });
+  const queueChip = queueFolded ? queueChipModel : null;
   // The chat's workers at work, in a turn or in the background: the number a
   // bot's Workers segment shows too, and the one `ActiveAgentsPanel`'s header
   // says. The chat itself is not one of its workers.
@@ -296,9 +310,8 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     ghost: filesChangedHotspot.ghost,
     hasContent: changesPresent,
   });
-  // Agents only. Replies other agents sent are queued messages, and the queue
-  // is never a pill (G1-G2, staging round 4): the dock is handed the whole
-  // queue, so counting them here too would be a second surface for one row.
+  // Agents only. Replies other agents sent are queued messages, which the
+  // Message queue's own chip or row counts.
   // Suppressed in a bot's chat, in either view, where the line's own worker
   // segments stand in its place.
   const agentsChip =
@@ -333,8 +346,6 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     hasContent: sandboxesHaveContent,
   });
 
-  // Todo is a dock member too (L-139): same Full row / Chip / Hidden
-  // semantics, same reordering, same pill treatment.
   const todo = input.todo;
   const todoCounts = useMemo(() => {
     if (todo === null) return null;
@@ -368,6 +379,7 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     sandboxes: sandboxesChip,
     todo: todoChip,
     goal: goalChip,
+    queue: queueChip !== null,
   };
   // The remembered pill only counts while its pill is actually there. Derived
   // rather than written, so a chat whose snapshot has not landed yet keeps
@@ -627,8 +639,14 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
   ]);
 
   const strip = useMemo<ChatDockCompactStripValue>(
-    () => ({ chips, openSection, panelId, onToggle }),
-    [chips, openSection, panelId, onToggle],
+    () => ({
+      // The queue leads: it is what the person sent and can still change.
+      chips: queueChip === null ? chips : [queueChip, ...chips],
+      openSection,
+      panelId,
+      onToggle,
+    }),
+    [queueChip, chips, openSection, panelId, onToggle],
   );
 
   const hotspots: Readonly<Record<ChatDockSection, DockRowHotspot>> = {
@@ -676,7 +694,18 @@ export function useChatDockChrome(input: ChatDockChromeInput): ChatDockChrome {
     },
   };
 
-  return { folded, openSection, strip, dockOrder, hotspots };
+  return {
+    folded,
+    openSection,
+    strip,
+    dockOrder,
+    hotspots,
+    queueRegion: {
+      hotspotRef: queueHotspot.ref,
+      editing: queueHotspot.editing,
+      folded: queueFolded,
+    },
+  };
 }
 
 /** How many agents the chip's sentence names before it starts counting. */

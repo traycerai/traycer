@@ -63,6 +63,7 @@ function entry(overrides: Partial<Entry>): Entry {
     settledAmountMc: 1_250,
     awakeMinutes: 35,
     suspendedMinutes: 8,
+    label: null,
     lifetimeAwakeMinutes: 900,
     days: [
       { date: "2026-12-26", settledAmountMc: 750 },
@@ -83,6 +84,29 @@ describe("supportsSandboxDailyTotals", () => {
     expect(supportsSandboxDailyTotals(version)).toBe(supported);
   });
 });
+
+it.each([
+  { name: "empty", amount: 0, rows: [], empty: true },
+  { name: "charged", amount: 1_250, rows: [entry({ days: [] })], empty: false },
+])(
+  "keeps the $name report from an older @2 peer without plotting missing days",
+  ({ amount, rows, empty }) => {
+    const aggregate = totals({
+      settledAmountMc: amount,
+      sandboxCount: rows.length,
+    });
+    // Earlier @2 peers omit this field on the wire.
+    Reflect.deleteProperty(aggregate, "days");
+    const summary = report({
+      totals: aggregate,
+      sandboxes: rows,
+      sortedBy: "charge",
+    });
+
+    expect(isSandboxSummaryEmpty(summary)).toBe(empty);
+    expect(hasUsableDailyTotals(summary, WINDOW_DAYS, true)).toBe(false);
+  },
+);
 
 describe("isSandboxSummaryEmpty", () => {
   it.each([

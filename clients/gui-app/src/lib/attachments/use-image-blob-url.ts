@@ -14,7 +14,12 @@ import {
 
 export type ImageBlobUrlState =
   | { readonly status: "loading"; readonly url: null }
-  | { readonly status: "unavailable"; readonly url: null }
+  | {
+      readonly status: "unavailable";
+      readonly url: null;
+      /** The computer has no such chat picture yet, and is soon asked again. */
+      readonly mayStillCome?: true;
+    }
   | {
       readonly status: "ready";
       readonly url: string;
@@ -31,14 +36,15 @@ export const IMAGE_FETCH_RETRY_BASE_MS = 250;
 export const IMAGE_FETCH_RETRY_MAX_MS = 2_000;
 export const IMAGE_FETCH_MAX_ATTEMPTS = 4;
 const CHAT_IMAGE_RECOVERY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000];
+/**
+ * How many times a chat picture is found missing before nothing suggests it is
+ * still on its way: about 16 seconds. One more check follows in the background.
+ */
+const CHAT_IMAGE_GONE_AFTER_MISSES = 7;
 const LASTING_IMAGE_RETRY_MAX_MS = 60_000;
 
 /**
- * Resolve a chat image's content hash to a shared `blob:` URL, fetching its
- * bytes once via `fetcher` (the tab-scoped host's `attachments.read`). Every
- * component that renders the same hash UNDER THE SAME SUBJECT shares one blob
- * and one cache reference; the URL is released on unmount and revoked once
- * nothing holds it.
+ * Components sharing a hash and fetcher scope can reuse the same blob URL.
  *
  * `fetcher` must be referentially stable (wrap in `useMemo`) so the effect does
  * not re-acquire on every render.
@@ -59,7 +65,8 @@ export function useImageBlobUrl(
  * however long it takes, and so does one that found nobody to ask: it is
  * repeated without end. Every other failure spends a finite retry budget, then
  * rests in unavailable. A missing chat picture gets a few more background
- * attempts and can also recover when another reader finds it.
+ * attempts and can also recover when another reader finds it. `mayStillCome`
+ * marks the first of those, for a reader that shows the picture as loading.
  */
 export function useImageBlobUrlState(
   hash: string | null,
@@ -119,8 +126,6 @@ function useImageBlobAcquisition(
         // entry without running this fetcher, so a bare-hash key would let the
         // first acquirer's authorization stand in for every later one's - but
         // it does that by deriving the key from `fetcher.scopeKey` itself.
-        // Passing the scoped identity HERE asked the artifact/chat RPCs for
-        // `["scope","sha256..."]` and no image ever resolved.
         hash,
         mediaType,
         fetcher,
@@ -149,9 +154,15 @@ function useImageBlobAcquisition(
           if (refused) refusals += 1;
           const budgetSpent = refusals >= IMAGE_FETCH_MAX_ATTEMPTS;
           if (refused && (subscribeRetry !== null || budgetSpent)) {
+            const mayStillCome =
+              subscribeRetry === null &&
+              error instanceof ChatImageMissingError &&
+              refusals < CHAT_IMAGE_GONE_AFTER_MISSES;
             setResolved({
               identity,
-              state: { status: "unavailable", url: null },
+              state: mayStillCome
+                ? { status: "unavailable", url: null, mayStillCome }
+                : { status: "unavailable", url: null },
             });
             if (subscribeRetry === null) {
               if (!(error instanceof ChatImageMissingError)) return;
@@ -214,9 +225,6 @@ function useImageBlobAcquisition(
     };
   }, [hash, identity, mediaType, fetcher, subscribeRetry]);
 
-  // Only surface state that belongs to the current hash AND subject, so either
-  // changing shows loading (not the previous image) until the new blob
-  // resolves.
   return resolved !== null && resolved.identity === identity
     ? resolved.state
     : { status: "loading", url: null };

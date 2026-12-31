@@ -203,12 +203,19 @@ export interface Mounted {
 }
 
 export function mount(initial: SceneProps): Mounted {
+  return mountChat(initial, "bot");
+}
+
+export function mountChat(
+  initial: SceneProps,
+  chatKind: "bot" | "agent",
+): Mounted {
   warmEpic(EPIC_ID, [
     chatProjection(BOT, {
       title: "Old bot",
       userId: "me",
       hostId: HOST,
-      chatKind: "bot",
+      chatKind,
     }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -277,6 +284,7 @@ export function scene(
     heightCap: null,
     courierSkin: true,
     teamChat: false,
+    teammateChat: false,
     visible: true,
     getMessageActions: null,
     tileFind: null,
@@ -353,7 +361,6 @@ export function installOldHistoryEnvironment(): void {
  */
 let animations: AnimationDoubles | null = null;
 
-/** After each case. */
 export function cleanUpOldHistoryEnvironment(): void {
   animations?.restore();
   animations = null;

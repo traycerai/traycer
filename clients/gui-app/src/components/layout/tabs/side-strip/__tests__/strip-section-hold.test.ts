@@ -497,14 +497,6 @@ describe("useReleasedSectionHolds", () => {
     expect(released(openingA).holds()).toEqual([]);
   });
 
-  it("keeps the row that stopped being current in the section it was held in, while the pointer is inside", () => {
-    const list = released(openingA);
-
-    list.set({ current: HELD_B });
-
-    expect(list.holds()).toEqual([HELD_A]);
-  });
-
   it("keeps nothing when the pointer is outside as the current task changes", () => {
     const list = released({ ...openingA, pointerInside: false });
 

@@ -33,6 +33,12 @@ import {
   seedStoredSignIn,
 } from "../../__tests__/support/stored-sign-in";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const HOST_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_HOST_ID = "22222222-2222-4222-8222-222222222222";
 const SAVED_WRITE_HOST_ID = "33333333-3333-4333-8333-333333333333";
@@ -611,8 +617,13 @@ async function publishHost(
 function installFetch(): void {
   vi.stubGlobal(
     "fetch",
-    async (input: RequestInfo | URL): Promise<Response> => {
+    async (
+      input: RequestInfo | URL,
+      init: RequestInit | undefined,
+    ): Promise<Response> => {
       const url = new URL(requestUrl(input));
+      if (url.pathname.endsWith("/team-release") && init?.method === "GET")
+        return new Response(null, { status: 404 });
       if (harness.state.offline) throw new TypeError("fetch failed");
       if (url.pathname === "/api/v3/user/negotiated") {
         return acceptedIdentity();

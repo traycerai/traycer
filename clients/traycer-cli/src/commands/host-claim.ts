@@ -1,3 +1,5 @@
+import { personalClaimOffer } from "@traycer-clients/shared/environment/team-computer-claim";
+import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import type { EnvironmentHostReadResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { createCliWebSocketFactory } from "../internal/cli-websocket";
@@ -61,6 +63,7 @@ const CLAIM_WORDS = {
 
 export interface HostClaimArgs {
   readonly yes: boolean;
+  readonly to?: "local" | "personal" | undefined;
 }
 
 /** A claim ends its team process and confirms the personal host after its hand-back. */
@@ -112,6 +115,9 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
             currentProcess?.hostId === endpoint.hostId ? currentProcess : null,
           claimantUserId: auth.userId,
           allowCurrentProcess: true,
+          ...(ownership.host.environmentId === null
+            ? {}
+            : { alreadyPersonal: true }),
           endedGeneration:
             ownership.host.sharingGeneration === null ||
             ownership.host.sharingGeneration === 0
@@ -124,6 +130,9 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
             endpoint.hostId,
             auth,
             ownership.host.sharingGeneration,
+            ownership.host.environmentId !== null
+              ? ownership.host.sharingGeneration
+              : null,
           )
         ) {
           await discardTeamHostToken(ctx, handoff);
@@ -195,14 +204,45 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
     const endedGeneration =
       cloudGeneration ?? localTeamBinding?.sharingGeneration ?? null;
     if (environmentId === null) throw ownershipUnconfirmed();
+    const offered =
+      args.to === "local"
+        ? null
+        : await personalClaimOffer(
+            {
+              authnBaseUrl: signedIn.authnBaseUrl,
+              bearer: { kind: "cloud", getBearerToken: () => signedIn.token },
+              transport: fetchEnvironmentTransport,
+              onOriginSignIn: () => true,
+            },
+            endpoint.hostId,
+            environmentId,
+          ).catch(() => null);
+    if (offered !== null && !generationsAgree(endedGeneration, offered))
+      throw ownershipUnconfirmed();
+    if (args.to === "personal" && offered === null)
+      throw claimRefused(
+        CLI_ERROR_CODES.INVALID_ARGUMENT,
+        "Personal is unavailable for this computer. Try again or choose --to local.",
+      );
+    let personalAt = offered;
     const claimedGeneration =
-      endedGeneration === null ? null : endedGeneration + 1;
+      offered !== null
+        ? offered + 1
+        : endedGeneration === null
+          ? null
+          : endedGeneration + 1;
     ctx.output.humanRequired(
       confirmLines(
         await readRunningChatCount(endpoint, signedIn, environmentId),
       ),
     );
-    if (!args.yes && !(await confirmClaim(ctx))) {
+    const destination = args.yes
+      ? offered === null
+        ? "local"
+        : "personal"
+      : await confirmClaim(ctx, offered !== null, args.to);
+    if (destination === "local") personalAt = null;
+    if (destination === null) {
       return {
         data: { claimed: false, hostId: endpoint.hostId, team: owner.name },
         human: CLAIM_WORDS.declined,
@@ -220,7 +260,7 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
           now.authnBaseUrl,
           token,
           endpoint.hostId,
-          environmentId,
+          personalAt === null ? environmentId : { environmentId, personalAt },
         );
         ctx.runtime.logger.info("Host claim release settled", {
           environment: ctx.runtime.environment,
@@ -235,6 +275,15 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
     // the next generation: the process read before the release may already be
     // the one that replaced the team's.
     let rowNamedClaimant = false;
+    const matchesClaim = (row: {
+      readonly sharingGeneration: number | null;
+      readonly environmentId: string | null;
+    }) =>
+      claimedGeneration !== null &&
+      (row.sharingGeneration === claimedGeneration ||
+        (personalAt !== null &&
+          row.sharingGeneration === claimedGeneration + 1 &&
+          row.environmentId !== null));
     switch (released.kind) {
       case "ok":
         break;
@@ -258,8 +307,7 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
           checked.kind === "ok" &&
           checked.host.owner.kind === "user" &&
           checked.host.owner.id === auth.userId &&
-          claimedGeneration !== null &&
-          checked.host.sharingGeneration === claimedGeneration
+          matchesClaim(checked.host)
         ) {
           rowNamedClaimant = true;
           break;
@@ -292,8 +340,7 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
           checked.kind !== "ok" ||
           checked.host.owner.kind !== "user" ||
           checked.host.owner.id !== auth.userId ||
-          claimedGeneration === null ||
-          checked.host.sharingGeneration !== claimedGeneration
+          !matchesClaim(checked.host)
         )
           throw claimFailed();
         rowNamedClaimant = true;
@@ -316,8 +363,7 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
           checked.kind !== "ok" ||
           checked.host.owner.kind !== "user" ||
           checked.host.owner.id !== auth.userId ||
-          claimedGeneration === null ||
-          checked.host.sharingGeneration !== claimedGeneration
+          !matchesClaim(checked.host)
         )
           throw ownershipUnconfirmed();
         rowNamedClaimant = true;
@@ -329,11 +375,18 @@ export function buildHostClaimCommand(args: HostClaimArgs): CommandFn {
       beforeRelease: metadata?.hostId === endpoint.hostId ? metadata : null,
       claimantUserId: auth.userId,
       allowCurrentProcess: rowNamedClaimant,
-      endedGeneration,
+      endedGeneration: personalAt ?? endedGeneration,
+      ...(personalAt === null ? {} : { requestedPersonal: true }),
     };
     if (
       rowNamedClaimant &&
-      (await servesClaimant(ctx, endpoint.hostId, now, claimedGeneration))
+      (await servesClaimant(
+        ctx,
+        endpoint.hostId,
+        now,
+        claimedGeneration,
+        personalAt === null ? null : personalAt + 2,
+      ))
     ) {
       // The release that took the computer may be this command's own.
       await discardTeamHostToken(ctx, handoff);
@@ -376,7 +429,6 @@ function alreadyYours(hostId: string, team: string | null): CommandResult {
   };
 }
 
-/** How long the one ask in {@link servesClaimant} may take. */
 const SERVES_CLAIMANT_ASK_MS = 3_000;
 
 /**
@@ -390,6 +442,7 @@ async function servesClaimant(
   hostId: string,
   auth: HostAuth,
   rowGeneration: number | null,
+  personalGeneration: number | null,
 ): Promise<boolean> {
   const published = await readHostPidMetadata(ctx.runtime.environment);
   if (
@@ -411,10 +464,12 @@ async function servesClaimant(
       },
     );
     return (
-      !binding.explicit &&
+      (binding.explicit
+        ? personalGeneration !== null &&
+          binding.sharingGeneration === personalGeneration
+        : generationsAgree(binding.sharingGeneration, rowGeneration)) &&
       binding.environment.ownerKind === "user" &&
-      binding.environment.ownerId === auth.userId &&
-      generationsAgree(binding.sharingGeneration, rowGeneration)
+      binding.environment.ownerId === auth.userId
     );
   } catch {
     return false;
@@ -475,7 +530,11 @@ function confirmLines(running: RunningChats): string {
     : `${CLAIM_WORDS.confirm}\n${chats}`;
 }
 
-async function confirmClaim(ctx: CommandContext): Promise<boolean> {
+async function confirmClaim(
+  ctx: CommandContext,
+  offered: boolean,
+  to: HostClaimArgs["to"],
+): Promise<"personal" | "local" | null> {
   const canPrompt =
     !ctx.runtime.json &&
     !ctx.runtime.nonInteractive &&
@@ -488,11 +547,27 @@ async function confirmClaim(ctx: CommandContext): Promise<boolean> {
     output: process.stderr,
   });
   // Ctrl+C or a closed stdin at the question is the person declining.
-  const answer = await prompt
-    .question(CLAIM_WORDS.question)
-    .catch(() => "")
-    .finally(() => prompt.close());
-  return /^y(es)?$/i.test(answer.trim());
+  try {
+    let destination = to ?? "local";
+    if (offered && to === undefined) {
+      const choice = (
+        await prompt.question(
+          "Where should it go?\nPersonal — It gets your accounts, connectors and variables.\nLocal — It uses only its own settings. You can move it to Personal later.\nPersonal or Local? [Personal] ",
+        )
+      )
+        .trim()
+        .toLowerCase();
+      if (choice === "local") destination = "local";
+      else if (choice === "" || choice === "personal") destination = "personal";
+      else return null;
+    }
+    const answer = await prompt.question(CLAIM_WORDS.question);
+    return /^y(es)?$/i.test(answer.trim()) ? destination : null;
+  } catch {
+    return null;
+  } finally {
+    prompt.close();
+  }
 }
 
 function claimRefused(code: CliErrorCode, message: string) {

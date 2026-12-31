@@ -4,16 +4,8 @@
  *
  * ## The name is wider than the module
  *
- * It used to own both halves. The SEND half is gone: `chat.subscribe@1.12`
- * moved send-path materialization behind
- * `ChatStreamClient.draftBlobBridgeSupported()`, and the inlining that used to
- * back it out now lives in three modules of its own —
- * `lib/composer/image-atoms.ts` (which nodes are hash-only, and the rewrite
- * that puts bytes back), `lib/drafts/resolve-draft-image-bytes.ts` (local →
- * host → cloud byte resolution) and `lib/drafts/draft-image-inlining.ts` (the
- * bounded reconcile that keeps a document's required set exact across the
- * await). Nothing here decides anything about a send's wire shape any more.
- * The name is kept for this merge; read this paragraph, not the file name.
+ * Send uses ChatStreamClient.draftBlobBridgeSupported() and the draft
+ * image inlining helpers.
  *
  * ## What is left
  *
@@ -32,11 +24,7 @@
  * `missing-attachment-bytes` refusal is the backstop for that class, not the
  * rule.
  *
- * **The count cap**, which is not per node: the host refuses a create
- * referencing more than {@link MAX_CREATE_ATTACHMENT_HASHES} distinct hashes
- * with an `InvalidArgumentError` that has no UI arm anywhere, so both create
- * surfaces check it themselves and {@link reportCreateAttachmentHashCapExceeded}
- * puts a sentence in front of the user instead.
+ * Both create surfaces check the cap on distinct hashes before sending.
  *
  * **Plan and confirm** ({@link planAttachmentsByHash},
  * {@link confirmAttachmentsByHash}), which are NOT create-only despite the rest
@@ -198,11 +186,7 @@ export interface ConfirmedAttachmentsByHash {
  * put the bytes there, so "does this host hold it" is only answerable together
  * with "for whom" - a `null` owner confirms nothing and every eligible hash
  * falls to `inline`, which is the correct answer for a window with no signed-in
- * account rather than a degenerate one. It arrives as a parameter rather than
- * being read from the auth store here because this is a leaf: its own suite
- * drives it with no store mounted, and a leaf that reaches for ambient state
- * cannot be tested without one. The create surfaces pass
- * `currentDraftBlobOwnerId()`.
+ * account. Callers supply the owner so tests need no auth store.
  */
 export async function confirmAttachmentsByHash(input: {
   readonly hostId: string;

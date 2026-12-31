@@ -87,12 +87,15 @@ function useReconnectTime(
 export function ChatComposerDeliveryStatus({
   offlineComputer,
   returning,
+  computerMoving,
 }: {
+  readonly computerMoving?: boolean;
   readonly returning?: string | null;
   readonly offlineComputer?: string | null;
 }): ReactNode {
   const stages = use(QueuedMessageStagesContext);
   const reconnecting = use(ReconnectNotice);
+  if (computerMoving) return <UnconfirmedDelivery />;
   if (stages.accessDenial === null && offlineComputer && !returning) {
     if (stages.unconfirmedSendActionIds.size > 0)
       return <UnconfirmedDelivery />;

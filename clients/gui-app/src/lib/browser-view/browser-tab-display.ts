@@ -70,7 +70,7 @@ export function nextSettledTabIdentity(
     browserTabOrigin(previous.url) !== null &&
     browserTabOrigin(previous.url) === browserTabOrigin(tab.url)
   ) {
-    return previous;
+    return { ...previous, url: tab.url };
   }
   return {
     title: browserTabHostname(tab.url) ?? "Browser",
@@ -209,10 +209,8 @@ export function normalizeBrowserAddressInput(
   ) {
     return browserSearchUrl(trimmed, searchEngine);
   }
-  // Scheme FIRST: `https://app.localhost:3000` already says what it is, and
-  // the local-address heuristic below would otherwise prefix a second scheme
-  // onto it (C7). The negative lookahead is what keeps `localhost:3000` out of
-  // this branch - a colon followed by digits is a port, not a scheme.
+  // Check schemes before local addresses to avoid a double prefix. A colon
+  // followed by digits can introduce a port, as in `localhost:3000`.
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d)/.test(trimmed)) return trimmed;
   if (!/\s/.test(trimmed) && looksLikeLocalHttpAddressWithoutScheme(trimmed)) {
     return `http://${trimmed}`;
@@ -246,7 +244,6 @@ function looksLikeLocalHttpAddressWithoutScheme(value: string): boolean {
   return (
     hostname === "localhost" ||
     lower.startsWith("localhost:") ||
-    lower.startsWith("localhost/") ||
     hostname.endsWith(".localhost") ||
     lower.startsWith("127.") ||
     lower.startsWith("0.0.0.0") ||

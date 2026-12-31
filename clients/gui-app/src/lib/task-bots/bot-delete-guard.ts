@@ -4,7 +4,6 @@ import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { displayTitle } from "@/lib/display-title";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
-/** Why a bot with another bot below it is not deleted. */
 export const NESTED_BOT_REASON = "Another bot is under this one.";
 
 /**
@@ -30,7 +29,6 @@ export function describeBotDeleteBlock(
   return `“${chatName(state, botId)}” has another bot under it.`;
 }
 
-/** What deleting a bot takes, as its settings' Delete bot sends it. */
 export interface BotDeletePlan {
   /** The bot's own chats, each under it before it, the bot last. */
   readonly ids: readonly string[];
@@ -110,7 +108,6 @@ function chatName(state: OpenEpicState, id: string): string {
   return displayTitle(title, "chat");
 }
 
-/** The bots among `ids`. */
 export function botIdsAmong(
   state: OpenEpicState,
   ids: readonly string[],

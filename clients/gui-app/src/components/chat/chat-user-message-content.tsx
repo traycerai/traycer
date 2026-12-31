@@ -38,6 +38,7 @@ import {
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
 import { TracyGlyph } from "@/components/bots/tracy-glyph";
+import { CloudChatMark } from "@/components/task-bots/cloud-chat-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { TaskIcon } from "@/components/epics/task-icon";
 import { useAssistantTaskOwnership } from "@/hooks/epic/use-is-assistant-task";
@@ -225,8 +226,6 @@ function MentionChipIcon({
       />
     );
   }
-  // A chat mention of the open task wears its mark; a terminal or a chat from
-  // another task keeps the static node icon.
   if (mention.contextType === "chat" && mention.chatId !== null) {
     return (
       <ChatMentionChipIcon epicId={mention.epicId} chatId={mention.chatId} />
@@ -256,11 +255,7 @@ function MentionChipIcon({
   return <File className={MENTION_ICON_CLASS} aria-hidden />;
 }
 
-/**
- * A chat mention's icon in a plain-text sent message: the mark its chat wears
- * when the mention names a chat of the task open here, matching
- * `ComposerMentionDecorator`.
- */
+/** Avoid resolving foreign chat ids against the open task's marks. */
 function ChatMentionChipIcon(props: {
   readonly epicId: string;
   readonly chatId: string;
@@ -280,7 +275,15 @@ function ChatMentionChipIcon(props: {
       chat={{ chatId: props.chatId, ownerUserId: null, hostId: null }}
       className={NODE_MENTION_ICON_CLASS}
       mascotSize={14}
-      fallback={glyph}
+      fallback={
+        <CloudChatMark
+          epicId={props.epicId}
+          chatId={props.chatId}
+          className={NODE_MENTION_ICON_CLASS}
+          mascotSize={14}
+          fallback={glyph}
+        />
+      }
     />
   );
 }

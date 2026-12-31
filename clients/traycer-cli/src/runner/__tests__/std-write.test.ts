@@ -1,27 +1,16 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-// Regression coverage for the `host available --include-pre-releases`
-// truncation (Settings -> Host -> "Pick a different version" reporting
-// `traycer-cli emitted no terminal result line`).
-//
-// The runner emits its terminal NDJSON line and immediately `process.exit()`s.
-// `process.stdout.write` is asynchronous on a PIPE, and exit does not drain
-// the stream buffer, so before the `std-write` fix only the first 64 KiB (the
-// kernel pipe buffer) survived - the rest was dropped and the process still
-// exited 0. Desktop saw half a JSON line and no envelope.
-//
-// Why a real subprocess over a real pipe: the bug lives in the interaction
-// between the OS pipe buffer and process teardown. Nothing in-process can
-// reproduce it, and neither can a shell redirect to a FILE - file writes are
-// synchronous, so `traycer host available --json > out.json` succeeds at any
-// size and hides the defect completely. That false-negative is exactly how
-// this shipped.
-//
-// Both payloads run through the identical code path; only the size differs.
-// The small case is the control that keeps the large case honest - if the
-// worker were silently failing to emit anything at all, both would fail.
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
+// Use a real subprocess and pipe. Teardown can truncate asynchronous writes
+// larger than the pipe buffer even on success. Synchronous file redirection
+// hides that failure. The small control verifies the same worker emits output.
 
 const WORKER = join(import.meta.dirname, "fixtures", "large-result-worker.ts");
 
@@ -40,11 +29,8 @@ interface WorkerRun {
   readonly error: Error | null;
 }
 
-// `bun` rather than the vitest host process: bun runs this CLI's tree and
-// dev paths, and its flush quirks are what `std-write.ts` works around.
-// (Node truncates identically here. The released binary is a Node SEA built
-// by `build:sea`, so this worker is evidence about bun, not about the
-// released artifact.)
+// Exercise Bun flushing on the development path. The released Node SEA
+// can also truncate pipe writes, but this worker only tests Bun.
 function runWorker(payloadBytes: number): Promise<WorkerRun> {
   return new Promise((resolve) => {
     execFile(
@@ -103,10 +89,7 @@ describe("runner stdout survives process.exit", () => {
       expect(run.error).toBeNull();
 
       const terminal = terminalResultOf(run.stdout);
-      expect(terminal).not.toBeNull();
       expect(terminal).toMatchObject({ type: "result", status: "ok" });
-      // Not just parseable - complete. A write cut at the pipe boundary
-      // would still be 65,536 bytes of valid-looking prefix.
       expect(
         (terminal as { data: { filler: string } }).data.filler.length,
       ).toBe(LARGE_PAYLOAD_BYTES);

@@ -57,16 +57,12 @@ import {
   worktreeIcon,
 } from "./mention-entry-display";
 import {
+  labelHoldsWords,
   rankRootSearchEntries,
   type RankedRootSearch,
 } from "./root-search-ranking";
 import { taskMentionQueryForRequest } from "./task-mention-helpers";
 
-/**
- * One step's menu rows plus the ranked root search's real-match count
- * (null when the list is not a ranked root search - empty query, or a
- * provider step). Same shape the ranking itself returns.
- */
 export type MentionStepEntries = RankedRootSearch;
 
 const EMPTY_MENU_ENTRIES: ReadonlyArray<MentionMenuEntry> = [];
@@ -141,13 +137,8 @@ export interface MentionMenuEntry {
   readonly detail: string;
   readonly description: string;
   /**
-   * Text the row is findable by at root but never renders - the source
-   * matcher's fields that no visible segment carries (a PR/issue author's
-   * login). The root ranker searches this beside the visible fields so a row
-   * a SOURCE matched can always be re-matched client-side: a row that only
-   * survives in the appended, unmatched tail does not gate the zero-match
-   * dismissal, and a source match the ranker could not reproduce closed the
-   * picker over a row it was showing.
+   * Include unrendered source matches such as the author login in root
+   * ranking. Unmatched appended rows cannot prevent zero-match dismissal.
    */
   readonly searchText: string | null;
   /**
@@ -160,27 +151,18 @@ export interface MentionMenuEntry {
   readonly icon: ReactElement;
   readonly action: MentionMenuAction;
   /**
-   * Last-activity timestamp rendered at the row's trailing edge (compact
-   * relative form, static per render - menu rows do not tick). Null for rows
-   * with no meaningful activity clock: files and categories, terminals
-   * (whose `updatedAt` is really a start time), and ARCHIVED Agents - the
-   * record clock is a mutation clock that the archive write itself bumps, so
-   * an archived row's time would always read as the archive action, not the
-   * Agent's real activity.
+   * Show a static relative time per render. Omit it for terminals whose
+   * timestamp records startup and archived agents whose archive write
+   * changes `updatedAt` independently of activity.
    */
   readonly updatedAt: number | null;
   /**
-   * Renders the row's "Archived" badge. A flag rather than text baked into
-   * `detail` so the badge can be a styled element and never truncates away
-   * with the detail string.
+   * Keep the styled badge separate so truncating detail cannot hide it.
    */
   readonly archived: boolean;
   /**
-   * Renders the row's dormant Moon glyph - a browser tab whose backing
-   * runtime is not currently attached (see `BrowserTabMentionEntry.dormant`).
-   * Set only for `browser-tab` rows; every other kind is always `false`.
-   * Purely a display/ranking hint - the row stays fully mentionable, since
-   * `page.attachTab` auto-wakes a dormant session before leasing it.
+   * Dormancy affects the browser tab's glyph and ranking. Same-host tabs
+   * remain mentionable because attach can wake them before leasing.
    */
   readonly dormant: boolean;
   /**
@@ -317,11 +299,8 @@ export interface ComposerMentionProviderContext {
   /** Every plain terminal the open Task's Terminals panel lists. */
   readonly terminalEntries: ReadonlyArray<EpicTerminalMentionEntry>;
   /**
-   * Every attachable browser tab across every browser session, sourced live
-   * from `useMaybeBrowserSessionsContext()` and then filtered to sessions
-   * whose `hostId` matches the chat's own host - the context itself is bound
-   * to the canvas host, which is not necessarily the chat's host (see
-   * `BrowserTabMentionEntry`).
+   * Live browser tabs include other hosts as context-only previews. The canvas
+   * and chat may use different hosts.
    */
   readonly browserTabEntries: ReadonlyArray<BrowserTabMentionEntry>;
   /**
@@ -376,28 +355,14 @@ export interface RootSearchRow {
 export interface GithubMentionSectionContext {
   readonly rows: ReadonlyArray<GithubMentionRow>;
   /**
-   * True while `rows` is a previous filter's answer held on screen so a
-   * funnel change does not flash the list away while the search for the new
-   * filter runs. Held rows render but must not be committable: the funnel
-   * already claims the NEW filter, and inserting a row that filter never
-   * matched would act on a claim the list is not making. The row entries
-   * carry a `disabledReason` while this is true.
+   * Hold the previous filter’s rows to prevent flicker while the new search
+   * runs. Disable them because they may not match the selected filter.
    */
   readonly rowsHeld: boolean;
   /**
-   * The repositories the host resolved from this scope's folders, or `null`
-   * while no answer exists yet.
-   *
-   * The list rather than a `singleRepositoryScope` flag, because how a row
-   * must name its repository is not a yes/no: one repository prints no name at
-   * all, and two repositories that share a name have to print the owner as
-   * well. See `githubRepositoryQualification`.
-   *
-   * Null is NOT an empty list: `[]` is the host's authoritative "these folders
-   * hold no GitHub repo", while null means the collision question has no
-   * answer - the live search can put rows on screen before any catalog
-   * resolves, and qualification under that ignorance prints `owner/repo`
-   * rather than trusting a fact nobody has stated.
+   * An empty list confirms no GitHub repositories. Null means unresolved, so
+   * show owner/repo until name collisions can be ruled out. A single
+   * repository needs no qualifier.
    */
   readonly repositories: ReadonlyArray<GithubMentionRepository> | null;
 }
@@ -406,17 +371,9 @@ export interface GithubMentionProviderContext {
   readonly pullRequests: GithubMentionSectionContext;
   readonly issues: GithubMentionSectionContext;
   /**
-   * Whether the bound host advertised BOTH mention methods at handshake.
-   *
-   * `mention.githubCatalog` / `mention.githubSearch` are optional (non-floor)
-   * RPCs, so a host predating them negotiates them away rather than failing
-   * the handshake. Without this gate the two categories stay selectable
-   * against such a host and render permanently empty - the RPC rejects, the
-   * rejection is deliberately swallowed into the section's degraded state, and
-   * the user is left with a category that looks broken rather than absent.
-   *
-   * Fails closed via `useHostSupportsMethod`, so the categories stay hidden
-   * until a manifest positively proves both methods present.
+   * Hide both categories until the handshake confirms mention.githubCatalog
+   * and mention.githubSearch. Missing optional methods would otherwise leave
+   * permanently empty sections.
    */
   readonly supported: boolean;
   /** Sampled once per build so every row's relative age agrees. */
@@ -507,11 +464,8 @@ export abstract class ComposerMentionProvider {
   }
 
   /**
-   * The STATIC half of the step's chrome: which affordances this step has at
-   * all. Live values (a refetch closure, whether it is in flight, the host's
-   * freshness stamp) cannot come from here - this registry is a hook-free
-   * module singleton - and are published into the picker store instead. See
-   * `step-chrome.ts`.
+   * This hook-free singleton declares static capabilities. The picker store
+   * holds live refetch, progress and freshness values.
    */
   stepChromeCapability(_step: MentionFlowStep): MentionStepChromeCapability {
     return NO_STEP_CHROME_CAPABILITY;
@@ -957,13 +911,6 @@ class TeamMemberMentionProvider extends ComposerMentionProvider {
   }
 }
 
-/**
- * The **Bots** category: the open Task's bots, named and ordered as its Bots
- * tab lists them, the composer's own chat left out; the page with nothing
- * typed in it follows the person's Bots order. A bot is a chat of the Task,
- * so a row inserts the same chat mention a Workers row does. No category
- * while there is no bot to offer.
- */
 class TaskBotMentionProvider extends ComposerMentionProvider {
   readonly id = "bots" as const;
   readonly rootOrder = 0;
@@ -1009,12 +956,6 @@ class TaskBotMentionProvider extends ComposerMentionProvider {
   }
 }
 
-/**
- * The **Threads** category: the open Task's threads, grouped under their bot
- * and newest first as its Bots tab lists them, the composer's own chat
- * left out. A thread is a chat of the Task, so a row inserts the same chat
- * mention a Workers row does.
- */
 class TaskThreadMentionProvider extends ComposerMentionProvider {
   readonly id = "threads" as const;
   readonly rootOrder = 43;
@@ -1055,10 +996,8 @@ class TaskThreadMentionProvider extends ComposerMentionProvider {
 }
 
 /**
- * The **Workers** category: the open Task's workers. Root search also finds,
- * through this provider, the bots and threads no category lists (an archived
- * one, a thread not yet written in), so they stay mentionable by name without
- * being called workers. No category while there is no worker to offer.
+ * Root search includes unlisted bots and threads so they remain mentionable
+ * without appearing in the Workers category.
  */
 class WorkerMentionProvider extends ComposerMentionProvider {
   readonly id = "workers" as const;
@@ -1099,11 +1038,7 @@ class WorkerMentionProvider extends ComposerMentionProvider {
 }
 
 /**
- * The one **Browser** category. Lists every attachable tab across every
- * browser session on the chat's host, flat (no per-session grouping) - the
- * design calls for one drill-in list, title plus url subtitle, ranked with
- * the co-located tab first. No `stepChromeCapability`: the source is a live
- * React context subscription, not a request the picker has to refresh.
+ * One flat list across sessions. Live context updates need no refresh button.
  */
 class BrowserTabMentionProvider extends ComposerMentionProvider {
   readonly id = "browser-tab" as const;
@@ -1140,15 +1075,8 @@ class BrowserTabMentionProvider extends ComposerMentionProvider {
   }
 }
 
-/**
- * Plain interactive terminals in the open Task - the shells themselves, not
- * Agents reached through one. A category of their own because a chat can be
- * messaged and a terminal can only be read, so listing them among the chats
- * would imply an inbox that does not exist.
- *
- * Its rows mirror the Task's Terminals panel one-to-one (same host rows, same
- * visibility rule), so a terminal is mentionable exactly while it is listed.
- */
+// Keep the Task's listed terminals separate from chats. A terminal
+// mention identifies a shell to read. It has no chat inbox.
 class TerminalMentionProvider extends ComposerMentionProvider {
   readonly id = "terminals" as const;
   readonly rootOrder = 48;
@@ -1203,10 +1131,6 @@ export function isArtifactMentionStep(step: MentionFlowStep): boolean {
   return step.kind === "provider" && step.providerId === "artifacts";
 }
 
-/**
- * The one Artifacts category. Covers every artifact kind, matching the
- * sidebar's single "Artifacts" grouping.
- */
 class ArtifactMentionProvider extends ComposerMentionProvider {
   readonly id = "artifacts" as const;
   readonly rootOrder = 2;
@@ -1275,10 +1199,8 @@ class ArtifactMentionProvider extends ComposerMentionProvider {
     };
   }
 
-  // Artifacts have always rendered a refresh button; until now it re-set the
-  // step it was already on, which `setStep` early-returns from, so it spun for
-  // its minimum visible time and refetched nothing. The capability is declared
-  // here and `useMentionItems` publishes the real `refetch`.
+  // `useMentionItems` publishes the real refetch. Setting the same step again
+  // would return early.
   stepChromeCapability(step: MentionFlowStep): MentionStepChromeCapability {
     if (!isArtifactMentionStep(step)) return NO_STEP_CHROME_CAPABILITY;
     return { refresh: true, freshness: false, filter: false };
@@ -1294,17 +1216,9 @@ export const GITHUB_MENTION_HELD_ROWS_DISABLED_REASON =
   "Showing the previous filter's results while GitHub answers the current one.";
 
 /**
- * The two repo-flavoured mention categories. Structurally identical - only the
- * row vocabulary and the filter presets differ - so they share one class and
- * differ by `section`.
- *
- * Gated on `roots.length > 0` exactly like Files/Folders/Git, which makes the
- * epic-less landing composer a first-class case: it has attached folders, so
- * it gets both sections, scoped to those folders' repos.
- *
- * The categories appear even when the attached folders have no GitHub remote.
- * Hiding them would make the feature undiscoverable for precisely the users
- * who need to learn why it is empty; the section explains itself inside.
+ * Both sections use attached folders, including on the landing page. Keep them
+ * discoverable even without a GitHub remote so the empty state can explain
+ * why.
  */
 class GithubMentionProvider extends ComposerMentionProvider {
   readonly id: MentionProviderId;
@@ -1402,9 +1316,6 @@ class GithubMentionProvider extends ComposerMentionProvider {
     context: ComposerMentionProviderContext,
   ): ReadonlyArray<MentionMenuEntry> {
     const section = this.sectionContext(context);
-    // Held rows are the PREVIOUS filter's answer kept on screen while the
-    // new filter's search runs; they stay visible for continuity but must
-    // not be committable under the funnel's new claim.
     const disabledReason = section.rowsHeld
       ? GITHUB_MENTION_HELD_ROWS_DISABLED_REASON
       : null;
@@ -1486,17 +1397,10 @@ function githubRowEntry(args: {
 }
 
 /**
- * The string root ranking judges a query by.
- *
- * A pasted GitHub URL names one artifact exactly, and the section matcher
- * admits that row (`referenceMatchesRow` parses URLs) - but no entry field
- * carries the URL, so the ranker judged the exact row on strings that can
- * never contain it and let fuzzy matches on unrelated rows outrank it. The
- * URL rewrites to the `org/repo#123` reference form the row's `description`
- * leads with - host-prefixed off github.com, with the default-host check on
- * the FOLDED host, the same rule `referenceMatchesRow` applies to pasted
- * `https://GitHub.com/...` spellings. The other reference shapes already ARE
- * the strings rows carry, and prose queries pass through untouched.
+ * Rows carry qualified references instead of URLs. Normalize pasted URLs to
+ * owner/repo#number so ranking can find the exact source match. As in
+ * referenceMatchesRow, omit the host for case-insensitive github.com matches.
+ * Leave other queries unchanged.
  */
 export function rootRankingQuery(query: string): string {
   const reference = parseGithubReferenceQuery(query);
@@ -1508,12 +1412,8 @@ export function rootRankingQuery(query: string): string {
 }
 
 /**
- * Both conditions the GitHub categories need before they may appear at all:
- * folders to scope them to, and a host that actually serves the two mention
- * methods. Exported so the zero-match reference exemption in
- * `use-mention-items.ts` gates on the SAME predicate the provider does - a
- * hand-written twin there is how `@#123` once pinned the picker open over a
- * category that contributes no rows.
+ * Use the same availability check for the menu and zero-match exemption or a
+ * reference could hold the picker open for an absent category.
  */
 export function githubMentionCategoryAvailable(
   supported: boolean,
@@ -1736,10 +1636,8 @@ function pathSearchRows(
 function suggestionEntry(entry: MentionSuggestionEntry): MentionMenuEntry[] {
   const action = suggestionAction(entry);
   if (action === null) return [];
-  // Task suggestions carry the listing's activity clock. Only live Agents
-  // have a comparable clock: archiving bumps the timestamp, and a terminal's
-  // timestamp is its start time.
   const isAgent = entry.kind === "epic-chat";
+  const terminalId = entry.kind === "epic-terminal" ? entry.terminalId : null;
   return [
     {
       id: entry.id,
@@ -1747,7 +1645,7 @@ function suggestionEntry(entry: MentionSuggestionEntry): MentionMenuEntry[] {
       label: entry.label,
       detail: detailForSuggestion(entry),
       description: descriptionForSuggestion(entry),
-      searchText: null,
+      searchText: isAgent ? entry.chatId : terminalId,
       disabledReason: null,
       icon: iconForSuggestion(entry),
       action,
@@ -1789,7 +1687,8 @@ function rankedChatSuggestionEntries(
 /**
  * Rows the Task's panel already orders (Bots, Threads): best label match
  * first, and at equal match the panel's own order, so an empty query lists
- * them exactly as the panel does.
+ * them exactly as the panel does. A label holding every word of the query, in
+ * any order, matches ahead of one that only resembles it.
  */
 function listedSuggestionEntries(
   entries: ReadonlyArray<EpicChatMentionEntry>,
@@ -1797,9 +1696,13 @@ function listedSuggestionEntries(
 ): ReadonlyArray<MentionMenuEntry> {
   if (context.currentEpicId === null) return EMPTY_MENU_ENTRIES;
   const normalizedQuery = context.query.trim().toLowerCase();
+  const words = normalizedQuery.split(/\s+/);
   return entries
     .flatMap((entry, index) => {
       const score = scoreLabelAndId(entry.label, entry.chatId, normalizedQuery);
+      if (labelHoldsWords(entry.label, words)) {
+        return [{ entry, score: Math.min(score ?? 300, 300), index }];
+      }
       if (score === null) return [];
       return [{ entry, score, index }];
     })
@@ -1867,7 +1770,6 @@ function rankBrowserTabEntries(
     .slice(0, limit);
 }
 
-/** Root-search matches both the title and the url, per the design. */
 function scoreBrowserTabEntry(
   entry: BrowserTabMentionEntry,
   normalizedQuery: string,
@@ -1889,23 +1791,9 @@ function scoreBrowserTabEntry(
 }
 
 /**
- * Agent-specific ranking: `rankByLabelAndId`'s match scoring, with
- * archived-ness slotted BETWEEN match quality and recency. An archived Agent
- * never outranks a live one of equal match quality, but archived-ness never
- * overrides relevance either - an archived exact/prefix hit still beats a
- * live substring hit. This provider-level order also feeds the root `@`
- * search as the candidates' input order, where the fuzzy pass breaks equal
- * scores by input index and the prefix/substring tiers are a stable resort -
- * so the same rule carries through there: demotion applies within a match
- * tier, never across tiers.
- *
- * The recency tie-break reads the record's `updatedAt`, which is a MUTATION
- * clock, not a pure activity clock: the archive write itself bumps it, as do
- * renames and other metadata writes. Among archived rows it therefore orders
- * by roughly "most recently archived/touched first" - accepted, since their
- * true pre-archive activity time is unrecoverable client-side (the archive
- * write overwrote it), and archive recency is a reasonable order for
- * archived rows. Their menu rows show no time label for the same reason.
+ * Rank matches by score, then live before archived, then most recent update.
+ * Root search uses this as input order. Archiving and renaming bump updatedAt,
+ * so archived rows sort by last mutation and omit a time label.
  */
 function rankAgentEntries(
   entries: ReadonlyArray<EpicChatMentionEntry>,

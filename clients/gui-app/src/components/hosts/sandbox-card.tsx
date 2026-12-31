@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import {
   NO_SANDBOX_CONTROLS,
@@ -7,7 +8,7 @@ import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox
 import { SandboxSessionNotice } from "@/components/hosts/sandbox-session-notice";
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import type { SandboxPolicyTarget } from "@traycer/protocol/host/sandbox-egress";
-import type { UseQueryResult } from "@tanstack/react-query";
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
   sandboxConfigurationOf,
@@ -77,6 +78,7 @@ import { useRefreshSandboxCosts } from "@/hooks/sandboxes/use-refresh-sandbox-co
 import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
+import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxDetails } from "@/hooks/sandboxes/use-sandbox-details";
 import { useSandboxRunwayWarning } from "@/hooks/sandboxes/use-sandbox-runway-warning";
@@ -362,7 +364,7 @@ export function SandboxHeaderNotices(props: {
   const failure = sandboxHeaderFailureLine(props.sandbox);
   const now = useSampledNow();
   return (
-    <div className="flex shrink-0 flex-col gap-2 px-5 text-ui-xs">
+    <div className="flex shrink-0 flex-col gap-2 px-5 text-ui-xs not-empty:pt-3">
       {frozen && credits !== null ? (
         <p
           className="pb-3 text-warning-foreground"
@@ -398,6 +400,9 @@ export function SandboxHeaderNotices(props: {
           />
           <SandboxWithdrawalNotice summary={summary} />
           <SandboxLowDiskNotice summary={summary} />
+          {summary.diskWritesUncertain === true ? (
+            <SandboxDiskWarning key={summary.id} summary={summary} />
+          ) : null}
           <SandboxGuestConfigFailure
             summary={summary}
             canStop={sandboxCardActions(
@@ -424,6 +429,7 @@ export function SandboxHeaderNotices(props: {
 export function SandboxDetailsMissing(props: {
   readonly state: HostSandboxState | null;
 }): ReactNode {
+  const queryClient = useQueryClient();
   const list = useSandboxList();
   const listed = list.data !== undefined && list.data !== null;
   if (!listed && !list.isError) {
@@ -461,7 +467,11 @@ export function SandboxDetailsMissing(props: {
         size="sm"
         disabled={list.isFetching}
         data-testid="sandbox-card-details-reload"
-        onClick={() => void list.refetch()}
+        onClick={() =>
+          void withListTrigger(queryClient, "sandbox-query:user-action", () =>
+            list.refetch(),
+          )
+        }
       >
         {list.isFetching ? (
           <AgentSpinningDots
@@ -840,6 +850,52 @@ function SandboxWithdrawalNotice(props: {
   );
 }
 
+function SandboxDiskWarning({
+  summary,
+}: {
+  readonly summary: SandboxSummary;
+}): ReactNode {
+  const patch = useSandboxPatch(summary.id);
+  const stopId = summary.diskWarningStopId;
+  return (
+    <div
+      role="status"
+      className="mb-3 flex items-center gap-2.5 rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 text-ui-xs leading-snug text-warning-foreground"
+    >
+      <span className="min-w-0 flex-1">
+        A disk error may have damaged some files, so check them before
+        continuing.
+      </span>
+      {stopId === undefined ? null : (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="text-current"
+          disabled={patch.isPending}
+          onClick={() =>
+            patch.mutate({
+              hideDiskWarningForStopId: stopId,
+              displayName: null,
+              idleMinutes: null,
+              destroyAfterRestingMinutes: null,
+            })
+          }
+        >
+          {patch.isPending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="sandbox-card-hide-warning-spinner"
+              variant={undefined}
+            />
+          ) : null}
+          Hide
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function SandboxLowDiskNotice(props: {
   readonly summary: SandboxSummary;
 }): ReactNode {
@@ -937,9 +993,8 @@ function SandboxCostLedger(props: {
   readonly sandboxId: string;
   readonly frozen: boolean;
 }): ReactNode {
-  // Also mounted by the host list's banner; the hook elects one owner, so a
-  // change is still one invalidation (and a phone, which shows the tab
-  // without the banner, still refreshes).
+  // Subscribe even on phones without the host-list banner. The hook
+  // elects one owner to avoid duplicate refreshes.
   useRefreshSandboxCosts();
   const costs = useSandboxCosts();
   const now = useSampledNow();
@@ -1459,6 +1514,7 @@ function SandboxRepairAction(props: {
     "host.sandbox.repairGuestConfiguration",
   );
   const repair = useSandboxRepairGuestConfiguration();
+  const queryClient = useQueryClient();
   const list = useSandboxList();
   if (!supported || props.guestConfigured !== false) return null;
   return (
@@ -1481,7 +1537,11 @@ function SandboxRepairAction(props: {
                     `Sandbox setup is still failing. ${sandboxGuestConfigFailureReason(result.guestConfigFailureReason, props.canStop)}`,
                   );
                 }
-                void list.refetch();
+                void withListTrigger(
+                  queryClient,
+                  "sandbox-query:mutation",
+                  () => list.refetch(),
+                );
               },
             },
           );
@@ -1500,7 +1560,6 @@ function SandboxRepairAction(props: {
   );
 }
 
-/** What a sandbox puts in the host's header and its one menu. */
 /** Shares the sandbox verbs with the host's single menu; dialogs outlive it. */
 export function SandboxHeaderActions(props: {
   readonly sandbox: HostScopeSandbox;
@@ -1950,8 +2009,7 @@ function formatShape(summary: SandboxSummary): string {
 
 /**
  * The balance line: the credits sandboxes are charged against and how long
- * they cover the account's awake burn, in the warnings' own words. A frozen
- * card's state line already says what wakes it, so it gets the figure alone.
+ * they cover the account's awake burn. Frozen rows omit the projection.
  */
 function formatBalance(
   balanceMc: number | null,

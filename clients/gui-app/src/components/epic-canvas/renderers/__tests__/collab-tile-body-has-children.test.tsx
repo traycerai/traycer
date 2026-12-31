@@ -22,6 +22,7 @@ import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testin
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { EPIC_NODE_PLACEHOLDER_TEXT } from "@/lib/artifacts/node-display";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { drawnIndexArtifact } from "@/stores/epics/artifact-index/index-write-overlay";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
   openLaneSeam,
@@ -247,15 +248,6 @@ describe("the tile body's empty-body placeholder on a task read through the inde
     expect(placeholder()).toBe("");
   });
 
-  it("shows for a live pin whose row has no children", async () => {
-    const seam = await openTask(0);
-    mountTile(seam, true);
-
-    await pinLive(seam);
-
-    expect(placeholder()).toBe(EMPTY_BODY_TEXT);
-  });
-
   it("is empty once a move into the artifact is in flight from this device, before any answer shows it", async () => {
     const seam = await openTask(0);
     mountTile(seam, true);
@@ -333,11 +325,16 @@ describe("the tile body's empty-body placeholder when an artifact moves out of a
         });
       });
 
-      await waitFor(() =>
-        expect(
-          seam.handle.store.getState().indexWrites.childDeltas.get(PARENT),
-        ).toBe(-1),
-      );
+      await act(async () => {
+        await seam.worker.settle();
+      });
+      const moved = readArtifactPin(seam.records.session, "a", "row");
+      const writes = seam.handle.store.getState().indexWrites;
+      expect(
+        moved.state === "live" &&
+          drawnIndexArtifact(moved.row.artifact, writes).parentId,
+      ).toBe("elsewhere");
+      expect(writes.childDeltas.has(PARENT)).toBe(false);
       expect(placeholder()).toBe("");
       const after = readArtifactPin(seam.records.session, PARENT, "row");
       expect(after.state === "live" && after.row.childCount).toBe(1);

@@ -239,10 +239,8 @@ describe("startLogTail", () => {
   // Inode comparison is NOT sufficient, and this is the case that proves it:
   // the content is replaced in place, so `ino` is unchanged and the new file is
   // longer than the consumed offset. `unlink` + create hits the same shape
-  // whenever the allocator hands back the just-freed inode - which is exactly
-  // how this was caught, with the identity-only version passing locally and
-  // failing in CI. The continuity check (are the bytes we already read still
-  // where we read them?) is what actually decides it.
+  // when the allocator reuses the freed inode. Check that previously read
+  // bytes still match at the same offsets.
   it("re-reads when the content changed under an UNCHANGED inode", async () => {
     writeFileSync(logPath, "");
     const { onBytes, text } = collector();

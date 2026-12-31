@@ -91,6 +91,8 @@ export interface JiraBotAsked {
   /** The listing it was pressed on. */
   readonly key: string;
   readonly opener: HTMLElement;
+  /** A bot on its way there, which needs no question. */
+  readonly goesOnWith: JiraAppBot | null;
 }
 
 export function AskedJiraBot(props: {
@@ -129,6 +131,7 @@ export function AskedJiraBot(props: {
       place={connectorShownAccount(listing?.service)}
       environmentId={environmentId}
       opener={asked.opener}
+      goesOnWith={asked.goesOnWith}
       onConnectTools={
         onConnectTools !== null && offersTools
           ? () => {
@@ -143,11 +146,12 @@ export function AskedJiraBot(props: {
   );
 }
 
-/** Asks which bot should be in Jira, then puts it there. */
+/** Asks which bot should be in Jira, unless that is known, then puts it there. */
 function AddBotToJiraDialog(props: {
   readonly place: string | null;
   readonly environmentId: string;
   readonly opener: HTMLElement;
+  readonly goesOnWith: JiraAppBot | null;
   /** Today's sign-in, for the tools alone. Null where it can't start now. */
   readonly onConnectTools: (() => void) | null;
   /** The tools are no answer here, and no read under way can make them one. */
@@ -156,7 +160,7 @@ function AddBotToJiraDialog(props: {
 }): ReactNode {
   const { environmentId, opener, onClose } = props;
   const newBot = useNewBotWindow();
-  const [adding, setAdding] = useState<JiraAppBot | null>(null);
+  const [adding, setAdding] = useState(props.goesOnWith);
   return (
     <Dialog
       open

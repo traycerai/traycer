@@ -34,9 +34,6 @@ declare global {
   }
 }
 
-// What the bubble-actions specs share: finding a message's group, reading
-// boxes and rows, and the keyboard and fade-in waits.
-
 export const SCROLLER = '[data-testid="chat-messages-scroll"]';
 
 /** A bubble's own box: a bot's bubble, or a person's frame, which carries `data-courier-bubble-box` whether or not it is focusable. */
@@ -98,14 +95,23 @@ export async function rowBoxes(page: Page): Promise<Record<string, string>> {
 
 /** Presses Tab, at most a few times, until the button named `name` holds focus. */
 export async function tabUntilFocused(page: Page, name: string): Promise<void> {
+  const seen: string[] = [];
   for (let press = 0; press < 4; press += 1) {
     await page.keyboard.press("Tab");
-    const focused = await page.evaluate(
-      () => document.activeElement?.getAttribute("aria-label") ?? null,
-    );
-    if (focused === name) return;
+    const focused = await page.evaluate(() => {
+      const element = document.activeElement;
+      if (element === null) return { label: null, description: "none" };
+      return {
+        label: element.getAttribute("aria-label"),
+        description: `${element.tagName.toLowerCase()}[${element.getAttribute("aria-label") ?? ""}]:${element.textContent.trim().slice(0, 40)}`,
+      };
+    });
+    seen.push(focused.description);
+    if (focused.label === name) return;
   }
-  throw new Error(`Tab did not reach ${name} within 4 presses`);
+  throw new Error(
+    `Tab did not reach ${name} within 4 presses: ${seen.join(" → ")}`,
+  );
 }
 
 /** The actions have faded in: the pill is what the reader sees. */

@@ -30,7 +30,6 @@ import {
 export interface SkillEditing {
   /** The files that are open for editing, by their paths, as they stand. */
   readonly drafts: ReadonlyMap<string, string>;
-  /** Something was typed that is not saved. */
   readonly unsaved: boolean;
   /** Why no file can be opened for editing; null where one can. */
   readonly locked: string | null;
@@ -46,6 +45,7 @@ export interface SkillEditing {
   readonly onEdit: (path: string, text: string) => void;
   readonly onType: (path: string, text: string) => void;
   readonly onCancel: (path: string) => void;
+  readonly onDiscard: () => void;
   /** Saves all that was typed as one version, asked for beside the file at `path`. */
   readonly onSave: (path: string) => void;
   /** The file whose editing has just ended, which gives the keyboard back to its Edit; that says so with `onReturned`. */
@@ -131,6 +131,7 @@ export function useSkillEditing(input: {
       setReturnsTo(path);
       change(path, null);
     },
+    onDiscard: () => setOpen(null),
     onSave: (path) => {
       const end = () => {
         setOpen(null);

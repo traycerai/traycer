@@ -205,7 +205,8 @@ vi.mock("@/components/comments/anchored-draft-popover", () => ({
 vi.mock("@/components/html-artifact/html-artifact-download-button", () => ({
   HtmlArtifactDownloadMenuItem: () => null,
 }));
-vi.mock("@/hooks/use-epic-store", () => ({
+vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-epic-store")>()),
   useEpicStore: <T,>(
     selector: (state: { artifacts: ArtifactsSlice }) => T,
   ): T => selector({ artifacts: NO_ARTIFACTS }),
@@ -655,6 +656,72 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
       { epicId: EPIC_ID, sha256: OUTSIDE_SHA, offset: 0, length: 32 },
     ]);
     expect(mocks.tabHostReads).toEqual([]);
+  });
+
+  it("reuses only the unchanged script across page reloads and forgets it when removed", async () => {
+    payloads.set(SHA_B, new TextEncoder().encode("old()"));
+    payloads.set(SHA_C, new TextEncoder().encode("new()"));
+    const script = requestOf("report/app.js");
+    const first = await mountPage(confirmedHead(HEAD_WITH_SCRIPT, 1), {});
+    const initial = serverOf(first);
+    expect(textOf(await initial.serve(script))).toBe("old()");
+    initial.dispose();
+
+    function reload(files: Record<string, string>, at: number) {
+      act(() => rig.lane.upsert([pageEntry(confirmedHead(files, at), {})]));
+      return serverOf(latestSource());
+    }
+
+    const changedPage = reload(
+      { "index.html": FILE_SHA, "app.js": SHA_B, "copy.js": SHA_B },
+      2,
+    );
+    expect(textOf(await changedPage.serve(script))).toBe("old()");
+    expect(textOf(await changedPage.serve(requestOf("report/copy.js")))).toBe(
+      "old()",
+    );
+    changedPage.dispose();
+    const changedScript = reload(
+      { "index.html": FILE_SHA, "app.js": SHA_C },
+      3,
+    );
+    expect(textOf(await changedScript.serve(script))).toBe("new()");
+    changedScript.dispose();
+    rig.questions.answer("resolvePaths", (request) => ({
+      kind: "answer",
+      paths: request.paths.map((path) => ({
+        path,
+        resolved: { result: "notFound" },
+      })),
+    }));
+    const deleted = reload({ "index.html": FILE_SHA }, 4);
+    expect(await deleted.serve(script)).toMatchObject({
+      kind: "unavailable",
+      status: 404,
+    });
+    deleted.dispose();
+    const restored = reload({ "index.html": FILE_SHA, "app.js": SHA_C }, 5);
+    expect(textOf(await restored.serve(script))).toBe("new()");
+    expect(sessionReads.map((r) => r.sha256)).toEqual([SHA_B, SHA_C, SHA_C]);
+  });
+
+  it("refuses a kept span under the old authority and reads it anew under the next", async () => {
+    const first = await mountPage(confirmedHead(HEAD_WITH_SCRIPT, 1), {});
+    expect(deliveredBytes(await read(first, PAGE_SHA))).toEqual(
+      FIRST_PAGE_BYTES,
+    );
+    act(() => {
+      rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
+    });
+    expect(await read(first, PAGE_SHA)).toEqual({ unavailable: "failed" });
+    await waitFor(() =>
+      expect(latestSource().readSpan).not.toBe(first.readSpan),
+    );
+    expect(deliveredBytes(await read(latestSource(), PAGE_SHA))).toEqual(
+      FIRST_PAGE_BYTES,
+    );
+    expect(sessionReads.map((r) => r.sha256)).toEqual([PAGE_SHA, PAGE_SHA]);
   });
 
   it("keeps one source through confirmed, local with the same files, and confirmed again", async () => {
@@ -1393,7 +1460,7 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     rig.lane.upsert([notesEntry(textObject())]);
     mountTile(FILE_NODE);
     await held.received;
-    expect(screen.getByText("Loading file…")).toBeTruthy();
+    expect(screen.queryByText("Loading file…")).toBeNull();
     const download = screen.getByRole("button", { name: "Download" });
     computer.report("needs-reauth", false);
     expect(screen.getByText("notes.txt")).toBeTruthy();
@@ -1415,19 +1482,31 @@ describe("<ObjectArtifactTile /> on a task read through the index lane", () => {
     expect(mocks.tabHostReads).toEqual([]);
   });
 
-  it("says a local file with missing bytes can't load, through the session's requester", async () => {
+  it("asks the session again for a local file whose publication is unknown", async () => {
     refused.set(FILE_SHA, "missing");
     rig.lane.upsert([notesEntry(null)]);
     rig.lane.setLocalContent("doc", {
       refs: "object",
       object: objectRef(FILE_SHA, "text/plain", "unknown"),
     });
-    mountTile(FILE_NODE);
-
-    expect(await screen.findByText("Couldn't load this file.")).toBeTruthy();
-    expect(screen.queryByText("Artifact unavailable.")).toBeNull();
-    expect(sessionReads.length).toBeGreaterThan(0);
-    expect(mocks.tabHostReads).toEqual([]);
+    vi.useFakeTimers();
+    try {
+      mountTile(FILE_NODE);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(sessionReads).toHaveLength(1);
+      expect(screen.queryByText("Couldn't load this file.")).toBeNull();
+      refused.delete(FILE_SHA);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1001);
+      });
+      expect(screen.getByText(/hello file/)).toBeTruthy();
+      expect(sessionReads).toHaveLength(2);
+      expect(mocks.tabHostReads).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads a file again when the authority changes with the same object", async () => {

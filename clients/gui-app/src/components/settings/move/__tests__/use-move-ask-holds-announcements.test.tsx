@@ -20,8 +20,8 @@ import {
   provider,
 } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import {
-  markMoveInvitationAnswered,
-  markMoveInvitationShown,
+  publishOnboardingToast,
+  retireOnboardingReminder,
 } from "@/lib/toast/onboarding-reminder-toast";
 import { useMoveAskHoldsAnnouncements } from "@/components/settings/move/use-move-ask-holds-announcements";
 import {
@@ -47,7 +47,7 @@ afterEach(() => {
     keptLocalByAccount: {},
   });
   useOnboardingStore.setState({ moveInvitationAnswered: false });
-  markMoveInvitationAnswered();
+  retireOnboardingReminder();
   agent = "authenticated";
   agentReads = 0;
   agentGate = Promise.resolve();
@@ -60,7 +60,6 @@ function renderHold(
   enabled: boolean,
 ): {
   readonly current: () => boolean;
-  /** Every answer about the invitation so far, in order. */
   readonly invitations: readonly MoveInvitation[];
 } {
   activeComputer = computer;
@@ -87,14 +86,12 @@ function newQueryClient(): QueryClient {
 
 let queryClient = newQueryClient();
 
-/* These hooks use the same local-host boundaries as the neighboring move tests. */
 let activeComputer: ThisComputer = {
   hostId: null,
   hostName: "this computer",
   client: null,
 };
 
-/** This computer's own coding agent, as the host lists it. */
 let agent: "authenticated" | "unauthenticated" | "unreadable" = "authenticated";
 let agentReads = 0;
 let agentGate: Promise<void> = Promise.resolve();
@@ -313,9 +310,11 @@ describe("useMoveAskHoldsAnnouncements", () => {
 
       await waitFor(() => expect(hold.current()).toBe(false));
 
-      act(() => markMoveInvitationShown());
+      act(() => {
+        publishOnboardingToast("invitation", "user", HOST_ID);
+      });
       expect(hold.current()).toBe(true);
-      act(() => markMoveInvitationAnswered());
+      act(retireOnboardingReminder);
       expect(hold.current()).toBe(false);
     },
   );

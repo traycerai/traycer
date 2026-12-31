@@ -1,3 +1,4 @@
+import { HostSettingsEntry } from "../environment/host-settings-entry";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
@@ -223,6 +224,13 @@ const SHELL_CONFIG_GATE_METHOD = "config.shell.get";
  * local truth about it to fall back to.
  */
 export function ShellSettingsPanel() {
+  return (
+    <HostSettingsEntry>
+      <ShellForSource />
+    </HostSettingsEntry>
+  );
+}
+function ShellForSource() {
   const source = useConfigurationSource();
   // Keyed by configuration: a draft or a write's outcome stays with the
   // configuration it was made in.
@@ -655,8 +663,8 @@ function ShellSettingsPanelBody(props: {
  *
  * A failed read is not a slow one, and these queries do not retry: without the
  * error arm a remote host that drops mid-read leaves the card skeletoning
- * forever, with no error text and no way back. Extracted rather than inlined so
- * the third state does not push `TerminalShellGroup` past the complexity ceiling.
+ * forever, with no error text and no way back. Keep this branch separate
+ * to limit TerminalShellGroup's complexity.
  */
 function ShellConfigUnavailable(props: {
   readonly compact: boolean;

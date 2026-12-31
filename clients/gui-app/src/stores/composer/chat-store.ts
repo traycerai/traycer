@@ -1,3 +1,4 @@
+import { type BlockAddress } from "@/stores/chats/segment-block-ids";
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
 import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
@@ -133,6 +134,7 @@ export interface AssistantMarkdownImageTarget {
 }
 
 export interface AssistantMarkdownImageContext {
+  readonly sourceBlockId?: string;
   readonly epicId: string;
   readonly chatId: string;
   readonly resolutions: ReadonlyArray<AssistantMarkdownImageResolution>;
@@ -142,7 +144,7 @@ export interface AssistantMarkdownImageContext {
   >;
 }
 
-export interface FileChangeSegment {
+export interface FileChangeSegment extends SegmentSource {
   id: string;
   kind: "file_change";
   filePath: string;
@@ -183,8 +185,19 @@ export interface SkillChangeWorker {
   readonly deleted: boolean;
 }
 
-export interface ToolSegment {
+/** The record supplying this block, absent for legacy and synthetic content. */
+export interface SegmentSource {
+  /** The original block first, then any blocks folded into its drawing. */
+  blockAddresses?: readonly BlockAddress[];
+  sourceMessageId?: string;
+}
+
+export interface ToolSegment extends SegmentSource {
+  /** Carried into the Markdown bubble of a reply to the person. */
+  assistantImageContext?: AssistantMarkdownImageContext;
   id: string;
+  /** Only for locally addressing the card when two records reuse a tool id. */
+  imageCardId?: string;
   kind: "tool";
   toolName: string;
   // Precomputed display data (the raw harness input is no longer persisted): the
@@ -212,14 +225,13 @@ export interface ToolSegment {
   // on the same host, and for sends persisted before the host carried this.
   agentMessageDelivery: AgentMessageDelivery | null;
   // The channel post a bot's send wrote, stamped on the block at completion
-  // (Tracy Bots T94). Null for every other tool call and for sends persisted
+  // of the call. Null for every other tool call and for sends persisted
   // before the host carried this.
   botSendReceipt: BotSendReceipt | null;
   // The block's own status. Only this tells a completed call from an errored
   // one whose `error` is null; `isStreaming` and `endState` derive from it.
   status: Extract<OpenContentBlock, { type: "tool_call" }>["status"];
   isStreaming: boolean;
-  // Terminal outcome when the turn ended mid-flight (else null). See SegmentEndState.
   endState: SegmentEndState;
   // True when `status === "errored"` was an explicit stop (deadline-killed
   // Monitor, user-stopped command) rather than a genuine failure. Drives a
@@ -333,12 +345,10 @@ export interface ProviderNoticeSegment {
   id: string;
   kind: "provider_notice";
   status: "streaming" | "completed" | "errored";
-  // WHICH notice this is, carried straight off the block's `providerNotice`.
-  // Dropped here until the provider-fallback surfaces needed it: the fallback
-  // arms render differently from the harness ones - `fallback_applied` prints
-  // its title without its message, a receipt-carrying `fallback_settled` is
-  // absorbed into the settled card, and the live announcer speaks only the
-  // fallback kinds - and none of that can be inferred from a tone and a title.
+  // Tone and title cannot identify fallback notices. The collapsed
+  // fallback_applied notice omits the message. The last top-level notice
+  // with a receipt on the recovery row joins the settled card. The live
+  // announcer speaks only fallback kinds among provider notices.
   noticeKind: ProviderNoticeKind;
   /** Local display choice for a transient Codex retry; never persisted. */
   presentation?: "retry";
@@ -395,7 +405,6 @@ export interface CommandSegment {
   cwd: string | null;
   exitCode: number | null;
   isStreaming: boolean;
-  // Terminal outcome when the turn ended mid-flight (else null). See SegmentEndState.
   endState: SegmentEndState;
   // Latest intermediate progress line, mirroring `ToolSegment.progress` so the
   // streaming footer is one shared component. Commands carry no progress signal
@@ -420,7 +429,7 @@ export interface CommandSegment {
   parentId: string | null;
 }
 
-export interface SubagentSegment {
+export interface SubagentSegment extends SegmentSource {
   id: string;
   kind: "subagent";
   // A tool owning child blocks is re-cast as this card. Keep that tool's own
@@ -432,7 +441,6 @@ export interface SubagentSegment {
   progressUpdates: ReadonlyArray<string>;
   result: string | null;
   isStreaming: boolean;
-  // Terminal outcome when the turn ended mid-flight (else null). See SegmentEndState.
   endState: SegmentEndState;
   // True when `status === "errored"` was an explicit stop rather than a
   // genuine failure - mirrors ToolSegment.stopped. Drives a neutral "stopped"
@@ -520,7 +528,7 @@ export interface ArtifactSegmentChange {
  * title is available. `kind` is the segment
  * discriminant, so the artifact's own kind is named `artifactKind`.
  */
-export interface ArtifactOperationSegment {
+export interface ArtifactOperationSegment extends SegmentSource {
   id: string;
   kind: "artifact_operation";
   operation: ArtifactOperationAction;
@@ -554,7 +562,9 @@ export interface ArtifactChangeRow {
  */
 export type ArtifactChangeEntry = ArtifactFolderGrouping<ArtifactChangeRow>;
 
-export type MessageSegment =
+export type MessageSegment = SegmentContent & SegmentSource;
+
+type SegmentContent =
   | {
       id: string;
       kind: "text";
@@ -731,7 +741,7 @@ export type MessageSegment =
       isGenesisPin: boolean;
     };
 
-export interface InterviewSegment {
+export interface InterviewSegment extends SegmentSource {
   id: string;
   kind: "interview";
   /** Block status: "streaming" while pending, otherwise resolved/errored. */
@@ -944,7 +954,7 @@ export interface ChatMessage {
    */
   conversationRequest?: ConversationRequest;
   /**
-   * A member's answers to a bot's question card sent together (T167): each
+   * A member's answers to a bot's question card sent together, each
    * question with its answer, or Skipped, drawn in place of the row's text.
    * Absent on every other row.
    */
@@ -965,6 +975,8 @@ export interface ChatMessage {
   };
   joiningOutside?: boolean;
   excludedOutside?: true;
+  /** Drawn from the projected queue, including a waiting service message. */
+  queuedPrompt?: true;
   /** A service message waiting for this bot's paused queue to resume. */
   heldOutside?: true;
   /** Attributed vendor sender, present only on an external message. */
@@ -994,20 +1006,20 @@ export interface ChatMessage {
    */
   announcement?: BotAnnouncement;
   /**
-   * The choices a bot reply offers the person (Tracy Bots, decision 56),
+   * The choices a bot reply offers the person,
    * each a button that posts it as their next message on that surface.
    * Absent on every other row.
    */
   options?: ReadonlyArray<string>;
   /**
-   * The questions a bot's row asks without waiting (Tracy Bots, decision
-   * 121), each with how it was settled: drawn as the question card in place
+   * The questions a bot asks without waiting, each with its settlement. Draw
+   * the question card in place
    * of the row's text and `options`, which are there for an older client.
    * Absent on every other row.
    */
   question?: BotQuestion;
   /**
-   * What in a task a bot's post points at (Tracy Bots T89) - a question, an
+   * What in a task a bot's post points at - a question, an
    * approval, a browser session or an artifact - with how it was settled:
    * drawn as a card under the row's text, which stands alone for an older
    * client. Absent on every other row.
@@ -1115,23 +1127,10 @@ export interface ChatMessage {
    * terminal), and a turn that was steered splits into several ROWS that also
    * all share it. Turn identity alone therefore selects a set, not a place.
    *
-   * Resolved once per turn over the complete pre-split block list by
-   * `manualRungAnchorSegmentId` - read its doc for the predicate and for why
-   * the per-row walk it replaced was wrong across a split - and stamped on the
-   * single row that contains the chosen segment. Every other row of the turn
-   * leaves it absent, which is the same answer a row with no error at all
-   * gives, so a reader needs no special case for either.
-   *
-   * Absent rather than `null` for `turnId`'s reason one field up: an explicit
-   * `undefined` would be a present key whose value must not be read as an
-   * identity.
-   *
-   * `renderAssistantTurnRows` is the only writer, and that is safe rather than
-   * merely tidy: of the three other assistant rows `rendered-messages.ts`
-   * builds, two carry `segments: []` and can hold no anchor, and the third -
-   * the synthesized notification-anchor row - carries one error segment on
-   * purpose and no `turnId`, so it offered no rungs before this field existed
-   * and offers none now. Absence here and absence there agree.
+   * Resolve `manualRungAnchorSegmentId` across the turn's split rows so only
+   * the row containing the chosen segment gets the anchor. Omit the key
+   * elsewhere. Explicit `undefined` would still be a present key. Synthesized
+   * notification anchors lack a turn id and offer no rungs.
    */
   manualRungAnchorId?: string;
   /**
@@ -1197,6 +1196,7 @@ export interface ChatMessage {
    * turn, where every send is in `persistentMessageId`, and on every other row.
    */
   sendRecordIds?: ReadonlyMap<string, string>;
+  imageRecordIds?: ReadonlyMap<readonly ImageGenerationResult[], string>;
   /**
    * The bot's reactions of the row's whole turn, in the order they were
    * saved, on every assistant row of a turn that made one inside a card, whose

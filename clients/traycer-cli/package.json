@@ -29,12 +29,12 @@
     "smoke:exit-code": "node scripts/smoke-cli-exit-code.cjs"
   },
   "dependencies": {
-    "@noble/post-quantum": "0.7.1",
+    "@noble/post-quantum": "0.8.2",
     "@sentry/node": "catalog:",
     "commander": "catalog:",
     "node-stream-zip": "catalog:",
     "qrcode": "catalog:",
-    "tar": "^7.5.22",
+    "tar": "^8.2.3",
     "undici": "catalog:",
     "zod": "catalog:"
   },
@@ -54,5 +54,12 @@
   },
   "engines": {
     "node": ">=22.13.0"
+  },
+  "nx": {
+    "targets": {
+      "test": {
+        "cache": false
+      }
+    }
   }
 }

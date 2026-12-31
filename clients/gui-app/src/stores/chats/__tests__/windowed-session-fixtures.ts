@@ -1,3 +1,7 @@
+import type {
+  ReadTurnFrame,
+  ReleaseTurnFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe-records";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -201,16 +205,17 @@ export const waitingInterview: InterviewBlock = {
 
 export interface WindowedHarness {
   readonly handle: ChatSessionStoreHandle;
+  writable: boolean;
+  readonly turnRequests: (ReadTurnFrame | ReleaseTurnFrame)[];
   readonly rangeRequests: ChatLoadRangeRequest[];
   readonly resnapshotCount: () => number;
+  readonly freshSubscriptions: () => number;
   callbacks(): ChatStreamCallbacks;
   /**
-   * The id a `range` frame must carry to be seated.
-   *
-   * The store discards a response that does not answer its outstanding
-   * request, so a fixture inventing an id would be testing the discard path
-   * rather than the seat path. Throws when nothing is outstanding, because
-   * that is a frame the host has no reason to send.
+   * Returns the last id sent and throws if the request log is empty.
+   * The log does not track whether that request is still outstanding.
+   * To seat a range, answer an outstanding request with its actual id.
+   * The store discards responses with invented ids.
    */
   lastRangeRequestId(): string;
   /**
@@ -229,8 +234,10 @@ export function createWindowedHarness(): WindowedHarness {
 export function createHarnessWith(
   streamFlushCoordinator: StreamFlushCoordinator,
 ): WindowedHarness {
+  const turnRequests: (ReadTurnFrame | ReleaseTurnFrame)[] = [];
   const rangeRequests: ChatLoadRangeRequest[] = [];
   let resnapshots = 0;
+  let freshSubscriptions = 0;
   let providerAuthNudges = 0;
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
@@ -251,8 +258,15 @@ export function createHarnessWith(
         sendAction: () => undefined,
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
+        requestTurn: (frame) => {
+          turnRequests.push(frame);
+          return harness.writable;
+        },
         requestTranscriptRange: (request) => {
           rangeRequests.push(request);
+        },
+        rejectRecordStream: () => {
+          freshSubscriptions++;
         },
         requestResnapshot: () => {
           resnapshots += 1;
@@ -262,10 +276,13 @@ export function createHarnessWith(
       };
     },
   });
-  return {
+  const harness: WindowedHarness = {
+    writable: true,
     handle,
     rangeRequests,
+    turnRequests,
     resnapshotCount: () => resnapshots,
+    freshSubscriptions: () => freshSubscriptions,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;
@@ -277,6 +294,7 @@ export function createHarnessWith(
     },
     providerAuthNudgeCount: () => providerAuthNudges,
   };
+  return harness;
 }
 
 export type WindowedSnapshotFrame = Parameters<

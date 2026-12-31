@@ -4,6 +4,8 @@ import { SKILL_REVIEW_NODE_TYPE } from "@/lib/composer/skill-review";
 import {
   extractPlainTextFromComposerJSONContent,
   isTransparentToLeadingScan,
+  parseLeadingSlashCommand,
+  slashCommandPlainTextFromAttrs,
 } from "@/lib/composer/tiptap-json-content";
 
 /**
@@ -54,13 +56,8 @@ export type ContentRecoveryLoss =
  * heading - `markdown-paste` demotes every heading tag - which is the same
  * residual `codeBlock` carries and for the same reason.
  *
- * `slashCommand` is deliberately ABSENT. An earlier note claimed it was
- * text-complete because the editor only permits a chip at the leading
- * position, where `parseLeadingSlashCommand` rebuilds it - but
- * `isLegalSlashChip` EXEMPTS `kind === "skill"`, which is legal anywhere. A
- * non-leading skill chip projects to a `/name` the converter will not rebuild,
- * so it is a real loss and the claim was false for half the chips. Whether it
- * survives depends on kind AND position, which no type-only set can express.
+ * `slashCommand` needs a per-node check. The editor allows skills anywhere,
+ * but the converter only rebuilds a leading `/name`.
  */
 const TEXT_COMPLETE_NODE_TYPES: ReadonlySet<string> = new Set([
   "doc",
@@ -143,20 +140,9 @@ const LOSSY_NODE_TYPES: ReadonlyMap<string, ContentRecoveryLoss> = new Map([
 ]);
 
 /**
- * Marks are invisible to a `node.type` walk, and these are not losses - but
- * the REASON changed, and the old one was wrong.
- *
- * They were called text-complete because the styling is visible in its
- * absence and the user can retype it. That was answering the wrong question:
- * the serializer emits `**` / `*` / `` ` `` / `~~` on the wire, so those
- * delimiters are what the agent actually receives, and a recovery copy
- * without them is a different request - `Use **not** production` recovered as
- * `Use not production`.
- *
- * They are non-losses now because {@link renderMarkedRuns} EMITS them, the
- * same way `link` has always been a non-loss via the seam rather than by
- * retypeability. Every entry here is a claim about what the seam produces,
- * which is the same rule the atom block types are held to.
+ * A node-type walk misses marks. Count these as complete because
+ * {@link renderMarkedRuns} preserves their wire delimiters. Dropping them
+ * changes the request the agent received.
  */
 const TEXT_COMPLETE_MARK_TYPES: ReadonlySet<string> = new Set([
   "bold",
@@ -174,9 +160,7 @@ export type ContentRecoveryReport = ReadonlyMap<ContentRecoveryLoss, number>;
  * listed as lossy; anything else counts as `"unknown"` and earns a generic
  * qualification. That is the point: a node kind added to the editor - or to
  * `json-content-serializer`'s switch, which is the authoritative enumeration -
- * without anyone classifying it here must fail CLOSED. Two members of this
- * class shipped as silent losses already (attachments, then mentions, then
- * sourced quotes); the fail-closed default is what stops there being a fourth.
+ * without anyone classifying it here must fail CLOSED.
  *
  * `content-recovery-classification.test.ts` reads the serializer's switch and
  * fails if it names a kind neither set here covers, so the two enumerations
@@ -186,21 +170,19 @@ export function classifyContentRecovery(
   content: JsonContent,
 ): ContentRecoveryReport {
   const counts = new Map<ContentRecoveryLoss, number>();
-  visitSiblings([content], counts, firstConvertibleInlineNode(content));
+  let leading = firstConvertibleInlineNode(content);
+  if (leading?.type === "slashCommand") {
+    const parsed = parseLeadingSlashCommand(recoveryTextFromContent(content));
+    if (
+      parsed?.name !== slashCommandPlainTextFromAttrs(leading.attrs).slice(1)
+    ) {
+      leading = null;
+    }
+  }
+  visitSiblings([content], counts, leading);
   return counts;
 }
 
-/**
- * Walk one parent's children together, so a link split across several `text`
- * nodes counts ONCE.
- *
- * Tiptap breaks a marked run wherever another mark, a `hardBreak` or an inline
- * node interrupts it, so a single link across a bold word arrives as three
- * text nodes carrying the same `link` mark - and counting per node reported
- * "Its 3 links". The rule: CONSECUTIVE siblings carrying the same `href` are
- * one link. A non-adjacent occurrence counts again even with an identical
- * href, because a second link somewhere else is a second thing to re-add.
- */
 function visitSiblings(
   nodes: ReadonlyArray<JsonContent>,
   counts: Map<ContentRecoveryLoss, number>,
@@ -228,11 +210,8 @@ function visitSiblings(
 /**
  * Whether this slash chip will fail to come back.
  *
- * The raw-text converter only rebuilds a LEADING `/name`, so a chip anywhere
- * else pastes as prose. Native commands cannot BE anywhere else - the editor's
- * guard holds them to the leading position - but skills are exempt from that
- * guard and legal mid-sentence, which is exactly the case the old
- * text-complete claim got wrong.
+ * A recovered `/name` must be leading to become a chip again. Skills can
+ * appear mid-sentence but paste back there as prose.
  */
 function lostSlashChip(
   node: JsonContent,
@@ -244,9 +223,7 @@ function lostSlashChip(
   // both: can the raw converter rebuild the chip from where the recovery text
   // puts it.
   //
-  // The native exemption used to be unconditional on the grounds that the
-  // editor holds a native command at the leading position anyway. It does -
-  // but `isLegalSlashChip` asks `leadingTokenBefore`, which is DOCUMENT-WIDE,
+  // `isLegalSlashChip` asks `leadingTokenBefore`, which is document-wide,
   // so a native command as the first token inside a leading blockquote or
   // ordered item is perfectly legal. The editor's "leading" and the
   // converter's are different questions, and only the converter's decides
@@ -255,9 +232,7 @@ function lostSlashChip(
     return node !== leadingNode;
   }
   // FAIL CLOSED. An unrecognised or missing kind gets no assumption of
-  // round-tripping: the same rule the node and mark classifications follow,
-  // and the one that would have caught `"command"` - a kind this module once
-  // tested against and the protocol never had.
+  // round-tripping, just like an unclassified node or mark.
   return true;
 }
 
@@ -298,13 +273,9 @@ const FENCE_NODE_TYPES: ReadonlySet<string> = new Set([
  *
  * MEMBERSHIP IS DECIDED BY THIS MODULE'S OWN EMISSION, and the two move
  * together: whoever teaches `prepareForProjection` to emit a new prefix owes
- * this set an entry in the same change. Both drifts so far were exactly that
- * omission - `bulletList` when bullets started emitting `- `, then `heading`
- * when headings started emitting `#` - and both shipped as a chip reported
- * SAFE that the converter would not rebuild, the quiet direction of the
- * failure. `content-recovery-classification.test.ts` now derives the expected
- * answer from `recoveryTextFromContent` and the converter's own parser rather
- * than from this list, so a third omission fails there instead of shipping.
+ * this set an entry in the same change. Otherwise a chip may be reported safe
+ * but paste as prose. `content-recovery-classification.test.ts` checks the
+ * recovery text against the converter's parser independently of this set.
  */
 const LINE_PREFIXING_NODE_TYPES: ReadonlySet<string> = new Set([
   "blockquote",
@@ -334,10 +305,8 @@ const LINE_PREFIXING_NODE_TYPES: ReadonlySet<string> = new Set([
  * - what counts as leading GIVEN column zero is the converter's, so
  *   {@link isTransparentToLeadingScan} is imported rather than restated.
  *
- * Hard-selecting `children[0]` restated the second half and got it wrong: an
- * indent-only text node became the "leading position", so `  /review` - which
- * `LEADING_SLASH_COMMAND_REGEX` rebuilds, spaces and all - was reported as a
- * chip the user had to re-pick.
+ * Skip indent-only text nodes because the converter accepts leading spaces
+ * and tabs before `/name`.
  */
 function firstConvertibleInlineNode(content: JsonContent): JsonContent | null {
   for (const child of content.content ?? []) {
@@ -370,8 +339,7 @@ export const CLASSIFIED_LABELS_FOR_TESTS: ReadonlySet<string> = new Set([
   ...TRANSPARENT_NODE_TYPES,
   ...LOSSY_NODE_TYPES.keys(),
   ...TEXT_COMPLETE_MARK_TYPES,
-  // Text-complete VIA THE SEAM, like the atoms: `linkedTextNode` emits the
-  // serializer's `[label](href)`, so nothing about a link is lost.
+  // `serializeTextRun` preserves `[label](href)`.
   "link",
   // The artifact serializer's spelling of a link whose text is its own URL
   // (`<href>`), so text-complete like `link`; composer content never holds it.
@@ -391,22 +359,12 @@ export const CLASSIFIED_LABELS_FOR_TESTS: ReadonlySet<string> = new Set([
  * quote), and the walk rebuilds every OTHER container around processed
  * children so a nested list is reached wherever it sits.
  *
- * Done HERE rather than in the shared projection deliberately: that function
- * has seven other call sites (transcript rows, a length threshold, draft tab
- * names) and changing its join semantics under them is not an RC-week change.
- * The bullet markers are not reinstated - by this module's own criterion they
- * are visible in their absence and retypeable; the corruption is the bug.
+ * Keep these joins local so transcript rows, length checks and draft tab names
+ * retain the shared projection's semantics.
  */
 export function recoveryTextFromContent(content: JsonContent): string {
-  // NO post-projection line stripping. The strip this replaced could not tell
-  // an editor-contributed blank line from one the user typed - a shell script
-  // starting with a blank line above `#!/bin/sh` lost it - because by then
-  // both are just a newline.
-  //
-  // Nothing replaces it, and that is the point: `plainTextFromNodes` already
-  // drops nodes that project to nothing, so empty wrapper paragraphs never
-  // reach the output. Re-stripping at the node level would have been a no-op
-  // dressed as a safeguard.
+  // Stripping newlines here loses intentional leading blank lines. The shared
+  // projection already drops empty wrapper paragraphs.
   //
   // Separated the way `serializeDocument` separates them - `\n\n` between
   // TOP-LEVEL blocks - because the shared projection joins every surviving
@@ -438,13 +396,9 @@ export function recoveryTextFromContent(content: JsonContent): string {
 function prepareForProjection(
   nodes: ReadonlyArray<JsonContent>,
 ): ReadonlyArray<JsonContent> {
-  // Links fold across SIBLINGS, so that pass runs over the list rather than
-  // per node - see `foldLinkRuns`.
   return renderMarkedRuns(nodes).flatMap((node) => {
     // A list container contributes nothing itself; its items become siblings
     // so the newline-joining entry point separates them.
-    // Both list kinds go through one walk: bullets keep no marker but DO keep
-    // their nesting, which is structure rather than decoration.
     if (isListNode(node)) {
       return numberedListItems(node);
     }
@@ -518,24 +472,14 @@ function prepareForProjection(
         },
       ];
     }
-    // Rebuild ANY other container around processed children. Hoisting only at
-    // the top level left a list nested in a blockquote untouched, so it still
-    // joined as `foobar` - the round-5 fix reached one level and stopped.
+    // Recurse into other containers to reach nested lists.
     if (node.content === undefined) return [node];
     return [{ ...node, content: [...prepareForProjection(node.content)] }];
   });
 }
 
-/**
- * Ordered items keep their NUMBER; bullets deliberately do not keep their `-`.
- *
- * Both are markers, but they fail the module's criterion differently. A `- `
- * is visible in its absence - the reader sees a plain line and retypes the
- * dash. A number is not: the composer preserves a non-default `attrs.start`,
- * so dissolving `2. / 3.` into bare lines silently renumbers the user's steps
- * from 1 with nothing on screen saying so. That is invisible loss, which is
- * exactly what this module counts as a loss.
- */
+// Preserve bullets and ordered starts. Otherwise nested bullets can look like
+// continuation paragraphs and numbered steps can silently restart at one.
 function numberedListItems(list: JsonContent): ReadonlyArray<JsonContent> {
   // A blank line inside the list (the one before a later paragraph) rides on
   // the line after it: a paragraph of its own would project to nothing and be
@@ -564,12 +508,6 @@ function numberedListItems(list: JsonContent): ReadonlyArray<JsonContent> {
  * parent's first line, so `1. parent` / `1. child` came back with the depth
  * and the association gone - two steps reading as siblings. Numbering is
  * computed per level, so a nested list restarts from its own `start`.
- *
- * Bullets used to emit an EMPTY marker, on the reasoning that the structure is
- * visible in the indentation. Parity says otherwise: the serializer sends
- * `- item`, so a recovery copy without the dash is not the markdown the agent
- * received, and a nested bullet followed by a continuation paragraph came back
- * as two identically-indented lines with no way to tell which was which.
  *
  * Both indents come from the serializer. A continuation paragraph is indented
  * past its own marker (`baseIndent + marker + 1`), and a NESTED LIST starts at
@@ -808,12 +746,8 @@ function fencedCodeBlock(node: JsonContent): string {
  *
  * PARITY is the rule for the terminal newline, and it differs per block
  * because the serializers differ: `serializeCodeBlock` drops one before the
- * closing fence, so we drop one; the atom arms do NOT, so we keep it. An
- * earlier version stripped everywhere on the grounds that a trailing blank
- * line is untidy for someone copying - but the source attrs are byte-exact
- * user data the agent actually received, and trimming them for tidiness is
- * mutating content to improve its looks. Parity says what the agent got;
- * cosmetics were never the standard this text is held to.
+ * closing fence, so we drop one. Atoms preserve the exact source bytes,
+ * including a terminal newline.
  */
 function fenced(
   label: string,
@@ -827,13 +761,6 @@ function fenced(
 
 /**
  * Render every inline mark the way the wire serializer renders it.
- *
- * PARITY, not retypeability. The earlier reasoning held bold/italic/inline-
- * code/strike to be text-complete because the user can see the styling is
- * missing and retype it - but `**` is what the agent actually receives, so a
- * recovery copy without it changes the request. `Use **not** production`
- * came back as `Use not production`, and once the optimistic row is gone
- * nothing else records which span was marked.
  *
  * It calls the serializer's own `serializeTextRun` rather than imitating it.
  * The run discipline is the subtle part - a mark stays open across a node

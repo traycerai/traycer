@@ -144,7 +144,6 @@ const caseMocks = vi.hoisted(() => ({
   byDirectory: new Map<string, CaseMock>(),
 }));
 
-// The mock of the case under test; test bodies read and arm it.
 let filesystemMock: CaseMock;
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -417,12 +416,11 @@ describe("credentials store disk pressure", () => {
   let testHolder: CredentialsLockHandle | null = null;
 
   function makeStore(refresh: RefreshFn): CredentialsMutationStore {
-    return makeStoreWaiting(refresh, 500, 10);
+    return makeStorePolling(refresh, 10);
   }
 
-  function makeStoreWaiting(
+  function makeStorePolling(
     refresh: RefreshFn,
-    lockWaitMs: number,
     lockPollIntervalMs: number,
   ): CredentialsMutationStore {
     const casePressures = pressures;
@@ -434,7 +432,7 @@ describe("credentials store disk pressure", () => {
         if (pressure === "clear") caseMock.onClearPressure?.();
       },
       refresh,
-      lockWaitMs,
+      lockWaitMs: PRODUCTION_LOCK_WAIT_MS,
       lockPollIntervalMs,
       continuationRetryMs: 60_000,
     });
@@ -894,7 +892,7 @@ describe("credentials store disk pressure", () => {
   }> {
     const pollMs = nextRefillPollMs;
     nextRefillPollMs += 1;
-    const store = makeStoreWaiting(refreshOk, 500, pollMs);
+    const store = makeStorePolling(refreshOk, pollMs);
     await seed(store);
     rmSync(join(workDir, "credentials.reserve.15"));
 
@@ -918,6 +916,23 @@ describe("credentials store disk pressure", () => {
     });
     filesystemMock.onReserveLockBusy = firstBusy;
 
+    expect(
+      (await store.signIn({ ...CREDS, token: "second-token" }, false, null))
+        .outcome,
+    ).toBe("applied");
+    await scanReadIsHeld;
+    const held = await acquireCredentialsLock({
+      lockPath,
+      reason: "test holder",
+      waitMs: PRODUCTION_LOCK_WAIT_MS,
+      pollIntervalMs: 25,
+      signal: null,
+    });
+    if (!held.acquired) throw new Error("the test holder must get the lock");
+    testHolder = held.handle;
+
+    // Watched only from here: the sign-in above may itself have slept on a busy
+    // lock with a timer of the same length.
     const realSetTimeout = globalThis.setTimeout;
     const realClearTimeout = globalThis.clearTimeout;
     const clearedTimers: unknown[] = [];
@@ -947,23 +962,10 @@ describe("credentials store disk pressure", () => {
       clearTimeoutSpy.mockRestore();
     };
 
-    expect(
-      (await store.signIn({ ...CREDS, token: "second-token" }, false, null))
-        .outcome,
-    ).toBe("applied");
-    await scanReadIsHeld;
-    const held = await acquireCredentialsLock({
-      lockPath,
-      reason: "test holder",
-      waitMs: 0,
-      pollIntervalMs: 25,
-      signal: null,
-    });
-    if (!held.acquired) throw new Error("the test holder must get the lock");
-    testHolder = held.handle;
     releaseScanRead();
     await reserveFillContended;
     await pollSleepIsArmed;
+    expect(clearedTimers).not.toContain(pollTimer);
     return { store, holder: held.handle, pollTimer, clearedTimers };
   }
 
@@ -1094,7 +1096,7 @@ describe("credentials store disk pressure", () => {
     const mutationIsWaiting = new Promise<void>((resolve) => {
       filesystemMock.onMutationLockBusy = resolve;
     });
-    const store = makeStoreWaiting(refreshOk, PRODUCTION_LOCK_WAIT_MS, 10);
+    const store = makeStore(refreshOk);
     await statIsHeld;
     const signingIn = store.signIn(CREDS, false, null);
     await mutationIsWaiting;
@@ -1334,9 +1336,9 @@ describe("credentials store disk pressure", () => {
       await spendGate;
       return refreshOk(args);
     };
-    const storeA = makeStoreWaiting(heldRefresh, PRODUCTION_LOCK_WAIT_MS, 10);
+    const storeA = makeStore(heldRefresh);
     await seed(storeA);
-    const storeB = makeStoreWaiting(heldRefresh, PRODUCTION_LOCK_WAIT_MS, 10);
+    const storeB = makeStore(heldRefresh);
     fail("writeFile", ".space-check.", "ENOSPC", 2);
 
     const winning = rotate(storeA);

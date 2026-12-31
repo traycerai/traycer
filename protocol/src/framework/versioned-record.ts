@@ -102,8 +102,6 @@ export function defineVersionedRecordRegistry<
 export function defineVersionedRecordRegistry(
   registry: UncheckedVersionedRecordRegistry,
 ): VersionedRecordRegistry {
-  // Structural only; see the module comment. A static registry gets the
-  // schema-compatibility pass from the build-time and CI check.
   assertVersionedRecordRegistryStructure(registry);
   return registry as VersionedRecordRegistry;
 }
@@ -132,10 +130,8 @@ export function validateVersionedRecordRegistry<
 
 /**
  * The structural pass alone: registry keys, contract names, schema versions
- * and bridge endpoints, never a schema. Private so that construction is its
- * only caller. Being private does not keep a registry from reaching the brand
- * with only this pass run: `defineVersionedRecordRegistry` is public and does
- * exactly that, and only the type-level validator stands in the way of a
+ * and bridge endpoints. The public factory brands the registry without
+ * checking schema compatibility. The type-level validator guards against a
  * widened registry (it needs a visible `@ts-expect-error`). What keeps an
  * unvalidated registry out of a build is the tripwire
  * (`scripts/compat/__tests__/static-registries-tripwire`), which fails on any

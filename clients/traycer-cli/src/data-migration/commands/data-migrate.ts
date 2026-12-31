@@ -430,13 +430,6 @@ export async function discardPlan(
       ],
     };
   }
-  const presence = await pathPresence(journal.destination.path);
-  const destination =
-    presence === "present"
-      ? "kept"
-      : presence === "absent"
-        ? "removed"
-        : "unknown";
   return {
     discarded: true,
     lines: [
@@ -449,19 +442,23 @@ export async function discardPlan(
         : [
             `The planned move ${journal.id} was rolled back before Traycer was stopped or anything was copied; your data stays in ${journal.source.path}.`,
           ]),
-      destination === "removed"
-        ? `The empty destination folder ${journal.destination.path} it had created was removed.`
-        : destination === "kept"
-          ? `The destination folder ${journal.destination.path} was kept (it is not empty or is no longer the folder this move created).`
-          : `Traycer could not check whether the destination folder ${journal.destination.path} is still there.`,
+      await destinationLine(journal.destination.path),
       "Its record stays in ~/.traycer-bootstrap.",
     ],
   };
 }
 
-function doneOutcome(
+async function destinationLine(path: string): Promise<string> {
+  const presence = await pathPresence(path);
+  if (presence === "present") return `The destination folder ${path} was kept.`;
+  if (presence === "absent")
+    return `The destination folder ${path} is no longer there.`;
+  return `Traycer could not check whether the destination folder ${path} is still there.`;
+}
+
+async function doneOutcome(
   result: Extract<EngineResult, { kind: "done" }>,
-): DataCommandOutcome {
+): Promise<DataCommandOutcome> {
   const { journal } = result;
   const data = {
     migrationId: journal.id,
@@ -472,7 +469,8 @@ function doneOutcome(
   if (journal.phase === "rolled-back" && journal.rollbackFromPhase === null) {
     return ok(data, [
       `The planned move ${journal.id} was rolled back before anything was copied; your data stays in ${journal.source.path}.`,
-      `The destination folder ${journal.destination.path} was removed if it was still empty. Its record stays in ~/.traycer-bootstrap.`,
+      await destinationLine(journal.destination.path),
+      "Its record stays in ~/.traycer-bootstrap.",
     ]);
   }
   if (journal.phase === "rolled-back") {

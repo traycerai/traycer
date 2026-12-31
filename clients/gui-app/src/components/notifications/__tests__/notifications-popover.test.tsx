@@ -7,7 +7,12 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 import { collabInviteRow } from "@/stores/notifications/__tests__/collab-invite-row-fixture";
-import { publishCloudRows, commentEntry } from "./collaboration-feed-fixture";
+import {
+  publishCloudRows,
+  commentEntry,
+  commentEntryOn,
+  threadChangeEntryOn,
+} from "./collaboration-feed-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -62,7 +67,7 @@ import type {
   HostNotificationEntry,
   HostNotificationEntryV23,
   HostNotificationsCloudFeedRow,
-  HostNotificationsCloudFeedRowV116,
+  HostNotificationsCloudFeedRowV117,
 } from "@traycer/protocol/host/notifications/contracts";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
 import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
@@ -88,14 +93,9 @@ const hostRequestMock = vi.hoisted(() =>
 interface StubHostClient {
   readonly request: typeof hostRequestMock;
   /**
-   * The SECOND dispatch signature, and it has to exist here even though every
-   * assertion in this file reads `hostRequestMock`. A call carrying a version
-   * floor does not go through `request` at all - `use-host-query.ts` routes it
-   * to this method instead - so a stub that omits it drops the frame silently:
-   * the mutation rejects with "not a function", `onError` turns that into a
-   * toast, and the call simply never appears. That reads exactly like a
-   * request the subject decided not to send, which is how the mixed-feed
-   * `clearAll` case failed while the production floor was correct.
+   * For mutations here with a host version floor, `use-host-query.ts`
+   * calls this method instead of `request`. Without it, the rejection
+   * produces a toast but no recorded dispatch.
    */
   readonly requestWithSignalRequiringHostMethodVersion: (
     method: string,
@@ -116,14 +116,8 @@ interface RequestedFloor {
 }
 
 /**
- * Floors this fixture's host was asked for, so a dropped one is visible rather
- * than merely absent.
- *
- * Typed through the factory's RETURN annotation rather than an `as` assertion
- * on the literal. `oxlint --fix` strips a redundant-looking assertion here, and
- * stripping it silently infers `calls: never[]` - which makes every push a type
- * error and reads as the recorder being wrong rather than the fixer. A return
- * annotation is not something the fixer has anything to remove.
+ * Keep the factory return annotation so the empty calls array has an
+ * element type. The fixer can strip a type assertion and infer `never[]`.
  */
 interface FloorsRequested {
   calls: Array<RequestedFloor>;
@@ -342,12 +336,6 @@ function buildRouterWithCapture(target: TargetCapture, onNavigate: () => void) {
   return { router };
 }
 
-/** The Notifications drawer's own shell - `variant="inbox"` alongside `PopoverShell`'s
- * `"center"`, rather than a shared parameter: `PopoverShell` and
- * `buildRouterWithCapture` have 50+ call sites across this file, and every one
- * of them is a `center` case - threading a required variant through all of
- * them for two suites' worth of `inbox` cases is a bigger, riskier diff than
- * the near-duplicate below. */
 function InboxPopoverShell(props: {
   readonly onNavigate: () => void;
 }): ReactNode {
@@ -667,7 +655,7 @@ const STALE_ORIGIN_LAST_SEEN = "2026-07-03T11:59:50.000Z";
 /** A team's waiting review count: ended only by the cloud, never by a client. */
 function cloudReviewPending(
   entryId: string,
-): HostNotificationsCloudFeedRowV116 {
+): HostNotificationsCloudFeedRowV117 {
   return {
     entryId,
     originHostId: "00000000-0000-0000-0000-000000000000",
@@ -952,10 +940,7 @@ describe("NotificationsPopover", () => {
     __resetTabNavigationControllerForTesting();
     hostRequestMock.mockReset();
     hostRequestMock.mockImplementation(defaultHostRequest);
-    // Reset BESIDE the request mock, deliberately. The floor assertion below
-    // reads these two as ONE instrument, and a recorder that outlives the mock
-    // it is joined to is exactly how that assertion first came to be
-    // satisfiable by a previous case's record.
+    // Reset both together so a previous test's floor cannot satisfy this one.
     floorsRequested.calls.length = 0;
     hostBindingState.current = null;
     vi.mocked(toastFromHostError).mockClear();
@@ -1209,7 +1194,7 @@ describe("NotificationsPopover", () => {
       threadId: "thread",
       updatedAt: 40,
     });
-    const mention: HostNotificationsCloudFeedRowV116 = {
+    const mention: HostNotificationsCloudFeedRowV117 = {
       ...reply,
       entryId: "mention",
       coalesceKey: "collab:comment:threadCreated:thread",
@@ -1234,7 +1219,7 @@ describe("NotificationsPopover", () => {
       },
     };
     let local = [hostDone("local", 10, null)];
-    let cloudRows: HostNotificationsCloudFeedRowV116[] = [invite];
+    let cloudRows: HostNotificationsCloudFeedRowV117[] = [invite];
     let version = 1;
     const receiveCloud = (): void => {
       const unread = cloudRows.filter((row) => row.entry.readAt === null);
@@ -1598,9 +1583,7 @@ describe("NotificationsPopover", () => {
       "notifications-mark-all-read",
     );
     expect(markAll.disabled).toBe(false);
-    // Live for the same reason mark-all is: the renderer-local lane is client
-    // state, so clearing it needs no relay. This assertion read `true` while
-    // clear-all was a cloud-only call under an all-lanes confirmation.
+    // Clearing renderer-local client state needs no relay.
     expect(
       screen.getByTestId<HTMLButtonElement>("notifications-clear-all").disabled,
     ).toBe(false);
@@ -1850,40 +1833,11 @@ describe("NotificationsPopover", () => {
           .beforeUpdatedAt,
       ).toBeTypeOf("number");
     });
-    // The partitioned clear must also CLAIM its floor. In mixed mode the frame
-    // carries `home: local`, and an `@1.0` peer would strip that and answer a
-    // whole-origin delete - so the floor riding is part of this case's claim,
-    // not incidental. Asserting it here is also what keeps the fixture's
-    // recorder live rather than a stub nothing reads.
-    // Every `clearAll` THIS case dispatched carried the floor - joined to this
-    // case's dispatches rather than read off the recorder alone. The first
-    // version filtered the recorder with no such join, and because the recorder
-    // was a hoisted array with no per-case reset, the preceding cloud-confirm
-    // case's record satisfied it: an assertion that could pass while this case
-    // dispatched nothing FLOORED. (Dispatching nothing at all was never what
-    // this catches - the `hostBeforeUpdatedAtCallParams` wait above throws on
-    // zero clearAll calls before execution ever reaches here.)
-    //
-    // The join is by CARDINALITY, not identity - sound here rather than merely
-    // convenient. The floored stub forwards to `hostRequestMock`, so EVERY
-    // clearAll dispatch lands in `mock.calls` while only floored ones land in
-    // the recorder. Building the expected array from the DISPATCHES therefore
-    // asserts two things at once: that no clearAll went out unfloored, and that
-    // each record is the whole floor. It does NOT claim a particular record
-    // belongs to a particular call; if identity is ever needed, record
-    // `{ method, params, requirement }` tuples from both stub methods instead.
-    //
-    // The record is matched COMPLETE, never on `minor` alone - `minor === 1`
-    // is equally true of `@2.1`, which is a different major and not this floor.
-    //
-    // The count is deliberately not pinned, and the reason is measured rather
-    // than suspected. An earlier version of this assertion was shaped around
-    // having seen two dispatches; instrumenting the assertion to print what it
-    // actually sees gave 2 whole-file pre-fix, 1 for the case in isolation, and
-    // 1 whole-file post-fix. So this gesture dispatches ONCE, and the second
-    // record belonged to the preceding cloud-confirmation case. The residue did
-    // not only make the old assertion borrowable - it supplied the number that
-    // argued for loosening it.
+    // A 1.0 peer drops home: local and clears the host origin up to the
+    // cutoff. The cloud feed has a separate clear. Both methods log
+    // dispatches, but only versioned calls record a floor. Compare counts
+    // and the full @1.1 requirement since @2.1 shares the minor. This
+    // does not check call identity.
     const clearAllDispatches = hostRequestMock.mock.calls.filter(
       (entry) => entry[0] === "host.notifications.clearAll",
     );
@@ -2510,6 +2464,89 @@ describe("NotificationsPopover", () => {
     expect(within(row).queryByTestId("notification-mark-read")).toBeNull();
     expect(within(row).getAllByRole("button")).toHaveLength(1);
   });
+
+  it.each(["html", "canvas", "file"])(
+    "opens a reply on a %s artifact at its thread, beside one of an unknown kind that opens nothing",
+    async (artifactType) => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      publishCloudRows([
+        commentEntryOn("a-later-kind", {
+          id: "unknown",
+          updatedAt: 2,
+          epicId: "epic-later",
+          artifactId: "art-later",
+          threadId: "thread-later",
+        }),
+        commentEntryOn(artifactType, {
+          id: "reply",
+          updatedAt: 1,
+          epicId: "epic-xyz",
+          artifactId: "art-7",
+          threadId: "thread-9",
+        }),
+      ]);
+      const captured = freshCapture();
+      const { router } = buildRouterWithCapture(captured, () => undefined);
+      renderRouter(router);
+
+      const [unknown, reply] =
+        await screen.findAllByTestId("notification-entry");
+      expect(unknown.dataset.notificationId).toBe("cloud:unknown");
+      expect(unknown.textContent).toContain("New reply in a comment thread");
+      expect(within(unknown).getAllByRole("button")).toEqual([
+        within(unknown).getByTestId("notification-acknowledge"),
+      ]);
+
+      fireEvent.click(activateButtonFor(reply));
+      await waitFor(() => {
+        expect(captured).toMatchObject({
+          epicId: "epic-xyz",
+          focusArtifactId: "art-7",
+          focusThreadId: "thread-9",
+        });
+      });
+    },
+  );
+
+  it.each(
+    (["created", "resolved", "deleted"] as const).flatMap((change) =>
+      ["spec", "html", "canvas", "file"].map((artifactType) => ({
+        change,
+        artifactType,
+      })),
+    ),
+  )(
+    "opens a $change thread on a $artifactType artifact at that thread",
+    async ({ change, artifactType }) => {
+      bindHostClient();
+      notificationFeedMode.value = "cloud";
+      publishCloudRows([
+        threadChangeEntryOn(change, artifactType, {
+          id: "thread-change",
+          updatedAt: 1,
+          epicId: "epic-xyz",
+          artifactId: "art-7",
+          threadId: "thread-9",
+        }),
+      ]);
+      const captured = freshCapture();
+      const { router } = buildRouterWithCapture(captured, () => undefined);
+      renderRouter(router);
+
+      fireEvent.click(
+        activateButtonFor(await screen.findByTestId("notification-entry")),
+      );
+
+      await waitFor(() => {
+        expect(captured).toMatchObject({
+          epicId: "epic-xyz",
+          focusArtifactId: "art-7",
+          focusThreadId: "thread-9",
+        });
+      });
+    },
+  );
 
   it("filters both Attention and Recent through the Kind menu while keeping Mark all read enabled", async () => {
     applyHostSnapshot(

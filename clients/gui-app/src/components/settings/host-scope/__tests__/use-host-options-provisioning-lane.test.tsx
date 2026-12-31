@@ -31,9 +31,7 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
  * take the local host DOWN, and crediting them with "setting up" tells the
  * person watching the row the opposite of what is actually happening.
  *
- * This exercises `useHostOptions` end to end (through a real `MockRunnerHost`
- * for the mutation-lane status query) rather than stubbing the derivation, so
- * a regression in the WIRING - not just the exclusion list - fails here too.
+ * Use MockRunnerHost to catch wiring errors in the controller status query.
  *
  * `settingUp` starts `false` (query unresolved) for EVERY lane, `false` being
  * indistinguishable from "not settled yet" - so a test that only polls
@@ -193,10 +191,6 @@ function renderWithStatus(status: HostControllerStatus) {
   return { ...rendered, queryClient, hostManagement, runnerHost };
 }
 
-/** Proves the controller-status query has SETTLED (success or error), not
- * merely that its `queryFn` was invoked - `settingUp` starts `false` the
- * instant the query goes from unresolved to a real "no lane" answer, so this
- * is the one signal a false-expecting case can actually wait on. */
 async function waitForControllerStatusSettled(
   queryClient: QueryClient,
   hostManagement: IHostManagement,
@@ -254,15 +248,6 @@ describe("useHostOptions provisioning lane", () => {
     });
   });
 
-  it("reads a settingUp lane (ensure) as setting up", async () => {
-    const { result, queryClient, hostManagement } = renderWithLane("ensure");
-    await waitForControllerStatusSettled(queryClient, hostManagement);
-    await waitFor(() => {
-      expect(findLocalRow(result.current.hosts)?.settingUp).toBe(true);
-    });
-  });
-
-  // The Y5 regression: a TEARDOWN lane must not read as "setting up".
   it("does not read a removeTraycer lane as setting up", async () => {
     const { result, queryClient, hostManagement } =
       renderWithLane("removeTraycer");

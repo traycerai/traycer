@@ -16,20 +16,12 @@ import {
   providersListReportsAutoJudge,
 } from "@/lib/providers/provider-auto-judge";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 /**
- * The line under the judge card naming each provider that reviews its own
- * commands, so this judge does not check its conversations, with a link to
- * the one place that changes it: Providers ▸ {provider} ▸ Permissions.
- *
- * Read the way `ProviderJudgeSwitch` reads it: catalog rows with
- * `nativeAutoJudge` whose `providers.list` state is `"provider"` through
- * `providerAutoJudgeFor`. It never states a guess, so it renders nothing while
- * either list is loading, and nothing on a `providers.list` line too old to
- * report `autoJudge`, where every provider would read `"traycer"` whatever is
- * stored.
+ * Wait for both lists before naming providers that review their own commands.
+ * Older providers.list versions omit autoJudge, so the default Traycer value
+ * cannot identify the actual reviewer.
  */
 export function BuiltInReviewerPointer(props: {
   readonly hostId: string | null;
@@ -74,7 +66,6 @@ export function BuiltInReviewerPointer(props: {
   );
 }
 
-/** Catalog rows, in catalog order, whose provider is set to its own reviewer. */
 function selfReviewingRows(
   harnesses: ReadonlyArray<GuiHarnessOption>,
   providers: ReadonlyArray<ProviderCliState>,
@@ -97,10 +88,6 @@ function pointerSentence(rows: ReadonlyArray<GuiHarnessOption>): string {
   return `${names} conversations are checked by their own reviewers, not this judge.`;
 }
 
-/**
- * Whose reviewer a provider's own is: Claude Code's is
- * Claude's; any other provider's is its own.
- */
 function reviewerOwner(row: GuiHarnessOption): string {
   return row.id === providerIdToGuiHarnessId("claude-code")
     ? "Claude"
@@ -108,16 +95,12 @@ function reviewerOwner(row: GuiHarnessOption): string {
 }
 
 /**
- * Providers ▸ {provider} ▸ Permissions, where the switch lives. The panel
- * consumes both focus fields once on mount, and opens the tab only when that
- * provider has it, which it does whenever this line can render.
+ * On mount, Providers uses the requested provider and tab. The host's
+ * catalog version determines whether Permissions is offered.
  */
 function useOpenProviderPermissions(): (row: GuiHarnessOption) => void {
   const { openSettings } = useSystemTabModalActions();
   return (row) => {
-    const focus = useProvidersFocusStore.getState();
-    focus.setFocusHarnessId(row.id);
-    focus.setFocusTab("permissions");
     openSettings({
       section: "providers",
       resetToGeneral: false,
@@ -125,6 +108,7 @@ function useOpenProviderPermissions(): (row: GuiHarnessOption) => void {
       draft: null,
       // Settings is already scoped to this machine.
       hostId: null,
+      provider: { harnessId: row.id, tab: "permissions" },
     });
   };
 }

@@ -2,8 +2,7 @@
  * `useStripSections` reads the REAL cloud notification feed (prompts and
  * unread outcomes), the real activity store and the strip's indicator context
  * the way `strip-task-agents.test.tsx` does, and hands back the entries the
- * Activity view draws. The strip's items are plain data: the hook reads five
- * controller fields and nothing else.
+ * Activity view draws.
  */
 import { createElement, type ReactNode } from "react";
 import {

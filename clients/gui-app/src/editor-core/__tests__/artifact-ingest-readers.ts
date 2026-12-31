@@ -32,8 +32,8 @@ import { artifactDocumentBundle } from "../artifact-document-bundle";
  *   with `yXmlFragmentToProseMirrorRootNode(fragment, documentSchema)`
  *   (`markdown-to-yxml-converter.ts` in the internal repo).
  *
- * These readers use patched Tiptap 3.31.4
- * (`patches/@tiptap%2Fextension-list@3.31.4.patch`). The reference host used for the comparison parsed
+ * These readers use patched Tiptap 3.35.3
+ * (`patches/@tiptap%2Fextension-list@3.35.3.patch`). The reference host used for the comparison parsed
  * with unpatched 3.31.4, whose lexer reads some nested lists differently.
  * `withoutSynthesizedLeadingParagraph` below removes the one difference that
  * can be undone here. Against the host's real converter this reader agreed on
@@ -86,21 +86,6 @@ export function storedDocumentOf(
     throw new Error("The fragment did not convert to a document.");
   }
   return json;
-}
-
-function readerOf(
-  name: "gui" | "host schema (documentSchema)",
-  parse: (markdown: string) => JsonContent,
-  schema: Schema,
-): IngestReader {
-  const fragment = (markdown: string): Y.XmlFragment =>
-    attachedFragmentOf(schema, parse(markdown));
-  return {
-    name,
-    parse,
-    fragment,
-    stored: (markdown) => storedDocumentOf(schema, fragment(markdown)),
-  };
 }
 
 const guiManager = artifactDocumentBundle.markdownManager;
@@ -441,17 +426,23 @@ const HOST_DOCUMENT_SCHEMA = new Schema({
   },
 });
 
-export const guiReader: IngestReader = readerOf(
-  "gui",
-  (markdown) => guiManager.parse(markdown),
-  artifactDocumentBundle.schema,
-);
+const guiSchema = artifactDocumentBundle.schema;
+const parseGui = (markdown: string): JsonContent => guiManager.parse(markdown);
+const guiFragment = (markdown: string): Y.XmlFragment =>
+  attachedFragmentOf(guiSchema, parseGui(markdown));
+
+export const guiReader: IngestReader = {
+  name: "gui",
+  parse: parseGui,
+  fragment: guiFragment,
+  stored: (markdown) => storedDocumentOf(guiSchema, guiFragment(markdown)),
+};
 
 const HOST_FRAGMENT_KEY = "content";
 
 /**
  * The reference host used unpatched `@tiptap/markdown` 3.31.x. This repo
- * installs 3.31.4 with `patches/@tiptap%2Fextension-list@3.31.4.patch`, which
+ * installs 3.35.3 with `patches/@tiptap%2Fextension-list@3.35.3.patch`, which
  * puts an empty paragraph in front of a list item whose first block is not a
  * paragraph (an image, a quote, a list). The unpatched parser does not, so
  * such an item reaches the host's `documentSchema` as `listItem(image)` -

@@ -87,8 +87,7 @@ export interface ChatSessionRegistryOptions {
  * teardown path - is the shared {@link createSessionRegistry}, which the
  * terminal twin and the open-epic registry also run on. What is left here is
  * this plane's identity (below), its policy VALUES, and its own answer to what
- * "busy" means. Nothing about any of those changed when the three
- * implementations became one.
+ * "busy" means.
  *
  * ## Session identity is (epic, chat, HOST)
  *
@@ -174,23 +173,8 @@ export class ChatSessionRegistry {
           hasActiveChatWork(handle, this.hostIdByHandle.get(handle) ?? null)
             ? "chat-work"
             : "unrecorded-prompt",
-        // NOTHING is gated here, and that is the correction rather than an
-        // omission. This read `!holdsUnrecordedPrompt(handle)`, on the premise
-        // that the two eviction routes do not share a gate - the warm-cap walk
-        // asking `isEvictable` and idle expiry asking only `hasActiveWork`.
-        // The first half is false. `enforceWarmCap` filters its candidates
-        // `hasActiveWork` FIRST and `isEvictable` second (shared registry,
-        // `session-registry.ts`), so once the hold is in `hasActiveWork` - and
-        // it must be, because that is the only thing idle expiry reads - every
-        // case this clause would have refused was already skipped one line
-        // above it. It was unreachable.
-        //
-        // An unreachable guard is worse than an absent one: four tests were
-        // written against it and passed, each for a reason other than the one
-        // its name claimed. So the hold lives in exactly one predicate,
-        // `hasActiveWork`, which both routes reach. Narrowing that predicate
-        // now loses the warm-cap hold too - which is the honest coupling, and
-        // is why it is written down here.
+        // Keep prompt holds in hasActiveWork. Idle expiry checks it and
+        // warm-cap eviction checks it before isEvictable.
         isEvictable: () => true,
         // Left as an unconditional dispose ON PURPOSE. `"retain"` means "the
         // plane has taken ownership", and the shared registry removes the
@@ -198,7 +182,10 @@ export class ChatSessionRegistry {
         // prompt in a store nothing can reacquire, which is the same loss by a
         // quieter route. The idle path is held off in `hasActiveWork` instead,
         // where the deferral is bounded by `MAX_ACTIVE_CHAT_IDLE_DEFER_MS`.
-        onBeforeDispose: () => "dispose",
+        onBeforeDispose: (handle, cause) => {
+          if (handle.primarySend) handle.primarySend.disposal = cause;
+          return "dispose";
+        },
         dispose: (handle) => {
           handle.dispose();
         },
@@ -237,6 +224,13 @@ export class ChatSessionRegistry {
     const entry = this.sessions.peekEntry(key);
     if (entry === null || entry.scopeKey !== scopeKey) return null;
     return this.sessions.get(key);
+  }
+
+  peekOwner(epicId: string, chatId: string, hostId: string) {
+    const entry = this.sessions.peekEntry(
+      chatSessionKey(epicId, chatId, hostId),
+    );
+    return entry?.session.servingHostId === hostId ? entry : null;
   }
 
   peek(
@@ -579,12 +573,8 @@ function chatSessionKey(
  * entry, so there is one record of which host a session belongs to and it
  * cannot disagree with the key the session is filed under.
  *
- * Decoded with the ENCODER's own reader. This used to keep a private copy of
- * the separator and `split` on it - a duplication that survives only until the
- * encoding changes. When `sessionKeyOf` moved to a length-prefixed form (a NUL
- * is no more excluded from an id than a `:` is), a local split would have gone
- * on parsing a shape nobody writes, and answered a confidently wrong host id
- * rather than failing to compile.
+ * Use sessionKeyPartsOf. Length-prefixed ids can contain NUL or colons,
+ * so splitting on a delimiter can return the wrong host.
  */
 function chatSessionKeyHostId(key: SessionKey): string {
   return sessionKeyPartsOf(key)[2] ?? "";
@@ -619,16 +609,8 @@ function hasUnsettledChatWork(handle: ChatSessionStoreHandle): boolean {
   if (hasActiveChatWork(handle, null)) return true;
   const state = handle.store.getState();
   if (Object.keys(state.pendingActions).length > 0) return true;
-  // AN ACTION LEAVING `pendingActions` IS AN ACKNOWLEDGEMENT, NOT A
-  // SETTLEMENT, and reading it as one destroyed user text.
-  //
-  // A send rejected after a deferred deadline does not simply vanish: it moves
-  // the prompt into `failedSendRestoration`, where it is the ONLY copy until
-  // the initial-chat-handoff driver's effect writes it into the composer draft
-  // store. Parking on the acknowledgement disposes both planes, the gate
-  // unmounts that driver, and the effect never runs - so the prompt is gone.
-  // Held until the slot is consumed, which is what `ackFailedSendRestoration`
-  // marks.
+  // Parking unmounts the handoff driver and can lose the only prompt copy.
+  // Keep the session busy while the restoration slot is occupied.
   if (state.failedSendRestoration !== null) return true;
   // A recovery is the same kind of hold, one step earlier. Its action has left
   // `pendingActions` (the host answered it) and its prompt has not reached
@@ -639,12 +621,9 @@ function hasUnsettledChatWork(handle: ChatSessionStoreHandle): boolean {
   // An accepted action is not finished at its ACK - but what "finished" means
   // is the action's own, so `acceptedActionIsUnsettled` decides per kind
   // against the live queue (a `restoreCheckpoint` record is retired by its
-  // own frames instead, so for it existence is the hold). Reading
-  // `confirmedByHost` here instead was wrong twice over: it is a send-only
-  // fact that no other kind ever gains, so a session that once paused a queue
-  // never parked again; and the records it judged were free to be pruned by
-  // age or by the cap while the hold was still needed, which is why the
-  // pruner now locks exactly the records this asks about.
+  // own frames instead, so for it existence is the hold). confirmedByHost
+  // cannot settle a pause. Use the queue for that. The pruner protects
+  // lifecycle-locked actions from age and count limits.
   const settlement = { queue: state.queue };
   for (const action of Object.values(state.acceptedActions)) {
     if (acceptedActionIsUnsettled(action, settlement)) return true;
@@ -660,13 +639,9 @@ function hasUnsettledChatWork(handle: ChatSessionStoreHandle): boolean {
   // notice instead, whose message body is now the only copy. The toast layer
   // replays such a notice only when a pane focuses and marks it delivered
   // then; a hidden chat never focuses, so the slot is empty, no action is
-  // accepted, and parking would dispose the session with the notice in it
-  // (Codex on ac6c4eca1). Held until delivered - the same promise the slot
-  // makes, kept for the text's other home. "Delivered" is the LAST-COPY
-  // notice's own delivery, not the action's: the action-wide set answers
-  // yes for a rejection toast shown before the draft was ever stated, and it
-  // is a FIFO that forgets a shown draft while its record stays in the ring
-  // (Codex on 4df091443) - see `deliveredLastCopyActionIds`.
+  // accepted, and parking would dispose of the only copy. Track delivery
+  // separately in deliveredLastCopyActionIds. The action FIFO may count
+  // an earlier rejection toast or forget a shown draft still in the ring.
   if (
     state.errorNotices.some(
       (notice) =>
@@ -705,9 +680,8 @@ function holdsUntoldWorkspaceNotice(state: ChatSessionState): boolean {
  * message's folders.
  *
  * The registry's default answer is that a chat holds nothing to lose, because
- * a re-open re-subscribes and the host is the source of truth. The hash-only
- * refusal path breaks that premise, and it breaks it in three consecutive
- * states, not one:
+ * a re-open re-subscribes. Protect each handoff the host cannot replay,
+ * or warm overflow may destroy the only copy.
  *
  *  1. **Recovering.** The settled action is gone and the retry has not been
  *     built; the recovery record is the only copy.
@@ -724,10 +698,6 @@ function holdsUntoldWorkspaceNotice(state: ChatSessionState): boolean {
  *     until a mounted tile's driver writes it into the composer draft store -
  *     which is exactly the reasoning `hasUnsettledChatWork` already gives for
  *     holding a PARK on the same slot.
- *
- * Covering only (1) - the first version - meant the hold expired at the
- * instant custody moved to (2) or (3), and warm overflow then destroyed the
- * only copy a few milliseconds later.
  *
  * Bounded, not indefinite: (1) has its own 30-second deadline, and the idle
  * deferral this feeds is capped by `MAX_ACTIVE_CHAT_IDLE_DEFER_MS`.

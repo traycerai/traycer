@@ -24,6 +24,7 @@ import {
   useHostGone,
   type ChatMoveDestinations,
 } from "@/hooks/chats/use-chat-move-destinations";
+import type { TaskSandboxScope } from "@/lib/sandboxes/task-sandbox-scope";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import {
   chatMoveRunnerHost,
@@ -62,8 +63,12 @@ const harness = vi.hoisted(() => ({
   runnerHost: null as MockRunnerHost | null,
   /** The account's host directory itself, for the cases that read it. */
   accountHosts: null as HostDirectoryService | null,
+  scope: { kind: "unknown", teamId: null } as TaskSandboxScope,
 }));
 
+vi.mock("@/hooks/sandboxes/use-task-sandbox-scope", () => ({
+  useTaskSandboxScope: () => harness.scope,
+}));
 vi.mock("@/lib/host", () => ({
   useHostBinding: () =>
     harness.accountHosts === null ? null : { directory: harness.accountHosts },
@@ -141,6 +146,7 @@ function renderDestinations(
   return renderHook(
     () =>
       useChatMoveDestinations({
+        epicId: "epic-1",
         sourceHostId: SOURCE_HOST_ID,
         owner: { ownerUserId, isLoading: false },
       }),
@@ -165,6 +171,7 @@ beforeEach(() => {
   ]);
   harness.ownSettingsHostIds = [];
   harness.failedHostIds = [];
+  harness.scope = { kind: "unknown", teamId: null };
   harness.askedHostIds.clear();
   harness.retryFailed.mockReset();
   resetNegotiatedManifests();
@@ -225,17 +232,6 @@ describe("where a person's chat can move", () => {
     expect(harness.askedHostIds.has(SOURCE_HOST_ID)).toBe(false);
   });
 
-  it("does not offer a team's computer", () => {
-    harness.directory = [
-      computer(SOURCE_HOST_ID, "Old Mac"),
-      teamComputer(TARGET_HOST_ID, TEAM_ID),
-    ];
-
-    const { result } = renderDestinations(VIEWER_ID);
-
-    expect(result.current.hosts).toEqual([]);
-  });
-
   it("offers a sleeping sandbox of their environment without asking it anything", () => {
     harness.directory = [
       computer(SOURCE_HOST_ID, "Old Mac"),
@@ -276,6 +272,34 @@ describe("where a person's chat can move", () => {
 
     expect(ids(result.current.offered)).toEqual([TARGET_HOST_ID]);
     expect(result.current.teamOwned).toBe(false);
+  });
+});
+
+describe("what the task's owner leaves a person's chat", () => {
+  it("offers none of their own computers in a team's task, and says the task holds it", () => {
+    harness.scope = { kind: "known", teamId: TEAM_ID };
+
+    const { result } = renderDestinations(VIEWER_ID);
+
+    expect(result.current.hosts).toEqual([]);
+    expect(result.current.heldByTeamTask).toBe(true);
+  });
+
+  it("offers their own computer in a person's task, held by nothing", () => {
+    harness.scope = { kind: "known", teamId: null };
+
+    const { result } = renderDestinations(VIEWER_ID);
+
+    expect(ids(result.current.offered)).toEqual([TARGET_HOST_ID]);
+    expect(result.current.heldByTeamTask).toBe(false);
+  });
+
+  it("keeps loading while the task's owner is being read", () => {
+    harness.scope = { kind: "pending" };
+
+    const { result } = renderDestinations(VIEWER_ID);
+
+    expect(result.current.isLoading).toBe(true);
   });
 });
 

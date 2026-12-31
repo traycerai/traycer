@@ -11,6 +11,7 @@ function Command({
   className,
   variant = "standalone",
   selection = "lifted",
+  rowHover = "shown",
   ...props
 }: React.ComponentProps<typeof CommandPrimitive> & {
   /**
@@ -32,12 +33,19 @@ function Command({
    * cursor is a neutral fill and primary means "this is the current value".
    */
   readonly selection?: "lifted" | "flat";
+  /**
+   * Whether the row under the pointer is tinted. `hidden` is for a list while
+   * the keyboard drives it: a pointer that only rests there would paint a
+   * second highlight, on a row the keys do not act on.
+   */
+  readonly rowHover?: "shown" | "hidden";
 }) {
   return (
     <CommandPrimitive
       data-slot="command"
       data-variant={variant}
       data-selection={selection}
+      data-row-hover={rowHover}
       className={cn(
         "group/command flex size-full flex-col overflow-hidden text-popover-foreground",
         variant === "embedded" || variant === "opener"
@@ -161,8 +169,7 @@ function CommandSeparator({
  * (`"data-selected": !!selected`, which React stringifies to `"false"`), and
  * Tailwind compiles the bare form to an attribute-PRESENCE selector - so it
  * matches every row and the "selected" styling has no unselected state to
- * contrast with. That held for this row's fill, border, shadow and icon tint
- * simultaneously, which is why it read as a theme rather than as a bug.
+ * contrast with.
  *
  * `src/__tests__/data-selected-value-form-lint.test.ts` keeps the bare form
  * out of the tree; `__tests__/command-selected-state.test.tsx` checks that the
@@ -178,10 +185,11 @@ function CommandItem({
       data-slot="command-item"
       className={cn(
         "group/command-item relative flex cursor-default items-center gap-2 rounded-sm border border-transparent px-2 py-1.5 text-ui-sm outline-hidden select-none transition-[background-color,border-color,box-shadow,color] duration-150 in-data-[slot=dialog-content]:rounded-lg hover:bg-[color-mix(in_srgb,var(--foreground)_6%,var(--popover))] hover:text-foreground active:press-scrim data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-[selected=true]:border-primary/35 data-[selected=true]:bg-[color-mix(in_srgb,var(--primary)_14%,var(--popover))] data-[selected=true]:text-foreground data-[selected=true]:shadow-sm [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[selected=true]:*:[svg]:text-primary",
+        // `rowHover="hidden"` (see `Command`).
+        "group-data-[row-hover=hidden]/command:not-data-[selected=true]:hover:bg-transparent",
         // `selection="flat"` (see `Command`): the cursor stops competing with
         // the primary the CHOSEN row is marked in. A foreground alpha rather
-        // than `bg-accent`, which both sites reached for and which AGENTS.md
-        // rules out on a raised surface.
+        // than `bg-accent`, which is too faint in dark presets.
         "group-data-[selection=flat]/command:data-[selected=true]:border-transparent group-data-[selection=flat]/command:data-[selected=true]:bg-foreground/8 group-data-[selection=flat]/command:data-[selected=true]:shadow-none group-data-[selection=flat]/command:data-[selected=true]:*:[svg]:text-current",
         // …and the primary it gave up is what the CHOSEN row takes instead,
         // which is the whole point of the split.

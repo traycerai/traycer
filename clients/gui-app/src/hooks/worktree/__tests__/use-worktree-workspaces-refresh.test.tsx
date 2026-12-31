@@ -163,21 +163,8 @@ describe("useWorktreeWorkspacesRefresh", () => {
   });
 
   it("waits for the VISIBLE branch list before reporting done", async () => {
-    // Supersedes "settles without awaiting the branch-list fan-out",
-    // which pinned fire-and-forget outright.
-    //
-    // The earlier concern was awaiting INACTIVE branch queries - the list usually
-    // lives in an unmounted nested form - which wedged "Checking…" on relay
-    // round-trips nobody was watching. That concern survives and is still
-    // pinned, one test below. What did not survive is the conclusion: an
-    // active-only invalidation never fetches an inactive entry, so dropping
-    // the await bought nothing against it and cost the visible list. Refresh
-    // reported done while the mounted picker still showed cached branches, so
-    // a branch deleted outside Traycer - the reason someone presses Refresh -
-    // stayed selectable exactly when the spinner said it was safe to look.
-    //
-    // This fixture holds an ACTIVE read (the picker is mounted and
-    // observing), so it now pins the opposite of what it used to.
+    // Wait for the active branch query so a successful refresh doesn't
+    // leave deleted branches selectable. Inactive pickers need no fetch.
     const fixture = createFixture();
     const rendered = renderHook(() => usePicker(fixture.client, PATHS, true), {
       wrapper: fixture.Wrapper,
@@ -203,20 +190,9 @@ describe("useWorktreeWorkspacesRefresh", () => {
     // Summary force lands, branch list still held: refresh must NOT report
     // done yet. The held read is the one the user is looking at.
     //
-    // The `waitForHeldRequest` line is load-bearing and is not decoration on
-    // the `waitFor` below it. `expect(settled).toBe(false)` is a NEGATIVE
-    // assertion, so it only means anything once the thing that must block the
-    // settle is provably in flight - and `isRefreshing` does not establish
-    // that: it goes true the moment refresh starts, before the branch read is
-    // even issued. Gating on it alone left `settled` racing the very request
-    // it is about, and it failed under parallel-shard CI load while passing in
-    // isolation. Every other hold in this file already gates on
-    // `waitForHeldRequest`; this was the one that did not.
-    //
-    // Added as an EXTRA line rather than as a replacement, deliberately: the
-    // assertions after the release are themselves timing-sensitive, and
-    // reordering these two moved the failure down to line ~226 instead of
-    // removing it.
+    // Wait for dispatch before checking isRefreshing and then settled.
+    // The flag turns true before the read starts, so checking it alone
+    // can miss a refresh that settles too early. Keep this wait order.
     await fixture.waitForHeldRequest("branch", 1);
     await waitFor(() => {
       expect(rendered.result.current.refresh.isRefreshing).toBe(true);
@@ -227,13 +203,9 @@ describe("useWorktreeWorkspacesRefresh", () => {
       fixture.releaseHeldReads();
       await inFlight;
     });
-
     expect(settled).toBe(true);
-    // `waitFor`, not a bare read: the promise settling and React committing
-    // the cleared flag are two different events, and asserting the flag
-    // synchronously off the promise raced them. It stayed green only because
-    // nothing awaited in between - adding the `waitForHeldRequest` gate above
-    // was enough to flip it, which is precisely how little it took.
+
+    // React can commit the cleared flag after the refresh promise settles.
     await waitFor(() => {
       expect(rendered.result.current.refresh.isRefreshing).toBe(false);
     });
@@ -245,14 +217,8 @@ describe("useWorktreeWorkspacesRefresh", () => {
   });
 
   it("does NOT wait for an unobserved branch list (the half of D3 that stands)", async () => {
-    // The other side of the test above, and the reason the await is
-    // `refetchType: "active"` rather than a plain await.
-    //
-    // The branch list usually lives in an unmounted nested form. Awaiting THAT
-    // is what the earlier design correctly refused: it wedged "Checking…" on serial relay
-    // round-trips for a list nobody had on screen. An active-only invalidation
-    // never fetches an inactive entry, so this must settle even with branch
-    // reads held.
+    // An unmounted form must not keep the spinner up for relay round trips.
+    // Active-only invalidation must settle even with branch reads held.
     const fixture = createFixture();
     const rendered = renderHook(
       ({ observe }: { observe: boolean }) =>
@@ -349,13 +315,8 @@ describe("useWorktreeWorkspacesRefresh", () => {
     // cold-only cache - stale, and refetching re-serves the same stale value.
     // Only a force against B moves it.
     //
-    // The swap happens explicitly here, in the test body between awaits, not
-    // from inside the mock's RPC handler (redesign P4.2): under the requester
-    // contract an in-flight request has already captured its entry, so a
-    // handler-interior move is both inexpressible and irrelevant now - "the
-    // host moved" is a NEW pinned requester the picker only sees once it
-    // re-renders. Exactly two forced calls is what proves the follow-up is
-    // bounded to one hop.
+    // In-flight calls keep their captured entry. Swap between awaits and
+    // rerender with the new requester. Two forces prove the single-hop limit.
     const fixture = createFixture();
     const rendered = renderHook(() => usePicker(fixture.client, PATHS, true), {
       wrapper: fixture.Wrapper,
@@ -387,32 +348,9 @@ describe("useWorktreeWorkspacesRefresh", () => {
   });
 
   it("stays silent on a cancellation that is NOT a host move, and starts no chase", async () => {
-    // The `onError` CancelledError arm, on the trigger that still produces it.
-    //
-    // This case used to drive a HOST SWAP, because `HostClient.bind` snapshotted
-    // the outgoing host's in-flight jobs and settled them `authority-superseded`.
-    // Redesign P2.1 deleted that: a host becoming effective is no longer a
-    // lifecycle event for the host that left, so a swap mid-refresh now lets the
-    // in-flight read finish and lands in `onSuccess` - which carries the SAME
-    // `forceAgainstLiveHost` call, so the follow-up survives and is covered by
-    // "forces again against the host the user switched to, and stops there".
-    //
-    // What P2.1 did NOT delete is the cancellation class itself, and this arm is
-    // its only cover. `setRequestContext` still aborts the bound host's in-flight
-    // work on an identity transition - deliberately, because a credential change
-    // must not let work issued under the old identity keep running - so an auth
-    // change mid-refresh is now the plainest live producer. It is also the one
-    // the fixture already speaks: `client` is exposed and the context fixture is
-    // already imported, so nothing here reaches for new fixture surface. (A
-    // same-host TRANSPORT move reaches the same arm, but pinning it would couple
-    // this test to whichever fields `sameHostTransport` happens to compare -
-    // machinery the redesign will move.)
-    //
-    // The claim, and it is a different one than before: a cancellation with the
-    // host UNMOVED is silent AND spawns nothing. `forceAgainstLiveHost` returns
-    // early when the live host still equals the one the request started under,
-    // so there is no second force to find - the toast must not fire and the
-    // chase must not start.
+    // Changing credentials via setRequestContext cancels work issued under
+    // the old identity. A host switch alone lets the pinned request finish.
+    // Here the host stays put, so cancellation must neither toast nor retry.
     const fixture = createFixture();
     const rendered = renderHook(() => usePicker(fixture.client, PATHS, true), {
       wrapper: fixture.Wrapper,
@@ -575,12 +513,8 @@ describe("useWorktreeWorkspacesRefresh", () => {
   });
 
   it("sets verifyFailed when the one-hop post-host-change force fails", async () => {
-    // A→B path: A's held read settles normally (redesign P4.2 deleted the
-    // active-slot cancellation `HostClient.bind` used to trigger, so there is
-    // no CancelledError here - `onSuccess` is what notices the host moved),
-    // then forceAgainstLiveHost fires against B. If THAT hop fails, the
-    // footer must still show the failure state — toast alone left it
-    // silently idle.
+    // A's read completes normally. onSuccess notices B and forces it once.
+    // A failed follow-up must reach the footer as well as the toast.
     //
     // Arm order matters: failNextForced is checked BEFORE holdForced in the
     // fixture. Arming fail before A's request starts makes A reject
@@ -771,7 +705,7 @@ function createFixture(): {
   let branchNames: ReadonlyArray<string> = ["main", "feature/login"];
   // What the host has INSTALLED, as distinct from what is on disk above. They
   // diverge exactly when an external checkout happens and nothing has forced a
-  // re-derive yet - the whole subject of #711.
+  // re-derive yet.
   let cachedBranch = branch;
   let cachedResolvedAt: number | null = resolvedAt;
   let holdCacheOnly = false;
@@ -900,7 +834,7 @@ function createFixture(): {
       },
     },
   });
-  // A requester pinned to a known row (migration recipe, redesign P4.2):
+  // Each requester is pinned to a known row.
   // `findHostById` is what both `createRequester` calls below re-resolve the
   // live entry through, and it is REQUIRED - without it every request on a
   // pinned client rejects as a stale binding, surfacing as absent data rather
@@ -918,10 +852,7 @@ function createFixture(): {
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  // Reassigned by `swapHost` rather than rebound in place - the active slot
-  // `HostClient.bind` used to mutate is gone (redesign P4.2), so "the host
-  // moved" is now expressed as a NEW pinned requester, and the picker only
-  // observes it once the test explicitly re-renders with the new reference.
+  // The picker observes swapHost only after rerender with the new requester.
   let client = spine.createRequester(mockLocalHostEntry);
   const Wrapper = (props: { readonly children: ReactNode }): ReactNode => (
     <QueryClientProvider client={queryClient}>

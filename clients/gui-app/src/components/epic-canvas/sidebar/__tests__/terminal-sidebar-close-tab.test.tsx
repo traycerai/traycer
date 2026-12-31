@@ -1,3 +1,5 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -59,12 +61,13 @@ const hostRequest = vi.hoisted(() =>
   >(),
 );
 const terminalSessions = vi.hoisted<{
+  pending: boolean;
   value: ReadonlyArray<
     CanonicalTerminalSessionInfo & {
       readonly lifecycleOwner?: "registry" | "manager";
     }
   >;
-}>(() => ({ value: [] }));
+}>(() => ({ value: [], pending: false }));
 
 vi.mock("@/lib/host", () => ({
   useHostDirectory: () => ({ findById: () => null }),
@@ -127,8 +130,10 @@ const DURABLE_PROJECTION: PlainTerminalProjection = {
 
 vi.mock("@/hooks/terminal/use-terminal-list-query", () => ({
   useTerminalList: () => ({
-    data: { sessions: terminalSessions.value },
-    isPending: false,
+    data: terminalSessions.pending
+      ? undefined
+      : { sessions: terminalSessions.value },
+    isPending: terminalSessions.pending,
     isError: false,
     error: null,
   }),
@@ -514,6 +519,59 @@ describe("terminal sidebar Close", () => {
     expect(killMutate).toHaveBeenCalledWith({ sessionId: SESSION_ID });
   });
 
+  it("blocks the open terminal menu when a move starts", () => {
+    const { contextMetadata } = useAuthStore.getState();
+    useAuthStore.setState({
+      contextMetadata: { userId: "viewer", username: "Viewer" },
+    });
+    try {
+      const { getByTestId, queryByTestId, unmount } = render(
+        wrapper(<TerminalsPanelBody epicId="epic-1" tabId={TAB_ID} />),
+      );
+      const close = getByTestId(
+        `epic-terminal-sidebar-kill-menu-${SESSION_ID}`,
+      );
+      const rename = getByTestId(`epic-terminal-sidebar-rename-${SESSION_ID}`);
+      moveComputer("host-1", "viewer", "team");
+      fireEvent.click(rename);
+      fireEvent.click(close);
+      expect(
+        queryByTestId(`epic-terminal-sidebar-rename-input-${SESSION_ID}`),
+      ).toBeNull();
+      expect(killMutate).not.toHaveBeenCalled();
+      expect(findOpenArtifactInTab(TAB_ID, SESSION_ID)).not.toBeNull();
+      unmount();
+    } finally {
+      useAuthStore.setState({ contextMetadata });
+    }
+  });
+
+  it("keeps a changed terminal title during the next outage in the same move", () => {
+    const { contextMetadata } = useAuthStore.getState();
+    useAuthStore.setState({
+      contextMetadata: { userId: "viewer", username: "Viewer" },
+    });
+    try {
+      moveComputer("host-1", "viewer", "team");
+      const panel = () =>
+        wrapper(<TerminalsPanelBody epicId="epic-1" tabId={TAB_ID} />);
+      const { getByTestId, rerender, unmount } = render(panel());
+      const title = () =>
+        getByTestId(`epic-terminal-sidebar-item-${SESSION_ID}`).textContent;
+      expect(title()).toContain("New Terminal");
+      terminalSessions.value = [{ ...RUNNING_SESSION, title: "Latest title" }];
+      rerender(panel());
+      expect(title()).toContain("Latest title");
+      terminalSessions.pending = true;
+      rerender(panel());
+      expect(title()).toContain("Latest title");
+      unmount();
+    } finally {
+      terminalSessions.pending = false;
+      useAuthStore.setState({ contextMetadata });
+    }
+  });
+
   it("offers the ellipsis actions from the row context menu", async () => {
     const { getByTestId, findByRole } = render(
       wrapper(<TerminalsPanelBody epicId="epic-1" tabId={TAB_ID} />),
@@ -805,10 +863,7 @@ describe("terminal sidebar Close", () => {
       fireEvent.keyDown(input, { key: "Enter" });
 
       // Neither rename mock ever calls a settle callback, so the request is
-      // still outstanding here. Both paths used to close only from a
-      // `mutate`-scoped `onSuccess`, which meant this editor stayed mounted for
-      // the whole round trip - and, because no arm called back on rejection,
-      // stayed mounted indefinitely after a failed rename.
+      // still outstanding here.
       expect(mutateSpy()).toHaveBeenCalledTimes(1);
       expect(
         queryByTestId(`epic-terminal-sidebar-rename-input-${SESSION_ID}`),

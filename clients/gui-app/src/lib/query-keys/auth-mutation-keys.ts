@@ -1,5 +1,6 @@
 export const authMutationKeys = {
   verifyHostKey: (hostId: string) => ["auth", "verifyHostKey", hostId] as const,
+  keepLocal: (hostId: string) => ["auth", "keep-local", hostId] as const,
   claimTeamComputer: (environmentId: string) =>
     ["auth", "claimTeamComputer", environmentId] as const,
   revalidateContextAfterInvalidation: (userId: string | null) =>
@@ -9,7 +10,7 @@ export const authMutationKeys = {
   signInWithLinkCode: () => ["auth", "signInWithLinkCode"] as const,
   respondLinkLogin: () => ["auth", "respondLinkLogin"] as const,
   openVerificationPage: () => ["auth", "openVerificationPage"] as const,
-  // T16: "Update now" / auto-policy toggle /
+  // "Update now" / auto-policy toggle /
   // "Apply now — ends N sessions", scoped per host so concurrent writes to
   // different rows never share a pending state.
   updateHostVersionPolicy: (hostId: string) =>

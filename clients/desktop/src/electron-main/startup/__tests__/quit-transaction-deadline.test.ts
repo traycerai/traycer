@@ -15,7 +15,7 @@ import type { StopHostOutcome } from "../../host/host-controller-types";
 
 vi.mock("electron", () => ({
   app: {
-    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")),
+    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")), // home-use HOME read Electron user data path
     isPackaged: false,
     getAppPath: vi.fn(() => "/tmp"),
     getVersion: vi.fn(() => "9.9.9"),
@@ -117,8 +117,7 @@ import { __resetHostRemovalStateForTest } from "../../host/host-removal-state";
 import { QuitTransactions } from "../quit-transaction";
 import { NO_SUPERVISOR_RUN } from "../../host/__tests__/fixtures/no-supervisor-run";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const ORIGINAL_DEV_DESKTOP_SLOT = process.env[DEV_DESKTOP_SLOT_ENV];
 const DEADLINE_MS = 200;
 // The relaunch-supersede path never races the stop's own
@@ -137,7 +136,7 @@ let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-quit-deadline-"));
-  sandboxHome(workHome);
+  restoreHome = sandboxHome(workHome);
   delete process.env[DEV_DESKTOP_SLOT_ENV];
   mkdirSync(join(workHome, ".traycer", "cli"), { recursive: true });
   __resetHostRemovalStateForTest();
@@ -151,10 +150,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) delete process.env.HOME;
-  else process.env.HOME = ORIGINAL_HOME;
-  if (ORIGINAL_USERPROFILE === undefined) delete process.env.USERPROFILE;
-  else process.env.USERPROFILE = ORIGINAL_USERPROFILE;
+  restoreHome?.();
   if (ORIGINAL_DEV_DESKTOP_SLOT === undefined) {
     delete process.env[DEV_DESKTOP_SLOT_ENV];
   } else {
@@ -495,9 +491,6 @@ describe("only an admitted stop defers the relaunch (real HostController)", () =
     expect(quitter.txs.onBeforeQuit()).toBe("prevent");
     await sleep(50);
 
-    // RED expected today: `join()` waits for the stop to settle regardless
-    // of admission, so neither exists yet while the install still holds
-    // the lane.
     expect(quitter.verdicts).toContain("handoff");
     expect(quitter.updateSeqCalls()).toBe(1);
     expect(detachedStopCalls()).toBe(0);
@@ -549,12 +542,8 @@ describe("only an admitted stop defers the relaunch (real HostController)", () =
   });
 });
 
-// Phase G: `--lifecycle-origin desktop` is the marker every forced
-// desktop-originated `host stop` carries (real HostController, real
-// detached spawner) - the argv the supervisor's `admittedAs` is asserted
-// against once the CLI side lands. Pinned GREEN now, ahead of the
-// ablation that removes `withDesktopLifecycleOrigin` from
-// `runDetachedBundled`.
+// Detached desktop stops carry `--lifecycle-origin desktop` so the CLI can
+// check the origin against the supervisor’s admission.
 describe("marker pins: every detached `host stop` spawn carries --lifecycle-origin desktop", () => {
   function rejectThenResolve(): void {
     let calls = 0;

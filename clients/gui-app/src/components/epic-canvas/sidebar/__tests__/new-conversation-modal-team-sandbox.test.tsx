@@ -378,6 +378,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     dismissActiveSuggestion: () => testState.dismissSuggestion(),
@@ -1505,7 +1506,8 @@ describe("new-conversation modal's send on a staged sandbox", () => {
       [
         {
           via: "error",
-          message: "Ask the task's owner to continue it on a team host.",
+          message:
+            "This task can't use that team's computers. Choose another computer or sandbox.",
         },
       ],
     ],
@@ -2208,7 +2210,8 @@ describe("new-conversation modal host while a staged sandbox boots", () => {
 });
 
 describe("new-conversation modal's team send on the client that serves the task", () => {
-  const ASK_OWNER = "Ask the task's owner to continue it on a team host.";
+  const ASK_OWNER =
+    "This task can't use that team's computers. Choose another computer or sandbox.";
   let rig: AttachClientRig;
 
   beforeEach(() => {

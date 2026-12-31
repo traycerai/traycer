@@ -193,14 +193,12 @@ function middleOf(box: Box): number {
   return box.y + box.height / 2;
 }
 
-/** Each of these has its middle at the first one's height. */
 async function expectOneLine(controls: readonly Locator[]): Promise<void> {
   const [first, ...rest] = await Promise.all(controls.map(boxOf));
   for (const box of rest)
     expect(Math.abs(middleOf(box) - middleOf(first))).toBeLessThanOrEqual(4);
 }
 
-/** Each of these starts under the bottom of `above`. */
 async function expectAllBelow(
   above: Locator,
   controls: readonly Locator[],
@@ -210,14 +208,12 @@ async function expectAllBelow(
     expect(box.y).toBeGreaterThanOrEqual(top.y + top.height - 1);
 }
 
-/** How far the element's content runs past its own box, sideways. */
 function overflowOf(locator: Locator): Promise<number> {
   return locator.evaluate(
     (element) => element.scrollWidth - element.clientWidth,
   );
 }
 
-/** The controls of the line over the table of `searchLabel`. */
 function toolsOf(page: Page, searchLabel: string, count: string): Locator[] {
   return [
     page.getByRole("searchbox", { name: searchLabel }),
@@ -252,7 +248,7 @@ function drawnIn(row: Locator, name: string): Locator {
   return row.locator("[aria-hidden]").getByText(name, { exact: true });
 }
 
-test("keeps the skill name readable above its controls beside the Settings sidebar", async ({
+test("keeps the skill name readable above its controls when the row stacks", async ({
   page,
 }) => {
   await openInWindow(page);
@@ -264,13 +260,15 @@ test("keeps the skill name readable above its controls beside the Settings sideb
   ];
   await row.hover();
   const sizes = await Promise.all(controls.map(boxOf));
-  for (const width of [390, 320]) {
+  // Below 768px the panel has the whole window. Exercise the same narrow
+  // columns the 195px rail used to leave at 390px and 320px.
+  for (const width of [390, 320, 195, 125]) {
     await page.setViewportSize({ width, height: 800 });
     await row.hover();
     await expect(name).toBeVisible();
     expect(await overflowOf(name)).toBeLessThanOrEqual(0);
     expect(await overflowOf(row)).toBeLessThanOrEqual(0);
-    await expectAllBelow(name, controls);
+    if (width < 320) await expectAllBelow(name, controls);
     for (const [index, control] of controls.entries()) {
       const box = await boxOf(control);
       expect(box.width).toBeGreaterThanOrEqual(sizes[index].width);
@@ -282,7 +280,7 @@ test("keeps the skill name readable above its controls beside the Settings sideb
 test("gives a pending update and its Edited here badge separate lines in a narrow window", async ({
   page,
 }) => {
-  await openSkills(page, { width: 320, height: 800 }, "");
+  await openSkills(page, { width: 125, height: 800 }, "");
   await page.getByRole("tab", { name: /^Needs approval/ }).click();
   const table = page.getByRole("table", { name: "Needs approval" });
   const row = rowOf(table, "zeta-gate");
@@ -549,7 +547,6 @@ test("keeps an opened skill's name and Close on one line on a phone, with all el
   await expectAllBelow(close, rest);
 });
 
-/** The heads of the table named `label`, and its rows under them. */
 function headsOf(page: Page, label: string) {
   const table = page.getByRole("table", { name: label });
   const rows = table.getByRole("row");

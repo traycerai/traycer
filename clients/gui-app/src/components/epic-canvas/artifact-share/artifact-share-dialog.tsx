@@ -41,7 +41,6 @@ interface ArtifactShareDialogProps {
   readonly returnFocusTo: HTMLElement | null;
 }
 
-/** Shares one artifact outside its task, on every surface that offers it. */
 export function ArtifactShareDialog(props: ArtifactShareDialogProps) {
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
@@ -92,7 +91,7 @@ function ArtifactShareBody(props: ArtifactShareTarget): ReactNode {
       ) : null}
       {current?.audience === "team" ? (
         <div className="flex flex-col items-start gap-3">
-          <ShareNote>Only members of this team can open it.</ShareNote>
+          <ShareNote>Only this team can open it.</ShareNote>
           <CopyShareLinkButton
             url={current.url}
             label="Copy link"
@@ -124,7 +123,6 @@ interface OpenedArtifactShare extends ArtifactShareRead {
    */
   readonly current: GetArtifactShareResponse | undefined;
   readonly changing: boolean;
-  /** The change this dialog waits for. */
   readonly pending: ArtifactShareChange | null;
   /** Answers `null` where the change failed, which the person has been told. */
   readonly change: (
@@ -180,11 +178,7 @@ function useOpenedArtifactShare(
 function NoShareYet(props: ArtifactShareRead): ReactNode {
   const { access, error, reading, onRetry } = props;
   if (access === "signed-out")
-    return (
-      <ShareNote>
-        Sign-in couldn&apos;t be confirmed, so sharing can&apos;t be checked.
-      </ShareNote>
-    );
+    return <ShareNote>Couldn&apos;t confirm your sign-in.</ShareNote>;
   if (access === "unsupported")
     return <ShareNote>Sharing isn&apos;t available right now.</ShareNote>;
   if (error === null)

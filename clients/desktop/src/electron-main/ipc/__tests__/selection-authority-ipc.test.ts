@@ -74,18 +74,8 @@ import { EpicWindowOwnership } from "../../windows/epic-window-ownership";
 import { PerWindowState } from "../../windows/per-window-state";
 import type { WindowSummary } from "../../../ipc-contracts/window-types";
 
-/**
- * Main-process binding tests for the selection authority (P1.1). Harness
- * style copied from `runner-ipc.test.ts`: a plain-JS `ipcMain` double behind
- * the `electron` mock, `ipcMainState`, `sender()`, `FakeWindowRegistry`,
- * `FakeHost`, `FakeHostController`, `buildWindow()`.
- *
- * `fetchRegisteredHostsViaHttp` is hard-wired into `registerSelectionAuthorityIpc`
- * (main composes `DesktopHostFleetSource` with the real HTTP fetcher, not an
- * injected one) so fleet membership is driven here by mocking that module -
- * the only seam available without touching production wiring.
- */
-
+// Main wires the real DesktopHostFleetSource to its HTTP fetcher directly.
+// Mock the fetcher module to control membership.
 const fetchRegisteredHostsMock = vi.hoisted(() => vi.fn());
 const legacyInventoryCallback = vi.hoisted(() => ({
   run: null as ((openedAtGeneration: number) => void) | null,
@@ -148,11 +138,8 @@ const ipcMainState = {
 
 type AppEventListener = (event: unknown, contents: { id: number }) => void;
 
-/**
- * B1: the `render-process-gone` subscription lives on `app`, not `ipcMain`.
- * Captured here (unlike the inert double in `runner-ipc.test.ts`) so this
- * suite can fire the handler and assert `app.off` on teardown.
- */
+// Capture the app listener to simulate renderer crashes and verify
+// that teardown removes it.
 const appState = {
   listeners: new Map<string, Set<AppEventListener>>(),
 };
@@ -570,21 +557,8 @@ function buildHostListItem(hostId: string): HostListItem {
   };
 }
 
-/**
- * Install a signed-in session the way PRODUCTION does.
- *
- * `set` alone leaves `verified: false` - main marks a bearer verified only
- * after checking it against JWKS (`auth-ipc`'s `authSessionSet` calls
- * `beginSet` then `setVerified`). These fixtures used the bare `set`, so each
- * described a session main does not vouch for. That was invisible until a
- * consumer started reading the flag: `DesktopHostFleetSource` now declines its
- * cloud registry read on exactly `verified`, and every bridge built here goes
- * through that source.
- *
- * Same helper, same reason, as the one in
- * `selection/__tests__/desktop-selection-ports.test.ts` - the fixture pattern
- * is shared, so the correction has to be.
- */
+// The fleet skips cloud reads for unverified sessions. Use setVerified
+// here to model a bearer that main has already checked.
 function setVerifiedSession(
   session: DesktopAuthSession,
   snapshot: DesktopAuthSessionSnapshot,
@@ -606,22 +580,8 @@ function flushIo(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 10));
 }
 
-/**
- * The registry-fetch count once the module's OWN seed refresh has actually
- * reached the fetcher.
- *
- * `flushIo()` is a fixed 10ms sleep, and the seed's path to the fetcher runs a
- * real `readLastKnownLocalHostId` fs read first. On a loaded runner that does
- * not finish inside 10ms, so a baseline taken after `flushIo()` read ZERO and
- * the seed's late call then landed inside the window under test - the delta
- * came out one too high and the suite failed in CI while passing everywhere
- * else. Waiting on the observable rather than on a clock is what makes the
- * baseline mean "the seed is done".
- *
- * Deliberately asserts the seed HAPPENED: if registration ever stops seeding,
- * this times out loudly instead of silently handing back a zero that makes the
- * delta assertions look satisfied.
- */
+// The seed reads the filesystem first, so a fixed delay can count its fetch
+// in the test delta. Require a nonzero baseline to catch a missing seed.
 async function settledSeedFetchCount(): Promise<number> {
   await vi.waitFor(() => {
     expect(fetchRegisteredHostsMock.mock.calls.length).toBeGreaterThan(0);
@@ -711,20 +671,8 @@ function restoreLocalHandler(): InvokeHandler {
   return handler;
 }
 
-/**
- * The LAST message on `channel` this window has received, waiting for one to
- * exist first.
- *
- * The fan-out crosses a scheduling boundary: an awaited invoke resolves when
- * the ENGINE has applied the change, which is not when the broadcast has
- * reached the other windows. Reading `sentMessages` synchronously right after
- * therefore passes on a fast machine and fails under CI load - three separate
- * tests in this file have failed that way.
- *
- * Waits only for the message to EXIST. Callers assert its payload themselves,
- * unchanged: waiting on the payload would make those assertions true by
- * construction, which is the opposite of what they are for.
- */
+// An invoke can resolve before fan-out reaches this window. Wait for delivery
+// alone so callers can detect a wrong payload.
 async function lastMessageOn(
   window: CapturingWindow,
   channel: string,
@@ -1691,6 +1639,9 @@ describe("an offline start", () => {
           callsBefore + 1,
         );
       });
+      expect(fetchRegisteredHostsMock.mock.calls[callsBefore]?.[2]).toBe(
+        "desktop-verify:cold-start",
+      );
 
       const rendererListPromise = invokeHandler(
         RunnerHostInvoke.listRegisteredHosts,
@@ -1706,7 +1657,6 @@ describe("an offline start", () => {
         response: { hosts: [remoteHost] },
         adoptedInFleetRevision: 1,
       });
-      // One fetch served both the desktop authority and the renderer invoke.
       expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 1);
     } finally {
       bridge.dispose();
@@ -1762,14 +1712,20 @@ describe("an offline start", () => {
       });
       expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 1);
 
-      // Next call must perform a fresh read without claiming adoption.
       await expect(
-        invokeHandler(RunnerHostInvoke.listRegisteredHosts)(sender(101), token),
+        invokeHandler(RunnerHostInvoke.listRegisteredHosts)(
+          sender(101),
+          token,
+          "account-refresh:focus",
+        ),
       ).resolves.toEqual({
         kind: "ok",
         response: { hosts: [firstHost, secondHost] },
       });
       expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 2);
+      expect(fetchRegisteredHostsMock.mock.calls[callsBefore + 1]?.[2]).toBe(
+        "account-refresh:focus",
+      );
     } finally {
       bridge.dispose();
     }
@@ -1828,13 +1784,11 @@ describe("an offline start", () => {
         kind: "published",
       });
 
-      // Renderer receives fresh rows via fallback — never a synthetic network-error.
       await expect(rendererListPromise).resolves.toEqual({
         kind: "ok",
         response: { hosts: [freshHost] },
       });
 
-      // Stale verification read A resolves last and is dropped.
       const supersededDropped = Promise.withResolvers<void>();
       electronLogDebugMock.mockImplementation((message: unknown) => {
         if (
@@ -1898,14 +1852,12 @@ describe("an offline start", () => {
         );
       });
 
-      // Host removal triggers refreshFleet while the pre-removal verification
-      // read is still in flight.
+      // Refresh on removal while the pre-removal read is pending.
       await expect(refreshFleetHandler()(sender(101))).resolves.toEqual({
         kind: "published",
       });
 
-      // Post-removal listRegisteredHosts must fetch fresh rows omitting the
-      // removed host rather than joining preRemovalRead.
+      // A fresh list must skip the pending read with the removed host.
       await expect(
         invokeHandler(RunnerHostInvoke.listRegisteredHosts)(sender(101), token),
       ).resolves.toEqual({
@@ -2014,7 +1966,6 @@ describe("selection authority IPC binding", () => {
         claimed: true,
       });
 
-      // Replay with the SAME (now-consumed) seq, still malformed.
       await expect(
         handler(sender(101), {
           attachSeq: seq,
@@ -2026,9 +1977,7 @@ describe("selection authority IPC binding", () => {
         claimed: false,
       });
 
-      // No corrected-envelope replay either: the same seq, now with a
-      // well-formed envelope, is refused as superseded (the generation is
-      // terminated).
+      // Correcting the envelope cannot revive a consumed generation.
       await expect(
         handler(sender(101), {
           attachSeq: seq,
@@ -2310,12 +2259,8 @@ describe("selection authority IPC binding", () => {
         .filter((message) => revisionedChannels.has(message.channel))
         .map((message) => (message.payload as { revision: number }).revision);
 
-    // The registry fetch that puts seam-host in the fleet settles on its own
-    // schedule, and until it does there is nothing to fan out: window A holds
-    // ZERO revisioned messages and `Math.max()` over that empty list is
-    // -Infinity, which is what this compared against under CI load. Wait for
-    // the FACT that the fleet publish reached A before attaching late; the
-    // assertion below is unchanged and still reads both sides for real.
+    // Wait for async publication before B attaches. An empty baseline would
+    // give Math.max() a revision of -Infinity.
     await vi.waitFor(() => {
       expect(revisionsSeenBy(windowA).length).toBeGreaterThan(0);
     });
@@ -2327,12 +2272,8 @@ describe("selection authority IPC binding", () => {
       { hostId: "seam-host", sessionId: "sess-b", transportKind: "local-ws" },
     ]);
 
-    // ...and when it does, that event reaches A across a scheduling boundary
-    // too, so the snapshot would otherwise be compared against a fan-out that
-    // has not finished. Wait on the MONOTONIC fact (A caught up to at least
-    // the snapshot's revision) rather than on the equality itself - waiting on
-    // the equality would make the assertion below true by construction, and an
-    // overshooting fan-out would stop being observable.
+    // Fan-out is asynchronous. Wait for A to catch up using >= so the
+    // equality check can still detect an overshoot.
     await vi.waitFor(() => {
       expect(Math.max(...revisionsSeenBy(windowA))).toBeGreaterThanOrEqual(
         late.snapshot.revision,
@@ -2434,7 +2375,6 @@ describe("selection authority IPC binding", () => {
     }
     windowB.sentMessages.length = 0;
 
-    // Close window A - a hard teardown; the registry drops it.
     registry.remove("window-a");
 
     for (let i = 0; i < 3; i += 1) {
@@ -2448,12 +2388,8 @@ describe("selection authority IPC binding", () => {
       });
     }
 
-    // Several leasesChanged events fire across the close + refusal sequence;
-    // the final one is the one that must show `dead`. The fan-out crosses a
-    // scheduling boundary the awaited ingest does not cover, so wait for the
-    // FACT (a lease message arrived) with a bounded poll rather than assuming
-    // delivery landed by the time the awaits return - under CI load it has
-    // not (this went red on the darwin job while green in every local run).
+    // Ingest can finish before fan-out. Wait for a lease message, then
+    // check the last one because close and refusal can emit several.
     await vi.waitFor(() => {
       expect(
         windowB.sentMessages.some(
@@ -2601,17 +2537,9 @@ describe("selection authority IPC binding", () => {
       registry.add("window-a", 101, windowA);
       bridge.install();
 
-      // TWO app-level subscribers now, and both are the bridge's: the
-      // selection-authority detachment this suite is about, and the
-      // epic-visibility row clear in `epic-visibility-ipc.ts` (a crashed
-      // renderer must stop claiming to show its Epics, and the browser-view
-      // listener that would otherwise cover it is attached only for windows
-      // that have opened a browser tile).
-      //
-      // The count is the weaker half of this pin. The invariant that matters
-      // is the one below - `dispose()` removes EVERY listener the bridge
-      // registered - because a subscription surviving dispose is what leaks a
-      // dead bridge into the next one.
+      // One listener detaches the reporter, another clears Epic visibility
+      // even for windows without browser tiles. Dispose both to avoid
+      // retaining the old bridge.
       expect(appState.listeners.get("render-process-gone")?.size).toBe(2);
 
       bridge.dispose();
@@ -2700,12 +2628,8 @@ describe("selection authority IPC binding", () => {
       // change - the engine retires A's incarnation via reporterDetached.
       registry.remove("window-a");
 
-      // A report stamped with A's now-void incarnation is dropped: it never
-      // reaches the engine at all, because the same registry removal that
-      // triggers `reporterDetached` also makes window-a's webContents id
-      // untrusted for every subsequent invoke (defense-in-depth check
-      // shared by all IPC invokes, `isTrustedIpcSender`). Main returns the
-      // fault that the preload rejects for the closed window.
+      // Registry removal also fails isTrustedIpcSender. Main returns a
+      // fault for preload to reject before evidence can reach the engine.
       const evidence = evidenceHandler();
       await expect(
         evidence(sender(101), incarnationA, {
@@ -2748,14 +2672,9 @@ describe("selection authority IPC binding", () => {
   });
 
   // ---------------------------------------------------------------------
-  // F6 main-side fleet-refresh edge (Suite G). The renderer's own caller
-  // for this channel does not exist yet, so only the main-side contract is
-  // testable here: invoking `refreshFleet` calls `DesktopHostFleetSource
-  // .refresh()`, and calling it never turns a transient registry blip into
-  // a rejected invoke. `fetchRegisteredHostsMock` is the only observable
-  // proxy for "refresh() ran" available to this suite (per the file header,
-  // `fetchRegisteredHostsViaHttp` is main's hard-wired registry fetcher),
-  // so call counts on it stand in for refresh() call counts.
+  // F6 main-side fleet-refresh edge (Suite G).
+  // Count registry fetches as a proxy for refresh calls on the real fleet.
+  // A transient registry failure must still resolve the invoke.
   // ---------------------------------------------------------------------
 
   describe("refreshFleet invoke (F6 main-side fleet-refresh edge)", () => {
@@ -2812,9 +2731,6 @@ describe("selection authority IPC binding", () => {
       registry.add("window-a", 101, windowA);
       bridge.install();
 
-      // Baseline absorbs the seed refresh() the module already fires on
-      // registration (module header: "Seed real membership") - and it WAITS
-      // for it rather than sleeping past it.
       const baselineCalls = await settledSeedFetchCount();
 
       const refreshFleet = refreshFleetHandler();
@@ -2845,9 +2761,7 @@ describe("selection authority IPC binding", () => {
       await refreshFleet(sender(101));
       await refreshFleet(sender(101));
 
-      // Exactly two calls - nothing here asserts fleet membership; the
-      // renderer only says "your copy is stale", main re-reads on its own
-      // terms.
+      // The renderer signals staleness. Main decides membership.
       expect(fetchRegisteredHostsMock.mock.calls.length).toBe(
         baselineCalls + 2,
       );
@@ -2856,8 +2770,6 @@ describe("selection authority IPC binding", () => {
     });
 
     it("G3: a rejecting registry read resolves the invoke as unavailable, and a warn is logged", async () => {
-      // `DesktopHostFleetSource.refresh()` contains the registry rejection
-      // and answers `unavailable`, so callers need no rejection handler.
       electronLogWarnMock.mockClear();
 
       fetchRegisteredHostsMock.mockResolvedValue({
@@ -2870,10 +2782,8 @@ describe("selection authority IPC binding", () => {
       const windowA = buildWindow();
       registry.add("window-a", 101, windowA);
       bridge.install();
-      // The one-shot rejection below is meant for the EXPLICIT refresh; a
-      // clock gate here let a slow seed refresh land late and swallow it,
-      // handing the explicit refresh the resolved value instead. Wait for
-      // the seed's fetch to have actually happened before arming it.
+      // Let the seed fetch first so only the explicit refresh can consume
+      // the one-shot rejection.
       await settledSeedFetchCount();
 
       fetchRegisteredHostsMock.mockRejectedValueOnce(
@@ -2881,12 +2791,11 @@ describe("selection authority IPC binding", () => {
       );
 
       const refreshFleet = refreshFleetHandler();
-      // Contained: the invoke resolves rather than rejecting on a caller
-      // that already completed a real operation (e.g. a deregistration).
+      // Resolve the refresh as unavailable so a caller that already
+      // completed its operation does not receive a rejection.
       await expect(refreshFleet(sender(101))).resolves.toEqual({
         kind: "unavailable",
       });
-      // Not silently swallowed into nothing: the warn path ran.
       expect(electronLogWarnMock).toHaveBeenCalledTimes(1);
 
       bridge.dispose();

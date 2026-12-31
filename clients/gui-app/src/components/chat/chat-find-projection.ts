@@ -15,7 +15,6 @@ import {
   deriveA2ASendCollapsibleKey,
   deriveActivityGroupCollapsibleKey,
   deriveInterviewCollapsibleKey,
-  derivePromotedSubagentRenderId,
   deriveSubagentCollapsibleKey,
   type ChatCollapsibleKey,
 } from "@/components/chat/chat-collapsible-key";
@@ -53,7 +52,6 @@ import {
   postFindUnitId,
 } from "@/components/chat/segments/connector-post-words";
 import { genericToolImageCaption } from "@/components/chat/segments/image-result-presentation";
-import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annotation-card-text";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
@@ -82,12 +80,18 @@ import {
   singleSpecialSegment,
 } from "@/components/chat/chat-special-segment";
 import type { FoldedOutsideRows } from "@/components/courier/courier-outside-folds";
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { assistantTurnPartIndexes } from "@/components/chat/chat-turn-parts";
 import {
   assistantTurnPartCuts,
   assistantTurnPartKey,
 } from "@/stores/chats/assistant-turn-parts";
 import { parseTraycerNextStepsMarkdown } from "@/markdown/traycer-next-steps";
+import { attachedCommentText } from "@/lib/composer/attached-comments";
+import {
+  sentPrQuotes,
+  type AttachedPrQuote,
+} from "@/lib/composer/attached-pr-quotes";
 import { drawnComposerText } from "@/components/chat/composer/content-renderer/drawn-composer-text";
 import { COURIER_QUOTE_BLOCKS_SHOWN } from "@/components/courier/courier-reply-quote";
 import { segmentStepLabel } from "@/lib/chat/todo-status-tones";
@@ -150,6 +154,7 @@ import {
   questionAnswerWords,
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
+import { drawnAnswerText } from "@/components/chat/segments/answer-mention-doc";
 import { skillsLineNames } from "@/components/chat/segments/skills-line-find";
 import type { AgentSkillChange } from "@/components/chat/segments/skill-change-standing";
 import { workerSkillChanges } from "@/components/chat/segments/worker-skills";
@@ -357,11 +362,11 @@ function textSegmentSearchText(
 
 /** The steps `ReplyNextSteps` draws under a bot's message to the person. */
 function nextStepsSearchUnit(
-  segment: { readonly id: string; readonly nextSteps?: readonly string[] },
+  segment: Extract<MessageSegment, { kind: "tool" | "text" }>,
   parentChain: ReadonlyArray<ChatCollapsibleKey>,
 ): ChatFindUnit | null {
   return chatFindUnit({
-    unitId: chatFindNextStepsUnitId(segment.id),
+    unitId: chatFindNextStepsUnitId(segmentKey(segment)),
     text: (segment.nextSteps ?? []).map(searchableLine).join("\n"),
     owningChain: parentChain,
   });
@@ -389,6 +394,11 @@ export function chatFindOmittedFilesUnitId(messageId: string): string {
 /** The notes a person made on a page or canvas, above their message. */
 export function chatFindAnnotationsUnitId(messageId: string): string {
   return `message:${messageId}:annotations`;
+}
+
+/** The quotes from pull requests a person attached, above their message. */
+export function chatFindPrQuotesUnitId(messageId: string): string {
+  return `message:${messageId}:pr-quotes`;
 }
 
 /** The next steps a bot's message to the person offers, under it. */
@@ -460,11 +470,12 @@ export function buildSubagentChatFindRows(
   reading: ChatFindUnitReading,
 ): ReadonlyArray<ChatFindRow> {
   if (card === null) return [];
+  const cardId = segmentKey(card);
   // Mirrors the view: no Result panel once the conversation has text.
   const shownResult = subagentHasChildText(card.children) ? null : card.result;
   return [
     {
-      messageId: subagentChatFindRowId(card.id),
+      messageId: subagentChatFindRowId(cardId),
       // A synthetic row over one card's conversation, not a persisted record:
       // a match here confirms no index hit (the card's scope never asks the
       // index anyway - see `use-chat-find-controller.ts`).
@@ -472,7 +483,7 @@ export function buildSubagentChatFindRows(
       units: [
         ...compactUnits([
           chatFindUnit({
-            unitId: chatFindSubagentChatTaskUnitId(card.id),
+            unitId: chatFindSubagentChatTaskUnitId(cardId),
             text: cleanSubagentNotificationText(card.task) ?? "",
             owningChain: [],
           }),
@@ -482,11 +493,11 @@ export function buildSubagentChatFindRows(
           shownResult === null
             ? null
             : chatFindUnit({
-                unitId: chatFindSubagentChatResultUnitId(card.id),
+                unitId: chatFindSubagentChatResultUnitId(cardId),
                 text: reading.markdownText(shownResult),
                 owningChain: [],
               }),
-          toolImageGallerySearchUnit(card.id, card.toolImageResults, []),
+          toolImageGallerySearchUnit(cardId, card.toolImageResults, []),
         ]),
       ],
     },
@@ -615,7 +626,7 @@ function chatFindUnitsForMessage(
           return foldingCardUnits(card, rendering, []);
         }
         // Its failure holds its words.
-        if (item.segment.id === settled?.noticeId) return NO_UNITS;
+        if (segmentKey(item.segment) === settled?.noticeId) return NO_UNITS;
       }
       const units =
         settled !== null && item.kind === "segment"
@@ -878,9 +889,9 @@ function textCard(
   const past = segment.kind === "tool" ? pastEventsOf(segment) : null;
   if (past !== null) {
     return {
-      cardId: segment.id,
+      cardId: segmentKey(segment),
       texts: past.events.map((event) => ({
-        unitId: pastEventFindUnitId(segment.id, event.id),
+        unitId: pastEventFindUnitId(segmentKey(segment), event.id),
         text: searchableLine(event.title),
       })),
     };
@@ -958,7 +969,7 @@ function questionCardTexts(
               option.label,
               option.description ?? "",
             ]),
-            typed ?? "",
+            drawnAnswerText(typed ?? ""),
             field.pick?.text ?? "",
           ].join("\n"),
         },
@@ -1147,13 +1158,11 @@ function personMessageSearchUnits(
       ),
     ];
   }
+  const { quotes, text } = sentPrQuotes(
+    replyQuote?.rest ?? message.structuredContent,
+  );
   return compactUnits([
     sender,
-    chatFindUnit({
-      unitId: chatFindAnnotationsUnitId(message.id),
-      text: (message.browserAnnotations ?? []).map(annotationText).join("\n"),
-      owningChain: [],
-    }),
     replyQuote === null
       ? null
       : chatFindUnit({
@@ -1163,12 +1172,30 @@ function personMessageSearchUnits(
           owningChain: [],
         }),
     chatFindUnit({
+      unitId: chatFindAnnotationsUnitId(message.id),
+      text: (message.browserAnnotations ?? []).map(annotationText).join("\n"),
+      // Several comments fold into one card.
+      owningChain: [
+        deriveInterviewCollapsibleKey(
+          rendering.tileInstanceId,
+          chatFindAnnotationsUnitId(message.id),
+        ),
+      ],
+    }),
+    chatFindUnit({
+      unitId: chatFindPrQuotesUnitId(message.id),
+      text: quotes.map(prQuoteText).join("\n"),
+      // Several quotes fold into one card.
+      owningChain: [
+        deriveInterviewCollapsibleKey(
+          rendering.tileInstanceId,
+          chatFindPrQuotesUnitId(message.id),
+        ),
+      ],
+    }),
+    chatFindUnit({
       unitId: chatFindMessageContentUnitId(message.id),
-      text: personMessageText(
-        message,
-        replyQuote?.rest ?? message.structuredContent,
-        rendering,
-      ),
+      text: personMessageText(message, text, rendering),
       // A long message is folded past its first lines.
       owningChain: [
         deriveInterviewCollapsibleKey(
@@ -1208,11 +1235,22 @@ function messageSenderText(
   return who === null ? words : `${who} ${words}`;
 }
 
-/** A note's card: what the person wrote, and on a canvas what it points at. */
+/** An attached comment's card, whose fixed words find leaves out. */
 function annotationText(record: BrowserAnnotationRecord): string {
-  if ("tabId" in record) return searchableLine(record.comment);
-  const { title, label } = canvasAnnotationCardText(record);
-  return [title, label].map(searchableLine).join("\n");
+  const { text, detail } = attachedCommentText(record);
+  return [text, detail]
+    .filter((line) => line !== null)
+    .map(searchableLine)
+    .join("\n");
+}
+
+/** A quote's card, line by line as it draws them. */
+function prQuoteText({ slug, text, origin }: AttachedPrQuote): string {
+  return normalizeSearchableText(
+    [text, [slug, origin].filter((part) => part !== null).join(" · ")].join(
+      "\n",
+    ),
+  );
 }
 
 function personMessageText(
@@ -1269,11 +1307,14 @@ function settledCardSearchUnits(
   settled: { readonly noticeId: string; readonly anchorId: string },
   reading: ChatFindUnitReading,
 ): ReadonlyArray<ChatFindUnit> {
-  if (segment.id === settled.anchorId) return [];
-  if (segment.id === settled.noticeId && segment.kind === "provider_notice") {
+  if (segmentKey(segment) === settled.anchorId) return [];
+  if (
+    segmentKey(segment) === settled.noticeId &&
+    segment.kind === "provider_notice"
+  ) {
     return compactUnits([
       chatFindUnit({
-        unitId: chatFindSegmentUnitId(segment.id),
+        unitId: chatFindSegmentUnitId(settled.noticeId),
         text: [segment.title, segment.message ?? ""].join(" "),
         owningChain: [],
       }),
@@ -1294,7 +1335,7 @@ function timelineItemSearchUnits(
   if (item.kind === "worker_skills")
     return skillsLineUnits(item.id, workerSkillChanges(item.segments), reading);
   if (item.kind === "promoted_subagent") {
-    const renderId = derivePromotedSubagentRenderId(item.segment.id);
+    const renderId = item.renderId;
     return subagentSegmentSearchUnits({
       segment: item.segment,
       renderId,
@@ -1343,7 +1384,7 @@ function activityGroupChildSearchUnits(
 ): ReadonlyArray<ChatFindUnit> {
   const { segment, groupId, groupChain, reading } = args;
   if (segment.kind === "subagent") {
-    const renderId = segment.id;
+    const renderId = segmentKey(segment);
     return subagentSegmentSearchUnits({
       segment,
       renderId,
@@ -1420,7 +1461,7 @@ function segmentSearchUnits(
     return goalUnits(segment, parentChain);
   }
   if (segment.kind === "subagent") {
-    const renderId = segment.id;
+    const renderId = segmentKey(segment);
     return subagentSegmentSearchUnits({
       segment,
       renderId,
@@ -1468,7 +1509,9 @@ function segmentSearchUnits(
 
   return compactUnits([
     chatFindUnit({
-      unitId: chatFindSegmentUnitId(segment.id),
+      unitId: chatFindSegmentUnitId(
+        segment.kind === "text" ? segmentKey(segment) : segment.id,
+      ),
       text: segmentSearchText(segment, reading).join("\n"),
       owningChain: parentChain,
     }),
@@ -1898,7 +1941,7 @@ function subagentSegmentSearchUnits(
             owningChain: bodyChain,
           }),
       toolImageGallerySearchUnit(
-        segment.id,
+        segmentKey(segment),
         segment.toolImageResults,
         parentChain,
       ),
@@ -1932,14 +1975,12 @@ function subagentConversationSearchUnits(
     if (item.kind === "sandbox_group" || item.kind === "worker_skills")
       return [];
     if (item.kind === "promoted_subagent") {
+      const renderId = segmentKey(item.segment);
       return subagentSegmentSearchUnits({
         segment: item.segment,
-        renderId: item.segment.id,
+        renderId,
         parentChain: bodyChain,
-        ownKey: deriveSubagentCollapsibleKey(
-          reading.tileInstanceId,
-          item.segment.id,
-        ),
+        ownKey: deriveSubagentCollapsibleKey(reading.tileInstanceId, renderId),
         reading,
       });
     }
@@ -2004,7 +2045,7 @@ function planSegmentSearchText(
 }
 
 // One status-aware label per item. The status / priority words are NOT rendered,
-// so they must not be indexed (they were phantom matches before).
+// so they must not be indexed.
 function todoSegmentSearchText(
   segment: Extract<MessageSegment, { kind: "todo" }>,
 ): ReadonlyArray<string> {

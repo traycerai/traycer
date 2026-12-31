@@ -1,25 +1,8 @@
-/**
- * The landing attachment strip must render a cloud-recovered image on
- * its OWN first fetch, not on some later remount.
- *
- * Before the fix, `LandingComposerAttachmentStrip` resolved hash-only chips
- * through `useLandingImageFetcher()` alone - this window's IndexedDB
- * partition, nothing else. `useImageBlobUrlState`'s blob cache retries a
- * failed fetch four times over ~1.75s before resting on `unavailable` until
- * remount, so bytes a cloud recovery landed at, say, three seconds had
- * nothing to make an already-mounted chip look again.
- *
- * The fix composes `useDraftFirstImageFetcher(useLandingImageFetcher(),
- * hostId)`, so the chip's own fetch performs the cloud read (leg 3 of
- * `resolveDraftImageBytes`) instead of racing that retry ladder.
- *
- * This mounts the REAL `LandingComposerAttachmentStrip`, which is exported for
- * exactly that reason: a test that rebuilt the composition itself would keep
- * passing after someone restored the local-only fetcher, so it would guard
- * nothing. Everything under it is real too - `AttachmentStrip`,
- * `ImageAttachmentChip`, `useImageBlobUrlState`, the blob cache, an empty
- * IndexedDB partition and the real recovery module. Only the host RPC is faked.
- */
+// Mount the real strip so a local-only fetcher would fail the test. With
+// an empty IndexedDB partition, the chip's first fetch must recover cloud
+// bytes through the draft fetcher. Local retries can expire before recovery,
+// leaving the chip unavailable until remount.
+// Fake the host RPC and keep the recovery path intact.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -204,6 +187,8 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
           <LandingComposerAttachmentStrip
             content={imageDoc(hashA)}
             onRemoveImage={() => undefined}
+            locked={false}
+            onReplaceContent={() => undefined}
             hostId="host-a"
           />
         </TabSurfaceActivityProvider>
@@ -213,6 +198,8 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
           <LandingComposerAttachmentStrip
             content={imageDoc(hashA)}
             onRemoveImage={() => undefined}
+            locked={false}
+            onReplaceContent={() => undefined}
             hostId="host-a"
           />
         </TabSurfaceActivityProvider>
@@ -222,6 +209,8 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
           <LandingComposerAttachmentStrip
             content={imageDoc(hashB)}
             onRemoveImage={() => undefined}
+            locked={false}
+            onReplaceContent={() => undefined}
             hostId="host-a"
           />
         </TabSurfaceActivityProvider>
@@ -266,6 +255,8 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
       <LandingComposerAttachmentStrip
         content={imageDoc(hash)}
         onRemoveImage={() => undefined}
+        locked={false}
+        onReplaceContent={() => undefined}
         hostId="host-a"
       />,
     );
@@ -282,6 +273,8 @@ describe("LandingComposerAttachmentStrip wiring - cloud draft image recovery", (
       <LandingComposerAttachmentStrip
         content={imageDoc(unrecordedHash)}
         onRemoveImage={() => undefined}
+        locked={false}
+        onReplaceContent={() => undefined}
         hostId="host-a"
       />,
     );

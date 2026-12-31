@@ -55,8 +55,6 @@ export const QUESTION_TRANSITION = {
   ease: "easeOut",
 } as const;
 
-// Only a multi-line textarea needs Enter for newlines; the single-line Other
-// input lets Enter proceed/submit.
 function isMultilineField(target: EventTarget | null): boolean {
   return (
     (target instanceof HTMLElement && target.tagName === "TEXTAREA") ||
@@ -70,7 +68,6 @@ function isButtonTarget(target: EventTarget | null): boolean {
   return target instanceof HTMLButtonElement;
 }
 
-// Maps a bare "1".."9" key to its number; everything else is null.
 function digitFromEventKey(key: string): number | null {
   if (key.length !== 1 || key < "1" || key > "9") return null;
   return Number.parseInt(key, 10);
@@ -225,9 +222,7 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
   //   write labels. Fresh drafts against a stale question list mislabels the
   //   stored row exactly as the submit path would.
   //
-  // So the ref carries the whole fire-time surface rather than one member of
-  // it - the previous revision held only `submitDrafts` and left the three
-  // beside it stale. What stays captured is deliberate: `safeIndex` and
+  // Read all four through the ref at fire time. `safeIndex` and
   // `optionIndex` are the page and option this timer was ARMED on, and the
   // guards below exist to compare them against canonical state.
   const latestFireTimeRef = useRef<InterviewAdvanceInputs | null>(null);
@@ -590,9 +585,10 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
   };
 
   const setFreeText = (text: string) => {
-    if (isBusy) return;
+    if (isBusy || !question || !allowsCustomAnswer) return;
     updateDraft({
       ...draft,
+      selected: question.multiSelect ? draft.selected : new Set<number>(),
       selectionEvidenceExact: true,
       otherText: text,
       otherSelected: true,
@@ -622,9 +618,8 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
     return false;
   };
 
-  // mod+Enter always proceeds. Plain Enter proceeds too, unless focus is in a
-  // multi-line textarea (newline) or on any button (it self-activates). The
-  // single-line Other input lets plain Enter proceed/submit.
+  // Cmd/Ctrl+Enter always proceeds. Plain Enter proceeds too, except in a
+  // textarea or editable content (newline) and on a button (native activation).
   const handleEnter = (event: KeyboardEvent): boolean => {
     const modKey = event.metaKey || event.ctrlKey;
     if (
@@ -710,7 +705,7 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
   // This is defense in depth, not a live bug - every writer of
   // `otherSelected` is already gated (`draftFromStoredAnswer` scrubs a
   // restored one, `toggleOther` and `selectByDigit` refuse, `setFreeText`
-  // needs the textarea that is not rendered). What it buys is locality: this
+  // checks the question permits it). What it buys is locality: this
   // predicate now decides from the question in front of it instead of
   // trusting an invariant maintained by four other functions, so a fifth
   // writer cannot silently reopen a focus black hole that presents as "the
@@ -786,6 +781,7 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
     answeredCount,
     canAdvance,
     canSubmit,
+    allowsCustomAnswer,
     canSkip,
     goNext,
     goPrevious,

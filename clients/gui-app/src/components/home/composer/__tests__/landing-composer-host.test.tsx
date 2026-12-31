@@ -12,6 +12,29 @@ import {
   waitForEditorReady,
   waitForPasteToSettle,
 } from "./landing-composer-lifecycle-support";
+import {
+  buildComposerClipboardHtml,
+  composerClipboardPlainText,
+} from "@/lib/composer/composer-clipboard";
+import { bytesToBase64 } from "@/lib/composer/image-base64";
+import { pendingIngestImageHashRoots } from "@/lib/composer/pending-ingest-image-roots";
+import * as mirror from "@/lib/drafts/draft-mirror-coordinator";
+import type { DraftMirrorSession } from "@/lib/drafts/draft-mirror-session";
+import * as blobs from "@/lib/drafts/draft-blob-transport";
+import {
+  checkedComputerDrafts,
+  type ComputerDrafts,
+  CHECKED_DRAFT_MANIFEST,
+  mirrorComputer,
+} from "@/lib/drafts/__tests__/listing-draft-host";
+import {
+  registerPersonalDraftComputers,
+  forgetDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { KeyedLandingComposerHarness } from "./keyed-landing-composer-harness";
 import {
   act,
@@ -27,7 +50,10 @@ import { type ReactElement, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import {
+  appendImageAttachmentAtoms,
+  collectImageAtoms,
+} from "@/lib/composer/image-atoms";
 import { legacyAttachmentGroupContent } from "@/lib/composer/__tests__/legacy-attachment-group-fixtures";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
@@ -283,7 +309,6 @@ describe("a Start page opened before the host was ever ready (real editor)", () 
     await userEvent.keyboard("{Enter}");
     expect(mocks.submit).not.toHaveBeenCalled();
 
-    // Local host becomes ready & dialable and takes over serving.
     act(() => {
       authority.connectComputer("host-test");
       authority.succeedDial("host-test");
@@ -317,7 +342,8 @@ describe("a Start page opened before the host was ever ready (real editor)", () 
   });
 });
 
-const FACTORY_IDEA_TEXT = "/factory-onboarding lets build a factory for ";
+const FACTORY_IDEA_TEXT =
+  "/traycer-factory-setup Look at my work and tell me what you could take over. ";
 
 function draftText(draftId: string): string {
   const content = useLandingDraftStore
@@ -459,6 +485,289 @@ describe("mounted landing editor host body updates", () => {
       profile: null,
     });
   });
+
+  function MountedDraft() {
+    const active = useLandingDraftStore((state) => state.activeDraftId);
+    return active === null ? (
+      <div>Ordinary task</div>
+    ) : (
+      <DraftSurfaceProvider key={active} draftId={active}>
+        <KeyedLandingComposerHarness />
+      </DraftSurfaceProvider>
+    );
+  }
+
+  function pastePendingImage(zone: HTMLElement, bytes: Uint8Array) {
+    const content = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "pasted" },
+            {
+              type: "imageAttachment",
+              attrs: {
+                id: "inline",
+                fileName: "mine.png",
+                mimeType: "image/png",
+                size: bytes.length,
+                b64content: bytesToBase64(bytes),
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const html = buildComposerClipboardHtml(
+      content,
+      composerClipboardPlainText(content),
+    );
+    fireEvent.paste(zone, {
+      clipboardData: {
+        files: [],
+        items: [],
+        types: ["text/html"],
+        getData: (type: string) => (type === "text/html" ? html : ""),
+      },
+    });
+  }
+
+  async function startLocalInput(
+    action: string,
+    id: string,
+    zone: HTMLElement,
+    gates: readonly (() => void)[],
+  ) {
+    const bytes = distinctPngBytes(42);
+    const hash = await sha256Hex(bytes);
+    if (action === "detach" || action === "retire") {
+      pastePendingImage(zone, bytes);
+      await waitFor(() => expect(gates).toHaveLength(1));
+      act(() => draftRuntimeRegistry.flush(id));
+      expect(draftText(id)).toContain("pasted");
+    } else if (action === "drop" || action === "early drop") {
+      perform(
+        "drop",
+        zone,
+        fileTransfer([new File([bytes], "mine.png", { type: "image/png" })]),
+      );
+      await waitFor(() => expect(gates).toHaveLength(1));
+    } else {
+      const editor = editorOf(
+        screen.getByRole("textbox", {
+          name: "Ask Traycer anything. @ mention for context",
+        }),
+      );
+      act(() => {
+        editor.commands.setTextSelection(4);
+      });
+    }
+    return hash;
+  }
+
+  async function startPeerRead({
+    id,
+    action,
+    computer,
+    session,
+    images,
+    read,
+  }: {
+    id: string;
+    action: string;
+    computer: ComputerDrafts;
+    session: DraftMirrorSession;
+    images: PromiseWithResolvers<void>;
+    read: () => void;
+  }) {
+    const early = action === "early drop";
+    const peerHash = "a".repeat(64);
+    const peer = landingDocument(
+      id,
+      3,
+      early
+        ? typed("peer")
+        : appendImageAttachmentAtoms(typed("peer"), [
+            {
+              id: "other",
+              hash: peerHash,
+              fileName: "peer.png",
+              mimeType: "image/png",
+              size: 16,
+              b64content: null,
+            },
+          ]),
+    );
+    peer.portable.blobHashes = early ? [] : [peerHash];
+    computer.rows.set(id, peer);
+    const listed = Promise.withResolvers<void>();
+    if (early)
+      computer.beforeListReply = () => {
+        listed.resolve();
+        return images.promise;
+      };
+    const writing = session.flush([id]);
+    if (early) {
+      await listed.promise;
+      const editor = screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      });
+      typeInto(editor, " typed");
+      act(() => draftRuntimeRegistry.flush(id));
+      expect(draftText(id)).toContain("typed");
+    } else await waitFor(read);
+    return { peer, peerHash, writing };
+  }
+
+  it.each(["drop", "caret", "detach", "retire", "early drop"])(
+    "waits for a local %s while installing a peer picture after an unanswered reopen",
+    async (action) => {
+      const host = "host-test";
+      const id = "reopen-" + action;
+      registerPersonalDraftComputers("user-1", [host]);
+      recordNegotiatedHostManifest(host, CHECKED_DRAFT_MANIFEST);
+      bindLandingAdoptionHost(host);
+      const computer = checkedComputerDrafts(host, "user-1");
+      const initial = landingDocument(id, 1, typed("original"));
+      initial.portable.closed = true;
+      computer.rows.set(id, initial);
+      const live = mirrorComputer(mirror, computer);
+      const images = Promise.withResolvers<void>();
+      const double = installDecodeOrderDouble();
+      const upload = vi
+        .spyOn(blobs, "putDraftBlobsForWrite")
+        .mockImplementation((_host, _client, write) =>
+          Promise.resolve(
+            write.kind === "landing" ? write.portable.blobHashes : [],
+          ),
+        );
+      const read = vi
+        .spyOn(blobs, "readDraftBlobsIntoLocalStore")
+        .mockImplementation(async () => {
+          await images.promise;
+          return new Map();
+        });
+      try {
+        await live.listed;
+        await mirror.settleLandingAppliesForTests();
+        const state = useLandingDraftStore.getState;
+        state().openDraft(id);
+        const lost = Promise.withResolvers<void>();
+        computer.answers = lost.promise;
+        computer.onStored = () => lost.reject(new Error("lost reply"));
+        await live.session.flush([id]);
+        expect(computer.rows.get(id)?.revision).toBe(2);
+        expect(state().drafts[0]?.mirrorOutstanding?.viewOnly).toBe(true);
+        computer.answers = Promise.resolve();
+        delete computer.onStored;
+        render(<MountedDraft />);
+        await waitForEditorReady();
+        const zone = screen.getByTestId("composer-editor");
+        const { peer, peerHash, writing } = await startPeerRead({
+          id,
+          action,
+          computer,
+          session: live.session,
+          images,
+          read: () => expect(read).toHaveBeenCalled(),
+        });
+        const hash = await startLocalInput(action, id, zone, double.gates);
+        expect(draftRuntimeRegistry.workInFlight(id)).toBe(true);
+        await act(async () => {
+          images.resolve();
+          await images.promise;
+        });
+        expect(state().activeDraftId).toBe(id);
+        expect(screen.getByTestId("composer-editor")).toBe(zone);
+        if (action === "detach" || action === "retire") {
+          expect(pendingIngestImageHashRoots()).toContain(peerHash);
+          const drained = vi.fn();
+          void live.session.drainWrites([id]).then(drained);
+          await act(async () => {
+            // A later drain with no writes can finish while this one waits.
+            await live.session.drainWrites([]);
+            expect(draftRuntimeRegistry.workInFlight(id)).toBe(true);
+            expect(drained).not.toHaveBeenCalled();
+          });
+          expect(pendingIngestImageHashRoots()).toContain(peerHash);
+          if (action === "retire") {
+            expect(drained).not.toHaveBeenCalled();
+            const deleting = live.session.deleteOnHost(id);
+            await waitFor(() => expect(drained).toHaveBeenCalled());
+            expect(pendingIngestImageHashRoots()).not.toContain(peerHash);
+            expect(await deleting).toBe(true);
+            expect(computer.deletes).toEqual([id]);
+            return;
+          }
+          act(() => {
+            expect(drained).not.toHaveBeenCalled();
+            state().closeDraft(id);
+          });
+          expect(screen.getByText("Ordinary task")).toBeTruthy();
+          expect(draftRuntimeRegistry.workInFlight(id)).toBe(false);
+          await waitFor(() => expect(drained).toHaveBeenCalled());
+          // A fresh listing can take another hold on the peer's picture
+          // when the closed local edit moves to its own draft.
+          await waitFor(() =>
+            expect(pendingIngestImageHashRoots()).not.toContain(peerHash),
+          );
+          expect(state().activeDraftId).toBeNull();
+          expect(computer.rows.get(id)).toEqual(peer);
+          return;
+        }
+        if (action !== "caret") {
+          double.gates[0]?.();
+          await waitFor(() => expect(setGates.has(hash)).toBe(true));
+          setGates.get(hash)?.release();
+          await waitForPasteToSettle();
+        }
+        await act(async () => {
+          await writing;
+          await live.session.drainWrites([id]);
+          await mirror.settleLandingAppliesForTests();
+        });
+        await waitFor(() =>
+          expect(state().drafts.find((d) => d.id === id)?.hostRevision).toBe(3),
+        );
+        expect(computer.rows.get(id)).toEqual(peer);
+        const original = state().drafts.find((d) => d.id === id);
+        expect(original?.content).toEqual(peer.portable.content);
+        if (action === "caret") {
+          expect(state().drafts).toHaveLength(1);
+          expect(state().activeDraftId).toBe(id);
+          expect(
+            collectImageAtoms(editorDocument()).map((a) => a.hash),
+          ).toEqual([peerHash]);
+        } else {
+          expect(state().drafts).toHaveLength(2);
+          const copy = state().drafts.find((d) => d.id !== id);
+          if (!copy) throw new Error("missing local edit");
+          expect(state().activeDraftId).toBe(copy.id);
+          expect(collectImageAtoms(copy.content).map((a) => a.hash)).toEqual([
+            hash,
+          ]);
+          expect(draftText(copy.id)).toContain("original");
+          if (action === "early drop")
+            expect(draftText(copy.id)).toContain("typed");
+          await act(async () => {
+            await live.session.flush([copy.id]);
+          });
+          expect(computer.rows.get(copy.id)).toMatchObject({
+            portable: { blobHashes: [hash] },
+          });
+          expect(computer.rows.get(id)).toEqual(peer);
+        }
+      } finally {
+        images.resolve();
+        upload.mockRestore();
+        read.mockRestore();
+        live.release();
+        resetNegotiatedManifests();
+        forgetDraftComputers();
+      }
+    },
+  );
 
   it("projects the accepted host null selection on the first pool return", async () => {
     resetDraftMirrorCoordinatorForTests();

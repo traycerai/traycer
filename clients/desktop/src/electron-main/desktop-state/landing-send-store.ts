@@ -946,6 +946,10 @@ export class LandingSendStore {
   }
 
   private siblings?: {
+    returns(
+      windowId: string,
+      ids: ReadonlySet<string>,
+    ): readonly import("@traycer-clients/shared/landing-send-operations").LandingReturn[];
     kept(): ReadonlyMap<string, NonNullable<SiblingCopies["keptSource"]>>;
     plan(
       windowId: string,
@@ -1499,6 +1503,7 @@ export class LandingSendStore {
       const list = this.call({ kind: "list" }, windowId, copies).response;
       return unchanged({
         kind: "retirement-view",
+        landingReturns: "landing-return-v1",
         snapshot: this.retirementView,
         deliveries: list.kind === "listed" ? list.view : null,
       });
@@ -1531,6 +1536,13 @@ export class LandingSendStore {
     if (request.kind === "check-drafts")
       return unchanged({
         kind: "drafts-checked",
+        ...(request.includeReturns && windowId
+          ? {
+              returns:
+                this.siblings?.returns(windowId, new Set(request.draftIds)) ??
+                [],
+            }
+          : {}),
         allowedIds: request.draftIds.filter(
           (id) =>
             this.retiredState(id) === "live" &&
@@ -1552,7 +1564,19 @@ export class LandingSendStore {
       }
       return state === "unknown"
         ? unchanged({ kind: "unavailable", reason: "the ledger is unread" })
-        : unchanged({ kind: "draft-checked", delivered: state === "retired" });
+        : unchanged({
+            kind: "draft-checked",
+            delivered: state === "retired",
+            ...(request.includeReturns && windowId
+              ? {
+                  returns:
+                    this.siblings?.returns(
+                      windowId,
+                      new Set([request.draftId]),
+                    ) ?? [],
+                }
+              : {}),
+          });
     }
     if (request.kind === "check-recovery-draft") {
       const saved =
@@ -1838,7 +1862,6 @@ export class LandingSendStore {
     return unchanged({ kind: "unavailable", reason: "draft no longer held" });
   }
 
-  /** What a claimed restore owed is settled: nothing more is owed. */
   private acknowledgeDraftRestore(
     claim: ChatDraftRestoreClaim,
   ): LandingSendsAnswer {

@@ -1,3 +1,6 @@
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import "./team-provider-profiles-test-support";
 import type { ReactNode } from "react";
 import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
@@ -7,7 +10,14 @@ import type {
   ProviderProfile,
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
@@ -19,7 +29,8 @@ import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-ho
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+
 import {
   admitCurrentUserToTeamWindow,
   mountTeamPageThroughBoundary,
@@ -32,6 +43,7 @@ import {
   teamProfileRecordHttpBoundary,
   teamProfileRecordsBody,
   teamProfileRecordsBodyWithHistory,
+  deferTeamProfileRecordAnswer,
   hostIdsOf,
   registerBorrowableRemoteSession,
   TEAM_TEST_VIEWER,
@@ -48,6 +60,11 @@ import {
   handlers,
   teamProviderProfile,
 } from "./team-providers-test-support";
+
+vi.mock("@tanstack/react-router", async (load) => ({
+  ...(await load<typeof import("@tanstack/react-router")>()),
+  useRouter: () => ({ navigate: async () => {} }),
+}));
 
 // The real dialog, with the host it was asked to sign in on recorded.
 const loginRequests = vi.hoisted((): { hostIds: Array<string | null> } => ({
@@ -87,7 +104,7 @@ const TEAM_RECORD = teamProfileRecord({
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
+  useSettingsHostScopeStore.setState({ providerRequest: null });
   loginRequests.hostIds.length = 0;
   hostPersonNotice.current = null;
   hostProfileId.current = TEAM_PROFILE_ID;
@@ -287,11 +304,14 @@ function armUsageSignInFocus(profileId: string): void {
 }
 
 function armSignInFocus(hostId: string, profileId: string): void {
-  useProvidersFocusStore.getState().setProfileFocus({
-    harnessId: "antigravity",
-    hostId,
-    profileId,
-    startSignIn: true,
+  useSettingsScopeStore.getState().open("providers");
+  useSettingsHostScopeStore.setState({
+    providerRequest: {
+      harnessId: "antigravity",
+      hostId,
+      profileId,
+      startSignIn: true,
+    },
   });
 }
 
@@ -915,13 +935,20 @@ describe("team Providers usage sign-in", () => {
     expect(dialog).toBeTruthy();
     // The request is consumed, so a later visit does not reopen it.
     await waitFor(() => {
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
+      expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
     });
   });
 
   it("opens the same sign-in from the team quota card's line for an editor", async () => {
     const harness = await mountTeamAntigravity("editor", [reachableHost], {});
-    useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
+    armSettingsOpenIntent({
+      section: "providers",
+      hostId: null,
+      draft: null,
+      tab: null,
+      resetToGeneral: false,
+      provider: { harnessId: "antigravity" },
+    });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await userEvent.click(
@@ -970,7 +997,14 @@ describe("team Providers usage sign-in", () => {
         },
       ),
     };
-    useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
+    armSettingsOpenIntent({
+      section: "providers",
+      hostId: null,
+      draft: null,
+      tab: null,
+      resetToGeneral: false,
+      provider: { harnessId: "antigravity" },
+    });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("button", {
       name: "Antigravity profile: Recorded account",
@@ -1009,7 +1043,14 @@ describe("team Providers usage sign-in", () => {
   it("offers no quota sign-in for a profile the viewed host marks waiting", async () => {
     hostPersonNotice.current = "waiting";
     const harness = await mountTeamAntigravity("editor", [reachableHost], {});
-    useProvidersFocusStore.getState().setFocusHarnessId("antigravity");
+    armSettingsOpenIntent({
+      section: "providers",
+      hostId: null,
+      draft: null,
+      tab: null,
+      resetToGeneral: false,
+      provider: { harnessId: "antigravity" },
+    });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
     await act(async () => {
@@ -1053,7 +1094,7 @@ describe("team Providers usage sign-in", () => {
     expect(harness.paramsOf("providers.startLogin")).toEqual([]);
     expect(loginHostIds).toEqual([]);
     // The request is consumed, not held for later.
-    expect(useProvidersFocusStore.getState().startSignIn).toBe(false);
+    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
 
     // The records answer again, now signed out: the consumed request must not
     // start anything.
@@ -1068,6 +1109,79 @@ describe("team Providers usage sign-in", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(harness.paramsOf("providers.startLogin")).toEqual([]);
     expect(loginHostIds).toEqual([]);
+  });
+
+  it("does not start the held sign-in request after visiting CLI and returning once records settle", async () => {
+    const harness = await mountTeamAntigravity("editor", [reachableHost], {});
+    const heldRecords = deferTeamProfileRecordAnswer();
+    teamProfileRecordHttpBoundary.nextListAnswer = heldRecords;
+    armUsageSignInFocus(TEAM_PROFILE_ID);
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+
+    await screen.findByRole("tab", { name: "Profiles", selected: true });
+    expect(teamProfileRecordHttpBoundary.nextListAnswer).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await screen.findByRole("tab", { name: "CLI & Args", selected: true });
+    heldRecords.resolve({
+      status: 200,
+      body: teamProfileRecordsBody([TEAM_RECORD]),
+    });
+    await userEvent.click(screen.getByRole("tab", { name: "Profiles" }));
+    await screen.findByRole("button", { name: SIGN_IN_LINE });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
+  });
+
+  it("starts the held host sign-in once when the named team's account record settles without navigation", async () => {
+    const other: EnvironmentHostRecordV12 = {
+      ...reachableHost,
+      hostId: "host-b",
+      hostLabel: "Studio",
+    };
+    const harness = await mountTeamAntigravity(
+      "editor",
+      [reachableHost, other],
+      {},
+    );
+    const heldRecords = deferTeamProfileRecordAnswer();
+    teamProfileRecordHttpBoundary.nextListAnswer = heldRecords;
+    const { result } = renderHook(useSystemTabModalActions);
+    act(() => {
+      result.current.openSettings({
+        section: "providers",
+        resetToGeneral: false,
+        tab: null,
+        draft: null,
+        hostId: other.hostId,
+        provider: {
+          harnessId: "antigravity",
+          profileId: TEAM_PROFILE_ID,
+          startSignIn: true,
+        },
+        placement: { scopeKey: "team:env-a", hostName: "Studio" },
+      });
+    });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await screen.findByRole("tab", { name: "Profiles", selected: true });
+    expect(teamProfileRecordHttpBoundary.nextListAnswer).toBeNull();
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
+    heldRecords.resolve({
+      status: 200,
+      body: teamProfileRecordsBody([TEAM_RECORD]),
+    });
+
+    await screen.findByRole("dialog", { name: /^Sign in to / });
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+    });
+    expect(hostIdsOf(harness, "providers.startLogin")).toEqual([other.hostId]);
+    expect(harness.paramsOf("providers.startLogin")).toMatchObject([
+      {
+        providerId: "antigravity",
+        target: { profileId: TEAM_PROFILE_ID },
+      },
+    ]);
   });
 
   it("gives a viewer a disabled quota line and no dialog, for the line and for a focus request", async () => {
@@ -1097,11 +1211,13 @@ describe("team Providers usage sign-in", () => {
       [reachableHost, other],
       {},
     );
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "antigravity",
-      hostId: other.hostId,
-      profileId: TEAM_PROFILE_ID,
-      startSignIn: true,
+    useSettingsHostScopeStore.setState({
+      providerRequest: {
+        harnessId: "antigravity",
+        hostId: other.hostId,
+        profileId: TEAM_PROFILE_ID,
+        startSignIn: true,
+      },
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
@@ -1143,11 +1259,13 @@ describe("team Providers usage sign-in", () => {
       [reachableHost, offline],
       {},
     );
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "antigravity",
-      hostId: offline.hostId,
-      profileId: TEAM_PROFILE_ID,
-      startSignIn: true,
+    useSettingsHostScopeStore.setState({
+      providerRequest: {
+        harnessId: "antigravity",
+        hostId: offline.hostId,
+        profileId: TEAM_PROFILE_ID,
+        startSignIn: true,
+      },
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
@@ -1264,14 +1382,15 @@ it("routes the named account after refreshing an older Team host list", async ()
     } satisfies EnvironmentHostListResponseV12,
     { updatedAt: Date.now() - 61_000 },
   );
-  useProvidersFocusStore.getState().setProfileFocus({
-    harnessId: "antigravity",
-    hostId: target.hostId,
-    profileId: TEAM_PROFILE_ID,
-    startSignIn: true,
+  useSettingsHostScopeStore.setState({
+    providerRequest: {
+      harnessId: "antigravity",
+      hostId: target.hostId,
+      profileId: TEAM_PROFILE_ID,
+      startSignIn: true,
+    },
   });
   // The parent has placed the link on this environment's Providers page.
-  useProvidersFocusStore.getState().clearFocusHostId();
   render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
   // The real host-list observer refreshes the prior listing.

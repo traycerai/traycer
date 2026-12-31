@@ -10,7 +10,7 @@ import {
   indexStreamClientFactory,
   rootEntries,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { createArtifactIndexSession } from "../artifact-index-session";
+import { createArtifactIndexSession } from "../artifact-index-stream-session";
 import { createIndexMemorySizer } from "../artifact-index-memory";
 import type { EpicIndexLevelRow } from "@traycer/protocol/host/epic/index-subscribe";
 import {
@@ -282,7 +282,6 @@ describe("the index memory sizer", () => {
         protection,
       );
 
-      // 10 rows are new; walking a tenth of the 190 held again would show here.
       expect(walkedBytes).toBeLessThan(rowBytes * 20);
     });
 

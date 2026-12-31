@@ -258,7 +258,7 @@ describe("sanitizeUntrustedSvg style attribute forbid + serialize/reparse", () =
         expect(attribute.value).not.toMatch(/attacker\.example/i);
       }
     }
-    // Real pins: DOMPurify svg profile drops animate/set.
+    // DOMPurify’s SVG profile drops animate and set.
     expect(imported.querySelector("animate")).toBeNull();
     expect(imported.querySelector("set")).toBeNull();
     expect(cleaned.toLowerCase()).not.toContain("<animate");
@@ -326,8 +326,7 @@ describe("sanitizeUntrustedSvg style attribute forbid + serialize/reparse", () =
   });
 
   it("preserves valid local url(#gradient) presentation refs through sanitize/reparse", () => {
-    // De-vacuum: local fragment paint servers must survive the presentation
-    // predicate that strips network-capable url()/image-set values.
+    // Blocking network references must still allow local paint servers.
     const source = svg(
       [
         "<defs>",
@@ -347,6 +346,25 @@ describe("sanitizeUntrustedSvg style attribute forbid + serialize/reparse", () =
       "url(#gradient)",
     );
     expect(imported.querySelector("linearGradient")).not.toBeNull();
+  });
+
+  it("keeps functional paint colors while stripping remote paint references", () => {
+    const cleaned = sanitizeUntrustedSvg(
+      svg(
+        '<path fill="none" stroke="rgb(0, 128, 255)" d="M0 0L8 8"/>' +
+          '<rect fill="hsl(120, 100%, 50%)" width="8" height="8"/>' +
+          '<circle fill="rgb(1,2,3) url(https://example.invalid/paint.svg#x)" ' +
+          'stroke="hsl(0,0%,url(https://example.invalid/x))" r="3"/>',
+        'width="16" height="16"',
+      ),
+    );
+    const imported = reparseImport(cleaned);
+
+    expect(cleaned).not.toContain("example.invalid");
+    expect({
+      stroke: imported.querySelector("path")?.getAttribute("stroke"),
+      fill: imported.querySelector("rect")?.getAttribute("fill"),
+    }).toEqual({ stroke: "rgb(0, 128, 255)", fill: "hsl(120, 100%, 50%)" });
   });
 
   it("keeps presentation attributes on a safe SVG after serialize/reparse", () => {

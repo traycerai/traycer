@@ -10,7 +10,7 @@ import {
   useLandingPanelStore,
 } from "@/stores/home/landing-panel-store";
 import {
-  providerLoginTerminalProviderId,
+  providerLoginTerminalTarget,
   useProviderLoginTerminalsStore,
 } from "@/stores/providers/provider-login-terminals";
 import type { LandingTerminalAuthorityEntry } from "./landing-terminal-authority-fleet";
@@ -121,13 +121,11 @@ function LandingTerminalBoundHostReconciliation(props: {
       importLegacyTerminal: (request) =>
         entry.mutations.importLegacy.mutateAsync(request),
       providerLoginProviderFor: (sessionId) =>
-        providerLoginTerminalProviderId(hostId, sessionId),
+        providerLoginTerminalTarget(hostId, sessionId),
       queryClient,
     }).then(
       (outcome) => {
-        // A non-fresh snapshot no longer rejects, so release the latch for it
-        // too - otherwise this key would stay claimed and the pass that the
-        // returning snapshot should re-run would be skipped.
+        // Release a skipped pass's key so a fresh snapshot can retry.
         if (outcome === "reconciled") return;
         releaseLatch();
       },

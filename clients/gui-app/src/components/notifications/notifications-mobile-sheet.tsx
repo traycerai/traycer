@@ -9,27 +9,11 @@ import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
- * Notifications surface for phones. Reuses the exact `NotificationsPopover`
- * list + actions (heading, filter, mark-all, settings, feed, load-older),
- * presented as a drag-dismissable bottom sheet - the same `vaul` drawer the
- * epic tile switcher and composer options use.
- *
- * A sheet rather than a full-bleed surface because notifications is a peek,
- * not a destination: History and Settings are places you navigate to and stay
- * in, while this one you scan and leave. Stopping short of the top leaves the
- * page you came from visible, which is the return affordance - so the sheet
- * needs no close button of its own, and the popover's own header is the only
- * header.
- *
- * Opened from the `MobileNotificationsButton` at the top of the menu or the
- * hidden sidebar and on the closed Duo's rail, and shares the popover's open state, so there is a single
- * source of truth.
- *
- * Renders nothing outside the phone shell, where the header bell + anchored
- * popover stay exactly as before, even in a narrow window that keeps its desktop
- * chrome. Nor where the phone shell's bell stays on screen, in a sidebar
- * docked beside the content or on the Duo's rail beside a strip: that bell
- * opens the anchored center.
+ * Share the popover's open state with the mobile triggers. Use the sheet
+ * only in the phone shell without a visible anchored bell. A narrow desktop
+ * window or a docked phone bell still opens the anchored center.
+ * Leave the page visible above the drag-dismissable sheet as a return cue,
+ * so the popover header needs no extra header or close button.
  */
 export function NotificationsMobileSheet(): ReactNode {
   const phoneShell = useMobileHeaderActive();
@@ -39,10 +23,8 @@ export function NotificationsMobileSheet(): ReactNode {
     phoneShell && (form === null || (form === "hidden" && column === null));
   const open = useNotificationsPopoverStore((state) => state.open);
   const setOpen = useNotificationsPopoverStore((state) => state.setOpen);
-  // main's popover is purely presentational: the caller owns outer sizing via
-  // `shellRef`/`shellStyle` and supplies `headingRef`. On mobile there is no
-  // anchored Radix popover, so we hand it plain refs and an inline style that
-  // overrides the popover's fixed desktop width to fill the sheet.
+  // Without an anchored Radix popover, pass plain refs and override the
+  // desktop width to fill the sheet.
   const headingRef = useRef<HTMLHeadingElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   // No ancestor popover to keep open here, so the filter menu's open state is

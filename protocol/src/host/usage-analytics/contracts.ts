@@ -11,6 +11,7 @@ import {
   hostSandboxUsageSummaryRequestSchemaV20,
   hostSandboxUsageSummaryResponseSchema,
   hostSandboxUsageSummaryResponseSchemaV20,
+  hostSandboxUsageSummaryResponseSchemaV21,
   hostUsageSummaryRequestSchema,
   hostUsageSummaryRequestSchemaV10,
   hostUsageSummaryRequestSchemaV30,
@@ -45,30 +46,12 @@ export const hostUsageSummaryV10 = defineRpcContract({
 });
 
 /**
- * `host.usage.summary@2.0` - the `plane: "local-only"` request selector.
+ * `plane: "local-only"` requires a major because @1.0 rejects extra keys
+ * before any host-side gating can help. The response already admits "local".
  *
- * A MAJOR, not a minor, and the reason is mechanical rather than a judgement
- * call: `@1.0`'s request is `.strict()`, so an older peer REJECTS an unknown
- * key instead of stripping it. The versioned-RPC additivity gate refuses the
- * minor outright with "adds field 'plane' to a strict object (an older strict
- * schema rejects the extra key instead of stripping it)" - the growth is not
- * compat-safe within a line, and no amount of host-side gating makes it so,
- * because the rejection happens in the OLD peer's parser.
- *
- * What the selector buys: `servedBy` says which reader answered, and on
- * `@1.0` the host always chose by making the cloud call. The cloud plane is
- * the only plane a cloud-authorized session gets, so no refusal routes to the
- * local reader; for a session holding no cloud verdict every refusal,
- * including the expired bearer that cohort has, is a retriable 503. So it
- * gets no usage panel while sitting on facts its own host recorded locally.
- *
- * Only the CLIENT can tell "my verdict was withdrawn" from "my credential
- * blipped", which is why this is a request field rather than a host-side
- * fallback: serving local on any missing credential would silently answer a
- * signed-in user's blip with this machine's numbers alone.
- *
- * The response is unchanged from `@1.0`. `servedBy: "local"` is already a
- * released value, so nothing downstream of the read learns a new shape.
+ * Only the client can distinguish a withdrawn cloud verdict from a temporary
+ * credential failure. Cloud refusals (including 503s for expired bearers)
+ * must never silently substitute this machine's usage for cloud totals.
  */
 export const hostUsageSummaryV20 = defineRpcContract({
   method: "host.usage.summary",
@@ -91,17 +74,8 @@ export const hostUsageSummaryUpgradeV10ToV20 = defineUpgradePath<
 });
 
 /**
- * `@2.0` -> `@1.0`. REFUSES a request carrying the selector rather than
- * dropping it, the same shape and for the same reason as
- * `hostNotificationsListDowngradeV22ToV10`.
- *
- * Silently dropping `plane` would restore the cloud round trip on a bearer the
- * caller has just told us not to spend - the precise thing the field exists to
- * prevent - and the response would come back looking exactly like a normal
- * answer. A short-circuit the caller can see beats a plausible answer it
- * cannot distinguish from the real one. A caller that has NOT asked for the
- * selector downgrades cleanly, so a `@2.0` client keeps working against a
- * `@1.0` host for every request it could already express.
+ * Downgrade only requests without `plane`. Dropping it would silently
+ * spend a bearer on the cloud call the client explicitly ruled out.
  */
 export const hostUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
   typeof hostUsageSummaryV20,
@@ -142,12 +116,9 @@ export const hostUsageSummaryV30 = defineRpcContract({
 });
 
 /**
- * `@2.0` -> `@3.0`. A `@2.0` caller read its own usage: an account-wide read
- * becomes `{ kind: "none" }`, the caller's own facts outside any
- * environment, and a read scoped by epic or chat becomes `null`, every owner
- * the caller can read there. Neither widens past what the caller may read;
- * the account-wide one omits environment usage, which a `@2.0` caller has
- * no way to ask for.
+ * Version 2.0 cannot select an environment for account-wide reads. Map them to
+ * `none` (own usage outside environments). Epic or chat reads map to `null`
+ * (all owners the caller may read there).
  */
 export const hostUsageSummaryUpgradeV20ToV30 = defineUpgradePath<
   typeof hostUsageSummaryV20,
@@ -363,15 +334,39 @@ export const hostSandboxUsageSummaryUpgradeV10ToV20 = defineUpgradePath<
 });
 
 /**
- * `@2.0` -> `@1.0`. REFUSES a page by time awake (a `@1.0` host would answer
+ * `host.usage.sandboxSummary@2.1`: each sandbox row carries its name. The
+ * request is unchanged. 2.0.0 released `@2.0` without it.
+ */
+export const hostSandboxUsageSummaryV21 = defineRpcContract({
+  method: "host.usage.sandboxSummary",
+  schemaVersion: { major: 2, minor: 1 } as const,
+  requestSchema: hostSandboxUsageSummaryRequestSchemaV20,
+  responseSchema: hostSandboxUsageSummaryResponseSchemaV21,
+});
+
+export const hostSandboxUsageSummaryUpgradeV20ToV21 = defineUpgradePath<
+  typeof hostSandboxUsageSummaryV20,
+  typeof hostSandboxUsageSummaryV21
+>({
+  from: hostSandboxUsageSummaryV20.schemaVersion,
+  to: hostSandboxUsageSummaryV21.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({
+    ...response,
+    sandboxes: response.sandboxes.map((row) => ({ ...row, label: null })),
+  }),
+});
+
+/**
+ * `@2.1` -> `@1.0`. REFUSES a page by time awake (a `@1.0` host would answer
  * by charge under the other order's name) and an account-scoped read of one
  * sandbox (accepted only for a task in `@1.0`).
  */
-export const hostSandboxUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
-  typeof hostSandboxUsageSummaryV20,
+export const hostSandboxUsageSummaryDowngradeV21ToV10 = defineDowngradePath<
+  typeof hostSandboxUsageSummaryV21,
   typeof hostSandboxUsageSummaryV10
 >({
-  from: hostSandboxUsageSummaryV20.schemaVersion,
+  from: hostSandboxUsageSummaryV21.schemaVersion,
   to: hostSandboxUsageSummaryV10.schemaVersion,
   downgradeRequest: (request) => {
     if (request.page === null) {
@@ -401,7 +396,7 @@ export const hostSandboxUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
     return { ok: true, value: { ...request, page } };
   },
   downgradeResponse: (response) => {
-    const { sortedBy: _sortedBy, totals, ...rest } = response;
+    const { sortedBy: _sortedBy, totals, sandboxes, ...rest } = response;
     return {
       ok: true,
       value: {
@@ -413,6 +408,7 @@ export const hostSandboxUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
                 settledAmountMc: totals.settledAmountMc,
                 sandboxCount: totals.sandboxCount,
               },
+        sandboxes: sandboxes.map(({ label: _label, ...row }) => row),
       },
     };
   },

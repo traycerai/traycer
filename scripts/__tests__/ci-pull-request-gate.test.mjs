@@ -697,6 +697,28 @@ describe("a job that narrows a push run compares against the last green push", (
     expect(lanes.lint).toContain(job.env.NX_CACHE_DIRECTORY);
     expect(lanes.compile).toContain(job.env.NX_CACHE_DIRECTORY);
     expect(lanes.build).toEqual([".nx/react-compiler-cache"]);
+    expect(restore.with["restore-keys"].trim().split("\n")).toEqual([
+      expect.stringContaining("hashFiles('bun.lock')"),
+      "${{ matrix.lane == 'build' && format('{0}-nx-build-', runner.os) || '' }}",
+    ]);
+  });
+
+  it("keeps compiler cache reuse in CI checks and out of releases", () => {
+    const cache = "TRAYCER_REACT_COMPILER_CACHE_DIR";
+    expect(
+      workflows
+        .filter(({ workflow }) => JSON.stringify(workflow).includes(cache))
+        .map(({ file }) => file)
+        .sort(),
+    ).toEqual(["pre-commit.yml", "test.yml"]);
+    const { workflow } = workflows.find(({ file }) => file === "test.yml");
+    const restore = workflow.jobs["test-macos-packaging"].steps.find(
+      (step) => step.with?.path === ".nx/react-compiler-cache",
+    );
+    expect(restore.with["restore-keys"].trim().split("\n")).toEqual([
+      "Linux-nx-build-${{ hashFiles('bun.lock') }}-",
+      "Linux-nx-build-",
+    ]);
   });
 
   // A fresh checkout gives every file a new mtime, so an ESLint cache on the
@@ -769,7 +791,7 @@ describe("a job that narrows a push run compares against the last green push", (
     );
   });
 
-  it("browser-regressions.yml: the filter reads the answer from the step's output", () => {
+  it("browser-regressions.yml: the filter reads the answer from the step's output and shards are contiguous 1..N", () => {
     const { workflow } = workflows.find(
       ({ file }) => file === "browser-regressions.yml",
     );
@@ -781,6 +803,11 @@ describe("a job that narrows a push run compares against the last green push", (
     expect(finder.run).toContain('echo "sha=${base}" >> "$GITHUB_OUTPUT"');
     const filter = job.steps.find((step) => step.id === "filter");
     expect(filter.env.PUSH_BASE).toBe("${{ steps.base.outputs.sha }}");
+    const shards = workflow.jobs.browser.strategy.matrix.shard;
+    expect(shards.length).toBeGreaterThan(1);
+    expect(shards).toEqual(
+      Array.from({ length: shards.length }, (_unused, index) => index + 1),
+    );
   });
 });
 
@@ -810,9 +837,12 @@ describe("no workflow filters its own push trigger by path", () => {
 // escapes the same way.
 describe("every path list a CI decision reads from git diff", () => {
   // A comment may name the command it explains, so only real statements count.
+  // A staged list is a local commit's: a CI checkout stages nothing to read.
   const PATH_LIST_DIFF = /git diff[^|)]*--name-only/;
   const isStatement = (line) =>
-    PATH_LIST_DIFF.test(line) && !line.trim().startsWith("#");
+    PATH_LIST_DIFF.test(line) &&
+    !line.trim().startsWith("#") &&
+    !line.includes("git diff --cached ");
   const sites = [];
   for (const { file, workflow } of workflows) {
     for (const [jobId, job] of Object.entries(workflow.jobs)) {
@@ -938,6 +968,54 @@ describe("test.yml `tests`", () => {
       'if [ "$PROOF_REQUESTED" = true ]; then test "$PROOF_RESULT" = success; fi',
     );
   });
+
+  it("keeps every sharded project's rows contiguous 1..N, covers the react-compiler leg, and gives every row a unique cache_key", () => {
+    const rows = workflow.jobs.test.strategy.matrix.include;
+    const shardedProjects = [
+      "traycer-clients-gui-app",
+      "@traycer-clients/traycer-cli",
+    ];
+    const cacheKeys = rows.map((row) => row.cache_key);
+    expect(cacheKeys.every(Boolean)).toBe(true);
+    expect(new Set(cacheKeys).size).toBe(rows.length);
+
+    expect(
+      rows.filter((row) => row.test_args === "-- --react-compiler"),
+    ).toMatchObject([{ project: "traycer-clients-gui-app" }]);
+
+    const shardsByProject = new Map();
+    for (const row of rows) {
+      const arg = String(row.test_args ?? "");
+      if (arg === "-- --react-compiler") continue;
+      if (!shardedProjects.includes(row.project) && !arg.includes("--shard")) {
+        continue;
+      }
+      const match = /^-- --shard=(\d+)\/(\d+)$/.exec(arg);
+      expect(match, `${row.project}: ${arg}`).not.toBeNull();
+      const list = shardsByProject.get(row.project) ?? [];
+      list.push({ index: Number(match[1]), total: Number(match[2]) });
+      shardsByProject.set(row.project, list);
+    }
+    expect([...shardsByProject.keys()].sort()).toEqual(
+      [...shardedProjects].sort(),
+    );
+    for (const [project, entries] of shardsByProject) {
+      const total = entries[0].total;
+      expect(total, project).toBeGreaterThan(1);
+      expect(
+        entries.map((entry) => entry.total),
+        project,
+      ).toEqual(Array.from({ length: total }, () => total));
+      expect(
+        entries.map((entry) => entry.index).sort((a, b) => a - b),
+        project,
+      ).toEqual(Array.from({ length: total }, (_unused, i) => i + 1));
+    }
+    const unsharded = rows
+      .filter((row) => !shardedProjects.includes(row.project))
+      .map((row) => row.project);
+    expect(new Set(unsharded).size).toBe(unsharded.length);
+  });
 });
 
 describe("trunk-red.yml", () => {
@@ -955,10 +1033,8 @@ describe("trunk-red.yml", () => {
     expect(workflow.on.workflow_run.types).toEqual(["completed"]);
   });
 
-  // The owner ruled that no test may need a retry: a test passes on its first
-  // attempt (3 Nov 2026), so a failure is red on attempt 1 and is fixed
-  // forward. Re-running a run needs `actions: write`; the one job holds no
-  // scope, so it cannot re-run anything.
+  // Fail on the first attempt. Withhold `actions: write` so this job
+  // cannot rerun a failed workflow.
   it("holds no permission at the top or on its one job, so it re-runs nothing", () => {
     expect(workflow.permissions).toEqual({});
     const jobs = Object.values(workflow.jobs);
@@ -978,9 +1054,7 @@ describe("trunk-red.yml", () => {
   // The job answers every conclusion except the three that are not a break:
   // success, skipped and a person's cancellation. The release gates refuse
   // every other conclusion (neutral, action_required, stale too), so the alert
-  // covers the same set. Read from the parsed `if`: it names exactly those
-  // three with `!=`, and holds no `conclusion ==` comparison at all, so
-  // nobody can bring a list of bad conclusions back.
+  // covers the same set.
   it("answers every conclusion except success, skipped and cancelled, with no conclusion == list", () => {
     const condition = normalize(Object.values(workflow.jobs)[0].if);
     const excluded = [
@@ -1002,11 +1076,8 @@ describe("trunk-red.yml", () => {
     }
   });
 
-  // The owner decided a red `main` is reported by FAILING, not by a message:
-  // the failed `trunk-red` run is the one signal an alert has to watch. So
-  // nothing here may carry a webhook or a secret, and every run of the job
-  // ends non-zero. Asserted on the parsed step, so a reformat of the YAML
-  // cannot hide a path that went quiet.
+  // The failed `trunk-red` run is the sole alert signal. Require a non-zero
+  // exit and forbid webhooks and secrets in the parsed step.
   describe("reports a red main by failing the job and sends nothing anywhere", () => {
     const step = Object.values(workflow.jobs)[0].steps[0];
     const env = step?.env ?? {};

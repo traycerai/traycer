@@ -1,9 +1,8 @@
 /**
- * While a box takes text only, nothing in it responds but its editor and the
- * button that queues a follow-up or says why Send is off
- * (`useTextOnlyAllowList`): everything else is
- * inert, however late it is drawn, and a press, click or key aimed at what
- * holds neither is stopped before anything there hears it.
+ * While a box takes text only, its editor, the button that queues what the
+ * editor holds, a Send that says why it is off, and the controls of an existing
+ * call respond (`useTextOnlyAllowList`). The gate makes other controls inert
+ * as they appear and stops presses, clicks and keys aimed at them.
  */
 import { useRef, type ReactNode } from "react";
 import {
@@ -84,7 +83,65 @@ afterEach(() => {
   Object.values(heard).forEach((listener) => listener.mockClear());
 });
 
+function CallAndModel(): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  const handlers = useTextOnlyAllowList(true, box, null);
+  return (
+    <div ref={box} {...handlers}>
+      <button
+        type="button"
+        data-testid="model-next-to-call"
+        onClick={heard.toolbar}
+      >
+        Model
+      </button>
+      <button
+        type="button"
+        data-call-bar-control=""
+        data-testid="call-end"
+        onClick={heard.queue}
+      >
+        End
+      </button>
+    </div>
+  );
+}
+
+it("lets a call control act while a neighboring model control stays inert", () => {
+  render(<CallAndModel />);
+  expect(pick("model-next-to-call").closest("[inert]")).not.toBeNull();
+  expect(pick("call-end").closest("[inert]")).toBeNull();
+  fireEvent.click(pick("model-next-to-call"));
+  fireEvent.click(pick("call-end"));
+  expect(heard.toolbar).not.toHaveBeenCalled();
+  expect(heard.queue).toHaveBeenCalledOnce();
+});
+
 describe("a box's allow-list while it takes text only", () => {
+  it.each([
+    "data-composer-editor",
+    "data-queues-follow-up",
+    "data-stop-turn",
+    "data-send-off",
+    "data-call-bar-control",
+  ])(
+    "recomputes inherited inert when %s changes on an existing control",
+    async (attribute) => {
+      render(<Box on banners={null} />);
+      const button = pick("toolbar-button");
+      expect(button.closest("[inert]")).toBe(pick("toolbar"));
+      button.setAttribute(attribute, "");
+      await waitFor(() => expect(button.closest("[inert]")).toBeNull());
+      fireEvent.click(button);
+      expect(heard.toolbar).toHaveBeenCalledOnce();
+      button.removeAttribute(attribute);
+      await waitFor(() =>
+        expect(button.closest("[inert]")).toBe(pick("toolbar")),
+      );
+      expect(isInert("owned")).toBe(true);
+    },
+  );
+
   it("makes inert, at the highest level, whatever holds neither the editor nor the queue button", () => {
     render(<Box on banners={null} />);
 

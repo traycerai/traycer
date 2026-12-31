@@ -8,6 +8,7 @@ import {
 import {
   adjacentFullscreenBoard,
   boardFrame,
+  fullscreenBoardSequence,
   selectLiveBoards,
   type CanvasPageItems,
 } from "./canvas-model";
@@ -24,6 +25,33 @@ function currentFullscreen(
   path: string | null,
 ): string | null {
   return path !== null && Object.hasOwn(boards, path) ? path : null;
+}
+
+/**
+ * The boards in the order they stand in the document. Those already there keep
+ * their order among themselves, whatever page is shown and however the canvas
+ * orders them since: a frame that changes places there loads again, which a
+ * board's page refuses. While no board has a frame, they stand in reading
+ * order, which is the order Tab goes through them.
+ */
+function useFrameOrder(
+  boards: readonly string[],
+  liveBoards: ReadonlySet<string>,
+): readonly string[] {
+  const [frames, setFrames] = useState({ boards, order: boards });
+  if (frames.boards === boards) return frames.order;
+  const settled = liveBoards.size === 0 ? boards : frames.order;
+  const order = settled.filter((path) => boards.includes(path));
+  // A new frame goes before the board that follows it in reading order, which
+  // moves none that is there. From the last, so that one has its place.
+  for (let index = boards.length - 1; index >= 0; index -= 1) {
+    if (order.includes(boards[index])) continue;
+    const isLast = index === boards.length - 1;
+    const place = isLast ? order.length : order.indexOf(boards[index + 1]);
+    order.splice(place, 0, boards[index]);
+  }
+  setFrames({ boards, order });
+  return order;
 }
 
 interface StageSize {
@@ -70,6 +98,7 @@ export function useCanvasPresentation({
 }) {
   const [fullscreen, setFullscreen] = useState<string | null>(null);
   const [sizing, setSizing] = useState<CanvasFullscreenSizing>("fit");
+  const [revealingBoard, setRevealingBoard] = useState<string | null>(null);
   const [recentBoards, setRecentBoards] = useState<readonly string[]>([]);
   const [surface, setSurface] = useState<HTMLDivElement | null>(null);
   const paneFocused = usePaneFocused();
@@ -112,7 +141,7 @@ export function useCanvasPresentation({
     closeFullscreen,
     stepFullscreen,
   );
-  const desiredBoards = useMemo(
+  const { desired, visible } = useMemo(
     () =>
       selectLiveBoards({
         boards: snapshot.boards,
@@ -126,6 +155,7 @@ export function useCanvasPresentation({
         },
         fullscreenBoard: activeFullscreen,
         playingBoard,
+        revealingBoard,
         recentBoards,
         slotBudget: liveSlotBudget,
       }),
@@ -137,26 +167,26 @@ export function useCanvasPresentation({
       settledViewport,
       activeFullscreen,
       playingBoard,
+      revealingBoard,
       recentBoards,
       liveSlotBudget,
     ],
   );
-  const { liveBoards, onBoardStatus } = useCanvasBoardMounts(
-    desiredBoards,
+  const { liveBoards, activeBoards, onBoardStatus } = useCanvasBoardMounts(
+    desired,
+    visible,
     paneVisible && tabSelected,
   );
+  const framedBoards = useMemo(() => {
+    const onPage = new Set(items.boards.map(([path]) => path));
+    return fullscreenBoardSequence(snapshot).filter(
+      (path) => onPage.has(path) || liveBoards.has(path),
+    );
+  }, [items.boards, liveBoards, snapshot]);
+  const frameOrder = useFrameOrder(framedBoards, liveBoards);
   const renderedBoards = useMemo(
-    () => [
-      ...items.boards,
-      ...[...liveBoards]
-        .filter(
-          (path) =>
-            Object.hasOwn(snapshot.boards, path) &&
-            !items.boards.some(([item]) => item === path),
-        )
-        .map((path) => [path, snapshot.boards[path]] as const),
-    ],
-    [items.boards, liveBoards, snapshot.boards],
+    () => frameOrder.map((path) => [path, snapshot.boards[path]] as const),
+    [frameOrder, snapshot.boards],
   );
   const fullscreenFrame =
     activeFullscreen === null
@@ -210,7 +240,9 @@ export function useCanvasPresentation({
     setSizing,
     setSurface,
     rememberBoard,
+    setRevealingBoard,
     liveBoards,
+    activeBoards,
     onBoardStatus,
     renderedBoards,
     shownViewport,

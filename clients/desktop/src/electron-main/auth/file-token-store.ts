@@ -37,14 +37,11 @@ import { bearerFingerprint } from "./bearer-fingerprint";
 import { runLegacyCredentialsMigration } from "./credentials-migration";
 import { describeLogError, log } from "../app/logger";
 
-/**
- * Main-process owner of the single machine-local credentials file
- * (`~/.traycer/cli/<env>/credentials`), the store half of the credentials-file
- * token-store tech plan (§3 + §4). It wraps the cross-process mutation store
- * (§2) — lock + WAL + typed outcomes — and injects the one-shot abortable
- * refresh, so every token *spend* runs inside the file lock, immediately
- * followed by its commit. The renderer reaches this through the token-store
- * IPC channels; the host reads the same file independently to pin its owner
+/*
+ * Main accesses the shared credentials file through cliCredentialsPath. The
+ * cross-process mutation store uses a lock, WAL and typed outcomes. A one-shot
+ * abortable refresh and its commit run under the lock. The renderer uses
+ * token-store IPC. The host reads the same file independently for its owner
  * gate.
  *
  * The path is ENV-scoped (never slot-scoped): all `make dev-desktop` slots and
@@ -54,9 +51,9 @@ import { describeLogError, log } from "../app/logger";
  * dev-slot env override), so a pair written by one dev slot stays refreshable
  * from every other slot instead of chasing the writer's (possibly dead) port.
  *
- * §4 owns the file watcher: directory watch + basename filter, debounced
- * revisioned `TokenStoreChange` fan-out (external writes AND self-writes).
- * Self-write echoes re-read the same session without spending credentials.
+ * A debounced directory watch filters by basename and emits revisioned
+ * `TokenStoreChange` events. Slow rereads cover missed events. Self-write
+ * echoes reread the session without spending credentials.
  */
 /**
  * The directory-watch factory `installWatcher` uses. Injected because the
@@ -97,9 +94,8 @@ const INIT_GATE_WAIT_MS = 2_000;
 // Collapse FS event bursts (rename + rename of .tmp, multi-process writers) to
 // one revisioned emit.
 const WATCHER_DEBOUNCE_MS = 50;
-// Reinstall backoff after a watcher error or a failed install. A dead watcher
-// leaves this slot permanently blind to sibling rotations (no reconcile, no
-// adoption), so it is retried forever rather than given up on.
+// Reinstall backoff after a watcher error or a failed install. Keep retrying
+// so prompt watch delivery recovers without waiting on the slow re-read.
 const WATCHER_REINSTALL_INITIAL_MS = 1_000;
 const WATCHER_REINSTALL_MAX_MS = 30_000;
 // A watcher that survived this long was healthy: its NEXT failure starts a
@@ -108,10 +104,13 @@ const WATCHER_REINSTALL_MAX_MS = 30_000;
 // install-ok/error-later FSEvents loop at the initial delay forever.)
 const WATCHER_STABILITY_MS = 30_000;
 
-// A watch event can be the last notice of a logout. Retry an unresolved
+// A watch event can be the only prompt notice of a logout. Retry an unresolved
 // read on backoff, including the catch-up after a watcher reinstall.
 const WATCH_READ_RETRY_INITIAL_MS = 1_000;
 const WATCH_READ_RETRY_MAX_MS = 30_000;
+// macOS FSEvents loses events at stream startup, during sibling-watcher stream
+// rebuilds, and under fseventsd load (see host-lifecycle.ts).
+const WATCH_RECONCILE_INTERVAL_MS = 15_000;
 // §6 migration: overall abort deadline threaded through the probes, lock waits,
 // and the in-lock refresh. Set above one healthy probe + one refresh timeout
 // (~10s each is the inner bound) so a slow-but-alive rotate finishes on its own
@@ -145,6 +144,7 @@ export class FileTokenStore {
   private nextObservation = 0;
   private latestObservation = 0;
   private fileIdentity: RemovedAccountCredentials | null = null;
+  private announced: RemovedAccountCredentials | null | undefined = undefined;
   // Another save can supersede the rollback pair while the original window
   // still has an outstanding cancellation for its own saved bearer. Keyed by
   // the bearer's fingerprint, so no superseded bearer is held.
@@ -165,10 +165,10 @@ export class FileTokenStore {
   private watchReadFailures = 0;
   private watchReadRetryTimer: NodeJS.Timeout | null = null;
   private watchReadRetryDelayMs: number = WATCH_READ_RETRY_INITIAL_MS;
-  // §6 single-flight: every window reads the same shared localStorage pair, so
-  // the first migration call drives it and all concurrent/later calls adopt the
-  // same result (retained for the process lifetime; a `retryable` outcome
-  // re-migrates on the NEXT launch, which is a fresh process).
+  private watchReconcilePending = false;
+  private readonly watchReconcileTimer: NodeJS.Timeout;
+  // Windows share the same legacy pair and concurrent migration. Keep
+  // terminal results, but allow another run after retryable or rejection.
   private migrationInFlight: Promise<CredentialsMigrationOutcome> | null = null;
   private readonly watchImpl: WatchImpl;
 
@@ -194,9 +194,8 @@ export class FileTokenStore {
       lockPollIntervalMs: LOCK_POLL_INTERVAL_MS,
       continuationRetryMs: CONTINUATION_RETRY_MS,
     });
-    // Kick the gate immediately; do not block the constructor / IPC install.
-    // The first `get()` (and every subsequent one — a settled promise is free)
-    // awaits completion so the initial auth check reflects recovered state.
+    // Start recovery without blocking IPC installation. `get()` awaits it
+    // so the initial auth check sees recovered state.
     this.recoveryGate = this.runRecoveryGate({
       credentialsPath,
       metaPath,
@@ -205,6 +204,9 @@ export class FileTokenStore {
     // Watcher is independent of the recovery gate: watching the dir tolerates a
     // missing file, and must never block startup.
     this.installWatcher();
+    this.watchReconcileTimer = setInterval(() => {
+      this.reconcileFromDisk();
+    }, WATCH_RECONCILE_INTERVAL_MS);
   }
 
   private async runRecoveryGate(paths: {
@@ -263,9 +265,9 @@ export class FileTokenStore {
    * drops when the file is deleted and recreated.
    *
    * Self-healing: an FSEvents stream error (or a failed install) schedules a
-   * backoff reinstall instead of leaving the store blind for the rest of the
-   * process lifetime, and a successful REinstall emits a catch-up change so
-   * anything written while the watch was down is reconciled immediately.
+   * backoff reinstall so prompt watch delivery recovers instead of relying on
+   * the slow re-read alone, and a successful REinstall emits a catch-up change
+   * so anything written while the watch was down is reconciled immediately.
    */
   private installWatcher(): void {
     if (this.disposed || this.watcher !== null) {
@@ -303,9 +305,7 @@ export class FileTokenStore {
         },
       );
       watcher.on("error", (err) => {
-        // Close + null the reference and schedule the reinstall. Without
-        // this, an FSEvents stream-reset leaves the store blind for the rest
-        // of the process lifetime (host-lifecycle pattern, now with recovery).
+        // Reinstall after FSEvents resets to avoid relying on slow rereads.
         if (this.watcher === watcher) {
           this.cancelWatcherStability();
           try {
@@ -463,6 +463,50 @@ export class FileTokenStore {
       this.scheduleWatchReadRetry();
       return;
     }
+    this.applyObservedCredentials(observation, revision);
+  }
+
+  private reconcileFromDisk(): void {
+    if (this.disposed || this.watchReadPending || this.watchReconcilePending)
+      return;
+    this.watchReconcilePending = true;
+    void this.enqueue(async () => {
+      try {
+        if (this.disposed || this.watchReadPending) return;
+        const revision = ++this.nextObservation;
+        let observation: CredentialsStoreObservation;
+        try {
+          observation = await this.store.observe(
+            this.fileIdentity?.token ?? null,
+          );
+        } catch {
+          return;
+        }
+        if (this.disposed || observation.kind === "unavailable") return;
+        if (observation.kind === "unresolved-absence") {
+          this.scheduleWatchReadRetry();
+          return;
+        }
+        const { file } = observation;
+        if (
+          this.announced !== undefined &&
+          file?.token === this.announced?.token &&
+          file?.user.id === this.announced?.accountId &&
+          this.fileIdentity?.token === this.announced?.token &&
+          this.fileIdentity?.accountId === this.announced?.accountId
+        )
+          return;
+        this.applyObservedCredentials(observation, revision);
+      } finally {
+        this.watchReconcilePending = false;
+      }
+    });
+  }
+
+  private applyObservedCredentials(
+    observation: CredentialsStoreObservation,
+    revision: number,
+  ): void {
     if (this.watchReadFailures > 0) {
       this.watchReadFailures = 0;
       log.info("[file-token-store] credentials readable after watch event");
@@ -487,6 +531,11 @@ export class FileTokenStore {
       }
     }
     if (superseded) return;
+    // Keep undefined after an I/O fault so a later lost-event absence still removes.
+    this.announced =
+      observation.kind === "unavailable"
+        ? undefined
+        : this.identityOf(observation.file);
     const file = observation.served;
     this.revision += 1;
     const change: TokenStoreChange = {
@@ -887,9 +936,10 @@ export class FileTokenStore {
   }
 
   /**
-   * Change subscription. The owned watcher (§4) fires revisioned
-   * `TokenStoreChange` events for external and self-writes; consumers re-read
-   * the store (disk is the truth). Reconcile never writes/spends.
+   * Change subscription. The owned watcher (§4) and slow re-read fire
+   * revisioned `TokenStoreChange` events for external and self-writes;
+   * consumers re-read the store (disk is the truth). Reconcile never
+   * writes/spends.
    */
   subscribe(listener: ChangeListener): () => void {
     this.listeners.add(listener);
@@ -970,6 +1020,7 @@ export class FileTokenStore {
       clearTimeout(this.watchReadRetryTimer);
       this.watchReadRetryTimer = null;
     }
+    clearInterval(this.watchReconcileTimer);
     if (this.watcher !== null) {
       this.watcher.close();
       this.watcher = null;

@@ -14,7 +14,6 @@ import {
   useHostQuery,
   useHostQueryEntryHash,
 } from "@/hooks/host/use-host-query";
-import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import {
   artifactVersionPaging,
   artifactVersionsAvailability,
@@ -35,7 +34,6 @@ export interface FileArtifactVersionState extends ArtifactVersionState<
 export function useEpicFileArtifactVersion(props: {
   readonly epicId: string;
   readonly node: EpicArtifactRef;
-  /** Whether the artifact is a file, whose history is listed. */
   readonly file: boolean;
   /** The object the file holds now, `null` where none is known. */
   readonly live: EpicIndexLocalObjectRef | null;
@@ -45,10 +43,7 @@ export function useEpicFileArtifactVersion(props: {
   const viewTabId = useEpicViewTabId();
   const availability = artifactVersionsAvailability({
     supported: useHostSupportsMethod(hostId, "epic.listFileArtifactVersions"),
-    computerNeeded: useComputerNeededFor(
-      hostId,
-      "epic.listFileArtifactVersions",
-    ),
+    hostId,
   });
   const [before, setBefore] = useState<string | undefined>(undefined);
   const { live } = props;
@@ -57,7 +52,10 @@ export function useEpicFileArtifactVersion(props: {
     artifactId: props.node.id,
     limit: 20,
   };
-  const cacheKeyIdentity = [live?.sha256 ?? null];
+  // A file is on show here before the server has accepted it, and until then
+  // the list still names the version before it as the current one. The status
+  // changes on acceptance, so the list is asked again.
+  const cacheKeyIdentity = [live?.sha256 ?? null, live?.status ?? null];
   const firstPageHash = useHostQueryEntryHash({
     client,
     method: "epic.listFileArtifactVersions",

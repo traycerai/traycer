@@ -48,6 +48,8 @@ import { useViewerLock } from "./viewer-lock";
 /** Where a switch and a bin stand: last in the skill's row, or over the skill when it is open. */
 type SwitchAndBinPlace = "row" | "opened";
 
+type BeforeDelete = ((ask: () => void) => void) | null;
+
 /** A skill's switch and its bin, which a followed one has off: its repository keeps it. */
 export function SkillSwitchAndBin(props: {
   readonly place: SwitchAndBinPlace;
@@ -56,6 +58,7 @@ export function SkillSwitchAndBin(props: {
   /** Whose list the page has open; null in the whole one. */
   readonly bot: BotPlace | null;
   readonly skill: SkillWithCopy;
+  readonly beforeDelete: BeforeDelete;
   /** Once it is deleted, or its deletion is sent to an admin. */
   readonly onDeleted: () => void;
 }): ReactNode {
@@ -70,6 +73,7 @@ export function SkillSwitchAndBin(props: {
             environment={environment}
             bot={props.bot}
             skill={skill}
+            beforeDelete={props.beforeDelete}
             onDeleted={props.onDeleted}
           />
         ) : (
@@ -172,7 +176,6 @@ function TurnSwitch(props: {
 }): ReactNode {
   const { name, on, locked, busy, question, onTurn } = props;
   const [asks, setAsks] = useState(false);
-  // Whoever may not turn it any more is not asked about it either.
   if (asks && (locked !== null || question === null)) setAsks(false);
   const turn = (next: boolean) =>
     onTurn(next, { onSettled: () => setAsks(false) });
@@ -286,6 +289,7 @@ function SkillBin(props: {
   /** Whose list it is deleted from; null for the whole one. */
   readonly bot: BotPlace | null;
   readonly skill: SkillWithCopy;
+  readonly beforeDelete: BeforeDelete;
   readonly onDeleted: () => void;
 }): ReactNode {
   const { environment, skill } = props;
@@ -332,7 +336,9 @@ function SkillBin(props: {
           onClick={(event) => {
             if (reason !== null || writing) return;
             page.current = event.currentTarget.closest("[data-slot=tabs]");
-            setAsked({ base: changeable.base });
+            const ask = () => setAsked({ base: changeable.base });
+            if (props.beforeDelete === null) ask();
+            else props.beforeDelete(ask);
           }}
         >
           <Trash2 aria-hidden />

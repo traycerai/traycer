@@ -1,5 +1,15 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  accessSync,
+  realpathSync,
+  constants,
+  mkdtempSync,
+  rmSync,
+  statfsSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
+import { RUN_ROOT_KEY } from "./run-root-key";
+import { checkScratchBase } from "./check-scratch-base";
 import path from "node:path";
 import process from "node:process";
 import type { Plugin } from "vitest/config";
@@ -91,18 +101,63 @@ function trackRun(vitest: Vitest, state: RunTempState): RunTemp {
   return run;
 }
 
-export function vitestRunTemp(): Plugin {
+const MEMORY_DISK = "/dev/shm";
+/** Containers often get 64 MB, which a whole run can fill. */
+const MEMORY_DISK_FREE_BYTES = 1_000_000_000;
+
+/**
+ * Linux's disk in memory, when it has the room and runs programs. Tests that
+ * write files through to the disk many times then cannot time out on a machine
+ * whose disk stalls.
+ */
+export function memoryTempRoot(): string {
+  if (process.platform !== "linux") return tmpdir();
+  checkScratchBase(tmpdir());
+  try {
+    const { bavail, bsize } = statfsSync(MEMORY_DISK);
+    if (bavail * bsize < MEMORY_DISK_FREE_BYTES) return tmpdir();
+    return runsPrograms(MEMORY_DISK) ? MEMORY_DISK : tmpdir();
+  } catch {
+    return tmpdir();
+  }
+}
+
+/** Tests run scripts they write, which a `noexec` mount refuses. */
+function runsPrograms(root: string): boolean {
+  checkScratchBase(root);
+  const directory = mkdtempSync(path.join(root, "vt-exec-"));
+  try {
+    const program = path.join(directory, "program");
+    writeFileSync(program, "", { mode: 0o700 });
+    accessSync(program, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** Gives a run its own temp directory in `root` and removes it afterwards. */
+export function vitestRunTemp(root: string = tmpdir()): Plugin {
   return {
     name: "traycer:vitest-run-temp",
     configureVitest({ project, vitest }) {
+      for (const base of new Set([
+        tmpdir(),
+        path.dirname(project.tmpDir),
+        root,
+      ]))
+        checkScratchBase(base);
       const state = tempState(vitest);
       const run = state.current ?? trackRun(vitest, state);
       if (run.projects.has(project)) return;
       run.projects.add(project);
       run.directories.add(path.resolve(project.tmpDir));
 
-      const directory = mkdtempSync(path.resolve(tmpdir(), "vt-"));
+      const directory = mkdtempSync(path.resolve(root, "vt-"));
       run.directories.add(directory);
+      project.provide(RUN_ROOT_KEY, realpathSync.native(directory));
       const tempVariables = ["TMPDIR", "TMP", "TEMP"];
       // Vitest uppercases Windows keys after merging the inherited and project
       // environments. Override all spellings before that merge so a

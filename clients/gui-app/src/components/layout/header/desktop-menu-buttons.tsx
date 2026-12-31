@@ -180,12 +180,10 @@ export function DesktopMenuButtons(props: {
                 onInteractOutside={(event) => {
                   // Moving between triggers belongs to the same session. An
                   // outside interaction owns its focus; don't pull it back on close.
-                  if (
-                    !(
-                      event.target instanceof Element &&
-                      event.target.closest('[role="menubar"]')
-                    )
-                  )
+                  if (!(
+                    event.target instanceof Element &&
+                    event.target.closest('[role="menubar"]')
+                  ))
                     restoreOnClose.current = false;
                 }}
                 onCloseAutoFocus={(event) => {

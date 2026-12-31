@@ -1296,7 +1296,7 @@ describe("a folded section in the task column", () => {
     );
   });
 
-  it("keeps only the Bots chevron, title and filter button pressable while folded", () => {
+  it("keeps the Bots menu beside its title and filter while folded", () => {
     renderBotsSharingStack();
     fireEvent.click(screen.getByRole("button", { name: "Collapse Bots" }));
     const section = screen.getByTestId("epic-left-panel-section-bots");
@@ -1307,10 +1307,22 @@ describe("a folded section in the task column", () => {
       within(section).getByRole("button", { name: "Bots 1" }),
     ).toBeTruthy();
     expect(within(section).getByTestId("task-panel-bots-filter")).toBeTruthy();
+    expect(within(section).getByTestId("task-panel-bots-more")).toBeTruthy();
     expect(
       within(section).queryByRole("button", { name: "Add a bot" }),
     ).toBeNull();
-    expect(within(section).getAllByRole("button")).toHaveLength(3);
+    expect(within(section).getAllByRole("button")).toHaveLength(4);
+  });
+
+  it("opens the header menu with both views and no Collapse all while workers are hidden", async () => {
+    renderBotsSharingStack();
+    await userEvent.setup().click(screen.getByTestId("task-panel-bots-more"));
+
+    expect(
+      screen.getByRole("menuitem", { name: "Workers in 3D" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Office" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Collapse all" })).toBeNull();
   });
 });
 

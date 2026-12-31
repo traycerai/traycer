@@ -72,14 +72,6 @@ describe("ClockSkewBanner", () => {
     const banner = getBanner();
     expect(banner.tagName).toBe("OUTPUT");
     expect(banner.textContent).toContain("~7h ahead");
-  });
-
-  it("names magnitude and direction while the clock is wrong", () => {
-    render(<ClockSkewBanner />);
-    // Local clock 7h AHEAD, so the server reads earlier than we do.
-    recordOffset(-SEVEN_HOURS_MS);
-    const banner = getBanner();
-    expect(banner.textContent).toContain("~7h ahead");
     expect(banner.textContent).toContain("Traycer can't connect");
   });
 

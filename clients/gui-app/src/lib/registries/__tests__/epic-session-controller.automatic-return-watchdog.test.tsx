@@ -1,4 +1,3 @@
-/** Automatic pool return retries when its target stops making progress. */
 import { describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 import {

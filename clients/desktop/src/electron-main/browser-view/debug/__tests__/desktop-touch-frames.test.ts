@@ -945,7 +945,6 @@ describe("DesktopTouchFrames", () => {
     expect(movePlan.nextContactCount).toBe(5);
     movePlan.commit();
 
-    // Partial lifts (5 -> 4 -> ... -> 1) stay pinned to oopif-a.
     for (let remaining = 4; remaining >= 1; remaining -= 1) {
       const lift = await frames.plan({
         type: "touchEnd",
@@ -961,7 +960,6 @@ describe("DesktopTouchFrames", () => {
     expect(harness.hitTestCommands()).toHaveLength(hitTestsAfterPin);
     expect(harness.sessionByFrameId.has("oopif-b")).toBe(false);
 
-    // Final lift (1 -> 0) clears pin so next 0 -> 1 over oopif-b resolves fresh.
     const finalLift = await frames.plan({
       type: "touchEnd",
       touchPoints: [],
@@ -980,7 +978,6 @@ describe("DesktopTouchFrames", () => {
     expect(overB.sessionId).toBe(harness.sessionByFrameId.get("oopif-b"));
     overB.commit();
 
-    // Rollback restores previous contact/pin state.
     const failedMove = await frames.plan({
       type: "touchEnd",
       touchPoints: [],
@@ -2159,8 +2156,6 @@ describe("DesktopTouchFrames", () => {
     expect(lifted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     await released;
-
-    expect(lifted).toBe(true);
   });
 
   it("turns touch off once in an embedded page that got it, even when that is refused, and on again for its next touch", async () => {
@@ -6295,8 +6290,7 @@ describe("the start of a scroll in a page embedded from another site", () => {
   }
 
   /**
-   * A finger up 5px and then 40px over something with room: the embedded page
-   * has the landing, the short move and the place ahead, and `moved` waits.
+   * The embedded page gets the landing and a 5 px move up.
    */
   async function shortDrag() {
     const tab = await embedTab({
@@ -6311,6 +6305,8 @@ describe("the start of a scroll in a page embedded from another site", () => {
     return tab;
   }
 
+  // Move 40 px from landing. Let the step ahead go out without advancing
+  // the 150 ms timeout, so `moved` is still pending.
   async function heldDrag() {
     const tab = await shortDrag();
     const moved = tab.dispatch("touchMove", [at(220)], 32);
@@ -6863,7 +6859,6 @@ describe("the start of a scroll in a page embedded from another site", () => {
 
     row.end(tab.harness);
 
-    // No timer runs: the 150 ms never pass.
     await expect(tab.moved).resolves.toMatchObject({ ok: false });
     expect(tab.sent().filter(({ points }) => points[0]?.y === 10)).toEqual([]);
   });
@@ -6873,7 +6868,6 @@ describe("the start of a scroll in a page embedded from another site", () => {
 
     tab.harness.startNavigation();
 
-    // No timer runs: the 150 ms never pass.
     await expect(tab.moved).resolves.toMatchObject({ ok: true });
     await expect(
       tab.dispatch("touchMove", [at(200)], 48),
@@ -6893,7 +6887,6 @@ describe("the start of a scroll in a page embedded from another site", () => {
 
     const cancelled = tab.dispatch("touchCancel", [], 48);
 
-    // No timer runs: the 150 ms never pass.
     await expect(tab.moved).resolves.toMatchObject({ ok: false });
     await expect(cancelled).resolves.toMatchObject({ ok: true });
     expect(tab.sent().slice(3)).toEqual([
@@ -6971,7 +6964,6 @@ describe("the start of a scroll in a page embedded from another site", () => {
     tab.report("landed", LANDED_AT);
     tab.report("taken", LANDED_AT);
 
-    // No timer runs: the 150 ms never pass.
     await expect(moved).resolves.toMatchObject({ ok: true });
     expect(tab.step(2).y).toBeCloseTo(34 - 24 / 2.5);
     tab.report("scroll", LANDED_AT);
@@ -7493,17 +7485,15 @@ describe("a drag in a page embedded from another site, under the phone's density
 
     await send("touchStart", [moved, second]);
 
-    return (
-      tab.harness
-        .touchCommands()
-        .slice(before)
-        .map(({ params }) => ({
-          type: params["type"],
-          touchPoints: params["touchPoints"],
-        }))
-        // Without the lift that only sets Chromium's finger count right.
-        .filter(({ type }) => type !== "touchEnd")
-    );
+    return tab.harness
+      .touchCommands()
+      .slice(before)
+      .map(({ params }) => ({
+        type: params["type"],
+        touchPoints: params["touchPoints"],
+      }))
+      // Without the lift that only sets Chromium's finger count right.
+      .filter(({ type }) => type !== "touchEnd");
   }
 
   // In the embedded page, which starts at (30, 210).

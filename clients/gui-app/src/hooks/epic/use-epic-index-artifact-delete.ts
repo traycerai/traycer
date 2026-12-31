@@ -24,10 +24,7 @@ import { isEditableRole } from "@/lib/epic-permissions";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import {
-  currentIndexPinAnswer,
-  indexPinOf,
-} from "@/stores/epics/artifact-index/artifact-index-store";
+import { indexArtifactRestoredAfter } from "@/stores/epics/artifact-index/artifact-index-record-evidence";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { useEpicSessionHostClient } from "./use-epic-session-host-client";
 
@@ -141,14 +138,25 @@ export function useEpicIndexArtifactDelete(
     ): Promise<IndexArtifactDeleteResult> => {
       if (!current()) return { outcome: "unknown" };
       try {
-        const { deleted } = await mutation.mutateAsync({
+        const key = crypto.randomUUID();
+        const { deleted, committedSeq } = await mutation.mutateAsync({
           epicId: session.epicId,
           artifactId,
           requester: deleteRequester,
-          key: crypto.randomUUID(),
+          key,
           signal,
           press,
         });
+        if (deleted && committedSeq !== null && acceptsReceipt()) {
+          handle.store
+            .getState()
+            .noteArtifactWriteReceipt(
+              key,
+              { kind: "delete-artifact", artifactId },
+              before.authorityEpoch,
+              committedSeq,
+            );
+        }
         if (!current()) {
           return {
             outcome: deleted && acceptsReceipt() ? "deleted" : "unknown",
@@ -173,20 +181,12 @@ export function useEpicIndexArtifactDelete(
       hostId,
       send,
       current,
-      restoredAfterPress: (artifactId: string) => {
-        const state = session.store.getState();
-        const pin = indexPinOf(state, artifactId);
-        if (currentIndexPinAnswer(state, pin)?.state !== "live") return false;
-        const deletedAt = pin?.lastDeletedAt;
-        const previouslyDeletedAt = indexPinOf(
+      restoredAfterPress: (artifactId: string) =>
+        indexArtifactRestoredAfter(
+          session.store.getState(),
           before,
           artifactId,
-        )?.lastDeletedAt;
-        return (
-          deletedAt !== undefined &&
-          (previouslyDeletedAt === undefined || deletedAt > previouslyDeletedAt)
-        );
-      },
+        ),
       watchInvalidation: (invalidate: () => void) => {
         const check = () => {
           if (!current()) invalidate();

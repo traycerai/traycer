@@ -161,11 +161,9 @@ export type SandboxSecretSwapSite = (typeof SANDBOX_SECRET_SWAP_SITES)[number];
 // ---------------------------------------------------------------------------
 
 /**
- * THE PROTOCOL FAMILIES NOT BROKERED IN V1 (user decisions
- * 2026-10-12 for RDP and 2026-10-13 for the message brokers, mail, Oracle and
- * Cassandra). The broker's intake refuses a secret on any of these protocols,
- * in either mode, with `protocol_not_brokered` and the row's line, and every
- * add form greys them with the same line.
+ * Intake refuses these protocols with `protocol_not_brokered` and the
+ * row's explanation. The GUI disables a kind when none of its protocols
+ * are brokered.
  *
  * `oracle` and `cassandra` are protocols of the `database` kind that are not
  * database engines: the kind stays live, these two protocols inside it are

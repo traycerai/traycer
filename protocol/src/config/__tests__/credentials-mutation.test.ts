@@ -24,6 +24,7 @@ import {
   credentialsMutationFixture,
   CREDS,
   canForceCommitFailure,
+  PRODUCTION_LOCK_WAIT_MS,
   singleUseRefreshServer,
   refreshStub,
   rotateOk,
@@ -65,9 +66,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-// The lock wait the desktop and CLI stores pass in production.
-const PRODUCTION_LOCK_WAIT_MS = 12_000;
-
 // The continuation retry interval the desktop and CLI stores pass in production.
 const PRODUCTION_CONTINUATION_RETRY_MS = 1_000;
 
@@ -81,14 +79,7 @@ describe("credentials mutation store", () => {
   const stores: CredentialsMutationStore[] = [];
 
   function makeStore(refresh: RefreshFn): ObservableCredentialsMutationStore {
-    return makeStoreWaiting(refresh, 500);
-  }
-
-  function makeStoreWaiting(
-    refresh: RefreshFn,
-    lockWaitMs: number,
-  ): ObservableCredentialsMutationStore {
-    return makeStoreTimed(refresh, lockWaitMs, 15);
+    return makeStoreTimed(refresh, PRODUCTION_LOCK_WAIT_MS, 15);
   }
 
   const timerSpies: { mockRestore: () => void }[] = [];
@@ -183,7 +174,6 @@ describe("credentials mutation store", () => {
       const refresh = refreshStub(rotateOk);
       const store = makeStore(refresh.fn);
       await seedSignedIn(store);
-      // Simulate a sibling having rotated the file out from under us.
       await writeCredentialsFile(
         credentialsPath,
         { ...CREDS, token: "sibling-tok" },
@@ -270,8 +260,9 @@ describe("credentials mutation store", () => {
 
     it("reports lock-busy without spending when a live holder keeps the lock", async () => {
       const refresh = refreshStub(rotateOk);
-      const store = makeStore(refresh.fn);
-      await seedSignedIn(store);
+      await seedSignedIn(makeStore(refresh.fn));
+      // The lock is never let go here, so a short wait only ends the case sooner.
+      const store = makeStoreTimed(refresh.fn, 500, 15);
       writeFileSync(
         lockPath,
         JSON.stringify({ pid: process.pid, acquisitionNonce: "held" }),
@@ -307,8 +298,8 @@ describe("credentials mutation store", () => {
         await spendGate;
         return rotateOk(token);
       };
-      const a = makeStoreWaiting(heldRefresh, PRODUCTION_LOCK_WAIT_MS);
-      const b = makeStoreWaiting(heldRefresh, PRODUCTION_LOCK_WAIT_MS);
+      const a = makeStore(heldRefresh);
+      const b = makeStore(heldRefresh);
       await seedSignedIn(a);
       const rotateArgs = {
         expectedUserId: CREDS.user.id,
@@ -363,7 +354,6 @@ describe("credentials mutation store", () => {
         qPath,
         JSON.stringify({ tokenDigests: [digestOf(CREDS.token)] }),
       );
-      // The pair is durable on disk, but no reader is served it.
       expect(await readCredentialsFile(credentialsPath)).toEqual(CREDS);
       expect(await store.read()).toBeNull();
 
@@ -387,7 +377,7 @@ describe("credentials mutation store", () => {
         const held = holdContinuationRetries(PRODUCTION_CONTINUATION_RETRY_MS);
         const store = makeStoreTimed(
           refreshStub(rotateOk).fn,
-          500,
+          PRODUCTION_LOCK_WAIT_MS,
           PRODUCTION_CONTINUATION_RETRY_MS,
         );
         await seedSignedIn(store);
@@ -402,11 +392,9 @@ describe("credentials mutation store", () => {
         const failed = await store.signOutIfToken(CREDS.token, null);
         expect(failed.outcome).toBe("commit-failed");
         expect(held.heldCount()).toBe(1);
-        // Still durable, still suppressed, drain still failing.
         expect(await readCredentialsFile(credentialsPath)).toEqual(CREDS);
         expect(await store.read()).toBeNull();
         expect(await store.drainQuarantine(null)).toBe(false);
-        // Heal: the drain deletes the pair; nothing was ever served it.
         chmodSync(workDir, 0o700);
         expect(await store.drainQuarantine(null)).toBe(true);
         expect(await readCredentialsFile(credentialsPath)).toBeNull();
@@ -422,7 +410,6 @@ describe("credentials mutation store", () => {
         qPath,
         JSON.stringify({ tokenDigests: [digestOf("long-gone-token")] }),
       );
-      // The durable pair is NOT quarantined: reads serve it untouched.
       expect((await store.read())?.token).toBe(CREDS.token);
       expect(await store.drainQuarantine(null)).toBe(true);
       expect(existsSync(qPath)).toBe(false);
@@ -458,7 +445,6 @@ describe("credentials mutation store", () => {
       });
       expect(mismatch.outcome).toBe("deleted");
       expect(mismatch.credentials).toBeNull();
-      // The refresh transport was never invoked for either case.
       expect(refresh.calls()).toBe(0);
       // The pair is still durable — the DRAIN heals it, never a rotate.
       expect(await readCredentialsFile(credentialsPath)).toEqual(CREDS);
@@ -487,7 +473,6 @@ describe("credentials mutation store", () => {
       const qPath = quarantinePath(credentialsPath);
       const deleted = await store.signOutIfToken(CREDS.token, null);
       expect(deleted.outcome).toBe("deleted");
-      // Landed cleanly: no quarantine residue.
       expect(existsSync(qPath)).toBe(false);
     });
   });
@@ -644,7 +629,6 @@ describe("credentials mutation store", () => {
         expect(result.outcome).toBe("commit-failed");
         expect(result.credentials?.token).toBe("tok-0::r");
         expect(store.hasPendingContinuation()).toBe(true);
-        // Disk still holds the spent base, but read() overlays the minted pair.
         expect((await readCredentialsFile(credentialsPath))?.token).toBe(
           "tok-0",
         );

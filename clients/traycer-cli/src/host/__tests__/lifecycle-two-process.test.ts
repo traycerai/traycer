@@ -151,8 +151,6 @@ async function buildRig(input: {
       return () => undefined;
     },
     watchHostHome: () => null,
-    // Red - `LifecycleObserverRuntime` has no `processExists` seam yet,
-    // so this is simply ignored by production code today.
     processExists: () => "gone",
   };
   let ended = false;
@@ -501,7 +499,11 @@ async function startSupervisorWorker(
   `;
   const child = spawn("bun", ["-e", source], {
     cwd: process.cwd(),
-    env: { ...process.env, HOME: home, USERPROFILE: home },
+    env: {
+      ...process.env,
+      HOME: home, // home-use HOME child host lifecycle subprocess
+      USERPROFILE: home, // home-use USERPROFILE child host lifecycle subprocess
+    },
     stdio: ["pipe", "pipe", "inherit"],
   });
   const lines = readWorkerReplies(child.stdout);

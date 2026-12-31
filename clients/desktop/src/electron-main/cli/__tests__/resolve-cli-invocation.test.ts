@@ -208,7 +208,6 @@ describe("resolveTraycerCliInvocation (shipped / non-dev) - CLI discovery model"
 
   it("throws a packaging-error when no manifest, PATH CLI, or bundled CLI is reachable", async () => {
     process.env.PATH = "";
-    // No manifest, no PATH, no bundled.
     const { resolveTraycerCliInvocation } = await import("../traycer-cli");
     await expect(resolveTraycerCliInvocation()).rejects.toThrow(/no CLI found/);
   });

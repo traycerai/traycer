@@ -45,7 +45,6 @@ interface ScrollWrite {
 }
 
 interface Saved {
-  readonly mode: string;
   readonly anchorMessageId: string | null;
   readonly offset: number;
 }
@@ -83,7 +82,6 @@ const savedOf = (page: Page): Promise<Saved | null> =>
     return saved === null
       ? null
       : {
-          mode: saved.mode,
           anchorMessageId: saved.anchorMessageId,
           offset: saved.offset,
         };

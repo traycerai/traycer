@@ -203,6 +203,62 @@ afterEach(() => {
 });
 
 describe("AssistantMarkdownImage source classification matrix", () => {
+  it("renders the saved reply picture alongside an HTTPS image", () => {
+    const src = "file:///workspace/plot%20here.png";
+    blobSrcState.value = {
+      status: "ready",
+      src: "blob:http://localhost/plot",
+      mediaType: "image/png",
+    };
+    const context = {
+      ...BASE_CONTEXT,
+      resolutions: [
+        resolution(
+          resolvedEntry(src, { canonicalSource: "/workspace/plot here.png" }),
+          "reply",
+        ),
+      ],
+    };
+    renderImage({ src, alt: "plot", context });
+    expect(screen.getByRole("img", { name: "plot" }).getAttribute("src")).toBe(
+      "blob:http://localhost/plot",
+    );
+    const remote = "https://example.org/chart.png";
+    renderImage({ src: remote, alt: "remote", context });
+    expect(
+      screen.getByRole("img", { name: "remote" }).getAttribute("src"),
+    ).toBe(remote);
+  });
+
+  it("keeps an encoded percent distinct from a space in a reply filename", () => {
+    const first = "file:///tmp/p%20x.png";
+    const second = "file:///tmp/p%2520x.png";
+    const context = {
+      ...BASE_CONTEXT,
+      resolutions: [
+        resolution(
+          nonResolvedEntry(first, "not-found", {
+            canonicalSource: "/tmp/p x.png",
+          }),
+          "reply",
+        ),
+        resolution(
+          resolvedEntry(second, { canonicalSource: "/tmp/p%20x.png" }),
+          "reply",
+        ),
+      ],
+    };
+    blobSrcState.value = {
+      status: "ready",
+      src: "blob:http://localhost/literal-percent",
+      mediaType: "image/png",
+    };
+    renderImage({ src: second, alt: "literal percent", context });
+    expect(
+      screen.getByRole("img", { name: "literal percent" }).getAttribute("src"),
+    ).toBe("blob:http://localhost/literal-percent");
+  });
+
   it("renders https sources as a loadable image with a loading skeleton", () => {
     renderImage({
       src: "https://cdn.example.com/shot.png",
@@ -476,11 +532,7 @@ describe("AssistantMarkdownImage source classification matrix", () => {
     });
 
     expect(screen.queryByText("Loading image…")).toBeNull();
-    expect(
-      screen.getByRole("status", {
-        name: "missing image: Image unavailable",
-      }),
-    ).toBeTruthy();
+    screen.getByRole("status", { name: "missing image: Image unavailable" });
   });
 
   it("renders terminal failure text for legacy consent-required sources", () => {
@@ -533,12 +585,10 @@ describe("AssistantMarkdownImage source classification matrix", () => {
     });
 
     const chip = document.querySelector("[data-assistant-image-failure]");
-    expect(chip).not.toBeNull();
     expect(chip?.textContent).toBe(reason);
     expect(chip?.className).toContain("text-muted-foreground");
     expect(chip?.className).not.toContain("destructive");
     expect(chip?.querySelector("svg")).toBeNull();
-    expect(chip?.textContent).not.toContain("blocked by policy");
     expect(screen.queryByRole("img")).toBeNull();
     expect(document.querySelector("[data-assistant-image-consent]")).toBeNull();
   });
@@ -575,7 +625,6 @@ describe("AssistantMarkdownImage source classification matrix", () => {
     });
 
     const chip = document.querySelector("[data-assistant-image-deduplicated]");
-    expect(chip).not.toBeNull();
     expect(chip?.textContent).toContain("diagram");
     expect(screen.queryByRole("img")).toBeNull();
   });
@@ -758,6 +807,66 @@ describe("AssistantMarkdownImage source classification matrix", () => {
     expect(firstFocus).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])(
+    "keeps an image click in the second copy of a chat (card mounted there: %s)",
+    (mounted) => {
+      const src = "/workspace/chart.png";
+      const context = {
+        ...BASE_CONTEXT,
+        deduplicatedTargetsBySource: targetsBySource([
+          [src, dedupTarget("img", "before-steer")],
+        ]),
+      };
+      const first = vi.fn<ScrollToChatBlock>();
+      const second = vi.fn<ScrollToChatBlock>();
+      const tile = (
+        name: string,
+        jump: ScrollToChatBlock,
+        showCard: boolean,
+      ) => (
+        <ChatScrollToBlockContext.Provider value={jump}>
+          <div data-chat-transcript="">
+            {showCard ? (
+              <div data-message-id="before-steer">
+                <section
+                  data-image-generation-card="img"
+                  aria-label={name}
+                  tabIndex={-1}
+                />
+              </div>
+            ) : null}
+            <div data-message-id="after-steer">
+              <AssistantMarkdownImageNode src={src} alt={name} />
+            </div>
+          </div>
+        </ChatScrollToBlockContext.Provider>
+      );
+      render(
+        <QueryClientProvider client={createQueryClient()}>
+          <AssistantMarkdownImageProvider context={context}>
+            {tile("first", first, true)}
+            {tile("second", second, mounted)}
+          </AssistantMarkdownImageProvider>
+        </QueryClientProvider>,
+      );
+      const other = screen.getByRole("region", { name: "first" });
+      const scrollOther = vi.spyOn(other, "scrollIntoView");
+      const own = screen.queryByRole("region", { name: "second" });
+      const scrollOwn = own && vi.spyOn(own, "scrollIntoView");
+      fireEvent.click(screen.getByRole("button", { name: "second" }));
+      expect(scrollOther).not.toHaveBeenCalled();
+      expect(document.activeElement).not.toBe(other);
+      expect(first).not.toHaveBeenCalled();
+      if (mounted) {
+        expect(scrollOwn).toHaveBeenCalledOnce();
+        expect(document.activeElement).toBe(own);
+        expect(second).not.toHaveBeenCalled();
+      } else {
+        expect(second).toHaveBeenCalledExactlyOnceWith("img", "tool");
+      }
+    },
+  );
+
   it("navigates the unmounted split-row timeline target via scrollToBlock", () => {
     const scrollToBlock = vi.fn<ScrollToChatBlock>();
     const client = createQueryClient();
@@ -812,7 +921,6 @@ describe("AssistantMarkdownImage source classification matrix", () => {
     });
 
     const chip = document.querySelector("[data-assistant-image-failure]");
-    expect(chip).not.toBeNull();
     expect(chip?.textContent).toBe("This image is too large to show here.");
     expect(screen.queryByRole("img")).toBeNull();
   });
@@ -879,7 +987,6 @@ describe("AssistantMarkdownImage source classification matrix", () => {
     });
 
     const chip = document.querySelector("[data-assistant-image-failure]");
-    expect(chip).not.toBeNull();
     expect(chip?.textContent).toBe("Couldn't display this image.");
     expect(chip?.className).not.toContain("destructive");
   });

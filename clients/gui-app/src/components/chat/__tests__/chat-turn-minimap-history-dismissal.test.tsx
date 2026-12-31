@@ -111,6 +111,7 @@ function renderMinimap() {
   render(
     <RouterContextProvider router={router}>
       <ChatTurnMinimap
+        picture={null}
         shown
         bottomInset={0}
         inViewRefreshRef={{ current: () => undefined }}
@@ -124,7 +125,7 @@ function renderMinimap() {
           rendered: makeTranscript(12),
         })}
         transcriptWindow={null}
-        senderFirst={false}
+        teammateChat={false}
         onRailDrawsChange={() => undefined}
         onSelect={vi.fn<(messageId: string) => void>()}
         side="right"

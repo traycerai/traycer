@@ -13,6 +13,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   readonly board: CanvasBoard | null;
   readonly note: CanvasNote | null;
   readonly live: boolean;
+  readonly readMode?: "visible" | "preload" | "paused";
   readonly play: boolean;
 }
 export type CanvasFlowNode = Node<CanvasNodeData>;
@@ -60,7 +61,6 @@ export interface CanvasNodeActions {
   /** Writes a measured height for a board whose layout entry has none yet. */
   readonly fitBoardHeight: (path: string, height: number) => void;
   readonly fullscreen: (path: string) => void;
-  /** Where a retyped text of a board becomes a step to undo. */
   readonly textHistory: Pick<
     CanvasLayoutStorePort,
     "recordText" | "settleText"

@@ -17,15 +17,29 @@ import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 
 /** Every save addresses the row revision the editor read, including creates. */
 export function useConfigurationItemMutations() {
-  return useItemMutations("Couldn't save these settings.");
+  return useScopedConfigurationItemMutations(
+    environmentMutationKeys.configurationItemsPut(),
+  );
 }
 
-/** The same writes, for a page that says itself how a save went: no toast. */
+export function useScopedConfigurationItemMutations(
+  putKey: readonly unknown[],
+) {
+  return useItemMutations("Couldn't save these settings.", putKey);
+}
+
+/** The page reports put errors itself. Deletes still show an error toast. */
 export function useConfigurationItemWrites() {
-  return useItemMutations(null);
+  return useItemMutations(
+    null,
+    environmentMutationKeys.configurationItemsPut(),
+  );
 }
 
-function useItemMutations(putErrorMessage: string | null) {
+function useItemMutations(
+  putErrorMessage: string | null,
+  putKey: readonly unknown[],
+) {
   const queries = useQueryClient();
   // Every page projection of this configuration, on every scope that read it,
   // and no other configuration. A conflict rereads the current value just as a
@@ -55,7 +69,7 @@ function useItemMutations(putErrorMessage: string | null) {
   };
   const put = useEnvironmentCloudMutation({
     method: "environment.configuration.items.put",
-    mutationKey: environmentMutationKeys.configurationItemsPut(),
+    mutationKey: putKey,
     errorMessage: putErrorMessage,
     invalidateMethods: [],
     onSuccess: (result, request) => {

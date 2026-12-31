@@ -1,24 +1,11 @@
-/**
- * Path presentation helpers for folder listings.
- *
- * The identity of a folder row is its LEAF; the prefix is noise that repeats
- * on every row. These helpers turn a set of absolute host paths into the two
- * things a list needs: one shared base to state once, and a short remainder
- * per row.
- */
-
 /** The separator a path already uses (a POSIX absolute path always wins). */
 export function separatorOf(path: string): string {
   if (path.startsWith("/")) return "/";
   return path.includes("\\") ? "\\" : "/";
 }
 
-/**
- * Paths here are HOST-native, not client-native: a Windows host writes
- * `C:\Users\alice` and a POSIX host writes `/Users/alice`, so both
- * separators are accepted everywhere and a path is echoed back in the one it
- * already uses. Nothing has to be CONVERTED - Windows accepts `/` too.
- */
+// Preserve the host's path convention regardless of client platform.
+// Windows also accepts forward slashes.
 const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:[\\/]/;
 
 /**
@@ -38,12 +25,7 @@ export function isAbsolutePath(path: string): boolean {
   );
 }
 
-/**
- * `\` counts as a separator only once the path is known to be Windows-native.
- * On a POSIX host a backslash is an ordinary filename character, so a folder
- * genuinely named `foo\bar` must not be split at it - `/srv/foo\bar` browses
- * `/srv` filtered by `foo\bar`, never `/srv/foo` filtered by `bar`.
- */
+/** In absolute POSIX paths outside UNC roots, backslashes belong to names. */
 export function lastSeparatorIndex(path: string): number {
   if (path.startsWith("/") && !WINDOWS_UNC_ROOT.test(path)) {
     return path.lastIndexOf("/");
@@ -64,13 +46,8 @@ export function rootLengthOf(path: string): number {
 }
 
 /**
- * Path segments below the root, in order. Empty for a bare root.
- *
- * `\` counts as a separator only once the path is known to be Windows-native.
- * On a POSIX host a backslash is an ordinary filename character, so a folder
- * genuinely named `foo\bar` is ONE segment — splitting it would let
- * `commonBasePath` report a shared base (`/srv/foo/bar`) that names no
- * directory on that machine.
+ * Split below the root. Splitting POSIX names at backslashes could
+ * fabricate a common base that does not exist on the host.
  */
 export function segmentsOf(path: string): ReadonlyArray<string> {
   const rest = path.slice(rootLengthOf(path));
@@ -85,15 +62,8 @@ export function leafOf(path: string): string {
 }
 
 /**
- * Longest directory every path sits under, or null when stripping it would
- * buy nothing.
- *
- * Deliberately refuses three degenerate cases, because each produces a header
- * that costs a line and communicates nothing:
- *
- * - fewer than two paths (a single row has no *shared* anything);
- * - a base at the filesystem root (`/` is not news);
- * - a base that is one of the paths itself (that row's remainder is empty).
+ * Share a prefix beyond the root for at least two paths. Leave each
+ * row at least one segment so the shared header never hides a name.
  */
 export function commonBasePath(paths: ReadonlyArray<string>): string | null {
   if (paths.length < 2) return null;

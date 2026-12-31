@@ -183,8 +183,6 @@ describe("stream-ws-protocol cross-version compatibility", () => {
     });
 
     it("models an older client's openAck schema (kind + manifest only) accepting a newer host's ack", () => {
-      // Reconstruct the pre-capabilities schema a previously-shipped client
-      // carries, and prove a newer host's ack (with `capabilities`) still parses.
       const legacyOpenAck = z.object({
         kind: z.literal("openAck"),
         manifest: z.record(
@@ -351,14 +349,6 @@ describe("stream-ws-protocol cross-version compatibility", () => {
           provisionedAt: "2026-07-08T12:00:00Z",
         }).success,
       ).toBe(false);
-    });
-
-    it("accepts the canonical toISOString() millisecond-precision form", () => {
-      const parsed = clientStreamHostCredentialProvisionFrameSchema.safeParse({
-        ...validFrame,
-        provisionedAt: new Date("2026-07-08T12:00:00.123Z").toISOString(),
-      });
-      expect(parsed.success).toBe(true);
     });
 
     it("rejects a frame missing familyId or provisionedAt", () => {

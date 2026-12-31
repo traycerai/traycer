@@ -45,7 +45,7 @@ export function blockerLines(blockers: readonly EngineBlocker[]): string[] {
     );
   if (blockers.length > MAX_LISTED) {
     lines.push(
-      `  ...and ${String(blockers.length - MAX_LISTED)} more (--json lists all)`,
+      `  ...and ${String(blockers.length - MAX_LISTED)} more (--json lists all reported blockers)`,
     );
   }
   return lines;

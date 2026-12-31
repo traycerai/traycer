@@ -7,14 +7,8 @@ import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 
 /**
- * Every arrangement write, as ONE recorded gesture.
- *
- * The one writer every section shares - the inspector's rows, the canvas's
- * drag, the rail's own "Move sidebar to..." item (`rail-view.ts`'s
- * `setSidebarSide`) - so a write that skipped `recordGesture` would be a
- * change the undo stack never saw, invisible until someone pressed undo and
- * the wrong thing moved. It is also what makes a whole drag one step: the
- * reflow is paint, and the drop calls this exactly once.
+ * Record editor arrangement changes for Undo. A canvas drag previews
+ * reflow and writes once if the drop changes position.
  *
  * Lives in `lib/layout/`, not beside the editor's own component code
  * (`components/layout-editor/layout-gestures.ts`), because the rail's
@@ -28,10 +22,8 @@ export function writeArrangement(arrangement: LayoutArrangement): void {
 }
 
 /**
- * One arrangement field, written against the arrangement as it is NOW. The
- * surface placements' one writer: the dock's rows, the canvas's placement bar
- * and its drop to an edge all call this, so the three can never write the
- * same pick two ways.
+ * Apply dock, placement bar and edge drops to the current arrangement so
+ * a stale snapshot cannot overwrite other fields.
  */
 export function writeArrangementField<K extends keyof LayoutArrangement>(
   key: K,

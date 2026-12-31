@@ -136,8 +136,7 @@ describe("SideTabHoverCardBody", () => {
     expect(items.map((item) => (item as HTMLElement).dataset.tier)).toEqual([
       "turn",
     ]);
-    // G5: only the agent rows draw a running/background status glyph - the
-    // state line's own counts stay plain text.
+    // Only agent rows draw status glyphs. State counts stay plain text.
     expect(
       screen
         .getByTestId("side-tab-hover-card-state")

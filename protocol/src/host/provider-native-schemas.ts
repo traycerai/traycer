@@ -2,7 +2,7 @@
  * Payload schemas for provider-native MCP / plugins / skills settings.
  * The registry defines the RPCs that carry these payloads.
  *
- * Content is computed host-side from the contract registry (ticket R04) — no
+ * The host derives native capabilities from the contract registry without
  * probing at `providers.list` time. Enums encode every verification-gate
  * branch so a later gate outcome does not force another protocol PR.
  */
@@ -12,7 +12,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 // ── Scope tuple (shared by every native verb) ──────────────────────────────
 
-/** Wire scope is `global | project` only (tech-plan Decision 5). Provider
+/** Wire scope is `global | project` only. Provider
  * cwd-local files (e.g. kimi-code `.kimi-code/mcp.json`) are host path-contract
  * details, not a third wire scope. */
 export const providerNativeScopeSchema = lazySchema(() =>
@@ -37,9 +37,7 @@ export const providerNativeScopeTupleBaseSchema = lazySchema(() =>
 
 /**
  * Shared scope/workspaceRoot invariant used by every nested native context
- * (list query, mutation, auth action/poll). Wire rule:
- * - `scope: "project"` → non-empty `workspaceRoot`
- * - `scope: "global"` → `workspaceRoot: null`
+ * (list query, mutation, auth action/poll).
  */
 export function refineProviderNativeScope(
   value: { readonly scope?: unknown; readonly workspaceRoot?: unknown },
@@ -354,11 +352,7 @@ export const providerMcpCapabilitiesSchema = lazySchema(() =>
      */
     statusSource: providerMcpDataSourceSchema,
     toolsSource: providerMcpDataSourceSchema,
-    /**
-     * Tool input schemas. Always `probe` or `none` today (universal native
-     * negative for instructions; schemas follow the same rule except droid /
-     * codex / amp / opencode-family native paths).
-     */
+    /** Source of the tool input schemas. */
     schemasSource: providerMcpDataSourceSchema,
     /** `initialize.instructions` — probe-only for every provider. */
     instructionsSource: z.enum(["probe", "none"]),
@@ -503,9 +497,8 @@ export type ProviderSkillsCapabilities = z.infer<
  * There is deliberately no `list` member and no action→scope table (the shape
  * `mcp`/`plugins`/`skills` use). Listing is what a non-null capability block
  * MEANS - a block that cannot list has nothing to render - and upstream
- * credentials are per-user, so `global`/`project` has no referent here (see
- * the plan's "Scope selector" decision). An action→scope table would have to
- * answer `["global"]` for everything, which reads as a real choice and is not.
+ * credentials are per-user. A scope selector offering only `global` would
+ * imply a choice where none exists.
  */
 export const providerModelProvidersCapabilityActionSchema = lazySchema(() =>
   z.enum(["connect", "oauth", "disconnect", "createCustom", "updateCustom"]),
@@ -930,7 +923,13 @@ export const providerMcpServerSchema = lazySchema(() =>
     origin: providerMcpOriginSchema.nullable().default(null).optional(),
   }),
 );
-export type ProviderMcpServer = z.infer<typeof providerMcpServerSchema>;
+const discoveryServerSchema = lazySchema(() =>
+  providerMcpServerSchema.extend({
+    // A host listing shared by providers. Null while discovery cannot start.
+    discoveryId: z.string().nullable().optional(),
+  }),
+);
+export type ProviderMcpServer = z.infer<typeof discoveryServerSchema>;
 
 // ── Plugins / skills rows ──────────────────────────────────────────────────
 
@@ -1256,8 +1255,7 @@ export type ProvidersSkillsMutateAction = z.infer<
 // ── Carrier payloads: list (providers.list@3.1) ────────────────────────────
 
 /**
- * Native list query folded onto `providers.list@3.1` as `native`.
- * Nested discriminant is fine; the top-level request stays an object.
+ * The nested discriminant keeps the top-level request an object.
  * Scope/workspaceRoot invariant applied via shared refinement (union arms
  * cannot individually be ZodEffects under discriminatedUnion).
  */
@@ -1403,12 +1401,15 @@ export const nativeListResultSchema = lazySchema(() =>
 );
 export type NativeListResult = z.infer<typeof nativeListResultSchema>;
 
-function nativeListResultWithReadOnly<Skill extends z.ZodType>(skill: Skill) {
+function nativeListResultWithReadOnly<
+  Skill extends z.ZodType,
+  Server extends z.ZodType,
+>(skill: Skill, server: Server) {
   const success = z.discriminatedUnion("kind", [
     z.object({
       ok: z.literal(true),
       kind: z.literal("mcp"),
-      servers: z.array(providerMcpServerSchema),
+      servers: z.array(server),
       notices: z.array(providerMcpNoticeSchema).default([]).optional(),
       coverage: providerMcpCoverageSchema.nullable().default(null).optional(),
     }),
@@ -1430,7 +1431,7 @@ function nativeListResultWithReadOnly<Skill extends z.ZodType>(skill: Skill) {
     z.object({
       ok: z.literal(true),
       kind: z.literal("mcpDiscover"),
-      server: providerMcpServerSchema,
+      server,
     }),
     z.object({
       ok: z.literal(true),
@@ -1442,12 +1443,18 @@ function nativeListResultWithReadOnly<Skill extends z.ZodType>(skill: Skill) {
 }
 
 export const nativeListResultSchemaV1016 = lazySchema(() =>
-  nativeListResultWithReadOnly(providerSkillSchemaV1021Preimage),
+  nativeListResultWithReadOnly(
+    providerSkillSchemaV1021Preimage,
+    providerMcpServerSchema,
+  ),
 );
 export type NativeListResultV1016 = z.infer<typeof nativeListResultSchemaV1016>;
 
 export const nativeListResultSchemaV1022 = lazySchema(() =>
-  nativeListResultWithReadOnly(providerSkillSchema),
+  nativeListResultWithReadOnly(providerSkillSchema, providerMcpServerSchema),
+);
+export const nativeListResultSchemaV1025 = lazySchema(() =>
+  nativeListResultWithReadOnly(providerSkillSchema, discoveryServerSchema),
 );
 export type NativeListResultV1022 = z.infer<typeof nativeListResultSchemaV1022>;
 
@@ -1569,8 +1576,6 @@ export type NativeListResultV70Preimage = z.infer<
 // ── Carrier payloads: mutate (providers.setEnabled@2.1) ────────────────────
 
 /**
- * Native mutation folded onto `providers.setEnabled@2.1` as `native`.
- * Runtime XOR with classic `enabled` is enforced on the request envelope.
  * Scope/workspaceRoot invariant via shared refinement.
  */
 export const nativeMutationSchema = lazySchema(() =>
@@ -1942,8 +1947,8 @@ export type NativeAuthAction = z.infer<typeof nativeAuthActionSchema>;
 
 /**
  * Bounded status-poll context for `providers.awaitMcpAuth`.
- * Never a long poll — host pending-auth registry (R02) owns concurrency;
- * this schema only supports repeated bounded polls returning a status.
+ * The host pending-auth registry owns concurrency. Never long-poll.
+ * Repeated bounded polls return a status.
  */
 export const nativeAuthPollContextSchema = lazySchema(() =>
   withProviderNativeScopeInvariant(
@@ -2030,12 +2035,9 @@ export type ModelProviderPromptCondition = z.infer<
  * account id, a deployment name). Two kinds only - free text and a closed
  * choice - which is exactly what upstream advertises.
  *
- * `placeholder` / `hint` / `when` are REQUIRED-and-nullable rather than
- * `.optional()`, even though upstream marks them optional. These schemas are
- * brand new on a brand-new method, so there is no released peer whose omitted
- * key must keep parsing; required-nullable makes the host's adaptation total
- * (every field is answered, explicitly, with `null` for "upstream did not say")
- * instead of letting an unmapped SDK field pass as an absent key.
+ * Require `placeholder`, `hint` and `when` where defined, even though
+ * upstream makes them optional. The host must map every field, using
+ * `null` for missing values so a missed mapping fails validation.
  */
 export const modelProviderPromptSchema = lazySchema(() =>
   z.discriminatedUnion("type", [
@@ -2140,9 +2142,7 @@ export type ModelProviderSource = z.infer<typeof modelProviderSourceSchema>;
  * never on `connected`, never on `source`, and never on
  * `hasStoredCredential`. This schema fixes what each field MEANS and leaves
  * the rule that computes them to the host, which is the only side that can see
- * the auth store, the config files and the loader set. That rule has already
- * widened once during this feature; nothing here had to change with it, which
- * is the property the split is for.
+ * the auth store, the config files and the loader set.
  *
  * No secret ever appears here. Credentials are write-only on this surface
  * (`connect` carries plaintext once), and the read side reports presence and
@@ -2465,13 +2465,11 @@ export type ModelProviderAuthInputs = z.infer<
  * the SECRET VALUE the user pasted - it lands in upstream's `ApiAuth.key` - and
  * `inputs` are the answers to that method's prompts, which land in
  * `ApiAuth.metadata`. The name is upstream's and it reads like an identifier,
- * which it is not; nothing on this wire identifies a credential by name.
+ * which it is not.
  *
- * No env-var NAME appears anywhere on this wire. When `/provider/auth` offers
- * no methods, a generic API-key method is synthesized and the value is
- * submitted alone - the name the value ends up stored under is never asked
- * for, so a plain-key connect is legal for every provider rather than only
- * those whose env member could be resolved.
+ * When `/provider/auth` offers no methods, generic `connect` uses a
+ * synthesized API-key method. It needs the value alone, even if the
+ * provider's environment variable name cannot be resolved.
  *
  * `methodIndex: null` therefore means "the client chose no advertised method",
  * which the host serves with that same synthesized generic method. A host that
@@ -2787,8 +2785,6 @@ export type ModelProviderAuthResult = z.infer<
 // Skills over a value it merely could not read. So every closed enum reachable
 // from the descriptor is copied, and any projection down from the live
 // descriptor must STRIP that growth rather than let a reparse hit the trap.
-// There is no such projection today - the collapse deleted the hop that needed
-// one; see the note at the end of this section before writing the next.
 //
 // Only the copies that actually DIVERGED from live carry `Preimage`. The enums
 // below that still equal their live counterparts keep a bare `V70`, because an
@@ -2967,13 +2963,11 @@ export const DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE: ProviderNativeCa
 // written down. Whoever opens v8.0 needs a projection back and has to make them
 // again:
 //
-// THE PROJECTION IS BACK - `../frozen-line-projection.ts`. v8.0, v9.0, v9.1 and
-// v9.2 all opened in the interval and none of them brought it, so the gap this
-// note predicted was real and stayed open across four lines. Cut 1 below is now
-// general rather than per-field: every array on a frozen line keeps the members
-// that line can represent and drops the rest, which covers `supportedTabs` and
-// the 29 other array-of-enum leaves measured on `providers.list@7.0` at once.
-// Cuts 2 and 3 remain the reparse's job, unchanged.
+// Major downgrades use `./frozen-line-projection.ts` to filter arrays
+// recursively, including `supportedTabs` on `providers.list@7.0`. If no
+// member survives, keep the original for reparse because an empty array
+// can assert a false fact. Cuts 2 and 3 below describe the pre-image.
+// Released 7.0 includes `modelProviders`.
 //
 // Read that as REACH, not as effect. The mechanism acts on a leaf only where
 // the frozen line pins it strictly narrower than the head, because the host

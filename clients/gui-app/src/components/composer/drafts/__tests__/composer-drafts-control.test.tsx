@@ -176,6 +176,32 @@ function listedRowIds(): ReadonlyArray<string> {
   ).map((element) => element.dataset.draftRowId ?? "");
 }
 
+function highlightedRowId(): string | undefined {
+  return document.querySelector<HTMLElement>(
+    '[data-draft-row-id][data-selected="true"]',
+  )?.dataset.draftRowId;
+}
+
+/**
+ * Four other drafts, listed newest first, under a `deleteRow` that takes the
+ * row out of the store before it returns, as the real action does.
+ */
+function openListOfFour(): void {
+  useLandingDraftStore.setState({
+    drafts: ["landing-a", "landing-b", "landing-c", "landing-d"].map(
+      (id, index) => landingTab({ id, lastTouchedAt: 4_000 - index }),
+    ),
+    activeDraftId: null,
+  });
+  actions.deleteRow.mockImplementation((row) => {
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.filter((draft) => draft.id !== row.id),
+    }));
+  });
+  renderLandingControl(null);
+  openList();
+}
+
 describe("ComposerDraftsControl", () => {
   beforeEach(() => {
     window.innerWidth = 1024;
@@ -225,8 +251,6 @@ describe("ComposerDraftsControl", () => {
     ).toBeGreaterThan(0);
   });
 
-  // H02: the start-page control has no filter any more - always `current`,
-  // so there is nothing left to toggle and no source chip to show.
   it("never shows a filter toggle", () => {
     renderLandingControl("landing-active");
     openList();
@@ -235,8 +259,6 @@ describe("ComposerDraftsControl", () => {
     expect(screen.queryByRole("button", { name: "New task" })).toBeNull();
   });
 
-  // The pill click is the "button" entry point (H06's shortcut and the
-  // palette are the other two, threaded through the registry below).
   it("fires drafts_list_opened with entry_point button when the pill opens the list", () => {
     const trackSpy = vi
       .spyOn(Analytics.getInstance(), "track")
@@ -293,8 +315,6 @@ describe("ComposerDraftsControl", () => {
     expect(listedRowIds()).toEqual(["landing-a"]);
     expect(trackSpy).not.toHaveBeenCalled();
 
-    // The regression this fix closes: choosing "Drafts" from an already-open
-    // palette must not close the list out from under it either.
     trackSpy.mockClear();
     act(() => {
       opened = openActiveDraftsControl("palette");
@@ -494,9 +514,42 @@ describe("ComposerDraftsControl", () => {
     expect(listedRowIds()).toEqual(["landing-a"]);
   });
 
-  // The row's own key buttons read a real click's `event.detail` (nonzero)
-  // apart from a synthetic Enter/Space activation (`detail: 0`) - the same
-  // distinction `event.detail === 0` draws in production.
+  it("highlights the row after the one D deletes, so a second D deletes that one", () => {
+    openListOfFour();
+    pressKey("ArrowDown");
+
+    pressKey("d");
+
+    expect(listedRowIds()).toEqual(["landing-a", "landing-c", "landing-d"]);
+    expect(highlightedRowId()).toBe("landing-c");
+
+    pressKey("d");
+
+    expect(listedRowIds()).toEqual(["landing-a", "landing-d"]);
+    expect(highlightedRowId()).toBe("landing-d");
+  });
+
+  it("highlights the previous row when D deletes the last one", () => {
+    openListOfFour();
+    pressKey("ArrowDown");
+    pressKey("ArrowDown");
+    pressKey("ArrowDown");
+    expect(highlightedRowId()).toBe("landing-d");
+
+    pressKey("d");
+
+    expect(highlightedRowId()).toBe("landing-c");
+  });
+
+  it("deletes one draft for a held D", () => {
+    openListOfFour();
+
+    pressKey("d");
+    fireEvent.keyDown(window, { key: "d", repeat: true });
+
+    expect(listedRowIds()).toEqual(["landing-b", "landing-c", "landing-d"]);
+  });
+
   it("classifies a key button's activation by its event detail: 0 is keyboard, nonzero is pointer", () => {
     renderLandingControl("landing-active");
     openList();

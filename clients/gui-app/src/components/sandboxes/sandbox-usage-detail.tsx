@@ -104,7 +104,7 @@ function SandboxUsageDetailContent(
     reportingAllowed,
     retrySelected,
     retryingSelected,
-  } = useSandboxDetailView(props.sandboxId, props.taskData);
+  } = useSandboxDetailView(props.epicId, props.sandboxId, props.taskData);
   return (
     <div className="space-y-4">
       <div className="grid gap-4 @lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
@@ -192,17 +192,23 @@ interface SandboxDetailView {
 }
 
 function useSandboxDetailView(
+  epicId: string,
   sandboxId: string,
   taskData: TaskSandboxRows,
 ): SandboxDetailView {
-  const { hosts, rows, taskRows, listResolved, listError } = taskData;
+  const { hosts, rows, taskRows, listResolved, listError, membershipResolved } =
+    taskData;
   const enabled = useSandboxReadsEnabled();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const selectedRead = useSelectedSandbox(sandboxId, rows);
   const authorizedSelection = selectedRead.summary;
   // An errored list can retain newer lifecycle evidence than the detail read.
-  // Withhold the selection until the list succeeds again.
-  const currentSelection = listError ? null : authorizedSelection;
+  // Withhold the selection until the list succeeds again. Destroyed rows have
+  // no live detail or task reporting even when GET /api/sandboxes/:id returns them.
+  const currentSelection =
+    listError || authorizedSelection?.state === "destroyed"
+      ? null
+      : authorizedSelection;
   const hint = useSandboxUsageNavigation((state) =>
     enabled &&
     userId !== null &&
@@ -224,9 +230,14 @@ function useSandboxDetailView(
     hosts.kind === "hosts" && currentSelection !== null
       ? hosts.hosts.find((row) => row.hostId === currentSelection.hostId)
       : undefined;
+  const createdByTask =
+    membershipResolved &&
+    currentSelection !== null &&
+    currentSelection.createdByTaskId === epicId;
   const selected = useBoundSandboxSelection({
     currentSelection,
     taskHost,
+    createdByTask,
     listed,
     listResolved,
     origin,
@@ -240,14 +251,15 @@ function useSandboxDetailView(
     retryingSelected: selectedRead.retrying,
     reportingAllowed:
       selected !== null &&
-      taskHost !== undefined &&
-      taskHost.sandboxEnd === null,
+      !taskHostEnded(taskHost) &&
+      (taskHost !== undefined || createdByTask),
   };
 }
 
 function useBoundSandboxSelection(input: {
   readonly currentSelection: SandboxSummary | null;
   readonly taskHost: TaskHostRow | undefined;
+  readonly createdByTask: boolean;
   readonly listed: boolean;
   readonly listResolved: boolean;
   readonly origin: "card" | "task" | undefined;
@@ -255,7 +267,7 @@ function useBoundSandboxSelection(input: {
   const [wasTaskBound, setWasTaskBound] = useState(false);
   const [wasListed, setWasListed] = useState(false);
   const [omission, setOmission] = useState(false);
-  const taskBound = input.taskHost !== undefined;
+  const taskBound = input.taskHost !== undefined || input.createdByTask;
   if (taskBound && !wasTaskBound) setWasTaskBound(true);
   if (input.listed && !wasListed) setWasListed(true);
   const currentOmission = wasListed && !input.listed;
@@ -488,23 +500,21 @@ function SandboxResources(props: { readonly sandboxId: string }): ReactNode {
           aria-label="Range"
           className="inline-flex overflow-hidden rounded-lg border"
         >
-          {[
-            [6, "6h"],
-            [24, "24h"],
-            [168, "7d"],
-            [720, "30d"],
-          ].map(([value, label]) => (
+          {(
+            [
+              [6, "6h"],
+              [24, "24h"],
+              [168, "7d"],
+              [720, "30d"],
+            ] as const
+          ).map(([value, label]) => (
             <div key={value} className="border-l first:border-l-0">
               <Button
                 type="button"
                 size="sm"
                 variant={hours === value ? "secondary" : "ghost"}
                 aria-pressed={hours === value}
-                onClick={() => {
-                  if (typeof value === "number") {
-                    setHours(value);
-                  }
-                }}
+                onClick={() => setHours(value)}
               >
                 {label}
               </Button>

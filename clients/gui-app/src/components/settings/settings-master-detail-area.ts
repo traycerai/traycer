@@ -10,12 +10,6 @@ import {
 } from "@/stores/settings/settings-search-store";
 
 /**
- * The behaviour a master-detail settings page (`settings-master-detail.tsx`)
- * needs once it draws one AREA at a time: a landing has to pick its area
- * before its target can be seen, and a newly picked area starts at its top.
- */
-
-/**
  * Marks the scroll box of one area of a master-detail page - the element
  * `useSettingsAreaStartsAtTop` rewinds. Spread onto the area's body.
  */
@@ -24,15 +18,10 @@ export const SETTINGS_AREA_BODY_PROPS = {
 } as const;
 
 /**
- * A landing on a master-detail page, taken to its area.
- *
- * Whoever lands it (`useSettingsAnchorReveal` for a row or the page,
- * `useLayoutRegionLanding` for a place) waits until it can be seen, and only
- * the picked area is visible, so this picks it, and picks it again if the page
- * is put back to another one while the landing still waits. A pick by hand ends
- * the landing first. `areaForLanding` answers `null` for a landing that is on
- * no area, or not this page's; it is an effect dependency, so pass a
- * module-level function.
+ * Keep selecting the target area while a landing waits for its row or
+ * region to become visible. Manual picks end the landing first. Pass a
+ * stable areaForLanding function as an effect dependency and return null
+ * for targets outside the page's areas.
  */
 export function useSettingsLandingArea<Area extends string>(
   section: SettingsSectionId,
@@ -49,13 +38,9 @@ export function useSettingsLandingArea<Area extends string>(
 }
 
 /**
- * A newly picked area starts at its top, as a newly picked provider does.
- *
- * Each area keeps its own scroll box while hidden, so without this one left
- * scrolled far down would come back there. Beside the rail that box scrolls;
- * where the page draws its select instead (below `md`, or a card too narrow for
- * the rail) the settings pane around it does, so both are rewound. A layout
- * effect, so it runs before a landing scrolls either to a row.
+ * Hidden areas retain their scroll position. Reset both the area and the
+ * surrounding pane because narrow layouts scroll the pane instead. Run
+ * before a landing scrolls to its target.
  */
 export function useSettingsAreaStartsAtTop(
   root: { current: HTMLDivElement | null },

@@ -24,15 +24,8 @@ interface BlobState {
   readonly mediaType: string;
 }
 
-const blobStates = vi.hoisted(() => ({
-  byHash: {} as Record<
-    string,
-    {
-      status: "loading" | "ready" | "unavailable";
-      src: string | null;
-      mediaType: string;
-    }
-  >,
+const blobStates = vi.hoisted<{ byHash: Record<string, BlobState> }>(() => ({
+  byHash: {},
 }));
 
 vi.mock(

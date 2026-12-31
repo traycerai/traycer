@@ -1,18 +1,18 @@
 import { useState } from "react";
 import { providerSetUp } from "@/components/onboarding/set-up-personal";
 import type { ThisComputer } from "@/components/settings/move/this-computer";
-import { useThisComputersMove } from "@/components/settings/move/use-this-computers-move";
+import {
+  type ThisComputersMove,
+  useThisComputersMove,
+} from "@/components/settings/move/use-this-computers-move";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 
 /**
- * Whether this computer's move is asked about now:
- *
- * - `pending`: an answer it rests on is still being read.
- * - `asked`: the move waits, the person has not answered, and a coding agent
- *   is signed in here.
- * - `not_asked`: anything else. Without a coding agent a sign-in is the next
- *   step, and a list whose last read failed claims nothing, a kept one included.
+ * Ask about an unanswered move only when a provider is set up, including
+ * via a stored API key.
+ * A failed provider read cannot confirm even a cached sign-in. Treat it
+ * as not_asked here so the person can sign in first.
  */
 export type MoveInvitation = "pending" | "asked" | "not_asked";
 
@@ -21,6 +21,14 @@ export function useMoveInvitation(
   enabled: boolean,
 ): MoveInvitation {
   const move = useThisComputersMove(computer, enabled);
+  const invitation = useMoveInvitationForMove(computer, move);
+  return invitation === "unavailable" ? "not_asked" : invitation;
+}
+
+export function useMoveInvitationForMove(
+  computer: ThisComputer,
+  move: ThisComputersMove,
+): MoveInvitation | "unavailable" {
   const answered = useOnboardingStore((state) => state.moveInvitationAnswered);
   const waits = move === "not_moved" && !answered;
   const providers = useProvidersListForClient(computer.client, {
@@ -36,6 +44,8 @@ export function useMoveInvitation(
   if (move === "pending") return "pending";
   if (!waits) return "not_asked";
   if (providers.isFetching && !settled) return "pending";
+  // A failed refresh cannot invite someone or revoke a standing invitation.
+  if (providers.isError) return "unavailable";
   return providers.isSuccess && providerSetUp(providers.data.providers)
     ? "asked"
     : "not_asked";

@@ -4,9 +4,19 @@ import type {
   CanvasLayoutSnapshot,
   CanvasNote,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
+import {
+  boardFrame,
+  canvasItemPage,
+} from "@traycer/protocol/comments/canvas-comment-places";
 
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
 import { artifactMountsShareSite } from "@/lib/sandbox/artifact-serving/artifact-address";
+
+export {
+  boardFrame,
+  boardName,
+  canvasItemPage,
+} from "@traycer/protocol/comments/canvas-comment-places";
 
 const LIVE_BOARD_BYTES_PER_SLOT = 40 * 1024;
 /**
@@ -93,27 +103,6 @@ export function canvasToolForKey(key: string): CanvasTool | null {
     ? TOOL_KEYS[key.toLowerCase()]
     : null;
 }
-export function boardFrame(board: CanvasBoard): CanvasBoardFrame {
-  return {
-    x: board.x ?? 0,
-    y: board.y ?? 0,
-    w: Math.max(80, board.w ?? 1280),
-    h: Math.max(60, board.h ?? 800),
-  };
-}
-/**
- * The page a board or note is drawn on: the one it names, or the first page
- * when it names none, or one the canvas no longer has. A merge leaves that when
- * one person removes a page while another moves an item onto it.
- */
-export function canvasItemPage(
-  pages: CanvasLayoutSnapshot["pages"],
-  item: CanvasBoard | CanvasNote,
-): string {
-  const named = pages.find((page) => page.id === item.page);
-  return (named ?? pages.at(0))?.id ?? "";
-}
-
 /**
  * `files` holds the committed manifest's paths. `canvas.json` can name a
  * board whose file was never committed, and such a board is left off the
@@ -139,7 +128,6 @@ export function canvasPageItems(
     notes: Object.entries(snapshot.notes).filter(([, note]) => onPage(note)),
   };
 }
-/** The pages a canvas has, and the boards drawn on any of them. */
 export interface CanvasDrawnItems {
   readonly pages: readonly string[];
   readonly boards: readonly string[];
@@ -165,7 +153,6 @@ export function fullscreenBoardSequence(
 ): readonly string[] {
   return snapshot.order.filter((path) => Object.hasOwn(snapshot.boards, path));
 }
-/** The board one step before or after `path` in the reading order. */
 export function adjacentFullscreenBoard(
   snapshot: CanvasLayoutSnapshot,
   path: string,
@@ -183,6 +170,7 @@ export function selectLiveBoards({
   viewport,
   fullscreenBoard,
   playingBoard,
+  revealingBoard,
   recentBoards,
   slotBudget,
 }: {
@@ -192,11 +180,16 @@ export function selectLiveBoards({
   readonly viewport: CanvasBoardFrame;
   readonly fullscreenBoard: string | null;
   readonly playingBoard: string | null;
+  readonly revealingBoard: string | null;
   readonly recentBoards: readonly string[];
   readonly slotBudget: number;
-}): ReadonlySet<string> {
-  const live = new Set<string>();
-  if (slotBudget <= 0) return live;
+}): {
+  readonly desired: ReadonlySet<string>;
+  readonly visible: ReadonlySet<string>;
+} {
+  const desired = new Set<string>();
+  const visible = new Set<string>();
+  if (slotBudget <= 0) return { desired, visible };
   const available = (path: string): boolean =>
     Object.hasOwn(boards, path) &&
     (byteLengths === null || Object.hasOwn(byteLengths, path));
@@ -208,16 +201,26 @@ export function selectLiveBoards({
         path,
         order,
         visible:
-          frame.x < viewport.x + viewport.w &&
-          frame.x + frame.w > viewport.x &&
-          frame.y < viewport.y + viewport.h &&
-          frame.y + frame.h > viewport.y,
+          // A play link gets its turn during the glide, even before the camera settles.
+          (path === playingBoard && path === revealingBoard) ||
+          (frame.x < viewport.x + viewport.w &&
+            frame.x + frame.w > viewport.x &&
+            frame.y < viewport.y + viewport.h &&
+            frame.y + frame.h > viewport.y),
         distance:
           (frame.x + frame.w / 2 - viewport.x - viewport.w / 2) ** 2 +
           (frame.y + frame.h / 2 - viewport.y - viewport.h / 2) ** 2,
       };
     })
     .sort((a, b) => a.distance - b.distance || a.order - b.order);
+  // Until the first stage measurement only the page is known.
+  if (fullscreenBoard !== null) visible.add(fullscreenBoard);
+  else {
+    for (const board of nearest) {
+      if (board.visible || viewport.w === 0 || viewport.h === 0)
+        visible.add(board.path);
+    }
+  }
   const candidates = new Set([
     ...(fullscreenBoard === null ? [] : [fullscreenBoard]),
     ...(playingBoard === null ? [] : [playingBoard]),
@@ -231,11 +234,11 @@ export function selectLiveBoards({
     const weight =
       1 + Math.floor((byteLengths?.[path] ?? 0) / LIVE_BOARD_BYTES_PER_SLOT);
     // Even an unusually large board must be viewable when it has priority.
-    if (live.size > 0 && used + weight > slotBudget) continue;
-    live.add(path);
+    if (desired.size > 0 && used + weight > slotBudget) continue;
+    desired.add(path);
     used += weight;
   }
-  return live;
+  return { desired, visible };
 }
 export interface CursorThrottle<T> {
   readonly push: (value: T) => void;
@@ -274,6 +277,16 @@ export function createCursorThrottle<T>(
     },
   };
 }
+
+/**
+ * Radix returns focus to the trigger on a timer after the menu unmounts.
+ * A press in between can already have given the keyboard to a playing board
+ * or another control. Let the trigger take it back only if it is free.
+ */
+export function preserveFocusOnCanvasMenuClose(event: Event): void {
+  if (document.activeElement !== document.body) event.preventDefault();
+}
+
 export function isCanvasTextInput(
   target: EventTarget | null,
   surface: HTMLElement,
@@ -282,9 +295,9 @@ export function isCanvasTextInput(
   // React portals bubble through the surface, but their controls own focus.
   if (!surface.contains(target)) return true;
   const control = target.closest(
-    "input,textarea,select,[contenteditable=true],[role=textbox],[role=menu],[role=dialog],[data-canvas-note-controls]",
+    "input,textarea,select,[contenteditable=true],[role=textbox],[role=menu],[role=dialog],dialog,[data-canvas-note-controls]",
   );
-  // A settings dialog containing the whole canvas is not a canvas input.
+  // A dialog containing the whole canvas is not a canvas input.
   return control !== null && surface.contains(control);
 }
 export function noteDimensions(note: CanvasNote): {
@@ -346,7 +359,6 @@ export function shownNoteColor(note: CanvasNote): string {
     ? "var(--foreground)"
     : "var(--card)";
 }
-/** The one line a Text shows, a line break in it as a space. */
 export function titleLine(text: string | undefined): string {
   return (text ?? "").replace(/\s*\n\s*/g, " ");
 }
@@ -359,56 +371,18 @@ export interface PlacedNote {
   readonly note: CanvasNote;
   readonly frame: CanvasBoardFrame;
 }
+/** A board drawn on the canvas: its page, and where on it the board is. */
+export interface PlacedBoard {
+  readonly page: string;
+  readonly frame: CanvasBoardFrame;
+}
+/** What is drawn on one page of the canvas, by its id or path. */
+export interface PlacedCanvasItems {
+  readonly notes: ReadonlyMap<string, PlacedNote>;
+  readonly boards: ReadonlyMap<string, PlacedBoard>;
+}
 /** The drawn item a comment is on: its key under `notes`, and how it is quoted. */
 export interface CommentedNote {
   readonly noteId: string;
   readonly quote: string;
-}
-const NOTE_QUOTE_NAMES = {
-  sticky: "note",
-  title: "text",
-  rect: "rectangle",
-  oval: "oval",
-  line: "line",
-  arrow: "arrow",
-  pen: "pen stroke",
-  image: "image",
-} as const;
-const NOTE_QUOTE_MAX_LENGTH = 80;
-const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-/**
- * What a quote leaves out: half an emoji and other codes that are no character,
- * marks that turn the text around them, and marks that show nothing. Those that
- * join characters into one, as in a family emoji, are not among them.
- */
-const NOT_SHOWN =
-  /[\p{Cs}\p{Noncharacter_Code_Point}\p{Bidi_Control}\u00AD\u200B\u2060-\u206F\uFFF9-\uFFFB]/gu;
-/** What kind of item it is, as a comment on it names it. */
-export function noteName(note: CanvasNote): string {
-  return NOTE_QUOTE_NAMES[note.type ?? "sticky"];
-}
-/** Joining marks with no character before them to join, which show nothing. */
-const JOINS_NOTHING = /(^|[\s\p{Cc}])\p{Default_Ignorable_Code_Point}+/gu;
-/** A drawn item as a comment quotes it, the way one quotes an element (`button "Pay now"`). */
-export function canvasNoteQuote(note: CanvasNote): string {
-  const name = noteName(note);
-  const words = (note.text ?? "")
-    .replace(NOT_SHOWN, "")
-    .replace(JOINS_NOTHING, "$1")
-    .replace(/[\s\p{Cc}]+/gu, " ")
-    .trim();
-  // Cut between graphemes, so an emoji or an accented letter is never split.
-  let quoted = "";
-  for (const { segment } of GRAPHEMES.segment(words)) {
-    // A letter under more marks than a quote has room for hides no other.
-    if (segment.length > NOTE_QUOTE_MAX_LENGTH) continue;
-    if (quoted.length + segment.length > NOTE_QUOTE_MAX_LENGTH) break;
-    quoted += segment;
-  }
-  quoted = quoted.trimEnd();
-  return quoted === "" ? name : `${name} "${quoted}"`;
-}
-/** "boards/sign-in.html" reads as "sign-in" when the agent gave no title. */
-export function boardName(path: string): string {
-  return (path.split("/").at(-1) ?? path).replace(/\.html?$/i, "");
 }

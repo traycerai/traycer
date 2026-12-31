@@ -1,9 +1,6 @@
-// A task-record tile (an artifact, a Deleted artifacts tile) follows the server
-// that holds the task, through the REAL `renderTile`: when the epic session
-// moves between a computer and Traycer cloud, the tile re-points with no
-// reopen. A machine's tile (a chat, a terminal) keeps the host stamped at open.
-// One real `HostClient` dispatches to a recording transport per peer: computer
-// "A" and the pool each answer in their own words, so a read shows who it hit.
+// Task tiles follow the session across hosts without reopening. Machine tiles
+// keep their original host. Distinct peer responses reveal where the real
+// HostClient sent each read.
 import "../../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -72,7 +69,6 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { taskHostState } from "./task-host-state";
 
-/** Computer "A", one of the two servers a task can be on; the pool is the other. */
 const COMPUTER_A: HostDirectoryEntry = {
   ...mockLocalHostEntry,
   hostId: "host-a",
@@ -87,7 +83,6 @@ const FROM_COMPUTER = "from computer A";
 const FROM_CLOUD = "from the cloud";
 const HTML_SHA = "b".repeat(64);
 
-/** The hosts each wrapper `renderTile` builds around a tile was handed. */
 const wrapperHosts = vi.hoisted(() => ({
   wake: [] as string[],
   people: [] as string[],
@@ -99,7 +94,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => null,
 }));
-// The tile's client is the real one, addressed to the host the tile resolved.
 vi.mock("@/hooks/host/use-tab-host-client", async () => {
   const state = await import("./task-host-state");
   const { stableTestHostRequester } =
@@ -125,7 +119,6 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", async (importActual) => {
         : stableTestHostRequester(state.requireSpine(), hostId),
   };
 });
-// What `renderTile` wraps around a tile, recording the host each was given.
 vi.mock("@/components/hosts/sandbox-tile-state-frame", () => ({
   SandboxTileStateFrame: (props: { readonly children: ReactNode }) =>
     props.children,
@@ -164,7 +157,6 @@ vi.mock("@/hooks/drafts/use-tab-draft-mirror", async (importActual) => ({
   >()),
   TabDraftMirrorMount: () => null,
 }));
-// A machine's tiles: the host each is given is all this suite asks of them.
 vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
   const { useTabHostId } =
     await import("@/components/epic-canvas/hooks/use-tab-host-id");
@@ -202,8 +194,30 @@ vi.mock("@/components/html-artifact/html-artifact-comment-surface", () => ({
   }) => <div data-testid="html-artifact">{props.toolbarControls}</div>,
 }));
 
+// The panel's diff is drawn by a worker-backed renderer jsdom cannot run.
+vi.mock("@/components/diff/diff-content-primitive", async (importActual) => ({
+  ...(await importActual<
+    typeof import("@/components/diff/diff-content-primitive")
+  >()),
+  DiffContentFrame: (props: { readonly children: ReactNode }) => props.children,
+  DiffContentPrimitive: () => <div />,
+}));
+
 let queryClient: QueryClient;
 let peers: TwoPeerHostClient;
+/** Every restore request each peer was sent, in order. */
+let restoreRequests: {
+  readonly computer: unknown[];
+  readonly pool: unknown[];
+};
+/** The versions computer A lists. */
+let computerVersions: Array<
+  typeof VERSION | typeof NEWER_VERSION | typeof UNAVAILABLE_VERSION
+>;
+/** The versions Traycer cloud lists. */
+let poolVersions: Array<typeof VERSION | typeof UNAVAILABLE_VERSION>;
+/** The versions whose bodies computer A was asked for. */
+let computerBodyReads: string[];
 const sessions: OpenedStoreForTest[] = [];
 
 const FILE_ARTIFACT = {
@@ -236,7 +250,6 @@ const HTML_ARTIFACT = {
   },
 } as const;
 
-/** The task's one open session: the replica every handle below reads. */
 async function openTaskSession(): Promise<OpenedStoreForTest> {
   const driver = createLaneSessionDriver({
     unaries: answeringWorkspaceContext(
@@ -277,11 +290,7 @@ async function openTaskSession(): Promise<OpenedStoreForTest> {
   return session;
 }
 
-/**
- * A session handle stamped with the host that serves the task, as the epic
- * session controller builds one when the task moves: a new handle over the
- * same replica, whose host is read from `handleHostIds`.
- */
+/** A task move gives the same replica a new handle keyed in handleHostIds. */
 function handleOn(
   session: OpenedStoreForTest,
   hostId: string,
@@ -317,12 +326,69 @@ const COMPUTER_HOLDS = {
   "epic.listHtmlArtifactVersions": { major: 1, minor: 0 },
   "epic.artifactVersions.list": { major: 1, minor: 0 },
   "epic.artifactVersions.getBlob": { major: 1, minor: 0 },
+  "epic.artifactVersions.restore": { major: 1, minor: 0 },
   "epic.deletedArtifacts.list": { major: 2, minor: 0 },
   "epic.deletedArtifacts.read": { major: 2, minor: 0 },
   "epic.deletedArtifacts.revive": { major: 2, minor: 0 },
 };
 
-/** A computer "A" that answers in its own words, and the pool in its own. */
+const CLOUD_TOKEN = "c".repeat(64);
+const COMPUTER_TOKEN = "d".repeat(64);
+const VERSION = {
+  observationId: "version-1",
+  contentHash: "e".repeat(64),
+  serializerVersion: 1,
+  parentContentHash: null,
+  provenance: { kind: "user_session", userId: "user-1" },
+  captureStreamId: "stream-1",
+  localSeq: 1,
+  capturedAt: 1_700_000_000_000,
+  available: true,
+  degraded: false,
+} as const;
+const NEWER_VERSION = {
+  ...VERSION,
+  observationId: "version-0",
+  contentHash: "f".repeat(64),
+  localSeq: 2,
+  capturedAt: VERSION.capturedAt + 60_000,
+} as const;
+const UNAVAILABLE_VERSION = {
+  ...VERSION,
+  observationId: "version-gone",
+  available: false,
+} as const;
+const VERSION_BODY = {
+  contentHash: VERSION.contentHash,
+  markdown: "Saved version",
+};
+const preflightWith = (currentHash: string) => ({
+  kind: "preflight" as const,
+  imagesMissing: [],
+  threadCount: 0,
+  currentHash,
+});
+const RESTORED = {
+  kind: "outcome",
+  status: "clean",
+  newObservationId: "version-2",
+} as const;
+const DELETED = {
+  artifactId: "gone-1",
+  deleteId: "delete-1",
+  deletedAt: 1_700_000_000_000,
+  title: "Plan",
+  kind: "spec",
+} as const;
+
+/** A pool that advertises the history and recovery methods a computer does. */
+function updatePool(): void {
+  recordNegotiatedHostManifest(POOL_HOST_ID, {
+    ...COMPUTER_HOLDS,
+    "epic.deletedArtifacts.revive": { major: 2, minor: 1 },
+  });
+}
+
 function startPeers(): void {
   peers = createTwoPeerHostClient({
     queryClient,
@@ -336,10 +402,47 @@ function startPeers(): void {
         entries: [],
         nextCursor: null,
       }),
+      "epic.artifactVersions.list": () => ({
+        entries: computerVersions,
+        nextCursor: null,
+      }),
+      "epic.artifactVersions.getBlob": (params) => {
+        computerBodyReads.push(params.observationId);
+        return VERSION_BODY;
+      },
+      // The token another server issued is stale here; its own is not.
+      "epic.artifactVersions.restore": (params) => {
+        restoreRequests.computer.push(params);
+        if (params.mode === "preflight") return preflightWith(COMPUTER_TOKEN);
+        return params.expectedCurrentHash === COMPUTER_TOKEN
+          ? RESTORED
+          : { kind: "conflict", currentHash: COMPUTER_TOKEN };
+      },
     },
     poolHandlers: {
       "epic.readArtifactObject": () =>
         bytesOf(FROM_CLOUD.padEnd(FROM_COMPUTER.length)),
+      "epic.deletedArtifacts.list": () => ({
+        source: "records",
+        entries: [DELETED],
+        nextCursor: null,
+      }),
+      "epic.deletedArtifacts.read": () => ({
+        source: "records",
+        kind: "markdown",
+        markdown: "Saved plan",
+      }),
+      "epic.artifactVersions.list": () => ({
+        entries: poolVersions,
+        nextCursor: null,
+      }),
+      "epic.artifactVersions.getBlob": () => VERSION_BODY,
+      "epic.artifactVersions.restore": (params) => {
+        restoreRequests.pool.push(params);
+        return params.mode === "preflight"
+          ? preflightWith(CLOUD_TOKEN)
+          : RESTORED;
+      },
     },
   });
   taskHostState.spine = peers.spine;
@@ -353,7 +456,6 @@ const NO_VERSIONS = {
   currentVersionNumber: null,
 };
 
-/** The tile as the canvas mounts it, under the session it reads. */
 function tree(session: OpenedStoreForTest, node: EpicCanvasTileRef): ReactNode {
   return (
     <EpicSessionContext.Provider value={session}>
@@ -379,14 +481,12 @@ function mount(session: OpenedStoreForTest, node: EpicCanvasTileRef) {
   useEpicCanvasStore.getState().openTileInTab(tabId, node);
   const view = render(tree(session, node));
   return {
-    /** The epic session moves: the tile is rendered under the new handle. */
     repointTo: (next: OpenedStoreForTest) => {
       view.rerender(tree(next, node));
     },
   };
 }
 
-/** Every Deleted artifacts tile the canvas holds, in any tab. */
 function deletedArtifactsTiles(): EpicCanvasTileRef[] {
   const tiles: EpicCanvasTileRef[] = [];
   for (const canvas of Object.values(
@@ -434,6 +534,10 @@ beforeEach(() => {
   wrapperHosts.people = [];
   wrapperHosts.chat = [];
   wrapperHosts.terminal = [];
+  restoreRequests = { computer: [], pool: [] };
+  computerVersions = [VERSION];
+  poolVersions = [VERSION];
+  computerBodyReads = [];
   startPeers();
 });
 
@@ -626,5 +730,192 @@ describe("the task menu's Deleted artifacts on a computer that predates it", () 
     expect(
       screen.queryByTestId("epic-sidebar-more-open-deleted-artifacts"),
     ).toBeNull();
+  });
+});
+
+/** The restore dialog's confirm, once its preflight has answered. */
+async function confirmRestore(): Promise<void> {
+  const confirm = await screen.findByRole("button", {
+    name: "Restore as new version",
+  });
+  await waitFor(() => {
+    expect(confirm.hasAttribute("disabled")).toBe(false);
+  });
+  fireEvent.click(confirm);
+}
+
+/** Opens the Markdown tile's history and asks to restore its one version. */
+async function askToRestore(): Promise<void> {
+  const entry = await screen.findByTestId("artifact-version-history-entry");
+  expect(entry.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(entry);
+  const restore = await screen.findByRole("button", {
+    name: "Restore this version",
+  });
+  await waitFor(() => {
+    expect(restore.hasAttribute("disabled")).toBe(false);
+  });
+  fireEvent.click(restore);
+}
+
+const preflightRequest: unknown = expect.objectContaining({
+  mode: "preflight",
+});
+const executeRequest = (expectedCurrentHash: string): unknown =>
+  expect.objectContaining({
+    mode: "execute",
+    targetObservationId: VERSION.observationId,
+    expectedCurrentHash,
+  });
+
+describe("history and recovery on a Traycer cloud that offers them", () => {
+  it("opens the Deleted artifacts tile from the task menu", async () => {
+    updatePool();
+    const onPool = handleOn(await openTaskSession(), POOL_HOST_ID);
+    useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+    render(
+      <EpicSessionContext.Provider value={onPool}>
+        <QueryClientProvider client={queryClient}>
+          <TabHostContext.Provider value={POOL_HOST_ID}>
+            <DropdownMenu open>
+              <DropdownMenuTrigger>Task</DropdownMenuTrigger>
+              <DropdownMenuContent>
+                <DeletedArtifactsOpenMenuItem epicId={EPIC_ID} />
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </TabHostContext.Provider>
+        </QueryClientProvider>
+      </EpicSessionContext.Provider>,
+    );
+
+    const item = await screen.findByTestId(
+      "epic-sidebar-more-open-deleted-artifacts",
+    );
+    expect(item.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(item);
+
+    expect(deletedArtifactsTiles()).toHaveLength(1);
+  });
+
+  it("lists and previews deleted artifacts from the cloud", async () => {
+    updatePool();
+    const onPool = handleOn(await openTaskSession(), POOL_HOST_ID);
+    mount(onPool, makeDeletedArtifactsTileRef(EPIC_ID, POOL_HOST_ID));
+
+    await screen.findByRole("button", {
+      name: "Preview deleted artifact Plan",
+    });
+    await screen.findByText("Saved plan");
+    expect(
+      screen.queryByTestId("deleted-artifacts-computer-needed"),
+    ).toBeNull();
+    expect(readsTo("pool", "epic.deletedArtifacts.list")).toBeGreaterThan(0);
+    expect(readsTo("computer", "epic.deletedArtifacts.list")).toBe(0);
+  });
+
+  it("restores a Markdown version with the token the cloud's preflight gave", async () => {
+    updatePool();
+    const onPool = handleOn(await openTaskSession(), POOL_HOST_ID);
+    mount(onPool, artifactRef("spec", "spec-1", POOL_HOST_ID));
+
+    await askToRestore();
+    await confirmRestore();
+
+    await waitFor(() => {
+      expect(restoreRequests.pool).toEqual([
+        preflightRequest,
+        executeRequest(CLOUD_TOKEN),
+      ]);
+    });
+    expect(restoreRequests.computer).toEqual([]);
+  });
+
+  it("asks a computer the task moved to for a new token when it refuses the cloud's", async () => {
+    updatePool();
+    const session = await openTaskSession();
+    const onA = handleOn(session, A);
+    const onPool = handleOn(session, POOL_HOST_ID);
+    const tile = mount(onPool, artifactRef("spec", "spec-1", POOL_HOST_ID));
+    await askToRestore();
+    await screen.findByRole("button", { name: "Restore as new version" });
+
+    tile.repointTo(onA);
+    await confirmRestore();
+
+    await waitFor(() => {
+      expect(restoreRequests.computer).toEqual([
+        executeRequest(CLOUD_TOKEN),
+        preflightRequest,
+      ]);
+    });
+    await confirmRestore();
+    await waitFor(() => {
+      expect(restoreRequests.computer.at(-1)).toEqual(
+        executeRequest(COMPUTER_TOKEN),
+      );
+    });
+    expect(restoreRequests.pool).toEqual([preflightRequest]);
+  });
+
+  it("counts unavailable versions only while a computer serves the open history", async () => {
+    updatePool();
+    computerVersions = [VERSION, UNAVAILABLE_VERSION];
+    poolVersions = [VERSION, UNAVAILABLE_VERSION];
+    const session = await openTaskSession();
+    const onA = handleOn(session, A);
+    const onPool = handleOn(session, POOL_HOST_ID);
+    const tile = mount(onPool, artifactRef("spec", "spec-1", POOL_HOST_ID));
+    fireEvent.click(
+      await screen.findByTestId("artifact-version-history-entry"),
+    );
+    const row = `artifact-version-observation-${VERSION.observationId}`;
+    const count = () =>
+      screen.queryByText(/older versions? (is|are) unavailable/)?.textContent ??
+      null;
+    await screen.findByTestId(row);
+    expect(count()).toBeNull();
+
+    tile.repointTo(onA);
+    await waitFor(() => {
+      expect(count()).toBe(
+        "1 older version is unavailable from this computer.",
+      );
+    });
+
+    tile.repointTo(onPool);
+    await waitFor(() => {
+      expect(count()).toBeNull();
+    });
+    expect(screen.getByTestId("artifact-version-history-panel")).toBeTruthy();
+    expect(screen.getByTestId(row)).toBeTruthy();
+  });
+
+  it("keeps the version asked about shown when the computer the task moved to lists a newer one", async () => {
+    updatePool();
+    computerVersions = [NEWER_VERSION, VERSION];
+    const session = await openTaskSession();
+    const onA = handleOn(session, A);
+    const onPool = handleOn(session, POOL_HOST_ID);
+    const tile = mount(onPool, artifactRef("spec", "spec-1", POOL_HOST_ID));
+    await askToRestore();
+    await screen.findByRole("button", { name: "Restore as new version" });
+
+    tile.repointTo(onA);
+    await screen.findByTestId(
+      `artifact-version-observation-${NEWER_VERSION.observationId}`,
+    );
+
+    await confirmRestore();
+    await waitFor(() => {
+      expect(restoreRequests.computer.at(-1)).toEqual(preflightRequest);
+    });
+    // Until the restore lands, the body shown stays the asked-about version's.
+    expect(computerBodyReads).not.toContain(NEWER_VERSION.observationId);
+    await confirmRestore();
+    await waitFor(() => {
+      expect(restoreRequests.computer.at(-1)).toEqual(
+        executeRequest(COMPUTER_TOKEN),
+      );
+    });
   });
 });

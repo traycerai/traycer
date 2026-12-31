@@ -455,10 +455,7 @@ describe("useThemeLibraryStore", () => {
       }),
     );
 
-    // No store action reads storage until one runs, so this - like the other
-    // "durable state written directly to localStorage" tests above - both
-    // triggers the v1 -> v2 migration and asserts its result through
-    // `readLibrary()`'s one seam.
+    // The store action reads storage and triggers the v1 to v2 migration.
     expect(
       await useThemeLibraryStore
         .getState()

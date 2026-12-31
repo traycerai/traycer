@@ -34,8 +34,8 @@ const MOUSE_INPUT_ARGS = [
 
 /**
  * The mouse premise as launch options. `test.use({ launchOptions })` REPLACES
- * the config's options one level deep, so a run under `CHROME_BIN` would lose
- * its `executablePath`; `chromeLaunchOptions` carries it across.
+ * the config's options one level deep; `chromeLaunchOptions` carries them
+ * across.
  */
 export function mouseLaunchOptions(): LaunchOptions {
   return chromeLaunchOptions(MOUSE_INPUT_ARGS);
@@ -118,9 +118,7 @@ export interface PageLoad {
 export function sharedPage(load: PageLoad): () => Page {
   // The group runs in one worker, in order. The config is `fullyParallel`,
   // which would hand the group's tests to several workers (and CI shards),
-  // and every worker that gets one boots its own copy of the page: the
-  // layout-editor files booted 15 pages for 11 groups on 2 workers, and 11
-  // like this, in the same time.
+  // and every worker that gets one boots its own copy of the page.
   test.describe.configure({ mode: "default" });
   let shared: Page | null = null;
   let loadsSeen = 0;

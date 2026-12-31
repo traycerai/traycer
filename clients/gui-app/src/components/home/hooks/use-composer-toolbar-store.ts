@@ -1,3 +1,4 @@
+import { useMovingHost } from "@/stores/settings/move-activity";
 import type {
   ListGuiHarnessesResponse,
   GuiHarnessOption,
@@ -39,6 +40,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   createComposerToolbarStore,
   settingsFromDerived,
+  pickMemoryHost,
   type ComposerToolbarStore,
   type ComposerToolbarStoreState,
   type ComposerToolbarValues,
@@ -66,7 +68,7 @@ import {
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
 import {
-  chatRunSettingsSeedKey,
+  toolbarSeedKey,
   permissionFromChatRunSettings,
   reasoningFromChatRunSettings,
   selectionFromChatRunSettings,
@@ -95,6 +97,9 @@ const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
  * host's harnesses/models.
  */
 export interface ComposerToolbarCatalogScope {
+  /** A first live snapshot must replace edits to a read-only preview,
+   * even if it supplies exactly the same settings as that preview. */
+  readonly previewSettings?: boolean;
   /** An open chat can keep sending through a background refresh. A fork
    * also retains its target host's normal catalog fallback outside installs. */
   readonly verifyOnPackChangeOnly?: true;
@@ -168,8 +173,7 @@ export interface ComposerToolbarCatalogScope {
  * palette's "Switch model" / "Switch provider" items dispatch against this
  * composer.
  *
- * `seedSource` (replaces the old positional `settingsSeed` +
- * `client` + `seedIsAuthoritative` trio) decides both WHAT seeds the store
+ * `seedSource` decides both WHAT seeds the store
  * and WHETHER a dead `profileId` may be silently corrected to ambient - the
  * load-bearing distinction that keeps this validation from fighting the
  * reauth gate's OWN missing-profile feature:
@@ -251,7 +255,8 @@ export function useComposerToolbarStore(
   // The seed's identity is the seed as given. The list's correction of its
   // account is not a new seed: it reaches the store through
   // `followSeedProfile`, never by replacing what the person picked since.
-  const settingsKey = chatRunSettingsSeedKey(settingsSeed);
+  const previewSettings = catalog.previewSettings === true;
+  const settingsKey = toolbarSeedKey(settingsSeed, previewSettings);
   const seedKey =
     seedAccountId === undefined
       ? settingsKey
@@ -311,12 +316,13 @@ export function useComposerToolbarStore(
       // host (`catalog.hostId`) - the same host the confirming catalog was
       // fetched from - so the record can never land in another host's bucket.
       const state = store.getState();
-      if (state.selectionCatalogConfirmed) {
+      const memoryHost = pickMemoryHost(state);
+      if (memoryHost !== null && state.selectionCatalogConfirmed) {
         const memory = useComposerHarnessMemoryStore.getState();
         if (state.catalog.defaultsSignedOutAccount && !state.accountChosen) {
-          memory.recordModelSelection(state.catalog.hostId, settings);
+          memory.recordModelSelection(memoryHost, settings);
         } else {
-          memory.record(state.catalog.hostId, settings);
+          memory.record(memoryHost, settings);
         }
       }
       onSettingsChange?.(
@@ -347,6 +353,8 @@ export function useComposerToolbarStore(
   useLayoutEffect(() => {
     const state = store.getState();
     state.applySeed(seedKey, seededValues);
+    if ((state.previewSettings ?? false) !== previewSettings)
+      store.setState({ previewSettings });
     if (seeded)
       state.followSeedProfile(
         seedKey,
@@ -354,7 +362,15 @@ export function useComposerToolbarStore(
         seededValues.selection.profileId,
         selectionOnList,
       );
-  }, [store, seedKey, seededValues, seeded, hostId, selectionOnList]);
+  }, [
+    store,
+    seedKey,
+    seededValues,
+    seeded,
+    hostId,
+    selectionOnList,
+    previewSettings,
+  ]);
 
   // Feed the catalog. The models query follows the store's RESOLVED harness
   // (availability rerouting included); `modelsHarnessId` rides along so a
@@ -382,9 +398,8 @@ export function useComposerToolbarStore(
   // Blanking the catalog on top of that is not a narrower subscription, it is
   // this composer throwing away its own resolved state: `selectedModel` goes
   // null, and with it the reasoning-effort and fast-mode chips (both derived
-  // from the model's advertised options) plus `supportedPermissionModes`. That
-  // was invisible while an inactive surface was also a hidden one, and became a
-  // visible defect with split panes, where the unfocused pane stays on screen.
+  // from the model's advertised options) plus `supportedPermissionModes`.
+  // An unfocused split pane can still be visible.
   const harnesses = harnessesQuery.data?.harnesses;
   const { models, modelsLoaded } = useShownToolbarModels({
     store,
@@ -429,7 +444,16 @@ export function useComposerToolbarStore(
         !returnedSandboxRestoredOn(stagedSurfaceKey),
     });
   }, [paneVisible, pickDownloading, store, sandboxRunTarget, stagedSurfaceKey]);
+  const moving = useMovingHost(hostId);
   useEffect(() => {
+    // A restart can empty both catalogs. Keep the same computer's shown
+    // model until its live catalog can take over again.
+    if (
+      registerAs === "landing" &&
+      moving &&
+      store.getState().catalog.hostId === hostId
+    )
+      return;
     store.getState().setCatalog({
       hostId,
       harnesses,
@@ -441,6 +465,12 @@ export function useComposerToolbarStore(
       models,
       modelsLoaded: loaded,
       modelsFailed: failed,
+      // The cloud list and the installation gate say nothing about the guest's answer.
+      guestModelsAnswered:
+        registerAs === "landing" &&
+        sandboxRunTarget === null &&
+        !modelsQuery.isPlaceholderData &&
+        (modelsQuery.data !== undefined || modelsQuery.isError),
       chatLineCarriesAutoMode,
       ultracodeCarried,
       keepsUnavailablePick,
@@ -448,11 +478,16 @@ export function useComposerToolbarStore(
     });
   }, [
     store,
+    moving,
     hostId,
     harnesses,
     models,
     loaded,
     failed,
+    registerAs,
+    modelsQuery.isPlaceholderData,
+    modelsQuery.data,
+    modelsQuery.isError,
     currentPack,
     newBotRetry,
     held,

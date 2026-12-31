@@ -1723,6 +1723,23 @@ describe("epic sidebar selection mode", () => {
     ).toBe(true);
   });
 
+  it("blocks bulk deletion while search replaces the selected artifact tree", () => {
+    seedArtifactTree();
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Select artifacts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    const remove = () =>
+      screen.getByTestId("epic-sidebar-delete-selected-artifacts");
+    const search = usePanelHeaderSearchStore.getState();
+
+    act(() => search.openSearch(TAB_ID, "artifacts", "no match"));
+    expect(remove().matches(":disabled")).toBe(true);
+    fireEvent.click(remove());
+    expect(testState.deleteArtifactMutateAsync).not.toHaveBeenCalled();
+    act(() => search.closeSearch(TAB_ID, "artifacts"));
+    expect(remove().matches(":disabled")).toBe(false);
+  });
+
   it("counts a selected descendant as deleted with its parent", async () => {
     seedArtifactTree();
     const reply = Promise.withResolvers<{ deleted: boolean }>();
@@ -2328,6 +2345,23 @@ describe("epic sidebar selection mode", () => {
     toastMessage.mockRestore();
   });
 
+  function vanishRecord(id: string): void {
+    const { [id]: _vanished, ...remainingNodes } = testState.tree.nodeById;
+    testState.tree = {
+      rootIds: testState.tree.rootIds.filter((rootId) => rootId !== id),
+      childrenByParent: Object.fromEntries(
+        Object.entries(testState.tree.childrenByParent).map(
+          ([parentId, childIds]) => [
+            parentId,
+            childIds.filter((childId) => childId !== id),
+          ],
+        ),
+      ),
+      nodeById: remainingNodes,
+    };
+    testState.records = testState.records.filter((record) => record.id !== id);
+  }
+
   function forbidden(method: string): HostRpcError {
     return new HostRpcError({
       code: "FORBIDDEN",
@@ -2337,6 +2371,41 @@ describe("epic sidebar selection mode", () => {
       fatalDetails: null,
     });
   }
+
+  it("deletes the remaining selection when a descendant vanishes before pressing Delete", async () => {
+    seedArtifactTree();
+    const toastError = vi.spyOn(toast, "error");
+    testState.deleteArtifactMutateAsync.mockImplementation(() =>
+      Promise.reject(forbidden("epic.deleteArtifact")),
+    );
+
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Select artifacts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    act(() => {
+      vanishRecord("ticket-child");
+      const snapshot = handleState();
+      for (const listener of storeListeners) listener(snapshot);
+    });
+    fireEvent.click(
+      screen.getByTestId("epic-sidebar-delete-selected-artifacts"),
+    );
+    expect(screen.queryByTestId("confirm-action")).toBeNull();
+
+    await waitFor(() => {
+      expect(toastError).toHaveBeenCalledTimes(1);
+    });
+    expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledTimes(1);
+    expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith({
+      epicId: EPIC_ID,
+      artifactId: "spec-root",
+    });
+    expect(toastError.mock.calls[0]?.[0]).toBe(
+      "You don't have permission to do that.",
+    );
+    toastError.mockRestore();
+  });
 
   it("enters artifact selection mode from cmd-click on a row", () => {
     seedArtifactTree();

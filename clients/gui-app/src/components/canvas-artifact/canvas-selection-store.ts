@@ -31,16 +31,16 @@ interface CanvasSelectionState {
   readonly selection: CanvasSelection | null;
   readonly selectionOwner: symbol | null;
   readonly generation: number;
+  /** How many elements a person has picked, each counted from the press on. */
+  readonly picks: number;
   readonly pendingPick: {
     readonly owner: symbol;
     readonly artifactId: string;
     readonly boardPath: string;
   } | null;
   /**
-   * A window screenshot of the selection is being taken. The crop is cut from
-   * the app window itself, so everything the overlay paints over the board
-   * (outline, action bar) would end up in it; while this is set, the overlay
-   * paints none of it.
+   * Hide the overlay during capture. The crop comes from the app window
+   * and would include the outline and action bar.
    */
   readonly capturing: boolean;
   readonly setCapturing: (capturing: boolean) => void;
@@ -56,6 +56,10 @@ interface CanvasSelectionState {
   ) => void;
   readonly retire: (owner: symbol, boardPath: string | null) => void;
   readonly select: (selection: CanvasSelection) => void;
+  /** Selects what the comment open in `owner`'s view is on, as no person's pick. */
+  readonly selectCommented: (owner: symbol, selection: CanvasSelection) => void;
+  /** Selects what a person picked without a press the page has to answer. */
+  readonly pick: (selection: CanvasSelection) => void;
   /** The same pick, on a newer revision. Does nothing once it has changed. */
   readonly replace: (selection: CanvasSelection, next: CanvasSelection) => void;
   readonly clear: () => void;
@@ -86,6 +90,7 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
     selection: null,
     selectionOwner: null,
     generation: 0,
+    picks: 0,
     pendingPick: null,
     capturing: false,
     setCapturing: (capturing) => set({ capturing }),
@@ -93,6 +98,7 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
       const generation = get().generation + 1;
       set({
         generation,
+        picks: get().picks + 1,
         pendingPick: { owner, artifactId, boardPath },
       });
       return generation;
@@ -137,6 +143,17 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
         generation: state.generation + 1,
         pendingPick: null,
       })),
+    selectCommented: (selectionOwner, selection) =>
+      set((state) => ({
+        selection,
+        selectionOwner,
+        generation: state.generation + 1,
+        pendingPick: null,
+      })),
+    pick: (selection) => {
+      set({ picks: get().picks + 1 });
+      get().select(selection);
+    },
     replace: (selection, next) =>
       set((state) =>
         state.selection === selection ? { selection: next } : state,
@@ -204,6 +221,13 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
       }),
   }),
 );
+
+/** Hears each element a person picks, and none the app selects by itself. */
+export function subscribeToCanvasPicks(listener: () => void): () => void {
+  return useCanvasSelectionStore.subscribe((state, previous) => {
+    if (state.picks !== previous.picks) listener();
+  });
+}
 
 /** Whether `target` is still what is selected, also where an id moved it. */
 export function isSelectedOnCanvas(target: CanvasSelection): boolean {

@@ -38,26 +38,17 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
+  sourceRecord,
+  isLocalBlockTarget,
+  localBlockTarget,
   segmentBlockChildren,
   segmentContainsBlockId,
   type SegmentBlockNode,
 } from "@/stores/chats/segment-block-ids";
 
-/**
- * Where a cross-tile jump LANDS, and who is able to say.
- *
- * Split out of `chat-tile.tsx` rather than exported from it: the tile is a
- * component module, so anything else it exports breaks fast refresh (and the
- * lint rule that guards it). These are pure decisions over a jump target, a
- * window and the rendered models, which is also what makes them testable
- * without the 100 KB tile behind them.
- *
- * The two questions are deliberately separate. {@link hostLocatorForJumpTarget}
- * decides whether to ASK the host, and answering `null` there means "this
- * client can place the row itself" - a request sent anyway is a round trip
- * whose answer is discarded. {@link coldJumpOrdinal} decides where the row IS,
- * and reads the host's answer only where its own reads have nothing.
- */
+// Keep non-component exports outside the tile for Fast Refresh.
+// hostLocatorForJumpTarget decides whether to ask the host. coldJumpOrdinal
+// places the row using local evidence and the host answer when needed.
 
 /**
  * How long a jump that could land on a held row waits for the host to name a
@@ -96,6 +87,14 @@ function messageHoldingBlock(
   );
 }
 
+/** A protocol id alone cannot identify an occurrence in a record window. */
+function needsBlockLocator(
+  window: TranscriptWindow | null,
+  blockId: string,
+): boolean {
+  return window?.turns !== undefined && !isLocalBlockTarget(window, blockId);
+}
+
 /**
  * The held row a jump to a block lands on, or `null` for the host to say.
  *
@@ -110,6 +109,7 @@ export function heldRowOfBlock(
   blockId: string,
   transcriptWindow: TranscriptWindow | null,
 ): string | null {
+  if (needsBlockLocator(transcriptWindow, blockId)) return null;
   const owner = messageHoldingBlock(messages, blockId);
   if (owner === undefined) return null;
   const isHelperCard = owner.segments.some((segment) =>
@@ -173,9 +173,7 @@ export function messageIdForTranscriptTarget(
     const message = messages[index];
     if (message.persistentMessageId === messageId) return message.id;
   }
-  // An earlier record of a turn folded from several: the turn renders under
-  // its last record's id, and a History or find hit names the record it
-  // matched. The turn's first row, which is where its text starts.
+  // A folded turn renders under its last record. A hit may name an earlier one.
   const folded = messages.find(
     (message) => message.turnMessageIds?.includes(messageId) === true,
   );
@@ -349,7 +347,7 @@ function sentMessageAnchor(
     ) {
       candidates.push({
         messageId,
-        blockId: node.id,
+        blockId: localBlockTarget(node),
         distance: Math.abs(node.startedAt - target.timestamp),
       });
     }
@@ -390,10 +388,131 @@ export function landingOfJumpTarget(input: {
 }): LocatedRow | null {
   const { located, messages, target } = input;
   const landed = locatedLanding(located, messages);
+  if (target.kind === "block") {
+    const window = input.transcriptWindow;
+    if (
+      target.messageId !== undefined ||
+      needsBlockLocator(window, target.blockId)
+    )
+      return recordBlockLanding(messages, window, located, target);
+    if (located.status === "found") {
+      const rowId =
+        landed?.rowId ?? window?.skeleton.at(located.ordinal)?.rowId;
+      const card = locatedBlock(messages, rowId, target.blockId);
+      if (card && messageIdForBlock(messages, target.blockId) !== rowId)
+        return card;
+    }
+  }
   const blockId =
     landingBlockIdForJumpTarget(messages, target) ?? landed?.blockId ?? null;
   const rowId = landingRowIdForJumpTarget({ ...input, landed, blockId });
   return rowId === null ? null : { rowId, blockId };
+}
+
+function recordBlockLanding(
+  messages: readonly ChatMessageModel[],
+  window: TranscriptWindow | null,
+  located: ChatLocateRowAnswer,
+  target: Extract<ChatTranscriptJumpTarget, { kind: "block" }>,
+): LocatedRow | null {
+  const { messageId, blockId } = target;
+  if (messageId !== undefined) {
+    const named = namedBlockLanding(
+      messages,
+      messageId,
+      blockId,
+      located.status === "missing" && located.cause === "absent",
+    );
+    // Until the named record loads, the locator names a message. Its answer
+    // cannot authorize a different record's card.
+    if (named || messageIdForTranscriptTarget(messages, messageId) === null)
+      return named;
+  }
+  if (window?.turns === undefined) return null;
+  return hostBlockLanding(messages, window, located, blockId);
+}
+
+// The record named by the link is preferred, but a later steer can
+// move the card to a sibling. An unloaded record can still own its own
+// copy. Only definitive absence permits a fallback without a host row.
+function namedBlockLanding(
+  messages: readonly ChatMessageModel[],
+  messageId: string,
+  blockId: string,
+  absent: boolean,
+): LocatedRow | null {
+  const named = messageIdForTranscriptTarget(messages, messageId);
+  const turnId = messages.find((row) => row.id === named)?.turnId;
+  const candidates: LocatedRow[] = [];
+  const siblings: LocatedRow[] = [];
+  for (const row of messages) {
+    for (const segment of blocksIn(row.segments)) {
+      if (!("sourceMessageId" in segment)) continue;
+      const exact = segment.blockAddresses?.find(
+        (a) => a.messageId === messageId && a.blockId === blockId,
+      );
+      if (exact) return { rowId: row.id, blockId: exact.target };
+      const landing = landingOnSegment(segment, row.id, blockId);
+      if (!landing) continue;
+      if (!segment.blockAddresses && sourceRecord(segment) === messageId)
+        return landing;
+      if (turnId !== undefined && row.turnId === turnId) siblings.push(landing);
+      candidates.push(landing);
+    }
+  }
+  if (siblings.length === 1) return siblings[0];
+  return absent && candidates.length === 1 ? candidates[0] : null;
+}
+
+function* blocksIn(
+  segments: readonly SegmentBlockNode[],
+): Generator<SegmentBlockNode> {
+  for (const segment of segments) {
+    yield segment;
+    yield* blocksIn(segmentBlockChildren(segment));
+  }
+}
+
+// An external reference has no record address. Resolve the protocol id
+// strictly within the row named by the host, even if another copy is hot.
+function hostBlockLanding(
+  messages: readonly ChatMessageModel[],
+  window: TranscriptWindow,
+  located: ChatLocateRowAnswer,
+  blockId: string,
+): LocatedRow | null {
+  if (located.status === "hidden") return located.row;
+  if (located.status !== "found") return null;
+  const rowId =
+    located.row?.rowId ?? window.skeleton.at(located.ordinal)?.rowId;
+  return locatedBlock(messages, rowId, blockId);
+}
+
+function landingOnSegment(
+  segment: Extract<SegmentBlockNode, { kind: string }>,
+  rowId: string,
+  blockId: string,
+): LocatedRow | null {
+  const address = segment.blockAddresses?.find((a) => a.blockId === blockId);
+  if (address) return { rowId, blockId: address.target };
+  return segment.id === blockId
+    ? { rowId, blockId: localBlockTarget(segment) }
+    : null;
+}
+
+function locatedBlock(
+  messages: readonly ChatMessageModel[],
+  rowId: string | undefined,
+  blockId: string,
+): LocatedRow | null {
+  if (!rowId) return null;
+  const row = messages.find((message) => message.id === rowId);
+  for (const segment of blocksIn(row?.segments ?? [])) {
+    if (!("sourceMessageId" in segment)) continue;
+    const landing = landingOnSegment(segment, rowId, blockId);
+    if (landing) return landing;
+  }
+  return null;
 }
 
 function landingRowIdForJumpTarget(input: {
@@ -451,13 +570,7 @@ function locatedDetailedRowId(
 }
 
 /**
- * Ordinal 0 of the WHOLE transcript, not the first row this client happens to
- * hold. On the windowed line the held rows are a bounded slice, so the first of
- * them is the top of the hydrated tail - and "jump to the first message" then
- * navigated confidently to the middle of the chat, which is worse than not
- * moving at all. The skeleton names every row of the view: its entry at ordinal
- * 0 is the real first one, and a jump waits for that row as every other kind
- * does.
+ * Use skeleton ordinal zero. The hydrated tail may omit the transcript start.
  */
 function firstRowIdOf(
   messages: ReadonlyArray<ChatMessageModel>,
@@ -517,12 +630,22 @@ function personReplyAnchor(
     readonly text: string;
   }> = [];
   const visit = (rowId: string, node: SegmentBlockNode): void => {
-    const message =
-      "kind" in node && node.kind === "tool" ? personMessageOf(node) : null;
-    if (message !== null && message.reached) {
-      const text = message.text.trim();
-      if (text.length > 0) {
-        sends.push({ messageId: rowId, blockId: node.id, text });
+    if (
+      "kind" in node &&
+      node.kind === "tool" &&
+      (sourceRecord(node) === undefined ||
+        sourceRecord(node) === target.messageId)
+    ) {
+      const message = personMessageOf(node);
+      if (message !== null && message.reached) {
+        const text = message.text.trim();
+        if (text.length > 0) {
+          sends.push({
+            messageId: rowId,
+            blockId: localBlockTarget(node),
+            text,
+          });
+        }
       }
     }
     for (const child of segmentBlockChildren(node)) {
@@ -583,7 +706,7 @@ export function receiptAnchorBlockId(
       node.agentMessageReceipt !== null &&
       node.agentMessageReceipt.messageId === messageId
     ) {
-      return node.id;
+      return localBlockTarget(node);
     }
     for (const child of segmentBlockChildren(node)) {
       const found = visit(child);
@@ -635,7 +758,7 @@ function stampedRequestBlockId(
 ): string | null {
   const visit = (node: SegmentBlockNode): string | null => {
     if ("kind" in node && requestIdOfSegment(node) === requestId) {
-      return node.id;
+      return localBlockTarget(node);
     }
     for (const child of segmentBlockChildren(node)) {
       const found = visit(child);
@@ -727,20 +850,14 @@ export function planSegmentIdForApproval(
   for (const message of messages) {
     for (const segment of message.segments) {
       if (segment.kind === "plan" && segment.approvalId === approvalId) {
-        return segment.id;
+        return localBlockTarget(segment);
       }
     }
   }
   return null;
 }
 
-/**
- * The block a jump LANDS ON, for the kinds that name a card rather than a
- * row: a `block` target names it outright, a `receipt` target resolves it via
- * {@link receiptAnchorBlockId}, and a `sent-message` or `person-reply` target
- * resolves it via the send tool's own id. `null` for every row-landing kind,
- * and for a receipt/send no rendered segment carries yet.
- */
+/** Row targets and unresolved receipt or send anchors have no block id. */
 export function landingBlockIdForJumpTarget(
   messages: ReadonlyArray<ChatMessageModel>,
   target: ChatTranscriptJumpTarget,
@@ -759,14 +876,8 @@ export function landingBlockIdForJumpTarget(
 }
 
 /**
- * The ordinal a cold jump target sits at. `null` means "nothing to ask for":
- * the legacy line, or a host-locatable target whose answer has not landed.
- *
- * Module scope rather than a closure over `hostLocatedOrdinal`, which is why
- * that value is a parameter. A function declared in the render body is a new
- * identity every render, so the effect that calls it would have to carry it as
- * a dependency and would re-run on every frame - on the hot path this is
- * deliberately not on.
+ * Return a cold row ordinal or null when none is available. Keep this
+ * function outside render so its identity cannot retrigger the jump effect.
  */
 export function coldJumpOrdinal(
   transcriptWindow: TranscriptWindow | null,
@@ -775,16 +886,12 @@ export function coldJumpOrdinal(
 ): number | null {
   if (transcriptWindow === null) return null;
   switch (target.kind) {
-    // The two whose row id needs rendered models, which a cold row has none of.
     case "block":
     case "sent-message":
     case "receipt":
       return hostLocatedOrdinal;
-    // A message id is a row id for a USER record only. An assistant record is
-    // projected into turn-keyed rows and keeps its durable id off the skeleton
-    // entirely, so the skeleton read misses and the host is the only answer -
-    // and it is asked only when this read has already missed, so the fallback
-    // costs a cold user row nothing.
+    // Assistant records can have turn-keyed rows, so the skeleton may miss
+    // their durable ids even when it can locate user rows directly.
     case "message":
     case "person-reply":
       return (
@@ -796,9 +903,6 @@ export function coldJumpOrdinal(
         transcriptWindow,
         chatTranscriptEventRowId(target.eventId),
       );
-    // Ordinal 0 of the WHOLE transcript. The skeleton is whole-chat, so its
-    // first entry names the real first row rather than the top of the
-    // hydrated tail.
     case "first-message":
       return transcriptWindow.skeleton[0] === undefined ? null : 0;
     case "end":
@@ -850,26 +954,6 @@ export function scrollRequestRowToLoad(
     : { ordinal };
 }
 
-/**
- * The locator to ask the host for, or `null` when this client can place the row
- * itself.
- *
- * The gate is "every read this client has has already missed", never "this kind
- * usually needs the host" - a request sent while the answer is derivable is a
- * round trip whose result is discarded, and on the windowed line that is the
- * common case for two of the three kinds.
- *
- * Scoped to the windowed line: with `transcriptWindow === null` the client
- * holds the whole transcript, so an unmatched anchor genuinely is absent and
- * there is nothing for the host to find that the client has not already looked
- * at.
- *
- * A composer-pending interview is already on screen, so a `block` target
- * matching `pendingInterviewBlockId` must not spend a locate-row RPC.
- *
- * Module scope for the same reason {@link coldJumpOrdinal} is, and so the
- * decision can be tested without the tile.
- */
 function hostLocatorForApprovalTarget(input: {
   readonly approvalId: string;
   readonly messages: ReadonlyArray<ChatMessageModel>;
@@ -889,6 +973,12 @@ function hostLocatorForApprovalTarget(input: {
   return { kind: "approval", approvalId: input.approvalId };
 }
 
+/**
+ * Ask only when local lookup cannot place a target in a windowed
+ * transcript. With no window the client already holds the transcript.
+ * A block target without a message id needs no lookup when the composer
+ * already shows that interview.
+ */
 export function hostLocatorForJumpTarget(input: {
   readonly target: ChatTranscriptJumpTarget;
   readonly transcriptWindow: TranscriptWindow | null;
@@ -903,7 +993,7 @@ export function hostLocatorForJumpTarget(input: {
     return hostLocatorForBlockTarget({
       messages,
       pendingInterviewBlockId,
-      blockId: target.blockId,
+      target,
       transcriptWindow,
     });
   }
@@ -950,11 +1040,21 @@ export function hostLocatorForJumpTarget(input: {
 function hostLocatorForBlockTarget(input: {
   readonly messages: ReadonlyArray<ChatMessageModel>;
   readonly pendingInterviewBlockId: string | null;
-  readonly blockId: string;
+  readonly target: Extract<ChatTranscriptJumpTarget, { kind: "block" }>;
   readonly transcriptWindow: TranscriptWindow;
 }): TranscriptRowLocator | null {
-  const { blockId, messages, pendingInterviewBlockId, transcriptWindow } =
-    input;
+  const { target, messages, pendingInterviewBlockId, transcriptWindow } = input;
+  const { blockId, messageId } = target;
+  if (isLocalBlockTarget(transcriptWindow, blockId)) return null;
+  if (messageId !== undefined) {
+    if (namedBlockLanding(messages, messageId, blockId, false)) return null;
+    if (
+      !("turns" in transcriptWindow) ||
+      messageIdForTranscriptTarget(messages, messageId) === null
+    )
+      return { kind: "message", messageId };
+    return { kind: "block", blockId };
+  }
   if (
     pendingInterviewBlockId === blockId ||
     isStreamingInterviewBlock(messages, blockId)
@@ -971,14 +1071,8 @@ function hostLocatorForMessageTarget(
   messages: ReadonlyArray<ChatMessageModel>,
   messageId: string,
 ): TranscriptRowLocator | null {
-  // BOTH client reads have to miss before the host is worth asking, and they
-  // miss for different reasons. The skeleton read covers a cold USER row,
-  // whose row id IS its message id - the common case, and one no round trip
-  // should be spent on. The rendered read covers a HYDRATED assistant row,
-  // which carries the durable id as `persistentMessageId`. What is left over
-  // is exactly the case the host exists for here: an assistant record whose
-  // turn-keyed rows are cold. A Focused window's rows place only a record
-  // drawn under its own id (see `messageJumpRowId`).
+  // The skeleton covers cold user rows and rendered models can supply durable
+  // assistant ids. In a focused window only an exact row id places the record.
   const placeable =
     skeletonOrdinalOf(transcriptWindow, messageId) !== null ||
     (transcriptWindow.focused === null
@@ -1093,7 +1187,7 @@ export function buildReplyQuoteIndex(
       const send = node.agentMessageSend;
       if (send !== null) {
         sends.push({
-          blockId: node.id,
+          blockId: localBlockTarget(node),
           receiverAgentId: send.receiverAgentId,
           message: send.message,
           startedAt: node.startedAt,
@@ -1143,12 +1237,8 @@ export function buildReplyQuoteIndex(
 }
 
 /**
- * The id a press on a reply's quote lands on, a block id or a message id as
- * the target names, or `null` where the quote is only text. A message named
- * by id is jumped to unless every row is held and none is it. A message named
- * by text is the latest send at or before the reply among the rows held whose
- * text, as a quote holds it, is the quote's, so a later send of the same text
- * is never the one; while it is not among them the quote stays text.
+ * Only match text to the latest matching send at or before the reply.
+ * A later send may repeat the same text.
  */
 export function replyQuoteLandingId(
   target: ReplyQuoteTarget,

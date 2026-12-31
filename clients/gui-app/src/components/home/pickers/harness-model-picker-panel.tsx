@@ -342,7 +342,6 @@ export function HarnessModelPickerPanelBody(
     onOpenHostUpdates,
     onClosePicker,
     onSignInProfile,
-    localSignIn = null,
     onRetryModels,
     listRef,
     listKey,
@@ -389,6 +388,7 @@ export function HarnessModelPickerPanelBody(
     resolvedActiveProviderId,
   );
   const profileDropdown = useRef<ProfileDropdownOpenHandle>(null);
+  const { localSignIn, hideAmbientAuth } = pickerAmbientAuth(props);
   const showsProfileDropdown = pickerShowsProfileDropdown({
     hideAccountControls,
     localPinLabel,
@@ -494,7 +494,6 @@ export function HarnessModelPickerPanelBody(
                       admissionByProfileId={profileAdmission}
                       openHandle={profileDropdown}
                     />
-                    {/* The Personal sign-in hint. */}
                     <TerminalAccountFirstMention
                       named={activeProviderProfiles.some(
                         (profile) => profile.kind === "ambient",
@@ -516,7 +515,7 @@ export function HarnessModelPickerPanelBody(
               ) : (
                 (localSignIn ?? (
                   <AmbientAuthLine
-                    hidden={hideAccountControls}
+                    hidden={hideAmbientAuth}
                     state={activeProviderState}
                     harness={activeProvider}
                     terminalLoginSurface={terminalLoginSurface}
@@ -545,6 +544,7 @@ export function HarnessModelPickerPanelBody(
                   activeProvider={activeProvider}
                   activeProviderState={activeProviderState}
                   localSignInShown={localSignIn !== null}
+                  managedProfile={activeProfileId !== null}
                   onHover={onHoverRow}
                   onActive={onActiveRow}
                   onSelect={onSelectRow}
@@ -587,6 +587,20 @@ export function HarnessModelPickerPanelBody(
       </div>
     </>
   );
+}
+
+function pickerAmbientAuth(props: HarnessModelPickerPanelBodyProps) {
+  // Both the local sign-in and its fallback guidance target Kiro's default
+  // login, independent of the managed account whose models are on screen.
+  if (
+    props.resolvedActiveProviderId === "kiro" &&
+    props.activeProfileId !== null
+  )
+    return { localSignIn: null, hideAmbientAuth: true };
+  return {
+    localSignIn: props.localSignIn ?? null,
+    hideAmbientAuth: props.hideAccountControls ?? false,
+  };
 }
 
 function pickerShowsProfileDropdown(input: {

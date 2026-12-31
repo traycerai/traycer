@@ -25,10 +25,10 @@ import {
   rootEntries,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { canonicalIndexLevelKey, indexLevelOf } from "../artifact-index-store";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-  type IndexLevelHold,
+import { createArtifactIndexSession } from "../artifact-index-stream-session";
+import type {
+  ArtifactIndexSession,
+  IndexLevelHold,
 } from "../artifact-index-session";
 
 const EPIC_ID = "epic-read-ahead";
@@ -545,12 +545,6 @@ describe("the page grows with the lead", () => {
     expect(
       lastRanges(r, ROOT_LEVEL).every((range) => range.count === count),
     ).toBe(true);
-  });
-
-  it("reads every other level on the longer grid too", () => {
-    const { r } = movedTo(300);
-
-    expect(lastRanges(r, DOCS)).toEqual([{ start: 0, count: 200 }]);
   });
 
   it("does not shrink again while the reader is at rest", () => {

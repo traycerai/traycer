@@ -1,3 +1,5 @@
+import { confirmAcceptedSendByMessageId } from "./chat-queue-reconciler";
+import { completeSendIndex, namesSentMessage } from "./transcript-window";
 import {
   composerTurnStatus,
   resolvedHostTurnStatus,
@@ -111,6 +113,14 @@ function presentationMessageId(
   return active?.userMessageId ?? pending?.messageId ?? active?.turnId ?? "";
 }
 
+const DRAIN_INPUTS = [
+  "messages",
+  "messageDelivery",
+  "events",
+  "cancelledQueueItemIds",
+  "queueBaselineEpoch",
+] as const;
+
 type SendAction = PendingChatAction | AcceptedChatAction;
 type TurnEvidence = NonNullable<ChatSessionState["pendingTurnEvidence"]>;
 const SEND_STATE_KEYS: ReadonlyArray<keyof ChatSessionState> = [
@@ -118,8 +128,7 @@ const SEND_STATE_KEYS: ReadonlyArray<keyof ChatSessionState> = [
   "pendingActions",
   "acceptedActions",
   "queue",
-  "messages",
-  "messageDelivery",
+  ...DRAIN_INPUTS,
   "activeTurn",
   "turnInProgress",
   "pendingTurn",
@@ -127,7 +136,6 @@ const SEND_STATE_KEYS: ReadonlyArray<keyof ChatSessionState> = [
   "hashOnlyRecoveries",
   "sendHostFrameRevision",
   "unplacedSendIds",
-  "events",
   "sendWouldQueue",
   "runStatus",
   "backgroundItems",
@@ -156,23 +164,54 @@ export function reconcileSendState(
   next: ChatSessionState,
   userId: string | null,
 ): Partial<ChatSessionState> {
-  if (SEND_STATE_KEYS.every((key) => previous[key] === next[key])) return {};
+  if (
+    SEND_STATE_KEYS.every((key) => previous[key] === next[key]) &&
+    (previous.transcriptWindow === next.transcriptWindow ||
+      !(next.pendingUserMessages.length || next.drainingUserMessages?.length))
+  )
+    return {};
   // A terminal stream cannot finish an optimistic turn. Keep send custody for
   // recovery, but release its presentation and any Stop that cannot be sent.
   if (next.fatalClose !== null) {
     return {
       pendingTurn: null,
       pendingTurnEvidence: null,
-      heldStop: null,
+      heldStop: next.heldStop?.opening ? next.heldStop : null,
       queueTurnContinuity: false,
     };
   }
-  return new SendStateReconciler(previous, next, userId).reconcile();
+  return new SendStateReconciler(previous, next, userId, previous).reconcile();
+}
+
+/** The session keeps custody. Its window and the other view can publish
+ * the same prompt in either order. Only a confirmed send may outlive custody. */
+export function drainingPromptsForWindow(
+  previous: ChatSessionState,
+  next: ChatSessionState,
+  session: ChatSessionState,
+  previousSession: ChatSessionState | null,
+) {
+  if (
+    !previous.queue.items.length &&
+    !previous.drainingQueueItems?.length &&
+    !next.drainingQueueItems?.length &&
+    !previous.pendingUserMessages.length &&
+    !previous.drainingUserMessages?.length &&
+    !next.drainingUserMessages?.length
+  )
+    return {};
+  return new SendStateReconciler(
+    previous,
+    next,
+    null,
+    previousSession,
+  ).windowDrain(session);
 }
 
 class SendStateReconciler {
   private readonly userId: string | null;
   private readonly previous: ChatSessionState;
+  private readonly previousSession: ChatSessionState | null;
   private readonly next: ChatSessionState;
   private readonly patch: Partial<ChatSessionState> = {};
   private readonly revision: number;
@@ -186,8 +225,10 @@ class SendStateReconciler {
     previous: ChatSessionState,
     next: ChatSessionState,
     userId: string | null,
+    previousSession: ChatSessionState | null,
   ) {
     this.userId = userId;
+    this.previousSession = previousSession;
     this.previous = previous;
     this.next = next;
     this.revision = next.sendHostFrameRevision ?? 0;
@@ -201,12 +242,50 @@ class SendStateReconciler {
   }
 
   reconcile(): Partial<ChatSessionState> {
+    this.rememberNamedSends();
     this.observeTurn();
     this.placeBufferedSends();
-    this.retainDrainingPrompts();
+    this.retainDrainingPrompts(this.next.drainingQueueItems, this.next);
+    // A cancellation is needed through the update that removes its item.
+    // The other view still sees it in its previous session snapshot.
+    const cancelled = this.next.cancelledQueueItemIds;
+    if (cancelled?.size && this.queue !== this.previous.queue) {
+      const ids = this.queue.items.map((item) => item.queueItemId);
+      Object.assign(this.patch, {
+        cancelledQueueItemIds: new Set(ids.filter((id) => cancelled.has(id))),
+      });
+    }
+    if (
+      this.next.drainingUserMessages?.length ||
+      (this.next.transcriptWindow.turns &&
+        this.previous.pendingUserMessages.length > 0)
+    )
+      this.retainDirectSends(this.next);
     this.keepComposerAcrossDrain();
     this.reconcilePendingTurn();
     return this.patch;
+  }
+
+  /** A manifest or index part can precede settlement, even on a stream
+   * which is itself lost before the body arrives. Reuse the queue's receipt. */
+  private rememberNamedSends() {
+    const { transcriptWindow, pendingUserMessages } = this.next;
+    if (!transcriptWindow.turns) return;
+    let acceptedActions = this.next.acceptedActions;
+    for (const row of pendingUserMessages) {
+      if (!Object.hasOwn(acceptedActions, row.clientActionId)) continue;
+      const action = acceptedActions[row.clientActionId];
+      if (
+        !action.confirmedByHost &&
+        namesSentMessage(transcriptWindow, row.messageId)
+      )
+        acceptedActions = confirmAcceptedSendByMessageId(
+          acceptedActions,
+          row.messageId,
+        );
+    }
+    if (acceptedActions !== this.next.acceptedActions)
+      Object.assign(this.patch, { acceptedActions });
   }
 
   private observeTurn(): void {
@@ -310,6 +389,11 @@ class SendStateReconciler {
   }
 
   private hasSavedRow(messageId: string): boolean {
+    if (this.next.transcriptWindow.turns)
+      return (
+        this.next.transcriptWindow.records.messages.get(messageId)?.record
+          .role === "user"
+      );
     if (this.savedMessageIds === null) {
       this.savedMessageIds = new Set(
         this.next.messages
@@ -342,6 +426,11 @@ class SendStateReconciler {
   }
 
   private cancelled(item: OpenChatQueuedPromptItem): boolean {
+    if (
+      this.next.cancelledQueueItemIds?.has(item.queueItemId) ||
+      this.previous.cancelledQueueItemIds?.has(item.queueItemId)
+    )
+      return true;
     const previous = [
       ...Object.values(this.previous.pendingActions),
       ...Object.values(this.previous.acceptedActions),
@@ -367,12 +456,92 @@ class SendStateReconciler {
     );
   }
 
-  private retainDrainingPrompts(): void {
+  windowDrain(session: ChatSessionState) {
+    this.retainDrainingPrompts(this.previous.drainingQueueItems, session);
+    if (
+      this.previous.drainingUserMessages?.length ||
+      this.previous.pendingUserMessages.length
+    )
+      this.retainDirectSends(session);
+    return {
+      drainingQueueItems:
+        this.patch.drainingQueueItems ?? this.previous.drainingQueueItems,
+      drainingUserMessages:
+        this.patch.drainingUserMessages ?? this.previous.drainingUserMessages,
+    };
+  }
+
+  private collectAcceptedSends(
+    session: ChatSessionState,
+    rows: Set<PendingUserMessage>,
+  ): void {
+    if (session.pendingUserMessages === this.previous.pendingUserMessages)
+      return;
+    for (const row of this.previous.pendingUserMessages) {
+      if (
+        session.pendingUserMessages.some((p) => p.messageId === row.messageId)
+      )
+        continue;
+      if (
+        session.drainingUserMessages?.includes(row) ||
+        namesSentMessage(session.transcriptWindow, row.messageId) ||
+        session.transcriptWindow.records.messages.get(row.messageId)?.record
+          .role === "user"
+      )
+        rows.add(row);
+    }
+  }
+
+  private newSendIndex(session: ChatSessionState) {
+    // A second view has its own skeleton. Only a change to the session's
+    // own index can retire an accepted echo before that view draws it.
+    const before = this.previousSession;
+    return (
+      before !== null &&
+      session.transcriptBaselineEpoch === session.connectionEpoch &&
+      completeSendIndex(session.transcriptWindow) &&
+      (session.lastSendSnapshotRevision !== before.lastSendSnapshotRevision ||
+        session.transcriptWindow.skeleton !==
+          before.transcriptWindow.skeleton ||
+        session.transcriptWindow.skeletonComplete !==
+          before.transcriptWindow.skeletonComplete)
+    );
+  }
+
+  private retainDirectSends(session: ChatSessionState) {
+    const held =
+      session === this.next
+        ? this.next.drainingUserMessages
+        : this.previous.drainingUserMessages;
+    const rows = new Set(held);
+    // The snapshot can confirm the send before publishing its body. Keep
+    // the optimistic row for display only, in either window, until then.
+    this.collectAcceptedSends(session, rows);
+    const complete = this.newSendIndex(session);
+    for (const row of rows) {
+      if (
+        !this.next.transcriptWindow.turns ||
+        (complete && !stillHandingOff(session, row.messageId)) ||
+        this.hasSavedRow(row.messageId) ||
+        this.withdrawn(row.messageId) ||
+        this.queued(row.messageId)
+      )
+        rows.delete(row);
+    }
+    if (
+      rows.size !== (held?.length ?? 0) ||
+      held?.some((row) => !rows.has(row))
+    )
+      Object.assign(this.patch, { drainingUserMessages: [...rows] });
+  }
+
+  private retainDrainingPrompts(
+    held: ChatSessionState["drainingQueueItems"],
+    session: ChatSessionState,
+  ): void {
     if (
       this.queue === this.previous.queue &&
-      this.next.messages === this.previous.messages &&
-      this.next.messageDelivery === this.previous.messageDelivery &&
-      this.next.events === this.previous.events
+      DRAIN_INPUTS.every((key) => this.next[key] === this.previous[key])
     )
       return;
     const retained = new Map(
@@ -395,14 +564,22 @@ class SendStateReconciler {
         continue;
       retained.set(item.messageId, item);
     }
+    // A new subscription can miss the cancellation entirely. Once its
+    // authoritative queue and tail are in, an old waiting row has no claim
+    // unless the host still names it. A mere disconnect proves nothing.
+    const freshBaseline =
+      this.next.transcriptWindow.turns &&
+      this.next.queueBaselineEpoch === this.next.connectionEpoch &&
+      this.previous.queueBaselineEpoch !== this.next.queueBaselineEpoch;
     const drainingQueueItems = [...retained.values()].filter(
       (item) =>
+        (!freshBaseline || stillHandingOff(session, item.messageId)) &&
         !this.queued(item.messageId) &&
         !this.hasSavedRow(item.messageId) &&
         !this.withdrawn(item.messageId) &&
         !this.cancelled(item),
     );
-    const current = this.next.drainingQueueItems ?? [];
+    const current = held ?? [];
     if (
       drainingQueueItems.length === current.length &&
       drainingQueueItems.every((item, index) => item === current[index])
@@ -523,7 +700,7 @@ class SendStateReconciler {
 
   private reconcileHeldStop(turn: PendingTurn | null): void {
     const held = this.next.heldStop;
-    if (!held) return;
+    if (!held || held.opening) return;
     const named = this.next.activeTurn?.userMessageId === held.messageId;
     if (
       this.withdrawn(held.messageId) ||
@@ -639,6 +816,17 @@ class SendStateReconciler {
         : null,
     };
   }
+}
+
+// Both views use the session's baseline, even when one's manifest or
+// saved row is still in flight. Only that view can retire its own carry.
+function stillHandingOff(session: ChatSessionState, id: string): boolean {
+  if (
+    session.activeTurn?.userMessageId === id ||
+    session.transcriptWindow.turnLayout?.messageOwners.has(id)
+  )
+    return true;
+  return namesSentMessage(session.transcriptWindow, id);
 }
 
 function isTerminalTurn(turn: ChatActiveTurn | null): boolean {

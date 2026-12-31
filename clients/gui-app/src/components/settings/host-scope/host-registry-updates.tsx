@@ -15,7 +15,7 @@ import type { HostRowVersionFacts } from "@/components/settings/hosts/hosts-page
  * The auto-update policy switch.
  *
  * On the Overview's Updates tab, apart from the drain gate below, which sits in
- * the notices strip above the tab bar, and the split is about urgency rather
+ * the notices strip under the tab bar, and the split is about urgency rather
  * than topic. This is a preference someone sets once and forgets, so it belongs
  * with the other settings a person opens Updates to find; "Apply now — ends N
  * sessions" appears only while an update is genuinely blocked on open
@@ -110,26 +110,10 @@ export function HostAutoUpdateRow(props: {
         <p className="text-ui-sm font-medium text-foreground">
           {facts === null ? "Auto-update" : "Update automatically"}
         </p>
-        {/* ONE sentence, both vantages. This used to fork on `isLocalHost`,
-              saying "Installs new versions when no sessions are running."
-              locally — which was fiction. The pin is applied by the HOST's own
-              update reconciler, reading the coordination snapshot its check-in
-              populates (`update-reconciler.ts` — no locality branch anywhere in
-              it). The local machine's CLI controller is a different mechanism
-              entirely: it backs the MANUAL apply button, not this policy. The
-              fork therefore described a path that does not exist, omitted the
-              latency that does, and — because the two variants render the same
-              component — made the Overview visibly differ for local and remote
-              hosts on a page whose whole premise is that it does not.
-
-              The stated latency is an UPPER bound, and deliberately so. It used
-              to read "~20s", the cadence of the host→cloud heartbeat that fed
-              the snapshot; that heartbeat is gone and the ~10-minute token
-              refresh carries the same fields now. A host with a live session
-              picks it up in seconds instead (the room nudge), but a person
-              cannot tell from this row which case they are in, so the copy
-              promises the slower one and lets the faster one be a pleasant
-              surprise. */}
+        {/* The host reconciles policy on both local and remote machines.
+            The local CLI bridge does not apply this policy. Quote the slower
+            credential refresh bound (~10 min) because a room nudge is
+            uncertain. */}
         <HostUpdateCheckInLine />
       </div>
       {facts !== null && installed !== null ? (
@@ -157,12 +141,8 @@ export function HostUpdateCheckInLine(): ReactNode {
 }
 
 /**
- * "Apply now — ends N sessions", and NOTHING when no update is waiting on
- * sessions.
- *
- * Rendering nothing is the common case by a wide margin, which is exactly why
- * this is a separate component: a row that is usually absent should not decide
- * the layout of the row that is always present.
+ * Keep the optional drain gate separate so it cannot dictate the layout
+ * of the always-visible update row.
  */
 export function HostUpdateDrainGateRow(props: {
   readonly item: HostListItem;
@@ -210,8 +190,6 @@ export function HostUpdateDrainGateRow(props: {
     liveBusyBreakdown: props.liveBusyBreakdown,
   });
   if (affordance.applyNowLabel === null) return null;
-  // A warning callout in the Overview's notices strip, under the update card:
-  // a wait on someone, the same tone the host's own wait wears there.
   return (
     <div
       className="flex flex-wrap items-center gap-3 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-warning-foreground"
@@ -235,11 +213,8 @@ export function HostUpdateDrainGateRow(props: {
 }
 
 /**
- * "Apply now — ends N sessions" (the drain-gate force): bypasses waiting for
- * open sessions on the CURRENTLY pending update. This is destructive (it ends
- * N open terminal/agent sessions), so it always requires an explicit
- * confirmation through the same `ConfirmDestructiveDialog` this codebase uses
- * for other disruptive host actions — never a casual one-click.
+ * Applying the pending update ends live agent and terminal sessions.
+ * Require explicit confirmation before bypassing the wait.
  */
 function ApplyNowControl(props: {
   readonly hostId: string;
@@ -248,53 +223,25 @@ function ApplyNowControl(props: {
   /** See `HostAutoUpdateRow`. */
   readonly writable: boolean;
   /**
-   * The count this control may stand behind: `null` unless the `host.status`
-   * read is settled. Deliberately NOT the count in `label` — the label may
-   * render a retained number through a refetch, and arming a force from a
-   * number that is merely retained is the whole failure this split closes.
+   * Only a settled host.status count can authorize force. The label may
+   * retain a stale count during refetch.
    */
   readonly settledBusySessionCount: number | null;
   /**
-   * The settled split captured with the count. A same-total category swap is
-   * a moved promise: arming "ends 2 agents" must not confirm after those
-   * agents finish and two terminals start. `null` is unknown, not a zero
-   * object — a read that becomes null is lost, not idle-by-kind.
+   * Even at the same total, swapping agents for terminals changes what
+   * will end. A null breakdown means unknown.
    */
   readonly settledBusyBreakdown: HostBusyBreakdown | null;
   /** See `HostUpdateDrainGateRow`. */
   readonly foregroundUpdateLine: string | null;
 }): ReactNode {
   const { hostId, label, mutation } = props;
-  // The TARGET is captured when the dialog is armed, not read when it is
-  // confirmed.
-  //
-  // Only `open` used to live here while `hostId` and `mutation` arrived as
-  // props that rebind on every render. Anything that moved the scoped host
-  // while this dialog stood open — a switcher pick, or the active host
-  // changing from another window — slid a new host underneath it, and
-  // confirming then ended the sessions of a host the dialog never named. The
-  // copy says "this host"; this is what makes that true.
+  // Capture the host on open. A local or cross-window switch can rebind
+  // the props before confirmation.
   const [armedHostId, setArmedHostId] = useState<string | null>(null);
-  // The COUNT and the BREAKDOWN are captured with the target, for the same
-  // reason and against a sharper failure. This dialog names work and then
-  // destroys it, and it can stand open while that work moves underneath it
-  // — a different number, or the same number of a different kind. Confirming
-  // then ends a quantity or a category nobody was shown. Re-checking at
-  // confirm time against what was ARMED is what makes "ends 2 agents" a
-  // promise rather than an estimate.
-  //
-  // Both ways the number can move now reach this guard, and the `null` arm is
-  // the one that changed. A changed count (2 → 3) always did.
-  //
-  // A LOST count used to be unreachable here: `deriveUpdateAffordance` nulls
-  // `applyNowLabel` the moment the DISPLAY read goes away, and
-  // `HostRegistryUpdates` gates this whole control on that label, so losing the
-  // source unmounted the trigger and any open dialog with it. That is still
-  // true of a genuinely lost read. It is NOT true of the case this control now
-  // reads instead: a settled count is also lost for the duration of every
-  // refetch, while the label keeps rendering the retained number and this stays
-  // mounted. So the `null` arms below are live, load-bearing, and the reason
-  // this component takes a different snapshot from the one on its own button.
+  // Confirm against the count and categories shown when armed. A lost
+  // display can unmount the dialog, but a refetch keeps the old label
+  // visible while withdrawing the settled count. Refuse in that window.
   const [armedCount, setArmedCount] = useState<number | null>(null);
   const [armedBreakdown, setArmedBreakdown] =
     useState<HostBusyBreakdown | null>(null);
@@ -315,9 +262,7 @@ function ApplyNowControl(props: {
 
   return (
     <>
-      {/* The force would have the host restart itself into the update, and a
-          host started in a terminal is not ours to restart: say what finishes
-          it instead of offering a button that should not. */}
+      {/* A terminal-launched host is outside our restart control. */}
       {props.foregroundUpdateLine === null ? (
         <Button
           type="button"
@@ -328,11 +273,7 @@ function ApplyNowControl(props: {
             setArmedCount(props.settledBusySessionCount);
             setArmedBreakdown(props.settledBusyBreakdown);
           }}
-          // Arming is refused, not merely refused at confirm time, while the
-          // count is unsettled. The dialog would open naming a number it would
-          // then decline to act on, which is a worse experience than a briefly
-          // inert button — and the window is one host RPC over an already-open
-          // connection.
+          // Avoid opening a dialog with a count we cannot confirm.
           disabled={
             mutation.isPending ||
             props.settledBusySessionCount === null ||
@@ -373,10 +314,7 @@ function ApplyNowControl(props: {
         actionLabel="Apply now"
         isPending={mutation.isPending}
         onConfirm={() => {
-          // Refuse rather than retarget. A destructive action whose subject,
-          // magnitude, or KIND changed after it was armed has no safe
-          // interpretation: the person agreed to end named work on a named
-          // host, and we no longer have that.
+          // Never retarget consent to different work or a different host.
           if (refuse || !props.writable) return;
           mutation.mutate(
             { updatePolicy: undefined, desiredVersion: undefined, force: true },
@@ -389,21 +327,8 @@ function ApplyNowControl(props: {
 }
 
 /**
- * What the confirmation says, given what may have shifted while it stood open.
- *
- * Both refusals are stated as a REASON plus a next step rather than a disabled
- * button, because the person already decided to do this and deserves to know
- * why it did not happen. The count case is the subtler one: nothing looks
- * broken, the number on the button simply stopped being something we can
- * stand behind.
- *
- * Which is why the "cannot see it" branch keys off `currentCount`, not
- * `armedCount`. Those two used to be the same question, back when losing the
- * read unmounted the whole control — the only way to reach the refusal was for
- * a number to have moved to another number. Now a refetch withdraws the count
- * without withdrawing the control, so the dialog can be armed at 2 and then be
- * unable to see anything; branching on `armedCount` there produced "it is no
- * longer 2" about a number that had not changed at all.
+ * Explain the refusal and how to retry. Use the current count and split
+ * to distinguish lost visibility during refetch from actual changes.
  */
 function describeApplyNowConfirmation(input: {
   readonly targetMoved: boolean;

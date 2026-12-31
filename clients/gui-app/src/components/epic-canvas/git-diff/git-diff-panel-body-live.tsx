@@ -55,6 +55,7 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { worktreeRowKey } from "@/lib/worktree/worktree-row-key";
 import { isGitSelectable } from "@/lib/worktree/worktree-git-selectable";
+import { isBrowsable } from "@/lib/worktree/worktree-row-browsable";
 import { isWorkspaceResolvePending } from "@traycer-clients/shared/worktree/worktree-row-state";
 import { withoutResolvedMissingRows } from "@/lib/worktree/worktree-row-resolved-missing";
 import { getBasename } from "@/lib/path/cross-platform-path";
@@ -197,12 +198,8 @@ export function GitDiffPanelBodyLive(
     if (!showHostUpdateNeededForGesture(pin.resolvedHostId)) retry();
   }, [pin.resolvedHostId, retry]);
 
-  // The pin moves the STREAM too, not just the unary reads above.
-  // `git.subscribeStatus` is opened by `GitDiffPanelLoaded` below out of
-  // `StreamRuntimeContext`, so before this the panel sent the pinned host's
-  // name as a subscribe PARAM over the APP-WIDE host's socket - watching the
-  // wrong machine's working tree while every unary read beside it was
-  // correctly pinned. One swap here re-targets the whole subtree.
+  // git.subscribeStatus must use the pinned host's socket. Sending its
+  // path over the ambient socket could watch another machine's tree.
   //
   // Retry the bindings read on the pinned host. After an error it could
   // otherwise wait for HostClient to report that host's recovery.
@@ -260,8 +257,8 @@ export function GitDiffPanelBodyLive(
   // reason: mounting the provider only when a pinned binding exists changes
   // the element type at this position the instant a pick resolves, and React
   // would unmount the subtree - discarding the panel's selection and scroll
-  // the moment a host is chosen. `null` means "following", where the ambient
-  // binding is already this host's.
+  // the moment a host is chosen. With no matching binding, wait for
+  // the matching client instead of falling back to the ambient socket.
   return (
     <StreamRuntimeContext.Provider value={pinnedStreamBinding}>
       {renderGitDiffPanelBody({
@@ -325,23 +322,12 @@ function renderGitDiffPanelBody(input: {
     );
   }
 
-  // EVERY degraded branch keeps the header, and that is the whole point of
-  // this shape rather than a tidier early-return chain.
-  //
-  // The host picker lives in the repo switcher's `hostSection`, which used to
-  // render only inside `GitDiffPanelLoaded`. So each of the states below -
-  // reached BY choosing a host - removed the one control that could choose a
-  // different one. Pinning to a host that could not answer produced "No git
-  // folders available" with no picker, no auto-follow (the pin is deposed
-  // only on a lease death that needs a refusal streak nothing here re-dials to
-  // produce) and no refetch (host queries disable every automatic recovery
-  // route), so the panel stayed there across reloads: the pin is persisted.
-  //
-  // The shared host-option model keeps an indeterminate route selectable: a
-  // dial that fails is recoverable where an un-pickable row is not. That only
-  // helps while the picker outlives the failure.
+  // Keep the host picker available on failure. A persisted pin can stay
+  // on an unreachable host across reloads without a retry or lease death.
+  // An indeterminate route remains selectable so the user can try again.
+  // Only the standalone empty state below can omit the header.
   if (input.emptyStateStandsAlone && hasNothingToDiff(input)) {
-    return <NoGitWorktrees />;
+    return <NoGitWorktrees hasFolders={input.rows.some(isBrowsable)} />;
   }
   return (
     <GitDiffPanelDegraded
@@ -420,7 +406,7 @@ function degradedGitDiffBody(input: {
     if (input.rows.some(isWorkspaceResolvePending)) {
       return <DiffLoadingSkeleton variant="panel" />;
     }
-    return <NoGitWorktrees />;
+    return <NoGitWorktrees hasFolders={input.rows.some(isBrowsable)} />;
   }
   if (allRowsKnownUnavailable(input.gitRows, input.unavailableGitRootKeys)) {
     // Every bound root probed unavailable: an explicit, recoverable degrade -

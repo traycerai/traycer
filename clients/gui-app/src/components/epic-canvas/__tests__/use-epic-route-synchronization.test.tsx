@@ -15,7 +15,15 @@ import {
 } from "@testing-library/react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { createAppQueryClient } from "@/lib/query-client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { Mock } from "vitest";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -100,6 +108,7 @@ import {
   clearCommentEditorRegistryForTests,
   registerCommentEditor,
 } from "@/lib/comments/comment-editor-registry";
+import { canvasOfTiles } from "@/lib/comments/__tests__/comment-tile-test-support";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -175,6 +184,7 @@ type CanvasStoreSlice = Pick<
   | "pendingCreateArtifactIds"
   | "stampLegacyTaskPanesInTab"
   | "canvasByTabId"
+  | "mobileSecondaryTileByTabId"
   | "tabsById"
 >;
 
@@ -346,6 +356,7 @@ const testState = vi.hoisted<TestState>(() => ({
     pendingCreateArtifactIds: new Set<string>(),
     stampLegacyTaskPanesInTab: vi.fn(),
     canvasByTabId: {},
+    mobileSecondaryTileByTabId: {},
     tabsById: {},
   },
   openEpicState: {
@@ -522,6 +533,7 @@ vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
         testState.useRealCanvasStore
           ? actual.useEpicCanvasStore.getState()
           : testState.canvasStore,
+      subscribe: actual.useEpicCanvasStore.subscribe,
     },
   );
   // Keeps one identity while the fixture does, as the store's own state does.
@@ -578,7 +590,6 @@ vi.mock("@/lib/epic-selectors", () => ({
 
 // The host whose projection feeds `records` - the Epic session's (the canvas
 // host), which is the policing identity `isTileRefRecordLive` judges against.
-// This suite used to seed the app-wide read; the sync no longer reads it.
 vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
   useCanvasHostId: () => testState.sessionHostId,
 }));
@@ -907,6 +918,7 @@ function resetStores(): void {
   vi.mocked(testState.canvasStore.closeCanvasTab).mockClear();
   vi.mocked(testState.canvasStore.replaceArtifactTileInTab).mockClear();
   Object.assign(testState.canvasStore, {
+    canvasByTabId: {},
     closedTilePayloadsByTabId: {},
     pendingCreateArtifactIds: new Set<string>(),
     selfDeletedArtifactIds: new Set<string>(),
@@ -1837,10 +1849,8 @@ describe("useEpicRouteSynchronization", () => {
   });
 
   it.each(["html", "canvas"] as const)(
-    "activates a focused thread deep link on a %s artifact without opening the comments sidebar",
+    "opens the comments sidebar for a focused thread deep link on a %s artifact",
     async (type) => {
-      // Their threads open in place on the frame, so there is no comments panel
-      // to bring forward.
       testState.autoOpenTarget = null;
       testState.activeArtifactId = "artifact-1";
       testState.records = [{ id: "artifact-1", type }];
@@ -1855,75 +1865,117 @@ describe("useEpicRouteSynchronization", () => {
         );
       });
       const leftPanel = useLeftPanelStore.getState();
-      expect(leftPanel.isCommentsPanelRevealed(TAB_ID)).toBe(false);
-      expect(leftPanel.activePanelIdByTabId[TAB_ID]).toBeUndefined();
-      expect(leftPanel.mainCollapsedByTabId[TAB_ID]).toBeUndefined();
+      expect(leftPanel.isCommentsPanelRevealed(TAB_ID)).toBe(true);
+      expect(leftPanel.getActivePanelId(TAB_ID)).toBe("comments");
     },
   );
 
-  it("reveals a deep-linked html thread when its view registers after the link landed", async () => {
-    testState.autoOpenTarget = null;
-    testState.activeArtifactId = "artifact-1";
-    testState.records = [{ id: "artifact-1", type: "html" }];
-    renderHook(
-      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
-      { initialProps: THREAD_FOCUS_INTENT },
-    );
-    await waitFor(() => {
-      expect(useCommentThreadsStore.getState().activeByEpicId[EPIC_ID]).toBe(
-        "thread-1",
+  it.each(["html", "spec"])(
+    "shows a deep-linked %s thread's place when the front tile can, after the link landed",
+    async (type) => {
+      testState.autoOpenTarget = null;
+      testState.activeArtifactId = "artifact-1";
+      testState.records = [{ id: "artifact-1", type }];
+      Object.assign(testState.canvasStore, {
+        canvasByTabId: {
+          [TAB_ID]: canvasWithSingleTile(
+            specTile("artifact-1", "tile-1", "Page"),
+          ),
+        },
+      });
+      renderHook(
+        (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+        { initialProps: THREAD_FOCUS_INTENT },
       );
-    });
-    expect(
-      useCommentThreadsStore.getState().flashByEpicId[EPIC_ID]?.threadId,
-    ).toBe("thread-1");
+      await waitFor(() => {
+        expect(useCommentThreadsStore.getState().activeByEpicId[EPIC_ID]).toBe(
+          "thread-1",
+        );
+      });
+      expect(
+        useCommentThreadsStore.getState().flashByEpicId[EPIC_ID]?.threadId,
+      ).toBe("thread-1");
 
-    // The frame's bridge is not ready on first registration, ready on the next.
-    const reveal = vi.fn((_threadId: string) => reveal.mock.calls.length > 1);
-    registerCommentEditor({
-      epicId: EPIC_ID,
-      artifactId: "artifact-1",
-      tileId: "tile-1",
-      isActive: true,
-      reveal,
-    });
-    registerCommentEditor({
-      epicId: EPIC_ID,
-      artifactId: "artifact-1",
-      tileId: "tile-1",
-      isActive: true,
-      reveal,
-    });
+      // The surface is not ready on first registration, ready on the next.
+      const reveal = vi.fn((_threadId: string) => reveal.mock.calls.length > 1);
+      for (let registration = 0; registration < 2; registration++)
+        registerCommentEditor({
+          epicId: EPIC_ID,
+          artifactId: "artifact-1",
+          tileInstanceId: "tile-1",
+          isActive: true,
+          isOnScreen: true,
+          reveal,
+        });
 
-    expect(reveal).toHaveBeenCalledTimes(2);
-    expect(reveal).toHaveBeenLastCalledWith("thread-1");
-  });
+      expect(reveal).toHaveBeenCalledTimes(2);
+      expect(reveal).toHaveBeenLastCalledWith("thread-1");
+    },
+  );
 
-  it("does not queue an anchor reveal for a spec deep link", async () => {
-    testState.autoOpenTarget = null;
-    testState.activeArtifactId = "artifact-1";
-    testState.records = [{ id: "artifact-1", type: "spec" }];
-    renderHook(
-      (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
-      { initialProps: THREAD_FOCUS_INTENT },
-    );
-    await waitFor(() => {
-      expect(useCommentThreadsStore.getState().activeByEpicId[EPIC_ID]).toBe(
-        "thread-1",
+  it.each([
+    {
+      where: "no pane is marked active on a phone",
+      width: 390,
+      canvas: {
+        ...canvasWithSingleTile(specTile("artifact-1", "tile-1", "Spec")),
+        activePaneId: null,
+      },
+    },
+    {
+      where: "a second tile has the artifact too",
+      width: 1280,
+      canvas: {
+        ...canvasOfTiles(["tile-2", "tile-1"], "tile-1"),
+        tilesByInstanceId: {
+          "tile-2": specTile("artifact-1", "tile-2", "Spec"),
+          "tile-1": specTile("artifact-1", "tile-1", "Spec"),
+        },
+      },
+    },
+  ])(
+    "shows a deep-linked thread's place in the tile shown, when $where",
+    async ({ width, canvas }) => {
+      const originalWidth = window.innerWidth;
+      window.innerWidth = width;
+      onTestFinished(() => {
+        window.innerWidth = originalWidth;
+      });
+      testState.autoOpenTarget = null;
+      testState.activeArtifactId = "artifact-1";
+      testState.records = [{ id: "artifact-1", type: "spec" }];
+      Object.assign(testState.canvasStore, {
+        canvasByTabId: { [TAB_ID]: canvas },
+      });
+      const other = vi.fn(() => true);
+      const shown = vi.fn(() => true);
+      // The other tile's surface is asked first, if it is asked at all.
+      for (const [tileInstanceId, reveal] of [
+        ["tile-2", other],
+        ["tile-1", shown],
+      ] as const)
+        onTestFinished(
+          registerCommentEditor({
+            epicId: EPIC_ID,
+            artifactId: "artifact-1",
+            tileInstanceId,
+            isActive: true,
+            isOnScreen: true,
+            reveal,
+          }),
+        );
+
+      renderHook(
+        (intent: EpicRouteFocusIntent) => useEpicRouteSynchronization(intent),
+        { initialProps: THREAD_FOCUS_INTENT },
       );
-    });
 
-    const reveal = vi.fn(() => true);
-    registerCommentEditor({
-      epicId: EPIC_ID,
-      artifactId: "artifact-1",
-      tileId: "tile-1",
-      isActive: true,
-      reveal,
-    });
-
-    expect(reveal).not.toHaveBeenCalled();
-  });
+      await waitFor(() => {
+        expect(shown).toHaveBeenCalledExactlyOnceWith("thread-1");
+      });
+      expect(other).not.toHaveBeenCalled();
+    },
+  );
 
   it("still reveals the comments sidebar for a focused thread on a spec artifact record", async () => {
     testState.autoOpenTarget = null;

@@ -638,12 +638,6 @@ describe("connector-return binding merge filter", () => {
   });
 });
 
-/**
- * The five coordinator tests below all wire the same capture callback
- * (record what it was called with, echo it back as a "captured" result) and
- * differ only in the origin-capture callback and the observe/seed calls that
- * follow - so that plumbing is factored into this one local factory.
- */
 function createTestCoordinator(
   captureOrigin: (
     origin: string,
@@ -732,6 +726,38 @@ describe("BrowserPrimaryProfileSnapshotCoordinator", () => {
         "https://seeded.example",
       ],
     ]);
+  });
+
+  it("keeps a newer observation after eviction even when an older read finishes last", async () => {
+    const origin = "https://a.example";
+    const newer = { origin, localStorage: [{ name: "view", value: "new" }] };
+    const older = Promise.withResolvers<BrowserPrimaryProfileOriginSnapshot>();
+    let first = true;
+    const { coordinator, captured } = createTestCoordinator((url) => {
+      if (first) {
+        first = false;
+        return older.promise;
+      }
+      return Promise.resolve(
+        url === origin ? newer : { origin: url, localStorage: [] },
+      );
+    });
+    const webContents = {
+      getURL: () => "https://unused.example/",
+      executeJavaScript: () => Promise.resolve([]),
+    };
+    coordinator.observe(origin, webContents);
+    coordinator.observe(origin, webContents);
+    for (let index = 0; index < 8; index += 1) {
+      coordinator.observe(`https://other-${index}.example`, webContents);
+    }
+    older.resolve({ origin, localStorage: [{ name: "view", value: "old" }] });
+    await coordinator.capture();
+
+    expect(
+      coordinator.rememberedOrigins().filter((row) => row.origin === origin),
+    ).toEqual([newer]);
+    expect(captured[0].filter((row) => row.origin === origin)).toEqual([newer]);
   });
 
   it("forgets remembered origins on reset, including an observation still in flight", async () => {

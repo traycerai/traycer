@@ -1,12 +1,6 @@
-/**
- * A link clicked in a mounted html artifact page under the real
- * `HtmlArtifactLinks` and `useHtmlArtifactLinkOpener`, on a task read through
- * the index lane. The page's tile computer is unreachable or unrelated (its id
- * is not the serving one): the destination is resolved by
- * `epic.index.resolvePaths` on the computer serving the task alone, over an
- * empty projection, and the legacy tab-host RPCs and workspace probes are
- * never reached.
- */
+// Indexed tasks resolve links on the serving computer even with an empty
+// projection and an unrelated or unreachable tile host. No legacy tab-host
+// or workspace probes should run.
 import {
   act,
   cleanup,
@@ -23,7 +17,13 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import type { EpicIndexResolvedPath } from "@traycer/protocol/host/epic/index-questions";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  commitWithoutNavigation,
+  MANUAL_TILE_OPEN,
+  openTileWithNavigation,
+} from "@/lib/canvas/tile-open/open-tile";
 import { setTestEpicSessionHostClientResolver } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   useIndexPagePlacement,
   type PagePlacement,
@@ -51,6 +51,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useHtmlArtifactLinkOpener } from "../html-artifact-link-context";
 import { HtmlArtifactLinks } from "../html-artifact-links";
+import { tileIntent } from "@/lib/canvas/tile-open/intent";
 
 const EPIC_ID = "epic-html-link";
 const OTHER_EPIC_ID = "epic-html-link-other";
@@ -90,7 +91,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
   }),
 }));
-// The tile's computer has no client; every other id is the serving computer.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     hostId === TILE_HOST_ID ? null : spies.hostClient,
@@ -113,7 +113,6 @@ vi.mock("@/hooks/host/use-effective-host-id", async () => {
     useDerivedEffectiveHostId: () => mockLocalHostEntry.hostId,
   };
 });
-// The legacy arm's readers: spies, so the indexed arm is shown to reach none.
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () =>
     spies.tileClientAvailable ? { request: spies.legacy.tabRequest } : null,
@@ -134,11 +133,8 @@ vi.mock("@/components/epic-canvas/sidebar/open-projected-sidebar-node", () => ({
 
 let rig: IndexLaneRig;
 
-/**
- * The mounted frame's opener, bound to the frame's own document signal, and
- * that document, kept current by an effect. A frame's unmount ends its
- * document, as the bridge host's disposal does.
- */
+// The opener uses the frame document's signal. Unmount aborts it just
+// as disposing the bridge ends the document.
 const frame: {
   open: ((link: SandboxArtifactLink) => void) | null;
   document: AbortController | null;
@@ -193,7 +189,6 @@ function Page(props: PageProps): ReactNode {
   );
 }
 
-/** The page mounts only under an open task session, as in the app. */
 function WhenSessionOpen(props: { readonly children: ReactNode }): ReactNode {
   return useMaybeOpenEpicHandle() === null ? null : props.children;
 }
@@ -409,6 +404,44 @@ afterEach(() => {
 
 describe("a link in an html artifact page, on a task read through the index lane", () => {
   describe("opening the destination", () => {
+    it("keeps the source page's preview when the indexed link opens another artifact", async () => {
+      const tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Links");
+      const open: EpicTileNavigation["openTile"] = (intent, provenance) =>
+        openTileWithNavigation(intent, commitWithoutNavigation, {
+          ...MANUAL_TILE_OPEN,
+          provenance,
+        });
+      open(
+        tileIntent(
+          {
+            id: "a1",
+            instanceId: "instance-page",
+            type: "html",
+            name: "Page",
+            hostId: TILE_HOST_ID,
+          },
+          { tabId },
+          "single",
+          "direct_ui",
+        ),
+        "user",
+      );
+      const openArtifacts = () =>
+        Object.values(
+          useEpicCanvasStore.getState().canvasByTabId[tabId]
+            ?.tilesByInstanceId ?? {},
+        ).map((tile) => tile?.id);
+      expect(openArtifacts()).toEqual(["a1"]);
+      spies.openTile.mockImplementationOnce(open);
+      answerPaths({ [SIBLING]: pageArtifact("preview-destination", "html") });
+      await mountWith({ ...FIRST_PAGE, viewTabId: tabId });
+
+      click(SIBLING_LINK);
+      await openedOnce();
+
+      expect(openArtifacts()).toEqual(["a1", "preview-destination"]);
+    });
+
     it.each([
       {
         name: "a relative entry document",
@@ -565,7 +598,6 @@ describe("a link in an html artifact page, on a task read through the index lane
         expect(asked()).toEqual([]);
         expectNoLegacyRead();
 
-        // The page is live: a click made now opens.
         click(SIBLING_LINK);
         await openedOnce();
       },
@@ -933,7 +965,6 @@ describe("a link in an html artifact page, on a task read through the index lane
       const PAGE_ID = "b";
       const ROOTED = "/research/top/";
 
-      /** The page's artifact, in the folder `folder`. */
       function pageIn(folder: string): FakeIndexEntry {
         const page = entryOf(PAGE_ID, { kind, parentId: folder });
         return { ...page, artifact: { ...page.artifact, layout: "folder" } };

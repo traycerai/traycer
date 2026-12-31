@@ -12,7 +12,11 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import { useWorktreeHostListingForClient } from "@/hooks/worktree/use-worktree-host-listing";
+import { rowsByRequestedPath } from "@/lib/worktree/worktree-path-match";
+import {
+  useWorktreeHostListingForClient,
+  type WorktreeHostListing,
+} from "@/hooks/worktree/use-worktree-host-listing";
 import { useWorktreeSetRepoScriptsFor } from "@/hooks/worktree/use-worktree-set-repo-scripts-mutation";
 import { ScriptsReviewDialog } from "@/components/workspaces/scripts-review-dialog";
 import { type RepoScriptsSeed } from "@/components/workspaces/repo-scripts-form";
@@ -79,6 +83,7 @@ export function WorktreeScriptsDialog(props: {
   if (!props.open || props.target === null) return null;
   return (
     <WorktreeScriptsDialogBody
+      key={props.context.stagingKey.hostId}
       workspacePath={props.target.workspacePath}
       summary={props.target.summary}
       context={props.context}
@@ -158,10 +163,9 @@ function WorktreeScriptsDialogBody(props: {
   );
   const worktreeOwnScripts = useMemo<RepoScriptsSeed | null>(() => {
     if (resolved.kind !== "existing-worktree") return null;
-    const match = hostWorktrees.worktrees.find(
-      (entry) => entry.worktreePath === resolved.worktreePath,
-    );
-    return match?.scripts ?? null;
+    const { worktreePath } = resolved;
+    const rows = rowsByRequestedPath([worktreePath], hostWorktrees.worktrees);
+    return rows.get(worktreePath)?.[0]?.scripts ?? null;
   }, [hostWorktrees.worktrees, resolved]);
 
   // A new/checkout worktree forks from a SOURCE ref, so it inherits that ref's
@@ -206,12 +210,17 @@ function WorktreeScriptsDialogBody(props: {
   // A FAILED source-branch read is distinct from "no committed scripts": it must
   // NOT silently seed the primary checkout (the stale value this whole flow
   // avoids). Surface it and start the editor blank instead.
-  const branchReadFailed = sourceRef !== null && branchScriptsQuery.isError;
+  const branchReadFailed =
+    sourceRef !== null &&
+    branchScriptsQuery.isError &&
+    branchScriptsQuery.data === undefined;
   const stagedScripts =
     effectiveStagedEntry !== null && effectiveStagedEntry.kind === "worktree"
       ? effectiveStagedEntry.scripts
       : null;
-  const seedPending = !branchReadSettled && stagedScripts === null;
+  const listing = worktreeSeedState(resolved, hostWorktrees);
+  const seedPending =
+    listing.pending || (!branchReadSettled && stagedScripts === null);
 
   const saveMutation = useWorktreeSetRepoScriptsFor(context.hostClient);
   // Radix's Dialog dismissable layer listens for Escape on `document` in the
@@ -242,36 +251,35 @@ function WorktreeScriptsDialogBody(props: {
   });
   const descriptor = describeTarget({ resolved, workspacePath });
 
-  const handleSave = (scripts: WorktreeEntryScripts): Promise<unknown> => {
+  const handleSave = async (scripts: WorktreeEntryScripts): Promise<void> => {
     if (
       resolved.kind === "new-branch-worktree" ||
       resolved.kind === "checkout-branch-worktree"
     ) {
       stageScripts(context.stagingKey, workspacePath, scripts);
-      return Promise.resolve();
+      return;
     }
     const targetPath =
       resolved.kind === "existing-worktree"
         ? resolved.worktreePath
         : workspacePath;
-    // `mutateAsync` rejects on a host/write failure, so the dialog won't show a
-    // false "Saved" (the mutation's onError still surfaces the toast).
-    return saveMutation.mutateAsync({
+    const result = await saveMutation.mutateAsync({
       epicId: context.epicId,
       workspacePath: targetPath,
       setup: scripts.setup,
       teardown: scripts.teardown,
     });
+    // A vanished checkout can resolve without writing. Only a completed
+    // write may advance the shared dialog to its saved state.
+    if (!result.updated) throw new Error("Repository scripts were not updated");
   };
 
-  // Re-seed when the async source for this target resolves (cold cache only;
-  // the picker usually warms these queries before the footer is clicked).
   const seedKey = resolveSeedKey({
     resolved,
     workspacePath,
     sourceRef,
-    worktreeScriptsResolved: hostWorktrees.isSuccess,
-    branchScriptsResolved: branchReadSettled,
+    worktreeScriptsResolved: !listing.pending,
+    branchScriptsResolved: !seedPending,
   });
 
   return (
@@ -286,7 +294,7 @@ function WorktreeScriptsDialogBody(props: {
       errorNote={
         branchReadFailed
           ? "Couldn't read this branch's committed scripts — starting blank. Saving will set new scripts for the worktree."
-          : null
+          : listing.errorNote
       }
       scriptsNote={descriptor.scriptsNote}
       // `null`, not an always-truthy element wrapping a component that
@@ -352,17 +360,9 @@ function lastPathSegment(path: string): string {
 /**
  * The Environment dialog's "Repository defaults" section plus the
  * "single-picker opt-in draft replacement" offer that can follow a save.
- * Extracted from `WorktreeScriptsDialogBody` to keep this branching (whether
- * to render at all, whether to offer regeneration) out of that already-large
- * function's complexity count - `summary.isGitRepo`, the just-saved state,
- * and the offer's visibility are all local to this one concern.
  *
- * Non-Git folders contractually have no repository override (the contract:
- * "Non-Git folders have no repository override and use the global
- * fallback") - never render an editor that could offer to write one, and
- * never let a stale/vanished-checkout `updated: false` response (handled
- * inside `RepoBranchPrefixSection` itself) reach this far in the first
- * place for a folder this component already knows isn't git.
+ * Non-Git folders use the global fallback. Hide the override editor
+ * before it can offer a write for a known non-repository.
  */
 function RepositoryDefaultsSlot(props: {
   readonly workspacePath: string;
@@ -616,11 +616,23 @@ function sourceRefForStagedEntry(
     : stagedEntry.branch.name;
 }
 
+function worktreeSeedState(
+  resolved: ResolvedScriptsTarget,
+  { dataUpdatedAt, error }: WorktreeHostListing,
+) {
+  // A failed refresh still has the previous answer.
+  if (resolved.kind !== "existing-worktree" || dataUpdatedAt > 0) {
+    return { pending: false, errorNote: null };
+  }
+  return {
+    pending: true,
+    errorNote: error === null ? null : "Couldn't load this worktree's scripts.",
+  };
+}
+
 /**
- * React `key` for the seeded form, bumped when the async seed source for this
- * target resolves so the form re-seeds on a cold cache. A staged edit still
- * wins in `resolveScriptSeed`, so a remount is a no-op re-seed to the same
- * value.
+ * Remount when a cold seed arrives. A staged override is already editable,
+ * so the branch read must leave those edits in place.
  */
 function resolveSeedKey(input: {
   readonly resolved: ResolvedScriptsTarget;

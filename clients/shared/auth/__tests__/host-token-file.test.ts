@@ -3,10 +3,7 @@ import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
-import {
-  acquireCredentialsLock,
-  withCredentialsLock,
-} from "@traycer/protocol/config/credentials-lock";
+import { acquireCredentialsLock } from "@traycer/protocol/config/credentials-lock";
 import { writeCredentialsFile } from "@traycer/protocol/config/credentials";
 import {
   createHostTokenSource,
@@ -30,6 +27,12 @@ import {
   type SignedInWatch,
 } from "../host-token-sign-out";
 import { createReleasedHostMemory } from "../../host-transport/released-sign-on";
+
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
 
 const USER_A = "user-a";
 
@@ -64,16 +67,13 @@ function inspectablePersistence(load: Promise<HostTokenTable>): {
 function deferredSignedInWatch(): {
   readonly watch: SignedInWatch;
   readonly settleCurrent: (userId: string | null) => void;
-  readonly rejectCurrent: (error: Error) => void;
   readonly emit: (userId: string | null) => void;
   readonly settled: Promise<string | null>;
 } {
   let resolveCurrent = (_userId: string | null): void => undefined;
-  let rejectCurrent = (_error: Error): void => undefined;
   let listener: ((userId: string | null) => void) | null = null;
-  const settled = new Promise<string | null>((resolve, reject) => {
+  const settled = new Promise<string | null>((resolve) => {
     resolveCurrent = resolve;
-    rejectCurrent = reject;
   });
   return {
     watch: {
@@ -86,7 +86,6 @@ function deferredSignedInWatch(): {
       },
     },
     settleCurrent: (userId) => resolveCurrent(userId),
-    rejectCurrent: (error) => rejectCurrent(error),
     emit: (userId) => {
       if (listener === null) throw new Error("sign-in listener is not ready");
       listener(userId);
@@ -234,7 +233,6 @@ describe("host-token file persistence", () => {
     const environment = "host-token-file-records";
     const persistence = filePersistence(environment);
     const path = hostTokensPath(environment);
-    const lockPath = `${cliCredentialsPath(environment)}.lock`;
 
     const first = await persistence.update((table) => {
       const users = new Map(table);

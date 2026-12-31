@@ -123,9 +123,10 @@ async function topParagraph(page: Page): Promise<string> {
 
 /** The saved position belongs to the row crossing the 49px reading line.
  * The next row starting in view can move by an entire intervening reply
- * when Detailed reveals it. Check the fixture's reading row independently. */
+ * when Detailed reveals it. Not the probe's `readingRow`, the first row that
+ * shows: that is the row above while one ends between the top and the line. */
 async function readingMessageId(page: Page): Promise<string> {
-  const { id, probe } = await page.evaluate((scroll) => {
+  const id = await page.evaluate((scroll) => {
     const node = document.querySelector(scroll);
     if (!node) throw new Error("missing transcript");
     const line = node.getBoundingClientRect().top + 49;
@@ -135,13 +136,9 @@ async function readingMessageId(page: Page): Promise<string> {
       const box = element.getBoundingClientRect();
       return box.top <= line && box.bottom > line;
     });
-    return {
-      id: row?.dataset.messageId,
-      probe: window.__chatScrollProbe.readingRow()?.messageId,
-    };
+    return row?.dataset.messageId;
   }, SCROLL);
   if (!id) throw new Error("no message crosses the reading line");
-  expect(probe).toBe(id);
   return id;
 }
 
@@ -448,9 +445,16 @@ for (const { latency, olderPageFirst } of [
     // Keep the text where it first painted in either delivery order.
     await installFrameReader(page);
     const track = await page.evaluateHandle(
-      ({ scroll, key, latency, olderPageFirst }) => {
+      ({ scroll, key, ordinal, latency, olderPageFirst }) => {
         let adjusted: boolean | null = null;
         const frames: { row: number; text: number; heading: boolean }[] = [];
+        // Nothing in view needs the rows above. Ask for them so the wait below can finish.
+        const requestEarlier = (): void => {
+          const probe = window.__chatScrollProbe;
+          for (let row = ordinal - 4; row < ordinal; row += 1)
+            probe.holdOrdinal(row);
+          probe.holdOrdinal(null);
+        };
         // The list can adjust scrollTop after its last style write. Replay
         // that adjustment after the first paint and keep the next batch
         // back until the following frame so it cannot mask a jump.
@@ -470,7 +474,10 @@ for (const { latency, olderPageFirst } of [
               detail: { from, fromEnd, to, intended: to, cause: "offset" },
             }),
           );
-          requestAnimationFrame(() => probe.releaseRanges());
+          requestAnimationFrame(() => {
+            requestEarlier();
+            probe.releaseRanges();
+          });
         };
         const stop = window.__inEveryFrame((frame) => {
           const node = document.querySelector(scroll);
@@ -480,10 +487,12 @@ for (const { latency, olderPageFirst } of [
           const text = row?.querySelector("p");
           if (!text && !frames.length) return;
           // In the target-first cases, wait for its first paint before
-          // answering the old view's request spanning both messages.
+          // answering requests for the earlier messages.
           if (olderPageFirst) adjustAfterFirstPaint(node, frame);
-          else if (!frames.length)
+          else if (!frames.length) {
+            requestEarlier();
             window.__chatScrollProbe.releaseRangesIn(latency);
+          }
           const top = node?.getBoundingClientRect().top ?? NaN;
           frames[frame] = {
             row: (row?.getBoundingClientRect().top ?? NaN) - top,
@@ -498,7 +507,7 @@ for (const { latency, olderPageFirst } of [
           return frames.filter(Boolean);
         };
       },
-      { scroll: SCROLL, key, latency, olderPageFirst },
+      { scroll: SCROLL, key, ordinal: next.ordinal, latency, olderPageFirst },
     );
     await switchWhileUnloaded(
       page,

@@ -10,6 +10,7 @@
  * the registry, with NO React involved. One test mounts `TestEpicSessionTab`
  * to check the same entry through the public provider surface.
  */
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
 import { use, useEffect, type ReactNode } from "react";
 import {
   act,
@@ -30,6 +31,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import userEvent from "@testing-library/user-event";
 import * as Y from "yjs";
 import type {
   RendererBodyCutEvent,
@@ -51,7 +53,14 @@ import {
   shownBody,
   type HostCopyShape,
 } from "@/stores/epics/open-epic/test-support/host-copy-after-stop";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot-error-banner";
+import { useEpicSnapshotFetchError } from "@/lib/epic-selectors";
+import {
+  createFakeSandboxBinding,
+  type FakeSandboxBinding,
+} from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import type { SandboxFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { ArtifactStreamClient } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type { EpicStatusStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import type {
@@ -269,6 +278,12 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  forgetListedSandboxStates,
+  recordListedEnd,
+  recordListedSandboxStates,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
+import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -311,11 +326,9 @@ import { cloudQueryKeys } from "@/lib/query-keys";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
 
 // ── Mocks needed only by the React mount test ───────────────────────────────
-// `TestEpicSessionTab` renders the real `<EpicSessionProvider>`, which reads
-// `useNavigate()` and (through `useHostClientForHostId`) `useHostClient()` /
-// `useHostBinding()` - all of which throw outside their real providers. Every
-// OTHER test in this file drives the controller directly and never mounts
-// anything, so these mocks are inert for them.
+// TestEpicSessionTab mounts EpicSessionProvider without the app's router
+// or host providers. EpicSessionProvider reads useNavigate and the test
+// environment reads the host hooks.
 const authServiceStub = vi.hoisted(() => ({
   revalidateCurrentContext: vi.fn(() =>
     Promise.resolve({ kind: "valid" as const }),
@@ -331,8 +344,11 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
 }));
 
+const sandboxBinding = vi.hoisted(() =>
+  vi.fn<() => FakeSandboxBinding | null>(() => null),
+);
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => null,
+  useHostBinding: sandboxBinding,
   useAuthService: () => authServiceStub,
 }));
 
@@ -412,10 +428,10 @@ type TestWriteRequestEvidence =
 
 const successfulPoolWriteHandlers: MockHandlerMap<HostRpcRegistry> = {
   "epic.updateTitle": () => ({ updated: true }),
-  "epic.renameArtifact": () => ({ updated: true }),
-  "epic.updateArtifactStatus": () => ({ updated: true }),
-  "epic.reparentArtifact": () => ({ updated: true }),
-  "epic.deleteArtifact": () => ({ deleted: true }),
+  "epic.renameArtifact": () => ({ updated: true, committedSeq: null }),
+  "epic.updateArtifactStatus": () => ({ updated: true, committedSeq: null }),
+  "epic.reparentArtifact": () => ({ updated: true, committedSeq: null }),
+  "epic.deleteArtifact": () => ({ deleted: true, committedSeq: null }),
 };
 
 function safeRequeueTitleWriteHandlers(
@@ -1491,7 +1507,6 @@ interface OrdinaryBodyUpdateCallGate {
   hasObservedResponse(): boolean;
 }
 
-/** Post a test-only body/update unary to the real worker and parse its reply. */
 async function postBodyUpdateToWorker(
   worker: RuntimeWorkerLike,
   flush: () => Promise<void>,
@@ -1539,7 +1554,6 @@ async function postBodyUpdateToWorker(
   }
 }
 
-/** Hold one real ordinary body/update at the bridge, then observe its real reply. */
 function gateNextOrdinaryBodyUpdateCall(
   worker: RuntimeWorkerLike,
 ): OrdinaryBodyUpdateCallGate {
@@ -1818,6 +1832,7 @@ function gateNextRuntimeWorkerPrepareReply(
 }
 
 interface DirtyComputerBodyRigOptions {
+  readonly sandboxHost?: string;
   readonly epicId: string;
   readonly tabId: string;
   readonly artifactId: string;
@@ -2234,7 +2249,10 @@ async function openDirtyComputerBodyRigWithMode(
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
   configureDirtyComputerSourceWorker(options, spy);
-  setTestEffectiveHost("host-a", true);
+  setTestEffectiveHost(
+    options.sandboxHost === undefined ? "host-a" : POOL_HOST_ID,
+    true,
+  );
   const sourceSessionReady = signalDriven ? spy.waitForSession(0) : undefined;
   openTestEpicTab(tabId, epicId, "Body carry race task");
   controller.attachSurface(epicId, tabId);
@@ -2269,7 +2287,7 @@ async function openDirtyComputerBodyRigWithMode(
   else await waitForWorkerOutcome(sourceInstalled, sourceWorker);
   const sourceHandle = registry.peek(epicId);
   assertTestFixture(sourceHandle, "expected the outgoing computer handle");
-  expect(sourceHandle.hostId).toBe("host-a");
+  expect(sourceHandle.hostId).toBe(options.sandboxHost ?? "host-a");
   const releaseBody = sourceHandle.store
     .getState()
     .acquireArtifactBodyLease(artifactId);
@@ -3169,7 +3187,6 @@ async function holdFencedPoolCandidate(
   };
 }
 
-/** A closed tab's unanswered write stays, once, on its original session. */
 function expectClosedTabToKeepWrite(input: {
   readonly registry: OpenEpicSessionRegistry;
   readonly epicId: string;
@@ -4345,9 +4362,7 @@ function createTestDesktopBridge(
   // what the registry's release listener
   // (`releaseDesktopEpicOwnershipForEpic` in
   // `@/lib/windows/desktop-epic-ownership`) reads to release every entry for
-  // an evicted/disposed epic - an unconditional `[]` here silently defeated
-  // that release path for every suite in this file, because `snapshot()`
-  // never reported the grant that a cap eviction or a sign-out needed to walk.
+  // an evicted/disposed epic.
   const records = new Map<string, DesktopOwnershipEntry>();
   return {
     windowId: "window-under-test",
@@ -4868,6 +4883,412 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       }
     },
   );
+
+  describe("a destroyed sandbox serving the task", () => {
+    const epicId = "epic-destroyed-sandbox";
+    const tabId = "tab-destroyed-sandbox";
+    const sandboxHost = "host-sbx-1";
+
+    beforeEach(() => {
+      resetAuth("signed-in", "synthetic-user");
+      markEpicCreatedThisSession(epicId, sandboxHost);
+    });
+    afterEach(clearSessionCreatedEpics);
+
+    async function revoke(
+      status: EpicStatusStreamCallbacks,
+      handle: OpenEpicStoreHandle,
+    ) {
+      act(() => {
+        status.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "UNAUTHORIZED",
+              reason: "Host access was revoked",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+      });
+      await waitFor(() =>
+        expect(
+          handle.store.getState().snapshotFetchError?.hostAccessRevoked,
+        ).toBe(true),
+      );
+    }
+
+    function confirmEnd() {
+      act(() =>
+        recordListedEnd(
+          sandboxSummaryFixture({ hostId: sandboxHost, state: "destroyed" }),
+        ),
+      );
+    }
+
+    async function openTask(peer: string | null) {
+      const controller = getEpicSessionController();
+      const streams: LaneSessionDriver[] = [];
+      installTestLaneEpicSessions(streams);
+      setTestEffectiveHost(peer, true);
+      openTestEpicTab(tabId, epicId, "Created task");
+      const hide = controller.attachSurface(epicId, tabId);
+      const read = () => controller.readTabSnapshot(epicId, tabId);
+      await waitFor(() => expect(streams).toHaveLength(1));
+      act(() => serveTestLaneEpicTask(streams[0]));
+      await waitFor(() =>
+        expect(read().handle?.store.getState().snapshotLoaded).toBe(true),
+      );
+      const source = read().handle;
+      assertTestFixture(source, "expected the sandbox task");
+      expect(source.hostId).toBe(sandboxHost);
+      return { controller, streams, read, hide, source };
+    }
+
+    function TaskError() {
+      const error = useEpicSnapshotFetchError();
+      return (
+        error && <SnapshotErrorBanner error={error} className={undefined} />
+      );
+    }
+
+    async function pressRetry(initial: "missing" | "destroying") {
+      const { streams, read, source } = await openTask("host-a");
+      await revoke(streams[0].statusCallbacks(), source);
+      const binding = createFakeSandboxBinding();
+      if (initial === "destroying") {
+        binding.auth.getSandbox.mockResolvedValueOnce({
+          kind: "ok",
+          sandbox: sandboxSummaryFixture({
+            hostId: sandboxHost,
+            state: initial,
+          }),
+        });
+      }
+      const reset = vi.fn(source.store.getState().requestFreshSnapshot);
+      source.store.setState({ requestFreshSnapshot: reset });
+      sandboxBinding.mockReturnValue(binding);
+      const client = new QueryClient();
+      onTestFinished(() => {
+        sandboxBinding.mockReset();
+        client.clear();
+        forgetListedSandboxStates();
+      });
+      recordListedSandboxStates([
+        sandboxSummaryFixture({ hostId: sandboxHost }),
+      ]);
+      const view = render(
+        <QueryClientProvider client={client}>
+          <EpicSessionContext.Provider value={source}>
+            <TaskError />
+          </EpicSessionContext.Provider>
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      const delayed = Promise.withResolvers<SandboxFetchResult>();
+      binding.auth.getSandbox.mockReturnValueOnce(delayed.promise);
+      const timers = captureTimeouts([2_000], "snapshot-error-banner");
+      onTestFinished(timers.restore);
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Retry" }));
+      expect(binding.auth.getSandbox).toHaveBeenCalledTimes(2);
+      expect(
+        source.store.getState().snapshotFetchError?.hostAccessRevoked,
+      ).toBe(true);
+      async function unlock() {
+        const button = screen.getByRole("button", { name: "Retry" });
+        expect(button.hasAttribute("disabled")).toBe(true);
+        act(() => {
+          expect(timers.fire(2_000)).toBe(1);
+        });
+        await waitFor(() =>
+          expect(button.hasAttribute("disabled")).toBe(false),
+        );
+        expect(reset).not.toHaveBeenCalled();
+        expect(
+          source.store.getState().snapshotFetchError?.hostAccessRevoked,
+        ).toBe(true);
+      }
+      async function answer(result: SandboxFetchResult) {
+        await act(async () => {
+          delayed.resolve(result);
+          await delayed.promise;
+        });
+      }
+      async function expectHandoff() {
+        await waitFor(() => expect(streams).toHaveLength(2));
+        act(() => serveTestLaneEpicTask(streams[1]));
+        await waitFor(() =>
+          expect(read()).toMatchObject({
+            sessionHostId: "host-a",
+            presentation: { kind: "ready" },
+          }),
+        );
+        expect(read().handle?.store.getState().snapshotLoaded).toBe(true);
+        expect(streams).toHaveLength(2);
+        expect(reset).not.toHaveBeenCalled();
+      }
+      return {
+        source,
+        binding,
+        reset,
+        unlock,
+        answer,
+        expectHandoff,
+        view,
+        timers,
+      };
+    }
+
+    it("does not reset on a cancelled Retry when the banner disappears", async () => {
+      const { view, reset, answer, timers } = await pressRetry("missing");
+      expect(timers.pending(2_000)).toBe(1);
+      view.unmount();
+      expect(timers.pending(2_000)).toBe(0);
+      await answer({ kind: "network-error", detail: "cancelled" });
+      expect(reset).not.toHaveBeenCalled();
+    });
+
+    it("keeps the revocation after Retry unlocks and moves once on the late destroyed answer", async () => {
+      const { unlock, answer, expectHandoff } = await pressRetry("destroying");
+      await unlock();
+      await answer({
+        kind: "ok",
+        sandbox: sandboxSummaryFixture({ state: "destroyed" }),
+      });
+      await expectHandoff();
+    });
+
+    it("resets once only when the read fails after Retry unlocks", async () => {
+      const { unlock, answer, reset, source } = await pressRetry("missing");
+      await unlock();
+      await answer({ kind: "network-error", detail: "timed out" });
+      await waitFor(() =>
+        expect(source.store.getState().snapshotFetchError).toBeNull(),
+      );
+      expect(reset).toHaveBeenCalledOnce();
+    });
+
+    it("ignores the earlier Retry answer after a newer press", async () => {
+      const { unlock, answer, binding, reset, expectHandoff } =
+        await pressRetry("missing");
+      await unlock();
+      const next = Promise.withResolvers<SandboxFetchResult>();
+      binding.auth.getSandbox.mockReturnValueOnce(next.promise);
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Retry" }));
+      await answer({
+        kind: "ok",
+        sandbox: sandboxSummaryFixture({ state: "awake" }),
+      });
+      expect(reset).not.toHaveBeenCalled();
+      await act(async () => {
+        next.resolve({
+          kind: "ok",
+          sandbox: sandboxSummaryFixture({ state: "destroyed" }),
+        });
+        await next.promise;
+      });
+      await expectHandoff();
+    });
+
+    it("retains the revocation if a Retry read fails while destroying", async () => {
+      const { answer, reset, source } = await pressRetry("destroying");
+      await answer({ kind: "network-error", detail: "timed out" });
+      expect(
+        screen.getByRole("button", { name: "Retry" }).hasAttribute("disabled"),
+      ).toBe(false);
+      expect(reset).not.toHaveBeenCalled();
+      expect(
+        source.store.getState().snapshotFetchError?.hostAccessRevoked,
+      ).toBe(true);
+    });
+
+    it.each(["destroyed", "destroying", "awake", "changed account"] as const)(
+      "preserves the revoked replica while Retry checks the sandbox (%s)",
+      async (state) => {
+        const { source, binding, answer, expectHandoff } =
+          await pressRetry("missing");
+        if (state === "changed account") binding.signIn.accountGeneration++;
+        await answer({
+          kind: "ok",
+          sandbox: sandboxSummaryFixture({
+            hostId: sandboxHost,
+            state: state === "changed account" ? "awake" : state,
+          }),
+        });
+        if (state === "awake") {
+          await waitFor(() =>
+            expect(source.store.getState().snapshotFetchError).toBeNull(),
+          );
+        } else if (state === "destroyed") {
+          await expectHandoff();
+        } else {
+          expect(
+            source.store.getState().snapshotFetchError?.hostAccessRevoked,
+          ).toBe(true);
+        }
+      },
+    );
+
+    it.each([
+      "shown",
+      "hidden",
+      "minimised",
+      "waiting for a computer",
+    ] as const)(
+      "restores the same tab after confirmed destruction while %s",
+      async (scenario) => {
+        const waiting = scenario === "waiting for a computer";
+        const { controller, streams, read, hide, source } = await openTask(
+          waiting ? null : "host-a",
+        );
+        if (scenario === "hidden") hide();
+        if (scenario === "minimised") {
+          onTestFinished(() => __setBrowserDocumentHiddenForTests(false));
+          act(() => __setBrowserDocumentHiddenForTests(true));
+        }
+        await revoke(streams[0].statusCallbacks(), source);
+        confirmEnd();
+        if (scenario === "minimised") {
+          expect(streams).toHaveLength(1);
+          expect(isEpicParked(epicId)).toBe(false);
+          act(() => __setBrowserDocumentHiddenForTests(false));
+        }
+        if (scenario === "hidden") {
+          expect(streams).toHaveLength(1);
+          controller.attachSurface(epicId, tabId);
+        }
+        if (waiting) {
+          expect(streams).toHaveLength(1);
+          setTestEffectiveHost("host-a", true);
+        }
+        await waitFor(() => expect(streams).toHaveLength(2));
+        expect(read().handle).toBe(source);
+        act(() => serveTestLaneEpicTask(streams[1]));
+        await waitFor(() =>
+          expect(read()).toMatchObject({
+            sessionHostId: "host-a",
+            presentation: { kind: "ready" },
+          }),
+        );
+        expect(read().handle?.store.getState()).toMatchObject({
+          snapshotLoaded: true,
+          snapshotFetchError: null,
+        });
+      },
+    );
+
+    it("keeps the sign-in failure even after the sandbox ends", async () => {
+      const { streams, source, read } = await openTask("host-a");
+      act(() =>
+        streams[0]
+          .statusCallbacks()
+          .onConnectionStatus(
+            "closed",
+            unauthorizedEpicClose(null),
+            null,
+            null,
+          ),
+      );
+      await waitFor(() =>
+        expect(source.store.getState().snapshotFetchError?.code).toBe(
+          "UNAUTHORIZED",
+        ),
+      );
+      confirmEnd();
+      pokeSelectionAuthorityNoOp();
+      expect(read().presentation.targetHostId).toBe(sandboxHost);
+      expect(streams).toHaveLength(1);
+    });
+
+    it("respects Open on original host after a replacement failed", async () => {
+      const { controller, streams, read, source } = await openTask("host-a");
+      setTestEffectiveHost("host-b", true);
+      await waitFor(() => expect(streams).toHaveLength(2));
+      act(() => refuseComputerTaskLane(streams[1].statusCallbacks()));
+      await waitFor(() =>
+        expect(read().presentation).toMatchObject({
+          kind: "failed",
+          originalHostId: sandboxHost,
+        }),
+      );
+      controller.openOnOriginalHost(epicId);
+      await waitFor(() =>
+        expect(read().presentation).toMatchObject({
+          kind: "ready",
+          targetHostId: sandboxHost,
+        }),
+      );
+      await revoke(streams[0].statusCallbacks(), source);
+      confirmEnd();
+      setTestEffectiveHost("host-a", true);
+      expect(read().presentation.targetHostId).toBe(sandboxHost);
+      expect(read().handle).toBe(source);
+      expect(streams).toHaveLength(2);
+    });
+
+    it("carries an unacknowledged paragraph to the pool exactly once", async () => {
+      const rig = await openDirtyComputerBodyRig({
+        epicId,
+        tabId,
+        artifactId: "spec-destroyed-sandbox",
+        sourceEpoch: "sandbox-epoch",
+        sourceGuid: "sandbox-guid",
+        sourceClientId: 812,
+        sourceEdit: "last edit",
+        sandboxHost,
+      });
+      const first = rig.spy.sessions.at(0);
+      assertPoolTaskLanes(first, "expected the sandbox task lanes");
+      confirmEnd();
+      await revoke(first.status, rig.sourceHandle);
+      const epoch = "pool-epoch";
+      const guid = "pool-guid";
+      const pool = await openFreshCarrySuccessorTask(rig, {
+        outgoingHandle: rig.sourceHandle,
+        previousSessionCount: 1,
+        authorityEpoch: epoch,
+        title: "Recovered task",
+      });
+      expect(pool.handle.hostId).toBe(POOL_HOST_ID);
+      assertHeldBodyAtTakeover(rig);
+      const authority = publishedBodyDoc(rig.artifactId, 812, "plain");
+      onTestFinished(() => authority.destroy());
+      act(() =>
+        deliverArtifactDocWithCoverage(pool.firstLane, epoch, {
+          docGuid: guid,
+          doc: authority,
+          seedCoverage: snapshotCoverage("sandbox-guid", authority),
+        }),
+      );
+      await expectPoolCopyBeforeAck(rig, pool, { doc: authority, guid }, [
+        "published words",
+        "last edit",
+      ]);
+      await act(async () => {
+        deliverArtifactDocAck(
+          pool.firstLane,
+          epoch,
+          guid,
+          encodeDocStateVectorBase64(authority),
+        );
+        await pool.worker.flush();
+      });
+      await waitFor(() =>
+        expect(rig.registry.hasUnsyncedEdits(epicId)).toBe(false),
+      );
+      expect(rig.registry.retainedCountForTests(epicId)).toBe(0);
+      expect(pool.firstLane.updates).toHaveLength(1);
+    });
+  });
 
   it.each(["same-generation", "same-guid-new-generation-reset"] as const)(
     "recomputes an unheld carry after a stale apply refusal (%s)",
@@ -11938,9 +12359,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     };
   }
 
-  // host-3's w3: a window that was synced and only showed the document stayed
-  // "syncing" after both pools restarted. The old pool's handle stayed kept as
-  // a carry source with nothing to carry, and nothing released it.
   it.each([
     { head: "first-pool-fold" as const, seed: "the first pool's fold" },
     { head: "same-head" as const, seed: "the computer's unchanged head" },
@@ -13944,8 +14362,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(state.getArtifactBodyAvailability(restoredTicketId)).toBe("ready");
     });
 
-    // On 9c85 the unrelated capture barrier prevents this until the line above
-    // releases the writer; keep the post-release proof so the failure is local.
+    // After confirming recovery, check what finished before writer release.
     expect({
       subscribedBeforeWriterRelease,
       materializedBeforeWriterRelease,
@@ -18090,7 +18507,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       "Reboot Title",
     );
 
-    // Boot a fresh controller over the persisted (now-named) tab record.
     __resetEpicSessionControllerForTests();
     __getOpenEpicRegistryForTests().disposeAll();
     resetFakeDurableStreamTransports();
@@ -18120,11 +18536,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     // is - and a session that is not live writes nothing; see "a session that
     // is not live never reverts a History rename, and writes what changed
     // once it is live again".
-    //
-    // Within that, it overwrites unconditionally, as the mounted `renameTab`
-    // effect it replaces did for the one tab it could see, once a real title
-    // landed. Stage 3 widens that to every open tab record of the epic, named
-    // or not.
+    // A live title updates every open tab for the epic, even named tabs.
     const EPIC_ID = "epic-metadata-hold-mixed-names";
     const TAB_UNNAMED = "tab-metadata-hold-mixed-unnamed";
     const TAB_NAMED = "tab-metadata-hold-mixed-named";
@@ -18343,7 +18755,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     }
   });
 
-  /** Main applies an admission to this window, as its landing snapshot does. */
   function applyLandingAdmission(admission: number): void {
     observeDesktopLandingRoute({
       epicTabs: [],
@@ -18800,7 +19211,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(isEpicParked(EPIC_ID)).toBe(true);
     expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).toBeNull();
 
-    // Showing it again and attaching a surface acquires a fresh session.
     act(() => {
       setEpicSurfaceVisibility(EPIC_ID, TAB_ID, true);
       controller.attachSurface(EPIC_ID, TAB_ID);
@@ -19047,6 +19457,31 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => {
       expect(presentations.at(-1)?.kind).toBe("ready");
     });
+  });
+
+  it("retries a mounted task that never acquired a session when its own computer finishes moving", () => {
+    resetAuth("signed-in", "owner-1");
+    const epicId = "unopened-task";
+    const tabId = "unopened-tab";
+    const controller = getEpicSessionController();
+    __setEpicRuntimeWorkerFactoryForTests(() => {
+      throw new Error("Worker not ready");
+    });
+    openTestEpicTab(tabId, epicId, "");
+    const detach = controller.attachSurface(epicId, tabId);
+    try {
+      expect(
+        controller.readEntryStatusForTests(epicId)?.presentation.kind,
+      ).toBe("failed");
+      __setEpicRuntimeWorkerFactoryForTests(previousWorkerFactory);
+      moveComputer("host-b", "owner-1", "personal")();
+      const finish = moveComputer("host-a", "owner-1", "personal");
+      expect(__getOpenEpicRegistryForTests().peek(epicId)).toBeNull();
+      finish();
+      expect(__getOpenEpicRegistryForTests().peek(epicId)).not.toBeNull();
+    } finally {
+      detach();
+    }
   });
 
   it("a person's retry of a failed open redials the computer the failure names", () => {
@@ -20730,15 +21165,8 @@ describe("session-owned write-throughs", () => {
   }
 
   /**
-   * A live, TITLED session with no surface ever attached: an unnamed tab
-   * acquires for its metadata, then the store is written directly - the exact
-   * observable `attachTabNameSync` / `attachTitleCacheSync` react to,
-   * whichever pipeline produced it. The Yjs pipeline that actually generates a
-   * title from a stream is pinned elsewhere in this file ("the hold ends when
-   * a real title is observed…") and by test (a) below through the same
-   * mechanism as every other "hold ends" test in this suite; these tests are
-   * about the write-throughs the controller attaches around a title change,
-   * not about how a title is generated.
+   * Write the store title directly to test tab and cache synchronization
+   * without generating a title via Yjs or attaching a surface.
    */
   function acquireLiveTitledSession(
     epicId: string,
@@ -20842,11 +21270,8 @@ describe("session-owned write-throughs", () => {
   }
 
   /**
-   * A worker that answers the handshake and can then die ON COMMAND - the
-   * same rig the provider suite's `installWorkerWithFatalOnFirstSpawn` uses
-   * for its own Retry pins, reused here with no React mounted at all: the
-   * controller reaches `failConstruction` from a session a metadata hold
-   * held, with no surface ever involved.
+   * Complete the handshake before triggering a fatal error so a metadata
+   * hold can reach failConstruction without a mounted surface.
    */
   function installFatalWorkerRig(): FatalWorkerRig {
     let deliverFatal: (() => void) | null = null;
@@ -22830,8 +23255,8 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     await waitFor(() =>
       expect(poolHandle.store.getState().poolTaskStatus).toBe("failed"),
     );
-    // The pool watcher presents the pool failure at once (the presentation was
-    // ready on the pool); it is never ready again.
+    // The pool was already serving this tab, so its failure must appear
+    // before the successor deadline.
     expect(read().presentation).toMatchObject({
       kind: "failed",
       targetHostId: POOL_HOST_ID,
@@ -23473,8 +23898,6 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       }),
     );
 
-    // A write attempted on the fenced pool is refused at the store (no
-    // command id) and nothing is sent on the pool lane.
     const commandId = await poolHandle.store.getState().enqueueWriteCommand({
       kind: "update-epic-title",
       title: "typed on a fenced pool",
@@ -23501,7 +23924,6 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     });
     expect(registry.peek(EPIC_ID)).toBe(poolHandle);
 
-    // The candidate was kept: its snapshot, however late, moves the window.
     const candidate = spy.sessions.at(-1);
     assertTestFixture(candidate, "expected the live computer candidate");
     openLanes(candidate, "return-replace-computer-epoch");
@@ -23763,7 +24185,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
     );
   }
 
-  /** The window's sync pill, as the tile's header reads it. */
   function readSyncPill(handle: OpenEpicStoreHandle) {
     return renderHook(() => useEpicSyncPillState(), {
       wrapper: epicWrapper(handle),
@@ -23857,7 +24278,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
     };
   }
 
-  /** The held body's source and its carry sources, as the registry reads them. */
   function expectHeldFrom(
     rig: DirtyComputerBodyRig,
     source: OpenEpicStoreHandle,
@@ -23909,8 +24329,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
           await t.worker.flush();
         });
 
-      // No seed has come. The window reads as served by the pool, the pill
-      // is not synced, and the tile keeps showing the outgoing body's text.
       expect(
         controller.readTabSnapshot(t.epicId, t.tabId).presentation,
       ).toEqual({
@@ -23935,7 +24353,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
       );
       expect(outgoingText).toHaveLength(1);
 
-      // The seed comes later: the display is released and reads synced.
       const lane = liveBodyLane(t.session, t.artifactId, t.epoch);
       assertTestFixture(lane, "expected the successor body lane");
       deliverArtifactDoc(lane, t.epoch, "never-seeds-guid", t.servedSeed(1106));
@@ -24028,7 +24445,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
       await act(async () => {
         await t.worker.flush();
       });
-      // Held, with the seed still to come.
       expectHeldFrom(t.rig, t.rig.sourceHandle);
       const lane = liveBodyLane(t.session, t.artifactId, t.epoch);
       assertTestFixture(lane, "expected the successor body lane");
@@ -24457,7 +24873,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
       expect(owedAfterKeystroke).toBe(true);
       expectHeldFrom(rig, pool.handle);
       await serveComputerSeed(returned);
-      // The seed is not adopted without the word.
       const fragment = returned.computerHandle.store
         .getState()
         .getArtifactFragment(rig.artifactId);
@@ -24549,8 +24964,6 @@ describe("EpicSessionController: a clean display held through the swap is releas
         expect(rig.registry.bodyCarrySources(rig.epicId)).toEqual([
           pool.handle,
         ]);
-        // The editor still bound to the outgoing body is typeable: nothing
-        // sealed it.
         expect(suspensions).not.toContain(true);
         appendArtifactParagraph(poolFragment, word);
         await pool.worker.flush();
@@ -24620,7 +25033,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
     vi.useRealTimers();
   });
 
-  /** The vector of the source's copy after it took the window's updates. */
   function sourceCopy(rig: DirtyComputerBodyRig, clientId: number): Y.Doc {
     const copy = paragraphBodyDoc(rig.artifactId, PUBLISHED, clientId);
     onTestFinished(() => copy.destroy());
@@ -24766,7 +25178,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
     return { pool, epoch, guid, seed };
   }
 
-  /** The acknowledged word settled: nothing kept, nothing sent, synced. */
   async function expectSettled(
     rig: DirtyComputerBodyRig,
     successor: PoolCarrySuccessorRig,
@@ -24930,7 +25341,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       let acknowledged = 0;
       let position = 5;
 
-      /** The host takes the window's next write and confirms it. */
       async function confirmNextWrite(): Promise<void> {
         await waitFor(() =>
           expect(rig.sourceLane.updates.length).toBeGreaterThan(acknowledged),
@@ -24971,7 +25381,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
 
       // The window's first write is the rig's own word.
       await confirmNextWrite();
-      // Several edits in a row, each with its own acknowledged entry.
       await confirm(["w1", "w2", "w3", "w4"].map(add));
       expect(archivedTexts(rig)).toEqual([
         PUBLISHED,
@@ -24982,7 +25391,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         "w4",
       ]);
 
-      // More independently acknowledged edits, then delete a previously read word.
       await confirm([
         add("x1"),
         (body) => removeParagraphNamed(body, "w2"),
@@ -25012,7 +25420,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
         ...many,
       ]);
 
-      // A word confirmed in the last group and deleted, then a fourth read.
       await confirm([(body) => removeParagraphNamed(body, "y3"), add("z1")]);
       expect(archivedTexts(rig)).toEqual([
         PUBLISHED,
@@ -25748,7 +26155,6 @@ describe("EpicSessionController: an acknowledged word settled by its chain posit
       return placedBody;
     }
 
-    /** The tile's writer registration, recording each suspension. */
     function registerWriter(rig: DirtyComputerBodyRig) {
       const suspensions: boolean[] = [];
       const stop = rig.sourceHandle.registerBodyWriter?.(

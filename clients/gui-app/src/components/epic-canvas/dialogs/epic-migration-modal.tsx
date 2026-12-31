@@ -141,10 +141,7 @@ export function EpicMigrationModal(props: EpicMigrationModalProps): ReactNode {
           "inset-0 size-full max-h-none translate-none overscroll-contain rounded-none shadow-none ring-0",
       )}
     >
-      <WindowPlaces
-        side={side}
-        lit={(isLesson ? big.visit : big.list).view.lit}
-      >
+      <WindowPlaces side={side} view={(isLesson ? big.visit : big.list).view}>
         {isLesson ? (
           <MigrationLessonContent shown={shown} lesson={big} />
         ) : (
@@ -170,15 +167,10 @@ interface MigrationProps {
 }
 
 /**
- * The small wait. Its lifecycle is driven by `epic.subscribe@1.0` migration
- * frames:
- *
- *   - `migration.status === "running"`   → step indicator + determinate bar on
- *     the active Upload step.
- *   - `migration.status === "error"`     → error copy + Retry / Close buttons.
- *     No Retry for a task that is too large.
- *   - `migration.status === "not-allowed"` → viewer copy + a single Close-tab
- *     button (no Retry: this caller can never perform the migration).
+ * The small window, for a migration that is not allowed, and for any other only
+ * while the first-launch window is open. Its lifecycle is driven by
+ * `epic.status.subscribe` snapshots and migration events. Hide Retry
+ * for unauthorized viewers and final failures such as oversized tasks.
  */
 function SmallMigration(props: MigrationProps): ReactNode {
   const { migration } = props;
@@ -202,7 +194,7 @@ function SmallMigration(props: MigrationProps): ReactNode {
   );
 }
 
-/** The wait that becomes the lesson, or its failure where `wait` is `null`. */
+/** The wait, or its failure where `wait` is `null`. */
 function BigMigration(
   props: MigrationProps & {
     readonly shown: ShownSide;

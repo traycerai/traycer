@@ -3,20 +3,9 @@
 "use strict";
 
 /**
- * Builds the Electron main process and preload bridge into self-contained
- * CommonJS bundles via esbuild. Inlines every dependency (electron-log,
- * electron-updater, the @traycer-clients/shared barrel, etc.) so the
- * packaged Traycer.app does not need to ship `node_modules/` inside the
- * asar - the only external is `electron` itself, which is provided by
- * the Electron runtime.
- *
- * Replaces the prior `tsc + tsc-alias + write-main-entry.cjs` chain.
- * Dev (`bun run dev`) now uses these same bundles - main-process changes
- * require an Electron restart, and preload changes have always required
- * one - so the prior tsx-based shim path is no longer needed.
- *
- * The bundles, their esbuild options and the output check are in
- * `main-bundle-config.cjs`.
+ * esbuild bundles main and preload as CommonJS for packaging and development.
+ * See `main-bundle-config.cjs` for externals, options and the output check.
+ * Restart Electron after changing either bundle in `bun run dev`.
  */
 
 const { existsSync, mkdirSync, rmSync } = require("node:fs");
@@ -66,6 +55,7 @@ async function build() {
     }
     return [
       sentryEsbuildPlugin({
+        telemetry: false,
         authToken: process.env.SENTRY_AUTH_TOKEN,
         org: process.env.SENTRY_ORG,
         project: process.env.SENTRY_PROJECT,

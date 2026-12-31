@@ -33,9 +33,7 @@ export interface UseRunnerTraycerHostStatusQueryOptions {
    *    (`LocalBootstrapAttempts`) mounts on the failure, but the disclosure
    *    beside it read this same query while the start was still healthy, and
    *    a snapshot from 20 seconds ago is "fresh" by the 30-second rule while
-   *    describing the attempt BEFORE the one that just failed - or none. Only
-   *    `convergeReady`'s SUCCESS invalidates this key, so nothing else would
-   *    refresh it in time.
+   *    describing the attempt before the failure, or none.
    */
   readonly onMount: "when-stale" | "fresh-read";
 }

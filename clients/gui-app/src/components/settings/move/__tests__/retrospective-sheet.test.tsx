@@ -16,9 +16,12 @@ import {
   type SharedInUseItem,
   type StillLocalRow,
 } from "@/components/settings/move/retrospective-sheet";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
+const openProvider = vi.hoisted(() => vi.fn());
+vi.mock("@/stores/tabs/system-tab-modal-bridge", () => ({
+  getSystemTabModalApi: () => ({ openSettings: openProvider }),
+}));
 const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/settings-navigation", () => ({
   navigateToSettingsSection: (section: string): void => {
@@ -27,11 +30,11 @@ vi.mock("@/lib/settings-navigation", () => ({
 }));
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   navigateMock.mockReset();
+  openProvider.mockReset();
   useSettingsEnvironmentPickStore.setState({ pick: null });
-  useProvidersFocusStore.getState().clearFocusHarnessId();
-  useProvidersFocusStore.getState().clearFocusTab();
 });
 
 const OCT_14 = Date.UTC(2026, 9, 14, 12, 0, 0);
@@ -52,7 +55,6 @@ const STILL_LOCAL: readonly StillLocalRow[] = [
 interface SheetOverrides {
   readonly open: boolean;
   readonly inventoryReady: boolean;
-  readonly shownAt: number | null;
   readonly onShown: () => void;
   readonly onAcknowledged: () => void;
   readonly onOpenChange: (open: boolean) => void;
@@ -99,7 +101,6 @@ function openSheet() {
   renderSheet({
     open: true,
     inventoryReady: true,
-    shownAt: null,
     onShown,
     onAcknowledged,
     onOpenChange,
@@ -170,19 +171,15 @@ describe("RetrospectiveSheet", () => {
     fireEvent.click(screen.getByTestId("retrospective-got-it"));
     expect(handlers.onAcknowledged).toHaveBeenCalledTimes(1);
     expect(handlers.onOpenChange).toHaveBeenCalledWith(false);
-    expect(
-      screen.getByRole("button", { name: RETROSPECTIVE_GOT_IT }),
-    ).toBeTruthy();
+    screen.getByRole("button", { name: RETROSPECTIVE_GOT_IT });
   });
 
   it("labels the shared files and draws no held row", () => {
     openSheet();
-    expect(screen.getByText("Shared files")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "The skills folder (6 skills) and the agent selection guide",
-      ),
-    ).toBeTruthy();
+    screen.getByText("Shared files");
+    screen.getByText(
+      "The skills folder (6 skills) and the agent selection guide",
+    );
     expect(screen.queryByTestId("retrospective-held-commands")).toBeNull();
     expect(screen.queryByText("Commands on hold")).toBeNull();
   });
@@ -202,7 +199,6 @@ describe("RetrospectiveSheet", () => {
     const overrides: SheetOverrides = {
       open: true,
       inventoryReady: false,
-      shownAt: null,
       onShown,
       onAcknowledged: vi.fn(),
       onOpenChange: vi.fn(),
@@ -223,7 +219,6 @@ describe("RetrospectiveSheet", () => {
     renderSheet({
       open: false,
       inventoryReady: true,
-      shownAt: null,
       onShown,
       onAcknowledged: vi.fn(),
       onOpenChange: vi.fn(),
@@ -260,10 +255,11 @@ describe("RetrospectiveSheet", () => {
   ])(
     "names the upload from its evidence (version %s, at %s) without ever saying unknown",
     (evidenceVersion, evidenceAt, line) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date(Date.UTC(2026, 9, 15, 12, 0, 0)));
       renderSheet({
         open: true,
         inventoryReady: true,
-        shownAt: null,
         onShown: vi.fn(),
         onAcknowledged: vi.fn(),
         onOpenChange: vi.fn(),
@@ -273,7 +269,7 @@ describe("RetrospectiveSheet", () => {
         evidenceAt,
       });
       const sheet = screen.getByTestId("retrospective-sheet");
-      expect(within(sheet).getByText(line)).toBeTruthy();
+      within(sheet).getByText(line);
       expect(sheet.textContent).not.toMatch(/unknown/i);
     },
   );
@@ -282,7 +278,6 @@ describe("RetrospectiveSheet", () => {
     renderSheet({
       open: true,
       inventoryReady: true,
-      shownAt: null,
       onShown: vi.fn(),
       onAcknowledged: vi.fn(),
       onOpenChange: vi.fn(),
@@ -292,7 +287,7 @@ describe("RetrospectiveSheet", () => {
       evidenceAt: OCT_14,
     });
     expect(screen.queryByTestId("retrospective-stop-sharing")).toBeNull();
-    expect(screen.getByTestId("retrospective-got-it")).toBeTruthy();
+    screen.getByTestId("retrospective-got-it");
   });
 
   it("opens the page that owns a shared item, and offers Stop using Personal", () => {
@@ -325,8 +320,15 @@ describe("RetrospectiveSheet", () => {
       fireEvent.click(screen.getByText(label));
     }
 
-    expect(navigateMock.mock.calls).toEqual([["providers"]]);
-    expect(useProvidersFocusStore.getState().focusTab).toBe("mcp");
+    expect(openProvider.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: null,
+          provider: { tab: "mcp" },
+        },
+      ],
+    ]);
   });
 
   it("shows a plain group's names to the keyboard under a Local pick", async () => {

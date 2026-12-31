@@ -16,6 +16,14 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+const hideWarning = vi.hoisted(() => vi.fn());
+vi.mock("@/hooks/sandboxes/use-sandbox-patch-mutation", () => ({
+  useSandboxPatch: () => ({
+    mutate: hideWarning,
+    isPending: mocks.hidePending,
+  }),
+}));
+
 import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HOST_SANDBOX_STATES } from "@traycer/protocol/host/host-status";
@@ -93,6 +101,7 @@ const mocks = vi.hoisted(() => ({
   /** What `useHostSupportsMethod` answers for every method. */
   supportsMethod: false,
   useSupportsMethod: vi.fn<(hostId: string | null, method: string) => void>(),
+  hidePending: false,
   repairPending: false,
   repairMutate:
     vi.fn<(variables: object, options: RepairGuestOptions) => void>(),
@@ -402,6 +411,7 @@ beforeEach(() => {
     applied: null,
   };
   mocks.supportsMethod = false;
+  mocks.hidePending = false;
   mocks.repairPending = false;
   mocks.grantsData = undefined;
   mocks.grantsError = false;
@@ -856,6 +866,57 @@ describe("per state", () => {
     ).toBeNull();
   });
 
+  it.each(["suspended", "stopped", "awake"] as const)(
+    "hides only the displayed Stop while %s",
+    (state) => {
+      renderCard(
+        sandboxOf(state, false, {
+          diskWritesUncertain: true,
+          diskWarningStopId: "stop-a",
+        }),
+      );
+      expect(
+        screen.getByText(
+          "A disk error may have damaged some files, so check them before continuing.",
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.queryByTestId("sandbox-card-hide-warning-spinner"),
+      ).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Hide" }));
+      expect(hideWarning).toHaveBeenCalledWith({
+        hideDiskWarningForStopId: "stop-a",
+        displayName: null,
+        idleMinutes: null,
+        destroyAfterRestingMinutes: null,
+      });
+      expect(screen.getByRole("button", { name: "Hide" })).toBeTruthy();
+    },
+  );
+
+  it("keeps Hide disabled with inline dots while dismissal is pending", () => {
+    mocks.hidePending = true;
+    renderCard(
+      sandboxOf("stopped", false, {
+        diskWritesUncertain: true,
+        diskWarningStopId: "stop-a",
+      }),
+    );
+    const button = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Hide",
+    });
+    expect(button.disabled).toBe(true);
+    expect(
+      within(button).getByTestId("sandbox-card-hide-warning-spinner"),
+    ).toBeTruthy();
+  });
+
+  it("shows the warning without a button to a reader", () => {
+    renderCard(sandboxOf("stopped", false, { diskWritesUncertain: true }));
+    expect(screen.getByText(/A disk error may have damaged/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Hide" })).toBeNull();
+  });
+
   it.each([
     [{ lowDiskFreeMb: 3072 }, "3 GB"],
     [{ lowDiskFreeMb: 400 }, "400 MB"],
@@ -883,9 +944,6 @@ describe("per state", () => {
     expect(screen.queryByTestId("sandbox-card-low-disk")).toBeNull();
   });
 
-  // The day the notice names is pinned where it is formatted, against both
-  // call sites of the UTC formatter; this case is the card's own contract,
-  // that the notice appears exactly when the server announces a withdrawal.
   it("shows the withdrawal notice only when the server announces one", () => {
     const endsAt = new Date(2026, 11, 1).getTime();
     renderCard(sandboxOf("stopped", false, { withdrawalEndsAt: endsAt }));
@@ -898,11 +956,8 @@ describe("per state", () => {
     expect(screen.queryByTestId("sandbox-card-withdrawal")).toBeNull();
   });
 
-  // A frozen row ends on its own day-30 deadline, which the state line above
-  // already names, and that day can fall well BEFORE the announced one — it
-  // does here by more than three weeks. A notice naming the announced day
-  // beside it would put two stop dates on one card and let the person read
-  // the later, wrong one as how long the row has left.
+  // A frozen row's day-30 deadline can precede withdrawal. Showing
+  // both dates could suggest the later one extends its lifetime.
   it("drops the announced day from a frozen row's notice, leaving the state line's day-30 date the only one on the card", () => {
     const frozenAt = Date.UTC(2026, 9, 9);
     renderCard(

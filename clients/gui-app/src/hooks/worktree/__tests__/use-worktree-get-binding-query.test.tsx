@@ -54,8 +54,7 @@ function createBindingFixture(args: {
   readonly fail: boolean;
 }) {
   const queryClient = createAppQueryClient();
-  let setupState = args.setupState;
-  let fail = args.fail;
+  const { setupState, fail } = args;
   let requestSeq = 0;
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -93,12 +92,6 @@ function createBindingFixture(args: {
     spine,
     queryClient,
     Wrapper,
-    setSetupState: (next: SetupState) => {
-      setupState = next;
-    },
-    setFail: (next: boolean) => {
-      fail = next;
-    },
   };
 }
 
@@ -317,21 +310,21 @@ describe("worktree binding observer inventory", () => {
         readFileSync(path.join(guiAppSrc, relativePath), "utf8"),
       ),
     );
-    expect(directObservers).toEqual([
+    const nonPollingObservers = [
       "components/epic-canvas/renderers/chat-tile-on-screen.tsx",
+      "components/epic-canvas/renderers/use-move-workspace.ts",
+    ];
+    expect(directObservers).toEqual([
+      ...nonPollingObservers,
       "hooks/worktree/use-worktree-get-binding-query.ts",
     ]);
 
-    const chatSource = readFileSync(
-      path.join(
-        guiAppSrc,
-        "components/epic-canvas/renderers/chat-tile-on-screen.tsx",
-      ),
-      "utf8",
-    );
-    expect(chatSource).toMatch(
-      /method:\s*"worktree\.getBinding"[\s\S]*?poll:\s*false/,
-    );
+    for (const relativePath of nonPollingObservers) {
+      const source = readFileSync(path.join(guiAppSrc, relativePath), "utf8");
+      expect(source).toMatch(
+        /method:\s*"worktree\.getBinding"[\s\S]*?poll:\s*false/,
+      );
+    }
     const builderSource = readFileSync(
       path.join(guiAppSrc, "hooks/worktree/use-worktree-get-binding-query.ts"),
       "utf8",

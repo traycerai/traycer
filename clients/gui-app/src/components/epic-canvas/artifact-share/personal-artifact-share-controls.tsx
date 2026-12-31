@@ -23,14 +23,13 @@ const NO_INVITE_KEYS: ReadonlySet<string> = new Set();
 const emailInviteKey = (email: string): string =>
   inviteKey({ identifier: email, identifierType: "email" });
 
-/** The task owner's controls: a public link, and people invited by email. */
+/** Sharing controls for the task owner. */
 export function PersonalArtifactShareControls(props: {
   readonly epicId: string;
   readonly artifactId: string;
   readonly share: PersonalArtifactShare;
   /** Whether `share` may no longer be how the artifact is shared. */
   readonly locked: boolean;
-  /** The change these controls are waiting for. */
   readonly pending: ArtifactShareChange | null;
   /** `null` where the change failed, which the person has been told. */
   readonly onChange: (
@@ -71,11 +70,12 @@ export function PersonalArtifactShareControls(props: {
     <>
       <p className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-ui-xs text-warning-foreground">
         {target?.kind === "canvas"
-          ? "Anyone you share with can see every page of this canvas and read its comments. Future changes appear automatically."
-          : "Anyone you share with can read all available versions and comments, including older text you've since removed. Future changes appear automatically."}
+          ? "People you share with can see every page and comment."
+          : "People you share with can see every version and comment, including text you've removed."}
       </p>
       {share.publicLinkAvailable ? (
         <PublicLinkControls
+          key={share.publicUrl}
           url={share.publicUrl}
           locked={locked}
           pending={pending?.publicLink !== undefined}
@@ -88,7 +88,7 @@ export function PersonalArtifactShareControls(props: {
             Invite by email
           </h3>
           <p className="text-ui-xs text-muted-foreground">
-            People sign in with the invited address to read it.
+            People sign in with the invited address.
           </p>
         </div>
         <InviteCard {...inviteCardProps} />
@@ -112,12 +112,11 @@ export function PersonalArtifactShareControls(props: {
               <div className="flex flex-col items-start gap-2">
                 <CopyShareLinkButton
                   url={share.url}
-                  label="Copy link for invited people"
+                  label="Copy invite link"
                   disabled={locked}
                 />
                 <p className="text-ui-xs text-muted-foreground">
-                  Only the people invited here can open this link. They sign in
-                  with the invited address.
+                  Only invited people can open this link.
                 </p>
               </div>
             )}
@@ -128,7 +127,7 @@ export function PersonalArtifactShareControls(props: {
       {target?.takesReaderComments === true ? (
         <ShareSwitch
           label="Comments"
-          hint="Anyone signed in who opens the link can comment. Their comments reach this task's agents."
+          hint="Anyone signed in can comment. Your agents see the comments."
           checked={share.commentingEnabled}
           locked={locked}
           pending={typeof pending?.commentingEnabled === "boolean"}
@@ -144,10 +143,10 @@ function invitedMessage(invited: number, notEmailed: number): string {
   const people = invited === 1 ? "1 person" : `${invited} people`;
   if (notEmailed === 0) return `Invited ${people}`;
   if (invited === 1)
-    return "Invited 1 person. They weren't emailed because of today's email limit.";
+    return "Invited 1 person. They weren't emailed: daily limit reached.";
   return notEmailed === 1
-    ? `Invited ${people}. 1 of them wasn't emailed because of today's email limit.`
-    : `Invited ${people}. ${notEmailed} of them weren't emailed because of today's email limit.`;
+    ? `Invited ${people}. 1 wasn't emailed: daily limit reached.`
+    : `Invited ${people}. ${notEmailed} weren't emailed: daily limit reached.`;
 }
 
 function PublicLinkControls(props: {
@@ -166,8 +165,8 @@ function PublicLinkControls(props: {
         label="Public link"
         hint={
           url === null
-            ? "Anyone with the link can read it without signing in."
-            : "Anyone with the link can read it without signing in. Turning this off stops the link for good."
+            ? "Anyone with the link can view it."
+            : "Anyone with the link can view it. Turning this off ends the link for good."
         }
         checked={url !== null}
         locked={locked}
@@ -178,7 +177,6 @@ function PublicLinkControls(props: {
       {url === null ? null : (
         <div className="flex flex-wrap items-center gap-2">
           <CopyShareLinkButton
-            key={url}
             url={url}
             label="Copy public link"
             disabled={locked}
@@ -199,7 +197,7 @@ function PublicLinkControls(props: {
         open={confirmReplace}
         onOpenChange={setConfirmReplace}
         title="Replace link?"
-        description="The current link stops working for everyone who has it."
+        description="The current link stops working."
         cascadeSummary={null}
         actionLabel="Replace"
         isPending={false}

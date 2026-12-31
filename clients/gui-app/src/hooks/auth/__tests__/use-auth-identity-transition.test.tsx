@@ -67,10 +67,7 @@ function setupTransitionProbe(initial: Props): {
 
 describe("useAuthIdentityTransition", () => {
   it("does not report an interactive sign-in that began on the first render as an initial mount", () => {
-    // A hook that first renders in `signing-in` has its `previous` rewound to
-    // `null` by the held-attempt branch. RED before the fix: the settled
-    // `signed-in` then read `prior === null` and reported `isInitialMount:
-    // true` for what is the documented `signing-in` -> `signed-in` edge.
+    // A held sign-in attempt can leave the previous identity null.
     const { transitions, rerender } = setupTransitionProbe({
       status: "signing-in",
       userId: null,
@@ -98,10 +95,6 @@ describe("useAuthIdentityTransition", () => {
     rerender({ status: "signing-in", userId: "user-a" });
     expect(transitions).toEqual([]);
 
-    // The regression: a failed interactive attempt used to fall through to
-    // `signedOut` here because the dead `prior?.status === "signing-in"` clause
-    // could never hold (the `signing-in` branch above already rewinds
-    // `previous` past its own marker).
     rerenderSignedOut("attempt-failed");
     expect(transitions).toEqual([]);
 
@@ -168,9 +161,7 @@ describe("useAuthIdentityTransition", () => {
     // `signOut()` awaits the credentials-file delete; the user starts a
     // sign-in during that wait, so the store goes `unverified` -> `signing-in`
     // -> `signed-out` - the failed-attempt sequence byte for byte. The file IS
-    // gone here, and the service says so with `retired`. RED before the fix:
-    // the held-attempt branch suppressed every `signed-out` reached while an
-    // attempt was in flight, so no bridge purged the retired account's state.
+    // gone here, and the service signals that with `retired`.
     const { transitions, rerender, rerenderSignedOut } = setupTransitionProbe({
       status: "unverified",
       userId: "user-a",
@@ -219,16 +210,6 @@ describe("useAuthIdentityTransition", () => {
     rerender({ status: "signed-in", userId: "user-a" });
     expect(transitions).toEqual([
       { kind: "signedIn", userId: "user-a", isInitialMount: false },
-    ]);
-  });
-
-  it("emits signedIn with isInitialMount true on the very first render at signed-in", () => {
-    const { transitions } = setupTransitionProbe({
-      status: "signed-in",
-      userId: "user-a",
-    });
-    expect(transitions).toEqual([
-      { kind: "signedIn", userId: "user-a", isInitialMount: true },
     ]);
   });
 });

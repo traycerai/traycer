@@ -1,11 +1,6 @@
-// While THIS machine's host was started in a terminal, the
-// OS-service "register" controls are disabled - and, for the OS service
-// section's own Deregister, the confirm copy stops claiming a stop the
-// foreground run makes false. Same boundaries as
-// `host-overview-foreground-run.test.tsx` (that file, read for the harness,
-// not edited): the scoped stream binding, `useHostScope` and `@/lib/host`'s
-// `useHostBinding` are mocked so `HostSettingsPanel` renders without a real
-// host runtime.
+// A local foreground run disables service registration. Deregistering
+// removes the login entry while the terminal host keeps running.
+// Mock the scoped stream, host scope and binding in place of a live runtime.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
@@ -133,12 +128,10 @@ const SERVICE_METHODS = [
   "host.service.deregister",
 ] as const;
 
-// The constant doesn't exist yet - this exact literal is pinned.
+// Keep expected copy independent of production constants.
 const REGISTER_FOREGROUND_REASON =
   "A host you started in a terminal is running; stop it, then register the service.";
 
-// The new confirm copy for Deregister during a LOCAL foreground run - also
-// not a constant yet.
 function foregroundDeregisterDescription(hostName: string): string {
   return (
     `This removes the registration that starts ${hostName} at login. ` +
@@ -332,6 +325,7 @@ function describedReasonText(button: HTMLElement): string | null {
 
 afterEach(() => {
   cleanup();
+  vi.mocked(toast.success).mockClear();
   resetNegotiatedManifests();
   scopeOverrides.current = {};
   hostBindingMock.current = null;
@@ -462,7 +456,7 @@ describe("Overview ▸ Installation ▸ OS service ▸ Deregister's confirm copy
     expect(dialog.textContent).not.toContain("This stops");
   });
 
-  it("GREEN control: confirming under foreground still dispatches host.service.deregister once", async () => {
+  it("removes the login registration once without claiming the foreground host is stopping", async () => {
     let deregisterCalls = 0;
     renderInstallation({
       hostId: "host-local",
@@ -484,8 +478,11 @@ describe("Overview ▸ Installation ▸ OS service ▸ Deregister's confirm copy
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     await waitFor(() => {
-      expect(deregisterCalls).toBe(1);
+      expect(toast.success).toHaveBeenCalledWith(
+        "Removing the login registration for host-local",
+      );
     });
+    expect(deregisterCalls).toBe(1);
   });
 
   it("GREEN control: admittedAs null — today's copy, starting 'This stops'", async () => {

@@ -75,9 +75,11 @@ import {
 vi.mock("@/hooks/runner/use-desktop-zoom-bridge", () => ({
   useDesktopZoomBridge: () => null,
 }));
+const phoneViewport = vi.hoisted(() => ({ current: false }));
+
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
-  useIsMobileViewport: (): boolean => false,
-  isMobileViewport: (): boolean => false,
+  useIsMobileViewport: (): boolean => phoneViewport.current,
+  isMobileViewport: (): boolean => phoneViewport.current,
 }));
 vi.mock("@/components/epics/history-modal-content", () => ({
   HistoryModalContent: () => <div data-testid="history-body" />,
@@ -127,6 +129,7 @@ const policy = vi.hoisted(
 );
 vi.mock("@/hooks/auto-mode/use-auto-policy-query", () => ({
   useAutoPolicyQuery: () => ({
+    isEnabled: true,
     data: policy.current,
     isError: false,
     refetch: (): Promise<{ readonly isError: boolean }> =>
@@ -157,7 +160,6 @@ vi.mock("@/components/settings/panels/browser-agent-access-group", () => ({
 // ---- shell: real modal host, stand-in strip tab ---------------------------
 
 const modalProbe: { current: SystemTabModalApi | null } = { current: null };
-
 function ModalProbe(): ReactNode {
   const api = useSystemTabModalController();
   useEffect(() => {
@@ -226,10 +228,11 @@ function buildRouter() {
     path: "/settings/$",
     component: () => null,
   });
-  return createRouter({
+  const router = createRouter({
     routeTree: rootRoute.addChildren([indexRoute, settingsRoute]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
+  return router;
 }
 
 function resetStores(): void {
@@ -253,6 +256,7 @@ function resetStores(): void {
     error: null,
   });
   useSettingsHostScopeStore.getState().reset();
+  phoneViewport.current = false;
   // host-a's own Permissions page, through its Local row: Personal waits on
   // the window host's environment status, which this harness never answers.
   useSettingsEnvironmentPickStore.setState({
@@ -269,7 +273,8 @@ const STORED_ALLOW = "- Run the linter";
 const TYPED = "typed edit";
 const DRAFTED = "drafted rule";
 
-function renderShell(): void {
+function renderShell() {
+  const router = buildRouter();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -278,13 +283,14 @@ function renderShell(): void {
       <TooltipProvider>
         <ThemeProvider>
           <HostRuntimeTestProvider>
-            <RouterProvider router={buildRouter()} />
+            <RouterProvider router={router} />
           </HostRuntimeTestProvider>
           <ThemeEditorHost />
         </ThemeProvider>
       </TooltipProvider>
     </QueryClientProvider>,
   );
+  return router;
 }
 
 function modalApi(): SystemTabModalApi {
@@ -518,5 +524,73 @@ describe("Rules edit through the system-tab modal shell", () => {
     await openRules();
 
     expectRecordOnly();
+  });
+
+  it("keeps the editor on A when the Settings tab body is evicted", async () => {
+    __resetTabNavigationHydrationForTesting();
+    renderShell();
+    act(() => {
+      useTabsStore.getState().openSystemTab({
+        kind: "settings",
+        name: "Settings",
+        lastPath: "/settings/permissions",
+      });
+      useTabsStore.setState((state) => {
+        const settings = state.systemTabs.settings;
+        if (settings === null) throw new Error("Expected open Settings tab");
+        return {
+          systemTabs: {
+            ...state.systemTabs,
+            settings: { ...settings, openedAsTab: true },
+          },
+        };
+      });
+    });
+    await screen.findByTestId("settings-tab-standin");
+    act(() =>
+      useSettingsHostScopeStore
+        .getState()
+        .editHost("personal", { hostId: "host-a", name: "A" }),
+    );
+    await act(() => Promise.resolve(setEvicted(true)));
+    expect(screen.queryByTestId("settings-tab-standin")).toBeNull();
+    act(() => setEvicted(false));
+    await screen.findByTestId("settings-tab-standin");
+    expect(useSettingsHostScopeStore.getState().editing).toBe("personal");
+  });
+  it("keeps the phone editor through the section list and clears it on leaving the route with its pane retained", async () => {
+    __resetTabNavigationHydrationForTesting();
+    phoneViewport.current = true;
+    const router = renderShell();
+    await screen.findByTestId("underlay");
+    await act(async () => {
+      await router.navigate({ to: "/settings/permissions" });
+    });
+    act(() => {
+      useTabsStore.getState().openSystemTab({
+        kind: "settings",
+        name: "Settings",
+        lastPath: "/settings/permissions",
+      });
+    });
+    await screen.findByTestId("settings-tab-standin");
+    act(() =>
+      useSettingsHostScopeStore
+        .getState()
+        .editHost("personal", { hostId: "host-a", name: "A" }),
+    );
+    await act(async () => {
+      await router.navigate({ to: "/settings" });
+    });
+    expect(useSettingsHostScopeStore.getState().editing).toBe("personal");
+    await act(async () => {
+      await router.navigate({ to: "/settings/permissions" });
+    });
+    expect(useSettingsHostScopeStore.getState().editing).toBe("personal");
+    await act(async () => {
+      await router.navigate({ to: "/" });
+    });
+    expect(screen.getByTestId("settings-tab-standin")).toBeTruthy();
+    expect(useSettingsHostScopeStore.getState().editing).toBeNull();
   });
 });

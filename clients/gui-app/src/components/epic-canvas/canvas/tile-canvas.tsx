@@ -222,6 +222,7 @@ function TileCanvasLive(
   const resizeSplitInTab = useEpicCanvasStore((s) => s.resizeSplitInTab);
   const isMobile = useIsMobileViewport();
   const inSideBySide = useEpicTabInTopLevelSplit(tabId);
+  const heldLayout = useSnapshotLoading().keepShown;
   const awaitsFixedChat = useAwaitsFixedChat(epicId, root, props.openingChat);
   const mergesPanes = inSideBySide;
   const besideChat = useMemo(
@@ -284,7 +285,7 @@ function TileCanvasLive(
     }
     return <EmptyEpicRoot tabId={tabId} />;
   }
-  if (awaitsFixedChat) return <CanvasSkeleton />;
+  if (awaitsFixedChat && !heldLayout) return <CanvasSkeleton />;
   // Below the mobile breakpoint an open epic shows exactly ONE tile
   // full-screen instead of the recursively-splitting canvas. The split tree is
   // read but never mutated, so the persisted desktop layout is unchanged on

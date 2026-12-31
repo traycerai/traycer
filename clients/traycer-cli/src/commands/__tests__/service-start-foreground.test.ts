@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,28 +14,12 @@ import {
 import type { CommandContext } from "../../runner/runner";
 import type { HostUpdateAttemptRecord } from "@traycer-clients/shared/host-update";
 
-// The same ruling as
-// `service-install-foreground.test.ts`, applied to `traycer host service
-// start` (`../service-start.ts`). `buildServiceStartCommand` reads status and
-// requests a start over ANY live host under the target service label today,
-// including one a person started with `traycer host start` in a terminal (a
-// "foreground run" - `../../host/foreground-host-run.ts`). The ruling: BOTH
-// `lifecycleOrigin` values must refuse `E_HOST_NOT_SERVICE_RUN` over a live
-// foreground run, before the status read and before
-// `startHostServiceWithAttempt` - unlike the takeover guard, there is no
-// `--force` escape for either origin here.
+// After admission, both origins of `traycer host service start` must refuse
+// a live foreground run with `E_HOST_NOT_SERVICE_RUN` before reading status
+// or calling `startHostServiceWithAttempt`. Neither origin offers `--force`.
 //
-// `buildServiceStartCommand` has no such guard today and does not import
-// `foreground-host-run.ts` at all (verified by reading `../service-start.ts`
-// in full) - so the status probe and `startHostServiceWithAttempt` (mocked
-// below as a spy) run unconditionally. That is the mechanism this suite's
-// two RED tests prove against.
-//
-// HOME isolation: the same hoisted `node:os` + real `store/paths` +
-// `vi.resetModules()` fixture as `service-install-foreground.test.ts` and
-// `host-restart-foreground.test.ts`, with a `rmSync(hostHomeDir("production"))`
-// sweep in `beforeEach` (applied from the start this time) so no test can
-// inherit another test's supervisor/attempt records under the resolved home.
+// Redirect `homedir()` before reloading the real `store/paths`. Clear the
+// isolated host home before each test so supervisor records cannot leak.
 //
 // "Live foreground run": real records via the production `writeSupervisorRecords`
 // helper (`../../host/lifecycle-files.ts`), naming THIS TEST PROCESS's own
@@ -139,8 +124,7 @@ vi.mock("../../store/cli-lock", async (importOriginal) => {
 
 import { CLI_ERROR_CODES } from "../../runner/errors";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -278,8 +262,7 @@ beforeEach(async () => {
     join(tmpdir(), "traycer-service-start-fg-test-"),
   );
 
-  process.env.HOME = osHome.current;
-  process.env.USERPROFILE = osHome.current;
+  restoreHome = useHome(osHome.current);
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
   expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
@@ -298,25 +281,11 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
 describe("buildServiceStartCommand - refusal over a foreground run", () => {
-  // Test 1 (RED): `lifecycleOrigin: "desktop"` over a live foreground run
-  // must refuse before the status read and before `startHostServiceWithAttempt`.
-  // RED on current code: no guard exists, so `controller.status` IS called
-  // (and, since the default stub reports "stopped", so is
-  // `startHostServiceWithAttempt`) - the mechanism assertions fail first.
   it("desktop-origin start over a live foreground run refuses E_HOST_NOT_SERVICE_RUN before the status read", async () => {
     await writeLiveForegroundRun();
 
@@ -362,10 +331,6 @@ describe("buildServiceStartCommand - refusal over a foreground run", () => {
     });
   });
 
-  // Test 2 (RED): the ruling gives NO `--force` escape for either origin -
-  // unlike takeover, `lifecycleOrigin: "terminal"` refuses identically over
-  // the same live foreground run. RED on current code for the same reason as
-  // test 1: no guard exists at all today, regardless of origin.
   it("terminal-origin start over the same live foreground run refuses identically - no origin-based escape", async () => {
     await writeLiveForegroundRun();
 
@@ -390,10 +355,6 @@ describe("buildServiceStartCommand - refusal over a foreground run", () => {
     expect(message).not.toContain("--force");
   });
 
-  // Test 3 (control, GREEN): `lifecycleOrigin: "desktop"`, no foreground run
-  // present at all. Positive premise proven first, then the start proceeds
-  // exactly as today. Must PASS on current (unmodified) code and remain
-  // passing after the fix.
   it("(control) desktop-origin start with no foreground run present still proceeds through the actuator", async () => {
     // No writeLiveForegroundRun() / writeServiceManagedRun() call: nothing on
     // disk under this resolved home at all.
@@ -410,14 +371,8 @@ describe("buildServiceStartCommand - refusal over a foreground run", () => {
     expect(result.exitCode).toBe(0);
   });
 
-  // Test 4 (control, GREEN): a live SERVICE-managed run (`admission:
-  // "granted"`) under the same label, with a live host - the ordinary,
-  // currently-working "start an already-registered service" case. The new
-  // guard must be unaffected: no refusal fires, whatever head's actual
-  // decision is for a live host of that shape (the shortcut here, since
-  // `findLiveIncumbentHost` reports a reachable host and `status` reports
-  // "stopped" by default is irrelevant to the STATUS decision itself - what
-  // this control pins is only that `E_HOST_NOT_SERVICE_RUN` never fires).
+  // Even with a reachable service-managed host and a stopped status, the
+  // command must reach the status probe without a foreground refusal.
   it("(control) a live SERVICE-managed run under the label is never refused by the new guard", async () => {
     await writeServiceManagedRun();
 

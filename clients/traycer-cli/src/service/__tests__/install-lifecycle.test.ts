@@ -23,6 +23,12 @@ import { atServiceSpawnEdge } from "../spawn-edge";
 import { reportServiceInstallKeptDisabled } from "../registration-repair";
 import { SERVICE_KEPT_DISABLED_WARNING } from "../registration-owner";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 vi.mock("../home-binding", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../home-binding")>();
   const os = await import("node:os");
@@ -30,7 +36,7 @@ vi.mock("../home-binding", async (importOriginal) => {
     ...actual,
     OS_HOME_PROBE: {
       ...actual.OS_HOME_PROBE,
-      accountHome: () => os.homedir(),
+      accountHome: () => os.homedir(), // home-use homedir fixture service account probe
     },
   };
 });
@@ -412,10 +418,6 @@ describe("service install lifecycle re-registration", () => {
     await handle.lifecycle.afterSwap();
 
     expect(order).toEqual(["hooks.afterSwap", "install"]);
-    // Falsification: move `await options.hooks.afterSwap()` below the
-    // re-registration branch in `install-lifecycle.ts`'s `afterSwap` (or
-    // drop the call) and "install" would lead "hooks.afterSwap" in `order`,
-    // or the hook would never appear at all.
   });
 
   it("leaves a not-installed service untouched when bootstrap is null", async () => {
@@ -447,15 +449,6 @@ describe("service install lifecycle re-registration", () => {
     });
   });
 
-  // R5 §49a: the bootstrap branch (`priorState === "not-installed"`,
-  // `options.bootstrap !== null` - `host install` on a machine read as not
-  // installed) registers through `registerService` directly, NOT through
-  // `withServiceInstallReport` as the existing-registration branch does
-  // (compare the "reloads an existing ... registration" tests below), so a
-  // controller whose `install` reports kept-disabled has nowhere for that
-  // report to land.
-  //
-  // RED today: `state.postSwapWarning` stays `null`.
   it("49a: a controller that reports kept-disabled on the bootstrap install still sets postSwapWarning to SERVICE_KEPT_DISABLED_WARNING", async () => {
     const harness = makeController("not-installed");
     harness.install.mockImplementation(async () => {
@@ -612,15 +605,10 @@ describe("service install lifecycle re-registration", () => {
   it.each(["darwin", "linux", "win32"] as const)(
     "leaves an externally-managed (SMAppService-owned) REGISTRATION untouched, cycling the host only on macOS (%s)",
     async (platform) => {
-      // Desktop owns this label. Any manifest rewrite / bootstrap from the
-      // CLI would either corrupt the BTM registration or run into
-      // installService's SMAppService refusal - that half is unchanged. What
-      // changed: on macOS the host PROCESS is now stopped through its own
-      // lifecycle RPCs before the swap (an honest install, instead of
-      // printing "stopping service" and swapping under the live host) and
-      // kickstarted back on the new bytes after - via `relaunchAfterRestart`
-      // (kickstart -k semantics), since the pre-swap stop RESOLVED and proved
-      // the host child gone.
+      // Desktop owns the label. Rewriting it risks corrupting the BTM
+      // registration or hitting the SMAppService refusal. On macOS, stop
+      // via RPC before swapping. A resolved stop proves the child is gone,
+      // so relaunchAfterRestart can safely use kickstart -k.
       const { state, harness } = await withPlatformAsync(platform, () =>
         runLifecycle("externally-managed", bootstrap, false),
       );
@@ -936,15 +924,9 @@ describe("service install lifecycle re-registration", () => {
   });
 
   it("kickstarts the agent post-swap with a plain start (not relaunchAfterRestart) when the cooperative stop is unreachable", async () => {
-    // A host too broken to answer its own RPC must not make the install
-    // refuse - that is the lockout shape this epic exists to end. The
-    // swap proceeds exactly as it did before the cooperative era and the
-    // degradation is logged. The machine is no longer left alone
-    // post-swap, though: a plain kickstart starts a genuinely stopped job
-    // and is a silent no-op at the launchd layer on one that is still
-    // live (never `relaunchAfterRestart`'s forced recycle - the stop
-    // never proved the host child dead, so recycling could kill live
-    // work).
+    // An unreachable RPC must not block repair. Log the degraded stop and
+    // use plain kickstart after the swap. It starts a stopped job but leaves
+    // a live one alone. A forced recycle could kill work still in progress.
     const harness = makeController("externally-managed");
     harness.stop.mockRejectedValue(
       new CliError({
@@ -1023,11 +1005,6 @@ describe("service install lifecycle re-registration", () => {
     // Field scenario: a prior `host stop --force` purges pid.json, so the
     // pre-swap stop here throws no-endpoint rather than resolving - the
     // same degraded path as an unreachable RPC, just a different cause.
-    // The OLD (gated) post-swap logic skipped the kickstart whenever
-    // `stoppedBeforeSwap` was false, which left a completed install, a
-    // printed "starting service", and no host running until someone ran
-    // `host restart` by hand. The unconditional post-swap kickstart
-    // exists to close exactly this gap.
     const harness = makeController("externally-managed");
     harness.stop.mockRejectedValue(
       new CliError({
@@ -1778,9 +1755,6 @@ describe("service install lifecycle onWillStopHost", () => {
   });
 
   it("fires once, after the authority check and immediately before the stop of a running host", async () => {
-    // Falsification: call it before `withServiceMutationAuthority` and the
-    // refused-authority pin below reddens; call it after `controller.stop`
-    // and the order here flips.
     const harness = makeController("running");
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     const order: string[] = [];
@@ -1873,18 +1847,10 @@ describe("service install lifecycle onWillStopHost", () => {
   });
 });
 
-// Codex P2: `restartAfterAbortedSwap` used to gate on "did we call stop?"
-// when the question is "was there a host to put back?". Those differ on
-// Windows, where both lifecycles stop UNCONDITIONALLY - a force-kill of
-// stray processes whose open handles inside `install/` would fail the
-// rename, not a host shutdown. A service the probe found `stopped` still
-// set the flag, and a refused post-stop floor check then started a host the
-// user had deliberately stopped, directly against the bytes-only no-start
-// contract. Fixed via `hostWasRunningBefore(priorState)`, true only for
-// `running`/`externally-managed`. These tests call `restartAfterAbortedSwap`
-// directly after `beforeSwap` - exactly what `assertFloorAfterStopOrRestore`
-// does on a refusal, without needing to drive a real floor refusal through
-// the full install path.
+// Windows may stop stray processes just to release file handles for rename.
+// Calling stop does not prove a host was running. A refused floor check
+// must not start a deliberately stopped host, even on a bytes-only install.
+// Call restartAfterAbortedSwap after beforeSwap to model that refusal.
 describe("restartAfterAbortedSwap (hostWasRunningBefore gating)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -2276,14 +2242,8 @@ describe("InstallPhaseHooks forwarding", () => {
   });
 
   it("createServiceInstallLifecycle forwards beforeSwapCommit to the caller's hook and waits for it", async () => {
-    // Cold review A (R2): this suite drove `beforeSwap` and `afterSwap` but
-    // never `beforeSwapCommit`, so the real forwarding could be replaced by
-    // an async no-op with nothing failing here. The barrier's PLACEMENT
-    // (after a resolved stop, before the swap) belongs to
-    // `commitInstallFromSource` and is pinned in
-    // `installer/__tests__/apply-real-lifecycle.test.ts`; what this pins is
-    // that the constructor hands the member through at all, and returns the
-    // caller's promise rather than a resolved one.
+    // apply-real-lifecycle.test.ts covers placement after stop and before
+    // swap. Here the constructor must forward the hook and its promise.
     const harness = makeController("running");
     mocks.createServiceControllerMock.mockReturnValue(harness.controller);
     let released = false;
@@ -2316,9 +2276,6 @@ describe("InstallPhaseHooks forwarding", () => {
     // The awaited half: a forwarding that dropped the caller's promise
     // would resolve `pending` before the hook body finished.
     expect(released).toBe(true);
-    // Falsification: replace the forwarding with `async () => {}` and
-    // `calls` stays empty; return without awaiting the caller's promise and
-    // `released` is false.
   });
 
   it("createBytesOnlyInstallLifecycle forwards both barriers verbatim and starts nothing itself", async () => {
@@ -2349,10 +2306,6 @@ describe("InstallPhaseHooks forwarding", () => {
     expect(harness.start).not.toHaveBeenCalled();
     expect(harness.restart).not.toHaveBeenCalled();
     expect(harness.install).not.toHaveBeenCalled();
-    // Falsification: have `createBytesOnlyInstallLifecycle` wrap the hooks
-    // in its own logic (e.g. swallow their errors, or re-derive `afterSwap`
-    // from `hooks.beforeSwapCommit`) and `calls` would stop matching the
-    // exact identity/order pinned above.
   });
 });
 
@@ -2417,7 +2370,6 @@ describe("restartAfterAbortedSwap (Desktop-managed: the stop route reports what 
 
   it("does NOT restore when the route addressed no host and the stop degraded on no-metadata - a Desktop host the person had stopped", async () => {
     const harness = makeController("externally-managed");
-    harness.stopAddressesHost = false;
     harness.stop.mockImplementation(async () => {
       throw new CliError({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
@@ -2499,14 +2451,6 @@ describe("restartAfterAbortedSwap (Desktop-managed: the stop route reports what 
   });
 });
 
-// `createBytesOnlyInstallLifecycle`'s `restartAfterAbortedSwap` calls a
-// bare `controller.start(label)`, unlike `createServiceInstallLifecycle`'s
-// equivalent restore (`:366-380`), which wraps its start in
-// `runWithPublishedHostStartAdoption` so the controller's spawn-edge lease
-// can publish a host-start adoption proof. The bytes-only lifecycle has no
-// `setHostStartAdoptionPublisher` at all, so a Windows install that stops a
-// running host, aborts before the swap, and restarts it leaves no adoption
-// proof behind.
 describe("createBytesOnlyInstallLifecycle publishes host-start adoption on restartAfterAbortedSwap", () => {
   it("Windows, a running host: setHostStartAdoptionPublisher is wired, and restartAfterAbortedSwap publishes before/at the restart's spawn edge", async () => {
     const harness = makeController("running");

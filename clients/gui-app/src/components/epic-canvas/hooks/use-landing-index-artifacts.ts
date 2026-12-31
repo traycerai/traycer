@@ -1,3 +1,4 @@
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import {
   use,
   useCallback,
@@ -101,8 +102,9 @@ export function useLandingIndexArtifacts(args: {
   const { requestedArtifactId, automatic, records } = args;
   const readsPaged = useEpicStore(
     ({ artifactRecordMode, artifactRecordDisplayMode }) =>
-      (artifactRecordMode ?? artifactRecordDisplayMode)?.pair ===
-      "state2Index1",
+      taskArtifactModeUsesIndex(
+        artifactRecordMode ?? artifactRecordDisplayMode,
+      ),
   );
   const { focus, remembered } = useRememberedFocus(
     args.persistedFocus,
@@ -270,6 +272,8 @@ function readLandingPin(
   // A missing entry is acquired by this hook. No answer is owed by a pin
   // whose acquisition finished without coverage.
   return automatic &&
+    state.pageReadUnavailable !== true &&
+    state.landingReadExhausted !== true &&
     indexCanAnswerLanding(state) &&
     (pin === null || pin.acquiring === true || pin.grade !== null)
     ? "awaiting"
@@ -313,7 +317,6 @@ function pinnedLandingRecords(
 
 /** What a landing may first take of the first openable artifact. */
 export interface LandingFirstOpenableOffer {
-  /** The answer on offer, or `null` while there is none to take. */
   readonly fetching: boolean;
   readonly offered: AutoOpenFirstOpenable | null;
   /**

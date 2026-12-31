@@ -60,7 +60,7 @@ jobs:
     steps:
       # Every commit, for the range below, but no file contents: the diff reads
       # trees only, and the job's files are all in `scripts/`.
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           filter: blob:none
@@ -151,7 +151,7 @@ jobs:
       )
       && needs.changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
-    # The slowest shard takes about 10 to 12 minutes. Playwright bounds
+    # The slowest shard takes about 4 to 5 minutes. Playwright bounds
     # each test with `timeout` in playwright.config.ts. This job limit keeps a hung
     # server or browser from holding the runner until GitHub's six-hour default.
     # It also cancels a shard that has grown past it: refresh the timings or
@@ -183,11 +183,87 @@ jobs:
             18,
             19,
             20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
+            30,
+            31,
+            32,
+            33,
+            34,
+            35,
+            36,
+            37,
+            38,
+            39,
+            40,
+            41,
+            42,
+            43,
+            44,
+            45,
+            46,
+            47,
+            48,
+            49,
+            50,
+            51,
+            52,
+            53,
+            54,
+            55,
+            56,
+            57,
+            58,
+            59,
+            60,
+            61,
+            62,
+            63,
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95,
+            96,
           ]
     steps:
       # A slow fetch can use up the job's 20 minutes. Git stops a transfer
       # below 1 MiB/s for 60 s so checkout can try again (three attempts total).
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
         env:
@@ -196,13 +272,13 @@ jobs:
       - uses: ./.github/actions/bootstrap-ci-tools
         with:
           mirror-base-url: ${{ vars.CI_TOOLS_MIRROR_BASE_URL }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           tools: bun electron
       # Playwright's CLI and the Vite server it starts both run under Node.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           package-manager-cache: false
-          node-version: "24.20.0"
+          node-version: "24.24.0"
       # No package cache: restoring the shared 1.2 GB one took 31 to 60 s a
       # shard, and an install from the registry takes 8 to 10 s.
       - run: bun install --frozen-lockfile
@@ -267,7 +343,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
         env:
@@ -276,7 +352,7 @@ jobs:
       - uses: ./.github/actions/bootstrap-ci-tools
         with:
           mirror-base-url: ${{ vars.CI_TOOLS_MIRROR_BASE_URL }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
       - name: CDP client regression
         working-directory: clients/gui-app
         run: bun scripts/cdp-client-browser.mjs

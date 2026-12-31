@@ -1,3 +1,5 @@
+import { access } from "node:fs/promises";
+import { readHostHeldVersion } from "@traycer/protocol/config/installation";
 import type { UpdateMutationCapabilityAdoption } from "@traycer-clients/shared/host-update";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import {
@@ -7,7 +9,16 @@ import {
   type InstallSourceArg,
   type StagedHostInstallSource,
 } from "../installer";
-import { readHostInstallRecord } from "../manifest/host-install";
+import {
+  readHostInstallRecord,
+  type HostInstallRecord,
+} from "../manifest/host-install";
+import { installDirectoryIsEmpty } from "./swap-quiescence";
+import {
+  refuseInstallRecovery,
+  restoreInstallFromAside,
+} from "../installer/restore-install";
+import { hostInstallDir } from "../store/paths";
 import { readInstalledFloorOperands } from "./installed-store-formats";
 import type { Environment } from "../runner/environment";
 import type { ProgressInfo } from "../runner/output";
@@ -57,9 +68,21 @@ import {
   createRegistryYankLookup,
   type RegistryYankLookup,
 } from "../registry/client";
-import { compareHostVersions } from "@traycer-clients/shared/host-version/compare-host-versions";
-import { holdVersionOnSwapCommitted } from "./held-host-version";
-import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
+import {
+  compareHostVersions,
+  isStrictlyNewerHostVersion,
+} from "@traycer-clients/shared/host-version/compare-host-versions";
+import {
+  holdVersionOnSwapCommitted,
+  setHeldHostVersion,
+} from "./held-host-version";
+import type { HostInstallCommitObserver } from "../installer/install";
+import {
+  CLI_ERROR_CODES,
+  CliError,
+  cliError,
+  isErrnoException,
+} from "../runner/errors";
 import {
   defaultSupervisorRelaunchWaitDeps,
   findLiveServiceSupervisor,
@@ -83,16 +106,13 @@ import {
 // current state, then does the minimal work to reach installed + registered
 // + running, reporting exactly what it did.
 //
-// It once had a second caller, `maybeAutoBootstrap`, which ran this pipeline
-// implicitly from `traycer login` and `traycer host status`. Both were
-// removed - a sign-in and a status read must not install software (audit
-// finding CLI-001) - so every entry point into this core is now a command
-// that says provisioning is what it does.
+// Provision only on explicit request. Login and status must never install
+// software.
 //
 // Source resolution and idempotency policy differ per caller, so both are
 // injected: `resolveInstallSource` is only invoked on the install branch,
 // and `satisfaction` (presence / viability / exact / own-build-minimum /
-// implicit-registry-minimum, finding D + Q7 + the downgrade-revert RCA)
+// implicit-registry-minimum)
 // controls the fast no-op.
 
 export type HostProvisionAction =
@@ -132,9 +152,7 @@ export interface HostProvisionResult {
   // Present on every branch that starts or cycles the service (install,
   // service-register, start) so the caller can attribute a subsequent
   // readiness observation to THIS command's cycle; `null` only on noop,
-  // where nothing was touched (Tech Plan, "Attested generation in
-  // results": ensure's cycle/start outcome extends this payload beyond
-  // the install branch it was previously scoped to).
+  // where nothing was touched, or on installs without a service lifecycle.
   readonly serviceLifecycle: HostProvisionServiceLifecycle | null;
   readonly postSwapError: string | null;
   // The canonical install-generation fingerprint, read/minted under the
@@ -144,7 +162,7 @@ export interface HostProvisionResult {
   readonly installGeneration: string | null;
 }
 
-// The installed-version predicate for a provisioning run (RCA finding D).
+// The installed-version predicate for a provisioning run.
 // An explicit `--release` request demands an exact match; the build-stamped
 // registry default accepts an installed version NEWER than the target (a host
 // updated out-of-band must not be downgraded back to the stamped build),
@@ -166,20 +184,12 @@ export type HostSatisfactionPolicy =
    * protocol negotiation, never a `hostVersion` ordering, so a static semver
    * floor would proxy the wrong quantity.
    */
-  | { readonly kind: "viability" }
+  | { readonly kind: "viability"; readonly preserveWithdrawn?: boolean }
   | { readonly kind: "exact"; readonly version: string }
   /**
    * This build's own host archive: converge to `version`, but never BACKWARDS
-   * over a comparably newer install (Q7).
-   *
-   * It was `exact`, and equality could not express the one case that matters:
-   * a user whose host had been updated out of band past the app's bundle had
-   * it silently replaced by the older bundled build on the next convergence -
-   * and, because a convergence is requested whenever the local host is down or
-   * has not been dialed, that revert repeated after every outage and every
-   * launch with a remote serving. The registry arm already states the rule
-   * ("a host updated out-of-band must not be downgraded"); this applies it to
-   * the source the desktop actually uses.
+   * over a comparably newer install. Otherwise convergence after an outage
+   * could silently downgrade an out-of-band update.
    *
    * Deliberately NOT the registry arm's predicate. That one also accepts a
    * comparator-EQUAL different build string (`2.0.0+bar` installed for
@@ -193,13 +203,9 @@ export interface ProvisionHostOptions {
   readonly runtime: RuntimeContext;
   // Invoked only when an install is actually required.
   readonly resolveInstallSource: () => Promise<InstallSourceArg>;
-  // The idempotency predicate. `exact`/`presence` behave like the old
-  // `targetVersion` concrete/`null`; the bundled-host callers pass this
-  // build's `config.version` as `own-build-minimum`, so a rebuilt
-  // (same-channel) host is still detected and replaced without a semver bump,
-  // while a comparably NEWER install is kept rather than reverted (Q7). The
-  // registry default uses `implicit-registry-minimum` so a newer non-yanked
-  // install is kept there too.
+  // Local files use own-build-minimum to detect rebuilds. Bundled archives
+  // normally use the registry minimum. Both accept newer comparable versions
+  // unless explicitly yanked.
   readonly satisfaction: HostSatisfactionPolicy;
   readonly bundledSource?: Extract<
     InstallSourceArg,
@@ -224,8 +230,8 @@ export interface ProvisionHostOptions {
   readonly lockReason: string;
   /**
    * A parent executor's live-lock proof, when this provision runs as one step
-   * inside a held segment (Ticket 05, Ruling 1). `undefined` for every ordinary
-   * invocation, which keeps the acquire-or-refuse path exactly as it was.
+   * inside a held segment. Ordinary invocations pass undefined to acquire or
+   * refuse.
    */
   readonly adoption: UpdateMutationCapabilityAdoption | undefined;
   /**
@@ -260,9 +266,8 @@ export interface ProvisionHostOptions {
    * default test timeout, so a suite that reaches this function for real
    * without stating the dependency makes a genuine network call and, on a
    * runner with no egress, is killed by the test timeout where a laptop's
-   * refused connect merely looks slow. Two suites learned that by mocking
-   * `registry/client` wholesale; the field makes the choice explicit at every
-   * call site instead, and a test passes its stub here.
+   * refused connect merely looks slow. Tests can inject a stub to avoid
+   * the network request.
    */
   readonly yankLookup: RegistryYankLookup | null;
   /**
@@ -306,6 +311,7 @@ export interface ProvisionHostOptions {
 }
 
 interface ProvisionState {
+  readonly installId: string | null;
   readonly installed: boolean;
   readonly registered: boolean;
   readonly running: boolean;
@@ -327,7 +333,7 @@ export async function provisionHost(
   const controller = createServiceController();
   const label = serviceLabelFor(opts.runtime.environment);
   // The manifest fetch is shareable across state snapshots within this run
-  // (finding D). Created once and threaded through the locked re-reads so a
+  // and reused during locked re-reads so a
   // lock-race loser re-evaluates the winner's install record without a
   // second network probe.
   const yankLookup =
@@ -348,7 +354,7 @@ export async function provisionHost(
 
   // Lock-free fast path: a healthy, already-provisioned host is the
   // overwhelmingly common case (persistent service across launches).
-  const fast = await readProvisionState(controller, label, opts.runtime);
+  const fast = await readProvisionState(controller, label, opts);
   opts.runtime.logger.debug("Host provisioning fast-path state read", {
     environment: opts.runtime.environment,
     installed: fast.installed,
@@ -585,11 +591,7 @@ async function startOverUpdateAttempt(
           capability,
           relaunchOptions,
           async (): Promise<ProvisionUnderLockOutcome> => {
-            const state = await readProvisionState(
-              controller,
-              label,
-              opts.runtime,
-            );
+            const state = await readProvisionState(controller, label, opts);
             if (
               await isSatisfied(
                 state,
@@ -698,9 +700,7 @@ async function awaitSupervisorRelaunch(
     case "host-ready":
       return {
         kind: "result",
-        result: noopResult(
-          await readProvisionState(controller, label, opts.runtime),
-        ),
+        result: noopResult(await readProvisionState(controller, label, opts)),
       };
     case "supervisor-gone":
       return { kind: "supervisor-gone" };
@@ -716,9 +716,8 @@ async function awaitSupervisorRelaunch(
  * child is wedged (booting and never publishing), or the supervisor is stuck
  * outside its ladder. An ordinary start cannot reach it - the service manager
  * starts nothing for a service that is running - and a second wait would only
- * repeat the first. So RESTART the service: that ends the stalled supervisor
- * and starts a fresh one on a published proof, the recycle a failed start's
- * re-register used to give before this start learnt to wait.
+ * repeat the first. Restart the service to replace the stalled supervisor with
+ * one started on a published proof.
  *
  * Under the lock it re-reads first: a host that came up meanwhile is the
  * no-op, and a supervisor that exited meanwhile takes the ordinary start.
@@ -751,11 +750,7 @@ async function restartServiceOverStalledSupervisor(
         capability,
         contenderOptions,
         async (): Promise<ProvisionUnderLockOutcome> => {
-          const state = await readProvisionState(
-            controller,
-            label,
-            opts.runtime,
-          );
+          const state = await readProvisionState(controller, label, opts);
           if (
             await isSatisfied(
               state,
@@ -876,20 +871,41 @@ async function provisionInSegment(
   beforeMutate: () => Promise<void>,
 ): Promise<ProvisionUnderLockOutcome> {
   return withCliUpdateExecutionSegment(contenderOptions, async (capability) => {
-    // Past the no-op return: this call is going to install, register or
-    // start something. Keep the outer capability from that decision through
-    // source resolution and staging, while preserving the short CLI-lock
-    // scope around only the final lifecycle mutation.
-    await beforeMutate();
+    // A swap moves the old folder aside before publishing the new one.
+    // Recheck an apparent gap under the execution lock before staging.
+    const current = fast.installed
+      ? fast
+      : opts.satisfaction.kind === "viability" &&
+          opts.satisfaction.preserveWithdrawn
+        ? await withCliAttemptMutation(capability, contenderOptions, () =>
+            readLockedProvisionState(controller, label, opts, () =>
+              requireCliUpdateMutationCapability(capability, contenderOptions),
+            ),
+          )
+        : await readProvisionState(controller, label, opts);
+    if (
+      !fast.installed &&
+      !opts.force &&
+      (await isSatisfied(
+        current,
+        opts.satisfaction,
+        opts.registerService,
+        yankLookup,
+        opts.recordVersionOverride,
+      ))
+    ) {
+      return { kind: "result", result: noopResult(current) };
+    }
     const predictedInstall =
       opts.force ||
-      !fast.installed ||
+      !current.installed ||
       !(await versionSatisfied(
-        fast,
+        current,
         opts.satisfaction,
         yankLookup,
         opts.recordVersionOverride,
       ));
+    if (!predictedInstall) await beforeMutate();
     // A desktop ensure never replaces a host a person started in a terminal:
     // refused before the floor gate and the staging download below. This
     // segment holds the update-attempt lock every host spawn takes, so no
@@ -914,7 +930,14 @@ async function provisionInSegment(
           opts.acceptStoreFormatLoss,
         );
     const preStaged = predictedInstall
-      ? await prepareInstallStage(opts, progress, capability, contenderOptions)
+      ? await prepareInstallStage(
+          opts,
+          current,
+          beforeMutate,
+          progress,
+          capability,
+          contenderOptions,
+        )
       : null;
 
     return provisionUnderLock(
@@ -997,17 +1020,9 @@ async function gateProvisionStoreFormatFloor(
   });
 }
 
-// A lost prediction ("no install needed" at the fast read, but the locked
-// re-read now selects the install branch - only possible via a genuinely
-// concurrent provisioning actor) must never fall back to staging INSIDE
-// cli-lock: staging is a network transfer, and the plan's no-transfer-in-
-// a-critical-section rule is absolute, not "vanishingly rare so it's fine
-// to bend once." So a lost prediction returns a `"need-stage"` signal from
-// the locked callback instead of staging there; the lock is released,
-// staging happens outside it (same as the initial prediction), and the
-// whole attempt retries with the freshly staged source - at most one
-// retry, since the retry's `preStaged` is never null, so `"need-stage"`
-// cannot recur.
+// Never stage a network transfer under cli-lock. If the locked read newly
+// requires installation, return need-stage, unlock and retry once with
+// preStaged populated.
 //
 // `"supervisor-relaunching"` leaves the lock the same way, and further: a
 // start found the service's own supervisor alive, relaunching its host
@@ -1015,7 +1030,7 @@ async function gateProvisionStoreFormatFloor(
 // that relaunch belongs outside the execution segment too (`provisionHost`).
 type ProvisionAttemptOutcome =
   | { readonly kind: "result"; readonly result: HostProvisionResult }
-  | { readonly kind: "need-stage" }
+  | { readonly kind: "need-stage"; readonly state: ProvisionState }
   | {
       readonly kind: "supervisor-relaunching";
       readonly supervisorPid: number;
@@ -1059,7 +1074,13 @@ async function provisionUnderLock(
         // Re-read inside the lock so a caller that lost the race observes the
         // now-provisioned state and short-circuits instead of redundantly
         // downloading.
-        const state = await readProvisionState(controller, label, opts.runtime);
+        const state = await readLockedProvisionState(
+          controller,
+          label,
+          opts,
+          () =>
+            requireCliUpdateMutationCapability(capability, contenderOptions),
+        );
         opts.runtime.logger.debug("Host provisioning locked state read", {
           environment: opts.runtime.environment,
           installed: state.installed,
@@ -1182,8 +1203,9 @@ async function provisionUnderLock(
               "Host provisioning lost the fast-path prediction; releasing the lock to stage outside it",
               { environment: opts.runtime.environment },
             );
-            return { kind: "need-stage" };
+            return { kind: "need-stage", state };
           }
+          await checkRepairVersion(opts, state, preStaged.version);
           opts.beforeLifecycleMutation?.();
           opts.runtime.logger.debug(
             "Host provisioning selected install branch",
@@ -1194,17 +1216,10 @@ async function provisionUnderLock(
               versionSatisfied: reinstallVersionSatisfied,
             },
           );
-          // INFO, not debug, and BEFORE the swap: this is the one line that
-          // says a host the user did not ask about is being replaced by a
-          // DIFFERENT version. Q7 spent an afternoon of log archaeology
-          // establishing after the fact that a background convergence had done
-          // exactly this; the install branch's own completion line reports the
-          // outcome, and by then the previous bytes are gone.
-          //
-          // Versions and the source kind only - no install id, no generation,
-          // no path. A first install and a same-version reinstall (a rebuilt
-          // stamp, or `--force`) are not replacements of anything a reader
-          // would be surprised by, and stay quiet.
+          // Log version changes at INFO before the swap hides the old version.
+          // Include environment, versions and source kind only. Omit install
+          // id, generation and path. Keep first installs and same-version
+          // writes quiet.
           if (state.installed && state.version !== preStaged.version) {
             opts.runtime.logger.info(
               "Host provisioning replacing a different installed version",
@@ -1221,6 +1236,7 @@ async function provisionUnderLock(
             kind: "result",
             result: await commitInstall(
               opts,
+              state,
               controller,
               label,
               progress,
@@ -1291,6 +1307,8 @@ async function provisionUnderLock(
     // retry, so the callback above cannot select `"need-stage"` again.
     const staged = await prepareInstallStage(
       opts,
+      outcome.state,
+      null,
       progress,
       capability,
       contenderOptions,
@@ -1322,8 +1340,40 @@ async function provisionUnderLock(
   }
 }
 
+// Missing bytes authorize repair, not a change to a protected version.
+// Check again at swap because staging can race a different installation.
+async function checkRepairVersion(
+  opts: ProvisionHostOptions,
+  state: ProvisionState,
+  target: string,
+): Promise<void> {
+  if (
+    state.installed ||
+    state.version === null ||
+    opts.holdExplicitDowngrade ||
+    state.version === target
+  )
+    return;
+  if (
+    opts.satisfaction.kind === "viability" ||
+    isStrictlyNewerHostVersion(state.version, target) ||
+    (state.installId !== null &&
+      (await readHostHeldVersion(opts.runtime.environment))?.installId ===
+        state.installId)
+  ) {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+      message: `host ensure: cannot repair host ${state.version} with ${target}. Choose a release explicitly.`,
+      details: { version: state.version, target },
+      exitCode: 1,
+    });
+  }
+}
+
 async function prepareInstallStage(
   opts: ProvisionHostOptions,
+  state: ProvisionState,
+  beforeMutate: (() => Promise<void>) | null,
   progress: (info: ProgressInfo) => void,
   capability: UpdateMutationCapability,
   contenderOptions: {
@@ -1335,6 +1385,17 @@ async function prepareInstallStage(
   },
 ): Promise<StagedHostInstallSource> {
   const source = await opts.resolveInstallSource();
+  const target =
+    source.kind === "registry"
+      ? source.versionRequest
+      : source.kind === "bundled"
+        ? source.descriptor.version
+        : opts.recordVersionOverride;
+  if (target !== null && target !== "latest")
+    await checkRepairVersion(opts, state, target);
+  // A known version refusal needs no sign-in. On a lost prediction the
+  // caller already ran this check before entering the CLI lock.
+  await beforeMutate?.();
   opts.runtime.logger.debug("Host provisioning install source resolved", {
     environment: opts.runtime.environment,
     sourceKind: source.kind,
@@ -1365,8 +1426,37 @@ async function prepareInstallStage(
   });
 }
 
+function installHoldObserver(
+  opts: ProvisionHostOptions,
+  state: ProvisionState,
+): HostInstallCommitObserver | null {
+  const environment = opts.runtime.environment;
+  const downgrade = opts.holdExplicitDowngrade
+    ? holdVersionOnSwapCommitted(environment)
+    : null;
+  if (state.installed || state.installId === null) return downgrade;
+
+  // Repair gives the held version a new ID. Only carry the hold across
+  // the same-version swap of the instance we found missing under the lock.
+  return async ({ record, previous }) => {
+    if (
+      previous?.installId !== state.installId ||
+      previous.version !== record.version
+    )
+      return downgrade?.({ record, previous });
+    const held = await readHostHeldVersion(environment);
+    if (
+      record.installId !== null &&
+      held?.installId === previous.installId &&
+      held.version === record.version
+    )
+      await setHeldHostVersion(environment, record.version, record.installId);
+  };
+}
+
 async function commitInstall(
   opts: ProvisionHostOptions,
+  state: ProvisionState,
   controller: ServiceController,
   label: ServiceLabel,
   progress: (info: ProgressInfo) => void,
@@ -1423,17 +1513,6 @@ async function commitInstall(
     lifecycleEnabled: handle !== null,
     preSwapCleanupEnabled: handle === null && process.platform === "win32",
   });
-  // Already inside the per-environment CLI lock - commit the pre-staged
-  // source directly (it expects the caller to hold the lock). Reconcile
-  // wiring (Tech Plan: "Install/ensure re-run reconcile after a successful
-  // commit") comes from `commitHostInstallSource` itself.
-  // Version hold recorded via the committer's post-swap observer (at the true
-  // successful-swap boundary under this CLI lock, keyed on the ACTUAL committed
-  // vs previous records): only an explicit `host ensure --release X` below the
-  // prior install (`holdExplicitDowngrade`) holds; every implicit convergence
-  // (background/viability, first-install, the default pin) passes `null` and
-  // never writes a hold. Only the install branch reaches here, so no-op / start
-  // / register never touch it.
   const result = await commitHostInstallSourceWithAttempt(
     capability,
     contenderOptions,
@@ -1446,9 +1525,7 @@ async function commitInstall(
       lifecycle,
       onWillSwap: null,
       storeFormatFloor,
-      onSwapCommitted: opts.holdExplicitDowngrade
-        ? holdVersionOnSwapCommitted(opts.runtime.environment)
-        : null,
+      onSwapCommitted: installHoldObserver(opts, state),
     },
   );
   // The bytes are in, but ensure promises a RUNNING host, and a registration
@@ -1475,7 +1552,19 @@ async function commitInstall(
       exitCode: 1,
     });
   }
-  const post = await readProvisionState(controller, label, opts.runtime);
+  const post = await readProvisionState(controller, label, opts);
+  if (!post.installed) {
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+      message:
+        "host ensure: the host executable is missing after installation.",
+      details: {
+        environment: opts.runtime.environment,
+        version: result.record.version,
+      },
+      exitCode: 1,
+    });
+  }
   opts.runtime.logger.info("Host provisioning install branch completed", {
     environment: opts.runtime.environment,
     version: result.record.version,
@@ -1569,7 +1658,7 @@ async function runServiceRegister(
       "Registration kept the task disabled",
     );
   }
-  const post = await readProvisionState(controller, label, opts.runtime);
+  const post = await readProvisionState(controller, label, opts);
   const installGeneration = await attestedGenerationFromCurrentRecord(
     opts.runtime.environment,
   );
@@ -1582,7 +1671,7 @@ async function runServiceRegister(
     },
   );
   return {
-    installed: true,
+    installed: post.installed,
     registered: post.registered,
     running: post.running,
     version: post.version,
@@ -1648,8 +1737,8 @@ async function runStart(
     totalBytes: null,
     workUnits: null,
   });
-  // First attempt: plain start (on win32 this already polls for post-baseline
-  // spawn evidence and surfaces Last Run Result on failure - finding F).
+  // After Windows accepts /Run, poll for post-baseline spawn evidence.
+  // On timeout report Last Run Result if available.
   try {
     const started = await startHostServiceWithAttempt(
       capability,
@@ -1707,10 +1796,8 @@ async function runStart(
         },
       );
     }
-    // Escalate once: full task/launcher rewrite (the install-branch
-    // registration - the field-proven manual recovery "we had to manually
-    // `service install`") -> retry start -> then an honest error. Exactly one
-    // rewrite; a second failure does not loop.
+    // Rewrite registration once. Retry start only if the rewrite's own
+    // launch failed, since another /Run can hide a successful launch.
     opts.runtime.logger.warn(
       "Host provisioning start failed; escalating once with full service re-register",
       {
@@ -1836,9 +1923,6 @@ async function runStart(
       },
     );
   }
-  // Reached only when installed + registered + stopped (see the branch
-  // selection above) - the service was registered but not running before
-  // this call.
   return {
     kind: "result",
     result: await startedResult(opts, controller, label, state, "stopped"),
@@ -1857,7 +1941,7 @@ async function startedResult(
   state: ProvisionState,
   priorServiceState: ServiceState,
 ): Promise<HostProvisionResult> {
-  const post = await readProvisionState(controller, label, opts.runtime);
+  const post = await readProvisionState(controller, label, opts);
   const installGeneration = await attestedGenerationFromCurrentRecord(
     opts.runtime.environment,
   );
@@ -1867,7 +1951,7 @@ async function startedResult(
     running: post.running,
   });
   return {
-    installed: true,
+    installed: post.installed,
     registered: post.registered,
     running: post.running,
     version: state.version,
@@ -1897,32 +1981,77 @@ async function attestedGenerationFromCurrentRecord(
   return encodeInstallGeneration(record);
 }
 
+// Under both locks, before staging and again at the install decision.
+// An interrupted swap can leave only install.old-*. Waiting for the
+// installer's own recovery would admit a replacement over those bytes.
+async function readLockedProvisionState(
+  controller: ServiceController,
+  label: ServiceLabel,
+  opts: ProvisionHostOptions,
+  verify: () => Promise<void>,
+): Promise<ProvisionState> {
+  const state = await readProvisionState(controller, label, opts);
+  if (
+    state.installed ||
+    opts.satisfaction.kind !== "viability" ||
+    !opts.satisfaction.preserveWithdrawn
+  )
+    return state;
+
+  const environment = opts.runtime.environment;
+  const recovery = await restoreInstallFromAside(
+    environment,
+    verify,
+    "preserve",
+  );
+  if (recovery.kind === "intact" || recovery.kind === "restored") {
+    const recovered = await readProvisionState(controller, label, opts);
+    if (recovered.installed) return recovered;
+  }
+  if (recovery.kind === "no-aside") {
+    // A known version can still be repaired with that exact version.
+    if (
+      state.version !== null ||
+      (await installDirectoryIsEmpty(hostInstallDir(environment)))
+    )
+      return state;
+  }
+  return refuseInstallRecovery(environment);
+}
+
 async function readProvisionState(
   controller: ServiceController,
   label: ServiceLabel,
-  runtime: RuntimeContext,
+  { runtime, satisfaction }: ProvisionHostOptions,
 ): Promise<ProvisionState> {
-  // A malformed install record is treated as "not present" so provisioning
-  // self-heals rather than wedging. A status probe that fails reads as not
+  // With no permission to change versions, an unreadable record cannot
+  // prove first install. Otherwise keep the existing self-healing path.
+  // A status probe that fails reads as not
   // registered and not running too, but is marked unreadable: the register
   // branch is closed to it (see `ProvisionState.statusReadable`).
-  let recordVersion: string | null = null;
-  let recordRuntimeVersion: string | null = null;
-  let installed = false;
+  let record: HostInstallRecord | null = null;
   try {
-    const record = await readHostInstallRecord(runtime.environment);
-    if (record !== null) {
-      installed = true;
-      recordVersion = record.version;
-      recordRuntimeVersion = record.runtimeVersion;
-    }
+    record = await readHostInstallRecord(runtime.environment);
   } catch (err) {
+    if (
+      !(err instanceof CliError) ||
+      err.code !== CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID ||
+      (satisfaction.kind === "viability" && satisfaction.preserveWithdrawn)
+    )
+      throw err;
     runtime.logger.warn("Host provisioning install record probe failed", {
       environment: runtime.environment,
-      errorName: errorFromUnknown(err).name,
-      errorMessage: errorFromUnknown(err).message,
+      errorMessage: err.message,
     });
-    installed = false;
+  }
+  let installed = false;
+  if (record !== null) {
+    try {
+      await access(record.executablePath);
+      installed = true;
+    } catch (err) {
+      if (!isErrnoException(err) || err.code !== "ENOENT") throw err;
+    }
   }
   let registered = false;
   let running = false;
@@ -1946,8 +2075,9 @@ async function readProvisionState(
     registered,
     running,
     statusReadable,
-    version: recordVersion,
-    runtimeVersion: recordRuntimeVersion,
+    installId: record?.installId ?? null,
+    version: record?.version ?? null,
+    runtimeVersion: record?.runtimeVersion ?? null,
   };
 }
 
@@ -1967,13 +2097,6 @@ async function readProvisionState(
 //   - this build's OWN archive - packaged, or the `--from` the Windows
 //     desktop passes for it - is `own-build-minimum`: `exact` in every
 //     direction except that same newer one.
-//
-// The sentence this replaces said `--from` and the packaged archive carried
-// synthetic local versions and used `presence`. They have not since
-// `ensureHost` took over from auto-bootstrap, which stamps `config.version`
-// on both and asked for `exact` against it - the very policy Q7 narrowed. It
-// was wrong before this change and is corrected with it rather than left
-// inherited: it heads the function whose branches it claims to describe.
 async function versionSatisfied(
   state: ProvisionState,
   satisfaction: HostSatisfactionPolicy,
@@ -2001,6 +2124,9 @@ async function versionSatisfied(
   }
   if (state.version === null) return false;
   if (satisfaction.kind === "viability") {
+    // An unattended Desktop start without consent may only repair the
+    // installed version. checkRepairVersion also enforces this for missing bytes.
+    if (satisfaction.preserveWithdrawn) return true;
     // Installed + not-yanked: any readable installed version is viable unless
     // the registry has explicitly withdrawn it. The yank check fails open (a
     // registry miss/outage reads as not-yanked), which is the right bias for a

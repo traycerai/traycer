@@ -262,6 +262,20 @@ function opensAsleep(node: EpicCanvasTileRef): boolean {
 }
 
 /**
+ * Whether the tile stays readable and usable while its sandbox is not awake: a
+ * conversation, or the box that starts one. Each that sends to the sandbox says
+ * its state in its own place.
+ */
+function staysOpenWhileAsleep(node: EpicCanvasTileRef): boolean {
+  return (
+    node.type === "chat" ||
+    node.type === "chat-draft" ||
+    node.type === "published-chat" ||
+    node.type === "agent-conversation"
+  );
+}
+
+/**
  * The gesture a tile's open wake is recorded under: Open terminal for a
  * terminal, Open files for a workspace file, none for any other tile.
  */
@@ -287,9 +301,10 @@ function tileWakeGesture(node: EpicCanvasTileRef): SandboxVerbGesture | null {
  * leaves its floating picture-in-picture window.
  *
  * `<SandboxTileStateFrame>` carries the bound host's team disclosure. On a
- * sandbox host it greys a non-chat tile's last screen under the sandbox's
- * state while frozen, asleep or waking. Live chat tiles own their lifecycle
- * surfaces and stay interactive; personal hosts have no lifecycle overlay.
+ * sandbox host it greys a machine tile's last screen (a terminal, a file)
+ * under the sandbox's state while frozen, asleep or waking. Conversations and
+ * the New bot box say it themselves and stay interactive; personal hosts have
+ * no lifecycle overlay.
  *
  * Accepted cost: the coordinator is acquired EAGERLY while the tile is
  * mounted if its transport is ready, or retained if it already exists - a lazy one would not be live at click time, so the first link
@@ -333,11 +348,7 @@ function renderBoundTile(
             <TileMinimapScope tileInstanceId={args.node.instanceId}>
               <CanvasTileErrorBoundary node={args.node}>
                 <SandboxTileStateFrame
-                  chat={
-                    args.node.type === "chat"
-                      ? { epicId: args.epicId, chatId: args.node.id }
-                      : null
-                  }
+                  staysOpen={staysOpenWhileAsleep(args.node)}
                 >
                   <HostTeamPeopleProvider hostId={hostId}>
                     <ReturnToVideoTileProvider

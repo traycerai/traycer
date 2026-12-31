@@ -65,6 +65,8 @@ import type {
 } from "@/stores/chats/rendered-messages";
 import {
   closeSentDraft,
+  openingStopFor,
+  matchesOpeningSeed,
   sentDraftScope,
   saveSentDraftQueue,
   isOpeningPendingConsume,
@@ -361,9 +363,8 @@ const NO_FOLLOW_UPS: ReadonlyArray<OpeningUserRow> = [];
 
 /**
  * The follow-ups the chat's Message queue lists, as it lists a person's
- * message waiting for a running turn: the switch that draws such a message as
- * a sent bubble in a bot's conversation (`splitWaitingPersonSends`) leaves
- * them to the opening's transcript there.
+ * message waiting for a running turn, in either view
+ * (`splitWaitingPersonSends`).
  */
 export function openingQueueItems(
   followUps: ReadonlyArray<OpeningUserRow>,
@@ -507,6 +508,19 @@ export function enqueueFollowUp(
   });
 }
 
+function followUpPolicy(
+  chat: OpeningChat,
+  handoff: InitialChatHandoff,
+  steer: boolean,
+): OpeningFollowUpDeliveryPolicy {
+  if (!steer) return "after_turn";
+  // A press after Stop must not steer into the turn if the host refuses Stop.
+  const stop = openingStopFor(useInitialChatHandoffStore.getState(), chat);
+  return stop && matchesOpeningSeed(stop.target, handoff)
+    ? "after_turn"
+    : "after_safe_point";
+}
+
 function tryEnqueueFollowUp(
   chat: OpeningChat,
   input: FollowUpInput,
@@ -529,9 +543,7 @@ function tryEnqueueFollowUp(
   const hasDraft = drafts.length > 0;
   if (!draftsMatchChat(chat, drafts))
     return refuseOpening(chat, "draft-address");
-  const deliveryPolicy: OpeningFollowUpDeliveryPolicy = steer
-    ? "after_safe_point"
-    : "after_turn";
+  const deliveryPolicy = followUpPolicy(chat, handoff, steer);
   const item: TaskFollowUp = {
     text,
     ...(handoff.opening === undefined && !draft ? {} : { content }),

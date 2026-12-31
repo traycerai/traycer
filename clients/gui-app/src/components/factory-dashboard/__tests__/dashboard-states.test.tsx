@@ -22,6 +22,7 @@ import {
   openDashboard,
   summaries,
 } from "@/components/factory-dashboard/__tests__/dashboard-page";
+import { deliveredItem, listOver } from "./work-answers";
 import { resetTaskDashboard } from "@/components/factory-dashboard/__tests__/render-task-dashboard";
 import {
   EpicUsageLabelledButton,
@@ -70,9 +71,7 @@ describe("a figure that is not known", () => {
     await screen.findByTestId("dashboard-agents");
 
     const row = within(agentRow("agent-boot"));
-    expect(
-      row.getAllByText("No cost to show for this period").length,
-    ).toBeGreaterThan(0);
+    row.getAllByText("No cost to show for this period");
     expect(row.queryByText(/\$0/)).toBeNull();
   });
 });
@@ -153,8 +152,52 @@ describe("a tab's states", () => {
       },
     });
 
-    expect(await screen.findByText("Nothing delivered yet")).toBeDefined();
+    await screen.findByText("Nothing delivered yet");
     expect(screen.queryByRole("button", { name: "Open Work" })).toBeNull();
+  });
+
+  function openOverviewWithWork(count: number, state: "open_defect" | null) {
+    const overview = builtInTab("overview");
+    return openDashboard({
+      tabs: [
+        {
+          ...overview,
+          effective: overview.effective.map((widget) =>
+            widget.source === "items"
+              ? { ...widget, query: { ...widget.query, state, limit: 10 } }
+              : widget,
+          ),
+        },
+      ],
+      taskCreatedAt: DASHBOARD_NOW - 3_600_000,
+      overrides: {
+        "host.work.items.list": (request) =>
+          listOver(
+            Array.from({ length: count }, (_, index) =>
+              deliveredItem(String(index), 0, {}),
+            ),
+            request,
+          ),
+      },
+    });
+  }
+
+  it("keeps a filtered Overview table visible when no work matches", async () => {
+    await openOverviewWithWork(7, "open_defect");
+    expect(
+      await screen.findByText("No work matches these filters."),
+    ).toBeDefined();
+  });
+
+  it("expands Recent work to 50 and folds it back without a Work tab", async () => {
+    const { user } = await openOverviewWithWork(70, null);
+    const rows = () => screen.getAllByTestId("factory-recent-work-row");
+    const more = await screen.findByRole("button", { name: "Show up to 50" });
+    expect(rows()).toHaveLength(10);
+    await user.click(more);
+    await waitFor(() => expect(rows()).toHaveLength(50));
+    await user.click(screen.getByRole("button", { name: "Show less" }));
+    await waitFor(() => expect(rows()).toHaveLength(10));
   });
 
   it("says an agent's own work list has no work yet", async () => {
@@ -174,8 +217,8 @@ describe("a tab's states", () => {
     });
 
     const list = await screen.findByTestId("factory-widget-recentWork");
-    expect(await within(list).findByText("No work yet.")).toBeDefined();
-    expect(within(list).getByText("Recent work")).toBeDefined();
+    await within(list).findByText("No work yet.");
+    within(list).getByText("Recent work");
   });
 
   it("asks an agent for charts from an empty tab", async () => {
@@ -187,9 +230,7 @@ describe("a tab's states", () => {
       screen.getByRole("button", { name: "Ask an agent to add charts" }),
     );
 
-    expect(
-      await screen.findByRole("textbox", { name: "What should change" }),
-    ).toBeDefined();
+    await screen.findByRole("textbox", { name: "What should change" });
   });
 
   it("notes counts that are behind", async () => {
@@ -279,9 +320,7 @@ describe("an older computer", () => {
     expect(screen.queryByRole("button", { name: "New tab" })).toBeNull();
     await user.click(screen.getByTestId("dashboard-menu"));
     expect(screen.queryByRole("menuitem", { name: /tab/i })).toBeNull();
-    expect(
-      screen.getByRole("menuitem", { name: "Account usage" }),
-    ).toBeDefined();
+    screen.getByRole("menuitem", { name: "Account usage" });
   });
 
   it("lists agents with tokens and cost alone, from usage, with no error", async () => {

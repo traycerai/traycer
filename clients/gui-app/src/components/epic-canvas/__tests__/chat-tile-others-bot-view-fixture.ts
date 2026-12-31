@@ -79,6 +79,10 @@ vi.mock(
     >()),
     useTeamEnvironmentOwnership: (ownerUserId: string | null) =>
       ownerUserId === "env_team" ? "team" : "other",
+    useChatOwnerCopyFacts: (ownerUserId: string | null) => ({
+      ownedByViewer: ownerUserId === null || ownerUserId === "owner-1",
+      environmentOwned: ownerUserId === "env_team",
+    }),
   }),
 );
 

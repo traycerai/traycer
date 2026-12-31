@@ -9,6 +9,8 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type { ToolCallPersonReaction } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
+  sourceRecord,
+  sourceId,
   segmentBlockChildren,
   type SegmentBlockNode,
 } from "@/stores/chats/segment-block-ids";
@@ -232,12 +234,15 @@ function readRowReactionFacts(message: ChatMessageModel): RowReactionFacts {
       const reaction = personReactionOf(node);
       if (reaction !== null) drawn.push(reaction);
       if (personMessageOf(node)?.reached === true) {
-        const record = sendRecordIdOf(
-          message.persistentMessageId,
-          message.sendRecordIds,
-          node.id,
-        );
-        if (record !== null) sendKeys.push(courierSendKey(record, node.id));
+        const record =
+          sourceRecord(node) ??
+          sendRecordIdOf(
+            message.persistentMessageId,
+            message.sendRecordIds,
+            node.id,
+          );
+        if (record !== null)
+          sendKeys.push(courierSendKey(record, sourceId(node)));
       }
     }
     for (const child of segmentBlockChildren(node)) visit(child);

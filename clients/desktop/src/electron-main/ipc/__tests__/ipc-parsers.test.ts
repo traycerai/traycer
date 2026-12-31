@@ -18,11 +18,7 @@ vi.mock("../../app/logger", () => ({
   },
 }));
 
-// F6: `parseQuitDecision` used to accept its known members through an `if`
-// chain and fall back to "proceed" - i.e. quit - for everything else. Adding
-// `userCancelled` to the `QuitDecision` union left that chain compiling, so a
-// renderer answering "do not quit" would have been parsed as "quit". This
-// pins the new member is actually recognized, not just added to the type.
+// Cancel on unknown replies so an unrecognized refusal cannot trigger quit.
 describe("parseQuitDecision", () => {
   it('accepts "userCancelled"', () => {
     expect(parseQuitDecision("userCancelled")).toBe("userCancelled");
@@ -259,6 +255,18 @@ describe("parseSandboxCreateRequest", () => {
 });
 
 describe("parseSandboxPatchRequest", () => {
+  it("forwards the exact warning Stop", () => {
+    const patch = {
+      displayName: null,
+      idleMinutes: null,
+      destroyAfterRestingMinutes: null,
+      hideDiskWarningForStopId: "stop-a",
+    };
+    expect(parseSandboxPatchRequest(patch)).toEqual(patch);
+    expect(() =>
+      parseSandboxPatchRequest({ ...patch, hideDiskWarningForStopId: "" }),
+    ).toThrow();
+  });
   const VALID = {
     displayName: "renamed",
     idleMinutes: null,

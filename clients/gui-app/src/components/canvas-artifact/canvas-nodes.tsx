@@ -1,3 +1,8 @@
+import {
+  TabBodySelectedContext,
+  useTabBodySelected,
+} from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { ReadAheadContext } from "@/components/html-artifact/use-awaited-read";
 import type { CanvasPageError } from "@/lib/sandbox/canvas-bridge";
 import { CanvasErrorPill } from "./canvas-error-pill";
 import {
@@ -11,7 +16,7 @@ import {
 } from "react";
 import {
   NodeResizer,
-  useStore,
+  useViewportStore,
   type NodeProps,
   type OnResizeEnd,
 } from "@xyflow/react";
@@ -113,7 +118,6 @@ function CanvasEditShield({
   );
 }
 
-/** What lies over a board's frame: play pins, a pan pass-through, or the edit shield. */
 function CanvasBoardOverlay({
   path,
   width,
@@ -235,14 +239,9 @@ function CanvasBoardButtons({
 }
 
 /**
- * The plain caption above a board. Counter-scaled against the zoom the reader
- * sees so it reads at the same size near normal zoom, with the scale bounded
- * so it occupies at most 100 canvas pixels above its board. It remains the
- * board's drag handle.
- *
- * That zoom is React Flow's, except through a zoom gesture, which stretches
- * the boards past it until the gesture ends: the stretch is divided back out
- * (`CANVAS_UNSTRETCH_CLASS`), so the caption keeps its size meanwhile.
+ * Keep the drag handle readable near normal zoom and cap its height
+ * at 100 canvas pixels. During gestures, `CANVAS_UNSTRETCH_CLASS`
+ * cancels the temporary stretch beyond React Flow's zoom.
  */
 function CanvasBoardHeader({
   path,
@@ -255,7 +254,7 @@ function CanvasBoardHeader({
   readonly error: CanvasPageError | null;
   readonly actions: CanvasNodeActions;
 }) {
-  const zoom = useStore((state) => state.transform[2]);
+  const zoom = useViewportStore((state) => state.transform[2]);
   const seenZoom = `${zoom} / var(--canvas-unstretch, 1)`;
   const [renaming, setRenaming] = useState(false);
   return (
@@ -350,6 +349,7 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
 }: NodeProps<CanvasFlowNode>) {
   const actions = useCanvasNodeActions();
   const onResizeEnd = useResizeEnd(id, actions.resize);
+  const admitted = useTabBodySelected() && data.readMode !== "paused";
   const { sourceForBoard } = actions;
   const [error, setError] = useState<CanvasPageError | null>(null);
   const board = data.board;
@@ -414,16 +414,20 @@ export const CanvasBoardNode = memo(function CanvasBoardNode({
               interactive && "canvas-nopan canvas-nowheel",
             )}
           >
-            <CanvasBoardFrame
-              path={data.path}
-              title={title}
-              source={source}
-              events={actions.frameEvents}
-              fullscreen={fullscreen}
-              navigation={actions.navigation[data.path] ?? null}
-              mode={interactive ? "play" : "edit"}
-              onError={setError}
-            />
+            <TabBodySelectedContext value={admitted}>
+              <ReadAheadContext value={data.readMode === "preload"}>
+                <CanvasBoardFrame
+                  path={data.path}
+                  title={title}
+                  source={source}
+                  events={actions.frameEvents}
+                  fullscreen={fullscreen}
+                  navigation={actions.navigation[data.path] ?? null}
+                  mode={interactive ? "play" : "edit"}
+                  onError={setError}
+                />
+              </ReadAheadContext>
+            </TabBodySelectedContext>
           </div>
         )}
         <CanvasBoardOverlay
@@ -448,10 +452,9 @@ function pressActsOnInk(note: CanvasNote, actions: CanvasNodeActions): boolean {
 }
 
 /**
- * A drawn item's box, which comment mode shows as something to comment on. The
- * item's bar and resize controls go beside it, not in it: React counts the
- * pointer on them as still in the box, wherever they are drawn, and hears no
- * leave when they close under it.
+ * Keep the toolbar and resize controls as siblings. React counts the
+ * pointer over descendants as inside the box even when drawn elsewhere,
+ * so closing a control under the pointer can hide the leave event.
  */
 function CanvasNoteBox({
   noteId,
@@ -514,7 +517,7 @@ export const CanvasNoteNode = memo(function CanvasNoteNode({
   const { sourceForBoard } = actions;
   const note = data.note;
   // Only an ink mark's band is sized against the zoom, so only it follows it.
-  const zoom = useStore((state) =>
+  const zoom = useViewportStore((state) =>
     note !== null && isInkNote(note) ? state.transform[2] : 1,
   );
   const imagePath = note?.type === "image" ? note.src : undefined;

@@ -2,25 +2,30 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import type { Editor, EditorOptions } from "@pierre/diffs/edit";
+import type { FileContents } from "@pierre/diffs";
 import type { FileDiffProps, FileOptions } from "@pierre/diffs/react";
 import {
-  focusRegisteredDiffEditor,
+  focusDiffEditor,
+  getRegisteredDiffEditor,
   isDiffEditActivationGesture,
   registerDiffEditor,
+  type AttachedEditor,
   resolveLineCaretCharacter,
   resolveTokenCaretCharacter,
   type DiffEditCaret,
 } from "@/components/diff/diff-click-to-edit";
 import { preloadDiffEditProvider } from "@/components/diff/diff-edit-provider-loader";
 
-type DiffInteractionOptions = NonNullable<FileDiffProps<undefined>["options"]>;
+type DiffInteractionOptions = NonNullable<
+  FileDiffProps<undefined, undefined>["options"]
+>;
 
 /**
  * Opportunistic preloads (hover, pointerdown) are fire-and-forget - nothing
@@ -47,9 +52,16 @@ export type DiffEditActivationResult =
 /** Caret an empty-origin activation (no clickable line exists) starts at. */
 const EMPTY_ORIGIN_CARET: DiffEditCaret = { lineNumber: 1, character: 0 };
 
+/** A file and a diff both report the complete editable document. */
+export interface DiffEditorOptions {
+  readonly onAttach?: (editor: AttachedEditor) => void;
+  readonly onChange?: (event: { readonly file: FileContents }) => void;
+  readonly onBlur?: () => void;
+}
+
 export interface DiffClickToEditAdapter {
   readonly fileOptions: Pick<
-    FileOptions<undefined>,
+    FileOptions<undefined, undefined>,
     | "enableTokenInteractionsOnWhitespace"
     | "onLineClick"
     | "onLineEnter"
@@ -64,7 +76,8 @@ export interface DiffClickToEditAdapter {
     | "onTokenClick"
     | "onTokenEnter"
   >;
-  readonly editorOptions: EditorOptions<undefined>;
+  readonly editStateKey: string;
+  readonly editorOptions: DiffEditorOptions;
   readonly onKeyDownCapture: (event: KeyboardEvent<HTMLElement>) => void;
   readonly onPointerDownCapture: (
     event: ReactPointerEvent<HTMLElement>,
@@ -102,7 +115,7 @@ export function useDiffClickToEdit(props: {
     seenTokenEventsRef.current = new WeakSet<Event>();
   }
   const unregisterEditorRef = useRef<(() => void) | null>(null);
-  const attachedEditorRef = useRef<Editor<undefined> | null>(null);
+  const attachedEditorRef = useRef<AttachedEditor | null>(null);
   const [attached, setAttached] = useState(false);
   // Render-phase reset (React's documented "storing information from
   // previous renders" pattern - not an effect body, avoiding the
@@ -111,9 +124,14 @@ export function useDiffClickToEdit(props: {
   // moment `active` goes false, `attached` must reflect it immediately,
   // since a fresh activation cycle can start again before any effect would
   // otherwise run.
+  // Pierre can restore a detached editor during a remount. Only the app's
+  // draft may seed a new activation, especially after discard or a host change.
+  const instance = useId();
+  const [session, setSession] = useState(0);
   const [wasActive, setWasActive] = useState(props.active);
   if (wasActive !== props.active) {
     setWasActive(props.active);
+    if (props.active) setSession((value) => value + 1);
     if (!props.active && attached) setAttached(false);
   }
 
@@ -125,10 +143,8 @@ export function useDiffClickToEdit(props: {
     if (propsRef.current.enabled) preloadDiffEditProviderSilently();
   }, []);
 
-  // Shared activation core: every activation path (a real line/token click,
-  // and `activateEmptyOrigin` for a file with no clickable lines at all)
-  // funnels through here, so there is exactly one place that starts an edit
-  // session - no separate save/session state for the empty-file case.
+  // Route empty-file activation and line clicks through the same handler
+  // so empty files need no separate session or save state.
   const activateWithCaret = useCallback((caret: DiffEditCaret): void => {
     const generation = generationRef.current + 1;
     generationRef.current = generation;
@@ -142,7 +158,8 @@ export function useDiffClickToEdit(props: {
       .onActivate(request)
       .then((result) => {
         if (!request.isCurrent() || result.kind !== "focus-owner") return;
-        focusRegisteredDiffEditor(result.ownerSurfaceId, caret);
+        const owner = getRegisteredDiffEditor(result.ownerSurfaceId);
+        if (owner !== undefined) focusDiffEditor(owner, caret);
       })
       .catch((error: unknown) => {
         if (request.isCurrent()) propsRef.current.onActivationError(error);
@@ -150,7 +167,7 @@ export function useDiffClickToEdit(props: {
   }, []);
 
   const activate = useCallback(
-    (event: MouseEvent | PointerEvent, caret: DiffEditCaret): void => {
+    (event: MouseEvent | PointerEvent, getCaret: () => DiffEditCaret): void => {
       if (
         !propsRef.current.enabled ||
         attachedEditorRef.current !== null ||
@@ -158,7 +175,7 @@ export function useDiffClickToEdit(props: {
       ) {
         return;
       }
-      activateWithCaret(caret);
+      activateWithCaret(getCaret());
     },
     [activateWithCaret],
   );
@@ -182,15 +199,16 @@ export function useDiffClickToEdit(props: {
       onTokenEnter: preloadIfEnabled,
       onTokenClick: (token, event) => {
         seenTokenEventsRef.current?.add(event);
-        activate(event, {
+        activate(event, () => ({
           lineNumber: token.lineNumber,
           character: resolveTokenCaretCharacter({
             clientX: event.clientX,
+            clientY: event.clientY,
             lineCharEnd: token.lineCharEnd,
             lineCharStart: token.lineCharStart,
             tokenElement: token.tokenElement,
           }),
-        });
+        }));
       },
       onLineClick: (event) => {
         if (
@@ -199,13 +217,13 @@ export function useDiffClickToEdit(props: {
         ) {
           return;
         }
-        activate(event.event, {
+        activate(event.event, () => ({
           lineNumber: event.lineNumber,
           character: resolveLineCaretCharacter({
             clientX: event.event.clientX,
             lineElement: event.lineElement,
           }),
-        });
+        }));
       },
     };
   }, [activate, preloadIfEnabled, props.enabled]);
@@ -223,15 +241,18 @@ export function useDiffClickToEdit(props: {
       onTokenClick: (token, event) => {
         seenTokenEventsRef.current?.add(event);
         if (token.side !== "additions") return;
-        activate(event, {
+        activate(event, () => ({
           lineNumber: token.lineNumber,
+          lineText:
+            token.tokenElement.closest("[data-line]")?.textContent ?? undefined,
           character: resolveTokenCaretCharacter({
             clientX: event.clientX,
+            clientY: event.clientY,
             lineCharEnd: token.lineCharEnd,
             lineCharStart: token.lineCharStart,
             tokenElement: token.tokenElement,
           }),
-        });
+        }));
       },
       onLineClick: (event) => {
         if (
@@ -241,20 +262,20 @@ export function useDiffClickToEdit(props: {
         ) {
           return;
         }
-        activate(event.event, {
+        activate(event.event, () => ({
           lineNumber: event.lineNumber,
+          lineText: event.lineElement.textContent,
           character: resolveLineCaretCharacter({
             clientX: event.event.clientX,
             lineElement: event.lineElement,
           }),
-        });
+        }));
       },
     };
   }, [activate, preloadIfEnabled, props.enabled]);
 
-  const editorOptions = useMemo<EditorOptions<undefined>>(
+  const editorOptions = useMemo<DiffEditorOptions>(
     () => ({
-      persistState: true,
       onAttach: (editor) => {
         unregisterEditorRef.current?.();
         attachedEditorRef.current = editor;
@@ -274,18 +295,14 @@ export function useDiffClickToEdit(props: {
             pending !== null &&
             pending.generation === generationRef.current
           ) {
-            editor.focus({
-              lineNumber: pending.caret.lineNumber,
-              character: pending.caret.character,
-              preventScroll: true,
-            });
+            focusDiffEditor(editor, pending.caret);
             return;
           }
           editor.focus({ lineNumber: "first-visible", preventScroll: true });
         });
       },
-      onChange: (changedFile) => {
-        propsRef.current.onChange(changedFile.contents);
+      onChange: ({ file }) => {
+        propsRef.current.onChange(file.contents);
       },
       onBlur: () => {
         propsRef.current.onBlur();
@@ -345,6 +362,7 @@ export function useDiffClickToEdit(props: {
   return {
     fileOptions,
     diffOptions,
+    editStateKey: `${instance}:${session}`,
     editorOptions,
     onKeyDownCapture,
     onPointerDownCapture,

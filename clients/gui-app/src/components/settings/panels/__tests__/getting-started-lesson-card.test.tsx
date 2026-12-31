@@ -1,4 +1,7 @@
 import { GettingStartedSettingsPanel } from "@/components/settings/panels/getting-started-settings-panel";
+import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
+import { CloseMigrationWindowRow } from "@/components/settings/close-migration-window-row";
+import { toast } from "sonner";
 import type {
   MigrationLessonSettingsRequest,
   MigrationLessonSettingsResponse,
@@ -10,6 +13,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import {
   afterEach,
@@ -116,6 +120,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
 }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: null }),
+  useAuthUserWhen: () => ({ data: null }),
 }));
 vi.mock("@/lib/sandboxes/staged-sandbox-in-window", () => ({
   sandboxIsStagedInThisWindow: () => false,
@@ -165,9 +170,6 @@ vi.mock("@/components/settings/move/use-this-computers-move", () => ({
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => vi.fn(() => Promise.resolve()),
 }));
-vi.mock("@/providers/use-runner-host", () => ({
-  useRunnerHostOrNull: () => ({ signInUrl: "https://traycer.ai/sign-in" }),
-}));
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@tanstack/react-router")>();
@@ -187,12 +189,8 @@ function migrated(hasMigratedTask: boolean): MigrationLessonSettingsResponse {
   return answered(hasMigratedTask, "unset");
 }
 
-function renderPanel(peers: AccountWidePeers) {
-  peers.queryClient.setDefaultOptions({
-    queries: { retry: false, staleTime: 60_000 },
-    mutations: { retry: false },
-  });
-  const runnerHost = new MockRunnerHost({
+function mockRunnerHost(): MockRunnerHost {
+  return new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "https://authn.traycer.invalid",
     localHost: null,
@@ -201,6 +199,14 @@ function renderPanel(peers: AccountWidePeers) {
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
+}
+
+function renderPanel(peers: AccountWidePeers) {
+  peers.queryClient.setDefaultOptions({
+    queries: { retry: false, staleTime: 60_000 },
+    mutations: { retry: false },
+  });
+  const runnerHost = mockRunnerHost();
   function App() {
     return (
       <QueryClientProvider client={peers.queryClient}>
@@ -212,6 +218,14 @@ function renderPanel(peers: AccountWidePeers) {
   }
   const view = render(<App />);
   return { ...view, rerenderApp: () => view.rerender(<App />) };
+}
+
+function renderCloseMigrationRow(peers: AccountWidePeers) {
+  return render(
+    <QueryClientProvider client={peers.queryClient}>
+      <CloseMigrationWindowRow />
+    </QueryClientProvider>,
+  );
 }
 
 function mountScenario(
@@ -379,6 +393,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   resetNegotiatedManifests();
   resetAccountWidePeerFixture();
   useSettingsEnvironmentPickStore.setState({ pick: null });
@@ -571,7 +586,7 @@ describe("Getting started migration lesson card", () => {
     },
   );
 
-  it("starts the tick from saved unset, sends on, and closes after the host answers", async () => {
+  it("starts unticked from saved unset and sends off on Done", async () => {
     const host = createLessonHost(answered(true, "unset"));
     const refresh = deferredAnswer();
     const { peers } = mountLessonHost(host, undefined);
@@ -579,23 +594,23 @@ describe("Getting started migration lesson card", () => {
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     host.queueRead(refresh.promise);
     const box = await screen.findByRole("checkbox", {
-      name: "Don't show for migrated tasks",
+      name: "Auto-close on done in the future",
     });
-    expect(box.getAttribute("aria-checked")).toBe("true");
+    expect(box.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     await waitFor(() =>
       expect(peers.sentMethods()).toEqual([METHOD, METHOD, METHOD]),
     );
     expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
       { action: "read" },
-      { action: "set", hideForOtherTasks: "on" },
+      { action: "set", hideForOtherTasks: "off" },
       { action: "read" },
     ]);
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Done" }).getAttribute("disabled"),
     ).not.toBeNull();
-    refresh.resolve(answered(true, "on"));
+    refresh.resolve(answered(true, "off"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     exactMethods(peers, [METHOD, METHOD, METHOD]);
   });
@@ -607,7 +622,7 @@ describe("Getting started migration lesson card", () => {
     expect(
       (
         await screen.findByRole("checkbox", {
-          name: "Don't show for migrated tasks",
+          name: "Auto-close on done in the future",
         })
       ).getAttribute("aria-checked"),
     ).toBe("true");
@@ -627,7 +642,7 @@ describe("Getting started migration lesson card", () => {
     expect(
       (
         await screen.findByRole("checkbox", {
-          name: "Don't show for migrated tasks",
+          name: "Auto-close on done in the future",
         })
       ).getAttribute("aria-checked"),
     ).toBe("false");
@@ -649,7 +664,7 @@ describe("Getting started migration lesson card", () => {
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     fireEvent.click(
       await screen.findByRole("checkbox", {
-        name: "Don't show for migrated tasks",
+        name: "Auto-close on done in the future",
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -658,7 +673,7 @@ describe("Getting started migration lesson card", () => {
     expect(
       (
         await screen.findByRole("checkbox", {
-          name: "Don't show for migrated tasks",
+          name: "Auto-close on done in the future",
         })
       ).getAttribute("aria-checked"),
     ).toBe("false");
@@ -678,7 +693,7 @@ describe("Getting started migration lesson card", () => {
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     fireEvent.click(
       await screen.findByRole("checkbox", {
-        name: "Don't show for migrated tasks",
+        name: "Auto-close on done in the future",
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -687,7 +702,7 @@ describe("Getting started migration lesson card", () => {
     expect(
       (
         await screen.findByRole("checkbox", {
-          name: "Don't show for migrated tasks",
+          name: "Auto-close on done in the future",
         })
       ).getAttribute("aria-checked"),
     ).toBe("true");
@@ -705,7 +720,7 @@ describe("Getting started migration lesson card", () => {
     await screen.findByTestId("getting-started-card-lesson");
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     const box = await screen.findByRole("checkbox", {
-      name: "Don't show for migrated tasks",
+      name: "Auto-close on done in the future",
     });
     expect(box.getAttribute("aria-checked")).toBe("true");
 
@@ -738,14 +753,14 @@ describe("Getting started migration lesson card", () => {
     await screen.findByTestId("getting-started-card-lesson");
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     const box = await screen.findByRole("checkbox", {
-      name: "Don't show for migrated tasks",
+      name: "Auto-close on done in the future",
     });
     fireEvent.click(box);
-    host.queueRead(answered(true, "on"));
+    host.queueRead(answered(true, "off"));
     await peers.queryClient.invalidateQueries({
       queryKey: readKey(peers, "user-a", COMPUTER_HOST_ID),
     });
-    expect(box.getAttribute("aria-checked")).toBe("false");
+    expect(box.getAttribute("aria-checked")).toBe("true");
 
     host.queueRead(answered(true, "off"));
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -753,13 +768,13 @@ describe("Getting started migration lesson card", () => {
       expect(peers.sentMethods()).toEqual([METHOD, METHOD, METHOD]),
     );
     expect(box.getAttribute("disabled")).not.toBeNull();
-    expect(box.getAttribute("aria-checked")).toBe("false");
+    expect(box.getAttribute("aria-checked")).toBe("true");
     saveAnswer.resolve(answered(true, "off"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
       { action: "read" },
       { action: "read" },
-      { action: "set", hideForOtherTasks: "off" },
+      { action: "set", hideForOtherTasks: "on" },
       { action: "read" },
     ]);
   });
@@ -772,7 +787,7 @@ describe("Getting started migration lesson card", () => {
     await screen.findByTestId("getting-started-card-lesson");
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     const box = await screen.findByRole("checkbox", {
-      name: "Don't show for migrated tasks",
+      name: "Auto-close on done in the future",
     });
     fireEvent.click(box);
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -821,7 +836,7 @@ describe("Getting started migration lesson card", () => {
       const card = screen.getByTestId("getting-started-card-lesson");
       fireEvent.click(card);
       let box = await screen.findByRole("checkbox", {
-        name: "Don't show for migrated tasks",
+        name: "Auto-close on done in the future",
       });
       expect(box.getAttribute("aria-checked")).toBe("true");
       fireEvent.click(box);
@@ -852,7 +867,7 @@ describe("Getting started migration lesson card", () => {
         await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
         fireEvent.click(card);
         box = await screen.findByRole("checkbox", {
-          name: "Don't show for migrated tasks",
+          name: "Auto-close on done in the future",
         });
         expect(box.getAttribute("aria-checked")).toBe("true");
       }
@@ -893,7 +908,7 @@ describe("Getting started migration lesson card", () => {
       const card = screen.getByTestId("getting-started-card-lesson");
       fireEvent.click(card);
       const firstBox = await screen.findByRole("checkbox", {
-        name: "Don't show for migrated tasks",
+        name: "Auto-close on done in the future",
       });
       expect(firstBox.getAttribute("aria-checked")).toBe("true");
       fireEvent.click(firstBox);
@@ -906,7 +921,7 @@ describe("Getting started migration lesson card", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       fireEvent.click(card);
       const secondBox = await screen.findByRole("checkbox", {
-        name: "Don't show for migrated tasks",
+        name: "Auto-close on done in the future",
       });
       expect(secondBox.getAttribute("aria-checked")).toBe("true");
       fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -992,7 +1007,7 @@ describe("Getting started migration lesson card", () => {
       expect(
         (
           await screen.findByRole("checkbox", {
-            name: "Don't show for migrated tasks",
+            name: "Auto-close on done in the future",
           })
         ).getAttribute("aria-checked"),
       ).toBe("true");
@@ -1002,7 +1017,7 @@ describe("Getting started migration lesson card", () => {
   it("keeps the changed box open on refusal and closes after a successful retry", async () => {
     const answers: MigrationLessonSettingsResponse[] = [
       { outcome: "refused", reason: "not-saved" },
-      answered(true, "off"),
+      answered(true, "on"),
     ];
     const peers = mountAccountWidePeers({
       computerServes: true,
@@ -1012,7 +1027,7 @@ describe("Getting started migration lesson card", () => {
         [METHOD]: (request) =>
           request.action === "read"
             ? migrated(true)
-            : (answers.shift() ?? answered(true, "off")),
+            : (answers.shift() ?? answered(true, "on")),
       },
     });
     harness.requestHostId = COMPUTER_HOST_ID;
@@ -1020,21 +1035,23 @@ describe("Getting started migration lesson card", () => {
     await screen.findByTestId("getting-started-card-lesson");
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     const box = await screen.findByRole("checkbox", {
-      name: "Don't show for migrated tasks",
+      name: "Auto-close on done in the future",
     });
+    const toastError = vi.spyOn(toast, "error");
     fireEvent.click(box);
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Couldn't save. Try again.",
     );
+    expect(toastError).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(box.getAttribute("aria-checked")).toBe("false");
+    expect(box.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
       { action: "read" },
-      { action: "set", hideForOtherTasks: "off" },
-      { action: "set", hideForOtherTasks: "off" },
+      { action: "set", hideForOtherTasks: "on" },
+      { action: "set", hideForOtherTasks: "on" },
       { action: "read" },
     ]);
     exactMethods(peers, [METHOD, METHOD, METHOD, METHOD]);
@@ -1046,7 +1063,7 @@ describe("Getting started migration lesson card", () => {
     fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
     fireEvent.click(
       await screen.findByRole("checkbox", {
-        name: "Don't show for migrated tasks",
+        name: "Auto-close on done in the future",
       }),
     );
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
@@ -1056,7 +1073,7 @@ describe("Getting started migration lesson card", () => {
     expect(
       (
         await screen.findByRole("checkbox", {
-          name: "Don't show for migrated tasks",
+          name: "Auto-close on done in the future",
         })
       ).getAttribute("aria-checked"),
     ).toBe("true");
@@ -1092,7 +1109,7 @@ describe("Getting started migration lesson card", () => {
       const keyA = readKey(peers, "user-a", COMPUTER_HOST_ID);
       fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
       const firstBox = await screen.findByRole("checkbox", {
-        name: "Don't show for migrated tasks",
+        name: "Auto-close on done in the future",
       });
       fireEvent.click(firstBox);
       fireEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -1131,7 +1148,7 @@ describe("Getting started migration lesson card", () => {
       await peers.queryClient.invalidateQueries({ queryKey: keyA });
       fireEvent.click(screen.getByTestId("getting-started-card-lesson"));
       const secondBox = await screen.findByRole("checkbox", {
-        name: "Don't show for migrated tasks",
+        name: "Auto-close on done in the future",
       });
       expect(secondBox.getAttribute("aria-checked")).toBe("false");
       fireEvent.click(secondBox);
@@ -1164,7 +1181,7 @@ describe("Getting started migration lesson card", () => {
       expect(
         (
           await screen.findByRole("checkbox", {
-            name: "Don't show for migrated tasks",
+            name: "Auto-close on done in the future",
           })
         ).getAttribute("aria-checked"),
       ).toBe("true");
@@ -1177,6 +1194,167 @@ describe("Getting started migration lesson card", () => {
         { action: "set", hideForOtherTasks: "on" },
         { action: "read" },
       ]);
+    },
+  );
+});
+
+describe("Close migration window setting", () => {
+  it("appears after the first migrated task when remounted with the same query client", async () => {
+    const host = createLessonHost(answered(false, "off"));
+    const { peers } = mountLessonHost(host, undefined);
+    await waitFor(() => expect(peers.sentMethods()).toEqual([METHOD]));
+    expect(screen.queryByRole("switch")).toBeNull();
+
+    cleanup();
+    host.queueRead(answered(true, "off"));
+    renderCloseMigrationRow(peers);
+    const control = await screen.findByRole("switch", {
+      name: "Close the migration window when done",
+    });
+    expect(control.getAttribute("aria-checked")).toBe("false");
+    expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
+      { action: "read" },
+      { action: "read" },
+    ]);
+  });
+
+  it("is absent without a migrated task and reflects the saved tick", async () => {
+    const absent = mount(migrated(false));
+    await waitFor(() => expect(absent.peers.sentMethods()).toEqual([METHOD]));
+    cleanup();
+    renderCloseMigrationRow(absent.peers);
+    expect(screen.queryByRole("switch")).toBeNull();
+    cleanup();
+    resetNegotiatedManifests();
+    resetAccountWidePeerFixture();
+
+    for (const tick of ["on", "off", "unset"] as const) {
+      const { peers } = mount(answered(true, tick));
+      await screen.findByTestId("getting-started-card-lesson");
+      cleanup();
+      renderCloseMigrationRow(peers);
+      const switchControl = await screen.findByRole("switch", {
+        name: "Close the migration window when done",
+      });
+      expect(switchControl.getAttribute("aria-checked")).toBe(
+        tick === "on" ? "true" : "false",
+      );
+      cleanup();
+      resetNegotiatedManifests();
+      resetAccountWidePeerFixture();
+    }
+  });
+
+  it("stands in the Agents group of General with the saved tick, and shows a spinner while it saves", async () => {
+    const host = createLessonHost(answered(true, "on"));
+    const { peers } = mountLessonHost(host, undefined);
+    await screen.findByTestId("getting-started-card-lesson");
+    cleanup();
+    render(
+      <QueryClientProvider client={peers.queryClient}>
+        <RunnerHostProvider runnerHost={mockRunnerHost()}>
+          <GeneralSettingsPanel />
+        </RunnerHostProvider>
+      </QueryClientProvider>,
+    );
+    const agents = within(screen.getByTestId("settings-general-agents"));
+    const control = await agents.findByRole("switch", {
+      name: "Close the migration window when done",
+    });
+    expect(control.getAttribute("aria-checked")).toBe("true");
+    // The first frame of the spinner's dots.
+    expect(agents.queryByText("⠋")).toBeNull();
+    const reread = deferredAnswer();
+    host.queueRead(reread.promise);
+    fireEvent.click(control);
+    await agents.findByText("⠋");
+    expect(control.hasAttribute("disabled")).toBe(true);
+    await waitFor(() =>
+      expect(peers.messenger.calls.map(({ params }) => params)).toContainEqual({
+        action: "set",
+        hideForOtherTasks: "off",
+      }),
+    );
+    reread.resolve(answered(true, "off"));
+    await waitFor(() => expect(agents.queryByText("⠋")).toBeNull());
+    expect(control.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("sends switch changes and keeps the saved value after a refused save", async () => {
+    const host = createLessonHost(answered(true, "off"));
+    const { peers } = mountLessonHost(host, undefined);
+    await screen.findByTestId("getting-started-card-lesson");
+    cleanup();
+    renderCloseMigrationRow(peers);
+    let control = await screen.findByRole("switch", {
+      name: "Close the migration window when done",
+    });
+    fireEvent.click(control);
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("switch", { name: "Close the migration window when done" })
+          .getAttribute("aria-checked"),
+      ).toBe("true"),
+    );
+    expect(peers.messenger.calls.map(({ params }) => params)).toEqual([
+      { action: "read" },
+      { action: "read" },
+      { action: "set", hideForOtherTasks: "on" },
+      { action: "read" },
+    ]);
+
+    fireEvent.click(control);
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("switch", { name: "Close the migration window when done" })
+          .getAttribute("aria-checked"),
+      ).toBe("false"),
+    );
+    expect(peers.messenger.calls.map(({ params }) => params).slice(-2)).toEqual(
+      [{ action: "set", hideForOtherTasks: "off" }, { action: "read" }],
+    );
+
+    host.queueSet({ outcome: "refused", reason: "not-saved" });
+    const toastError = vi.spyOn(toast, "error");
+    control = screen.getByRole("switch", {
+      name: "Close the migration window when done",
+    });
+    fireEvent.click(control);
+    await waitFor(() =>
+      expect(toastError).toHaveBeenCalledWith("Couldn't save. Try again."),
+    );
+    control = screen.getByRole("switch", {
+      name: "Close the migration window when done",
+    });
+    expect(control.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it.each(["refused", "rejected"] as const)(
+    "shows one error after a %s save finishes after the row unmounts",
+    async (outcome) => {
+      const host = createLessonHost(answered(true, "off"));
+      const { peers } = mountLessonHost(host, undefined);
+      await screen.findByTestId("getting-started-card-lesson");
+      cleanup();
+      renderCloseMigrationRow(peers);
+      const control = await screen.findByRole("switch", {
+        name: "Close the migration window when done",
+      });
+      const save = deferredAnswer();
+      host.queueSet(save.promise);
+      const toastError = vi.spyOn(toast, "error");
+      fireEvent.click(control);
+      await waitFor(() => expect(peers.sentMethods()).toHaveLength(2));
+      cleanup();
+      if (outcome === "refused")
+        save.resolve({ outcome: "refused", reason: "not-saved" });
+      else save.reject(new Error("request failed"));
+      await waitFor(() =>
+        expect(toastError).toHaveBeenCalledWith("Couldn't save. Try again."),
+      );
+      expect(toastError).toHaveBeenCalledTimes(1);
     },
   );
 });

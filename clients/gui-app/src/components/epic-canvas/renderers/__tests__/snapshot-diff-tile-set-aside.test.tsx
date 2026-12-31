@@ -1,8 +1,5 @@
-/**
- * A snapshot diff of a chat set aside acquires no chat session, the live
- * stream its file contents come from, whether the reason is there when it
- * opens or arrives while it is open. Any other reason keeps the session.
- */
+// Skip or release the diff's live session when a chat is set aside.
+// Keep the session while updating or awaiting a check.
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -59,7 +56,6 @@ const NAMED_UNCHECKED = [
 // The task's row for chat-1 states no kind and has no parent: a bot.
 const SET_ASIDE_NOTICE =
   "This bot couldn't be updated to the new version. Nothing in it was deleted. Report it so we can fix it.";
-// Any kind's set-aside sentence, for the checks that it is absent.
 const ANY_SET_ASIDE_NOTICE =
   /^This (agent|bot|thread) couldn't be updated to the new version\./;
 
@@ -94,7 +90,6 @@ function setResult(result: Partial<ChatMigrationResult>): void {
   });
 }
 
-/** A diff of the chat that reads it on `hostId`. */
 function diffReadOn(hostId: string): SnapshotDiffTileRef {
   return makeSnapshotCumulativeDiffTile({
     hostId,
@@ -140,7 +135,7 @@ describe("a snapshot diff of a chat with a reason", () => {
 
     openDiff(diffReadOn(HOST));
 
-    expect(screen.getByText(SET_ASIDE_NOTICE)).not.toBeNull();
+    screen.getByText(SET_ASIDE_NOTICE);
     expect(session.asked.length).toBeGreaterThan(0);
     expect(session.asked).not.toContain(true);
   });
@@ -152,7 +147,7 @@ describe("a snapshot diff of a chat with a reason", () => {
     setResult({ setAsideChatIds: NAMED });
 
     expect(session.asked.at(-1)).toBe(false);
-    expect(screen.getByText(SET_ASIDE_NOTICE)).not.toBeNull();
+    screen.getByText(SET_ASIDE_NOTICE);
   });
 
   it("of a published copy the pool serves gives up its session when the chat is set aside on its own host", () => {
@@ -162,7 +157,7 @@ describe("a snapshot diff of a chat with a reason", () => {
     setResult({ setAsideChatIds: NAMED });
 
     expect(session.asked.at(-1)).toBe(false);
-    expect(screen.getByText(SET_ASIDE_NOTICE)).not.toBeNull();
+    screen.getByText(SET_ASIDE_NOTICE);
   });
 
   it.each([
@@ -191,7 +186,6 @@ describe("a snapshot diff's set-aside card names the chat by its kind", () => {
     ["a thread", { chatKind: "thread" }, "thread"],
     ["a worker", { parentId: "parent-chat" }, "worker"],
   ] as const)("says %s's notice as its own kind", (_label, overrides, noun) => {
-    // The suite's own task is replaced by one that holds this chat's kind.
     coolAllEpics();
     warmEpic(EPIC_ID, [
       chatProjection(CHAT_ID, { hostId: HOST, userId: OWNER, ...overrides }),

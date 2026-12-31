@@ -77,7 +77,6 @@ describe("ROUTES_THE_POOL_NEVER_SERVES", () => {
         ...Object.entries(HOST_STREAM_RPC_ROUTES),
       ].find(([, methodRoute]) => methodRoute === route)?.[0];
       if (method === undefined) throw new Error(`no method routes ${route}`);
-      // A selected host of each kind: none, a computer, and the pool itself.
       for (const selectedHost of [null, personalRemoteEntry, poolEntry]) {
         const decision = decideHostRpcDispatch(
           method,
@@ -269,6 +268,7 @@ const POOL_TASK_READ_UNARY = [
   "epic.fetchArtifactAttachment",
   "epic.getArtifactShare",
   "epic.index.canExportSelection",
+  "epic.index.read",
   "epic.listChatRecords",
   "epic.listCollaborators",
   "epic.listCommentThreads",
@@ -719,6 +719,9 @@ describe("decideHostRpcDispatch", () => {
       "drafts.putBlob",
       "drafts.readBlob",
       "drafts.upsert",
+      "epic.artifactVersions.getBlob",
+      "epic.artifactVersions.list",
+      "epic.artifactVersions.restore",
       "epic.batchDelete",
       "epic.batchUpdateRoles",
       "epic.createArtifact",
@@ -726,6 +729,9 @@ describe("decideHostRpcDispatch", () => {
       "epic.deleteArtifact",
       "epic.deleteComment",
       "epic.deleteCommentThread",
+      "epic.deletedArtifacts.list",
+      "epic.deletedArtifacts.read",
+      "epic.deletedArtifacts.revive",
       "epic.editArtboard",
       "epic.editComment",
       "epic.fetchArtifactAttachment",
@@ -736,6 +742,7 @@ describe("decideHostRpcDispatch", () => {
       "epic.index.canExportSelection",
       "epic.index.deleteSubtree",
       "epic.index.firstOpenable",
+      "epic.index.read",
       "epic.index.resolvePaths",
       "epic.index.searchTitles",
       "epic.index.summarizeSubtrees",
@@ -743,6 +750,8 @@ describe("decideHostRpcDispatch", () => {
       "epic.listCloudChats",
       "epic.listCollaborators",
       "epic.listCommentThreads",
+      "epic.listFileArtifactVersions",
+      "epic.listHtmlArtifactVersions",
       "epic.listTaskHosts",
       "epic.prepareArtifactImage",
       "epic.readArtifactObject",
@@ -984,7 +993,6 @@ describe("decideHostRpcDispatch", () => {
     "host.work.items.read",
   ] as const;
 
-  /** `method` asked of `target` while the pool serves the app and has it. */
   function askWhilePoolServes(
     method: (typeof DASHBOARD_METHODS)[number],
     target: HostDirectoryEntry | null,

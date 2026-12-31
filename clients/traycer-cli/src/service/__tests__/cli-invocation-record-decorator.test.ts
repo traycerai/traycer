@@ -12,26 +12,16 @@ const mocks = vi.hoisted(() => ({
   hostHomes: [] as string[],
   callRegister: true,
   callUninstall: true,
-  // When true, the mocked transaction wrapper throws BEFORE calling
-  // `opts.uninstall()` at all - simulating a failed txn acquire - so tests
-  // can assert nothing downstream (the stop intent) ran.
+  // Failed transaction acquisition must prevent the stop intent.
   throwBeforeUninstall: false,
-  // Shared ordering trace: the transaction wrapper pushes "txn-open" before
-  // calling the OS callback and "txn-commit" after it resolves, while the OS
-  // callback itself (supplied per-test) pushes its own "os-*" marker, and the
-  // stop-intent decorator pushes "stop-intent" when it writes the intent.
-  // This proves the OS mutation runs INSIDE the transaction, not merely that
-  // it ran at all, and that the transaction is entered before the intent is
-  // written.
+  // The trace proves the transaction opens before the intent and encloses the
+  // OS mutation.
   order: [] as string[],
   platform: process.platform as NodeJS.Platform,
   accountHome: null as string | null,
   windowsCalls: [] as string[],
-  // The `removed` predicate `withCliInvocationRecord` passes to
-  // `runServiceRemovalWithInvocationRecord` for `retireCompetingRegistration`,
-  // captured so tests can drive it directly against every
-  // `CompetingRegistrationRetirement` kind rather than only the one kind a
-  // single call happens to produce.
+  // Capture the predicate to test each retirement kind directly.
+  // One controller call returns only one kind.
   lastRemovedPredicate: null as
     | ((result: CompetingRegistrationRetirement) => boolean)
     | null,
@@ -107,7 +97,7 @@ vi.mock("../home-binding", async (importOriginal) => {
     ...actual,
     OS_HOME_PROBE: {
       ...actual.OS_HOME_PROBE,
-      accountHome: () => mocks.accountHome ?? os.homedir(),
+      accountHome: () => mocks.accountHome ?? os.homedir(), // home-use homedir fixture service account probe
     },
   };
 });
@@ -302,16 +292,9 @@ describe("withCliInvocationRecord retireCompetingRegistration wiring", () => {
   });
 
   it("classifies retired and a retire-failed that removed something as removed - every other outcome as untouched", async () => {
-    // `retired` and a `retire-failed` with a successful half both mean the
-    // registration was taken away wholly or in part, so the record must be
-    // invalidated exactly as an uninstall does; a `retire-failed` whose
-    // halves both did nothing (a failed bootout on an already-absent
-    // manifest) and every other outcome touched nothing on the OS side and
-    // must leave the record alone. This drives the captured `removed`
-    // predicate directly against every `CompetingRegistrationRetirement`
-    // kinds, rather than relying on whichever one kind a single call
-    // happens to produce - the case ablation D targets specifically
-    // (`removed: () => false` would flip only the first two).
+    // Invalidate the record for full or partial removal and for an
+    // indeterminate bootout that may have changed the registration. Keep it
+    // when nothing changed.
     const controller = withCliInvocationRecord(
       baseController({
         retireCompetingRegistration: async () => ({

@@ -1,3 +1,5 @@
+import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
+
 export const NOTIFICATION_EVENT_TYPES = {
   INVITED: "invited",
   ROLE_CHANGED: "roleChanged",
@@ -27,10 +29,9 @@ export interface RevokedEvent {
   actorName: string;
 }
 
-/** Shared base shape for all comment-related notification events. */
 export interface CommentEventBase {
   epicId: string;
-  artifactType: "spec" | "ticket" | "story" | "review";
+  artifactType: EpicArtifactKind;
   artifactId: string;
   threadId: string;
   actorName: string;
@@ -52,7 +53,6 @@ export interface ThreadDeletedEvent extends CommentEventBase {
   kind: typeof NOTIFICATION_EVENT_TYPES.THREAD_DELETED;
 }
 
-/** Discriminated union of all notification event variants. */
 export type NotificationEvent =
   | InvitedEvent
   | RoleChangedEvent
@@ -62,7 +62,6 @@ export type NotificationEvent =
   | ThreadResolvedEvent
   | ThreadDeletedEvent;
 
-/** Union of comment-related notification events. */
 export type CommentNotificationEvent =
   | ThreadCreatedEvent
   | CommentAddedEvent
@@ -83,6 +82,5 @@ export interface NotificationEntry {
   /** Null = unread. Set to epoch ms when the user reads the notification. */
   readAt: number | null;
 
-  /** The structured notification event (discriminated union). */
   event: NotificationEvent;
 }

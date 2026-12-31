@@ -9,7 +9,6 @@ import {
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
 import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import type { WindowLink } from "@traycer-clients/shared/platform/app-link";
-import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
 import type { HostActivationDeferTarget } from "@traycer-clients/shared/platform/runner-host";
 import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import {
@@ -124,7 +123,10 @@ import {
   type BeginMarkedDraftMove,
   registerMarkedDraftMoves,
 } from "./marked-draft-moves";
-import { registerWindowsIpc } from "./windows-ipc";
+import {
+  registerWindowsIpc,
+  shouldPreserveClosedWindowSnapshot,
+} from "./windows-ipc";
 import { registerOwnershipIpc } from "./ownership-ipc";
 import { registerEpicVisibilityIpc } from "./epic-visibility-ipc";
 import {
@@ -539,7 +541,6 @@ export type HostQuitPrompt =
       readonly terminalsInUse: number;
     };
 
-/** The request the renderer receives for `prompt`, field by field. */
 function hostQuitDecisionRequestFor(
   requestId: string,
   prompt: HostQuitPrompt,
@@ -558,11 +559,6 @@ function hostQuitDecisionRequestFor(
 /**
  * Minimal host-lifecycle surface the bridge needs. The real
  * `HostLifecycle` structurally satisfies this interface.
- *
- * The legacy service-control passthroughs (install / uninstall / start / stop
- * / restart / upgrade / enableLinger) have been removed in favor of the
- * `traycer-cli`-driven host-management IPC handlers; only the metadata-first
- * status read and the log tail used by Doctor/support remain.
  */
 export interface IpcHostLifecycle {
   getSnapshot(): DesktopPublishedHostSnapshot | null;
@@ -630,20 +626,12 @@ export interface IpcHostLifecycle {
   getRecentLogTail(maxLines: number): Promise<string | null>;
 }
 
-/**
- * Structural surface of `HostController` (Host Update Layer Redesign Tech
- * Plan, "Desktop main: HostController") that IPC handlers and background
- * monitors depend on. Declared here - not imported from `host-controller.ts`
- * - so tests can pass a lightweight double instead of constructing the real
- * class, the same pattern `IpcHostLifecycle` already uses for `HostLifecycle`.
- * The real `HostController` satisfies this structurally; no explicit
- * `implements` needed.
- */
 type LocalIdleHandoff = Extract<
   HostActivationDeferTarget,
   { readonly kind: "host" }
 >;
 
+/** Use a structural port so handlers and monitors can take test doubles. */
 export interface IpcHostController {
   /**
    * The lifecycle admission verdict sampled synchronously, for a handler that
@@ -1306,7 +1294,7 @@ export class RunnerIpcBridge {
 
   /**
    * Opens a link once the GUI of its window can hear it. An "Open in Traycer"
-   * link goes to the window a press on that chat's notification would go to,
+   * link goes to the window a press on that task or chat's notification would go to,
    * any other to the window used last.
    */
   deliverAppLink(link: WindowLink): void {
@@ -1329,9 +1317,7 @@ export class RunnerIpcBridge {
     if (link === null) return;
     // A crashed window stays registered, with its tabs and its report.
     const live = this.windowRegistry.windowIdsByRecency?.() ?? [];
-    const windowId =
-      (link.kind === "chatLink" ? this.windowForChat(link, live) : undefined) ??
-      live.at(0);
+    const windowId = this.windowForLink(link, live) ?? live.at(0);
     if (
       windowId === undefined ||
       !this.notificationClickWindowIds.has(windowId)
@@ -1342,17 +1328,15 @@ export class RunnerIpcBridge {
     this.focusAndDeliver(windowId, RunnerHostEvent.notificationClick, link);
   }
 
-  private windowForChat(
-    link: ChatLink,
+  private windowForLink(
+    link: WindowLink,
     live: readonly string[],
   ): string | undefined {
-    const withChat = this.resolveNotificationOpenWindowId(
-      parseNotificationClickTarget(link),
-    );
-    const owner = this.ownership.getOwnerForEpic(link.epicId);
-    return (
-      live.find((id) => id === withChat) ?? live.find((id) => id === owner)
-    );
+    const target = parseNotificationClickTarget(link);
+    if (target.epicId === null) return undefined;
+    const exact = this.resolveNotificationOpenWindowId(target);
+    const owner = this.ownership.getOwnerForEpic(target.epicId);
+    return live.find((id) => id === exact) ?? live.find((id) => id === owner);
   }
 
   /**
@@ -1513,13 +1497,20 @@ export class RunnerIpcBridge {
       readonly reviewOnly: boolean;
     },
   ): Promise<readonly WindowUnsyncedSnapshot[]> {
-    const targets = this.windowRegistry
-      .records()
-      .filter(
-        (record) =>
-          (windowId === null || record.windowId === windowId) &&
-          this.appLifecycleReadyWindowIds.has(record.windowId),
-      );
+    const windows = this.windowRegistry.records();
+    // A mid-session close retires the window ID that owns the file journal.
+    const saveFileEdits =
+      windowId !== null &&
+      !options.reviewOnly &&
+      !shouldPreserveClosedWindowSnapshot({
+        quitting: this.quitState.isQuitting(),
+        remainingWindowCount: windows.length - 1,
+      });
+    const targets = windows.filter(
+      (record) =>
+        (windowId === null || record.windowId === windowId) &&
+        this.appLifecycleReadyWindowIds.has(record.windowId),
+    );
     const reviewedSyncableByWindow = new Map<
       string,
       Map<string, UnsyncedEditsSnapshotEntry>
@@ -1548,11 +1539,10 @@ export class RunnerIpcBridge {
     try {
       await Promise.all(
         targets.map(async (record) => {
-          const answered = await this.requestWindowSnapshot(
-            record,
-            timeoutMs,
-            options,
-          );
+          const answered = await this.requestWindowSnapshot(record, timeoutMs, {
+            reviewOnly: options.reviewOnly,
+            saveFileEdits,
+          });
           if (answered !== null) {
             const reviewed = new Map<string, UnsyncedEditsSnapshotEntry>();
             for (const entry of answered) {
@@ -1590,10 +1580,8 @@ export class RunnerIpcBridge {
    * One last primary-profile capture per live `browser.sessions` stream this
    * process holds, before the desktop routes go away.
    *
-   * Main holds both the jar and the sockets now (H10), so this completes with
-   * no renderer involved - which is what makes a window closing mid-capture
-   * safe: the old path asked a renderer to capture and awaited an ack across a
-   * process that was being torn down.
+   * Main owns the jar and sockets, so capture needs no renderer
+   * acknowledgement and can finish while a window closes.
    */
   async captureFinalBrowserState(): Promise<void> {
     await Promise.all([
@@ -1999,6 +1987,7 @@ export class RunnerIpcBridge {
     timeoutMs: number,
     options: {
       readonly reviewOnly: boolean;
+      readonly saveFileEdits: boolean;
     },
   ): Promise<UnsyncedEditsSnapshot | null> {
     const requestId = randomUUID();
@@ -2039,6 +2028,7 @@ export class RunnerIpcBridge {
           {
             requestId,
             ...(options.reviewOnly ? { reviewOnly: true } : {}),
+            ...(options.saveFileEdits ? { saveFileEdits: true } : {}),
           },
         )
       ) {

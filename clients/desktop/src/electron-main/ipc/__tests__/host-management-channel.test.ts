@@ -81,8 +81,7 @@ vi.mock("electron-log", () => ({
   error: vi.fn(),
 }));
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 const ACTIVATION_POLL_INTERVAL_MS = 30_000;
@@ -202,21 +201,12 @@ async function createMacActivationMonitorHarness(
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-host-mgmt-environment-"));
-  sandboxHome(workHome);
+  restoreHome = sandboxHome(workHome);
   vi.resetModules();
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../cli/traycer-cli");
@@ -1795,22 +1785,9 @@ describe("host-management IPC - verify-disabled normalisation for dev builds", (
   });
 });
 
-// Renderer surfaces cutover (Host Update Layer Redesign Tech Plan): the old
-// `traycerHostEnsure` handler (collapsed in from the deleted
-// `host-ensure-ipc.ts`) re-shaped `HostController.convergeReady`'s outcome
-// into a bespoke `HostEnsureResult` union (`action: "provisioned" |
-// "removed" | "host-busy"`) and rejected the invoke on a deferred/failed
-// outcome. `traycerHostConvergeReady` replaces it with a raw pass-through of
-// `MutationOutcome<ConvergeReadyOk>` - every renderer surface branches on
-// `kind` itself now, so there is no re-shaping left to pin, and "wait-never-
-// reject" means a failed/deferred outcome resolves rather than rejects. The
-// busy-outcome-triggers-a-disk-reload side effect is gone too: the old
-// mapping needed a live `version` to synthesize a plausible
-// `HostEnsureResult`; the new outcome only needs to forward `continuation`
-// and `message`, so nothing needs re-reading from disk. What every branch
-// still owned by `HostController.convergeReady` itself (reachability,
-// SMAppService registration, busy detection, readiness polling) does is
-// covered by `host-controller.test.ts`.
+// Renderers branch on the raw outcome. Failed and deferred calls resolve,
+// and busy needs no disk read to synthesize a version. HostController tests
+// cover the underlying lifecycle decisions.
 describe("host-management IPC - traycerHostConvergeReady delegates to HostController.convergeReady", () => {
   it("forwards force and returns the raw ok outcome unchanged", async () => {
     installFakeCli({ runResult: {}, streamResult: {} });
@@ -1947,30 +1924,7 @@ describe("host-management IPC - uninstall routes resolve a deferred outcome as d
   );
 });
 
-// Renderer surfaces cutover (Host Update Layer Redesign Tech Plan): this
-// whole describe block ("legacy progress broadcast over HostController's
-// mutation lane") pinned the caller-supplied-`operationId` attribution layer
-// - `cliOperationProgress`/`hostOperationStatusChange` events,
-// `getHostOperationStatus()`/`traycerHostOperationStatusGet`, and the
-// `*ForOperation` fake-controller overloads that carried a renderer-chosen id
-// through to progress ticks. None of it exists in production
-// `host-management-ipc.ts` anymore (`registerHostManagementIpc` no longer
-// registers those channels or exports `getHostOperationStatus`) - it's
-// superseded by `host-controller-status-broadcast.ts`, which pushes the
-// single canonical `HostControllerStatus.mutation` value (no caller-supplied
-// id) to every window.
-//
-// The "attribution" problem these tests solved (which of several concurrent
-// legacy calls does a progress tick belong to?) does not exist in the new
-// model: `HostController`'s mutation lane is exclusive - there is only ever
-// one lane-owning operation, so there is nothing to attribute between. That
-// exclusivity, and "a second concurrent submission is served (FIFO), never
-// rejected," are pinned at the source in `host-controller.test.ts` (see "two
-// concurrent applyStaged submissions both resolve - no 'Another host
-// operation' rejection" and the "P10: ... coalesce" cluster). "Status clears
-// so a retry isn't blocked" is structural in the new design too: the
-// broadcaster always re-reads `hostController.getStatus()` fresh, so a
-// settled/failed mutation is reflected as `mutation: null` on the very next
-// tick, with no separate clear-up step that could leave a wedge.
-// `host-controller-status-broadcast.test.ts` covers the broadcaster's own
-// push/poll behavior directly.
+// host-controller.test.ts covers the exclusive mutation lane, so progress
+// needs no caller ID. host-controller-status-broadcast.test.ts covers fresh
+// status reads on progress ticks. The controller clears the mutation on
+// settlement, so the broadcaster needs no separate cleanup.

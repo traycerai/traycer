@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import {
   afterEach,
@@ -140,6 +141,7 @@ afterEach(() => {
   cleanup();
   session.handle.dispose();
   mockSession.handle = null;
+  vi.restoreAllMocks();
 });
 
 interface Drawing {
@@ -293,7 +295,6 @@ function allHeld(): boolean {
   return buttons().every(isHeld);
 }
 
-/** The time in the card's header. */
 function headerTime(): string | null {
   return document.querySelector("time")?.getAttribute("datetime") ?? null;
 }
@@ -392,10 +393,6 @@ describe("a Jira post customers can read", () => {
   beforeEach(() => {
     vi.spyOn(toast, "error").mockReturnValue("error");
     vi.spyOn(toast, "success").mockReturnValue("success");
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
   });
 
   function pressAlways(): string {
@@ -677,26 +674,42 @@ describe("the question before a change", () => {
     expect(standing.askAgain).toHaveBeenCalledExactlyOnceWith(KEY);
   });
 
-  it("takes Always back when the host rejects the decision after another window denied", async () => {
-    const saved = Promise.withResolvers<void>();
-    standing.allow.mockReturnValue(saved.promise);
-    ask(OWNER_ACCESS, { ...OPEN, change: { ...CHANGE, acceptsAlways: true } });
+  it.each(["succeeds", "fails"])(
+    "handles a rejected Always grant after the card closes (withdrawal %s)",
+    async (outcome) => {
+      const warn = vi.spyOn(toast, "error").mockReturnValue("error");
+      const removal = Promise.withResolvers<void>();
+      standing.askAgain.mockReturnValueOnce(removal.promise);
+      const view = ask(OWNER_ACCESS, {
+        ...OPEN,
+        change: { ...CHANGE, acceptsAlways: true },
+      });
 
-    press("Always resolve");
-    await act(async () => {
-      saved.resolve();
-      await saved.promise;
-    });
-    const [{ clientActionId }] = decisions();
+      press("Always resolve");
+      await waitFor(() => expect(decisions()).toHaveLength(1));
+      const [{ clientActionId }] = decisions();
+      act(() => {
+        settleOnStream(settlement({ outcome: "denied" }));
+        ackDecision(clientActionId, "rejected", "REQUEST_SETTLED");
+      });
+      await waitFor(() =>
+        expect(standing.askAgain).toHaveBeenCalledExactlyOnceWith(KEY),
+      );
+      view.unmount();
 
-    await act(async () => {
-      settleOnStream(settlement({ outcome: "denied" }));
-      ackDecision(clientActionId, "rejected", "REQUEST_SETTLED");
-      await Promise.resolve();
-    });
-
-    expect(standing.askAgain).toHaveBeenCalledExactlyOnceWith(KEY);
-  });
+      if (outcome === "fails") {
+        removal.reject(new Error("offline"));
+        await removal.promise.catch(() => undefined);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          "The bot may still have permission. Check its settings.",
+        );
+      } else {
+        removal.resolve();
+        await removal.promise;
+        expect(warn).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   /** Always on an older computer, its sent yes swept before the answer. */
   async function reconnectDuringAlways(outcome: "allowedOnce" | "denied") {

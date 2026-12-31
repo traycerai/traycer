@@ -357,15 +357,10 @@ export function scheduleLandingImageReconcile(): void {
 
 registerPhoneTaskDraftImageRootSource();
 
-// Browser becomes ready once the draft store has hydrated synchronously from
-// localStorage. That hydration has completed by the time this module finishes
-// evaluating (this module imports the draft store, so its `create(persist(...))`
-// runs as part of resolving these imports). Deferring to a microtask keeps two
-// things safe: `draftsReady` above is fully initialized before the gate flips,
-// and — since the draft store imports this module back — we never make an
-// eval-time cross-module call that could hit a temporal-dead-zone read. Desktop
-// is excluded here and instead readies on the first inbound projection: an
-// ungated sweep there would see an empty draft set (drafts arrive async over
+// Defer browser startup to avoid reading partially initialized modules and
+// let synchronous draft hydration register roots. Desktop waits for the
+// first projection or the hydrated editor to mount. An earlier sweep
+// could miss drafts arriving asynchronously from the desktop (over
 // IPC) and delete every restored image's bytes. [C1]
 if (!isDesktopRuntime()) {
   queueMicrotask(markLandingDraftsReady);

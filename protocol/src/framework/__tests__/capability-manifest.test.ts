@@ -93,8 +93,7 @@ describe("capability manifest helpers", () => {
   it("keeps the host legacy manifest exactly the released floor set", () => {
     // Old peers negotiate against `manifest` alone with fail-closed name-set
     // semantics, so it must carry the frozen floor methods and nothing else.
-    // Post-#272 additive methods (e.g. the notifications RPCs, or this PR's
-    // `epic.updateChatRunSettings`) land in `optionalManifest` instead.
+    // Add new methods to `optionalManifest`.
     const fullManifest = buildConnectionManifest(
       hostRpcRegistry,
       SERVES_EVERY_INSTALLED_MAJOR,
@@ -441,6 +440,30 @@ describe("floor-aware RPC registry validation", () => {
 });
 
 describe("served-majors restriction", () => {
+  it("caps installed paging minors when the client serves only released pairs", () => {
+    const served = {
+      "epic.state.subscribe": { latestMinorByMajor: { 1: 9, 2: 0 } },
+      "epic.status.subscribe": { latestMinorByMajor: { 1: 6 } },
+    };
+    const client = buildConnectionManifest(hostStreamRpcRegistry, served);
+    const host = buildConnectionManifest(
+      hostStreamRpcRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    expect(host["epic.state.subscribe"]).toMatchObject({ major: 2, minor: 1 });
+    expect(host["epic.status.subscribe"]).toEqual({ major: 1, minor: 7 });
+    const selected = selectConnectionManifestForPeer(
+      hostStreamRpcRegistry,
+      client,
+      host,
+    );
+    expect(selected["epic.state.subscribe"]).toMatchObject({
+      major: 2,
+      minor: 0,
+    });
+    expect(selected["epic.status.subscribe"]).toEqual({ major: 1, minor: 6 });
+  });
+
   it("narrows supportedMajors to what this peer serves", () => {
     const served: ServedMajorsByMethod = { echo: [1] };
 
@@ -452,11 +475,7 @@ describe("served-majors restriction", () => {
   });
 
   it("moves the canonical off the highest installed major when restricted", () => {
-    // Unrestricted, the canonical for `echo` is 2.0 (highest installed major,
-    // highest installed minor). A peer that can only SERVE major 1 must
-    // advertise 1.1 as canonical - checking supportedMajors alone would miss
-    // this: it would pass even if canonical still said 2.0, which is the
-    // actual CRITICAL this restriction fixes.
+    // Checking supportedMajors alone misses a stale 2.0 canonical.
     const unrestricted = buildConnectionManifest(
       MULTI_MAJOR_MANIFEST_REGISTRY,
       SERVES_EVERY_INSTALLED_MAJOR,
@@ -512,30 +531,6 @@ describe("served-majors restriction", () => {
       supportedMajors: [1, 2],
     });
   });
-
-  it("selectConnectionManifestForPeer picks the restricted major end to end", () => {
-    // The end-to-end shape of the CRITICAL: a host that serves everything
-    // negotiating against a client restricted to major 1 must select major 1,
-    // not the peer's canonical.
-    const hostManifest = buildConnectionManifest(
-      MULTI_MAJOR_MANIFEST_REGISTRY,
-      SERVES_EVERY_INSTALLED_MAJOR,
-    );
-    const clientManifest = buildConnectionManifest(
-      MULTI_MAJOR_MANIFEST_REGISTRY,
-      { echo: [1] },
-    );
-
-    expect(
-      selectConnectionManifestForPeer(
-        MULTI_MAJOR_MANIFEST_REGISTRY,
-        hostManifest,
-        clientManifest,
-      ),
-    ).toEqual({
-      echo: { major: 1, minor: 1, supportedMajors: [1, 2] },
-    });
-  });
 });
 
 describe("supportedMajors on the wire", () => {
@@ -584,6 +579,7 @@ describe("supportedMajors on the wire", () => {
 describe("the epic.state.subscribe second line in a manifest", () => {
   const STATE = "epic.state.subscribe";
   const V1_LATEST = hostStreamRpcRegistry[STATE][1].latestMinor;
+  const V2_LATEST = hostStreamRpcRegistry[STATE][2].latestMinor;
   const dualOffer = buildConnectionManifest(
     hostStreamRpcRegistry,
     SERVES_EVERY_INSTALLED_MAJOR,
@@ -592,7 +588,7 @@ describe("the epic.state.subscribe second line in a manifest", () => {
   it("names exactly the other line's maximum for the dual-major entry", () => {
     expect(dualOffer[STATE]).toEqual({
       major: 2,
-      minor: 0,
+      minor: V2_LATEST,
       supportedMajors: [1, 2],
       nonCanonicalVersions: [{ major: 1, minor: V1_LATEST }],
     });
@@ -624,7 +620,7 @@ describe("the epic.state.subscribe second line in a manifest", () => {
     });
     expect(oldReader.parse(JSON.parse(JSON.stringify(entry)))).toEqual({
       major: 2,
-      minor: 0,
+      minor: V2_LATEST,
       supportedMajors: [1, 2],
     });
   });
@@ -678,7 +674,7 @@ describe("the epic.state.subscribe second line in a manifest", () => {
       major: 1,
       minor: 2,
       supportedMajors: [1, 2],
-      nonCanonicalVersions: [{ major: 2, minor: 0 }],
+      nonCanonicalVersions: [{ major: 2, minor: V2_LATEST }],
     });
   });
 });

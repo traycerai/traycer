@@ -190,8 +190,7 @@ describe("residual capture is idempotent", () => {
   });
 
   it("stays depth-stable over many cycles, not just one", () => {
-    // One merge level would pass the test above and still ratchet. Ten cycles
-    // is well past the depths seen in the field.
+    // Check that repeated capture keeps the flattened bag at depth zero.
     for (const raw of RAW_INPUTS) {
       const once = capturedObject(raw);
       let cycled = once;
@@ -288,10 +287,6 @@ describe("residual capture reads a prior bag exactly as far as it should", () =>
   });
 
   it("visits each chain level a constant number of times, not N of them", () => {
-    // THE DETECTOR for the quadratic form, and it works by instrumenting the
-    // INPUT rather than the module - so nothing had to be exported, injected or
-    // otherwise widened to make a performance property assertable.
-    //
     // A per-level `isJsonObject` re-validates the whole remaining suffix, so a
     // chain of depth N is reflected on N + (N-1) + … + 1 times. Wrapping every
     // level in a transparent counting proxy makes that difference a COUNT
@@ -321,21 +316,16 @@ describe("residual capture reads a prior bag exactly as far as it should", () =>
   });
 
   it("descends a hostile 2,000-deep chain without re-validating each suffix", () => {
-    // Not a detector - the pin above is. This one documents the STACK-BUDGET
-    // margin: it is the deepest chain the decoder is expected to meet and
-    // survive, and it would still pass if the quadratic form returned, merely
-    // slower (~2.8 SECONDS at depth 10,000 on a value under 130 KB, which a
-    // corrupt or hostile document reaches for free; ~1 ms now). No wall-clock
-    // assertion here on purpose - a timing pin flakes in CI.
+    // This checks stack headroom. Quadratic work could still pass here, and
+    // wall-clock limits are flaky in CI. The visit count above checks
+    // complexity.
     //
     // 2,000 rather than 10,000, and the ceiling is NOT this code: `isJsonValue`
     // / `isJsonObject` recurse per level (`json.ts`), so the entry validation
     // every capture already performed blows the stack somewhere between 5,000
     // and 6,000 inside a vitest worker - and lower as ambient stack depth
-    // grows, which is what makes a pin up there flaky rather than strict. That
-    // recursion predates this fix and strikes any deep chat-sync value, residual
-    // chain or not (ticket 58); outside the worker this same chain flattens
-    // fine at 10,000.
+    // grows. This recursion affects deep JSON values even outside residual
+    // chains.
     const bag = bagOf({
       alpha: 1,
       [CHAT_SNAPSHOT_RESIDUAL_KEY]: nestResidual(

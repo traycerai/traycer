@@ -1,3 +1,5 @@
+import { isGithubConnector, githubConnectorLabel } from "./connector-labels";
+import { useMoveGithubLogins } from "./use-move-github-logins";
 import { useCallback, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -41,12 +43,9 @@ interface RetrospectiveSessionProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
-/**
- * Only an upload no person accepted is told: the computer says so in its
- * planes. Nothing is drawn for any other computer, nor before its planes are
- * read. The Stop the sheet offers outlives the sheet, since the Stop itself
- * turns the planes to `stopped`.
- */
+// Show the retrospective only for shared_unrecorded planes. Keep Stop
+// mounted separately because it can change those planes and remove the
+// retrospective while Stop is still open.
 export function RetrospectiveSession(
   props: RetrospectiveSessionProps,
 ): ReactNode {
@@ -101,13 +100,25 @@ function UnaskedUploadSession(
   }, [recordMutate]);
 
   const planes = status.data === null ? null : planesFromStatus(status.data);
-  const appliedOn = useAppliedOnHosts(props.open);
+  const personalId = usePersonalEnvironment(props.open).environmentId;
+  const appliedOn = useAppliedOnHosts(personalId);
   const { stillLocal, offerStop } = planeFacts(planes);
   // A team's computer is the team's: its local planes are not the person's
   // settings, so the sheet offers no move (`localRowCohort` has the same rule).
   const teamOwned = status.data?.principal?.kind === "team";
   const statusItems = status.data?.items ?? [];
-  const sharedInUse = sharedInUseFromItems(statusItems);
+  const logins = useMoveGithubLogins(
+    statusItems.some(isGithubConnector) ? personalId : null,
+    null,
+  );
+  const sharedInUse = sharedInUseFromItems(statusItems).map((group) =>
+    group.page === "mcp-servers"
+      ? {
+          ...group,
+          names: group.names.map((name) => githubConnectorLabel(name, logins)),
+        }
+      : group,
+  );
   const roomShared = roomSharedLine(planes, statusItems);
   const evidence = reviewEvidence(review);
 
@@ -146,11 +157,6 @@ function UnaskedUploadSession(
   );
 }
 
-/**
- * What the planes say on the sheet: the settings still on this computer, and
- * whether it can still stop using Personal (a computer that stopped has
- * nothing left to stop). Nothing of either before the planes are read.
- */
 function planeFacts(planes: EnvironmentPlanes | null): {
   readonly stillLocal: readonly StillLocalRow[];
   readonly offerStop: boolean;
@@ -175,10 +181,11 @@ function reviewEvidence(
     : review.data.evidence;
 }
 
-function useAppliedOnHosts(open: boolean): readonly string[] {
-  const personalEnvironmentId = usePersonalEnvironment(open).environmentId;
+function useAppliedOnHosts(
+  personalEnvironmentId: string | null,
+): readonly string[] {
   const environmentId = personalEnvironmentId ?? "";
-  const enabled = open && personalEnvironmentId !== null;
+  const enabled = personalEnvironmentId !== null;
   const reports = useEnvironmentCloudOwnRead({
     method: "environment.host.list",
     params: { environmentId },

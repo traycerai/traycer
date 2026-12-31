@@ -1,3 +1,4 @@
+import { useDiscardChanges } from "@/components/ui/use-discard-changes";
 import {
   useCallback,
   useEffect,
@@ -33,25 +34,13 @@ type ScriptReviewSaveState = "idle" | "saving" | "saved";
 const SCRIPT_REVIEW_SAVED_CLOSE_MS = 650;
 
 /**
- * The agreed setup/teardown editor surface, shared by Settings ▸ Worktrees and
- * the composer's Environment footer. It owns presentation + the save-feedback
- * animation only - it persists NOTHING. Each caller wires `onSave` to its own
- * behavior (Settings stashes the reviewed scripts for its delete flow; the
- * composer stages them onto the worktree intent or writes them via
- * `setRepoScripts`). The dialog is always-open while mounted; the caller mounts
- * it conditionally and reacts to `onOpenChange(false)`.
+ * Shared setup and teardown editor. Callers own persistence through onSave
+ * and unmount on onOpenChange(false). The dialog stays open while mounted.
  */
 export function ScriptsReviewDialog(props: {
   readonly title: string;
   readonly description: string;
-  /**
-   * `null` to omit the path block entirely - the "Worktree environment"
-   * dialog drops it for a staged new-branch target, since the branch name it
-   * would show is now redundant with Branch naming's own effective-branch
-   * preview. One slot
-   * instead of two independently-nullable `pathLabel`/`pathValue` props: the
-   * two were never set or omitted independently, so the type says so.
-   */
+  /** Omit label and value together if the branch preview repeats the name. */
   readonly path: { readonly label: string; readonly value: string } | null;
   readonly scriptSeed: RepoScriptsSeed | null;
   // `true` while the seed is still being fetched (e.g. reading a source branch's
@@ -59,22 +48,14 @@ export function ScriptsReviewDialog(props: {
   // flashes a stale seed before the real one resolves; the caller remounts (via
   // `key`) with the resolved seed once it lands.
   readonly seedPending: boolean;
-  // A non-blocking warning rendered above the fields (e.g. the source-branch
-  // scripts read failed, so the editor starts blank). `null` when there's none.
+  // While the seed is unavailable an error replaces the spinner. A resolved
+  // seed can instead carry a warning above the editable fields.
   readonly errorNote: string | null;
-  // Explanatory caption for the scripts section (e.g. where this save
-  // targets) - relocated here from the old top-level `description` so that
-  // prop can carry the dialog-wide framing text instead. `null` for callers
-  // that don't need it.
+  // Pass null when the scripts section needs no caption of its own.
   readonly scriptsNote: string | null;
   readonly inUseNote: string | null;
-  // Visually separate "Branch naming" section (the Environment dialog's
-  // layered branch-prefix setting), rendered BELOW the scripts section once
-  // this is non-null - scripts stay first in the information hierarchy.
-  // When present, the scripts block also gains a "Setup & teardown scripts"
-  // eyebrow. `null` for callers that never show it (e.g. the Settings ▸
-  // Worktrees delete-review flow, which reuses this same presentational shell
-  // as a single, unlabeled section).
+  // Branch naming follows scripts when present. Only then does the scripts
+  // section need its own heading.
   readonly repositoryDefaultsSlot: ReactNode | null;
   readonly testId: string;
   // Footer action label (idle state only - a successful save always shows
@@ -93,6 +74,7 @@ export function ScriptsReviewDialog(props: {
   readonly onEscapeKeyDown: (event: KeyboardEvent) => void;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
+  const seedFailed = props.seedPending && props.errorNote !== null;
   const [scripts, setScripts] = useState<RepoScriptsValue>(() =>
     repoScriptsValueFromScripts(props.scriptSeed),
   );
@@ -105,9 +87,14 @@ export function ScriptsReviewDialog(props: {
       onOpenChange: props.onOpenChange,
     });
 
+  const { ask, question, onFocusCapture } = useDiscardChanges();
+  const close = () =>
+    canSave ? ask(() => handleOpenChange(false)) : handleOpenChange(false);
   return (
-    <Dialog open onOpenChange={handleOpenChange}>
+    <Dialog open onOpenChange={close}>
+      {question}
       <DialogContent
+        onFocusCapture={onFocusCapture}
         layout="banded"
         className="flex max-h-[calc(var(--spacing-safe-svh)-var(--safe-area-inset-bottom)-2rem)] w-full flex-col overflow-hidden sm:max-w-[min(52rem,var(--safe-area-width),calc(100%-2rem))]"
         data-testid={props.testId}
@@ -135,7 +122,7 @@ export function ScriptsReviewDialog(props: {
               </p>
             ) : null}
             <ScriptsErrorNote note={props.errorNote} testId={props.testId} />
-            {props.seedPending ? (
+            {props.seedPending && !seedFailed ? (
               <div
                 className="flex min-h-[8rem] items-center justify-center gap-2 text-muted-foreground"
                 data-testid={`${props.testId}-seed-loading`}
@@ -147,9 +134,10 @@ export function ScriptsReviewDialog(props: {
                   testId={`${props.testId}-seed-spinner`}
                   variant={undefined}
                 />
-                <span className="sr-only">Loading scripts…</span>
+                <span>Loading scripts…</span>
               </div>
-            ) : (
+            ) : null}
+            {props.seedPending ? null : (
               <RepoScriptsFields value={scripts} onChange={setScripts} />
             )}
             {props.inUseNote !== null ? (
@@ -170,7 +158,7 @@ export function ScriptsReviewDialog(props: {
             variant="ghost"
             size="sm"
             disabled={saveBusy}
-            onClick={() => props.onOpenChange(false)}
+            onClick={close}
           >
             Close
           </Button>
@@ -178,6 +166,7 @@ export function ScriptsReviewDialog(props: {
             type="button"
             variant="default"
             size="sm"
+            hidden={seedFailed}
             disabled={!canSave}
             aria-live="polite"
             onClick={handleSave}

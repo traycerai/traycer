@@ -27,6 +27,7 @@ import {
   agentActivityPlaneCoversHost,
   openAgentActivityStream,
   rereadAgentActivity,
+  refreshPlacedActivity,
   useAgentActivityStore,
 } from "@/stores/agent-activity-store";
 
@@ -235,10 +236,8 @@ function reopenableFatalClose(): StreamCloseReason {
 const EPIC_ID = "epic-1";
 const AGENT_ID = "agent-1";
 /**
- * Both epochs open under the SAME host: this suite is about one host's client
- * being replaced, which is exactly the case where the outgoing session's
- * health used to stay readable. The store is keyed by host now, so every read
- * below goes through that host's slice rather than a flat top-level field.
+ * Reuse the host to expose stale health across client
+ * replacement.
  */
 const HOST_ID = "host-1";
 
@@ -254,6 +253,17 @@ function hostSlice(hostId: string): {
   const host = useAgentActivityStore.getState().byHost.get(hostId);
   if (host === undefined) throw new Error(`no activity slice for ${hostId}`);
   return host;
+}
+
+function driveOpenWithNarrowFrame(session: StubSession): void {
+  session.emitStatus("open", null, null);
+  session.emitFrame({
+    kind: "state",
+    servedBy: "local",
+    byEpic: { [EPIC_ID]: { working: [AGENT_ID], turn: [AGENT_ID] } },
+    cloudSyncStatus: null,
+    hasBinaryPayload: false,
+  });
 }
 
 function driveToOpenAndConnected(session: StubSession): void {
@@ -303,9 +313,7 @@ describe("agent activity stream epoch handoff", () => {
       secondSession,
       "host-stream-2",
     );
-    // The new epoch is opened, but its session is never driven - no frame,
-    // no status change. Without the fix the store would still be reading
-    // `open` / `connected` from the torn-down first session.
+    // Leave the replacement silent so it cannot mask stale health.
     openAgentActivityStream({
       hostId: HOST_ID,
       reconnectEngine,
@@ -495,17 +503,6 @@ describe("agent activity stream epoch handoff", () => {
     // `driveToOpenAndConnected` helper's `"connected"`): a fleet-wide union
     // would cover every host and this test would prove nothing about which
     // one was actually recorded.
-    function driveOpenWithNarrowFrame(session: StubSession): void {
-      session.emitStatus("open", null, null);
-      session.emitFrame({
-        kind: "state",
-        servedBy: "local",
-        byEpic: { [EPIC_ID]: { working: [AGENT_ID], turn: [AGENT_ID] } },
-        cloudSyncStatus: null,
-        hasBinaryPayload: false,
-      });
-    }
-
     const firstSession = new StubSession();
     const firstClient = new StubHostStreamClient(firstSession, "host-stream-1");
     const reconnectEngine = createStubReconnectEngine();
@@ -517,9 +514,8 @@ describe("agent activity stream epoch handoff", () => {
       onAuthError: null,
       plane: null,
     });
-    // Set at open, ahead of any frame - `agentActivityPlaneCoversHost` is
-    // still false here because `agentActivityPlaneAnswers` gates it first,
-    // not because the host was not recorded.
+    // Opening a stream identifies its host but cannot establish
+    // coverage without a frame.
     expect(agentActivityPlaneAnswers()).toBe(false);
     driveOpenWithNarrowFrame(firstSession);
     expect(agentActivityPlaneCoversHost("host-a")).toBe(true);
@@ -553,17 +549,6 @@ describe("agent activity stream epoch handoff", () => {
     // `agentActivityPlaneCoversHost` short-circuits true for ANY host once the
     // union spans the fleet, which would prove nothing about `servingHostId`
     // specifically.
-    function driveOpenWithNarrowFrame(session: StubSession): void {
-      session.emitStatus("open", null, null);
-      session.emitFrame({
-        kind: "state",
-        servedBy: "local",
-        byEpic: { [EPIC_ID]: { working: [AGENT_ID], turn: [AGENT_ID] } },
-        cloudSyncStatus: null,
-        hasBinaryPayload: false,
-      });
-    }
-
     const { reconnectEngine, fireReopen } =
       createReopenCapturingReconnectEngine();
     const session = new StubSession();
@@ -579,25 +564,17 @@ describe("agent activity stream epoch handoff", () => {
     driveOpenWithNarrowFrame(session);
     expect(agentActivityPlaneCoversHost("host-a")).toBe(true);
 
-    // A terminal close retires the whole reading through
-    // `noteAgentActivityConnectionStatus("closed")` - `servingHostId`
-    // included, same as every other field.
+    // Closing retires this host's coverage.
     session.emitStatus("closed", reopenableFatalClose(), null);
     expect(hostSlice("host-a").connectionStatus).toBe("closed");
     expect(agentActivityPlaneCoversHost("host-a")).toBe(false);
 
-    // The reopen lane's timer firing, simulated directly: the callback
-    // `openAgentActivityStream` gave `openReopenLane` closes the old client
-    // and dials a fresh one against the same stub session - it does not go
-    // through `openAgentActivityStream` again, so nothing outside `openClient`
-    // itself can re-assert `servingHostId` for this dial.
+    // The reopen timer redials internally, bypassing
+    // openAgentActivityStream. A fresh frame must restore coverage
+    // on the same host.
     fireReopen();
     driveOpenWithNarrowFrame(session);
 
-    // Without the fix this reads false forever past a reopen: the close above
-    // cleared `servingHostId` to `null` and nothing on the reopen path re-set
-    // it, though the stream is, in fact, open against "host-a" again with its
-    // own fresh attestation.
     expect(agentActivityPlaneCoversHost("host-a")).toBe(true);
   });
 
@@ -642,6 +619,44 @@ describe("agent activity stream epoch handoff", () => {
     );
   });
 
+  it("requires a new activity frame from just the moved computer", async () => {
+    const session = new StubSession();
+    const other = new StubSession();
+    const open = (hostId: string, stream: StubSession) =>
+      openAgentActivityStream({
+        hostId,
+        reconnectEngine: createStubReconnectEngine(),
+        wsStreamClient: new StubHostStreamClient(stream, hostId),
+        onAuthError: null,
+        plane: null,
+      });
+    const close = open("moving", session);
+    const closeOther = open("other", other);
+    try {
+      driveToOpenAndConnected(session);
+      driveToOpenAndConnected(other);
+      const read = refreshPlacedActivity(
+        "moving",
+        new AbortController().signal,
+      );
+      expect(session.close).toHaveBeenCalledOnce();
+      expect(other.close).not.toHaveBeenCalled();
+      expect(
+        useAgentActivityStore.getState().byHost.get("moving")
+          ?.stateFrameSeenThisEpoch,
+      ).toBe(false);
+      const settled = vi.fn();
+      void read.then(settled);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(settled).not.toHaveBeenCalled();
+      driveToOpenAndConnected(session);
+      expect(await read).toBe(true);
+    } finally {
+      close();
+      closeOther();
+    }
+  });
+
   it("rereadAgentActivity closes each open stream's client and subscribes a fresh one, and a disposed stream is left alone", () => {
     const sessionA = new StubSession();
     const clientA = new StubHostStreamClient(sessionA, "host-stream-a");
@@ -667,6 +682,9 @@ describe("agent activity stream epoch handoff", () => {
     expect(subscribeA).toHaveBeenCalledTimes(1);
     expect(subscribeB).toHaveBeenCalledTimes(1);
 
+    driveOpenWithNarrowFrame(sessionA);
+    const previous = hostSlice("host-a").byEpic;
+    expect(agentActivityPlaneCoversHost("host-a")).toBe(true);
     disposeB();
     sessionB.close.mockClear();
     rereadAgentActivity();
@@ -675,6 +693,11 @@ describe("agent activity stream epoch handoff", () => {
     expect(subscribeA).toHaveBeenCalledTimes(2);
     expect(subscribeB).toHaveBeenCalledTimes(1);
     expect(sessionB.close).not.toHaveBeenCalled();
+    sessionA.emitStatus("open", null, null);
+    expect(hostSlice("host-a").byEpic).toBe(previous);
+    expect(agentActivityPlaneCoversHost("host-a")).toBe(false);
+    driveOpenWithNarrowFrame(sessionA);
+    expect(agentActivityPlaneCoversHost("host-a")).toBe(true);
   });
 
   it("rereadAgentActivity asks each open stream's computer to redial, and not a disposed one's", () => {

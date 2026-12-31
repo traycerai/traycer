@@ -33,16 +33,8 @@ import {
 } from "@/lib/provider-ordering";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
 
-/**
- * What a sortable list's rows are BUILT from, apart from the components that
- * draw them: one row per region, divider or provider, in the order the
- * arrangement holds them.
- *
- * Separate from `order-group-list.tsx` because both hosts build rows and only
- * one of them is that component: the page's surface cards ask for the same
- * items for a list no drag reorders (L-95), and a builder module is also what
- * keeps the three copies of {@link BARE_ROW} down to one.
- */
+// Order groups and surface cards share row builders and BARE_ROW even
+// where the list has no drag gesture.
 
 /**
  * What the area form adds to a row of one of these lists: its one display
@@ -52,7 +44,6 @@ import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
  */
 export interface SortableRowDecoration {
   readonly hint: string | null;
-  /** The row's ONE state control (L-121). */
   readonly control: ReactNode;
   /** The row's revert, drawn after its name. */
   readonly revert: ReactNode;
@@ -87,7 +78,6 @@ export const BARE_ROW: SortableRowDecoration = {
   availability: LIVE,
 };
 
-/** What every builder below sets unless it has a reason not to. */
 const PLAIN_ROW = {
   glyph: null,
   divider: false,
@@ -133,15 +123,8 @@ export function regionRowItem<Id extends RegionId>(
 }
 
 /**
- * A rail PANEL as a row, with the one verb a rail row has that no other list's
- * row does: joining it to the panel below (L-168, L-181).
- *
- * Offered on the last panel of a stack (or a panel standing alone) whose next
- * entry is a panel, while the two stacks together stay within the cap. The
- * join moves no panel: the order before and after the press is identical,
- * which is the promise the list's gestures make (L-170). A button that refuses
- * every press is worse than no button, so where the join cannot be taken the
- * row offers none.
+ * Offer a join only from a standalone panel or the end of a stack to an
+ * adjacent panel below. Preserve panel order.
  */
 export function railPanelOrderItem(
   regionId: RailRegionId,
@@ -169,17 +152,9 @@ export function railPanelOrderItem(
 }
 
 /**
- * A stack as a first-class row (L-168, L-181): it lists every member with its
- * own Unstack, and its Remove takes the whole stack apart, each exactly as a
- * divider's Remove is one write and one undo step.
- *
- * Not draggable, which is the one way it differs from a divider row: the
- * stack is not a member the user places, so it moves when its panels do and
- * the row offers no gesture that would write nothing.
- *
- * Dimmed while fewer than two of its members are shown: the rail then draws
- * the lone one standing alone, so the stack is in the model and not on
- * screen (T3) - read by the same rule the rail draws by.
+ * Unstack one member or remove the whole stack in one undo step per action.
+ * Only the panels move, so the stack has no drag gesture. Dim the row when
+ * fewer than two members are non-hidden. Auto counts here.
  */
 export function stackOrderItem(
   entryId: string,
@@ -211,12 +186,7 @@ export function stackOrderItem(
   };
 }
 
-/**
- * A divider as a first-class row: draggable, and removable (L-155).
- *
- * "Divider" is the only name the user ever sees for it, and the row's Remove
- * button takes its accessible name from this label.
- */
+/** The Remove button takes its accessible name from the Divider label. */
 export function dividerOrderItem(
   entryId: string,
   arrangement: LayoutArrangement,

@@ -310,7 +310,6 @@ const PAGES: readonly EnvironmentPage[] = [
   },
 ];
 
-/** Personal's directory entry, which names the environment a secrets call addresses. */
 /** Fills the Add a secret form with NEW_KEY and saves it. */
 async function addSecret(add: HTMLElement): Promise<void> {
   fireEvent.click(add);

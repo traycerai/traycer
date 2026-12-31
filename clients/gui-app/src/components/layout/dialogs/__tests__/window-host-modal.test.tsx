@@ -1,6 +1,9 @@
 const appVersion = vi.hoisted((): { current: string | null } => ({
   current: null,
 }));
+const localHostId = vi.hoisted((): { current: string | null } => ({
+  current: null,
+}));
 vi.mock("@/lib/app-version", () => ({
   getClientAppVersion: () => appVersion.current,
   getClientAppVersionLabel: () => "v0.0.0",
@@ -31,6 +34,9 @@ const olderHostUpdate = vi.hoisted(() => ({
 vi.mock("@/hooks/host/use-older-host-update", () => ({
   useOlderHostUpdate: () => olderHostUpdate,
 }));
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: () => localHostId.current,
+}));
 vi.mock("@/hooks/host/use-host-provisioning-progress", () => ({
   useHostProvisioningProgress: () => null,
 }));
@@ -58,6 +64,7 @@ import { olderHostUpdateVariant } from "@/lib/host/window-narration";
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  localHostId.current = null;
   useDesktopDialogStore.setState({ reportIssueAvailable: false });
 });
 
@@ -236,7 +243,7 @@ describe("<WindowHostModal />", () => {
     expect(screen.queryByTestId("window-host-modal-update-host")).toBeNull();
   });
 
-  it("older-host cover: an unknown host version is Host update needed, with Update now and no host-version line", () => {
+  it("older-host cover: an unknown host version names the target and keeps the minimum version", () => {
     appVersion.current = "1.0.0";
     renderModal(
       baseProps({
@@ -245,15 +252,37 @@ describe("<WindowHostModal />", () => {
     );
 
     expect(screen.getByTestId("window-host-modal-title").textContent).toBe(
-      "Host update needed",
+      "Update Traycer on that computer",
     );
     expect(
       screen.getByTestId("window-host-modal-update-host").textContent,
     ).toBe("Update now");
     const detail = screen.getByTestId("window-host-modal-incompatible-detail");
-    expect(detail.textContent).toContain("Reason: older-host");
+    expect(detail.textContent).not.toContain("Reason:");
     expect(detail.textContent).toContain("Minimum supported: 2.0.0");
     expect(detail.textContent).not.toContain("Host version:");
+  });
+
+  it("older-host cover: a local target says this computer and keeps both version lines", () => {
+    localHostId.current = "local-host";
+    renderModal(
+      baseProps({
+        variant: olderHostUpdateVariant("local-host", true, "1.5.4"),
+      }),
+    );
+
+    expect(screen.getByTestId("window-host-modal-title").textContent).toBe(
+      "Update Traycer on this computer",
+    );
+    expect(
+      screen.getByTestId("window-host-modal-description").textContent,
+    ).toBe(
+      "Traycer Host is running a version this app can't talk to. Update the host to continue - your agents and history are untouched.",
+    );
+    const detail = screen.getByTestId("window-host-modal-incompatible-detail");
+    expect(detail.textContent).toContain("Host version: 1.5.4");
+    expect(detail.textContent).toContain("Minimum supported: 2.0.0");
+    expect(detail.textContent).not.toContain("Reason:");
   });
 
   it("older-host cover: a newer host version still offers Update now", () => {
@@ -265,7 +294,7 @@ describe("<WindowHostModal />", () => {
     );
 
     expect(screen.getByTestId("window-host-modal-title").textContent).toBe(
-      "Host update needed",
+      "Update Traycer on that computer",
     );
     expect(
       screen.getByTestId("window-host-modal-update-host").textContent,

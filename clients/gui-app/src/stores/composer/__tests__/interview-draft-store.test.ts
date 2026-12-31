@@ -148,16 +148,6 @@ describe("interview draft store", () => {
       .saveDraft(epic1Chat("chatB"), "block", draftB);
 
     expect(
-      window.localStorage.getItem(
-        stampedInterviewKey("epic-1", "chatA", "block"),
-      ),
-    ).not.toBeNull();
-    expect(
-      window.localStorage.getItem(
-        stampedInterviewKey("epic-1", "chatB", "block"),
-      ),
-    ).not.toBeNull();
-    expect(
       JSON.parse(
         window.localStorage.getItem(
           stampedInterviewKey("epic-1", "chatA", "block"),

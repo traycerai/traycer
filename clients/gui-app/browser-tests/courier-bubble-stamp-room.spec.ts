@@ -1,6 +1,9 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import {
+  expectFixtureMessageButtonsPosition,
+  fixture,
+} from "./support/fixtures.ts";
 
 // The room a person's bubble keeps for its time is the same before and after
 // the app's typeface arrives, and the same when the minute changes. Both are
@@ -153,10 +156,14 @@ async function holdFont(page: Page): Promise<{
 /** Opens the fixture without waiting for the font, which is held. */
 async function openHeld(page: Page, query: string): Promise<void> {
   // Not waiting for `load`: the held font keeps the page from finishing it.
-  await page.goto(`${fixture("courier-bubble-time")}${query}`, {
-    waitUntil: "commit",
-  });
+  await page.goto(
+    `${fixture("courier-bubble-time")}${query}&messageButtons=beside`,
+    {
+      waitUntil: "commit",
+    },
+  );
   await page.waitForFunction(() => window.__bubbleTime?.ready === true);
+  await expectFixtureMessageButtonsPosition(page, "beside");
   await page.evaluate(() => {
     document.documentElement.classList.add("dark");
   });
@@ -196,7 +203,6 @@ async function sizeOf(target: Locator): Promise<Size> {
   });
 }
 
-/** Measured in the page. */
 function measureOwnLine(node: Element): OwnLine {
   const stamp = node.querySelector<HTMLElement>("[data-courier-bubble-stamp]");
   const time = stamp?.querySelector("time") ?? null;
@@ -225,17 +231,67 @@ function measureOwnLine(node: Element): OwnLine {
   };
 }
 
+function measureInlineStamp(node: Element) {
+  const bubble = node.getBoundingClientRect();
+  const body = node.querySelector<HTMLElement>("[data-courier-stamp-text]");
+  const stamp = node.querySelector<HTMLElement>("[data-courier-bubble-stamp]");
+  const time = stamp?.querySelector("time") ?? null;
+  if (body === null || stamp === null || time === null) {
+    throw new Error("the bubble has no text and time");
+  }
+  const timeBox = time.getBoundingClientRect();
+  const whiteSpace = time.style.whiteSpace;
+  time.style.whiteSpace = "nowrap";
+  const timeSingleLineWidth = time.getBoundingClientRect().width;
+  time.style.whiteSpace = whiteSpace;
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  const textRects: DOMRect[] = [];
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (node.parentElement?.closest("time, button") !== null) continue;
+    const text = document.createRange();
+    text.selectNodeContents(node);
+    textRects.push(...text.getClientRects());
+  }
+  const bodyBox = body.getBoundingClientRect();
+  const border = parseFloat(getComputedStyle(node).borderRightWidth);
+  return {
+    bubbleWidth: bubble.width,
+    timeSingleLineWidth,
+    timeVisible: timeBox.width > 0 && timeBox.height > 0,
+    timeInsideBubble:
+      timeBox.left >= bubble.left &&
+      timeBox.right <= bubble.right - border + 0.5,
+    overlapsText: textRects.some((box) => {
+      const left = Math.max(box.left, bodyBox.left);
+      const right = Math.min(box.right, bodyBox.right);
+      const top = Math.max(box.top, bodyBox.top);
+      const bottom = Math.min(box.bottom, bodyBox.bottom);
+      return (
+        left < timeBox.right &&
+        right > timeBox.left &&
+        top < timeBox.bottom &&
+        bottom > timeBox.top
+      );
+    }),
+    stampInline:
+      stamp.querySelector(
+        "[data-courier-stamp-frame][data-courier-stamp-inline]",
+      ) !== null,
+  };
+}
+
 test("a message that fits exactly after the font loads loses Show more", async ({
   page,
 }) => {
   const font = await holdFont(page);
   await page.goto(
-    `${fixture("courier-bubble-line-room")}?scene=widths&width=670`,
+    `${fixture("courier-bubble-line-room")}?scene=widths&width=670&messageButtons=beside`,
     { waitUntil: "commit" },
   );
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
+  await expectFixtureMessageButtonsPosition(page, "beside");
   await page.addStyleTag({
     content:
       '[data-courier-stamp-text] { font-family: "Figtree Variable", monospace; }',
@@ -243,6 +299,9 @@ test("a message that fits exactly after the font loads loses Show more", async (
   const bubble = page
     .locator("[data-user-message-display]")
     .filter({ hasText: "btw its better" });
+  await expect(
+    bubble.getByRole("button", { name: "Message actions" }),
+  ).toBeAttached();
   const toggle = bubble.getByRole("button", { name: "Show more" });
   await expect(toggle).toBeVisible();
   const body = bubble.locator("[data-courier-stamp-text]");
@@ -250,6 +309,43 @@ test("a message that fits exactly after the font loads loses Show more", async (
   await arrive(page, font);
   expect(await body.evaluate((node) => node.scrollHeight)).toBe(height);
   await expect(toggle).toHaveCount(0);
+});
+
+test("a narrow bubble keeps Yesterday at 10:02 AM inside its edge beside short and clamped text", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 185, height: 844 });
+  await openLoaded(page, "?text=OK");
+  const bubble = personBubble(page);
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  yesterday.setHours(10, 2, 0, 0);
+  await page.evaluate(
+    (at) => window.__bubbleTime?.setLastAt(at),
+    yesterday.getTime(),
+  );
+  await expect(bubble.locator("time")).toHaveText("Yesterday at 10:02 AM");
+
+  const shortText = await bubble.evaluate(measureInlineStamp);
+  expect(shortText.timeSingleLineWidth).toBeGreaterThan(shortText.bubbleWidth);
+  expect(shortText.timeVisible).toBe(true);
+  expect(shortText.timeInsideBubble).toBe(true);
+  expect(shortText.overlapsText).toBe(false);
+
+  await page.evaluate(() =>
+    window.__bubbleTime?.setLastText(
+      "A narrow message that has enough words to wrap across many lines and show more before the timestamp.",
+    ),
+  );
+  await expect(bubble.getByRole("button", { name: "Show more" })).toBeVisible();
+  await expect(bubble.locator("time")).toHaveText("Yesterday at 10:02 AM");
+  const clampedText = await bubble.evaluate(measureInlineStamp);
+  expect(clampedText.timeSingleLineWidth).toBeGreaterThan(
+    clampedText.bubbleWidth,
+  );
+  expect(clampedText.timeVisible).toBe(true);
+  expect(clampedText.timeInsideBubble).toBe(true);
+  expect(clampedText.overlapsText).toBe(false);
 });
 
 for (const { name, use } of VIEWPORTS) {

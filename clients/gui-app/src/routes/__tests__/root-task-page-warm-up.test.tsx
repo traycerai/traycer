@@ -63,7 +63,6 @@ vi.mock("@/components/diff-worker-pool-provider", () => ({
     props.children,
 }));
 
-// Every warmed module, each recording that it ran.
 vi.mock("@/providers/draft-surface-provider", () => ({
   DraftSurfaceProvider: () => null,
 }));

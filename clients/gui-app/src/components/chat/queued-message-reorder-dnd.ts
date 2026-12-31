@@ -101,6 +101,8 @@ interface UseQueuedMessageReorderDndOptions {
 interface UseQueuedMessageReorderDndReturn {
   readonly orderKey: string;
   readonly sortableItemIds: ReadonlyArray<string>;
+  /** Whether a row is in hand. */
+  readonly dragging: boolean;
   readonly dropPreview: QueuedMessageDropPreview | null;
   readonly collisionDetection: CollisionDetection;
   readonly handleDragStart: (event: DragStartEvent) => void;
@@ -120,19 +122,9 @@ interface UseQueuedMessageRowSortableOptions {
 interface UseQueuedMessageRowSortableReturn {
   readonly setNodeRef: (element: HTMLElement | null) => void;
   readonly setActivatorNodeRef: (element: HTMLElement | null) => void;
-  // No `attributes` here, deliberately. dnd-kit's `useSortable` returns them and
-  // this hook used to pass them through, but they advertise a keyboard drag
-  // (`role="button"`, `tabIndex={0}`, `aria-roledescription="sortable"`, an
-  // `aria-describedby` naming the space bar) that this surface does not
-  // implement: `useSensors` registers `PointerSensor` only, a keyboard drag
-  // carries no `pointerCoordinates`, `resolveDropPreviewFromEvent` therefore
-  // resolves no preview, and `handleDragEnd` reorders only when a preview
-  // exists. AX7 took the spread off the handle; withholding the value is the
-  // other half, so re-introducing the defect has to start by re-adding a field
-  // rather than by spreading one that is already in reach.
-  //
-  // If a keyboard reorder path is ever built (an index-based preview replacing
-  // the pointer-midline math), add this back WITH that path, not before it.
+  // Omit useSortable's keyboard drag attributes. Only PointerSensor is
+  // registered, and reordering needs a drop preview computed from pointer
+  // coordinates that keyboard drags lack.
   readonly listeners: DraggableSyntheticListeners;
   readonly style: CSSProperties;
   readonly isDragSource: boolean;
@@ -338,6 +330,7 @@ export function useQueuedMessageReorderDnd(
   return {
     orderKey,
     sortableItemIds: orderedQueueItemIds,
+    dragging: activeDrag !== null,
     dropPreview:
       activeDrag !== null && activeDrag.orderKey !== orderKey
         ? null

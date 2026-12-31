@@ -98,7 +98,6 @@ async function bundleSession(outfile: string): Promise<void> {
   });
 }
 
-/** Runs the app to completion and returns the one result line it prints. */
 async function runApp(workDir: string): Promise<Report> {
   const bundlePath = path.join(workDir, "session-bundle.cjs");
   await bundleSession(bundlePath);

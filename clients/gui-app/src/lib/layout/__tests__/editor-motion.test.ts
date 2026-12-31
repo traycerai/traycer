@@ -15,7 +15,7 @@ import type { LayoutDockMode } from "@/stores/layout/layout-editor-store";
 import type { BrowserViewTileKey } from "@traycer-clients/shared/platform/browser-view";
 
 /**
- * The L-30 guards and what carries the editor in and out (5.2).
+ * Guards for entering and leaving the layout editor.
  *
  * jsdom implements neither `startViewTransition` nor `getAnimations`, which is
  * the production fallback's own condition, so both are installed explicitly

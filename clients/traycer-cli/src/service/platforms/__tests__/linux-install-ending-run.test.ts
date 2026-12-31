@@ -1,6 +1,12 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { dirname, sep } from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const testHome = await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  return usePrivateHome();
+});
 
 /** Time passes only where the controller sleeps. */
 const time = vi.hoisted(() => ({
@@ -48,7 +54,6 @@ const describePosix = describe.skipIf(process.platform === "win32");
 function runningUnit() {
   const unit = { active: true, invocationId: "old-run" };
   let runsStarted = 0;
-  /** The `systemctl` verbs that change the unit, in order. */
   const changes: string[] = [];
   const controller = createLinuxController(async (command, args) => {
     const verb = args[1] ?? "";
@@ -118,16 +123,23 @@ async function publishHost(processStartIdentity: string): Promise<void> {
 
 describePosix("installing over a run of the unit that may be ending", () => {
   beforeEach(() => {
+    const directory = hostHomeDir("dev");
+    const manifest = serviceManifestPath(LABEL);
+    if (
+      !directory.startsWith(testHome + sep) ||
+      !manifest.startsWith(testHome + sep)
+    ) {
+      throw new Error("Service paths are outside the test home");
+    }
     time.nowMs = 0;
     time.events.length = 0;
     cooperativeShutdown.mockReset();
     vi.spyOn(performance, "now").mockImplementation(() => time.nowMs);
-  });
-
-  afterEach(async () => {
-    vi.restoreAllMocks();
-    await rm(hostHomeDir("dev"), { recursive: true, force: true });
-    await rm(serviceManifestPath(LABEL), { force: true });
+    return async () => {
+      vi.restoreAllMocks();
+      await rm(directory, { recursive: true, force: true });
+      await rm(manifest, { force: true });
+    };
   });
 
   it.each([

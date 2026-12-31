@@ -9,6 +9,7 @@ import {
   landingTarget,
   workspaceSnapshotOrNull,
   portableComposerFromLocal,
+  runSettingsFromDraftEcho,
 } from "./draft-write-codec";
 
 type AuthoredLanding = Pick<
@@ -18,20 +19,38 @@ type AuthoredLanding = Pick<
 
 // A later revision or timestamp alone may still describe exactly what was
 // submitted. Compare all authored fields, excluding caret and tab state.
-export function landingAuthoredDigest({
-  target,
-  workspace,
-  portable,
-}: AuthoredLanding): string {
+type LegacyLanding = Partial<Omit<AuthoredLanding, "portable">> & {
+  portable: Partial<AuthoredLanding["portable"]>;
+};
+function authoredFields({ target, workspace, portable }: LegacyLanding) {
   const { content, runSettings, composerMode, blobHashes } = portable;
-  return canonicalJsonSha256({
+  return {
     target,
-    workspace: workspace ?? emptyLandingDraftWorkspaceSnapshot(),
+    workspace,
     content,
     runSettings,
     composerMode,
     blobHashes,
+  };
+}
+
+export function completeLandingContent(row: LegacyLanding) {
+  return Object.values(authoredFields(row)).every(
+    (field) => field !== undefined,
+  );
+}
+
+export function landingAuthoredDigest(row: AuthoredLanding): string {
+  const fields = authoredFields(row);
+  return canonicalJsonSha256({
+    ...fields,
+    workspace: fields.workspace ?? emptyLandingDraftWorkspaceSnapshot(),
   });
+}
+
+export function landingWriteSettings(row: LandingDraftTab) {
+  const settings = row.mirrorBase?.portableSettings;
+  return settings ? runSettingsFromDraftEcho(settings, null) : row.settings;
 }
 
 export function localLandingAuthoredDigest(row: LandingDraftTab): string {
@@ -40,7 +59,7 @@ export function localLandingAuthoredDigest(row: LandingDraftTab): string {
     workspace: workspaceSnapshotOrNull(landingDocumentWorkspace(row)),
     portable: portableComposerFromLocal({
       content: row.content,
-      runSettings: row.settings,
+      runSettings: landingWriteSettings(row),
       selection: null,
       closed: row.closed,
     }),

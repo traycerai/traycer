@@ -8,10 +8,8 @@ import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { useOutsideConversation } from "@/components/courier/outside-conversation-context";
 import type { AssistantMarkdownImageContext } from "@/stores/composer/chat-store";
 import { AgentReferenceMarkdown } from "./agent-reference-markdown";
-import {
-  AssistantMarkdownImageNode,
-  AssistantMarkdownImageProvider,
-} from "./assistant-markdown-image";
+import { ASSISTANT_IMAGE_COMPONENTS } from "./assistant-image-components";
+import { AssistantMarkdownImageProvider } from "./assistant-markdown-image";
 import {
   NextStepsActionGroup,
   type NextStepActionHandler,
@@ -24,13 +22,6 @@ interface TextSegmentProps {
   nextStepActions: NextStepActionHandler | null;
   imageContext?: AssistantMarkdownImageContext;
 }
-
-const ASSISTANT_IMAGE_COMPONENTS: Record<
-  string,
-  ComponentType<Record<string, unknown>>
-> = {
-  img: AssistantMarkdownImageNode as ComponentType<Record<string, unknown>>,
-};
 
 function nextStepOptionLockKey(blockId: string, optionId: string): string {
   return `${blockId}:${optionId}`;
@@ -115,11 +106,8 @@ function TextSegmentPart(props: TextSegmentPartProps) {
       .map((option) => option.id),
   );
 
-  // Own the gap above next-steps. Body markdown and next-steps prose are
-  // separate `.md-prose` trees, and the Tailmark first/last margin zeroing in
-  // `index.css` collapses the trailing margin of the body (often a `---` rule)
-  // plus the leading margin of this prose - without this wrapper they stick.
-  // `first:mt-0` keeps a message that is only next-steps flush at the top.
+  // Tailmark zeroes outer margins in each Markdown tree. Supply the gap
+  // between body and next steps, keeping standalone next steps flush.
   return (
     <div className="mt-4 first:mt-0">
       {part.prose.length === 0 ? null : (

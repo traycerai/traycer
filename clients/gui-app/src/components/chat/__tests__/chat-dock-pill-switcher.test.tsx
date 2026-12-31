@@ -38,7 +38,7 @@ import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 
 /**
- * L-142: the compact pills are a ONE-AT-A-TIME switcher.
+ * Only one compact pill can be open at a time.
  *
  * Everything here is driven through the real wiring rather than a prop: the
  * open section comes from `chat-dock-open-store` (which is where the tile
@@ -201,6 +201,7 @@ function DockHarnessWithBackground(props: {
             queue={EMPTY_QUEUE}
             folded={new Set(PILL_SECTIONS)}
             dockOrder={DOCK_ORDER}
+            queueRegion={{ hotspotRef: null, editing: false, folded: false }}
             hotspots={{
               filesChanged: hotspot(true),
               activeAgents: hotspot(true),
@@ -275,8 +276,7 @@ afterEach(() => {
  *
  * `m.*` components render as plain elements until a `LazyMotion` supplies the
  * features, which is why every other test in this file sees an instant
- * remove: that is the honest default for a suite about wiring. The three
- * below are about the motion itself, so they pay for it.
+ * remove. Load motion for tests that exercise transitions.
  */
 function renderAnimatedDock(chatId: string) {
   return render(
@@ -289,10 +289,8 @@ function renderAnimatedDock(chatId: string) {
 /**
  * The one panel body a reader would see as THE panel.
  *
- * A crossfade ghost answers to `chat-dock-attached-panel-leaving`, so this is
- * a plain query rather than a filter - which is the point of the rename: the
- * older call sites in this file and in three other suites ask for the bare id
- * and must never be handed two matches.
+ * Leaving panels use `chat-dock-attached-panel-leaving` so queries for the
+ * live panel can never match both.
  */
 function livePanelSections(): ReadonlyArray<string | null> {
   return [
@@ -344,11 +342,11 @@ function stubPanelScrolling(): void {
  */
 class ControllablePanelResizeObserver implements ResizeObserver {
   private static observers: ControllablePanelResizeObserver[] = [];
-  private readonly callback: ResizeObserverCallback;
-  private target: Element | null = null;
+  readonly #callback: ResizeObserverCallback;
+  #target: Element | null = null;
 
   constructor(callback: ResizeObserverCallback) {
-    this.callback = callback;
+    this.#callback = callback;
     ControllablePanelResizeObserver.observers.push(this);
   }
 
@@ -365,21 +363,21 @@ class ControllablePanelResizeObserver implements ResizeObserver {
   static remeasure(): void {
     act(() => {
       for (const observer of ControllablePanelResizeObserver.observers) {
-        if (observer.target !== null) observer.callback([], observer);
+        if (observer.#target !== null) observer.#callback([], observer);
       }
     });
   }
 
   observe(target: Element): void {
-    this.target = target;
+    this.#target = target;
   }
 
   unobserve(): void {
-    this.target = null;
+    this.#target = null;
   }
 
   disconnect(): void {
-    this.target = null;
+    this.#target = null;
   }
 }
 
@@ -450,7 +448,6 @@ describe("compact pills are a one-at-a-time switcher", () => {
     expect(attachedSections()).toEqual(["filesChanged"]);
 
     clickPill("background");
-    // One panel, and it is the other section's - a switch, never a stack.
     expect(attachedSections()).toEqual(["background"]);
     expect(
       screen.queryByRole("button", {
@@ -486,13 +483,11 @@ describe("compact pills are a one-at-a-time switcher", () => {
     expect(slot.getAttribute("id")).toBe("dock-panel-1");
     expect(slot.getAttribute("role")).toBe("region");
     expect(slot.getAttribute("aria-label")).toBe("Files changed");
-    // The handle names the same section it resizes.
     expect(
       screen
         .getByTestId("chat-dock-attached-panel-resize")
         .getAttribute("aria-label"),
     ).toBe("Resize the Files changed panel");
-    // The pill that is NOT open points at nothing.
     expect(
       screen
         .getByTestId("chat-dock-chip-background")
@@ -585,21 +580,14 @@ describe("compact pills are a one-at-a-time switcher", () => {
     expect(attachedSections()).toEqual(["filesChanged"]);
 
     cleanup();
-    // Another conversation is another answer - and nothing auto-opens there.
     render(<DockHarness chatId={OTHER_CHAT_ID} />);
     expect(attachedSections()).toEqual([]);
   });
 });
 
 /**
- * L-152 and L-165: the panel grows out of the pill row on attach, collapses on
- * close, and crossfades its CONTENT while its height eases when a pill is
- * swapped - and nothing else about it eases.
- *
- * jsdom lays nothing out, so nothing here asserts a pixel. What it can decide,
- * and what the defects were made of, is WHICH elements are in the document
- * while a swap is playing, which of them the gate lets play at all, and which
- * height changes the slot chose to ease.
+ * jsdom has no layout. Check which panels remain mounted during a crossfade,
+ * when motion is enabled and which height changes ease.
  */
 describe("the attached panel's motion", () => {
   it("keeps the outgoing panel on screen, inert, while the incoming one is drawn", () => {
@@ -645,16 +633,13 @@ describe("the attached panel's motion", () => {
     // frame before it fades - a third state, mid-collapse.
     expect(leavingPanelSections()).toEqual(["filesChanged"]);
     expect(screen.queryByTestId("accumulated-changes-panel")).toBeNull();
-    // Its actions go at once, though: they are PORTALLED into the pill row,
-    // outside the ghost, where `inert` cannot reach them - so a frozen copy
-    // would leave a live "Undo all" beside a pill the user has just closed.
+    // Actions are portalled outside the inert panel. Remove them immediately
+    // so Undo all cannot remain active after close.
     expect(screen.queryByTestId("accumulated-undo-all")).toBeNull();
   });
 
-  // L-165, the whole of it: only attach, switch and close ease. A row arriving
-  // mid-turn, an Arrow keypress on the handle and a pane resize all move the
-  // same height through the same observer, and a 220ms tween restarted twelve
-  // times in a turn is the frequency band L-148 already ruled out.
+  // Ease only attach, switch and close. Content, keyboard and pane resizes use
+  // the same observer and would repeatedly restart the 220 ms tween.
   it("eases the height it opens to, and lands every later measurement instantly", () => {
     ControllablePanelResizeObserver.install();
     stubPanelScrolling();
@@ -668,14 +653,11 @@ describe("the attached panel's motion", () => {
     ControllablePanelResizeObserver.remeasure();
     expect(slotMotion().height).toBe("ease");
 
-    // A second measurement for the SAME section: content arriving.
     boxHeight = 168;
     ControllablePanelResizeObserver.remeasure();
     expect(slotMotion().height).toBe("instant");
 
-    // The keyboard step moves the cap, which moves the height, through the
-    // same observer - and `motion-opportunities.md` rejected easing it by
-    // name.
+    // Keyboard changes to the cap reach the same observer.
     fireEvent.keyDown(screen.getByTestId("chat-dock-attached-panel-resize"), {
       key: "ArrowUp",
     });
@@ -719,7 +701,6 @@ describe("the attached panel's motion", () => {
     view.rerender(<PaneVisibleDock visible={false} />);
     // Same node, not a look-alike: the panel was never unmounted.
     expect(screen.getByTestId("chat-dock-attached-panel-slot")).toBe(opened);
-    // Only the value moved.
     expect(slotMotion().exit).toBe("instant");
 
     view.rerender(<PaneVisibleDock visible />);
@@ -771,7 +752,6 @@ describe("the attached panel's motion contract", () => {
     for (const curve of curves) {
       expect(curve).toBe(spring);
     }
-    // The swap's blur that bridges two legible lists.
     expect(source).toContain('filter: "blur(2px)"');
     expect(source).toContain('filter: "blur(0px)"');
   });
@@ -782,8 +762,7 @@ describe("the attached panel's motion contract", () => {
     // is the whole set of properties the panel can animate, and a `scale` or
     // an `x` added to any of them lands here. `height` is the one
     // non-compositor property and it is confined to the slot; anything
-    // reaching for a transform would be moving the composer, which is the
-    // thing L-152 forbids.
+    // reaching for a transform would move the composer.
     const variants = [
       ...source.matchAll(
         /^const PANEL_[A-Z_]+ = \{([\s\S]*?)\}\s*(?:as const|satisfies)/gm,

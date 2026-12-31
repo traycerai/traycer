@@ -3,41 +3,37 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-/**
- * Every `.ts`/`.tsx` file under `src/`, eagerly loaded as raw text so the
- * contracts below can grep production source without rendering it.
- */
-const allSources = import.meta.glob<string>("../../../**/*.{ts,tsx}", {
-  query: "?raw",
-  import: "default",
-  eager: true,
-});
+const sourcePaths = Object.keys(import.meta.glob("../../../**/*.{ts,tsx}"));
+const testDir = dirname(fileURLToPath(import.meta.url));
 
-function productionSourceEntries(): readonly (readonly [string, string])[] {
+function productionSourcePaths(): readonly string[] {
   // Vite emits glob keys RELATIVE to this file ("../../ui/sidebar.tsx"), so
   // resolve each against this file's directory before matching: every suffix
   // and allowlist below is written against the src-rooted path, and a
   // relative key would silently match none of them (which reads as "no
   // violations" for a grep contract - the failure mode is invisible).
-  const testDir = dirname(fileURLToPath(import.meta.url));
-  return Object.entries(allSources)
-    .map(([filePath, source]) => [join(testDir, filePath), source] as const)
+  return sourcePaths
+    .map((filePath) => join(testDir, filePath))
     .filter(
-      ([filePath]) =>
+      (filePath) =>
         !filePath.includes("/__tests__/") &&
         !/\.test\.(ts|tsx)$/.test(filePath) &&
         !filePath.endsWith("routeTree.gen.ts"),
     );
 }
 
+function readSource(filePath: string): string {
+  return readFileSync(filePath, "utf8");
+}
+
 function findSource(suffix: string): string {
-  const entry = productionSourceEntries().find(([filePath]) =>
+  const filePath = productionSourcePaths().find((filePath) =>
     filePath.endsWith(suffix),
   );
-  if (entry === undefined) {
+  if (filePath === undefined) {
     throw new Error(`missing production source ending in "${suffix}"`);
   }
-  return entry[1];
+  return readSource(filePath);
 }
 
 /**
@@ -164,11 +160,9 @@ describe("safe-area token contract", () => {
   // stripped first so prose naming the thing a surface must not write - this
   // file's own failure message included - stays writable.
   it("keeps env(safe-area-inset-*) out of every source file", () => {
-    const offenders = productionSourceEntries()
-      .filter(([, source]) =>
-        stripComments(source).includes("env(safe-area-inset"),
-      )
-      .map(([filePath]) => filePath);
+    const offenders = productionSourcePaths().filter((filePath) =>
+      stripComments(readSource(filePath)).includes("env(safe-area-inset"),
+    );
 
     expect(
       offenders,
@@ -185,21 +179,20 @@ describe("safe-area token contract", () => {
     // exclude both "max-h-[85dvh]" (bracketed, arbitrary value) and
     // "h-safe-dvh" (a longer hyphenated token that happens to end the same
     // way) from tripping the bare-utility check.
-    const offenders = productionSourceEntries()
-      .filter(([filePath]) => filePath.endsWith(".tsx"))
+    const offenders = productionSourcePaths()
+      .filter((filePath) => filePath.endsWith(".tsx"))
       .filter(
-        ([filePath]) =>
+        (filePath) =>
           !RAW_VIEWPORT_HEIGHT_ALLOWLIST.some((allowed) =>
             filePath.endsWith(allowed),
           ),
       )
-      .filter(([, source]) => {
-        const code = stripComments(source);
+      .filter((filePath) => {
+        const code = stripComments(readSource(filePath));
         return RAW_VIEWPORT_HEIGHT_TOKENS.some((token) =>
           new RegExp(`(?<![\\w-])${token}(?![\\w-])`).test(code),
         );
-      })
-      .map(([filePath]) => filePath);
+      });
 
     expect(
       offenders,
@@ -209,15 +202,14 @@ describe("safe-area token contract", () => {
   });
 
   it("keeps w-screen out of every .tsx file, so nothing spans under the landscape sensor housing", () => {
-    const offenders = productionSourceEntries()
-      .filter(([filePath]) => filePath.endsWith(".tsx"))
-      .filter(([, source]) => {
-        const code = stripComments(source);
+    const offenders = productionSourcePaths()
+      .filter((filePath) => filePath.endsWith(".tsx"))
+      .filter((filePath) => {
+        const code = stripComments(readSource(filePath));
         return RAW_VIEWPORT_WIDTH_TOKENS.some((token) =>
           new RegExp(`(?<![\\w-])${token}(?![\\w-])`).test(code),
         );
-      })
-      .map(([filePath]) => filePath);
+      });
 
     expect(
       offenders,
@@ -227,9 +219,9 @@ describe("safe-area token contract", () => {
   });
 
   it("keeps fixed surfaces off the viewport centre lines, which run through the reserved strips", () => {
-    const offenders = productionSourceEntries()
-      .filter(([, source]) => centresFixedOnTheViewport(source))
-      .map(([filePath]) => filePath);
+    const offenders = productionSourcePaths().filter((filePath) =>
+      centresFixedOnTheViewport(readSource(filePath)),
+    );
 
     expect(
       offenders,
@@ -259,20 +251,21 @@ describe("safe-area token contract", () => {
   });
 
   it("keeps avoidCollisions={false} to the allowlisted surfaces", () => {
-    const offenders = productionSourceEntries()
-      .filter(([filePath]) => filePath.endsWith(".tsx"))
+    const offenders = productionSourcePaths()
+      .filter((filePath) => filePath.endsWith(".tsx"))
       .filter(
-        ([filePath]) =>
+        (filePath) =>
           !AVOID_COLLISIONS_ALLOWLIST.some((allowed) =>
             filePath.endsWith(allowed),
           ),
       )
       // Comments stripped first, so this file's own prose and a call site's
       // note about why it does NOT switch collisions off stay writable.
-      .filter(([, source]) =>
-        /avoidCollisions=\{\s*false\s*\}/.test(stripComments(source)),
-      )
-      .map(([filePath]) => filePath);
+      .filter((filePath) =>
+        /avoidCollisions=\{\s*false\s*\}/.test(
+          stripComments(readSource(filePath)),
+        ),
+      );
 
     expect(
       offenders,
@@ -356,13 +349,9 @@ describe("safe-area token layer (index.css)", () => {
   it("takes the keyboard off every token that bounds the region an overlay may occupy", () => {
     // The soft keyboard shortens that region from below exactly as the status
     // bar shortens it from above, so a token which MEASURES the region or
-    // CENTRES on it has to account for both. `center-y` is the one that did
-    // not: the window-filling surfaces tracked the keyboard correctly while
-    // every centred dialog stayed centred on the whole screen, which on a
-    // phone left the bottom of it - composer, submit button - behind the
-    // keyboard. It divides because moving a midpoint is half of what you did
-    // to the edge; subtracting the whole height would overshoot into the
-    // status bar.
+    // CENTRES on it has to account for both. Subtract half the keyboard height
+    // from the midpoint because it moves half as far as the bottom edge.
+    // Subtracting the whole height would overshoot into the status bar.
     expect(declarationOf("--spacing-safe-dvh")).toContain(
       "- var(--keyboard-inset)",
     );
@@ -413,11 +402,9 @@ describe("the one sanctioned full-bleed surface", () => {
   });
 
   it("keeps the exception singular - a second full-bleed surface is a hole in the guarantee, not a second exception", () => {
-    const marked = productionSourceEntries()
-      .filter(([, source]) =>
-        stripComments(source).includes("data-full-bleed-surface"),
-      )
-      .map(([filePath]) => filePath);
+    const marked = productionSourcePaths().filter((filePath) =>
+      stripComments(readSource(filePath)).includes("data-full-bleed-surface"),
+    );
 
     expect(marked).toHaveLength(1);
     expect(marked[0]).toContain("routes/root-route-components.tsx");

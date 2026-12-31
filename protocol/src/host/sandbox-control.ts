@@ -233,6 +233,9 @@ export interface SandboxSummary {
   /** Epoch milliseconds. */
   readonly createdAt: number;
   readonly lastTransitionAt: number;
+  readonly diskWritesUncertain?: boolean;
+  /** Only a member who may dismiss the visible warning gets its Stop ID. */
+  readonly diskWarningStopId?: string;
   readonly lastActivityAt: number | null;
   readonly destroyedAt: number | null;
   /**
@@ -597,6 +600,8 @@ export const sandboxSummarySchema: z.ZodType<SandboxSummary> = lazySchema(() =>
     createdByAgentId: z.string().nullable(),
     createdAt: z.number(),
     lastTransitionAt: z.number(),
+    diskWritesUncertain: z.boolean().optional(),
+    diskWarningStopId: z.string().min(1).optional(),
     lastActivityAt: z.number().nullable(),
     destroyedAt: z.number().nullable(),
     // Read as `null` when absent: a server from before these three fields
@@ -1123,6 +1128,8 @@ export interface SandboxCreateRequest {
  * `200 { sandbox }`, or `sandbox_not_found`.
  */
 export interface SandboxPatchRequest {
+  /** Sent alone with null settings. Only 204 confirms dismissal. */
+  readonly hideDiskWarningForStopId?: string;
   /** 1 to 191 characters, or `null` to keep the name. */
   readonly displayName: string | null;
   /** Two minutes or more, or `null` to keep the idle period. */
@@ -1137,6 +1144,7 @@ export interface SandboxPatchRequest {
 export const sandboxPatchRequestSchema: z.ZodType<SandboxPatchRequest> =
   lazySchema(() =>
     z.object({
+      hideDiskWarningForStopId: z.string().min(1).max(191).optional(),
       displayName: z.string().min(1).max(191).nullable(),
       idleMinutes: z.number().int().min(2).nullable(),
       destroyAfterRestingMinutes: z.number().int().nonnegative().nullable(),
@@ -1342,7 +1350,7 @@ export const SANDBOX_REFUSAL_CODE_ENVIRONMENT_UNAVAILABLE =
 export const SANDBOX_REFUSAL_CODE_RENAME_UNAVAILABLE = "rename_unavailable";
 /**
  * A kept team sandbox (a create or a Keep) whose environment already has its
- * bot host: a kept sandbox or a team machine (Tracy Bots T141).
+ * bot host: a kept sandbox or a team machine.
  */
 export const SANDBOX_REFUSAL_CODE_TEAM_HOST_EXISTS = "team_host_exists";
 

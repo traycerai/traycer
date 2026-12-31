@@ -1,3 +1,4 @@
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { numberedMessage } from "@/lib/comm-graph/__tests__/numbered-message-fixture";
 import { readDesktopHorizontalWheelOwnership } from "@/components/layout/shell/desktop-history-gesture-ownership";
 const useHostNotificationIndicatorsMock = vi.hoisted(() =>
@@ -51,19 +52,8 @@ vi.mock("@/lib/host", () => ({
   useHostBinding: () => null,
 }));
 
-// The epic session and the comm-graph fan-in both build durable transports.
-// This stub used to THROW on the reasoning that neither would reach it. Half of
-// that reasoning is gone: the session's stream-factory override was deleted, so
-// `EpicSessionProvider` now opens a transport unconditionally and the throw
-// failed every test here.
-//
-// The comm-graph half still holds, and by construction rather than by this
-// stub: `use-comm-graph-snapshot.ts` builds its cloud opener as
-// `cloudOpenerOverride ?? createCommGraphCloudSubscriptionOpener(openTransport)`,
-// and `??` short-circuits - with `setPagedGraphOpenerForTests`
-// installed the wrapped opener is never even constructed, let alone invoked.
-// What the throw added on top of that was redundancy, and it is what is lost
-// here; the primary guarantee is the override, which this file still installs.
+// EpicSessionProvider needs a transport, while setPagedGraphOpenerForTests
+// bypasses the graph's default cloud opener.
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
     await import("@/lib/host/test-support/fake-durable-stream-transport");
@@ -167,7 +157,6 @@ import {
   readCommGraphTimelineEpicState,
   useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
-import type { CommGraphOfficeCanvasProps } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
 import type {
@@ -182,10 +171,7 @@ import {
   parseOfficeBenchSearch,
 } from "@/components/epic-canvas/comm-graph/office/office-bench";
 
-import {
-  OFFICE_VIEWS,
-  type OfficePlanInput,
-} from "@/lib/comm-graph/office/views/office-view";
+import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
 import { OFFICE_VIEW_CHOICES } from "@/lib/comm-graph/office/office-view-vocabulary";
 import {
   EMPTY_GRAPH_RESUME,
@@ -233,10 +219,7 @@ import {
   serializeTileRef,
 } from "@/stores/epics/canvas/tile-schema";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import type {
-  OfficeLayout,
-  OfficeRect,
-} from "@/lib/comm-graph/office/office-types";
+import type { OfficeRect } from "@/lib/comm-graph/office/office-types";
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-graph-data-commit-window";
@@ -246,7 +229,6 @@ import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-
  * it - so a case that spies on `plan` to record what was drawn can still ask
  * what a plan of its own would have come to.
  */
-const BUILDING_PLAN = OFFICE_VIEWS.building.plan;
 
 const EPIC_ID = "epic-comm-graph";
 const CHAT_ID = "chat-1";
@@ -261,17 +243,7 @@ const CONTEXT = { userId: "user-1", username: "U" };
 const harness = createEpicSessionTestHarness(EPIC_ID);
 let queryClient: QueryClient;
 
-/**
- * There is ONE relay per epic now, not one dial per origin host. This stays a
- * `Map` keyed by origin host id - the seam every case below drives - but each
- * entry is a thin adapter matching the OLD per-host handler shape, forwarding
- * to the single live relay and stamping its own key on as `originHostId`. The
- * map is populated for BOTH origin hosts at once, the moment the one relay
- * opens (see `beforeEach`), which is what keeps every existing
- * `Array.from(openedByHost.keys()).sort()).toEqual([HOST_A, HOST_B])`
- * readiness check meaningful unchanged - it now reads "the relay opened",
- * which happens once for both hosts together rather than twice independently.
- */
+// One relay opens both adapters together. Each tags events by originHostId.
 const relayHandlers: { current: CommGraphCloudSubscriptionHandlers | null } = {
   current: null,
 };
@@ -325,13 +297,7 @@ function adapterFor(hostId: string): CommGraphSubscriptionHandlers {
               ...cloudEvents.map((cloudEvent) => cloudEvent.ingestVersion),
             );
       relayHandlers.current?.onSnapshot(cloudEvents, headVersion, null);
-      // The old per-host boundary considered a delivered snapshot immediately
-      // caught up (`initialHistoryCaughtUp` in the local manager derives this
-      // from boundary+cursor alone - no separate signal). The cloud manager
-      // instead needs an explicit "caught up" wire frame, distinct from the
-      // snapshot itself - so this adapter fires it right behind the
-      // snapshot, preserving what every existing call site already means:
-      // "this host handed over its history, in full, in one shot".
+      // Send caught-up after the snapshot to signal a complete history.
       const caughtUpEvent = cloudEvents.find(
         (cloudEvent) => cloudEvent.ingestVersion === headVersion,
       );
@@ -509,35 +475,14 @@ function setOfficeCanvasSize(size: { width: number; height: number }): void {
   fireEvent(window, new Event("resize"));
 }
 
-/**
- * The tile box every case below stubs when it wants the office drawn at a
- * workaday size - and, for the cases that read Auto's answer, the box on which
- * this fixture reaches the Floor.
- *
- * GEOMETRY, WITH THE MARGIN NAMED. This epic's four agents sit on two floors
- * (`host-a` x3, `host-b`), and the box has to fit them at the Floor's
- * `OFFICE_LOD_OFFICE_ZOOM` (`0.7`) with room to spare: a box with one tile of
- * height in hand is spent by the next change to any plan, and then the fifteen
- * cases that read Auto's answer go red together. Whoever grows the Floor should
- * re-measure here.
- *
- * Deliberately not fixed by making the fixture single-host, which would be
- * roomier still (704x400, 1.477x): the fifteen cases that read Auto's answer
- * all gate on BOTH hosts having subscribed, `markHistoryCaughtUp` drives both
- * snapshots, and "does not run while the snapshot is a partial one" has no
- * meaning at all with one host to be partial about.
- */
+// Leave room at zoom 0.7 for three agents on A and one on B. Recheck
+// the margin if the floor plan grows. The readiness checks expect both
+// host entries from the same relay.
 const OFFICE_CANVAS = { width: 1040, height: 1000 };
 
-/**
- * The world box the persisted camera `{x: -10000, y: -20000, zoom: 4}` frames
- * on an `OFFICE_CANVAS` tile - what the four "the runtime kept the persisted
- * framing" cases below assert, and the one thing in them that the canvas box
- * decides. `x`/`y` come from the camera (`10000/4`, `20000/4`); the extent is
- * the box over the zoom, so it is read off `OFFICE_CANVAS` rather than written
- * out, and growing that box moves it instead of reddening four cases whose
- * claim has nothing to do with how big the tile is.
- */
+// Office uses officeCamera. Top-level x/y/zoom belong to Graph.
+// For { x: -10000, y: -20000, zoom: 4 }, negate and divide the offsets
+// by zoom and divide the tile dimensions by zoom to get the world frame.
 const PERSISTED_CAMERA_FRAME = {
   x: 2500,
   y: 5000,
@@ -617,6 +562,7 @@ async function pickView(viewId: OfficeViewChoice): Promise<void> {
     fireEvent.click(screen.getByTestId(`comm-graph-office-view-${viewId}`));
     await Promise.resolve();
   });
+  // A remounted canvas needs fresh intersection and size measurements.
   setIntersecting(true);
   setOfficeCanvasSize(OFFICE_CANVAS);
   await act(async () => {
@@ -800,7 +746,7 @@ afterEach(() => {
  * restoration is a parse-time concern, and a literal would skip exactly the
  * path these cases are about.
  */
-async function renderSeededOffice(view: CommGraphTileViewState): Promise<void> {
+function mountSeededOffice(view: CommGraphTileViewState): void {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   const store = useEpicCanvasStore.getState();
   store.openEpicTabWithId(AUTO_TAB_ID, EPIC_ID, undefined);
@@ -817,6 +763,10 @@ async function renderSeededOffice(view: CommGraphTileViewState): Promise<void> {
       </TestEpicSessionWrapper>
     </QueryClientProvider>,
   );
+}
+
+async function renderSeededOffice(view: CommGraphTileViewState): Promise<void> {
+  mountSeededOffice(view);
   await waitFor(() =>
     expect(Array.from(openedByHost.keys()).sort()).toEqual([HOST_A, HOST_B]),
   );
@@ -839,30 +789,15 @@ function caughtUp(): void {
  */
 function installCanvas(): { readonly step: () => void } {
   const noop = () => undefined;
-  // Typed at the proxy's SOURCE rather than asserted onto afterwards: a
-  // literal carrying three of this interface's hundred-odd members does not
-  // overlap it enough for a single assertion, and widening through `unknown`
-  // is what the type rules forbid. Anything the painter reaches for that is
-  // not answered here is a no-op.
+  // Type the proxy target directly to avoid a cast through unknown.
+  // Unhandled drawing operations are no-ops.
   const blank = {} as CanvasRenderingContext2D;
   const context = new Proxy(blank, {
     get: (_target, key): unknown => {
       if (key === "measureText") {
-        // A CONSTANT, and deliberately so: `set` discards every write, so
-        // nothing here carries state and `save`/`restore` have nothing to
-        // unwind. That is what keeps this double clear of the defect the
-        // canvas suite's two doubles had, where a persisted
-        // `font` / `letterSpacing` made every measurement after the first
-        // sign plate model a browser that does not exist.
-        //
-        // It is immune by CONSTRUCTION, not by design, and the distinction
-        // matters to whoever reads this next: 6 px/char is the untracked
-        // name-tag face and nothing else. It is font-blind, so it is
-        // accidentally right for a tag and under-reports a sign plate by its
-        // tracking and its padding. No case in this file reads a width
-        // today. The first one that asserts a FIT must not use this - give
-        // it a real modelled measure, or it will pass against a face that
-        // was never drawn.
+        // Writes are discarded, so font state never leaks between draws.
+        // Six px per character models untracked tags only. Fit tests need
+        // real metrics including sign tracking and padding.
         return (text: string) => ({ width: text.length * 6 });
       }
       if (key === "createImageData") {
@@ -877,19 +812,8 @@ function installCanvas(): { readonly step: () => void } {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
     () => context,
   );
-  // THE SAME BOX THE CASES ASK FOR, not the historical `1040x700`.
-  //
-  // A probe taken BEFORE a case calls `setOfficeCanvasSize` carries whatever
-  // this default says, and Auto latches its first answer - it does not
-  // re-measure once an outcome is written. At `1040x700` this fixture fits the
-  // Floor at 0.52 against a 0.7 threshold, so such a probe answered Towers and
-  // kept it, which is a real box and so sails past the probe's `width <= 0`
-  // guard. That cost about one CI run in three in `shard 14` and never
-  // reproduced locally, because whether the resize has propagated before the
-  // catch-up opens Auto's gate is an interleaving question.
-  //
-  // Sized off `OFFICE_CANVAS` rather than repeating its numbers, so raising the
-  // box the cases use raises this with it instead of re-opening the gap.
+  // Before setOfficeCanvasSize fires resize, a frame can read this box.
+  // Match the later dimensions so both measurements agree.
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     () => new DOMRect(0, 0, OFFICE_CANVAS.width, OFFICE_CANVAS.height),
   );
@@ -965,14 +889,6 @@ function lastCanvasCamera(spy: SpiedCalls): TileCamera | null {
   return isTileCamera(props.view) ? props.view : null;
 }
 
-/**
- * The `ready` prop most recently handed to a spied-on canvas component - the
- * fact under test, read the same way `lastCanvasCamera` reads `view`:
- * off what the canvas was actually GIVEN, not off a side effect of what it
- * did with it. Typed directly against `CommGraphOfficeCanvasProps` through
- * the spy's own `MockInstance` generic, rather than the untyped-call-args
- * shape `lastCanvasCamera` has to narrow at runtime.
- */
 function statusMapOfSync(
   spy: SpiedCalls,
 ): ReadonlyMap<string, OfficeAgentStatus> {
@@ -988,14 +904,6 @@ function statusMapOfSync(
     throw new Error("expected a status map");
   }
   return map;
-}
-
-function lastCanvasReady(
-  spy: MockInstance<typeof officeCanvasModule.CommGraphOfficeCanvas>,
-): boolean | null {
-  const props: CommGraphOfficeCanvasProps | undefined =
-    spy.mock.calls.at(-1)?.[0];
-  return props === undefined ? null : props.ready;
 }
 
 /**
@@ -1553,10 +1461,6 @@ describe("CommGraphTile", () => {
   // ONE relay serves every origin host now, so a degraded transport status
   // is never independent per host - the manager stamps it onto every origin
   // host's snapshot uniformly (`CommGraphCloudSubscriptionManager.publish`).
-  // This replaces two prior cases, one per status, that each asserted a
-  // status landing on ONLY one origin host's agents while the other host's
-  // agents stayed unaffected ("degrade is per subscription") - that per-host
-  // independence no longer exists to assert.
   it.each(["unsupported", "unreachable"] as const)(
     "stamps a uniform %s status on agents from every origin host via data-host-status, without captioning either node",
     async (status) => {
@@ -1604,7 +1508,7 @@ describe("CommGraphTile", () => {
     // are gone: `resolvedViewId` is `officeView ?? settingsDefaultView`,
     // decided synchronously at render, so the office renders the resolved
     // view the instant the canvas mounts - there is no "measuring..." stage
-    // to gate on, and no feed catch-up to wait for either.
+    // to wait for before the picker knows which view it names.
     it("resolves and draws Floor - the app's default - before the tile is even intersecting or sized", async () => {
       await renderOfficeTile();
       await waitFor(() => {
@@ -1614,44 +1518,15 @@ describe("CommGraphTile", () => {
         ]);
       });
 
-      // No `setIntersecting`, no `setOfficeCanvasSize`, no snapshot delivered
-      // yet - the old Auto gate needed every one of those before it would
-      // even measure. The resolved view is a fact about `officeView` and the
-      // Settings default alone, so the picker already names it.
+      // The picker resolves officeView or the Settings default synchronously,
+      // before intersection, sizing or snapshot delivery.
       expect(
         screen.getByTestId("comm-graph-office-view-picker").textContent,
       ).toBe("Floor");
       expect(storedView()?.officeView).toBeNull();
     });
 
-    it("draws the office before the feed has caught up - readiness never waited on Auto's measurement", async () => {
-      await renderOfficeTile();
-      await waitFor(() => {
-        expect(Array.from(openedByHost.keys()).sort()).toEqual([
-          HOST_A,
-          HOST_B,
-        ]);
-      });
-      setIntersecting(true);
-      setOfficeCanvasSize(OFFICE_CANVAS);
-
-      // No `onSnapshot` for either host - the feed is deliberately left
-      // uncaught-up - yet the canvas is already up and the picker already
-      // resolved, because `ready` is `agents.length > 0 && mode === "office"`
-      // now, independent of `initialHistoryCaughtUp`.
-      await waitFor(() => {
-        expect(screen.getByTestId("comm-graph-office-canvas")).toBeDefined();
-      });
-      expect(
-        screen.getByTestId("comm-graph-office-view-picker").textContent,
-      ).toBe("Floor");
-    });
-
     it("resolves a hostless epic the same way - there is no host-emptiness special case left to prove (Finding 38, superseded)", async () => {
-      // The old `isFeedSettled` short-circuit that treated an empty host set
-      // as pre-settled existed only to unblock Auto's measurement gate on a
-      // fully hostless epic. That gate is gone, so a hostless epic needs no
-      // special case at all: it resolves and draws exactly like any other.
       harness.teardown();
       harness.install(EMPTY_SEED, "owner");
       harness.holdRecordList();
@@ -1694,9 +1569,6 @@ describe("CommGraphTile", () => {
 
   describe("Settings default view", () => {
     it("resets a followed default camera when Settings changes the resolved view", async () => {
-      // The camera under test is the OFFICE's, which now lives in
-      // `officeCamera` and not the top-level x/y/zoom (the graph's now) - the
-      // claim is unchanged, only where it is read from.
       useSettingsStore.getState().setAgentOfficeDefaultView("floor");
       await renderSeededOffice({
         ...DEFAULT_COMM_GRAPH_VIEW,
@@ -1752,10 +1624,6 @@ describe("CommGraphTile", () => {
       // The default moved while this tile was CLOSED - nothing mounted to
       // witness the change, so the only evidence is the record the camera
       // itself carries.
-      //
-      // The camera under test is the office's own, seeded through
-      // `officeCamera` rather than the top-level fields, which are the
-      // graph's now and would sit unread by anything in office mode.
       useSettingsStore.getState().setAgentOfficeDefaultView("building");
       await renderSeededOffice({
         ...DEFAULT_COMM_GRAPH_VIEW,
@@ -1830,10 +1698,6 @@ describe("CommGraphTile", () => {
         useSettingsStore
           .getState()
           .setAgentOfficeDefaultView(kind === "mounted" ? "floor" : "building");
-        // The camera the office runtime actually reads is
-        // `officeCamera`, not the top-level fields (the graph's now) -
-        // seeded there so this is a real test of the runtime this test is
-        // about, not of a field nothing reads in office mode.
         await renderSeededOfficeInLoadedSession({
           ...DEFAULT_COMM_GRAPH_VIEW,
           officeCamera: { x: -10000, y: -20000, zoom: 4 },
@@ -1892,7 +1756,6 @@ describe("CommGraphTile", () => {
     );
 
     it("preserves the actual runtime camera when the stored view and unchanged default agree", async () => {
-      // Seeded through `officeCamera`, same reasoning as the case above.
       const { step } = installCanvas();
       const frames = vi.spyOn(OfficeScene.prototype, "frame");
       const sync = vi.spyOn(OfficeScene.prototype, "sync");
@@ -1933,8 +1796,6 @@ describe("CommGraphTile", () => {
     // always lands one commit after the canvas that needed it.
     it("resets the actual runtime camera for a live default change with no framing record at all", async () => {
       installLegendListTestClock();
-      // Seeded through `officeCamera` - the camera under test is the
-      // office's, and the top-level fields are the graph's now.
       const { step } = installCanvas();
       const frames = vi.spyOn(OfficeScene.prototype, "frame");
       const sync = vi.spyOn(OfficeScene.prototype, "sync");
@@ -2000,8 +1861,6 @@ describe("CommGraphTile", () => {
       step();
       await advanceLegendListTime(180);
       expect(storedView()).toMatchObject({ officeCameraView: "building" });
-      // The persisted-relative-to-neutral claim reads `officeCamera`
-      // now, not the top-level fields.
       expect(storedView()?.officeCamera?.x).not.toBe(-10020);
       expect(storedView()?.officeCamera?.y).not.toBe(-20030);
     });
@@ -2012,7 +1871,6 @@ describe("CommGraphTile", () => {
       // staying null (not stamped to the resolved view) is the tell - a
       // store-side stamp instead of a render-phase witness would have
       // written a fabricated record here even though nothing moved.
-      // Seeded through `officeCamera`, same reasoning as the case above.
       const { step } = installCanvas();
       const frames = vi.spyOn(OfficeScene.prototype, "frame");
       const sync = vi.spyOn(OfficeScene.prototype, "sync");
@@ -2043,9 +1901,6 @@ describe("CommGraphTile", () => {
       // EVERY tile saved before `officeCameraView` existed the instant
       // Settings' default happened to differ from what they were framed
       // for - the worse of the two costs, and the accepted one.
-      //
-      // Seeded through `officeCamera`, same reasoning as every other
-      // case in this describe block.
       const { step } = installCanvas();
       const frames = vi.spyOn(OfficeScene.prototype, "frame");
       const sync = vi.spyOn(OfficeScene.prototype, "sync");
@@ -2082,13 +1937,8 @@ describe("CommGraphTile", () => {
       // reaches a rendered frame. It is only visible one layer up, at the
       // prop boundary itself - so this reads what the canvas was actually
       // GIVEN on its most recent render, not what it drew.
-      // Seeded through `officeCamera` (same reasoning as the rest of
-      // this describe block), and the store-side comparison at the end
-      // reads `officeCamera` too - the canvas's `view` prop is still the
-      // PROJECTION (`officeCamera ?? NEUTRAL_CAMERA`) built for it, so
-      // `handedCamera` is unaffected, but the raw stored view's x/y/zoom are
-      // the graph's now and would never move regardless of what the office
-      // panned to.
+      // Compare the projected prop (officeCamera or neutral) against the
+      // stored officeCamera. A pan here leaves the graph fields unchanged.
       const { step } = installCanvas();
       const office = vi.spyOn(officeCanvasModule, "CommGraphOfficeCanvas");
       useSettingsStore.getState().setAgentOfficeDefaultView("floor");
@@ -2143,26 +1993,8 @@ describe("CommGraphTile", () => {
 
   describe("graph camera untouched by an office default change (fixup 2, R3)", () => {
     it("leaves the active graph camera alone, and Office resumes framing neutral once it is active again", async () => {
-      // The camera split restructures exactly what this case is about, so the claim is
-      // re-read rather than merely re-pointed at new fields.
-      //
-      // Before the split: the graph's pan survived a default change made while
-      // Graph was active (R3's own claim), and switching back to Office then
-      // RESET the shared viewport - which is what kept the office from
-      // inheriting the graph's numbers as if they were an office camera.
-      //
-      // After it: a mode switch resets nothing at all, in either direction
-      // (that reset is precisely what N10 cost the office camera). The
-      // graph's pan surviving the default change is UNCHANGED - it is still
-      // the graph's alone, and a Settings change under Graph still can't
-      // touch it. What differs is the second half: Office does not "resume
-      // framing neutral" because a switch reset it - it never had anything
-      // else to frame. `officeCamera` is a field of its own that this
-      // sequence never touches, so the projection (`officeCamera ??
-      // NEUTRAL_CAMERA`) still hands the office a neutral camera regardless
-      // of where the graph's x/y/zoom sit. Read off what the office canvas
-      // is actually HANDED - the raw stored view no longer speaks for the
-      // office at all once Graph has moved its own fields.
+      // Read the projected prop. A mode switch preserves each camera, and
+      // this sequence only pans Graph, leaving Office at its neutral default.
       const officeSpy = vi.spyOn(officeCanvasModule, "CommGraphOfficeCanvas");
       useSettingsStore.getState().setAgentOfficeDefaultView("floor");
       await renderSeededOffice({
@@ -2218,25 +2050,6 @@ describe("CommGraphTile", () => {
       expect(camera).toMatchObject({ x: 0, y: 0, zoom: 1 });
     });
 
-    /**
-     * FAILS AGAINST THE CURRENT TREE, unmodified - not a mutation-only
-     * probe. `officeViewForCanvas`'s `mode !== "office"` gate (the one the
-     * coordinator asked this case to guard) is not the thing that trips it:
-     * that gate is intact and does its job for the render-time `view` prop.
-     * A SEPARATE effect - "THE CAMERA IS ABOUT A VIEW" in
-     * `comm-graph-tile.tsx` (the `resolvedViewId`/`officeCameraView`
-     * mismatch writer just above the Auto effect) - has no such gate. It
-     * compares `node.view.officeCameraView` against `resolvedViewId`
-     * unconditionally, and `resolvedViewId` is computed independent of
-     * `node.view.mode` - so a stale office record mismatching the CURRENT
-     * office default fires this effect and overwrites the GRAPH's own
-     * camera with `NEUTRAL_CAMERA` even while Graph is the active mode and
-     * the office canvas is not even mounted. Reported to the coordinator
-     * rather than adjusted here - this exact scenario should fail today,
-     * and the actual failure is:
-     *   expected { x: 0, y: 0, zoom: 1, ... } to match object
-     *   { x: 155, y: 266, zoom: 2 }
-     */
     it("hands the Graph canvas its own stored camera untouched, even when the office record is stale", async () => {
       const canvasSpy = vi.spyOn(commGraphCanvasModule, "CommGraphCanvas");
       useSettingsStore.getState().setAgentOfficeDefaultView("building");
@@ -2251,10 +2064,7 @@ describe("CommGraphTile", () => {
         officeCameraView: "floor",
       });
 
-      // Reading what the CANVAS was given, not the store - the store is
-      // untouched in the R3 scenario either way, so asserting
-      // `storedView()` there is the right read; here it is NOT untouched,
-      // which is exactly the finding above.
+      // Check the Graph canvas prop directly with a stale office stamp.
       const camera = lastCanvasCamera(canvasSpy);
       if (camera === null) {
         throw new Error("no camera prop was passed to the Graph canvas");
@@ -2265,13 +2075,7 @@ describe("CommGraphTile", () => {
 
   describe("each renderer owns its camera, so a Graph detour cannot lose the office's framing (fixup 11, D68, N10)", () => {
     it("mounts the office back on its saved camera after a Graph detour that moved the graph's own camera", async () => {
-      // THE HEADLINE. The live re-run's N10: zoom into the office, switch to
-      // Graph, switch back, and before the split the office returned at its
-      // auto-fit rather than where it was left - because the one shared
-      // camera was reset on every mode switch. Reproduced here end to end:
-      // an office camera change, a detour through Graph that moves the
-      // GRAPH's own camera, and back - the office must mount on the camera
-      // it had, untouched by anything the graph did while it was away.
+      // The two cameras persist independently across mode switches.
       const office = vi.spyOn(officeCanvasModule, "CommGraphOfficeCanvas");
       await reachFloor();
 
@@ -2307,10 +2111,6 @@ describe("CommGraphTile", () => {
           );
       });
 
-      // Back to Office. Before the split this reset the shared camera to neutral;
-      // now nothing resets on a mode switch in either direction, so the
-      // office's saved camera is exactly where the first write left it -
-      // the graph's pan during the detour never had anywhere to reach it.
       await act(async () => {
         fireEvent.click(screen.getByTestId("comm-graph-mode-office"));
         await Promise.resolve();
@@ -2335,9 +2135,6 @@ describe("CommGraphTile", () => {
     });
 
     it("a mode switch leaves the graph's camera exactly where it was, in either direction", async () => {
-      // Red before the split: `handleModeChange` reset the shared viewport to
-      // neutral on every switch, so the graph's own pan never survived one
-      // either. Now the mode is the only thing a switch touches.
       const graphCanvas = vi.spyOn(commGraphCanvasModule, "CommGraphCanvas");
       await renderSeededOffice({
         ...DEFAULT_COMM_GRAPH_VIEW,
@@ -2424,25 +2221,10 @@ describe("CommGraphTile", () => {
   });
 
   describe("a mode switch releases the camera witness it was never meant to satisfy (fixup 12)", () => {
-    // FINDING A. `nextArmedOn` releases the witness once TWO things are both
-    // true: some writer has replaced the stored view object, AND the record
-    // already names the arriving view. A mode switch satisfies the first
-    // half for free (`handleModeChange` writes `{ ...node.view, mode }`, a
-    // NEW object) and, whenever the record already happened to name the
-    // view the default just moved TO, the second half is satisfied too -
-    // with no office writer having framed anything. The module's own
-    // comment says this must not happen: the witness has to survive any
-    // write that is not itself the office's camera settling.
-    //
-    // Every case below seeds the same tile: GRAPH mode (the mode switch
-    // that matters is the one still ahead), `officeView: null` (a followed
-    // default, nothing pinned), a camera that has never addressed
-    // "building" at all (`{ x: -10000, y: -20000, zoom: 4 }`), and - the
-    // detail that makes this the Graph-mode variant of the finding -
-    // `officeCameraView: "building"` ALREADY on the record, for reasons
-    // that have nothing to do with the move about to happen (the tile
-    // could have been saved under a Settings default of Building long
-    // before this move ever happened).
+    // The stamp already names Building before the default changes. Neither
+    // that match nor a new view object from a mode switch proves the office
+    // camera settled. After the move the runtime must start neutral and the
+    // store must discard the stale camera.
     function seededTile(): CommGraphTileViewState {
       return {
         ...DEFAULT_COMM_GRAPH_VIEW,
@@ -2458,21 +2240,13 @@ describe("CommGraphTile", () => {
       await renderSeededOffice(seededTile());
       expect(storedView()?.mode).toBe("graph");
 
-      // THE ARMING MOVE: the default moves floor -> building while Graph is
-      // still up. Both reset effects return early outside office mode, so
-      // this writes NOTHING to the store - the only trace it leaves is the
-      // witness, which arms on the stored view object as it stands right
-      // now (`officeCameraView: "building"` already, camera still the stale
-      // one seeded above).
+      // Change the followed default while Graph is active.
       act(() =>
         useSettingsStore.getState().setAgentOfficeDefaultView("building"),
       );
 
       const office = vi.spyOn(officeCanvasModule, "CommGraphOfficeCanvas");
-      // THE RELEASING WRITE: a plain mode switch. `handleModeChange` writes
-      // a new view object carrying the SAME `officeCameraView: "building"` it
-      // already had - which is exactly the pre-existing match the release
-      // predicate mistakes for a writer that has just spoken FOR "building".
+      // The switch must not revive the stale camera.
       await act(async () => {
         fireEvent.click(screen.getByTestId("comm-graph-mode-office"));
         await Promise.resolve();
@@ -2560,14 +2334,7 @@ describe("CommGraphTile", () => {
     });
 
     it("a mode switch with no default move keeps the office camera exactly (N10 guard - what D68 exists for)", async () => {
-      // THE GUARD. No Settings default move happens anywhere in this case:
-      // the resolved view is already "building" when the tile mounts and
-      // stays "building" throughout, so the witness never arms in the first
-      // place - there is nothing here for the fix above to release
-      // wrongly, or to hold rightly. This is exactly the case that added a
-      // per-renderer camera to protect (a mode switch is not a camera
-      // event), and the fix for the finding above must leave it alone:
-      // expected GREEN both before this change and after it.
+      // Building stays the default throughout, so no move arms the witness.
       useSettingsStore.getState().setAgentOfficeDefaultView("building");
       await renderSeededOffice(seededTile());
       expect(storedView()?.mode).toBe("graph");
@@ -2596,22 +2363,8 @@ describe("CommGraphTile", () => {
   });
 
   describe("an explicit pick sees nothing left to preserve once the default resolves to something concrete (fixup 12, pick-arm timing)", () => {
-    // The pick sibling has its own preservation arm: `next ===
-    // resolvedViewId ? node.view.officeCamera : null`. To exercise it with a
-    // witnessed move actually held, `resolvedViewId` has to stay CONCRETE
-    // the whole time (there is no unresolved state left to route through
-    // now that every choice is a real view), so this arms the witness on
-    // building -> campus, both concrete.
-    //
-    // The reason this is expected to come back GREEN rather than red:
-    // whenever `resolvedViewId` is concrete, the record/witness reset
-    // effect is never blocked, and it carries NO
-    // mode gate either. So it retires the stale camera and releases the
-    // witness the moment the default move resolves, whether Graph or
-    // Office is on screen, well before any pick could ever see an armed
-    // witness sitting over a non-null camera. The pick arm is unreachable
-    // by TIMING here - the other effect always wins the race - not because
-    // the arm itself knows to decline a witnessed camera.
+    // The reset effect must retire the stale camera while Graph is active,
+    // before an explicit pick of the resolved view can run.
     it("an explicit pick of the already-resolved view finds nothing left to preserve (pick sibling) - green by timing, not by rule", async () => {
       useSettingsStore.getState().setAgentOfficeDefaultView("building");
       await renderSeededOffice({
@@ -2645,8 +2398,6 @@ describe("CommGraphTile", () => {
       // already showing - exercises the pick sibling's own keep arm.
       chooseView("campus");
 
-      // GREEN: there was never a non-null camera left for this arm to
-      // preserve by the time it could run.
       expect(storedView()).toMatchObject({
         officeView: "campus",
         officeCameraView: "campus",
@@ -2655,159 +2406,66 @@ describe("CommGraphTile", () => {
     });
   });
 
-  describe("an office planned before the feed is in", () => {
-    it("plans a restored Building before replay is ready, and names its sender once replay brings the message", async () => {
-      const sync = vi.spyOn(OfficeScene.prototype, "sync");
-      const plan = vi.spyOn(OFFICE_VIEWS.building, "plan");
-      await renderSeededOffice({
-        ...DEFAULT_COMM_GRAPH_VIEW,
-        officeView: "building",
-      });
-      setOfficeCanvasSize(OFFICE_CANVAS);
-      setIntersecting(true);
-      // Measurement and eligibility alone are enough for an explicit view: the
-      // feed is no input to whether it plans.
-      expect(plan).toHaveBeenCalled();
-
-      const event: CommGraphEvent = {
-        id: 1,
-        timestamp: 10,
-        hostId: HOST_A,
-        kind: "a2a_message",
-        senderAgentId: ARCHIVED_CHAT_ID,
-        receiverAgentId: CHAT_ID,
-        responseId: "request-cold-review",
-        inReplyTo: null,
-        expectReply: true,
-        messageText: "Review",
-        noticeReason: null,
-        originKind: null,
-        originChatId: null,
-        originRefId: null,
-        peerEpicId: null,
-      };
-      act(() => {
-        openedByHost.get(HOST_A)?.onSnapshot([event], 1);
-        openedByHost.get(HOST_B)?.onSnapshot([], null);
-      });
-
-      // WAIT for the sync that carries the replayed status, rather than
-      // reading whatever the last one happened to be. The snapshot lands,
-      // the tile re-renders, the probe re-reports and only then does the
-      // scene sync - several commits, and under a loaded cross-file run the
-      // read can otherwise land on the sync from before the event.
-      await waitFor(() => {
-        expect(
-          sync.mock.calls.at(-1)?.[0].statusById.get(ARCHIVED_CHAT_ID),
-        ).toBe("awaiting");
-      });
-      const last = sync.mock.calls.at(-1)?.[0];
-      if (last === undefined) throw new Error("scene never synced");
-      expect(last.statusById.get(ARCHIVED_CHAT_ID)).toBe("awaiting");
-      expect(last.partition.members.get(ARCHIVED_CHAT_ID)?.named).toBe(true);
+  it("plans the first Building from the held messages, including the newly named sender", async () => {
+    const plan = vi.spyOn(OFFICE_VIEWS.building, "plan");
+    const older = Promise.withResolvers<StretchPageAnswer>();
+    const row = {
+      ...numberedMessage(10),
+      senderAgentId: ARCHIVED_CHAT_ID,
+      receiverAgentId: CHAT_ID,
+      eventId: "opening-message",
+      ingestVersion: 1,
+      environmentId: null,
+      peerEnd: null,
+    };
+    const resumeCursor = { eventId: row.eventId, ingestVersion: 1 };
+    const page = { taskId: EPIC_ID, readAt: 1, chats: [] };
+    __setCommGraphCloudPageReaderForTests((_hostId, read) =>
+      read.cursor === null
+        ? Promise.resolve({
+            page: {
+              ...page,
+              rows: [],
+              next: {
+                capturedAt: row.timestamp + 1,
+                eventId: "before-history",
+              },
+            },
+            resumeCursor,
+          })
+        : older.promise,
+    );
+    await renderSeededOffice({
+      ...DEFAULT_COMM_GRAPH_VIEW,
+      officeView: "building",
     });
-  });
+    setOfficeCanvasSize(OFFICE_CANVAS);
+    setIntersecting(true);
+    expect(screen.getByTestId("comm-graph-notice").textContent).toBe(
+      "Loading messages",
+    );
+    expect(plan).not.toHaveBeenCalled();
+    expect(
+      screen.queryByTestId(`comm-graph-office-agent-${CHAT_ID}`),
+    ).toBeNull();
 
-  describe("the plan the settled feed owes", () => {
-    /**
-     * The floor an explicit view draws while the feed is behind is planned
-     * before any message names anybody, so the sender's desk does not exist
-     * yet. The agent set does not change when the message arrives, and a status
-     * flip alone never re-plans: the name is what owes the plan.
-     *
-     * Read off the planner's own calls: the last plan the view was asked for is
-     * the plan the canvas is drawing.
-     */
-    it("re-plans the rendered floor from the settled partition, so the woken agent's seat is the desk a settled plan gives it", async () => {
-      const sync = vi.spyOn(OfficeScene.prototype, "sync");
-      const planned: Array<{
-        readonly input: OfficePlanInput;
-        readonly layout: OfficeLayout;
-      }> = [];
-      const plan = vi
-        .spyOn(OFFICE_VIEWS.building, "plan")
-        .mockImplementation((input) => {
-          const layout = BUILDING_PLAN(input);
-          planned.push({ input, layout });
-          return layout;
-        });
-      await renderSeededOffice({
-        ...DEFAULT_COMM_GRAPH_VIEW,
-        officeView: "building",
+    await act(() => {
+      older.resolve({
+        page: { ...page, rows: [row], next: null },
+        resumeCursor,
       });
-      setOfficeCanvasSize(OFFICE_CANVAS);
-      setIntersecting(true);
-      // The draft: drawn, and drawn from a feed that has told nobody
-      // anything yet.
-      expect(plan).toHaveBeenCalled();
-      const draft = planned.at(-1);
-      if (draft === undefined) throw new Error("nothing was planned");
-      expect(draft.input.previous).toBeNull();
-
-      const event: CommGraphEvent = {
-        id: 1,
-        timestamp: 10,
-        hostId: HOST_A,
-        kind: "a2a_message",
-        senderAgentId: ARCHIVED_CHAT_ID,
-        receiverAgentId: CHAT_ID,
-        responseId: "request-settle-probe",
-        inReplyTo: null,
-        expectReply: true,
-        messageText: "Review",
-        noticeReason: null,
-        originKind: null,
-        originChatId: null,
-        originRefId: null,
-        peerEpicId: null,
-      };
-      act(() => {
-        openedByHost.get(HOST_A)?.onSnapshot([event], 1);
-        openedByHost.get(HOST_B)?.onSnapshot([], null);
-      });
-
-      // The same wait the case above takes, and for the same reason: the
-      // snapshot lands, the tile re-renders, the probe re-reports, and only
-      // then does the scene sync.
-      await waitFor(() => {
-        expect(
-          sync.mock.calls.at(-1)?.[0].statusById.get(ARCHIVED_CHAT_ID),
-        ).toBe("awaiting");
-      });
-      const last = sync.mock.calls.at(-1)?.[0];
-      if (last === undefined) throw new Error("scene never synced");
-      // NO SECOND WAIT for a plan. The settle is reported by the very sync
-      // whose argument the wait above just read, and a sync plans inside
-      // itself - so the last plan is already the settled one if there is
-      // going to be one at all. Waiting for a second plan would turn the
-      // defect into a five-second timeout instead of the one-line
-      // disagreement it is.
-      const rendered = planned.at(-1);
-      if (rendered === undefined) throw new Error("nothing was planned");
-
-      // The floor a scene that had waited for the feed would have drawn.
-      const settledPlan = BUILDING_PLAN({
-        agents: last.agents,
-        partition: last.partition,
-        occupancy: new Map<string, string>(),
-        needsCapacity: [],
-        placesHad: new Map(),
-        atWork: new Set(),
-        activityById: last.activityById,
-        viewport: last.viewport,
-        previous: null,
-        draft: null,
-      });
-      expect(rendered.layout.desks.get(ARCHIVED_CHAT_ID)?.kind).toBe(
-        settledPlan.desks.get(ARCHIVED_CHAT_ID)?.kind,
-      );
-      expect(rendered.layout.desks.get(ARCHIVED_CHAT_ID)?.kind).toBe("desk");
-      // The rendered floor was planned from the population that names the
-      // sender.
-      expect(
-        rendered.input.partition.members.get(ARCHIVED_CHAT_ID)?.named,
-      ).toBe(true);
+      return older.promise;
     });
+
+    const input = plan.mock.calls[0][0];
+    const result = plan.mock.results[0];
+    expect(input.previous).toBeNull();
+    expect(input.partition.members.get(ARCHIVED_CHAT_ID)?.named).toBe(true);
+    expect(
+      result.type === "return" &&
+        result.value.desks.get(ARCHIVED_CHAT_ID)?.kind,
+    ).toBe("desk");
+    expect(screen.queryByTestId("comm-graph-notice")).toBeNull();
   });
 
   it("hands the canvas the picture at the cursor, and every agent of the task", async () => {
@@ -2972,62 +2630,116 @@ describe("CommGraphTile", () => {
     });
   });
 
-  describe("an explicit view draws while the feed is behind (fixup 8, H1)", () => {
-    it("hands the canvas ready:true and lets the real Building planner run before the feed catches up", async () => {
-      const office = vi.spyOn(officeCanvasModule, "CommGraphOfficeCanvas");
+  it.each([
+    { state: "failed", notice: "Messages couldn't be loaded." },
+    { state: "unavailable", notice: "Messages can't be loaded right now." },
+    {
+      state: "unsupported",
+      notice: "This computer needs an update to show the messages.",
+    },
+  ] as const)(
+    "draws the known Building agents when the first page is $state",
+    async ({ state, notice }) => {
       const plan = vi.spyOn(OFFICE_VIEWS.building, "plan");
-      await renderSeededOffice({
-        ...DEFAULT_COMM_GRAPH_VIEW,
-        officeView: "building",
-      });
+      if (state === "unavailable") {
+        listedDirectory.rows = [
+          {
+            ...personComputer("unrelated-host"),
+            websocketUrl: null,
+            transportDialability: "not-dialable",
+          },
+        ];
+      }
+      const failure =
+        state === "unsupported"
+          ? new HostRpcError({
+              code: "E_HOST_UNSUPPORTED",
+              message: "method not served",
+              requestId: "first-graph-page",
+              method: "host.communicationGraph.readPage",
+              fatalDetails: null,
+            })
+          : new Error("first page is unreachable");
+      const read = vi.fn(() => Promise.reject(failure));
+      __setCommGraphCloudPageReaderForTests(read);
+      mountSeededOffice({ ...DEFAULT_COMM_GRAPH_VIEW, officeView: "building" });
+
+      await waitFor(() =>
+        expect(
+          screen
+            .getByTestId("comm-graph-notice")
+            .querySelector("[data-comm-graph-notice-line]")?.textContent,
+        ).toBe(notice),
+      );
       setIntersecting(true);
       setOfficeCanvasSize(OFFICE_CANVAS);
-      // Deliberately no `caughtUp()` here - this IS the H1 reproduction: the
-      // local server lost its database mid-sitting and the feed never
-      // caught up, and an explicit Building tile drew nothing for 25 minutes
-      // while the Graph beside it drew every node from the same snapshot.
-      // This is a standalone assertion on purpose, reachable only through
-      // the prop the canvas was actually HANDED - a suite that only checked
-      // the planner ran (below) could still be fooled by a `ready` wired to
-      // something other than what changed.
-      expect(lastCanvasReady(office)).toBe(true);
-      // And the canvas acted on it for real: the actual Building planner ran
-      // against the loaded snapshot, not merely a prop nobody consumed.
-      expect(plan).toHaveBeenCalled();
-    });
-
-    it("letters a drawn office that is still behind its feed with no status line at all", async () => {
-      // THE CHIP THIS USED TO PIN IS GONE, asked for by name:
-      // "why do we still have this Catching up label above the zoom
-      // buttons? We were supposed to remove all those labels!". The wait it
-      // described is real - the floor draws from the agent list and fills in
-      // who is BUSY as the feed replays - and the ruling is that it is not
-      // worth a sentence of chrome over a drawing that is already on screen
-      // and already settling.
-      //
-      // Kept as a case rather than deleted with the chip, from the state that
-      // WOULD have shown it (a drawn Building tile, feed still replaying): the
-      // absence is the decision, and an absence nothing asserts is an
-      // invitation to put it back.
-      await renderSeededOffice({
-        ...DEFAULT_COMM_GRAPH_VIEW,
-        officeView: "building",
-      });
-      setIntersecting(true);
-      setOfficeCanvasSize(OFFICE_CANVAS);
-
       expect(
-        screen.queryByTestId("comm-graph-office-catching-up-chip"),
-      ).toBeNull();
-      expect(screen.queryByText(/catching up/i)).toBeNull();
-      // ANTI-VACUITY: the office really mounted, so "no chip" is a fact about
-      // this tile and not about a render that never got there.
-      expect(screen.getByTestId("comm-graph-office-zoom-in")).toBeDefined();
+        screen.getByTestId(`comm-graph-office-agent-${CHAT_ID}`),
+      ).toBeDefined();
+      expect(plan).toHaveBeenCalled();
+      expect(openRequests).toEqual([]);
+      if (state !== "unavailable") expect(read).toHaveBeenCalled();
+    },
+  );
 
-      // And it stays absent through the transition it used to be cleared by.
-      caughtUp();
-      expect(screen.queryByText(/catching up/i)).toBeNull();
+  it("shows the roster with the unavailable notice while the first replay reconnects", async () => {
+    const older = Promise.withResolvers<StretchPageAnswer>();
+    const page = { taskId: EPIC_ID, readAt: 0, rows: [], chats: [] };
+    __setCommGraphCloudPageReaderForTests((_hostId, read) =>
+      read.cursor === null
+        ? Promise.resolve({
+            page: {
+              ...page,
+              next: { capturedAt: 10, eventId: "before-history" },
+            },
+            resumeCursor: EMPTY_GRAPH_RESUME,
+          })
+        : older.promise,
+    );
+    await renderSeededOffice({
+      ...DEFAULT_COMM_GRAPH_VIEW,
+      officeView: "building",
     });
+    setIntersecting(true);
+    setOfficeCanvasSize(OFFICE_CANVAS);
+    expect(screen.getByTestId("comm-graph-notice").textContent).toBe(
+      "Loading messages",
+    );
+
+    act(() => relayHandlers.current?.onStatus("held"));
+    expect(screen.getByTestId("comm-graph-notice").textContent).toBe(
+      "Loading messages",
+    );
+    expect(
+      screen.queryByTestId(`comm-graph-office-agent-${CHAT_ID}`),
+    ).toBeNull();
+
+    act(() => relayHandlers.current?.onStatus("reconnecting"));
+
+    expect(screen.getByTestId("comm-graph-notice").textContent).toBe(
+      "Messages can't be loaded right now.",
+    );
+    expect(
+      screen.getByTestId(`comm-graph-office-agent-${CHAT_ID}`),
+    ).toBeDefined();
+
+    act(() => relayHandlers.current?.onStatus("live"));
+    expect(screen.getByTestId("comm-graph-notice").textContent).toBe(
+      "Loading messages",
+    );
+
+    await act(() => {
+      // A rebuilt stream supplies its snapshot boundary before caughtUp.
+      openedByHost.get(HOST_A)?.onSnapshot([], null);
+      older.resolve({
+        page: { ...page, next: null },
+        resumeCursor: EMPTY_GRAPH_RESUME,
+      });
+      return older.promise;
+    });
+    expect(
+      screen.queryByTestId("comm-graph-notice")?.textContent ?? null,
+    ).toBeNull();
   });
 
   describe("picking a view", () => {
@@ -3064,9 +2776,6 @@ describe("CommGraphTile", () => {
     });
 
     it("picking a different view records the choice and resets the camera", async () => {
-      // The camera under test is the office's own - seeded through
-      // `updateCommGraphTileOfficeCameraInTab`, the writer that reaches
-      // `officeCamera`, since the graph's writer can no longer touch it.
       await reachFloor();
       act(() => {
         useEpicCanvasStore.getState().updateCommGraphTileOfficeCameraInTab(
@@ -3163,12 +2872,6 @@ describe("CommGraphTile", () => {
       "floor",
     ];
     const SWITCH_ROUNDS = 10;
-
-    /**
-     * Picks a view and hands the canvas that replaces the old one what it
-     * needs to be alive: a remount starts with no intersection state and no
-     * measured box of its own.
-     */
 
     /** The distinct scene instances a spy has seen sync. */
     function scenesSeen(spy: MockInstance<OfficeScene["sync"]>): number {

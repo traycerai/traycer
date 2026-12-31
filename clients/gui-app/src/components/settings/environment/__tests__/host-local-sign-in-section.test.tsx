@@ -204,7 +204,6 @@ function renderSection(
 ): void {
   render(
     <HostProvidersTab
-      layout="list"
       environmentId={source.environmentId}
       hostId={reachableHost.hostId}
       canEdit={canEditSource(source)}
@@ -218,10 +217,7 @@ function renderSection(
 }
 
 beforeEach(() => {
-  useSettingsScopeStore.setState({
-    entries: { providers: null, shell: null },
-    handoffPending: false,
-  });
+  useSettingsScopeStore.getState().reset();
   teamProfileRecordHttpBoundary.list = {
     status: 200,
     body: teamProfileRecordsBody([]),

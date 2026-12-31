@@ -27,7 +27,10 @@ import {
 import { ChatDockRowLeadContext } from "@/components/chat/chat-dock-compact-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
-import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
+import type {
+  ChatDockPanel,
+  ChatDockSection,
+} from "@/lib/chat/chat-dock-sections";
 import type { AccumulatedChangeRow } from "@/lib/chat/accumulated-change-rows";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import type { PinnedTodoSnapshot } from "@/components/chat/chat-pinned-todos";
@@ -131,9 +134,9 @@ describe("<ChatLowerDock />", () => {
   });
 
   // Every remaining member is a dock REGION (L-139), so the frame's vertical
-  // order among them is the arrangement's. The queue is not a region at all
-  // (G1-G2): it is a fixed slot that always draws as the frame's LAST child,
-  // below every row, regardless of what `dockOrder` says.
+  // order among them is the arrangement's. The queue has no place in it:
+  // its full row always draws as the frame's LAST child, below every other
+  // row, whatever `dockOrder` says.
   it("renders the frame's rows in dock order, with the queue fixed last", () => {
     renderDock({
       folded: undefined,
@@ -240,8 +243,6 @@ describe("<ChatLowerDock />", () => {
     ).toBe(true);
   });
 
-  // A12: the line stands first in the stack above the frame, with the one
-  // joined pill at its right end tucked onto the frame below.
   it("puts the line first in the stack with the pill at its right end", () => {
     renderDock({
       ...emptyDock(),
@@ -328,10 +329,7 @@ describe("<ChatLowerDock />", () => {
     expect(strip.classList.contains("pointer-events-none")).toBe(false);
   });
 
-  // A.4.4 / risk 2: a fully compact chat has no todo, no queue and no row, so
-  // the dock's own null gate used to take the chips off screen with it the
-  // moment they moved into the dock. Mutation check: drop the `pillShown`
-  // term in `ChatLowerDock` and this goes red.
+  // The pill alone must keep the dock visible when its frame is empty.
   it("stays on screen for a chip-only chat", () => {
     renderDock({
       ...emptyDock(),
@@ -350,10 +348,8 @@ describe("<ChatLowerDock />", () => {
     expect(frame.childElementCount).toBe(0);
   });
 
-  // G1-G2: the queue is a fixed slot, not a dock region, so it draws
-  // whenever it holds anything regardless of what the rest of the dock is
-  // doing. With every real member folded to a chip, the frame holds nothing
-  // BUT the queue.
+  // The queue's size is its own: with every other member folded to a chip, a
+  // queue drawn as its full row is all the frame holds.
   it("holds only the queue in the frame when every other member is a chip", () => {
     renderDock({
       ...emptyDock(),
@@ -369,7 +365,7 @@ describe("<ChatLowerDock />", () => {
   });
 
   // The attached panel is the frame's topmost, replaceable slot (L-142); the
-  // queue is fixed below every row and every panel, including an open one.
+  // queue's full row is below every row and every panel, including an open one.
   it("draws an open pill's attached panel before the queue", () => {
     renderDock({
       ...emptyDock(),
@@ -385,6 +381,22 @@ describe("<ChatLowerDock />", () => {
     expect(attached.compareDocumentPosition(queue)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
+  });
+
+  it("draws a queue opened from its chip once, with its actions beside the chips", () => {
+    renderDock({
+      ...emptyDock(),
+      queue: queueState([queuedItem("queue-1", "Queued prompt")]),
+      chips: [compactChip("queue")],
+      openSection: "queue",
+      readOnly: true,
+    });
+
+    expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+    const panel = screen.getByTestId("chat-dock-attached-panel");
+    expect(within(panel).getByTestId("queued-message-row")).not.toBeNull();
+    expect(within(panel).queryByText("Owner manages queue")).toBeNull();
+    expect(screen.getByText("Owner manages queue")).not.toBeNull();
   });
 
   describe("a Codex chat's goal", () => {
@@ -830,12 +842,8 @@ describe("<ChatLowerDock />", () => {
     });
   });
 
-  // The queue is never filtered by any dock fold (G1-G2, staging round 4):
-  // there is no upstream `foldedQueue` any more, and this dock does no A2A
-  // filtering of its own either. Handing it a queue that still carries a
-  // received response, even while "activeAgents" is folded, proves the dock
-  // renders exactly the array it is given rather than deriving a fold of its
-  // own.
+  // The Workers chip never takes rows out of the queue: a message received
+  // from an agent stays in the list while "activeAgents" is folded.
   it("renders every row in the queue it is handed, including a received A2A item, regardless of the activeAgents fold", () => {
     const receivedItem = receivedAgentQueueItem(
       "received-1",
@@ -881,7 +889,7 @@ interface DockInput {
   readonly sandboxes?: ReadonlyArray<SandboxSummary>;
   readonly folded: ReadonlySet<ChatDockSection> | undefined;
   /** The pill whose panel is attached above the composer, if any (L-142). */
-  readonly openSection?: ChatDockSection;
+  readonly openSection?: ChatDockPanel;
   /** The chat's resolved turn; a running one when omitted. */
   readonly activeTurnStatus?: ChatActiveTurn["status"] | null;
   readonly onBackgroundItemClick: (item: BackgroundItem) => void;
@@ -898,8 +906,8 @@ interface DockInput {
 
 /** `DEFAULT_DOCK_ORDER` as the registry holds it: today's top-to-bottom frame
  *  (Todo, Goal, then the reorderable rows), so a user who never opens the
- *  editor sees exactly the dock they see now. The queue is not a dock region
- *  (G1-G2) and is never part of this order - it always draws fixed, last. */
+ *  editor sees exactly the dock they see now. The queue is never
+ *  part of this order: its chip is first and its full row is last. */
 const DEFAULT_DOCK_ORDER: ReadonlyArray<ChatDockSection> = [
   "todo",
   "goal",
@@ -961,7 +969,7 @@ function emptyDock(): DockInput {
   };
 }
 
-function compactChip(section: ChatDockSection): ChatDockCompactChipModel {
+function compactChip(section: ChatDockPanel): ChatDockCompactChipModel {
   return {
     section,
     glyph: section,
@@ -1012,6 +1020,13 @@ function dockElement(input: DockInput) {
               queue={input.queue}
               folded={input.folded ?? new Set()}
               dockOrder={input.dockOrder ?? DEFAULT_DOCK_ORDER}
+              queueRegion={{
+                hotspotRef: null,
+                editing: false,
+                folded: (input.chips ?? []).some(
+                  (chip) => chip.section === "queue",
+                ),
+              }}
               hotspots={dockHotspotsFor(input)}
               backgroundItems={input.backgroundItems}
               sandboxes={input.sandboxes ?? []}

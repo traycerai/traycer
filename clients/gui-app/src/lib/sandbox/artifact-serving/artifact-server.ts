@@ -7,7 +7,7 @@ import {
   ARTIFACT_OBJECT_SPAN_BYTES,
   sandboxArtifactRepresentationId,
 } from "@traycer-clients/shared/platform/sandbox-artifacts";
-import { hostAnswerMissing } from "@traycer-clients/shared/host-client/host-answer-missing";
+import { canImageStillCome } from "@/lib/attachments/can-image-still-come";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { isArtifactPath } from "./artifact-address";
@@ -31,7 +31,7 @@ export type ArtifactReadSpanResult =
       readonly totalBytes: number;
       readonly mediaType: string;
     }
-  | { readonly unavailable: string };
+  | { readonly unavailable: string; readonly final?: true };
 
 export type ArtifactReadSpan = (
   sha256: string,
@@ -91,6 +91,8 @@ export type ArtifactOutsideReferenceResolver = (
 ) => ArtifactOutsideReference | Promise<ArtifactOutsideReference>;
 
 export interface ArtifactServerOptions {
+  /** Shared only by mounts of the same pending page. */
+  readonly warned?: Map<string, Set<string>>;
   /** Folder relative to the artifacts tree root; empty for its root artifact. */
   readonly treePath: string;
   readonly manifest: ArtifactManifest;
@@ -104,6 +106,11 @@ export interface ArtifactServerOptions {
   readonly onFileUnavailable?: (
     path: string,
     entry: ArtifactManifestEntry | null,
+  ) => void;
+  /** A board loading behind another has no page navigation port. */
+  readonly onBoardReadFailed?: (
+    path: string,
+    failure: "failing" | "unreachable",
   ) => void;
 }
 
@@ -137,6 +144,7 @@ export type ArtifactServeResult = (
 type Unavailable = Extract<ArtifactServeResult, { kind: "unavailable" }>;
 
 interface ResolvedFile {
+  readonly page?: string;
   readonly entry: ArtifactManifestEntry;
   readonly compose: boolean;
   readonly bound: BoundOutsideReference | null;
@@ -180,16 +188,27 @@ function unavailable(reason: string, status: 404 | 503): Unavailable {
   return { kind: "unavailable", reason, status };
 }
 
+/** Kept apart from the host's own `missing`, which may end by itself. */
+const READER_REFUSED = "refused";
+
 function failedRead(error: unknown, document: boolean): Unavailable {
-  // A refused document gets the same manual retry as a missing object.
-  // A dropped connection never answered the question.
-  if (
-    document &&
-    error instanceof HostRpcError &&
-    (error.code === "FORBIDDEN" || !hostAnswerMissing(error))
-  )
-    return unavailable("missing", 404);
+  // Only a refusal of this reader ends a page. Any other error says that the
+  // host couldn't tell, or that nobody could ask it.
+  if (document && error instanceof HostRpcError && !canImageStillCome(error))
+    return unavailable(READER_REFUSED, 404);
   return unavailable("failed", 503);
+}
+
+/** Whether asking again can bring a document that a read did not. */
+function isStillToCome(
+  answer: Unavailable,
+  entry: ArtifactManifestEntry,
+): boolean {
+  return (
+    answer.reason !== READER_REFUSED &&
+    answer.reason !== "document-too-large" &&
+    (answer.reason !== "missing" || entry.status !== "published")
+  );
 }
 
 type HostObjectRefusal = Extract<
@@ -268,6 +287,7 @@ function waitForRead<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
 /** One document context per mounted artifact, and the manifest it serves. */
 export class ArtifactServer {
   private manifest: ArtifactManifest;
+  private readonly warned: Map<string, Set<string>>;
   private readonly cache = new Map<string, CachedBytes>();
   private readonly pending = new Map<string, Promise<ReadResult>>();
   private cacheBytes = 0;
@@ -288,6 +308,7 @@ export class ArtifactServer {
     this.treePrefix = options.treePath === "" ? "" : `${options.treePath}/`;
     this.outside = options.resolveOutsideReference ?? NO_OUTSIDE_REFERENCE;
     this.manifest = options.manifest;
+    this.warned = options.warned ?? new Map<string, Set<string>>();
   }
 
   /**
@@ -307,6 +328,30 @@ export class ArtifactServer {
     this.cacheBytes = 0;
     this.missingPageBytes = null;
     this.unreadablePages.clear();
+  }
+
+  /** Warm the same cache the mount serves. The file, including its publication
+   * status, belongs to the manifest at the start of this attempt. */
+  async prepareDocument(
+    path: string,
+    signal: AbortSignal,
+  ): Promise<"arrived" | "waiting" | "unreachable"> {
+    signal.throwIfAborted();
+    this.readSignal.throwIfAborted();
+    const file = this.resolveOwn(path);
+    // A reference outside this folder is resolved only by the frame's request.
+    if (!file?.compose) return "arrived";
+    const current = this.currencyOf(file);
+    if (current?.() === false) return "waiting";
+    if (
+      !Number.isSafeInteger(file.entry.byteLength) ||
+      file.entry.byteLength < 0
+    )
+      return "waiting";
+    const result = await waitForRead(this.documentBytes(path, file), signal);
+    if (current?.() === false) return "waiting";
+    if (result.kind !== "unavailable") return "arrived";
+    return isStillToCome(result, file.entry) ? "waiting" : "unreachable";
   }
 
   async serve(request: ArtifactServeRequest): Promise<ArtifactServeResult> {
@@ -399,16 +444,21 @@ export class ArtifactServer {
     const { path, offset, signal } = request;
     const document = await waitForRead(this.documentBytes(path, file), signal);
     if (document.kind === "unavailable") {
-      // A page the folder HAS, whose bytes the host would not give up.
-      // Answering the frame with the status would put the wire reason on
-      // screen as the whole page — the reader is shown the bare word
-      // "failed" — so they get the stand-in that says the content could not
-      // be fetched and offers the read again.
-      if (!Object.hasOwn(HOST_OBJECT_REFUSAL, document.reason)) {
+      this.options.onBoardReadFailed?.(
+        path,
+        isStillToCome(document, file.entry) ? "failing" : "unreachable",
+      );
+      // For host refusals, show a retry page so the wire reason does not become
+      // the whole document.
+      if (
+        document.reason !== READER_REFUSED &&
+        !Object.hasOwn(HOST_OBJECT_REFUSAL, document.reason)
+      ) {
         return document;
       }
       const waiting =
-        document.reason !== "missing" && isPlainHtmlPage(this.options.document);
+        isStillToCome(document, file.entry) &&
+        isPlainHtmlPage(this.options.document);
       return this.unreachablePage(
         offset,
         request.length,
@@ -540,12 +590,23 @@ export class ArtifactServer {
   }
 
   private resolveOwn(path: string): ResolvedFile | null {
-    const entry = path.startsWith(this.treePrefix)
-      ? resolveManifestPath(this.manifest, path.slice(this.treePrefix.length))
-      : null;
-    return entry === null
-      ? null
-      : { entry, compose: isDocument(path, entry), bound: null };
+    if (!path.startsWith(this.treePrefix)) return null;
+    const own = path.slice(this.treePrefix.length);
+    const entry = resolveManifestPath(this.manifest, own);
+    if (entry === null) return null;
+    const compose = isDocument(path, entry);
+    if (!compose) return { entry, compose, bound: null };
+    return {
+      page: path,
+      entry: this.manifest.isPublished
+        ? {
+            ...entry,
+            status: this.manifest.isPublished(own) ? "published" : undefined,
+          }
+        : entry,
+      compose,
+      bound: null,
+    };
   }
 
   private async rangeBytes(
@@ -618,6 +679,7 @@ export class ArtifactServer {
           }),
         ),
       };
+      this.warned.delete(path);
       this.insert(key, document);
       return document;
     });
@@ -637,6 +699,19 @@ export class ArtifactServer {
       if (result.kind !== "unavailable") this.insert(key, result);
       return result;
     });
+  }
+
+  private readLogLevel(
+    page: string | undefined,
+    error: unknown,
+  ): "warn" | "debug" {
+    if (page === undefined) return "warn";
+    let cause: string = error instanceof Error ? error.name : typeof error;
+    if (error instanceof HostRpcError) cause = error.code;
+    const causes = this.warned.get(page) ?? new Set<string>();
+    if (causes.has(cause)) return "debug";
+    this.warned.set(page, causes.add(cause));
+    return "warn";
   }
 
   private async loadBlock(
@@ -664,11 +739,9 @@ export class ArtifactServer {
       } catch (error) {
         // Disposal aborts the read: that is a cancellation, not a failure.
         this.readSignal.throwIfAborted();
-        // A read that threw delivered no bytes, exactly as when the host says
-        // it failed, so it takes the host's word and with it the stand-in
-        // page and its retry. Left to propagate, the shell answers the frame
-        // with a status whose body, the reason, is the whole page.
-        appLogger.warn("[artifact] object read threw", {
+        // Treat thrown reads like failed reads so the page can offer retry.
+        const log = this.readLogLevel(file.page, error);
+        appLogger[log]("[artifact] object read threw", {
           error: describeLogError(error),
         });
         return failedRead(error, file.compose);
@@ -676,6 +749,8 @@ export class ArtifactServer {
       this.readSignal.throwIfAborted();
       if (bound?.isCurrent() === false) return unavailable("failed", 503);
       if ("unavailable" in response) {
+        if (file.compose && response.final)
+          return unavailable(READER_REFUSED, 404);
         return unavailable(
           response.unavailable,
           response.unavailable === "missing" ? 404 : 503,

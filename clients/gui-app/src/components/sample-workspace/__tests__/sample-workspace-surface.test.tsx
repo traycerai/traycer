@@ -54,11 +54,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => vi.fn(),
 }));
-// The dock's own panels are the REAL ones now (L-98), so this render reaches
-// the same host boundary every other dock suite fakes away: the agent stop
-// button's `HostRuntimeProvider` hooks and the managed half's RPCs. The app
-// mounts both app-wide (`traycer-app.tsx`), so the fake is about this
-// standalone render, not about what the sample workspace needs to exist.
+// This isolated render lacks the app-wide host provider and managed RPCs.
 vi.mock("@/components/chat/agent-stop-button", () => ({
   AgentStopButton: (props: { readonly label: string }) => (
     <button type="button">{props.label}</button>
@@ -210,11 +206,6 @@ describe("SampleWorkspaceBody - content", () => {
     ).toHaveLength(1);
   });
 
-  // L-98: the dock rows are the REAL panels fed sample data, not look-alike
-  // headers. Each assertion below is something only the real panel draws -
-  // the changed-files COUNT with its header actions, the collapsible agents
-  // and background panels, the pinned todo and the queued message - so a
-  // return to hand-drawn headers fails every one of them.
   it("mounts the real dock panels with sample data, the composer, and the sample context chip", () => {
     useLayoutStore.setState({
       overrides: {
@@ -223,6 +214,7 @@ describe("SampleWorkspaceBody - content", () => {
         background: { size: "full" },
         sandboxes: { size: "full" },
         todo: { size: "full" },
+        messageQueue: { size: "full" },
       },
     });
     renderBody();
@@ -231,7 +223,6 @@ describe("SampleWorkspaceBody - content", () => {
     expect(changes.textContent).toContain("3 files changed");
     expect(screen.getByTestId("accumulated-review-all")).not.toBeNull();
     expect(screen.getByTestId("accumulated-undo-all")).not.toBeNull();
-    // Collapsible, which the old `FileChangeHeader` stand-in never was.
     expect(changes.getAttribute("data-state")).toBe("closed");
 
     const agents = screen.getByTestId("active-agents-panel");
@@ -247,8 +238,7 @@ describe("SampleWorkspaceBody - content", () => {
     expect(screen.getByTestId("queued-message-rows")).not.toBeNull();
 
     expect(screen.getByText("Describe the next change…")).not.toBeNull();
-    // No second "Sample workspace" caption in the workspace row: the sample
-    // notice banner above the canvas is the one caption now (design craft 2.3).
+    // Only the notice banner should caption the sample workspace.
     expect(screen.getByTestId("context-usage-chip")).not.toBeNull();
   });
 
@@ -261,9 +251,7 @@ describe("SampleWorkspaceBody - content", () => {
     ).toBeGreaterThan(0);
   });
 
-  // L-116: the mic slot draws nothing without a dictation control, whatever
-  // Microphone is set to, so a Shown microphone had no chip on the canvas to
-  // hover, select or drag - while the inspector's own specimen drew one.
+  // Even a visible mic slot needs a dictation control to draw the chip.
   it("draws the mic chip from the sample dictation control", () => {
     renderBody();
 
@@ -271,15 +259,8 @@ describe("SampleWorkspaceBody - content", () => {
   });
 });
 
-/**
- * L-131 and LV2-01. The sample scene wrapped its dock, its transcript, its
- * minimap and (inside `ComposerToolbar`) its toolbar in `inert`, which removes
- * a subtree from hit testing - so not one region on the chat pane could be
- * hovered, selected by pointing or dragged, which is the whole model
- * (L-01). The edit firewall is the one mechanism that keeps sample content from
- * acting, and these three assertions are its two halves: the pointer reaches
- * the region, and the gesture goes no further than the column.
- */
+// Keep regions pointer-reachable. The column must stop sample actions because
+// making the regions inert would also disable hover, selection and drag.
 describe("SampleWorkspaceBody - pointable, under the edit firewall", () => {
   afterEach(() => {
     useLayoutEditorStore.getState().endSession();
@@ -299,8 +280,6 @@ describe("SampleWorkspaceBody - pointable, under the edit firewall", () => {
   it("resolves a hit on every chat-pane region back to that region", () => {
     renderSession();
 
-    // Every region the live audit found unpointable, plus the mic LV2-03 kept
-    // off the canvas entirely.
     for (const regionId of [
       "minimap",
       "contextUsage",
@@ -512,15 +491,7 @@ describe("SampleWorkspaceBody - a hidden dock member's ghost", () => {
     useLayoutEditorStore.getState().endSession();
   });
 
-  // A member that is Hidden AND Chip draws nothing at rest and materialises
-  // while the editor points at it (L-14). The shape it materialises IN is the
-  // one it would take if it were shown, which for a Chip-sized member is the
-  // pill - so the picture the user judges their own setting by is the setting.
-  //
-  // It drew a full ROW instead: `folded` was derived from the stored `shown`
-  // alone while `planDockRow` asked `shown || ghost`, so the ghost slipped
-  // past the fold and landed in the joined frame. One derivation now
-  // (`dockMemberFolded`), read by this host and by the real tile.
+  // Selection must preview the hidden member at its configured size.
   it("materialises a Hidden + Chip member as its chip, not as a full row", () => {
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
@@ -546,11 +517,7 @@ describe("SampleWorkspaceBody - a hidden dock member's ghost", () => {
     expect(screen.queryByTestId("accumulated-changes-panel")).toBeNull();
   });
 
-  // The same claim asked the way the real editor asks it: the index row's
-  // HOVER (not a selection) is what requests the ghost, and the picture the
-  // user is shown is decided by where the region's own node lands. Resolved
-  // by the node's cluster, which is how the canvas itself tells the pill row
-  // from the dock's frame of full rows.
+  // On hover, the region's cluster distinguishes the pill from a full row.
   it("ghosts a Hidden + Chip member as a pill inside the compact strip, and draws no full row for it", () => {
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
@@ -588,9 +555,7 @@ describe("SampleWorkspaceBody - a hidden dock member's ghost", () => {
   });
 
   it("puts a Hidden + Full member's ghost in the dock's frame of full rows, not in the strip", () => {
-    // The control for the test above: the SAME hover on a member whose size is
-    // Full lands in the rows. Without it, "not a full row" could be true of a
-    // ghost that lands nowhere.
+    // A missing preview would also pass the negative full-row check above.
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
       overrides: { changedFiles: { shown: "hidden", size: "full" } },
@@ -630,9 +595,6 @@ describe("SampleWorkspaceBody - a Hidden Call", () => {
 });
 
 describe("SampleWorkspaceBody - a Hidden minimap", () => {
-  // Hidden reads as absent, the way the real chat draws it, until the editor
-  // points at the region (L-14): the sample canvas keeps no "Hidden" caption
-  // in the minimap's place.
   it("draws nothing and no placeholder at rest, materialises under the pointer, and goes again after", () => {
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,

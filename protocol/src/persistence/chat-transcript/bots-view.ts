@@ -54,7 +54,7 @@ import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-h
  * wording change, a working-line label or a read-time decision over unchanged
  * stored inputs (the greeting) needs no bump.
  */
-export const BOTS_VIEW_RULE_VERSION = 19;
+export const BOTS_VIEW_RULE_VERSION = 20;
 
 type ToolBlock = Extract<OpenContentBlock, { readonly type: "tool_call" }>;
 
@@ -162,7 +162,6 @@ export type FocusedRowClass = RowSkeletonFocusedClass;
 /** What the id of the message carrying a person's answer to a request starts with. */
 export const REQUEST_ANSWER_MESSAGE_PREFIX = "request-answer:";
 
-/** Whether a message carries a person's answer to a request. */
 export function isRequestAnswerMessageId(messageId: string): boolean {
   return messageId.startsWith(REQUEST_ANSWER_MESSAGE_PREFIX);
 }

@@ -27,6 +27,11 @@ export interface SavedChatTabScrollState {
     readonly part: string;
     readonly cards: boolean;
   };
+  /** Only conversation tabs page by graph position. */
+  readonly conversationPosition?: {
+    readonly capturedAt: number;
+    readonly eventId: string;
+  };
   readonly anchorIndex: number | null;
   readonly offset: number;
   /** Other rows visible in the same detached view at save time. */
@@ -123,6 +128,30 @@ function validReaderAnchorReading(value: unknown): boolean {
   );
 }
 
+function validConversationPosition(value: unknown): boolean {
+  if (value === undefined) return true;
+  return (
+    isRecord(value) &&
+    typeof value.capturedAt === "number" &&
+    Number.isSafeInteger(value.capturedAt) &&
+    value.capturedAt >= 0 &&
+    typeof value.eventId === "string"
+  );
+}
+
+function validSavedRowCoordinates(value: Record<string, unknown>): boolean {
+  const { anchorRowKey, anchorIndex, offset } = value;
+  return (
+    (anchorRowKey === undefined ||
+      anchorRowKey === null ||
+      typeof anchorRowKey === "string") &&
+    (anchorIndex === null ||
+      (typeof anchorIndex === "number" && Number.isFinite(anchorIndex))) &&
+    typeof offset === "number" &&
+    Number.isFinite(offset)
+  );
+}
+
 function isSavedChatTabScrollState(
   value: unknown,
 ): value is SavedChatTabScrollState {
@@ -131,13 +160,8 @@ function isSavedChatTabScrollState(
     (value.mode === "following-end" || value.mode === "free-scrolling") &&
     (typeof value.anchorMessageId === "string" ||
       value.anchorMessageId === null) &&
-    (value.anchorRowKey === undefined ||
-      value.anchorRowKey === null ||
-      typeof value.anchorRowKey === "string") &&
-    (typeof value.anchorIndex === "number" || value.anchorIndex === null) &&
-    (value.anchorIndex === null || Number.isFinite(value.anchorIndex)) &&
-    typeof value.offset === "number" &&
-    Number.isFinite(value.offset) &&
+    validSavedRowCoordinates(value) &&
+    validConversationPosition(value.conversationPosition) &&
     validOtherRows(value) &&
     validReaderAnchorReading(value.readerAnchorReading)
   );
@@ -328,18 +352,10 @@ export function savedPlaceStandIns(
 }
 
 /**
- * A reading position saved inside a turn before a steer split it names a row
- * no list will draw again. The coordinate survives where its pieces do: the
- * turn's own key is now its first slice, which starts where the turn started;
- * a part key hangs off the id of the text segment it cuts at
- * (`assistantTurnPartKey`), which the split keeps, so the slice part cutting
- * at that segment is the same pixel position.
- *
- * Part keys exist only on drawn rows, so a part no key names is either behind
- * a slice still cold or gone - the text streaming at the save moved behind
- * the steer and now starts a slice instead of cutting one. Keys alone cannot
- * tell the two apart: the answer is the pending shape, and
- * `restoreSplitTurnAnchorForMount` decides from the rows.
+ * A steer splits a turn but preserves its start in the first slice and
+ * the id of each text segment. Reuse the offset if its cut survives.
+ * A missing part might be cold or its segment might now start a slice.
+ * Keys alone cannot decide. restoreSplitTurnAnchorForMount checks the rows.
  */
 function restoreAcrossSteerSplit(
   anchor: string,
@@ -399,15 +415,10 @@ interface SplitTurnMountRestore {
 }
 
 /**
- * Refines `restored`, `restoreChatTabState`'s answer for `saved`, where a steer
- * split the anchored turn (`savedAnchorTurnWasSplit`) and no row names the
- * saved part. A slice still cold - a placeholder, or an unplaced row the
- * skeleton has not described yet - can still bring it: the reader is placed
- * on the first slice meanwhile, where the turn started, and the saved
- * coordinate stays pending. Once every slice is drawn and no part names the
- * segment, it is gone, and the reader follows the latest rather than being
- * placed by a guess. One the chat's other view handed over stays on that slice:
- * its reader has not left the turn.
+ * When a split turn's part is missing, park on the first slice while
+ * placeholders or unplaced rows may still supply it. Once all slices are
+ * drawn, follow the latest if the part is gone. A handoff from the other
+ * view keeps the first slice because the reader stayed in that turn.
  */
 export function restoreSplitTurnAnchorForMount(
   saved: SavedChatTabScrollState,
@@ -496,22 +507,12 @@ export function restoreNeighboringChatAnchor(
 }
 
 /**
- * `restoreChatTabState` for a tile that is mounting, where the result seeds
- * the list's initial position.
- *
- * A free scroll that was SAVED without an anchor names no row to restore to:
- * the list would mount at scroll 0, the top of the transcript, with no follow
- * permission to correct it. Following the latest is the fallback.
- *
- * A saved anchor that does not resolve yet is not that shape. It may be a row
- * the transcript has not hydrated (an empty or partial one), which the
- * pending-hydration restore replays once it arrives, so it is left to it. The
- * answer stays free-scrolling with no anchor, and the mount parks at the tail
- * while it waits (`initialParkAtEnd`).
- *
- * Only mounting wants this. A kept-alive tile that is shown again replays
- * through `restoreChatTabState` itself, where an anchorless free scroll means
- * "leave the viewport where the reader put it", not "jump to the end".
+ * At mount, follow the latest for a free scroll saved without an anchor.
+ * Otherwise the list starts at the top with no permission to follow.
+ * If a saved anchor is still hydrating, stay in free scroll and park at
+ * the tail (initialParkAtEnd) until the pending restore can replay it.
+ * Kept-alive tiles use restoreChatTabState directly so an anchorless free
+ * scroll leaves the reader's viewport in place.
  */
 export function restoreChatTabStateForMount(
   identity: ChatTabPersistenceIdentity,

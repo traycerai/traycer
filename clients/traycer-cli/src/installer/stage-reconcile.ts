@@ -2,7 +2,11 @@ import { access, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { compareHostVersions } from "@traycer-clients/shared/host-version/compare-host-versions";
 import { encodeStageFingerprint } from "@traycer-clients/shared/host-version/stage-fingerprint";
-import type { HostInstallRecord } from "@traycer/protocol/config/installation";
+import {
+  isMissingInstallationPath,
+  type HostInstallRecord,
+} from "@traycer/protocol/config/installation";
+import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { Environment } from "../runner/environment";
 import { createCliLogger, type ILogger } from "../logger";
 import { readHostInstallRecord } from "../manifest/host-install";
@@ -29,28 +33,21 @@ import { renameWithRetry } from "./rename-retry";
 import {
   restoreInstallFromAside,
   type InstallRestoreOutcome,
+  type InstallRecoveryPolicy,
 } from "./restore-install";
 
-// CLI-owned stage reconciliation - Host Update Layer Redesign Tech Plan,
-// "Stage lifecycle - CLI-owned reconciliation". Every locked mutating
-// command is meant to run this, in order, under the `cli-lock`; ticket 1
-// wires it into `host download`'s promote step only - ticket 2 wires it
-// into apply/install/ensure/uninstall.
+// Run stage reconciliation under the caller's `cli-lock`.
 //
 // Steps, in order (each one's ordering rationale lives inline below):
 //   1. target recovery (`install/` absent or its executable damaged +
 //      `install.old-*` present -> restore the newest intact aside) BEFORE any
 //      orphan rule, so a stage isn't wrongly orphaned by a transient missing
 //      target, and before step 2 deletes what could be restored.
-//   2. install-trash sweep (target exists -> best-effort delete obsolete
-//      `install.old-*` litter).
-//   3. stage deletion rules (malformed/unknown-schema sidecar,
-//      platform-arch mismatch, missing executable, comparable
-//      staged <= installed, orphan/no install record, a registry stage
-//      without the ML-DSA evidence a build that requires it writes).
-//   4. `staged.old-*` aside recovery (delete when `staged/` exists, else
-//      restore the newest valid aside).
-//   5. owner-tokened temp sweep (identity outranks age).
+//   2. Sweep obsolete install asides when the target exists and reads allow.
+//   3. Remove ineligible stages (see `StageDeletionReason`).
+//   4. Invalidate `staged.old-*` copies if `staged/` exists. Otherwise try
+//      recovery, then repeat step 3 on any restored stage.
+//   5. Sweep temporary directories by owner identity before age.
 
 export type StageDeletionReason =
   // The sidecar reader is deliberately tolerant (returns `null` for BOTH
@@ -68,6 +65,7 @@ export type StageDeletionReason =
 export type StagedAsideOutcome = "deleted" | "restored" | "none";
 
 export interface StageReconcileResult {
+  readonly stageChecked: boolean;
   readonly targetMissingRecovered: boolean;
   readonly installTrashSwept: boolean;
   readonly stageDeletedReason: StageDeletionReason | null;
@@ -75,12 +73,13 @@ export interface StageReconcileResult {
   readonly tempsSwept: readonly string[];
 }
 
-async function pathExists(path: string): Promise<boolean> {
+export async function installPathExists(path: string): Promise<boolean> {
   try {
     await access(path);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (isMissingInstallationPath(error)) return false;
+    throw error;
   }
 }
 
@@ -98,8 +97,9 @@ async function stagedExecutableIsFile(
   try {
     const st = await stat(join(stagedDirLikePath, executablePath));
     return st.isFile();
-  } catch {
-    return false;
+  } catch (error) {
+    if (isMissingInstallationPath(error)) return false;
+    throw error;
   }
 }
 
@@ -112,10 +112,12 @@ async function recoverInstallTarget(
   environment: Environment,
   logger: ILogger,
   verifyMutationCapability: () => Promise<void>,
+  policy: InstallRecoveryPolicy,
 ): Promise<InstallRestoreOutcome> {
   const restore = await restoreInstallFromAside(
     environment,
     verifyMutationCapability,
+    policy,
   );
   if (restore.kind === "restored") {
     logger.info("Stage reconcile restored install/ from an aside copy", {
@@ -149,7 +151,7 @@ async function sweepInstallTrashIfTargetExists(
   verifyMutationCapability: () => Promise<void>,
 ): Promise<boolean> {
   const installDir = hostInstallDir(environment);
-  if (!(await pathExists(installDir))) return false;
+  if (!(await installPathExists(installDir))) return false;
   await sweepOldTrash(
     installDir,
     "install.json",
@@ -167,7 +169,7 @@ async function evaluateStageForDeletion(
   installRecord: HostInstallRecord | null,
 ): Promise<StageDeletionReason | null> {
   const stagedDir = hostStagedDir(environment);
-  if (!(await pathExists(stagedDir))) return null;
+  if (!(await installPathExists(stagedDir))) return null;
   const record = await readHostStagedRecordAt(stagedDir);
   if (record === null) return "invalid-sidecar";
   if (
@@ -179,9 +181,7 @@ async function evaluateStageForDeletion(
   if (!(await stagedExecutableIsFile(stagedDir, record.executablePath))) {
     return "executable-missing";
   }
-  // Version comparison is only meaningful once we know there IS an
-  // install record to compare against - orphan is checked before it,
-  // not after, despite the Tech Plan's prose listing it last.
+  // Check for an orphan before comparing against the installed version.
   if (installRecord === null) return "orphan-no-install-record";
   if (!newerThanInstalled(record, installRecord)) {
     return "stale-or-equal-version";
@@ -219,7 +219,7 @@ async function reconcileStagedAside(
   const stagedDir = hostStagedDir(environment);
   const candidates = await listOldAsideDirsNewestFirst(stagedDir);
   if (candidates.length === 0) return "none";
-  const stagedExists = await pathExists(stagedDir);
+  const stagedExists = await installPathExists(stagedDir);
   if (!stagedExists) {
     // Without a baked key this is the old scan: the newest aside that passes
     // the checks below. A build that requires the ML-DSA countersignature
@@ -359,12 +359,14 @@ export async function purgeHostStage(
 async function reconcileHostStageWithVerifier(
   environment: Environment,
   verifyMutationCapability: () => Promise<void>,
+  policy: InstallRecoveryPolicy,
 ): Promise<StageReconcileResult> {
   const logger = createCliLogger(environment);
   const installRestore = await recoverInstallTarget(
     environment,
     logger,
     verifyMutationCapability,
+    policy,
   );
   const targetMissingRecovered = installRestore.kind === "restored";
   const installTrashSwept =
@@ -375,6 +377,18 @@ async function reconcileHostStageWithVerifier(
       verifyMutationCapability,
     ));
   const installRecord = await readHostInstallRecord(environment);
+  // A fresh install can repair the target without using the stage. Leave
+  // both trees and their backups in place until the install is known.
+  if (installRestore.kind === "unread") {
+    return {
+      stageChecked: false,
+      targetMissingRecovered,
+      installTrashSwept,
+      stageDeletedReason: null,
+      stagedAsideOutcome: "none",
+      tempsSwept: [],
+    };
+  }
   let stageDeletedReason = await evaluateStageForDeletion(
     environment,
     installRecord,
@@ -397,23 +411,15 @@ async function reconcileHostStageWithVerifier(
   // `.dead-*` siblings are litter `invalidateAsideDir`'s layer-1
   // rename leaves behind regardless of whether THIS pass found any
   // `.old-*` candidates to invalidate (the common case after a completed
-  // replacement has none) or restored one instead. A call site nested
-  // inside `reconcileStagedAside`'s pure-litter branch was unreachable on
-  // both of those paths, so `.dead-*` trees accumulated forever.
+  // replacement has none) or restored one instead.
   await sweepDeadAsideDirs(
     hostStagedDir(environment),
     verifyMutationCapability,
   );
   if (stagedAsideOutcome === "restored") {
-    // Step 4's own validation (parseable sidecar + platform/arch match +
-    // executable present) is a lighter "good enough to try" check than
-    // step 3's full eligibility rules (it doesn't compare against the
-    // install record at all) - a restored aside can still be stale,
-    // orphaned, or otherwise fail step 3. Re-run step 3 against what is
-    // now at `staged/` so one reconcile pass never ends with a stage
-    // that violates its own rules; the next pass would just delete it
-    // anyway, but leaving it in place until then is observable state
-    // ticket 2's apply/install/ensure flows shouldn't have to tolerate.
+    // Step 4 can restore a stale or orphaned stage, even when it ranks
+    // candidates by eligibility. Repeat step 3 now so callers never see
+    // an unchecked restore.
     const restoredDeletionReason = await evaluateStageForDeletion(
       environment,
       installRecord,
@@ -441,12 +447,35 @@ async function reconcileHostStageWithVerifier(
     tempsSweptCount: tempsSwept.length,
   });
   return {
+    stageChecked: true,
     targetMissingRecovered,
     installTrashSwept,
     stageDeletedReason,
     stagedAsideOutcome,
     tempsSwept,
   };
+}
+
+// Only a caller about to consume or replace staged bytes needs a completed
+// check. An empty slot has nothing to protect, including after a failed swap.
+export async function requireSafeStageMutation(
+  environment: Environment,
+  reconciliation: StageReconcileResult,
+): Promise<void> {
+  if (reconciliation.stageChecked) return;
+  const dir = hostStagedDir(environment);
+  if (
+    !(await installPathExists(dir)) &&
+    (await listOldAsideDirsNewestFirst(dir)).length === 0
+  )
+    return;
+  throw cliError({
+    code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+    message:
+      "Could not read the previous host installation. Restore read access and try again.",
+    details: { environment },
+    exitCode: 1,
+  });
 }
 
 // Legacy maintenance callers retain their established no-capability behavior.
@@ -456,12 +485,21 @@ async function reconcileHostStageWithVerifier(
 export async function reconcileHostStage(
   environment: Environment,
 ): Promise<StageReconcileResult> {
-  return reconcileHostStageWithVerifier(environment, legacyMutationVerifier);
+  return reconcileHostStageWithVerifier(
+    environment,
+    legacyMutationVerifier,
+    "newest-whole",
+  );
 }
 
 export async function reconcileHostStageWithAttempt(
   environment: Environment,
   verifyMutationCapability: () => Promise<void>,
+  policy: InstallRecoveryPolicy,
 ): Promise<StageReconcileResult> {
-  return reconcileHostStageWithVerifier(environment, verifyMutationCapability);
+  return reconcileHostStageWithVerifier(
+    environment,
+    verifyMutationCapability,
+    policy,
+  );
 }

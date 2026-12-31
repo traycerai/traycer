@@ -178,7 +178,6 @@ function landingDraftPickExists(
   return isFieldRecord(settings) && Object.hasOwn(settings, draftKey);
 }
 
-/** A window's request for one account's records. */
 export interface DesktopStateAccountLoad {
   readonly requestId: string;
   readonly accountId: string;
@@ -310,7 +309,6 @@ interface WriteStreak {
   failing: boolean;
 }
 
-/** What an edit makes of the live record. */
 type RecordEditResult =
   | {
       readonly kind: "set";
@@ -427,7 +425,6 @@ interface Cutoffs {
   readonly accountChoiceCutoffs: ReadonlyMap<string, number>;
   /** Names captured by clear so even set-aside and unopened files are swept. */
   readonly clearFiles: readonly string[];
-  /** Only IDs and host routes a Clear could not join to the send ledger. */
   /**
    * The clear cutoff when a build whose draft image store follows the ledger
    * first read it: a clear past it was one that store owes a deletion for,
@@ -529,7 +526,7 @@ const LEGACY_IMAGE_NAMERS: readonly LegacyFamily[] = [
   "sends",
 ];
 
-/** A complete scan that found nothing to take in: no proof the source is empty (#4404). */
+/** Even a complete scan with no imports cannot prove the source is empty. */
 function legacyBatchEmpty(request: LegacyImportRequest): boolean {
   if (request.scan.kind !== "complete") return true;
   switch (request.family) {
@@ -1800,15 +1797,25 @@ export class DesktopStateService {
           unit.confirmedFailures = 0;
         }
       }
-      unit.current = { value: value, revision: this.nextRevision() };
-      unit.durable = unit.current;
-      unit.dirty = false;
+      unit.current = { value, revision: this.nextRevision() };
       unit.unlinkOwed = false;
       this.dropHeldEdits(unit);
       unit.editSeq += 1;
-      this.settleDurable(unit, unit.editSeq);
-      cancelTimers(unit);
-      await this.retireAfterCommit(unit, marked);
+      if (outcome.kind === "committed") {
+        unit.durable = unit.current;
+        unit.dirty = false;
+        this.settleDurable(unit, unit.editSeq);
+        cancelTimers(unit);
+        await this.retireAfterCommit(unit, marked);
+      } else {
+        // The new bytes are live, but the directory sync is still owed.
+        unit.dirty = true;
+        unit.batch?.cancel();
+        unit.batch = null;
+        this.noteOutcome(unit, unit.route.key, outcome);
+        this.answerOwed(unit, unit.editSeq);
+        this.scheduleRetry(unit, () => this.writeRecord(unit));
+      }
       this.emitRecord(request.requestId, unit);
       return {
         requestId: request.requestId,
@@ -2448,7 +2455,7 @@ export class DesktopStateService {
    *
    * 1. A family the ledger holds a proven mark for is decided: `done`, its
    *    source is deleted unread. A status request, a source that could not
-   *    be read whole, and an empty batch (#4404: an empty view is no proof)
+   *    be read whole, and an empty batch (no proof of an empty source)
    *    decide nothing.
    * 2. The destination admits the batch, and the batch is staged privately,
    *    synced, as the text a replay reads; then the mark is committed in
@@ -2475,8 +2482,6 @@ export class DesktopStateService {
         revision: fence.revision,
       };
       const { family, scan } = request;
-      // A marked family is never scanned or copied again: its source is
-      // deleted once the mark is proven, and kept until then.
       if (this.ledger.cutoffs.legacyMarks.has(family)) {
         return this.legacyDone(family)
           ? { kind: "done" }
@@ -2856,7 +2861,6 @@ export class DesktopStateService {
     this.legacyStagesRead = true;
   }
 
-  /** A routed key's route, or `null` for a key that is not routed. */
   routeOf(key: string): DesktopStateRoute | null {
     return this.routesByKey.get(key) ?? null;
   }
@@ -2873,8 +2877,7 @@ export class DesktopStateService {
     try {
       names = await this.listDirectory();
     } catch (error) {
-      // Each device file's own read below decides its state; account files
-      // cannot be found, so their buckets are not written this launch.
+      // Read device files below. Unlisted accounts wait for a by-name load.
       this.accountsUndiscovered = true;
       this.options.logger.warn("[desktop-state] could not list the folder", {
         error: loggableError(error),
@@ -5695,12 +5698,10 @@ function everyAccountRetireKey(route: DesktopStateRoute): string {
   return `${route.key}@*`;
 }
 
-/** A record edit as what it makes of the record: a value, or no change. */
 function editResult(value: DesktopStateRecordValue | null): RecordEditResult {
   return value === null ? { kind: "unchanged" } : { kind: "set", value };
 }
 
-/** What an edit's outcome does to the record, as the write path takes it. */
 function recordEditResult(
   outcome: PreferenceOperationOutcome,
 ): RecordEditResult {

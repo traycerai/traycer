@@ -53,7 +53,6 @@ const SENT_NOTHING: ReadonlyArray<never> = [];
 const OPTION_B = "Option B. Is that right?";
 const YES: VoiceAnswerOutcome = { outcome: "confirm", yes: true };
 
-/** The route answers only after `ms`. */
 function routesAfter(ms: number, outcome: VoiceAnswerOutcome): void {
   world().answer.mockImplementationOnce(
     () =>
@@ -86,7 +85,6 @@ async function saysThenYes(words: string, ms: number): Promise<void> {
   await soon();
 }
 
-/** How often the voice was given `line`. */
 function timesGiven(line: string): number {
   return appendedTexts().filter((given) => given === line).length;
 }
@@ -524,9 +522,9 @@ describe("the hold line while the route thinks", () => {
 
     expect(appendedTexts()).not.toContain(CALL_HOLD_LINE);
     await dialLive(CALL);
-    await hear();
+    await quiet();
 
-    expectSpoken([questionReading("r1")]);
+    expectSpoken([]);
   });
 
   it("is not said of a chat gone for good, and the words stay as Not sent", async () => {

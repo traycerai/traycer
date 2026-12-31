@@ -105,8 +105,6 @@ export function MobileNavDrawer(): ReactNode {
     });
   };
 
-  // The panel is identical on both primitives; only the frame around it
-  // differs, so it is built once rather than duplicated per branch.
   const panel = (
     <>
       {/* The header's height, inset and first button, so it stays put as the
@@ -124,6 +122,7 @@ export function MobileNavDrawer(): ReactNode {
           size="icon-touch"
           aria-label="Close menu"
           data-testid="mobile-nav-close"
+          data-status-bar-press=""
           onClick={close}
         >
           <PanelLeft className="size-4" />
@@ -263,6 +262,7 @@ export function MobileNavDrawer(): ReactNode {
       open={open}
       onOpenChange={setOpen}
       widthClassName="w-3/4"
+      groundClassName="bg-popover"
       label="Menu"
       followsOpenDrag={false}
     >

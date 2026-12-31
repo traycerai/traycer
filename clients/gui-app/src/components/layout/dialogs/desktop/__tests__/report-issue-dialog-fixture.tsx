@@ -210,6 +210,7 @@ function createBaseRunnerHost(): IRunnerHost {
     poolBaseUrl: "",
     hasLocalHost: true,
     canCopyImages: true,
+    readsClipboardQuietly: false,
     validateAuthTokenIdentity: () =>
       Promise.resolve({ kind: "rejected" as const }),
     listRegisteredHosts: () =>
@@ -494,6 +495,7 @@ export function renderReportIssueDialog(runnerHost: IRunnerHost) {
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  return queryClient;
 }
 
 export async function flushDialogEffects(): Promise<void> {

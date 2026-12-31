@@ -17,6 +17,7 @@ import { CHAT_TRANSCRIPT_RAIL_ROOM_CLASS } from "@/components/chat/chat-transcri
 import { ChatTurnMinimap } from "@/components/chat/chat-turn-minimap";
 import { shouldMountChatTurnMinimap } from "@/components/chat/chat-turn-minimap-logic";
 import { OpeningComposerContext } from "@/components/chat/composer/opening-chat-composer-context";
+import { CourierActionRoom } from "@/components/courier/courier-action-room";
 import {
   CourierFloatingEye,
   CourierViewEyeScope,
@@ -96,14 +97,10 @@ export function OpeningChatTranscript(props: {
 }
 
 /**
- * A new task's chat before its task opens: the tile's frame with the first
- * message and the messages queued behind it, laid out where the live tile
- * lays them out, painted from the first frame, with the chat's view eye, its
- * minimap's rail and its working line in their places. The live chat
- * replaces the eye, the rail and the line in the commit it draws its own in
- * (`liveDrawn`), and the transcript once its list shows its rows
- * (`HostedTileRecordBody`). The rail takes no input here: it has no list to
- * move.
+ * Match live positions from the first frame. At liveDrawn the live tile takes
+ * over the eye, rail and working line. HostedTileRecordBody replaces the
+ * transcript when its rows appear. The opening rail has no list to move,
+ * so it must ignore input.
  */
 export function OpeningTranscript(props: {
   readonly chat: OpeningChat;
@@ -179,6 +176,7 @@ export function OpeningTranscript(props: {
   const minimapShown = useRegionShown("minimap");
   const mobileViewport = useIsMobileViewport();
   const [railDrawsTurns, setRailDrawsTurns] = useState(false);
+  const marksAtRight = railDrawsTurns && minimapSide === "right";
   if (rows.length === 0) return null;
   const timeline = (
     <SeededChatTimeline
@@ -212,7 +210,9 @@ export function OpeningTranscript(props: {
             >
               {courierSkin ? (
                 <CourierThreadProvider rows={rows} chatId={chat.chatId}>
-                  {timeline}
+                  <CourierActionRoom enabled marksAtRight={marksAtRight}>
+                    {timeline}
+                  </CourierActionRoom>
                 </CourierThreadProvider>
               ) : (
                 timeline
@@ -232,10 +232,11 @@ export function OpeningTranscript(props: {
                   inert
                 >
                   <ChatTurnMinimap
+                    picture={null}
                     rows={rows}
                     listStartRef={listStartRef}
                     transcriptWindow={null}
-                    senderFirst={false}
+                    teammateChat={false}
                     inViewRefreshRef={inViewRefreshRef}
                     listRef={listRef}
                     atEndRef={atEndRef}

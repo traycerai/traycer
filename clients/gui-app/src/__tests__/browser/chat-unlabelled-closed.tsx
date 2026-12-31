@@ -3,8 +3,9 @@ import {
   indexStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
-import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { runningTurn } from "./chat-tile-reindex-host";
 import { QUESTION } from "./chat-interview-fixture";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
@@ -300,6 +301,9 @@ const actions: unknown[] = [];
 const sentFrames: string[] = [];
 /** When the transcript's message was written. */
 const SENT_AT = Date.UTC(2026, 11, 4, 9, 30);
+const activeTurn = options.has("running")
+  ? runningTurn("turn-1", "message-1", SENT_AT)
+  : null;
 
 let stream: ChatStreamCallbacks | null = null;
 let currentChatRole: ChatRoleFact = { kind: "pending" };
@@ -436,10 +440,10 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
       accessVerdict: currentAccessVerdict,
       publication: currentPublication,
       queue: { status: "idle", items: [] },
-      runStatus: "idle",
-      turnInProgress: false,
-      sendWouldQueue: false,
-      activeTurn: null,
+      runStatus: activeTurn ? "running" : "idle",
+      turnInProgress: activeTurn !== null,
+      sendWouldQueue: activeTurn !== null,
+      activeTurn,
       pendingApprovals: [],
       pendingInterviews: [],
       worktreeBinding: options.has("inherit")

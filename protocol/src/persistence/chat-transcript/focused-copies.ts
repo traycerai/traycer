@@ -7,6 +7,11 @@ import type {
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import {
+  decodedLocalImageSource,
+  findAssistantImageResolution,
+} from "@traycer/protocol/persistence/chat-transcript/image-resolution";
+import { extractMarkdownImageSources } from "@traycer/protocol/persistence/chat-transcript/markdown-image-sources";
 import { shellStillRuns } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import type {
   WebhookRequestDrawing,
@@ -916,12 +921,6 @@ function triggerProposalCopy(
   };
 }
 
-/**
- * What a displaced artifact stamp leaves: that the call carried one, and
- * nothing of it. The app's nesting reads only that a nested call carries an
- * artifact, a skill change or a send to lift it out of its card; the card it
- * draws is still the one the copy carries.
- */
 function artifactMarker(): ToolCallArtifactStamp {
   const manifest: Every<ArtifactManifest> = { files: {}, capturedAt: 0 };
   const copy: Every<ToolCallArtifactStamp> = {
@@ -946,7 +945,6 @@ function skillChangeMarker(): ToolCallSkillChange {
   return copy;
 }
 
-/** The skill change card's stamp: the change, and where to read the skill. */
 function skillChangeCopy(stamp: ToolCallSkillChange): ToolCallSkillChange {
   const copy: Every<ToolCallSkillChange> = {
     operation: stamp.operation,
@@ -962,7 +960,6 @@ function skillChangeCopy(stamp: ToolCallSkillChange): ToolCallSkillChange {
 /** A neutral value for an id a copy must carry but the app does not read. */
 const NEUTRAL_ID = "-";
 
-/** The error a failed send carries in its copy. */
 const SEND_FAILED = "The message was not sent.";
 
 /** A send to `receiverAgentId` with `message`, and no reply routing. */
@@ -1038,7 +1035,6 @@ function quotedMessageCopy(
   return copy;
 }
 
-/** The reply status the app draws on a send to the person. */
 function externalReplyCopy(stamp: ExternalReplyStamp): ExternalReplyStamp {
   const copy: Every<ExternalReplyStamp> = {
     sendId: stamp.sendId,
@@ -1156,7 +1152,6 @@ function requestInputCopy(input: ChatRequestInput): ChatRequestInput {
   return copy;
 }
 
-/** A field's value: the options picked by id, and the typed text. */
 function fieldValueCopy(value: ChatRequestFieldValue): ChatRequestFieldValue {
   const copy: Every<ChatRequestFieldValue> = {
     optionIds: [...value.optionIds],
@@ -1187,6 +1182,7 @@ function requestSettlementCopy(
     note: settlement.note,
     byName: settlement.byName,
     byUserId: settlement.byUserId,
+    via: settlement.via,
   };
   return copy;
 }
@@ -1205,7 +1201,8 @@ type ApprovalSubject = Pick<
  * which card draws it (the field list is the spec in the cards' tests).
  *
  * - With no request, the decided line: the call's name, summary and input,
- *   the verdict and its reason; the description only for a call with no name.
+ *   the verdict and its reason. Keep the description for unnamed calls
+ *   and asked posts.
  * - With a request, the request's permission card: its stamp
  *   ({@link permissionStampCopy}) and, of the call, what its subject reads:
  *   a command alone; a named call's name, summary and input, and its
@@ -1317,7 +1314,6 @@ type FieldsDetail = Extract<ToolInputDetail, { readonly kind: "fields" }>;
 type FieldsEntry = FieldsDetail["entries"][number];
 type CommandDetail = Extract<ToolInputDetail, { readonly kind: "command" }>;
 
-/** A call's input as a card shows it, each kind rebuilt. */
 function toolInputDetailCopy(detail: ToolInputDetail): ToolInputDetail {
   switch (detail.kind) {
     case "command": {
@@ -1373,6 +1369,7 @@ function permissionStampCopy(stamp: ChatRequestStamp): ChatRequestStamp {
       note: settlement.outcome === "denied" ? settlement.note : null,
       byName: settlement.byName,
       byUserId: settlement.byUserId,
+      via: settlement.via,
     };
     settled = settledCopy;
   }
@@ -1865,10 +1862,9 @@ export function outsideAnswerCopy(block: TextBlock): TextBlock {
 }
 
 /**
- * A settled routing receipt: each step as the card lists it. A wait names
- * only the profile it waited on and when it resumed; any other step its
- * provider, model and profile, and no resume time. Every step keeps how it
- * ended.
+ * Keep the provider, profile and ending for every step. Waits keep their
+ * resume time and blank the model label. Other steps keep the model label
+ * and clear the resume time.
  */
 function receiptCopy(receipt: ProviderNoticeReceipt): ProviderNoticeReceipt {
   const copy: Every<ProviderNoticeReceipt> = {
@@ -2180,7 +2176,6 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
       const copy: Every<ExternalPayload> = {
         kind: "external",
         content: richTextCopy(payload.content),
-        // A copy shares what its row shows.
         before: undefined,
         // The row draws its sender, place and time, and what happened there.
         sender,
@@ -2289,7 +2284,6 @@ function neutralPayload(
   }
 }
 
-/** An agent's message: its sender by id, and `content`. */
 function agentPayloadCopy(
   senderAgentId: string,
   content: JsonContent,
@@ -2350,8 +2344,8 @@ const ENV_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  *   disclose that the sign-in was bypassed by naming it, which only the whole
  *   row can.
  *
- * Its image resolutions are not copied: they serve the recovery replies a
- * row is sent whole for (`focused-turn.ts`).
+ * A reduced reply carries only the image entries its visible Markdown uses.
+ * Recovery replies still travel whole (`focused-turn.ts`).
  */
 export function assistantEnvelopeCopy(
   record: AssistantRecord,
@@ -2380,7 +2374,7 @@ export function assistantEnvelopeCopy(
     reasoningEffort: details?.reasoningEffort ?? null,
     serviceTier: details?.serviceTier ?? null,
     envCredentialVar: env,
-    imageResolutions: [],
+    imageResolutions: replyImages(record, blocks),
     turnProfile: label === null ? undefined : labelledProfile(label),
     announcement: undefined,
     options: undefined,
@@ -2390,6 +2384,72 @@ export function assistantEnvelopeCopy(
     feedbackDraft: undefined,
   };
   return copy;
+}
+
+type ReplyImage = AssistantRecord["imageResolutions"][number];
+
+// Inspect only the reduced blocks on this record. A hidden text block can
+// have resolved the same source, or a different file with the same name.
+function replyImages(
+  record: AssistantRecord,
+  blocks: readonly OpenContentBlock[],
+): ReplyImage[] {
+  if (!record.imageResolutions?.length) return [];
+  const used = new Set<ReplyImage>();
+  for (const block of blocks) {
+    const text = replyMarkdownOf(block);
+    if (!text?.includes("![")) continue;
+    for (const source of extractMarkdownImageSources(text)) {
+      if (
+        block.type === "tool_call" &&
+        decodedLocalImageSource(source) === null
+      )
+        continue;
+      const match = findAssistantImageResolution(
+        record.imageResolutions,
+        source,
+        (entry) => entry,
+      );
+      if (match !== null) used.add(match);
+    }
+  }
+  return record.imageResolutions
+    .filter((entry) => used.has(entry))
+    .map(replyImageCopy);
+}
+
+function replyMarkdownOf(block: OpenContentBlock): string | undefined {
+  if (block.type === "tool_call") {
+    const message = personMessageOf(block);
+    if (message?.reached) return message.text;
+  }
+  if (
+    block.type === "text" &&
+    block.providerNotice === null &&
+    block.browserSession === undefined
+  )
+    return block.text;
+  return undefined;
+}
+
+function replyImageCopy(entry: ReplyImage): ReplyImage {
+  const { source, canonicalSource, width, height } = entry;
+  const identity = { source, canonicalSource, width, height };
+  return (
+    entry.state === "resolved"
+      ? {
+          ...identity,
+          state: entry.state,
+          attachmentHash: entry.attachmentHash,
+          mediaType: entry.mediaType,
+        }
+      : {
+          ...identity,
+          state: entry.state,
+          attachmentHash: null,
+          mediaType: null,
+        }
+  ) satisfies Every<ReplyImage>;
 }
 
 type AssistantSender = AssistantRecord["sender"];

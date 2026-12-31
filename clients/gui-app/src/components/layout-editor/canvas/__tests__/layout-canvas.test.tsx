@@ -108,23 +108,6 @@ function PartCanvas(props: {
   );
 }
 
-/**
- * A column with a fixed-chrome cue - the Message queue's own boundary
- * (`chat-lower-dock.tsx`) - and no region under it, the way the real dock
- * frame draws it.
- */
-function CueCanvas(): ReactElement {
-  const [column, setColumn] = useState<HTMLElement | null>(null);
-  useLayoutCanvas(column);
-  return (
-    <div ref={setColumn} data-layout-column data-testid="column">
-      <div data-layout-cue="Message queue · Always here" data-testid="queue">
-        <span data-testid="queue-inner">queue</span>
-      </div>
-    </div>
-  );
-}
-
 function openSession(): void {
   act(() => {
     useLayoutEditorStore.getState().beginSession({
@@ -458,7 +441,7 @@ describe("the session's canvas", () => {
 });
 
 /**
- * A region PART (L-... the sample picker's footer): it hovers and selects the
+ * A region part such as the sample picker's footer hovers and selects the
  * region it names, but every lookup by `data-layout-region` - and the ring and
  * chip's own anchoring - still finds the REGISTERED node, not the part.
  */
@@ -494,33 +477,5 @@ describe("a region part (data-layout-region-part)", () => {
     fireEvent.pointerDown(view.getByTestId("part-inner"));
     await flushFrame();
     expect(ring()?.style.transform).toBe("translate(697.00px, 117.00px)");
-  });
-});
-
-/**
- * Fixed chrome the canvas names without it being a setting: the Message
- * queue always sits above the composer and is never hidden, so it carries a
- * `data-layout-cue` label rather than being a region a session could select.
- */
-describe("the fixed-chrome cue", () => {
-  it("shows the hover chip with the cue's own label when no region is under the pointer", () => {
-    openSession();
-    const view = render(<CueCanvas />);
-
-    fireEvent.pointerMove(view.getByTestId("queue-inner"), MOUSE);
-
-    expect(useLayoutEditorStore.getState().hovered).toBeNull();
-    expect(chip()?.textContent).toBe("Message queue · Always here");
-    expect(chip()?.hidden).toBe(false);
-  });
-
-  it("selects nothing on a press over the cue", () => {
-    openSession();
-    const view = render(<CueCanvas />);
-
-    fireEvent.pointerMove(view.getByTestId("queue-inner"), MOUSE);
-    fireEvent.pointerDown(view.getByTestId("queue-inner"));
-
-    expect(useLayoutEditorStore.getState().selected).toBeNull();
   });
 });

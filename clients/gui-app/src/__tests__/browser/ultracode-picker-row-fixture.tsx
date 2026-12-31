@@ -124,8 +124,6 @@ const HARNESS_OPTIONS = [
 ];
 
 const queryClient = createPageQueryClient();
-// The mock host never reports ready, so the picker's catalog reads stay
-// disabled; seed the rows they would fetch.
 queryClient.setQueryData(
   hostQueryKeys.method(LOCAL_HOST_ID, "agent.gui.listHarnesses", {}),
   { harnesses: HARNESS_OPTIONS },

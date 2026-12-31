@@ -66,7 +66,7 @@ vi.mock("@/hooks/drafts/use-pool-drafts", async (importOriginal) => ({
     mutateAsync: seams.save,
     refresh: seams.refresh,
   }),
-  useDeletePoolDraft: () => ({ mutate: seams.remove }),
+  useDeletePoolDraft: () => ({ mutateAsync: seams.remove }),
   usePoolDraftEditableHere: () =>
     useSyncExternalStore(
       (listener) => {
@@ -183,7 +183,7 @@ beforeEach(() => {
   seams.rows = [openedRow];
   seams.listeners.clear();
   seams.servingPeerHostId = null;
-  seams.remove.mockReset();
+  seams.remove.mockReset().mockResolvedValue(true);
   seams.editable = true;
   save.mockReset();
   save.mockResolvedValue("saved");

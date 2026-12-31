@@ -1,3 +1,10 @@
+import { flushSync } from "react-dom";
+import { toast } from "sonner";
+import { QuoteArea } from "@/components/chat/quote/quote-area";
+import {
+  registerQuestionQuote,
+  quotedAnswerText,
+} from "@/components/chat/quote/question-quote";
 import { REQUEST_TARGET } from "../request-look";
 import { Check } from "lucide-react";
 import { useEffect, useRef } from "react";
@@ -78,6 +85,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
     answeredCount,
     canAdvance,
     canSubmit,
+    allowsCustomAnswer,
     canSkip,
     goNext,
     goPrevious,
@@ -142,17 +150,28 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
           modeHint={null}
         />
       ) : (
-        // The card is an overlay anchored to the bottom of the tile, so a tall
-        // question grows UPWARD and would clip its own first lines past the
-        // tile's top edge. Question text now renders markdown (code blocks,
-        // diagrams) and option previews open inline, so the body is bounded
-        // and scrolls while the pager and Skip/Submit row below stay put.
+        // Without a height limit, a tall question or preview could push the
+        // top of this bottom-anchored card out of view. Scroll the body
+        // separately so the pager and action buttons stay put.
         <div
           ref={questionScrollRef}
           data-interview-scroll=""
           data-native-scrollbar="true"
           className="min-h-0 max-h-[min(55dvh,36rem)] overflow-y-auto overscroll-contain"
         >
+          <QuoteArea
+            epicId={props.epicId}
+            chatId={props.chatId}
+            containerRef={questionScrollRef}
+            active={focusActive}
+            bottomOverlayInsetPx={0}
+            chatLabel="Quote in draft"
+            onQuoted={() =>
+              toast.info(
+                "Quote saved in your chat draft. It’ll appear after you answer or skip.",
+              )
+            }
+          />
           <AnimatePresence mode="wait" initial={false}>
             <m.div
               key={safeIndex}
@@ -170,28 +189,42 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
               }
               className="flex flex-col gap-3"
             >
-              <InterviewQuestionHeader
-                header={question.header}
-                questionText={question.question}
-                headerFindUnitId={null}
-                questionFindUnitId={null}
-                modeHint={
-                  question.options.length === 0
-                    ? null
-                    : interviewChoiceModeHint(question.multiSelect, isLast)
+              <div
+                className="contents"
+                data-question-quote=""
+                ref={(page) =>
+                  registerInterviewQuote(page, {
+                    allowsCustomAnswer,
+                    canSubmit,
+                    pendingOptionIndex,
+                    text: draft.otherText,
+                    setFreeText,
+                  })
                 }
-              />
-              <QuestionPage
-                question={question}
-                draft={draft}
-                focusActive={focusActive}
-                disabled={props.isBusy}
-                pendingOptionIndex={pendingOptionIndex}
-                onToggleOption={toggleOption}
-                onToggleOther={toggleOther}
-                onOtherTextChange={setOtherText}
-                onFreeTextChange={setFreeText}
-              />
+              >
+                <InterviewQuestionHeader
+                  header={question.header}
+                  questionText={question.question}
+                  headerFindUnitId={null}
+                  questionFindUnitId={null}
+                  modeHint={
+                    question.options.length === 0
+                      ? null
+                      : interviewChoiceModeHint(question.multiSelect, isLast)
+                  }
+                />
+                <QuestionPage
+                  question={question}
+                  draft={draft}
+                  focusActive={focusActive}
+                  disabled={props.isBusy}
+                  pendingOptionIndex={pendingOptionIndex}
+                  onToggleOption={toggleOption}
+                  onToggleOther={toggleOther}
+                  onOtherTextChange={setOtherText}
+                  onFreeTextChange={setFreeText}
+                />
+              </div>
             </m.div>
           </AnimatePresence>
         </div>
@@ -251,4 +284,31 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
       </div>
     </section>
   );
+}
+
+function registerInterviewQuote(
+  page: HTMLElement | null,
+  answer: {
+    readonly allowsCustomAnswer: boolean;
+    readonly canSubmit: boolean;
+    readonly pendingOptionIndex: number | null;
+    readonly text: string;
+    readonly setFreeText: (text: string) => void;
+  },
+) {
+  if (
+    !page ||
+    !answer.allowsCustomAnswer ||
+    !answer.canSubmit ||
+    answer.pendingOptionIndex !== null
+  )
+    return;
+  return registerQuestionQuote(page, (quote) => {
+    flushSync(() => answer.setFreeText(quotedAnswerText(answer.text, quote)));
+    const field = page.querySelector("textarea");
+    if (!field) return;
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.scrollIntoView({ block: "nearest" });
+  });
 }

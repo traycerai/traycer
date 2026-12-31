@@ -72,11 +72,6 @@ const NOOP_FILE_PATHS: ComposerFilePathIngestArgs = {
   pathsReachTarget: true,
 };
 
-/**
- * Mounts the real hook against a stub editor handle that records each batch of
- * inserted attrs — the same collector shape these pins used when they drove
- * the deleted adapter's `insertAttrs` callback directly.
- */
 function renderPasteHook(inserted: ImageAttachmentAttrs[][]) {
   const handle: PasteAndIngestHandle = {
     isReady: () => true,
@@ -141,9 +136,7 @@ function installRealCodecDoubles(args: {
   readonly onDecodeCall:
     | ((callIndex: number) => Promise<TestBitmap>)
     | undefined;
-}): {
-  readonly close: Mock<() => void>;
-} {
+}): void {
   const close: Mock<() => void> = vi.fn<() => void>(() => undefined);
   let callIndex = 0;
   const createImageBitmap = vi.fn(
@@ -194,8 +187,6 @@ function installRealCodecDoubles(args: {
       );
     },
   );
-
-  return { close };
 }
 
 describe("shared paste core: preparation against the real codec", () => {
@@ -245,7 +236,6 @@ describe("shared paste core: preparation against the real codec", () => {
     // source file's 4 MiB, which is the point: the node must carry what
     // preparation produced, never the original File's numbers.
     expect(image.size).toBe(64);
-    expect(image.size).not.toBe(file.size);
     expect(image.mimeType).toBe("image/webp");
     expect(image.mimeType).not.toBe(file.type);
   });

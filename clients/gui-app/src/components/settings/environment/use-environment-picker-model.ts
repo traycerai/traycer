@@ -1,3 +1,5 @@
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useEffect, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
@@ -21,7 +23,11 @@ import {
   PERSONAL_PICK,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  currentConfirmedMove,
+  reconcileHostPlacement,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 
 function sameEnvironmentPick(
   left: EnvironmentPick,
@@ -56,6 +62,7 @@ function useHoldLocalPick(
   statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>,
 ): boolean {
   const hostId = pick?.kind === "local" ? pick.hostId : null;
+  const confirmed = useSettingsEnvironmentPickStore(currentConfirmedMove);
   const pending = useMoveProgressDialogStore(
     ({ target }) =>
       target?.hostId === hostId && target.destinationKind === "local",
@@ -70,18 +77,35 @@ function useHoldLocalPick(
           {},
         );
   const subscribe = useQueryEntrySubscribe(key);
-  const waiting = useSyncExternalStore(subscribe, () => {
-    if (key === null || hostId === null) return false;
+  const status = useSyncExternalStore(subscribe, () => {
+    if (key === null || hostId === null) return undefined;
     const state = client.getQueryState<EnvironmentStatusResponseV14>(key);
-    if (state === undefined) return false;
-    return (
+    if (state === undefined) return undefined;
+    if (
       state.isInvalidated ||
       state.status !== "success" ||
-      state.data !== statuses.get(hostId) ||
-      state.data?.moveDestination?.kind === "local"
-    );
+      state.data !== statuses.get(hostId)
+    )
+      return null;
+    return state.data;
   });
-  return pending || waiting;
+  // Overview may be closed when another window moves this computer again.
+  useEffect(() => {
+    if (confirmed?.hostId === hostId && pick?.kind === "local" && status)
+      reconcileHostPlacement(confirmed, pick, status, undefined);
+  }, [confirmed, hostId, pick, status]);
+  const covered = useOnePlanMoveStore(
+    (state) => state.coveredBy?.hostId === hostId,
+  );
+  const moving = useMovingHost(hostId);
+  return (
+    covered ||
+    moving !== null ||
+    confirmed?.hostId === hostId ||
+    pending ||
+    status === null ||
+    status?.moveDestination?.kind === "local"
+  );
 }
 
 /**

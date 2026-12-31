@@ -30,6 +30,12 @@ import {
 import { serviceLabelFor } from "../../label";
 import { withServiceInstallReport } from "../../registration-repair";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // R3 §D: `installService`/`refreshWindowsServiceDefinition` now stage the
 // task XML through `create.exec`'s new (read -> stage -> confirm-read ->
 // verb) TOCTOU loop rather than a single read used for the whole plan. These
@@ -38,13 +44,6 @@ import { withServiceInstallReport } from "../../registration-repair";
 // - the exact race the TOCTOU fix closes - and assert on the observable
 // schtasks argv and the RETURNED (confirm) task, not on internal call
 // counts the brief does not pin at this layer.
-//
-// RED-FIRST against the pre-R3 snapshot: `installService` and
-// `refreshWindowsServiceDefinition` both plan and decide entirely from their
-// ONE gate read there, and `create.exec` takes an `xmlPath: string`
-// (not a stage callback), so none of these tests' assertions - a second
-// `stageTaskDefinition` call, a returned confirm task, a decision keyed off
-// the RETURNED task rather than the first read - can be satisfied.
 
 const TEST_HOME = mkdtempSync(
   join(tmpdir(), "traycer-windows-toctou-install-"),
@@ -79,9 +78,8 @@ beforeEach(() => {
   chmodSync(REFRESH_CLI_COMMAND, 0o755);
 });
 
-function taskXml(sid: string, enabled: boolean | null): string {
-  const settings =
-    enabled === null ? "" : `<Enabled>${enabled ? "true" : "false"}</Enabled>`;
+function taskXml(sid: string, enabled: boolean): string {
+  const settings = `<Enabled>${enabled ? "true" : "false"}</Enabled>`;
   return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Principals><Principal id="Author"><UserId>${sid}</UserId></Principal></Principals>
@@ -123,7 +121,6 @@ const OTHER_TASK: ScheduledTaskXmlQuery = {
 /** A queue of `queryTaskXml` answers, consumed one per call (last repeats). */
 function queuedQuery(queries: readonly ScheduledTaskXmlQuery[]): {
   queryTaskXml: () => Promise<ScheduledTaskXmlQuery>;
-  count: () => number;
 } {
   let i = 0;
   return {
@@ -132,7 +129,6 @@ function queuedQuery(queries: readonly ScheduledTaskXmlQuery[]): {
       i += 1;
       return q;
     },
-    count: () => i,
   };
 }
 
@@ -430,14 +426,6 @@ describe("test 34: refresh's confirm-read", () => {
   });
 
   it("34a: the confirm-read is another account's task - E_SERVICE_TASK_NOT_OWNED, 0 /Create", async () => {
-    // The CLI resolves to the SAME command the fixture's `<Exec>` already
-    // runs (`refreshFixtureXml` + `REFRESH_CLI_COMMAND`, as 34b/34c use):
-    // `plan.invocationUnchanged` stays true, so the write goes straight to
-    // `create.exec` instead of through the CLI-invocation-record
-    // transaction, which needs an absolute-path command this suite's
-    // `C:\...` fixtures are not on a posix test runner. Only the direct-
-    // action -> wscript-launcher conversion makes the plan stale, exercising
-    // the ownership confirm-read alone.
     const { queryTaskXml } = queuedQuery([
       { kind: "xml", xml: refreshFixtureXml(CALLER_SID, true) },
       OTHER_TASK,

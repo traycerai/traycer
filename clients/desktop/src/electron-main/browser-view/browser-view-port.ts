@@ -28,11 +28,9 @@ export interface BrowserViewNativeTabReading extends BrowserViewNativeTabStatusC
 /**
  * One `createElectronTab` frame on its way into the native manager.
  *
- * MAIN-side only, and that is the point (H10): the frame is consumed by the
- * process that owns the jar, so the seed never crosses an IPC boundary and no
- * renderer can inject one. Every check the seed goes through - domain
- * re-derivation against the tab's own origin, expiry, the bound, the ledger
- * gate, the serializer - is unchanged (H05 item 1).
+ * Main owns the jar and consumes the frame so the seed never crosses IPC
+ * and renderers cannot inject one. Seed checks include deriving the domain
+ * from the tab origin, expiry, the bound, the ledger gate and the serializer.
  */
 export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
   readonly requestedUrl: string;
@@ -46,7 +44,7 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
    * True only when the `createElectronTab` frame arrived on a stream to a
    * remote home computer. Decided by main from its own directory resolution,
    * never from a host-sent field, and determines whether the guest lands in
-   * `rt-1`'s remote partition rather than local `primary`/`isolated`.
+   * the remote partition rather than local `primary`/`isolated`.
    */
   readonly remoteRoute: boolean;
   readonly seedStorageState: BrowserViewSeed | null;

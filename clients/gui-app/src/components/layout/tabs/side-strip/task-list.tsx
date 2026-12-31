@@ -26,7 +26,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { ArrowDown, ArrowUp, ChevronRight, GripVertical } from "lucide-react";
-import { toast } from "sonner";
+import { useTaskPinWithUndo } from "@/components/layout/tabs/use-task-pin-with-undo";
 import type {
   ListPinnedTasksResponse,
   ListTaskLight,
@@ -60,12 +60,9 @@ import {
 import { useEpicPinLocalHomeSupported } from "@/hooks/epic/use-epic-pin-local-home-support";
 import { useEpicReorderPinned } from "@/hooks/epic/use-epic-reorder-pinned-mutation";
 import {
-  epicPinDispatchAdmitted,
-  useEpicSetPinned,
   usePendingSetPinnedChanges,
   usePendingSetPinnedEpicIds,
 } from "@/hooks/epic/use-epic-set-pinned-mutation";
-import { useHostClient } from "@/lib/host";
 import { TaskCardDialogsHost } from "./task-card-status";
 import { HostLocalTasksProbes } from "./host-local-tasks-probe";
 import { TaskListHeader } from "./task-list-header";
@@ -201,10 +198,8 @@ interface RowContext {
 }
 
 /**
- * The window's open tabs as the task list, under its "Tasks" line: grouped
- * by Task / Factory (default), Ownership or Environment, with
- * user-reorderable sections and pinned tasks anchored at the top of every
- * section.
+ * Open tabs are grouped into reorderable sections. Pins come first within
+ * each section.
  *
  * Section headers use a dedicated pointer drag handler outside `@dnd-kit` so
  * unpinned open rows stay directly inside `RootDndProvider` (preserving strip
@@ -693,7 +688,6 @@ function selectedPositionKeyOf(input: {
 interface FocusedSectionControl {
   readonly element: HTMLElement;
   readonly kind: "fold" | "row";
-  /** The section it belongs to. */
   readonly key: string;
   /** Stable focus identity for a row (lone tab itemId, or split-half testid). */
   readonly rowFocusId: string | null;
@@ -959,50 +953,17 @@ function pinnedRowHostId(
     : null;
 }
 
-/**
- * Unpins a pinned sidebar row from the mounted `TaskList` so the mutation
- * observer stays subscribed after the row leaves the pinned slice, letting
- * the confirmation toast and Undo action fire when the write succeeds.
- */
+/** The row leaves the pinned slice before the host confirms its write. */
 function useUnpinPinnedRow(): (input: PinnedRowUnpinInput) => void {
-  const hostClient = useHostClient();
-  const { mutate: setEpicPinned } = useEpicSetPinned();
+  const setEpicPinned = useTaskPinWithUndo();
   return useCallback(
-    (input) => {
-      const variables = {
-        epicId: input.epicId,
-        pinned: false,
-        isLocalHome: input.isLocalHome,
-        hostId: input.dispatchHostId,
-      };
-      if (!epicPinDispatchAdmitted(variables, hostClient.getActiveHostId())) {
-        return;
-      }
-      setEpicPinned(variables, {
-        onSuccess: () => {
-          toast.success(`Unpinned “${input.title}”`, {
-            action: {
-              label: "Undo",
-              onClick: () => {
-                const undo = {
-                  epicId: input.epicId,
-                  pinned: true,
-                  isLocalHome: input.isLocalHome,
-                  hostId: input.dispatchHostId,
-                };
-                if (
-                  !epicPinDispatchAdmitted(undo, hostClient.getActiveHostId())
-                ) {
-                  return;
-                }
-                setEpicPinned(undo);
-              },
-            },
-          });
-        },
-      });
+    ({ epicId, isLocalHome, dispatchHostId, title }) => {
+      setEpicPinned(
+        { epicId, pinned: false, isLocalHome, hostId: dispatchHostId },
+        title,
+      );
     },
-    [hostClient, setEpicPinned],
+    [setEpicPinned],
   );
 }
 
@@ -1472,17 +1433,20 @@ const TASK_LIST_SPLIT_GROUP_ID = "task-list-sections";
 /** A section's header (`h-9`) and one task row under it. */
 const TASK_LIST_SECTION_MIN_PX = 72;
 
+// `overflow-x-hidden`, here and on a section's own scroller: a vertical
+// scroller is a sideways one too unless told, so any row wider than the
+// sidebar would let a trackpad push the list under its header.
 function taskListContainerClass(stacked: boolean, empty: boolean): string {
   if (stacked) {
-    return "no-scrollbar relative flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain border-t border-border/60 [-webkit-app-region:no-drag]";
+    return "no-scrollbar relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain border-t border-border/60 [-webkit-app-region:no-drag]";
   }
   if (empty) {
     return cn(
       SIDE_STRIP_LIST_CLASS.expanded,
-      "no-scrollbar min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
+      "no-scrollbar min-h-0 flex-[0_1_auto] overflow-x-hidden overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
     );
   }
-  return "no-scrollbar relative flex min-h-0 flex-[0_1_auto] flex-col overflow-y-auto overscroll-y-contain border-t border-border/60 [-webkit-app-region:no-drag]";
+  return "no-scrollbar relative flex min-h-0 flex-[0_1_auto] flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain border-t border-border/60 [-webkit-app-region:no-drag]";
 }
 
 function sectionBlockFlexClass(stacked: boolean, folded: boolean): string {
@@ -1620,11 +1584,7 @@ function TaskListSectionsLayout(props: {
   );
 }
 
-/**
- * One section of the task list: its fold/reorder header (unless unheaded), its
- * pinned slice at the top, and its unpinned open rows as one drag lane under
- * `RootDndProvider`.
- */
+/** Each section's unpinned rows share a drag lane under RootDndProvider. */
 function TaskListSectionBlock(props: {
   readonly section: DrawnSection;
   readonly first: boolean;
@@ -1690,7 +1650,7 @@ function TaskListSectionBlock(props: {
           className={cn(
             "flex flex-col gap-0.5 px-2 pt-0.5 pb-2",
             stacked &&
-              "no-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-y-contain",
+              "no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain",
           )}
         >
           <SectionRows section={section} context={context} />
@@ -1705,7 +1665,6 @@ function TaskListSectionBlock(props: {
   );
 }
 
-/** A section's pinned rows, then its unpinned ones. */
 function SectionRows(props: {
   readonly section: DrawnSection;
   readonly context: RowContext;
@@ -1830,11 +1789,7 @@ function TaskListSectionMenuContent(props: {
   );
 }
 
-/**
- * A section's header matching `LeftPanelSectionHeader`: unified chevron +
- * collapse toggle on every headed section, drag handle when `>= 2` headed
- * sections, right-click section move/fold menu, and folded attention mark.
- */
+/** Like LeftPanelSectionHeader, this header lets users fold a section. */
 function TaskListSectionHeader(props: {
   readonly section: SectionHeaderModel;
   readonly context: RowContext;

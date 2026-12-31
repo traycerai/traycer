@@ -187,8 +187,8 @@ async function startLoggingApp(): Promise<LoggingApp> {
     cwd: directory,
     stdio: ["ignore", "pipe", "pipe", "ipc"],
     env: {
-      HOME: directory,
-      USERPROFILE: directory,
+      HOME: directory, // home-use HOME child desktop logger subprocess
+      USERPROFILE: directory, // home-use USERPROFILE child desktop logger subprocess
       APPDATA: directory,
       XDG_CONFIG_HOME: directory,
       SYSTEMROOT: process.env.SYSTEMROOT,

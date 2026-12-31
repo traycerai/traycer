@@ -8,7 +8,6 @@ import {
 import {
   canonicalJsonStringify,
   type JsonObject,
-  type JsonValue,
 } from "@traycer/protocol/persistence/chat-sync/json";
 import { serializeChatShard } from "@traycer/protocol/persistence/chat-sync/shard";
 import { persistenceRecordRegistry } from "@traycer/protocol/persistence/registry";
@@ -256,49 +255,6 @@ export type PublishOptions = {
     readonly major: number;
     readonly minor: number;
   } | null;
-  readonly parentHeadSha256: string | null;
-  /**
-   * Adds an unmodeled key at EVERY captured residual level of the head.
-   *
-   * What a newer writer's extra FIELDS look like on the wire. Capture works at
-   * this contract's own minor too - `withResidualCapture` sweeps unmodeled keys
-   * regardless of the version claimed - so this is orthogonal to
-   * `payloadMinor`, and keeping them separate is what lets a clone test assert
-   * on residuals without also having to forge a version.
-   */
-  readonly withFutureFields: boolean;
-  /** Lifecycle the source publishes with - a deleted source has no clone. */
-  readonly lifecycleState: "active" | "archived" | "deleted";
-};
-
-/** The unmodeled key each captured level carries when `withFutureFields`. */
-/**
- * Keyed by residual LEVEL, and typed as its own literal map rather than a
- * `Record<string, string>`: an index signature answers `string` for a level
- * that does not exist, so a mistyped level would mint the key `"undefined"` and
- * the head would still parse - leaving the passthrough tests below green over a
- * future field that was never planted where they think it was.
- */
-export const FUTURE_FIELDS = {
-  head: "futureHeadField",
-  core: "futureCoreField",
-  "core.lifecycle": "futureLifecycleField",
-  "core.settings": "futureSettingsField",
-  hostPrivate: "futureHostPrivateField",
-} as const satisfies Readonly<Record<string, string>>;
-
-export type FutureFieldLevel = keyof typeof FUTURE_FIELDS;
-
-/** Settings that parse, so `core.settings` is non-null and can carry a bag. */
-const RUN_SETTINGS: JsonObject = {
-  ultracode: false,
-  harnessId: "starfleet-cli",
-  model: "warp-9",
-  permissionMode: "supervised",
-  reasoningEffort: null,
-  serviceTier: null,
-  agentMode: "regular",
-  profileId: null,
 };
 
 export const DEFAULT_PUBLISH: PublishOptions = {
@@ -309,9 +265,6 @@ export const DEFAULT_PUBLISH: PublishOptions = {
   // read-safe. A non-null floor is the deliberate exception - the refusal case
   // below states one explicitly.
   minReaderVersion: null,
-  parentHeadSha256: null,
-  withFutureFields: false,
-  lifecycleState: "active",
 };
 
 export async function publishCloudChat(
@@ -325,12 +278,9 @@ export async function publishCloudChat(
     );
   }
 
-  const future = (level: FutureFieldLevel, value: JsonValue): JsonObject =>
-    options.withFutureFields ? { [FUTURE_FIELDS[level]]: value } : {};
-
   const wireHead: JsonObject = {
     schemaVersion: { major: 1, minor: payloadMinor },
-    parentHeadSha256: options.parentHeadSha256,
+    parentHeadSha256: null,
     throughRecordSeq: 42,
     capturedAt: 1_700_000_000_000,
     minReaderVersion: options.minReaderVersion,
@@ -341,7 +291,6 @@ export async function publishCloudChat(
       min: 16_384,
       max: 262_144,
     },
-    ...future("head", "head-level"),
     core: {
       chatId: CHAT_ID,
       parentChatId: null,
@@ -352,15 +301,11 @@ export async function publishCloudChat(
       createdAt: 1,
       updatedAt: 5,
       lifecycle: {
-        state: options.lifecycleState,
-        archivedAt: options.lifecycleState === "archived" ? 6 : null,
-        deletedAt: options.lifecycleState === "deleted" ? 7 : null,
-        ...future("core.lifecycle", "lifecycle-level"),
+        state: "active",
+        archivedAt: null,
+        deletedAt: null,
       },
-      settings: options.withFutureFields
-        ? { ...RUN_SETTINGS, ...future("core.settings", "settings-level") }
-        : null,
-      ...future("core", "core-level"),
+      settings: null,
     },
     // Membership stamps derived from the ACTUAL cohorts: assembly now
     // cross-checks these claims against the parsed shard, so a fixture that
@@ -390,7 +335,6 @@ export async function publishCloudChat(
     eventShards: [],
     hostPrivate: {
       ...persistedHostPrivate,
-      ...future("hostPrivate", "host-private-level"),
     },
     hostPrivateShard: null,
   };

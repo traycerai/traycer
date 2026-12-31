@@ -18,7 +18,6 @@ import {
   useHostQuery,
   useHostQueryEntryHash,
 } from "@/hooks/host/use-host-query";
-import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import {
   artifactVersionPaging,
   artifactVersionsAvailability,
@@ -52,7 +51,6 @@ type HtmlBundle = HtmlArtifactVersionSelection | LiveHtmlBundle;
 export function useEpicHtmlArtifactVersion(props: {
   readonly epicId: string;
   readonly node: EpicArtifactRef;
-  /** Whether the artifact is an html artifact, whose history is listed. */
   readonly html: boolean;
   /** The bundle it serves now, `null` when no head is known. */
   readonly live: LiveHtmlBundle | null;
@@ -143,10 +141,7 @@ export function useHtmlArtifactVersion(props: {
   const viewTabId = useEpicViewTabId();
   const availability = artifactVersionsAvailability({
     supported: useHostSupportsMethod(hostId, "epic.listHtmlArtifactVersions"),
-    computerNeeded: useComputerNeededFor(
-      hostId,
-      "epic.listHtmlArtifactVersions",
-    ),
+    hostId,
   });
   const [before, setBefore] = useState<string | undefined>(undefined);
   const liveSelection = props.live;
@@ -263,10 +258,8 @@ function usePinThroughComments(
   readers: ComparisonReaders,
 ): {
   readonly pinned: HtmlArtifactVersionSelection | null;
-  /** The page Latest serves here. */
   readonly served: LiveHtmlBundle["manifest"] | null;
   readonly undecided: boolean;
-  /** Told whether this render shows Latest. */
   readonly settle: (latest: boolean) => void;
 } {
   const [shownLatest, setShownLatest] = useState<LatestPin | null>(null);
@@ -287,7 +280,6 @@ function usePinThroughComments(
     undecided:
       live === null ? isCapturePin(pin) : markersOnly === null && held === null,
     settle: (latest) => {
-      // Without a live page, or a comparison's answer, nothing is decided.
       if (live === null || markersOnly === null) return;
       const next = latest && key !== null ? { key, live } : null;
       if (!isSameLatestPin(next, shownLatest)) setShownLatest(next);
@@ -361,7 +353,6 @@ function selectedHtmlVersion(
   return hasSameFiles(pinned, live) ? null : pinned;
 }
 
-/** The bundle a projected html artifact serves right now. */
 export function projectedHtmlArtifactSelection(
   artifact: ArtifactProjection | null,
 ): HtmlArtifactVersionSelection | null {
@@ -437,17 +428,14 @@ function filesKey(bundle: HtmlBundle): string {
   return key;
 }
 
-/** Whether two bundles serve the same files from the same page. */
 function hasSameFiles(a: HtmlBundle, b: HtmlBundle): boolean {
   return a.entryPath === b.entryPath && filesKey(a) === filesKey(b);
 }
 
-/** Whether two bundles are one capture: the same files at the same time. */
 function isSameVersion(a: HtmlBundle, b: HtmlBundle): boolean {
   return a.manifest.capturedAt === b.manifest.capturedAt && hasSameFiles(a, b);
 }
 
-/** The number the listed versions give `selection`, when they list it. */
 function listedHtmlVersionNumber(
   selection: HtmlArtifactVersionSelection | null,
   versions: readonly HtmlArtifactVersion[],

@@ -94,7 +94,7 @@ interface ConnectorListProbe {
     signIn: GithubSignIn | null,
     bots: number,
   ) => void;
-  /** What was asked of Discord's servers, without the reads. */
+  /** Counts places.list separately from Discord operations. */
   readonly placesReads: () => number;
   readonly discordCalls: () => readonly string[];
   /** Fails every later call of this kind, until told otherwise. */
@@ -515,6 +515,7 @@ const SCENES: Readonly<Record<string, () => void>> = {
     world.connect("slack", "Acme", 1);
     world.endSentryApproval("Acme", 1);
   },
+  pagerDutyLost: () => world.loseAccess("pagerduty", "acme", 0),
   pagerDutyWebhookOff: () => {
     world.connect("slack", "Acme", 2);
     world.connect("pagerduty", "acme", 1);

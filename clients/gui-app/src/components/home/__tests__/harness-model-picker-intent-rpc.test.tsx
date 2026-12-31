@@ -85,13 +85,8 @@ vi.mock("@/components/ui/dropdown-menu", () => {
 // Most fixtures leave `runTargetHostId` null, so this mirrors the real hook's
 // `null` branch: fall back to the app-wide default host's client. The cold
 // sign-in regression supplies an explicit target host to pin that path.
-// (`hostBindingMock.current?.hostClient`, the same real `HostClient` over a
-// `MockHostMessenger` the suite's RPC-count assertions depend on) rather than
-// a bare sentinel string. The picker now threads this client straight into
-// `useHostQuery` (via the REAL, unmocked `…ForClient` catalog hooks - see the
-// file header), which calls `client?.getActiveHostId()` - a plain string
-// lacks that method and throws, which is exactly what regressed every test
-// in this file before this fix.
+// Supply a real `HostClient` or stub `getActiveHostId`. The unmocked catalog
+// hooks pass the client to `useHostQuery`, which can call that method.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     hostId === null || hostId === mockLocalHostEntry.hostId
@@ -239,7 +234,6 @@ vi.mock("@/lib/host/runtime", () => ({
   // `useHostClient()` rather than `useHostBinding()?.hostClient` - both must
   // resolve to the same fixture client or the component throws on render.
   useHostClient: () => hostBindingMock.current?.hostClient,
-  // The SPINE, a separate export.
   useHostRuntimeClient: () => hostBindingMock.current?.hostClient,
 }));
 
@@ -299,7 +293,6 @@ import {
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -492,10 +485,9 @@ class PickerMockHostMessenger extends MockHostMessenger<HostRpcRegistry> {
 }
 
 /**
- * Real `HostClient` over a `MockHostMessenger`, mirroring the fixture in
- * `use-gui-harness-catalog.test.tsx` (~L210-245) - the only faked boundary is
- * the network; every query hook, TanStack cache, and React effect above it is
- * real. `calls` is populated from inside the typed mock handlers (rather than
+ * Real `HostClient` over a `MockHostMessenger`. The catalog query hooks,
+ * TanStack cache and React effects run against this fixture.
+ * `calls` is populated from inside the typed mock handlers (rather than
  * parsed back out of the messenger's untyped `calls` log) so counting a
  * harness's RPCs never needs an `as`-cast on `unknown` params.
  */
@@ -769,7 +761,6 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     useKeybindingStore.getState().resetAll();
     useComposerHarnessMemoryStore.getState().resetForTests();
     useProviderProfileAddFlowStore.getState().close();
-    useProvidersFocusStore.getState().clearFocusHarnessId();
     systemTabModalMock.openSettings.mockReset();
     systemTabModalMock.openHistory.mockReset();
     systemTabModalMock.close.mockReset();
@@ -785,7 +776,6 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     useKeybindingStore.getState().resetAll();
     useComposerHarnessMemoryStore.getState().resetForTests();
     useProviderProfileAddFlowStore.getState().close();
-    useProvidersFocusStore.getState().clearFocusHarnessId();
   });
 
   it("fetches models on mount (it feeds the UI) but issues zero commands prewarm calls on mount", async () => {
@@ -853,12 +843,8 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       expect(countFor(fixture.calls.listCommands, "codex")).toBe(1);
     });
 
-    // The cold-host regression this suite now holds: the picker's catalog
-    // read is `"cached-only"`, so opening it on a host whose model slots are
-    // all empty (this fixture's fresh client stands in for a remote host no
-    // prefetcher ever filled) issues zero rail-wide listModels - previously
-    // one spawned provider server per available entry - and exactly one for
-    // the harness the user is actually on.
+    // Mount already fetched the selected harness's models. Opening with
+    // a "cached-only" catalog must leave the other providers cold.
     expect(countFor(fixture.calls.listModels, "codex")).toBe(1);
     expect(countFor(fixture.calls.listModels, "claude")).toBe(0);
     expect(countFor(fixture.calls.listModels, "opencode")).toBe(0);
@@ -913,14 +899,12 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     ageCachePastRefreshWindow();
     await openPickerByTriggerName(/^codex Model 1/);
 
-    // The aged open re-pulls exactly the harness the user is on...
     await waitFor(() => {
       expect(countFor(fixture.calls.listModels, "codex")).toBe(
         codexBeforeReopen + 1,
       );
     });
-    // ...and NOT the warm-but-aged one they aren't: no fan-out exists to
-    // re-pull the rail, and the open edge refreshes only the selection.
+    // No rail fan-out: opening refreshes only the selected harness.
     expect(countFor(fixture.calls.listModels, "claude")).toBe(
       claudeBeforeReopen,
     );
@@ -941,7 +925,6 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     // browsed row - scope to the row list to disambiguate.
     await findModelRow("claude Model 1");
 
-    // Commands have never loaded for claude, so selecting it warms its server.
     await waitFor(() => {
       expect(countFor(fixture.calls.listCommands, "claude")).toBe(1);
     });
@@ -979,7 +962,6 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
         claudeModelsAged + 1,
       );
     });
-    // The harness the user left gets no new calls from this edge, aged or not.
     expect(countFor(fixture.calls.listModels, "codex")).toBe(codexModelsAged);
   });
 
@@ -1167,18 +1149,18 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     });
 
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
-    expect(systemTabModalMock.openSettings).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHostId: targetHostId,
-      focusTargetHostId: targetHostId,
-      startSignIn: true,
-    });
+
+    expect(systemTabModalMock.openSettings.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: targetHostId,
+          provider: {
+            startSignIn: true,
+          },
+        },
+      ],
+    ]);
     expect(fixture.calls.listProviders).toHaveLength(2);
   });
 

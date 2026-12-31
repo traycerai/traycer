@@ -23,7 +23,10 @@ import {
   scopedChatOpenId,
   useChatOpenStoreScope,
 } from "@/stores/chats/open-store-scope";
-import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
+import {
+  useSubagentOpenStore,
+  useSubagentOpenPreference,
+} from "@/stores/chats/subagent-open-store";
 import {
   deriveSubagentCollapsibleKey,
   type ChatCollapsibleKey,
@@ -71,8 +74,11 @@ import type {
 interface SubagentSegmentProps {
   /** Display identity for collapsible and find state, including promotion. */
   id: string;
+  /** Durable expansion preference, shared only at tab close and reopen. */
+  savedId?: string;
   /** Original transcript block identity for navigation and focus return. */
   cardId: string;
+  sourceMessageId?: string;
   toolImageResults: ReadonlyArray<ImageGenerationResult>;
   name: string | null;
   agentType: string | null;
@@ -112,6 +118,7 @@ type CompactSubagentSegmentProps = Omit<
 };
 
 export function SubagentSegment(props: SubagentSegmentProps) {
+  useSubagentOpenPreference(props.id, props.savedId);
   // Both child variants take the same props minus `variant`; spread the rest so
   // a new card field only needs adding to the interface, not to two hand-kept
   // forwarding lists.
@@ -177,7 +184,11 @@ function CompactSubagentSegment(props: CompactSubagentSegmentProps) {
   );
   const imageGallery =
     toolImageResults.length === 0 ? null : (
-      <ToolImageGallery id={cardId} imageResults={toolImageResults} />
+      <ToolImageGallery
+        id={cardId}
+        sourceMessageId={props.sourceMessageId}
+        imageResults={toolImageResults}
+      />
     );
 
   const displayTask = cleanSubagentNotificationText(task);
@@ -379,7 +390,11 @@ function PromotedSubagentSegment(
   const headerAction = useOpenAsChatHeaderAction(cardId, "cell");
   const imageGallery =
     toolImageResults.length === 0 ? null : (
-      <ToolImageGallery id={cardId} imageResults={toolImageResults} />
+      <ToolImageGallery
+        id={cardId}
+        sourceMessageId={props.sourceMessageId}
+        imageResults={toolImageResults}
+      />
     );
   // Shown only while the subagent runs. Finished cards omit it because the
   // final result is visible in the expanded body and duplicates the title.
@@ -925,13 +940,8 @@ interface WorkflowCardSegmentProps extends Omit<
   readonly variant: "card" | "row";
 }
 
-/**
- * The dedicated workflow card - rendered whenever a subagent block
- * carries `workflowMeta`, never as a separate segment/block-type branch. It
- * reuses the same segment-card primitives and open-store as an ordinary agent
- * card (a workflow IS a subagent block underneath), but replaces Task/Progress
- * with Intent/Activity and appends totals to the Result.
- */
+// A workflow is a subagent block. Use the same open store, but show intent,
+// activity and result totals for the workflow.
 function WorkflowCardSegment(props: WorkflowCardSegmentProps) {
   const {
     id,
@@ -974,10 +984,8 @@ function WorkflowCardSegment(props: WorkflowCardSegmentProps) {
 
   const displayName = cleanSubagentNotificationText(name) ?? "Workflow";
   const liveLine = workflowLiveLine(workflowMeta);
-  // Collapsed line prefers the result once available, mirroring the plain
-  // agent card - under the same Result presence rule - and while running it
-  // carries the fleet's aggregate story instead of a raw progress line
-  // (workflows have none - see workflowLiveLine).
+  // Workflows have no raw progress line. Fall back to fleet activity when
+  // the result is hidden or absent.
   const summary =
     shownSubagentResult(result, nested) ??
     liveLine ??
@@ -1157,12 +1165,6 @@ interface WorkflowActivityTimelineProps {
   readonly isStreaming: boolean;
 }
 
-/**
- * Reads as "what the fleet has been doing", not a per-agent ledger: phase
- * transitions render as bold milestones, interleaved with the rotating
- * agent-label sightings in muted text - the newest entry gets the live spinner
- * while the run is still going.
- */
 function WorkflowActivityTimeline(props: WorkflowActivityTimelineProps) {
   const { activity, isStreaming } = props;
   if (activity.length === 0) {
@@ -1251,11 +1253,6 @@ function formatWorkflowTokens(value: number): string {
   return value.toLocaleString();
 }
 
-/**
- * Totals line under the Result panel once the run has settled: agents run,
- * tokens, and total duration. Omits whichever pieces the
- * host never populated instead of showing a placeholder.
- */
 function WorkflowResultTotals(props: {
   readonly workflowMeta: WorkflowMeta;
   readonly durationMs: number | null;

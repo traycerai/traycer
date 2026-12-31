@@ -6,6 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { CHAT_ANCHOR_SETTLE_FALLBACK_MS } from "@/components/chat/chat-messages";
@@ -29,7 +30,11 @@ import {
   shellOf,
   userRow,
 } from "./chat-messages-old-history-helpers";
-import { advanceLegendListTime } from "./legend-list-test-environment";
+import {
+  advanceLegendListTime,
+  setLegendListViewportSize,
+  setNarrowCourierLayout,
+} from "./legend-list-test-environment";
 
 beforeEach(installOldHistoryEnvironment);
 
@@ -123,7 +128,8 @@ describe("an old chat once the person writes again", () => {
     expect(screen.getAllByTestId("old-history-fold")).toHaveLength(1);
   });
 
-  it("draws the rows from her message down as bubbles", async () => {
+  it("draws bubbles with direct actions by default even in a narrow chat", async () => {
+    setNarrowCourierLayout();
     mount(scene(FOLDED, TRANSCRIPT));
     await settle();
 
@@ -131,9 +137,63 @@ describe("an old chat once the person writes again", () => {
     const bubbleRowNode = rowOf("message-3");
     expect(bubbleRowNode).not.toBeNull();
     if (bubbleRowNode === null) return;
+    expect(screen.queryByTestId("courier-action-room")).toBeNull();
+    const actions = within(bubbleRowNode).getByTestId("courier-bubble-line");
     expect(
-      within(bubbleRowNode).queryAllByTestId("courier-bubble-line").length,
-    ).toBeGreaterThan(0);
+      within(actions).getByRole("button", { name: "Reply" }),
+    ).not.toBeNull();
+    expect(
+      within(actions).queryByRole("button", { name: "Message actions" }),
+    ).toBeNull();
+
+    fireEvent.click(
+      within(actions).getByRole("button", { name: "Message details" }),
+    );
+    expect(screen.getByTestId("courier-message-details")).not.toBeNull();
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "below" });
+    });
+    expect(screen.queryByTestId("courier-message-details")).toBeNull();
+  });
+
+  it("releases the dots' space and restores direct actions on leaving Beside in a narrow viewport", async () => {
+    setNarrowCourierLayout();
+    setLegendListViewportSize(800, 700);
+    useLayoutStore
+      .getState()
+      .setRegionValues("messageButtons", { position: "beside" });
+    mount(scene(FOLDED, TRANSCRIPT));
+    await settle();
+
+    const bubbleRowNode = rowOf("message-3");
+    if (bubbleRowNode === null) throw new Error("the reply row is not drawn");
+    expect(
+      within(bubbleRowNode).getByRole("button", { name: "Message actions" }),
+    ).not.toBeNull();
+    expect(
+      within(bubbleRowNode).queryByRole("button", {
+        name: "Reply",
+      }),
+    ).toBeNull();
+
+    const transcript = bubbleRowNode.closest<HTMLElement>(
+      "[data-chat-transcript]",
+    );
+    if (transcript === null) throw new Error("the transcript is not drawn");
+    expect(transcript.style.getPropertyValue("--courier-dots-inset")).not.toBe(
+      "",
+    );
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "below" });
+    });
+    expect(transcript.style.getPropertyValue("--courier-dots-inset")).toBe("");
+    expect(
+      within(bubbleRowNode).getByRole("button", { name: "Reply" }),
+    ).not.toBeNull();
   });
 
   it("draws the old rows classic when opened: no bubble, and no thread action on them, while a bubble below offers one", async () => {

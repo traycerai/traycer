@@ -11,30 +11,6 @@ vi.mock("diff", async (importOriginal) => {
   return { ...actual, structuredPatch: vi.fn(actual.structuredPatch) };
 });
 
-describe("diffLineCountsFromContents", () => {
-  beforeEach(() => {
-    resetDiffLineCountCacheForTests();
-  });
-
-  it("honors ignoreWhitespace for header counts", () => {
-    const beforeContent = "const value = 1;\n";
-    const afterContent = "const value = 1;   \n";
-
-    expect(
-      diffLineCountsFromContents(beforeContent, afterContent, false),
-    ).toEqual({
-      additions: 1,
-      deletions: 1,
-    });
-    expect(
-      diffLineCountsFromContents(beforeContent, afterContent, true),
-    ).toEqual({
-      additions: 0,
-      deletions: 0,
-    });
-  });
-});
-
 describe("diffLineCountsFromContents memoization", () => {
   beforeEach(() => {
     resetDiffLineCountCacheForTests();

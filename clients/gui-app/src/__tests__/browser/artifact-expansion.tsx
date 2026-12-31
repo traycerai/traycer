@@ -129,10 +129,7 @@ export function ArtifactExpansionFixture(): ReactElement {
               resolveOutsideReference: () => null,
             }}
             title="Report"
-            className="h-full w-full"
-            height={null}
             commenting={false}
-            onSize={() => undefined}
             onStatus={() => undefined}
             onBridge={null}
             onTextSelection={null}
@@ -155,7 +152,6 @@ export function ArtifactExpansionFixture(): ReactElement {
 
 const root = document.querySelector("#root");
 if (root === null) throw new Error("fixture root missing");
-// The surface draws a running call, whose controls have tooltips.
 createRoot(root).render(
   <TooltipProvider>
     <ArtifactExpansionFixture />

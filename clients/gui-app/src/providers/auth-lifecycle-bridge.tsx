@@ -27,7 +27,6 @@ import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { dismissRetainedDraftToasts } from "@/lib/toast/retained-draft-toasts";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
@@ -71,13 +70,10 @@ export function EpicSessionLifecycleBridge(
     } else {
       lastSignedInUserId.current = null;
     }
-    // The whole teardown runs with the cross-account prompt handoff
-    // suppressed. A disposing chat session otherwise writes its unrecorded
-    // prompt into the prompt stash - one global IndexedDB database, no
-    // per-account partition - so the outgoing account's text would be waiting
-    // in the next account's composer. That is the same leak this bridge
-    // already closes for the retained-draft TOAST at the bottom of this
-    // function, by the same argument; the durable copy has to go the same way.
+    // Suppress prompt handoff throughout teardown. A disposing session
+    // could otherwise put the outgoing user's unsent text and images in
+    // this window's Drafts list. The next account could open the draft
+    // in its composer.
     //
     // Wrapping everything, not just `disposeAllChatSessions`, because an epic
     // session going down here takes its chat sessions with it.
@@ -116,13 +112,9 @@ export function EpicSessionLifecycleBridge(
       // incoming account's restored, by the Environment pick bridge, in the
       // auth store's own update: a reset here, after that restore, would
       // erase it.
-      // The shared watch pick — the one host the usage gauge and the resource
-      // monitor READ — is a host id on the same account-owned terms, and it
-      // PERSISTS: left standing it survives the restart into the next sign-in
-      // and opens both surfaces on a `vanished` host the new account has never
-      // seen. Same rule, same `null`-means-follow default. Each surface's own
-      // habits (the popover's tab and size, the panel's ordering) stay: those
-      // are window habits, not account facts.
+      // The usage gauge and resource monitor share a persisted host ID.
+      // Reset it to null (follow) so the next account does not inherit the
+      // previous host selection. Keep window layout and ordering local.
       useWatchHostStore.getState().setScopedHostId(null);
       // The Add-host dialog is module-level too, and it carries more than a
       // boolean: `knownHostIds` is the snapshot the arrival watcher diffs
@@ -131,15 +123,6 @@ export function EpicSessionLifecycleBridge(
       // host B already owns is absent from that snapshot and gets announced as
       // the machine that just connected.
       useAddHostDialogStore.getState().closeDialog();
-      // The Providers deep-link intent is the third module-level store on this
-      // boundary, and the most dangerous of them: `focusHostId` names account
-      // A's machine and `startSignIn` asks Providers to begin a sign-in flow
-      // the moment it consumes the intent. Left armed, account B's Providers
-      // could select A's host id and then run A's pending profile sign-in on
-      // whichever host B lands on. `clearFocusHarnessId` drops the harness,
-      // host, profile and sign-in flag together; the tab half is separate.
-      useProvidersFocusStore.getState().clearFocusHarnessId();
-      useProvidersFocusStore.getState().clearFocusTab();
       // A link's environment is one the outgoing account may see.
       useConnectorLinkStore.getState().clear();
       // The move dialogs are module-level too, and each names the outgoing

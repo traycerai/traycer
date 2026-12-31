@@ -125,7 +125,6 @@ describe("the Getting started task card", () => {
     expect(spies.startNewTask).toHaveBeenCalledWith({
       replace: false,
     });
-    // It does not route to a plain draft of its own.
     expect(spies.navigate).not.toHaveBeenCalled();
   });
 });
@@ -250,12 +249,7 @@ describe("the Getting started move card while a move is running", () => {
     expect(spies.openHostPage).toHaveBeenCalledWith({
       hostId: HOST_ID,
       tab: "overview",
-      providerId: null,
-      segment: null,
-      focusKey: null,
       returnTo: null,
-      hostFilter: null,
-      hostFilterLabel: null,
     });
     expect(useMoveProgressDialogStore.getState().target).toBeNull();
     expect(useOnePlanMoveStore.getState().request).toBeNull();

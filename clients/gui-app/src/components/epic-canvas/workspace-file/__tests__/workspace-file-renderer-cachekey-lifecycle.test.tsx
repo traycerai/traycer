@@ -81,10 +81,7 @@ function CacheKeyLifecycleHarness(): ReactNode {
         type="button"
         onClick={() => {
           const file = { name: "src/index.ts", contents: `${content}!` };
-          editAdapter.editorOptions.onChange?.(file, undefined, {
-            changes: [],
-            file,
-          });
+          editAdapter.editorOptions.onChange?.({ file: file });
         }}
       >
         Type
@@ -128,20 +125,15 @@ describe("<WorkspaceFileRenderer /> cacheKey lifecycle", () => {
     state.capture.mockClear();
 
     fireEvent.click(screen.getByRole("button", { name: "Click source" }));
-    // Wait for the re-render this click causes, not for a button that is
-    // already on screen: activation is async (`onActivate` awaits
-    // `editorReady` before `setEditing`), and the "Type" button is rendered
-    // unconditionally, so `findByRole` on it resolves without that chain
-    // having settled. The assertion below then reads an untouched mock and
-    // fails on a FAST machine - the slower the host, the more likely the
-    // stray microtasks let it through.
+    // "Type" is always present. Wait for capture because onActivate awaits
+    // editorReady before switching to edit mode.
     await waitFor(() => {
       expect(state.capture).toHaveBeenCalled();
     });
     const firstSessionKeys = state.capture.mock.calls.map((call) => call[0]);
     expect(firstSessionKeys.length).toBeGreaterThan(0);
     // Every call for this activation carries the SAME key (generation 1) -
-    // `persistState` requires this to stay stable for the whole session.
+    // Rerenders of the same editing session must keep its cache key.
     expect(new Set(firstSessionKeys).size).toBe(1);
     const firstKey = firstSessionKeys[0];
     expect(firstKey).not.toBeUndefined();

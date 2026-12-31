@@ -1,10 +1,6 @@
 import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { ArtifactFileViewer } from "@/lib/files/artifact-file-viewer";
-/**
- * Artifact tree body for the sidebar. Renders specs, tickets, stories, and
- * their child artifacts with full tree navigation and management.
- */
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { v4 as uuidv4 } from "uuid";
 import { useEpicCreateArtifact } from "@/hooks/epic/use-epic-node-mutations";
@@ -32,7 +28,12 @@ import {
 } from "@/providers/use-open-epic-handle";
 import { useWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
-import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
+import {
+  holdCreatedArtifact,
+  ProjectedOpenCancelRegistry,
+  openProjectedSidebarNodeInTabWhenAvailable,
+  type CreatedArtifactPublication,
+} from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import {
   modifiersFromMouseEvent,
@@ -348,31 +349,14 @@ function sortPanelRoots(
 function usePanelRootIds(
   comparator: NodeComparator | null,
 ): ReadonlyArray<string> {
-  // Filter roots by the TREE node's type, not the projected artifact records.
-  // `useEpicArtifactRecords()` rebuilds a fresh record array (and fresh record
-  // objects) on every store tick, so during chat streaming the active chat's
-  // record changes identity each token and `liveRecords` churns - which used to
-  // recompute this memo, churn `rootIds` -> `expandedIds` -> the `expansion`
-  // controller, and re-render every memoized `ArtifactNode`. Its `nodeById[id]
-  // .type` is the same value space this `treeFilter` already uses for CHILD
-  // nodes (`usePanelChildIds`), so the result is identical.
+  // Filter by tree node type as for children so unrelated changes to
+  // projected chat records needn't invalidate the root selection.
   //
   // ## Subscribed to the ANSWER
   //
-  // That earlier fix read `useEpicTreeIndex()` and derived in a `useMemo`, on
-  // the stated premise that "the tree index does NOT change on chat tokens".
-  // True for chat tokens - and false for body writes, which move `updatedAt`,
-  // which `TreeNode` carries. So the memo recomputed on every body write, and
-  // `.filter()` ALWAYS allocates, which walked the chain the comment above
-  // describes all the way to re-rendering every memoized row. The guard rail
-  // was correct; it was keyed on something that had started to move.
-  //
-  // Comparing the ANSWER shallowly closes it at the source: the root id list is
-  // what actually has to change before anything downstream should move, and it
-  // does not move when one row's `updatedAt` is stamped. `useRootIds()`'s own
-  // subscription is already identity-stable (`stabilizeTree` preserves
-  // `rootIds` when the id set is unchanged); `artifactPanelRoots` and
-  // `sortPanelRoots` keep this hook's list stable the same way.
+  // Body writes stamp updatedAt on the tree. Compare the ordered root ids
+  // shallowly so those writes leave expansion and memoized rows alone when
+  // neither membership nor order changes.
   return useEpicStore(
     useShallow((state: OpenEpicState): ReadonlyArray<string> =>
       // `rootIds` arrive in projector (default) order; re-sort only for a
@@ -410,11 +394,8 @@ function useStablePendingRoots(
 }
 
 /**
- * The parts of a row's tree node that the row RENDERS. Deliberately not the
- * whole `TreeNode`: that carries `updatedAt`, which the host stamps on every
- * body write, so `useEpicTreeNode` handed the row a new object ~4/s and
- * re-rendered it (and its whole unmemoized chrome subtree) for a field it does
- * not display.
+ * Body writes stamp updatedAt. Exclude it so a timestamp change alone
+ * cannot rerender the row and its children.
  */
 interface ArtifactRowNodeFacts {
   readonly type: EpicTreeNodeType;
@@ -575,8 +556,6 @@ export function EmptyArtifacts() {
   );
 }
 
-// Panel body composes sort/expansion/selection/pending-create hooks in
-// a stable order; child row complexity is isolated below.
 // eslint-disable-next-line complexity
 export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
   const { epicId, tabId } = props;
@@ -855,6 +834,7 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
           revealActive
           arrange={arrangeArtifactTree}
           regionRef={null}
+          ordering={null}
         />
       </EpicViewTabContext>
     );
@@ -1102,6 +1082,8 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
   const createArtifact = useEpicCreateArtifact();
 
   const pendingProjectedOpenCancelRef = useRef<(() => void) | null>(null);
+  const [durableOpens] = useState(() => new ProjectedOpenCancelRegistry());
+  const [holdForDurableOpen, setHoldForDurableOpen] = useState(false);
   const {
     kind: artifactType,
     title: nodeName,
@@ -1117,9 +1099,10 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
     return () => {
       pendingProjectedOpenCancel.current?.();
       pendingProjectedOpenCancel.current = null;
+      durableOpens.cancelAll();
       onPendingChildChange(nodeId, null);
     };
-  }, [nodeId, onPendingChildChange]);
+  }, [durableOpens, nodeId, onPendingChildChange]);
 
   const {
     isRenaming,
@@ -1147,11 +1130,9 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
   )
     ? artifactType
     : null;
-  // Record items 38/66: loose files must become folders before they can have children.
+  // Loose files must become folders before they can have children.
   const showAdd = canEdit && !isFileLayout;
-  // Per-node boolean subscription: re-renders this node only when ITS active
-  // state flips, instead of receiving the tab-wide `activeArtifactId` (which
-  // re-rendered the whole tree on every selection).
+  // Subscribe per node so selection changes update only affected rows.
   const isActive = useIsActiveEpicArtifact(tabId, nodeId);
 
   const Icon =
@@ -1167,50 +1148,60 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
   const iconStyle =
     artifactIconColorMode === "byType" ? { color: iconColor } : undefined;
 
-  // The Epic SESSION's host, not the app-wide pointer: this tree projects the
-  // session's artifacts, and the refs built below stamp a tile with this id
-  // for life (`hostId` on the ref) and name the fallback host a created child
-  // is opened against. Read app-wide, an A-bound Epic that stays rendered
-  // through an A→B re-point (establishing, or failed) opened A's artifacts
-  // against B. `null` only outside a session, where this row never renders.
+  // Use the Epic session host for tile refs and as the fallback for
+  // new children during an app-wide host change. Task record tiles
+  // follow the session if it moves.
   const activeHostId = useEpicSessionHostId() ?? "unknown-host";
 
   const openProjectedChildInTab = useCallback(
     (
       projectedNodeId: string,
+      publication: CreatedArtifactPublication | null,
       onBeforeOpen: ((node: EpicNodeRef) => void) | null,
     ) => {
-      pendingProjectedOpenCancelRef.current?.();
-      pendingProjectedOpenCancelRef.current =
-        openProjectedSidebarNodeInTabWhenAvailable({
-          epicHandle,
-          nodeId: projectedNodeId,
-          fallbackHostId: activeHostId,
-          openNode: (nodeRef) => {
-            openTile(
-              tileIntent(nodeRef, { tabId }, "explicit", "direct_ui"),
-              "user",
-            );
-          },
-          onBeforeOpen,
-          onOpened: () => {
-            pendingProjectedOpenCancelRef.current = null;
-            if (onChildCreated !== undefined) return;
-            startTransition(() => {
-              onPendingChildChange(nodeId, null);
-            });
-          },
-          onUnavailable: () => {
-            pendingProjectedOpenCancelRef.current = null;
-            startTransition(() => {
-              onPendingChildChange(nodeId, null);
-            });
-          },
-          onCleanup: null,
-        });
+      if (publication === null) pendingProjectedOpenCancelRef.current?.();
+      const cancel = openProjectedSidebarNodeInTabWhenAvailable({
+        epicHandle,
+        nodeId: projectedNodeId,
+        ...(publication === null ? {} : { publication }),
+        fallbackHostId: activeHostId,
+        openNode: (nodeRef) => {
+          openTile(
+            tileIntent(nodeRef, { tabId }, "explicit", "direct_ui"),
+            "user",
+          );
+        },
+        onBeforeOpen,
+        onOpened: () => {
+          if (publication !== null) return;
+          pendingProjectedOpenCancelRef.current = null;
+          if (onChildCreated !== undefined) return;
+          startTransition(() => {
+            onPendingChildChange(nodeId, null);
+          });
+        },
+        onUnavailable: () => {
+          if (publication !== null) return;
+          pendingProjectedOpenCancelRef.current = null;
+          startTransition(() => {
+            onPendingChildChange(nodeId, null);
+          });
+        },
+        onWaiting: (pending) => {
+          if (publication === null) return;
+          durableOpens.add(pending);
+          setHoldForDurableOpen(true);
+        },
+        onCleanup: (finished) => {
+          durableOpens.delete(finished);
+          setHoldForDurableOpen(durableOpens.pending);
+        },
+      });
+      if (publication === null) pendingProjectedOpenCancelRef.current = cancel;
     },
     [
       activeHostId,
+      durableOpens,
       epicHandle,
       nodeId,
       onChildCreated,
@@ -1299,6 +1290,9 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
       }
       onEnsureExpanded(nodeId);
       onPendingChildChange(nodeId, DEFAULT_EPIC_NODE_NAMES[type]);
+      const mode = epicHandle.store.getState().artifactRecordMode;
+      const authority =
+        mode?.pair === "state2Read1" ? mode.authorityEpoch : null;
       createArtifact.mutate(
         {
           epicId,
@@ -1308,8 +1302,20 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
         },
         {
           onSuccess: (result) => {
-            onChildCreated?.(nodeId, result.artifactId);
-            openProjectedChildInTab(result.artifactId, (node) => {
+            const publication = holdCreatedArtifact(
+              epicHandle,
+              authority,
+              result.committedSeq,
+              {
+                artifactId: result.artifactId,
+                parentId: nodeId,
+                title: DEFAULT_EPIC_NODE_NAMES[type],
+              },
+            );
+            if (publication === null)
+              onChildCreated?.(nodeId, result.artifactId);
+            else onPendingChildChange(nodeId, null);
+            openProjectedChildInTab(result.artifactId, publication, (node) => {
               // Only a markdown tile mounts the editor that consumes the mark.
               if (isMarkdownArtifactKind(type))
                 requestArtifactEditorFocus(node.id, node.instanceId);
@@ -1326,6 +1332,7 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
       isFileLayout,
       clearPendingChildCreate,
       createArtifact,
+      epicHandle,
       epicId,
       nodeId,
       onEnsureExpanded,
@@ -1344,7 +1351,11 @@ export const ArtifactSidebarRow = memo(function ArtifactSidebarRow(
   // sent, a running delete and a child create in flight all live in
   // this row, so the row stays mounted while any of them lasts.
   useOverlayAnchorHold(
-    isRenaming || renameSent || deletePending || addChildIsPending,
+    isRenaming ||
+      renameSent ||
+      deletePending ||
+      addChildIsPending ||
+      holdForDurableOpen,
   );
 
   const showStatusDot = computeArtifactNodeStatusDot(artifactType, statusValue);

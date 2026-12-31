@@ -217,19 +217,21 @@ function ArtifactVersionChoices<
               ? null
               : kind.capturedAt(currentCapture)
           }
+          shownInChat={currentCapture?.shownInChat === true}
           latest
         />
       </DropdownMenuRadioItem>
+      {/* A kept selection does not say whether it was shown in a chat. */}
       {selectedId === "selected" && selectedVersion !== null ? (
         <DropdownMenuRadioItem value="selected">
           <ArtifactVersionLabel
             versionNumber={selectedVersionNumber}
             capturedAt={kind.capturedAt(selectedVersion)}
+            shownInChat={false}
             latest={false}
           />
         </DropdownMenuRadioItem>
       ) : null}
-      {/* The current version is the Latest row above, never a row of its own. */}
       {versions
         .filter((item) => item.versionNumber !== currentVersionNumber)
         .map((item) => (
@@ -237,6 +239,7 @@ function ArtifactVersionChoices<
             <ArtifactVersionLabel
               versionNumber={item.versionNumber}
               capturedAt={kind.capturedAt(item)}
+              shownInChat={item.shownInChat === true}
               latest={false}
             />
           </DropdownMenuRadioItem>
@@ -248,6 +251,7 @@ function ArtifactVersionChoices<
 function ArtifactVersionLabel(props: {
   readonly versionNumber: number | null;
   readonly capturedAt: number | null;
+  readonly shownInChat: boolean;
   readonly latest: boolean;
 }) {
   let label = props.latest ? "Latest" : "Saved version";
@@ -265,6 +269,7 @@ function ArtifactVersionLabel(props: {
             hour: "numeric",
             minute: "2-digit",
           })}
+          {props.shownInChat ? " · Shown in chat" : null}
         </span>
       )}
     </span>

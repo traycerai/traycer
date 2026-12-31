@@ -36,24 +36,10 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
  *
  * ## Why the store gained a host dimension (`s5-parity-gaps` gap 1)
  *
- * There used to be ONE flat `byEpic` map, fed by ONE stream that production
- * hard-coded to the local host. Every `state` frame is a full REPLACEMENT, so
- * a second stream could only clobber the first - the store literally could not
- * hold two hosts' activity at once. That is why "a remote host running an
- * agent on a cloud-homed epic" rendered as nothing happening, and why a test
- * for it could not even be written: the shape had nowhere to put the fact.
- *
- * Keying by host makes each stream's replacement scoped to its own slice, so
- * the reads below can union across hosts. It also keeps the plane fact
- * per-host, which it always was - `servedBy` is stamped by the host that sent
- * the frame, and collapsing two hosts' planes into one field was only safe
- * while there was exactly one host.
- *
- * The slice KEY is the host the stream was opened against. Upstream's flat
- * store carried that as a separate `servingHostId` field so a consumer holding
- * a session bound to a DIFFERENT host could tell a narrow union apart from one
- * that happens to cover it; here that question is answered by looking the
- * host's own slice up ({@link agentActivityPlaneCoversHost}).
+ * Each state frame replaces the sending host's activity map.
+ * Key by the host the stream opened against so reads can
+ * combine activity across hosts while keeping each host's
+ * servedBy stamp and coverage distinct.
  */
 export interface HostAgentActivity {
   readonly servedBy: AgentActivityServedBy | null;
@@ -376,10 +362,7 @@ function retireHostEpochHealthClaim(hostId: string): void {
  *   subscription is held and will continue without another snapshot.
  * - `open` alone attests nothing. It is a socket, not an answer; the `state`
  *   frame is what sets the marker.
- *
- * The wipe is scoped to THIS host. Wiping the whole map would make one remote
- * host's disconnect erase the local host's live agents, which is the mirror
- * image of the defect the host dimension fixed.
+ * A disconnect must leave other hosts' live agents intact.
  */
 export function noteAgentActivityConnectionStatus(
   hostId: string,
@@ -429,22 +412,15 @@ export function noteAgentActivityConnectionStatus(
 }
 
 /**
- * Everything {@link openAgentActivityStream} needs, as one object because the
- * positional form had reached five parameters. Every field is REQUIRED: the
- * two nullable ones carry a decision (`null` means "no handler" and "host
- * chooses the plane"), and an optional field would let a caller omit that
- * decision and inherit it silently - which is exactly the class of defect the
- * `hostId` parameter was added to close.
+ * Require explicit decisions. A null onAuthError means no
+ * handler and a null plane lets the host choose.
  */
 export interface OpenAgentActivityStreamInput {
   readonly hostId: string;
   /**
-   * THE reconnect policy for this stream's host (redesign P4.1),
-   * acquired from the connection registry by the one
-   * place that opens these streams. This store no longer constructs its own
-   * scheduler: the constants, the terminal-close classification and the
-   * backoff shape live once, in the engine, and each stream still gets its
-   * own independent lane so a sibling stream's refusal cannot pace it.
+   * The registry engine centralizes backoff and terminal-close
+   * policy. Independent lanes prevent one stream's refusal from
+   * pacing another.
    */
   readonly reconnectEngine: HostReconnectEngine;
   readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
@@ -463,24 +439,47 @@ export interface OpenAgentActivityStreamInput {
 }
 
 /** One reopen per open activity stream, for {@link rereadAgentActivity}. */
-const liveStreamRereads = new Set<() => void>();
+const liveStreamRereads = new Map<(redial: boolean) => void, string>();
 
 /**
  * Reopens every open activity stream now, so each serving host sends a fresh
  * state frame: the person's Retry on `Couldn't check running tasks.`.
  */
 export function rereadAgentActivity(): void {
-  for (const reread of [...liveStreamRereads]) reread();
+  for (const reread of [...liveStreamRereads.keys()]) reread(true);
+}
+
+/** After placement only the affected stream must attest its state again. */
+export function refreshPlacedActivity(
+  hostId: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const streams = [...liveStreamRereads].filter(([, id]) => id === hostId);
+  if (!streams.length) return Promise.resolve(true);
+  retireHostEpochHealthClaim(hostId);
+  for (const [reread] of streams) reread(false);
+  return new Promise<boolean>((resolve) => {
+    const finish = (ok: boolean) => {
+      stop();
+      signal.removeEventListener("abort", cancel);
+      resolve(ok);
+    };
+    const cancel = () => finish(false);
+    const check = () => {
+      const host = useAgentActivityStore.getState().byHost.get(hostId);
+      if (host?.stateFrameSeenThisEpoch) finish(true);
+    };
+    const stop = useAgentActivityStore.subscribe(check);
+    signal.addEventListener("abort", cancel, { once: true });
+    check();
+  });
 }
 
 /**
  * Opens the activity stream for ONE host and writes into that host's slice.
  *
- * `hostId` is required and is the whole point of the change: without it the
- * second caller silently replaced the first caller's data. It is also what
- * {@link agentActivityPlaneCoversHost} answers from, so it is known before
- * the socket does anything and needs no re-assertion on a reopen - the reopen
- * lane dials into the same slice.
+ * The hostId fixes the coverage target before the socket opens.
+ * Reopens dial into that same slice.
  */
 export function openAgentActivityStream(
   input: OpenAgentActivityStreamInput,
@@ -492,12 +491,8 @@ export function openAgentActivityStream(
   // `onStatusChange` only stores the handler (it never replays the current
   // status), and the disposer below nulls `currentClient` before closing, so
   // the outgoing session's `closed` callback is rejected by its own identity
-  // guard. A same-host client swap - the app-wide liveness rebuild, which
-  // keeps the replica on purpose - therefore left `open` + a `connected`
-  // stamp from the DEAD session readable while the new one was still
-  // connecting, and a replacement that hung before its first transition kept
-  // them readable indefinitely. The presence indicator that reads this state
-  // would have stayed quiet through exactly the outage it exists to report.
+  // guard. Retire stale health explicitly in case the new client
+  // stalls before its first transition.
   //
   // `byEpic` is deliberately NOT cleared here: the cloud union is per-user and
   // stays valid across a host switch (see `resetHostReplica`). Only the health
@@ -541,14 +536,15 @@ export function openAgentActivityStream(
   }
 
   openClient();
-  const reread = (): void => {
-    redialHostForRetry(hostId);
+  const reread = (redial: boolean): void => {
+    if (redial) redialHostForRetry(hostId);
     const client = currentClient;
     currentClient = null;
     client?.close();
+    retireHostEpochHealthClaim(hostId);
     openClient();
   };
-  liveStreamRereads.add(reread);
+  liveStreamRereads.set(reread, hostId);
   return () => {
     disposed = true;
     liveStreamRereads.delete(reread);
@@ -746,13 +742,9 @@ export function useActivityFleetCoverage(): ActivityFleetCoverage {
 /**
  * Marks every known host's view as reconnecting.
  *
- * The host-replica disconnect hook used to write one flat `connectionStatus`.
- * With a slice per host there is no single field to write, and "every view we
- * hold is now stale" is what that hook actually means. Moving off `open` also
- * drops each slice's attestation, exactly as
- * {@link noteAgentActivityConnectionStatus} does for one host: a hand-written
- * status write would leave the cap's busy gate vouching with a union the
- * dropped connection attested.
+ * A replica disconnect invalidates every host's attestation.
+ * Updating status alone could let the eviction guard trust
+ * stale activity on reopen.
  */
 export function markAgentActivityReconnecting(): void {
   useAgentActivityStore.setState((state) => {
@@ -788,14 +780,10 @@ export function markAgentActivityReconnecting(): void {
 }
 
 /**
- * Whether ONE host's slice can currently vouch for what it reports: its
- * stream is open, that stream has re-attested its union with a frame of its
- * own (a raw transport open proves nothing, and both a replacement stream and
- * an in-place reconnect leave the previous connection's `servedBy` and
- * `byEpic` on record - see `stateFrameSeenThisEpoch`), and the host did not
- * stamp the union with a cloud link that was `reconnecting` / `disconnected`
- * (other hosts' agents are dropped from the union the instant that socket
- * closes, so an epic served elsewhere reads idle).
+ * A stream must be open and have a state frame for this epoch.
+ * Retained rows can outlive the connection. A reconnecting or
+ * disconnected cloud link drops other hosts' agents and can
+ * falsely suggest an idle epic.
  *
  * A `null` cloud stamp still ANSWERS: it is a true statement about the host
  * that made it, and refusing it would make every install without a cloud link
@@ -832,22 +820,12 @@ export function agentActivityPlaneAnswers(): boolean {
  * Whether some union the plane is vouching with covers the whole fleet, not
  * just the host's own agents.
  *
- * A host builds its union, so it can only include another host's agents when
- * it can reach the cloud, and ONE value says it did: a `connected` stamp.
- * Everything else is narrow, `null` included - that is NO CLAIM, covering a
- * host with no cloud link and a host on `agent.activity.subscribe@1.0`, which
- * predates the field and cannot report a link it has lost. `servedBy` is not
- * consulted either: a `"cloud"` plane on that older minor arrives with the
- * same absent stamp, so reading it as fleet-wide would trust exactly the
- * frame that cannot say otherwise. Callers asking about an entity that may
- * live on ANOTHER host must treat a narrow union's silence as "unknown",
- * never as "idle".
- *
- * Only an ANSWERING slice's stamp counts. Upstream's flat store could leave
- * that to the caller's `agentActivityPlaneAnswers` gate because there was one
- * slice; with several, a `connected` stamp left on a slice whose stream has
- * since dropped to `reconnecting` must not vouch for the fleet while a
- * different host's slice is what makes the plane answer.
+ * Fleet coverage requires a connected cloud stamp on an
+ * answering cloud slice. A stale stamp on a reconnecting slice
+ * cannot qualify through another host's answer. A missing stamp
+ * means no claim, including on agent.activity.subscribe@1.0,
+ * which cannot report link loss. Silence from a narrow union
+ * cannot establish idleness on another host.
  *
  * Deliberately separate from {@link agentActivityPlaneAnswers}: a narrow union
  * is perfectly good evidence about the host that built it, and folding this
@@ -862,12 +840,8 @@ function selectPlaneSpansFleet(
   byHost: ReadonlyMap<string, HostAgentActivity>,
 ): boolean {
   for (const host of byHost.values()) {
-    // `servedBy` is part of the claim, not decoration: a merged-plane host
-    // sends `servedBy: "local"` under a real link stamp whenever its union
-    // does NOT reach the fleet (awareness mid-rebuild, link flapping), and
-    // that frame must not be read as fleet coverage on the strength of the
-    // stamp alone. A cloud-plane host of any released line stamps only its
-    // `"cloud"` frames, so nothing it sends changes answer here.
+    // A local frame can carry a link stamp while fleet awareness rebuilds.
+    // Check servedBy as well as the stamp before claiming fleet coverage.
     if (
       hostActivityAnswers(host) &&
       host.servedBy === "cloud" &&
@@ -921,41 +895,22 @@ function selectPlaneAnswers(
 /**
  * {@link AgentActivityCoverage} for ONE host, from a `byHost` snapshot.
  *
- * The three arms are exactly {@link agentActivityPlaneCoversHost}'s question
- * split into the two ways it can answer "no", because those two are what the
- * predicate's boolean throws away and what a rendering surface needs:
- *
- * - the plane covers this host -> `covered`;
- * - the plane ANSWERS but not for this host -> `unserved`, the arm that must
- *   render unknown rather than idle;
- * - nothing answers at all -> `indeterminate`, which is the pill's story and
- *   not a per-entity one (see the type's doc).
- *
+ * For a known host, unserved means the plane answers elsewhere, so show unknown
+ * here. If nothing answers, keep the prior reading and let the status pill
+ * signal the outage.
  * A `null` host cannot detect EXCLUSION - a surface that cannot name the machine
  * an entity lives on has no entity for a narrow union to have excluded - so it
  * answers `indeterminate` and keeps the reading it already had.
  *
  * With ONE exception, and it is above the null check rather than inside it: a
  * FLEET-SPANNING union answers `covered` for a null host too, because a union
- * that reaches everywhere reaches wherever this entity is. The exception is why
- * this paragraph no longer says "indeterminate by construction" - it was written
- * when the null arm fell through to the exclusion line, and it described the
- * intent of that arm rather than the function's whole answer.
+ * that reaches everywhere reaches wherever this entity is.
  */
 export function selectAgentActivityCoverage(
   byHost: ReadonlyMap<string, HostAgentActivity>,
   hostId: string | null,
 ): AgentActivityCoverage {
   if (selectPlaneSpansFleet(byHost)) return "covered";
-  // `unserved` is the claim "the plane answers, and NOT about this entity" -
-  // exclusion. Without a host there is no entity to be excluded, so a narrow
-  // union that answers for some other machine said nothing either way and the
-  // honest arm is `indeterminate`. This used to fall through to the line
-  // below, which read a local union's answer as evidence of exclusion and
-  // rendered unknown where the doc above promises the surface keeps the
-  // reading it already had - and where three static call sites
-  // (`chat-progress-icon`, `tab-strip-item`, `epics-list-shared`) already pass
-  // `indeterminate` by hand for this same no-host case.
   if (hostId === null) return "indeterminate";
   const host = byHost.get(hostId);
   if (host !== undefined && hostSliceCoversItsOwnHost(host)) return "covered";
@@ -968,13 +923,11 @@ export function selectAgentActivityCoverage(
  * a cold task uses is unknown, so it is covered only when the union reaches
  * all of them:
  *
- * - a fleet-spanning union -> `covered`, the shortcut;
- * - the directory has not settled (`knownHostIds` is `null`) or lists no
- *   host -> `indeterminate`: no claim about which machines exist;
- * - every known host's own slice covers it -> `covered`, which is what lets a
- *   one-host account on a local plane (free tier, cloud sync off) read idle;
- * - otherwise a known host the plane does not reach -> `unserved`, unless
- *   nothing answers at all, which stays `indeterminate`.
+ * A fleet-wide answer suffices even before discovery. Otherwise
+ * an unsettled or empty directory is indeterminate. Coverage of
+ * every known host also suffices, including a sole local host
+ * without cloud sync. An uncovered host is unserved if the plane
+ * answers and indeterminate otherwise.
  */
 export function selectKnownHostsActivityCoverage(
   byHost: ReadonlyMap<string, HostAgentActivity>,

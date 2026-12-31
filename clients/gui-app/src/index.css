@@ -1,3 +1,5 @@
+@layer theme, base, xyflow, components, utilities;
+
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
@@ -590,18 +592,15 @@
   inset-inline: 1rem;
 }
 
-/* A bubble's actions show in a capsule on its top edge
-   (`courier-bubble-actions.tsx`) that rises 1.25rem less a pixel over the gap
-   above the bubble, out of its row. A row of a bot's conversation and the
-   list's item around it contain their paint; their clip reaches 1.5rem past
-   their box, growing with the text as the capsule does, so the capsule is
-   drawn whole while every row stays contained. The item of the
+/* A row and its list item contain their paint. The clip reaches past the
+   bubble by enough for actions on either edge, or by the width of the
+   actions beside it (set by CourierActionRoom). The item of the
    row the pointer, a key's focus or an open menu is in stands over the rows
-   around it, so the capsule draws over the row above; it steps back only
-   once the capsule's 100ms fade-out is over. */
+   around it, so a capsule taller than its bubble draws over them; it steps
+   back only once the capsule's 100ms fade-out is over. */
 [data-courier-row-box] > [data-row-key],
 [data-chat-transcript] div:has(> [data-courier-row-box]) {
-  overflow-clip-margin: 1.5rem;
+  overflow-clip-margin: var(--courier-action-clip, 1.5rem);
 }
 
 [data-chat-transcript] div:has(> [data-courier-row-box]) {
@@ -624,7 +623,7 @@
    their paint containment instead while the pointer, a key's focus or an open
    menu is in it; the item's containment is the virtual list's own inline
    style, hence `!important`. */
-@supports not (overflow-clip-margin: 1.5rem) {
+@supports not (overflow-clip-margin: 9rem) {
   [data-chat-transcript]
     div[data-courier-pointed]
     > [data-courier-row-box]
@@ -1176,15 +1175,6 @@
    dropdowns and hover cards hold real controls and must stay hit-testable. */
 [data-radix-popper-content-wrapper]:has(> [data-slot="tooltip-content"]) {
   pointer-events: none;
-}
-
-/* Attachment previews stay on one compact, independently scrollable row. */
-[data-composer-attachment-strip] {
-  scrollbar-width: none;
-}
-
-[data-composer-attachment-strip]::-webkit-scrollbar {
-  display: none;
 }
 
 .working-text-shimmer {
@@ -2336,23 +2326,6 @@ html[data-chips-as-twins]
   }
   *:not([data-native-scrollbar])::-webkit-scrollbar-corner {
     background: transparent;
-  }
-
-  /* `@pierre/trees` scroll surface. The global `*::-webkit-scrollbar`
-     rule above is `!important`, so Pierre's own non-important
-     `width: var(--trees-scrollbar-gutter)` loses and the bar renders at
-     the 4px app default. Re-thin it by out-specifying that rule against
-     Pierre's stable data attributes (works regardless of DOM nesting).
-     `scrollbar-measure` is Pierre's hidden width-probe element - match
-     it too so the reserved gutter equals the real bar. */
-  [data-file-tree-virtualized-scroll]::-webkit-scrollbar,
-  [data-file-tree-scrollbar-measure]::-webkit-scrollbar {
-    width: 2px !important;
-    height: 2px !important;
-  }
-  [data-file-tree-virtualized-scroll]::-webkit-scrollbar-thumb {
-    border: 0 !important;
-    background-clip: padding-box !important;
   }
 
   /* xterm draws its own slider div rather than a native scrollbar, so the

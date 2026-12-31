@@ -81,7 +81,7 @@ import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host"
 import { browserScreencastServerFrameSchema } from "@traycer/protocol/host/browser/contracts";
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV116,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV117,
   hostNotificationsSubscribeServerFrameSchemaV112,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
@@ -238,7 +238,7 @@ vi.mock("../cli-host-tokens", async (importOriginal) => {
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => testHome.path ?? actual.homedir() };
+  return { ...actual, homedir: () => testHome.path ?? actual.homedir() }; // home-use homedir read fallback before the mock home is set
 });
 
 const loggerMock = vi.hoisted(() => ({
@@ -2771,19 +2771,8 @@ describe("parseCanonicalHostResponse", () => {
     expect(parsed).toEqual(value);
   });
 
-  // This is the one case the type system cannot catch: `...Schema` (no version
-  // suffix) ranges over the same live `providerRateLimitsSchema` as the head
-  // `...SchemaV6`, so it is STRUCTURALLY IDENTICAL to canonical, satisfies
-  // `ZodType<ResponseOfMethod<...>>`, and compiles at any call site - while
-  // being a DIFFERENT object that is canonical for nothing.
-  //
-  // That is precisely the drift a freeze creates, and it is not hypothetical:
-  // `cli-v1.3.0` froze the v5.0 line and the call site in
-  // `agent-profile-rate-limits.ts` was still pinned to `...SchemaV5`, which
-  // would have strict-decoded a v6.0 response and silently dropped
-  // `antigravity`. Only the runtime identity check in
-  // `assertCanonicalResponseSchema` catches it; a type-level assertion passes
-  // both the stale pin and this call unchanged.
+  // Structural typing accepts a distinct schema with the same shape. Only
+  // runtime identity catches a stale pin that could drop new fields.
   //
   // Keeping the base alias distinct from the head is therefore deliberate -
   // it is this test's only falsifying fixture. If a future change collapses
@@ -2794,9 +2783,7 @@ describe("parseCanonicalHostResponse", () => {
       rateLimits: { provider: "codex", available: false, reason: "timeout" },
       usageUpdatedAt: null,
     };
-    // Sanity: the base alias really does accept the same payload as V5 today -
-    // otherwise this test would be catching a type/shape bug, not the
-    // identity backstop it exists to prove.
+    // Check the payload shape first to isolate the identity check.
     expect(
       agentGetProviderProfileRateLimitsResponseSchema.safeParse(value).success,
     ).toBe(true);
@@ -2816,8 +2803,6 @@ describe("versioned stream frame schemas in commands", () => {
   // a `ZodType<...>` compile-time constraint would not reject. A command that
   // needs one pairs it with an identity assertion like the suites below.
   it("scans commands/*.ts for hand-picked ServerFrameSchemaV<N> usage", () => {
-    // Paired in "canonical stream frame pairing (notification feeds)".
-    const paired = ["notifications-follow.ts"];
     const versionedFrameSchemaPattern = /[A-Za-z]+ServerFrameSchemaV\d+/;
     const offenders: string[] = [];
     for (const file of readdirSync(COMMANDS_DIR)) {
@@ -2830,7 +2815,7 @@ describe("versioned stream frame schemas in commands", () => {
       `${offenders.join(", ")} reference a versioned *ServerFrameSchemaV<N> ` +
         "directly. Confirm it is the registry's canonical latest for that " +
         "stream method with an identity assertion in this file.",
-    ).toEqual(paired);
+    ).toEqual([]);
   });
 });
 
@@ -2884,11 +2869,11 @@ describe("canonical stream frame pairing (notification feeds)", () => {
     ).toBe(hostNotificationsSubscribeServerFrameSchemaV112);
   });
 
-  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV116 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
+  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV117 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"],
       ),
-    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV116);
+    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV117);
   });
 });

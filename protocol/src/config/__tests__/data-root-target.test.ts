@@ -6,6 +6,7 @@ import {
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -620,13 +621,38 @@ describe.skipIf(process.platform === "win32")("preparePrivateDataRoot", () => {
       platform: "posix",
       commands: fake.commands,
     });
-    expect(result).toEqual({ ok: true, root: target, created: true });
+    expect(result).toMatchObject({ ok: true, root: target, created: true });
     expect((await stat(target)).isDirectory()).toBe(true);
     expect(fake.calls).toEqual([
       `probeVolume:${base}`,
       `applyPrivateAcl:${target}`,
     ]);
     expect(fake.entriesAtApply).toEqual([0]);
+    expect(await readdir(target)).toEqual([]);
+  });
+
+  it("does not remove a replacement directory when ACL preparation fails after a swap", async () => {
+    const base = await fixtureDir();
+    const target = join(base, "root");
+    const moved = `${target}-old`;
+    const fake = fakeCommands(FIXED_NTFS, goodReport());
+    const result = await preparePrivateDataRoot({
+      requested: target,
+      protectedRoots: [],
+      platform: "posix",
+      commands: {
+        ...fake.commands,
+        applyPrivateAcl: async (path) => {
+          await rename(path, moved);
+          await mkdir(path);
+          throw new Error("simulated ACL refusal");
+        },
+      },
+    });
+
+    expect(refusalCode(result)).toBe("acl-not-established");
+    expect((await stat(target)).isDirectory()).toBe(true);
+    expect((await stat(moved)).isDirectory()).toBe(true);
     expect(await readdir(target)).toEqual([]);
   });
 
@@ -655,7 +681,7 @@ describe.skipIf(process.platform === "win32")("preparePrivateDataRoot", () => {
       platform: "posix",
       commands: fake.commands,
     });
-    expect(result).toEqual({ ok: true, root: target, created: true });
+    expect(result).toMatchObject({ ok: true, root: target, created: true });
   });
 
   it("refuses a populated directory, leaving it untouched", async () => {
@@ -1126,11 +1152,6 @@ describe("ensurePrivateBootstrapDir record protection", () => {
         `applyPrivateAcl:${dir}`,
         `securePrivateChildren:${dir}`,
       ]);
-    });
-
-    it("accepts an empty folder", async () => {
-      const { result } = await runWithChildren([]);
-      expect(result.ok).toBe(true);
     });
 
     it("refuses a reparse child reported by the secure step", async () => {

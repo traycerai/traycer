@@ -281,7 +281,7 @@ it("re-enables a failed status observer when the route returns", async () => {
   expect(reads).toBe(2);
 });
 
-it("keeps the answers reader still while a failed computer is asked again", async () => {
+it("keeps a failed computer failed, and the answers reader still, while it is asked again", async () => {
   const hostId = "failing-host";
   let reads = 0;
   let failSecondRead: () => void = () => undefined;
@@ -341,8 +341,9 @@ it("keeps the answers reader still while a failed computer is asked again", asyn
     asked = queryClient.refetchQueries({ queryKey });
   });
   await waitFor(() =>
-    expect(statuses.result.current.failedHostIds.has(hostId)).toBe(false),
+    expect(queryClient.getQueryState(queryKey)?.status).toBe("pending"),
   );
+  expect(statuses.result.current.failedHostIds.has(hostId)).toBe(true);
   await act(async () => {
     failSecondRead();
     await asked;
@@ -510,8 +511,6 @@ describe("status polling while a computer's move runs", () => {
   });
 
   it("normal path: the planes flip before done, so the row clears while the move runs and the poll ends at done", async () => {
-    // The settle re-read answers running with the planes local, the next poll running
-    // with them moved, the one after done.
     const rig = mountStatuses([MOVED_HOST], (read) => {
       if (read === 1) return answer("local", null);
       if (read === 2) return answer("local", "running");

@@ -128,6 +128,27 @@ function settingsProfileSelection(
     : { pin: { kind: "unknown" }, profile: profiles[0] };
 }
 
+function currentProfileSelection(
+  profiles: readonly ProviderProfile[],
+  removedProfiles: readonly RemovedProviderProfile[],
+  selectedProfileId: string | null,
+  edit: ProfileEditSession | null,
+): {
+  readonly pin: ProfilePinResolution;
+  readonly profile: ProviderProfile;
+} | null {
+  if (profiles.length > 0)
+    return settingsProfileSelection(
+      profiles,
+      removedProfiles,
+      selectedProfileId,
+    );
+  // Keep an open editor attached to its profile while removal settles.
+  return edit === null
+    ? null
+    : { pin: { kind: "unknown" }, profile: edit.opened };
+}
+
 /**
  * One open of the profile dialog, on the row the section showed when it
  * opened. A list that drops that row never hands the dialog another one.
@@ -312,25 +333,11 @@ function ProfileScopedSectionMessages(props: {
 }
 
 /**
- * Settings > Providers profile-scoped section (multi-profile UX overhaul):
- * the old `ProviderProfilesSection` (list of rows) and the provider's
- * usage-limits card merge into one section. Any provider-reported profile
- * count above zero is headed by the same `ProfileDropdown` the picker uses,
- * even when there is only the terminal/default profile, so the page does not
- * switch visual languages after the first managed profile is added.
- * Everything below the header - the selected profile's details, usage limits,
- * and actions - is scoped to `selectedProfileId`. With zero profiles there
- * is no section; the caller keeps the plain unscoped
- * `ProviderRateLimitForProvider` mounted for that case.
- *
- * The selected profile, including the terminal login, is the released summary
- * row under the picker: identity, a status chip and a plan chip, then Sign in
- * when it is signed out and Manage profile. Details is not on this row.
- *
- * The card's one verb is `Add a profile`: Personal carries every profile it
- * holds to each computer running it. The page header's Refresh re-probes every
- * profile's sign-in, and the embedded Rate limits section carries its own
- * Refresh control for the selected profile's usage limits.
+ * Use ProfileDropdown even for a lone terminal login so adding the first
+ * managed profile keeps the same picker. The summary, actions and limits
+ * follow the selected profile. With no profiles the caller shows unscoped
+ * limits, but an open editor can stay attached while removal settles.
+ * The page header owns Refresh. The embedded card omits its own button.
  */
 export function ProviderProfileScopedSection(
   props: ProviderProfileScopedSectionProps,
@@ -373,25 +380,22 @@ export function ProviderProfileScopedSection(
     selectedProfileId,
     onInitialSignInOpened,
   });
-  const offersSignIns = listOffersSignIns(providersList);
+  const offersSignIns =
+    state.providerId !== "kiro" && listOffersSignIns(providersList);
 
-  const fallbackProfile = profiles.at(0) ?? edit?.opened;
-  if (fallbackProfile === undefined) return null;
-
-  const selection: {
-    readonly pin: ProfilePinResolution;
-    readonly profile: ProviderProfile;
-  } =
-    profiles.length === 0
-      ? { pin: { kind: "unknown" }, profile: fallbackProfile }
-      : settingsProfileSelection(profiles, removedProfiles, selectedProfileId);
+  const selection = currentProfileSelection(
+    profiles,
+    removedProfiles,
+    selectedProfileId,
+    edit,
+  );
+  if (selection === null) return null;
   const selectedProfile = selection.profile;
   const providerLabel = PROVIDER_DISPLAY_NAMES[state.providerId];
   const addProfileDisabled = !canAddProfile;
   const { signInUnavailableHint, cliSetupNeeded, managementHeldReason } =
     profileControlsHold(state, isSelectedHostLocal);
-  // `TooltipWrapper` degrades to a passthrough Slot for both `null` and
-  // `undefined` labels; `null` here is just the plainer of the two spellings.
+  // A null label makes TooltipWrapper pass through its child.
   const addProfileDisabledReason = addProfileDisabled
     ? signInUnavailableHint
     : null;
@@ -582,7 +586,6 @@ export function ProviderProfileScopedSection(
   );
 }
 
-/** The selected profile's usage, held with the other profile controls. */
 function SelectedProfileUsage(props: {
   readonly state: ProviderCliState;
   readonly profile: ProviderProfile;
@@ -614,9 +617,7 @@ function SelectedProfileUsage(props: {
 }
 
 /**
- * The selected profile's row under the dropdown. Identity, status and plan
- * wrap with Sign in and Manage profile. The terminal login uses this same
- * row. Details is not on this row.
+ * The terminal login shares the selected profile row.
  *
  * On a computer that offers sign-ins by itself, the Terminal login's own row
  * (one the environment does not have yet) carries `Sign in to use everywhere`

@@ -1,3 +1,9 @@
+import {
+  stopHeld,
+  subscribeStopHold,
+  phoneLandingPress,
+  holdChatStop,
+} from "@/lib/composer/phone-stop-hold";
 import { ArrowUp, Square } from "lucide-react";
 import {
   memo,
@@ -5,19 +11,23 @@ import {
   useEffect,
   useId,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
   type RefObject,
 } from "react";
+import { OpeningStopPressContext } from "@/components/chat/opening-stop-context";
 import { OpeningBotBoxContext } from "@/components/layout/voice/composer-call-context";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  CancelAccountWaitContext,
   ComposerSendNoticeContext,
   type ComposerSendNotice,
 } from "@/components/home/composer/composer-send-notice-context";
@@ -66,46 +76,6 @@ const TOUCH_SLOP_CLASS_NAME =
  */
 const TOUCH_SLOP_CLEARANCE_CLASS_NAME = "ml-2 inline-flex";
 
-/**
- * How long Stop stays disabled after a tap on Send on a phone. The send
- * empties the draft, so the button under the finger becomes Stop at once; the
- * second tap of a double tap must not end the turn the first tap fed.
- *
- * Module state, not component state: ending a queued-message edit remounts
- * the composer, and the hold must outlive that. Keyed by the composer's chat
- * (`useComposerTileId`), so a send in one chat never holds another chat's
- * Stop, and opening another chat does not inherit the hold.
- */
-const STOP_HOLD_AFTER_SEND_MS = 500;
-/** Chat id → the timer that ends its hold. */
-const stopHoldTimers = new Map<string, number>();
-const stopHoldListeners = new Set<() => void>();
-
-function notifyStopHold(): void {
-  for (const listener of stopHoldListeners) listener();
-}
-
-/** Starts this chat's hold, or restarts it from now on a second send. */
-function holdStopAfterSend(chatId: string): void {
-  const running = stopHoldTimers.get(chatId);
-  if (running !== undefined) window.clearTimeout(running);
-  stopHoldTimers.set(
-    chatId,
-    window.setTimeout(() => {
-      stopHoldTimers.delete(chatId);
-      notifyStopHold();
-    }, STOP_HOLD_AFTER_SEND_MS),
-  );
-  if (running === undefined) notifyStopHold();
-}
-
-function subscribeStopHold(listener: () => void): () => void {
-  stopHoldListeners.add(listener);
-  return () => {
-    stopHoldListeners.delete(listener);
-  };
-}
-
 function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   const {
     canSubmit,
@@ -124,7 +94,7 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   // Once Stop is underway the draft can be submitted for the next turn
   // on either screen. With no draft, keep showing the disabled Stop.
   const sendsMidTurn = (phone || activeTurnStatus === "stopping") && canSubmit;
-  const readStopHeld = (): boolean => stopHoldTimers.has(chatId);
+  const readStopHeld = (): boolean => stopHeld(chatId);
   const stopHeldNow = useSyncExternalStore(
     subscribeStopHold,
     readStopHeld,
@@ -132,31 +102,37 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   );
   const touchSlop = phone && activeTurnStatus !== null;
 
-  const button =
-    activeTurnStatus === null || sendsMidTurn ? (
-      <SendButton
-        canSubmit={canSubmit}
-        attachmentPending={attachmentPending}
-        onPress={() => {
-          onSubmit();
-          if (phone) holdStopAfterSend(chatId);
-        }}
-        disabledHint={disabledHint}
-        queueing={activeTurnStatus !== null && activeTurnStatus !== "stopping"}
-        touchSlop={touchSlop}
-      />
-    ) : (
-      <StopButton
-        activeTurnStatus={activeTurnStatus}
-        disabled={
-          (phone && stopHeldNow) ||
-          stopDisabled ||
-          activeTurnStatus === "stopping"
-        }
-        onPress={onStopTurn}
-        touchSlop={touchSlop}
-      />
-    );
+  const cancelWait = use(CancelAccountWaitContext);
+  const submit = () => {
+    if (phone && chatId === "landing" && activeTurnStatus === null)
+      return phoneLandingPress(onSubmit);
+    onSubmit();
+    if (phone) holdChatStop(chatId);
+  };
+  const action = cancelWait
+    ? { canSubmit: true, onPress: cancelWait, disabledHint: null }
+    : { canSubmit, onPress: submit, disabledHint };
+  const sending = activeTurnStatus === null || sendsMidTurn;
+  const button = sending ? (
+    <SendButton
+      waiting={cancelWait !== null}
+      {...action}
+      attachmentPending={attachmentPending}
+      queueing={activeTurnStatus !== null && activeTurnStatus !== "stopping"}
+      touchSlop={touchSlop}
+    />
+  ) : (
+    <StopButton
+      activeTurnStatus={activeTurnStatus}
+      disabled={
+        (phone && stopHeldNow) ||
+        stopDisabled ||
+        activeTurnStatus === "stopping"
+      }
+      onPress={onStopTurn}
+      touchSlop={touchSlop}
+    />
+  );
   // A new bot's first Send already leaves the space Stop will need. Its
   // actual hit area only grows once the turn starts.
   const opening = use(OpeningBotBoxContext);
@@ -167,31 +143,61 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
 export const ComposerSendButton = memo(ComposerSendButtonImpl);
 
 /**
- * A pointer click acts only if its pointer-down landed on THIS mounted button
- * while it was enabled. Send and Stop are separate buttons, so the button under
- * a finger can be swapped mid-press (a send empties the draft, a clear lands,
- * the model resolves), remounted (a queued-message edit starts or ends), or
- * enabled only after the press began (Stop's hold runs out); each such press
- * does nothing rather than the action it was not aimed at. A keyboard
- * activation (`detail` 0) has no press and acts on what is shown.
+ * Send and cancel share focus, but a press cannot cross actions. The browser
+ * clicks on Enter down or Space up. Guard those events before the click so
+ * assistive clicks with no preceding key or pointer still work.
  */
 function usePressGuard(
+  action: "Send" | "Queue" | "cancel" | "stop",
   enabled: boolean,
   onPress: () => void,
 ): {
   readonly onPointerDown: () => void;
+  readonly onPointerCancel: () => void;
+  readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  readonly onKeyUp: (event: KeyboardEvent<HTMLButtonElement>) => void;
+  readonly onBlur: () => void;
   readonly onClick: (event: MouseEvent<HTMLButtonElement>) => void;
 } {
+  const opening = use(OpeningStopPressContext);
+  const pressedOpening = useRef<(() => void) | null>(null);
   const pressedHere = useRef(false);
+  const spaceDown = useRef(false);
+  const spaceOpening = useRef<(() => void) | null>(null);
+  const clear = () => {
+    pressedHere.current = false;
+    pressedOpening.current = null;
+    spaceOpening.current = null;
+    spaceDown.current = false;
+  };
+  useLayoutEffect(clear, [action, enabled]);
   return {
+    onPointerCancel: clear,
     onPointerDown: () => {
+      clear();
+      pressedOpening.current = action === "stop" ? opening : null;
       pressedHere.current = enabled;
     },
+    onKeyDown: (event) => {
+      if (event.key === "Enter" && event.repeat) event.preventDefault();
+      if (event.key === " " && !event.repeat) {
+        spaceDown.current = enabled;
+        spaceOpening.current = action === "stop" ? opening : null;
+      }
+    },
+    onKeyUp: (event) => {
+      if (event.key !== " ") return;
+      if (!spaceDown.current) event.preventDefault();
+      spaceDown.current = false;
+    },
+    onBlur: clear,
     onClick: (event) => {
       const pressed = pressedHere.current;
-      pressedHere.current = false;
+      const captured =
+        event.detail === 0 ? spaceOpening.current : pressedOpening.current;
+      clear();
       if (event.detail !== 0 && !pressed) return;
-      onPress();
+      (captured ?? onPress)();
     },
   };
 }
@@ -202,8 +208,6 @@ const ASKED_NOTICE_MS = 4_000;
 /** What Send does and says while its tooltip holds the reason it is off. */
 interface SendOffControl {
   readonly onPress: (event: MouseEvent<HTMLButtonElement>) => void;
-  /** Keeps a held Enter to its first press: each repeat would click again. */
-  readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
   /** The element that holds the reason for a screen reader. */
   readonly reasonId: string;
 }
@@ -276,9 +280,6 @@ function SendOffTooltip(props: {
             event.preventDefault();
             ask();
           },
-          onKeyDown: (event) => {
-            if (event.key === "Enter" && event.repeat) event.preventDefault();
-          },
           reasonId,
         })}
         <span id={reasonId} hidden>
@@ -294,6 +295,7 @@ function SendOffTooltip(props: {
 }
 
 interface SendButtonProps {
+  readonly waiting: boolean;
   canSubmit: boolean;
   attachmentPending: boolean;
   onPress: () => void;
@@ -313,14 +315,17 @@ function SendButton(props: SendButtonProps) {
     queueing,
     touchSlop,
   } = props;
-  // Hint mode (e.g. no workspace) marks the button `aria-disabled` rather than
-  // using the `disabled` attribute, so it stays focusable and the styled
-  // TooltipWrapper's hint is reachable by hover and keyboard focus (a native
-  // `title` is suppressed on a disabled <button>). Other disabled states keep
-  // the real `disabled` attribute and the native title.
+  // Use aria-disabled for hints so the button remains focusable and the reason
+  // is reachable by keyboard. Other disabled states use disabled.
   const hintActive = disabledHint !== null;
-  const label = queueing ? "Queue" : "Send";
-  const press = usePressGuard(hintActive ? false : canSubmit, onPress);
+  const { waiting } = props;
+  const action = queueing ? "Queue" : "Send";
+  const label = waiting ? "Waiting for accounts" : action;
+  const press = usePressGuard(
+    waiting ? "cancel" : action,
+    hintActive ? false : canSubmit,
+    onPress,
+  );
   const joined = use(ComposerSendNoticeContext);
 
   const button = (off: SendOffControl | null): ReactNode => (
@@ -342,16 +347,18 @@ function SendButton(props: SendButtonProps) {
           size="icon"
           onPointerDown={press.onPointerDown}
           onClick={hintActive ? off?.onPress : press.onClick}
-          onKeyDown={off?.onKeyDown}
+          onKeyDown={press.onKeyDown}
+          onKeyUp={hintActive ? undefined : press.onKeyUp}
+          onBlur={press.onBlur}
           disabled={hintActive ? false : !canSubmit}
-          aria-busy={attachmentPending || undefined}
+          aria-busy={waiting || attachmentPending || undefined}
           aria-disabled={hintActive || undefined}
           aria-describedby={off?.reasonId}
-          aria-label={label}
-          aria-keyshortcuts="Meta+Enter Control+Enter"
+          aria-label={waiting ? label + ". Press to cancel" : label}
+          aria-keyshortcuts={waiting ? undefined : "Meta+Enter Control+Enter"}
           className={cn(BUTTON_CLASS_NAME, touchSlop && TOUCH_SLOP_CLASS_NAME)}
         >
-          {sendButtonIcon(attachmentPending)}
+          {sendButtonIcon(attachmentPending, waiting)}
         </Button>
       </span>
     </TooltipWrapper>
@@ -379,7 +386,6 @@ function SendButton(props: SendButtonProps) {
 interface StopButtonProps {
   activeTurnStatus: ChatActiveTurn["status"];
   disabled: boolean;
-  /** None while nothing here can stop the turn: drawn as it is, and inert. */
   onPress: (() => void) | null;
   /** Widen the hit area to 44px - only where the row leaves room for it. */
   touchSlop: boolean;
@@ -387,10 +393,39 @@ interface StopButtonProps {
 
 function StopButton(props: StopButtonProps) {
   const { activeTurnStatus, disabled, onPress, touchSlop } = props;
-  const label = activeTurnStatus === "stopping" ? "Stopping" : "Stop";
-  const press = usePressGuard(!disabled && onPress !== null, () => {
-    onPress?.();
-  });
+  const press = usePressGuard("stop", !disabled, () => onPress?.());
+  if (!onPress && activeTurnStatus !== "stopping") return null;
+  return (
+    <StopTurnButton
+      stopping={activeTurnStatus === "stopping"}
+      disabled={disabled}
+      touchSlop={touchSlop}
+      press={press}
+    />
+  );
+}
+
+/**
+ * The round Stop, as the message box draws it, also for a notice that stands
+ * in the box's place. Who draws it decides when it shows, when it is off and
+ * what a press does.
+ */
+export function StopTurnButton(props: {
+  readonly stopping: boolean;
+  readonly disabled: boolean;
+  /** Widen the hit area to 44px - only where the row leaves room for it. */
+  readonly touchSlop: boolean;
+  readonly press: Pick<
+    ComponentProps<"button">,
+    | "onPointerDown"
+    | "onPointerCancel"
+    | "onKeyDown"
+    | "onKeyUp"
+    | "onBlur"
+    | "onClick"
+  >;
+}): ReactNode {
+  const { stopping, disabled, touchSlop, press } = props;
   return (
     <TooltipWrapper
       label="Stop assistant turn"
@@ -398,18 +433,14 @@ function StopButton(props: StopButtonProps) {
       sideOffset={undefined}
       align={undefined}
     >
-      <span
-        data-layout-passive
-        className="inline-flex"
-        inert={onPress === null}
-      >
+      <span data-layout-passive className="inline-flex">
         <Button
           type="button"
           size="icon"
-          onPointerDown={press.onPointerDown}
-          onClick={press.onClick}
+          {...press}
           disabled={disabled}
-          aria-label={label}
+          aria-label={stopping ? "Stopping" : "Stop"}
+          data-stop-turn=""
           data-testid="chat-stop-button"
           className={cn(
             BUTTON_CLASS_NAME,
@@ -424,12 +455,17 @@ function StopButton(props: StopButtonProps) {
   );
 }
 
-function sendButtonIcon(attachmentPending: boolean): ReactNode {
-  if (attachmentPending) {
+function sendButtonIcon(
+  attachmentPending: boolean,
+  waiting: boolean,
+): ReactNode {
+  if (attachmentPending || waiting) {
     return (
       <AgentSpinningDots
         className={undefined}
-        testId="composer-attachment-pending"
+        testId={
+          waiting ? "composer-account-pending" : "composer-attachment-pending"
+        }
         variant={undefined}
       />
     );

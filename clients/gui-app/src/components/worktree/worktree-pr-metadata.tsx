@@ -36,19 +36,9 @@ import {
 import { onMiddleClick } from "@/lib/dom/on-middle-click";
 
 /**
- * PR pills for the Epic history list (page background) and the chat/owner
- * hover preview (the `bg-popover` hover-preview card). Both are normal,
- * non-inverted surfaces, so one palette covers them - and it now lives in
- * `worktree-pr-state-palette.ts` (`PR_STATE_PILL_CLASS` + `PR_STATE_TINT_CLASS`)
- * alongside the glyph ramp, shared with the sidebar's icon variant and the
- * Epic PR panel row.
- *
- * **The LABEL's contrast comes from `text-foreground`, not a tuned ramp.** It
- * used to be `-800` light / `-300` dark, picked against the pill's own 10%
- * tint. Coloured label text is gone, so that tuning no longer applies here:
- * `text-foreground` is the theme's own body-text token, already contrast-checked
- * against every preset surface. The tuning did NOT become moot, though - the
- * state GLYPH inherited the job of carrying the state, so it inherited the ramp.
+ * History and hover previews share a palette because both use non-inverted
+ * surfaces. Keep labels in the theme's contrast-checked text-foreground.
+ * The glyph carries state through the shared worktree PR color ramp.
  */
 export function WorktreePrPills(props: {
   readonly worktrees: readonly WorktreeHostEntryV12[];
@@ -117,9 +107,25 @@ function WorktreePrPill(props: {
   readonly flexible: boolean;
   readonly openPrInApp: ((reference: WorktreePrReference) => void) | null;
 }): ReactNode {
-  // The pill is a real PR link everywhere it renders - the Epic history list
-  // and the chat/owner hover preview (now an interactive HoverCard, so a
-  // focusable `<a>` no longer duplicates into a Tooltip a11y clone).
+  const openLink = useOpenLink();
+  const tabIndex = use(PrPillTabIndexContext);
+  const openPr = (event: MouseEvent<HTMLAnchorElement>): void => {
+    event.stopPropagation();
+    // Cmd/Ctrl-click is the platform gesture for "open this where it actually
+    // lives" — it bypasses the in-app PR view and goes straight to the host.
+    const wantsExternal = event.metaKey || event.ctrlKey;
+    if (
+      !wantsExternal &&
+      props.openPrInApp !== null &&
+      hasNativePrCoordinates(props.reference)
+    ) {
+      event.preventDefault();
+      props.openPrInApp(props.reference);
+      return;
+    }
+    event.preventDefault();
+    void openLink(props.reference.url, "github", event);
+  };
   const pill = (
     <Badge
       asChild
@@ -130,11 +136,25 @@ function WorktreePrPill(props: {
         PR_STATE_PILL_CLASS[props.reference.state],
       )}
     >
-      <WorktreePrAnchor
-        reference={props.reference}
-        openPrInApp={props.openPrInApp}
+      <a
+        href={props.reference.url}
+        aria-label={props.reference.ariaLabel}
         className={cn("max-w-[min(60vw,16rem)]", props.flexible && "min-w-0")}
-      />
+        data-testid="worktree-context-pr-pill"
+        data-pr-state={props.reference.state}
+        tabIndex={tabIndex}
+        onClick={openPr}
+        onAuxClick={onMiddleClick(openPr)}
+      >
+        <WorktreePrPillContent
+          label={props.reference.label}
+          state={props.reference.state}
+          opensInApp={
+            props.openPrInApp !== null &&
+            hasNativePrCoordinates(props.reference)
+          }
+        />
+      </a>
     </Badge>
   );
   if (!props.detailOnHover) return pill;
@@ -233,52 +253,6 @@ function WorktreePrPillContent(props: {
   );
 }
 
-function WorktreePrAnchor(props: {
-  readonly reference: WorktreePrReference;
-  readonly className: string | undefined;
-  readonly openPrInApp: ((reference: WorktreePrReference) => void) | null;
-}): ReactNode {
-  const openLink = useOpenLink();
-  const tabIndex = use(PrPillTabIndexContext);
-  const openPr = (event: MouseEvent<HTMLAnchorElement>): void => {
-    event.stopPropagation();
-    // Cmd/Ctrl-click is the platform gesture for "open this where it actually
-    // lives" — it bypasses the in-app PR view and goes straight to the host.
-    const wantsExternal = event.metaKey || event.ctrlKey;
-    if (
-      !wantsExternal &&
-      props.openPrInApp !== null &&
-      hasNativePrCoordinates(props.reference)
-    ) {
-      event.preventDefault();
-      props.openPrInApp(props.reference);
-      return;
-    }
-    event.preventDefault();
-    void openLink(props.reference.url, "github", event);
-  };
-  return (
-    <a
-      href={props.reference.url}
-      aria-label={props.reference.ariaLabel}
-      className={props.className}
-      data-testid="worktree-context-pr-pill"
-      data-pr-state={props.reference.state}
-      tabIndex={tabIndex}
-      onClick={openPr}
-      onAuxClick={onMiddleClick(openPr)}
-    >
-      <WorktreePrPillContent
-        label={props.reference.label}
-        state={props.reference.state}
-        opensInApp={
-          props.openPrInApp !== null && hasNativePrCoordinates(props.reference)
-        }
-      />
-    </a>
-  );
-}
-
 function hasNativePrCoordinates(
   reference: WorktreePrReference,
 ): reference is WorktreePrReference & {
@@ -360,19 +334,9 @@ export function OwnerWorkspaceMetadataContent(props: {
       </span>
     );
   }
-  // Gated on having NOTHING TO SHOW, not on `binding === null`, and that
-  // difference is the whole point. "No folder linked" is a definitive claim
-  // about an owner - it is what the card says when a chat really runs nowhere -
-  // so it must never be the answer while a read that could contradict it is
-  // still in flight. The old condition only covered the FIRST load: once a
-  // `{ binding: null }` had been cached, a later re-open served that null with
-  // `isPending` false and printed the definitive negative over a refetch that
-  // was about to replace it (`ownerMetadataPending` documents the matching
-  // half). A chat with a perfectly good workspace read "No folder linked"
-  // until the refetch landed.
-  //
-  // Owners that DO have items keep rendering them through a refetch, so the
-  // spinner only ever replaces the empty state, never populated content.
+  // A cached null binding can be refetching with isPending false. Avoid
+  // claiming "No folder linked" until that read settles, but keep showing
+  // any existing content through the refetch.
   if (props.pending && !hasContent) {
     return (
       <span className="flex items-center gap-2 px-3 py-2 text-ui-xs">

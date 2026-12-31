@@ -41,7 +41,11 @@ const METHOD = "environment.configuration.items";
 export type SandboxDefaultsRead =
   | { readonly kind: "pending" }
   | { readonly kind: "failed"; readonly retry: () => void }
-  | { readonly kind: "ready"; readonly value: ConfigurationSandboxDefaults };
+  | {
+      readonly kind: "ready";
+      readonly value: ConfigurationSandboxDefaults;
+      readonly refreshing: boolean;
+    };
 
 /**
  * Each configuration's sandbox defaults, by environment id, from its
@@ -87,7 +91,11 @@ export function useSandboxDefaults(
             environmentId,
             result.data === undefined
               ? { kind: "pending" }
-              : { kind: "ready", value: result.data },
+              : {
+                  kind: "ready",
+                  value: result.data,
+                  refreshing: result.isFetching,
+                },
           ];
         }),
       ),

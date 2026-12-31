@@ -588,7 +588,6 @@ describe("acquireCredentialsLock", () => {
     writeRawLock(lockPath, { pid: process.pid, acquisitionNonce: "held" });
     const result = await acquireCredentialsLock(opts({ waitMs: 150 }));
     expect(result.acquired).toBe(false);
-    // The live holder's lock is left intact.
     expect(JSON.parse(readFileSync(lockPath, "utf8")).acquisitionNonce).toBe(
       "held",
     );
@@ -710,7 +709,6 @@ describe("acquireCredentialsLock", () => {
           })(),
         ),
       );
-      // Every contender eventually acquires (serialized), and no lock is leaked.
       expect(acquired.every(Boolean)).toBe(true);
       expect(() => readFileSync(lockPath, "utf8")).toThrow();
     },

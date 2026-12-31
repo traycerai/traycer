@@ -8,7 +8,7 @@ import { v4 as uuidv4 } from "uuid";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { subscribeHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import type { ProviderLoginTarget } from "@/lib/terminals/provider-login-target";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   ClosePlainTerminalRequest,
@@ -26,7 +26,7 @@ import {
 import { consumeRetainedPlainTerminalTombstone } from "@/lib/terminals/plain-terminal-presentation-invalidation";
 import { requestLandingTerminalClose } from "@/lib/terminals/landing-terminal-close-coordinator";
 import {
-  providerLoginTerminalProviderId,
+  providerLoginTerminalTarget,
   useProviderLoginTerminalsStore,
 } from "@/stores/providers/provider-login-terminals";
 import {
@@ -118,7 +118,7 @@ interface LandingTerminalReconciliationArgs {
     variables: LandingTerminalKillVariables,
   ) => Promise<unknown>;
   readonly onReconciled: (context: LandingTerminalHostContext) => void;
-  /** Runs when the fresh terminal list cannot be fetched for this generation. */
+  /** Reports current list failures and rejected capable-host passes. */
   readonly onError: () => void;
   /**
    * Runs after a reconciliation generation has fully applied (store updated,
@@ -193,12 +193,8 @@ export function useLandingTerminalReconciliation(
   //
   // The row signal is the host's: its directory entry moving (a restart that
   // re-published an endpoint, a re-enrollment) means the terminals the panel
-  // listed were listed against a route that no longer exists. That used to
-  // arrive as `bind()`'s `host-updated`, which required this host to be the
-  // BOUND one - the registry reports it per host, so P4.2 deleted the slot arm
-  // without deleting the wake. `host-bound` needed no replacement at all: this
-  // hook is keyed on `activeHostId`, so a host becoming effective already
-  // re-runs the reconciliation below through the key.
+  // listed may use a stale route. Subscribe per host. A change of
+  // activeHostId already reruns reconciliation through its key.
   //
   // Availability recovery stays on the client, because it is not a row change:
   // nothing about the host moved, a stalled endpoint started answering again.
@@ -326,7 +322,7 @@ export function useLandingTerminalReconciliation(
             importLegacyTerminal: (request) =>
               plainAuthority.mutations.importLegacy.mutateAsync(request),
             providerLoginProviderFor: (sessionId) =>
-              providerLoginTerminalProviderId(activeHostId, sessionId),
+              providerLoginTerminalTarget(activeHostId, sessionId),
             queryClient,
           }).then(
             (settled) => settled,
@@ -386,7 +382,7 @@ export function useLandingTerminalReconciliation(
         excludedSessionKeys,
         mintInstanceId: () => `landing-terminal-${uuidv4()}`,
         providerLoginProviderFor: (sessionId) =>
-          providerLoginTerminalProviderId(activeHostId, sessionId),
+          providerLoginTerminalTarget(activeHostId, sessionId),
       });
       current.applyReconciliationSlice(
         activeHostId,
@@ -443,8 +439,10 @@ function adoptListedSignInSessions(args: {
   const hostTabs = landingTerminalTabs(current.tabs).filter(
     (tab) => tab.hostId === activeHostId,
   );
-  const providerLoginProviderFor = (sessionId: string): ProviderId | null =>
-    providerLoginTerminalProviderId(activeHostId, sessionId);
+  const providerLoginProviderFor = (
+    sessionId: string,
+  ): ProviderLoginTarget | null =>
+    providerLoginTerminalTarget(activeHostId, sessionId);
   const adopted = adoptListedProviderLoginSessions({
     tabs: hostTabs,
     activeHostId,
@@ -534,10 +532,7 @@ export async function drainLegacyLandingTombstones(args: {
         // `pendingCreate` record is the very answer the reprieve has to keep
         // treating as ambiguous.
         //
-        // Variables built explicitly rather than passing the tombstone. The two
-        // shapes were structurally identical until the tombstone grew
-        // provenance, so this type-checked while quietly sending fields the RPC
-        // has no use for.
+        // Pass only the RPC fields. Tombstones carry local provenance too.
         requestLandingTerminalClose({
           hostId: pending.hostId,
           sessionId: pending.sessionId,
@@ -571,7 +566,9 @@ export async function reconcileCapableLandingTerminals(args: {
    * `activeHostId`. Injected for the same reason the legacy arm injects it:
    * `terminal.list` and the plain projection both carry the origin nowhere.
    */
-  readonly providerLoginProviderFor: (sessionId: string) => ProviderId | null;
+  readonly providerLoginProviderFor: (
+    sessionId: string,
+  ) => ProviderLoginTarget | null;
   readonly queryClient: QueryClient;
 }): Promise<CapableLandingTerminalReconciliationOutcome> {
   const { activeHostId, queryClient } = args;
@@ -605,9 +602,7 @@ export async function reconcileCapableLandingTerminals(args: {
         // the winner already removed and the mutation's `onError` raises
         // "Couldn't close the terminal." for a close that in fact succeeded.
         //
-        // Retaining the tombstone here is what opened that window - it used to
-        // be cleared on this pass, so it could never survive to be closed
-        // twice. Joining does NOT stand in for sending it: the settlement
+        // Joining a close does not transfer ownership. Settlement
         // belongs to the request that ran, so the tombstone below clears only
         // for the owner, and a joiner leaves the record for the next pass.
         const outcome = await requestLandingTerminalClose({

@@ -22,6 +22,7 @@ import {
   storedInterview,
   typed,
   savedDraftEntries,
+  writesTo,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
@@ -69,18 +70,6 @@ const COMPOSER_KEY = recordMapStorageKey(
   persistKey(STORE_KEYS.composerDraftByTask),
   "user-1",
 );
-
-function writesTo(
-  setItem: { readonly mock: { readonly calls: ReadonlyArray<unknown[]> } },
-  key: string,
-): number {
-  return setItem.mock.calls.filter(
-    (call) =>
-      typeof call[0] === "string" &&
-      call[0].startsWith(key + ":records:") &&
-      !call[0].startsWith(recordMapStorageKey(key, '["pending",')),
-  ).length;
-}
 
 interface HostLog {
   lists: number;
@@ -993,17 +982,19 @@ describe("listed and streamed documents against a host delete", () => {
     let refused = false;
     const save = localStorage.setItem.bind(localStorage);
     const saveSession = sessionStorage.setItem.bind(sessionStorage);
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(
-      function (this: Storage, key, value) {
-        // Refuse this install once. Later cleanup can drain the journal.
-        if (this === sessionStorage) return saveSession(key, value);
-        if (!refused && key === failedKey) {
-          refused = true;
-          throw new Error("composer store unwritable");
-        }
-        save(key, value);
-      },
-    );
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      // Refuse this install once. Later cleanup can drain the journal.
+      if (this === sessionStorage) return saveSession(key, value);
+      if (!refused && key === failedKey) {
+        refused = true;
+        throw new Error("composer store unwritable");
+      }
+      save(key, value);
+    });
     const listingFailed = Promise.withResolvers<void>();
     vi.spyOn(appLogger, "warn").mockImplementation((message) => {
       if (message.startsWith("[draft-mirror] drafts.list failed"))

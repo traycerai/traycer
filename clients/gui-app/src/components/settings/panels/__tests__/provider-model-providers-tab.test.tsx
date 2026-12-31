@@ -14,10 +14,9 @@ import type { ModelProviderAuthVariables } from "@/hooks/providers/use-providers
  * late-arrival case at all.
  */
 type AuthMutateOptions = {
-  readonly onSuccess: (data: {
-    readonly result: ModelProviderAuthResult;
-  }) => void;
-  readonly onSettled: () => void;
+  readonly onSettled: (
+    data: { readonly result: ModelProviderAuthResult } | undefined,
+  ) => void;
 };
 
 type CustomProviderAuthAction = Extract<
@@ -30,6 +29,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sortModelProviderEntries } from "@/components/settings/panels/model-provider-connect-model";
@@ -119,8 +119,8 @@ vi.mock("@/hooks/providers/use-providers-model-provider-auth-mutation", () => ({
       if (action !== null) hostMocks.authActions.push(action);
       hostMocks.authMutate(variables, {
         ...options,
-        onSettled: () => {
-          options.onSettled();
+        onSettled: (data) => {
+          options.onSettled(data);
           clearActionInput?.();
         },
       });
@@ -582,9 +582,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
       capabilities: FULL_CAPS,
     });
     expect(screen.getByText("Shell variable")).toBeTruthy();
-    // The badge is the ONLY origin marker now. A trailing "Set by environment"
-    // beside a badge reading "Shell variable" spent the row's last words saying
-    // the same thing twice, in a row that has to stay scannable.
+    // Repeating the origin beside the badge makes rows harder to scan.
     expect(screen.queryByText("Set by environment")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "Disconnect Groq" }),
@@ -783,9 +781,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
       capabilities: FULL_CAPS,
     });
     const remove = screen.getByRole("button", { name: "Disconnect OpenAI" });
-    // TEXT, not a glyph. An unplug icon in a row of quiet text was the one
-    // control the user could not read: it named neither what it removes nor
-    // that it is the destructive one.
+    // An unplug icon alone doesn't name the destructive action.
     expect(remove.textContent).toBe("Disconnect");
     // Destructive intent still arrives on hover rather than as permanent red,
     // matching the pattern the rest of Settings uses.
@@ -856,7 +852,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     ).toBeNull();
   });
 
-  it("declares a custom provider with the wire's createCustom shape", () => {
+  it("submits createCustom and protects the draft when the host refuses it", async () => {
     renderTab({
       result: { ok: true, providers: [entry({})] },
       capabilities: { actions: ["connect", "createCustom"] },
@@ -895,6 +891,29 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
         env: null,
       }),
     ).toBe(true);
+    hostMocks.refetch.mockResolvedValueOnce({
+      isSuccess: true,
+      fetchStatus: "idle",
+      data: { result: hostMocks.listResult },
+    });
+    act(() => {
+      hostMocks.authMutate.mock.calls[0][1].onSettled({
+        result: {
+          kind: "error",
+          code: "invalid_input",
+          detail: "Provider refused",
+        },
+      });
+    });
+    await screen.findByText("Provider refused");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep editing" }),
+    );
+    expect(screen.getByLabelText("Display name")).toHaveProperty(
+      "value",
+      "My gateway",
+    );
   });
 
   it("says DISABLE, not remove, when disconnecting a declared custom provider", () => {
@@ -1023,7 +1042,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit My gateway" }));
     fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     act(() => {
-      hostMocks.authMutate.mock.calls[0][1].onSuccess({
+      hostMocks.authMutate.mock.calls[0][1].onSettled({
         result: {
           kind: "error",
           code: "invalid_input",
@@ -1034,7 +1053,6 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     expect(
       screen.getByText("models must keep every stored id: 'a' is missing"),
     ).toBeTruthy();
-    // And the form is still there to act on, holding the values that were sent.
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
 
@@ -1075,7 +1093,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Submit" }));
     act(() => {
-      hostMocks.authMutate.mock.calls[0][1].onSuccess({
+      hostMocks.authMutate.mock.calls[0][1].onSettled({
         result: {
           kind: "error",
           code: "invalid_input",
@@ -1158,7 +1176,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
       ],
     };
     act(() => {
-      hostMocks.authMutate.mock.calls[0][1].onSuccess({
+      hostMocks.authMutate.mock.calls[0][1].onSettled({
         result: {
           kind: "error",
           code: "provider_auth_failed",
@@ -1288,9 +1306,8 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
 
   it("round-trips a non-slug id through Edit and Re-enable", () => {
     // `my_gateway` is hand-written, legal on the wire and legal to the host.
-    // The create-time slug rules used to be applied to it, which left the row
-    // with no re-enable AND an Edit whose id field is disabled - a permanent
-    // lock on the one row that needed fixing.
+    // Preserve the stored id on Edit and Re-enable. The user cannot
+    // change it in Edit, and underscores are valid even for new ids.
     renderTab({
       result: {
         ok: true,
@@ -1596,7 +1613,7 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
     ).toBe(false);
   });
 
-  it("drops a completion that is no longer the current write", () => {
+  it("drops a completion that is no longer the current write", async () => {
     renderTab({
       result: {
         ok: true,
@@ -1622,21 +1639,22 @@ describe("ProviderModelProvidersTab source and disconnect", () => {
       screen.getByRole("button", { name: "Re-enable My gateway" }),
     );
     const first = hostMocks.authMutate.mock.calls[0][1];
-    // First write settles clean, so the surface is free again. Wrapped in
-    // `act` because these are the mutation's own callbacks fired by hand - the
-    // state they set has to be committed before the next click reads it.
     act(() => {
-      first.onSuccess({ result: { kind: "done" } });
-      first.onSettled();
+      first.onSettled({ result: { kind: "done" } });
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Re-enable My gateway" }),
-    );
+    const reenable = await waitFor(() => {
+      const button = screen.getByRole("button", {
+        name: "Re-enable My gateway",
+      });
+      expect(button.hasAttribute("disabled")).toBe(false);
+      return button;
+    });
+    fireEvent.click(reenable);
     expect(hostMocks.authMutate).toHaveBeenCalledTimes(2);
     // ...and now the FIRST write reports a rejection, late. Applying it would
     // open an error form over a write that has already been superseded.
     act(() => {
-      first.onSuccess({
+      first.onSettled({
         result: { kind: "error", code: "invalid_input", detail: "stale" },
       });
     });
@@ -1783,9 +1801,7 @@ describe("ProviderModelProvidersTab resume", () => {
 describe("ProviderModelProvidersTab layout", () => {
   it("keeps ONE scroll context - the panel's", () => {
     // jsdom has no layout engine, so this is structural: the list must not cap
-    // itself or scroll internally. It used to do both, which nested a second
-    // scrollbar inside the panel's own - two tracks for one list, the outer
-    // moving the tab while the inner moved the rows.
+    // itself or scroll internally, which would nest two scrollbars.
     renderTab({
       result: { ok: true, providers: [entry({})] },
       capabilities: FULL_CAPS,
@@ -1835,7 +1851,6 @@ describe("ProviderModelProvidersTab layout", () => {
     expect(search.closest(".sticky")).toBeNull();
     const tab = screen.getByTestId("provider-model-providers-tab");
     expect(tab.querySelector(".bg-card\\/40")).toBeNull();
-    // Still a sibling above the list rather than inside it.
     expect(
       search.compareDocumentPosition(screen.getByTestId("model-provider-list")),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);

@@ -27,19 +27,11 @@ import type { AgentActivityTier } from "@/lib/agent-activity";
  * cold - in the partition, the seat book, the scene, the directory and the
  * painter at once, with nothing to notice it. A `Record` keyed by the union
  * cannot be answered halfway: the member has to be classified before anything
- * builds. The class of mistake is not hypothetical - a bench case in this repo
- * counted `archived` as hot, from a list read off memory, and nothing typed
- * stopped it.
+ * builds.
  *
- * Five readers have to agree about this or the floor contradicts itself: the
- * population partition calls a team live when any member is hot, the seat book
- * wakes a cubby agent into a reserve seat, the directory lights the same rows,
- * the scene decides who is drawn awake and the isometric painter picks the
- * sprite. All five reach it through `isOfficeHotStatus`.
- *
- * Listed in the union's own order, so a member missing from one is missing at
- * the same place in the other. `archived` and `idle` are the cold ones - an
- * archived desk has nothing left to do, and an idle one has nothing to do yet.
+ * Keep all consumers on `isOfficeHotStatus` so partitioning, seat claims
+ * and rendering agree. Follow the union's order so omissions line up.
+ * Archived and idle statuses count as cold.
  */
 export const OFFICE_STATUS_IS_HOT: Readonly<
   Record<OfficeAgentStatus, boolean>

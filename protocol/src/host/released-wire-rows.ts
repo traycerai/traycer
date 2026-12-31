@@ -2,15 +2,9 @@
  * The fields released clients still parse, and the constants this tree fills
  * them with.
  *
- * `refactor(protocol): no secret enters a sandbox as plain text` removed the
- * secret's mode, its export policy, the held-value plane and the
- * process-scoped harness plane. Removing them from the WIRE as well broke
- * every released peer: `cli-v1.5.2` and `cli-v1.5.3` declare `mode` and
- * `state` as REQUIRED on the secret row, and their getting-started checklist
- * calls `environment.secrets.list` as soon as a host advertises the method,
- * so a released desktop meeting a host built from that tree failed to parse
- * on a landing surface. `protocol-compat.yml` caught it on the merge, which
- * is the first run a team pull request into `main` gets.
+ * cli-v1.5.2 and cli-v1.5.3 require `mode` and `state` on secret rows.
+ * Their getting-started checklist calls `environment.secrets.list` as soon
+ * as the host advertises it, so missing fields break checklist parsing.
  *
  * A new MINOR cannot carry a removal: within one major the newer side serves
  * an older minor directly and relies on the line being additive

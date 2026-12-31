@@ -155,9 +155,6 @@ vi.mock("@/providers/team-removal-tile-closer", () => ({
 vi.mock("@/components/layout/voice/call-outcome-notice", () => ({
   CallOutcomeNotice: () => null,
 }));
-vi.mock("@/providers/claimed-computer-notifier", () => ({
-  ClaimedComputerNotifier: () => null,
-}));
 // This harness has no QueryClientProvider, so the cover is stubbed.
 vi.mock("@/components/layout/dialogs/window-host-modal-host", () => ({
   WindowHostModalHost: () => null,
@@ -396,15 +393,8 @@ describe("/epics/$epicId/$tabId route", () => {
 });
 
 /**
- * The `/epics/$epicId/$tabId` loader's History first-page prefetch moved
- * from `auth.status !== "signed-in"` to `!admitsLocalPlane(auth.status)`, on
- * the same reading as the `/epics` loader (`epics-route.test.tsx`) - this
- * warms the History overlay so it opens populated from inside an epic tab,
- * and `beforeLoad`'s `requireSignedIn` already admits `unverified` here.
- *
- * Invoked directly against `Route.options.loader`, same idiom as
- * `epics-route.test.tsx`'s loader block and `draft-entry-routes.test.ts`'s
- * `beforeLoad` invocation.
+ * `requireSignedIn` admits unverified users. The tab loader can warm
+ * History for them so the overlay opens populated.
  */
 describe("/epics/$epicId/$tabId loader prefetch admission", () => {
   afterEach(() => {

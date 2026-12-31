@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from "react";
 import { type Query, useQueryClient } from "@tanstack/react-query";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { MicrophoneAccessStatus } from "@traycer-clients/shared/platform/runner-host";
 import type {
   VoiceAnswerOutcome,
@@ -18,7 +19,9 @@ import {
   autoModeOfferableHere,
   normalizePermissionMode,
 } from "@/components/home/data/landing-options";
+import { authUserQueryOptions } from "@/hooks/auth/use-auth-user-query";
 import { dictationCaptureConstraints } from "@/hooks/composer/dictation-capture-constraints";
+import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
@@ -37,12 +40,18 @@ import type {
   VoiceCallAuthority,
   VoiceCallPrincipalChanged,
 } from "@/lib/auth/auth-service";
+import { creditBreakdown } from "@/lib/auth/traycer-subscription-content";
 import { useAuthService } from "@/lib/host";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { useFollowedChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { watchAudioLevel, type AudioLevelWatch } from "@/lib/voice/audio-level";
 import {
+  createCallAnalytics,
+  reportClosedCalls,
+} from "@/lib/voice/call-analytics";
+import {
   CALL_AWAY_LIMIT_MS,
+  CALL_HELD_CARDS_LINE,
   CALL_HOLD_DELAY_MS,
   CALL_HOLD_LINE,
   CALL_UNREAD_REPLY_LINE,
@@ -61,6 +70,7 @@ import {
 } from "@/lib/voice/call";
 import {
   createCallCards,
+  type CallCardPresence,
   type CallCards,
   type CallUtterance,
 } from "@/lib/voice/call-cards";
@@ -90,18 +100,21 @@ import {
 } from "@/lib/voice/utterance-boundary";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { restoreDefaultAudioSession } from "@/lib/audio-session";
 import {
+  DEFAULT_CALLED_BOT,
   hasOpenWordsTo,
   ownsLastCall,
   useVoiceSessionStore,
   type CallTarget,
+  type LandingCallChat,
+  type LandingCallSubmission,
   type VoiceEndReason,
   type VoiceRefusal,
 } from "@/stores/voice/voice-session-store";
 
-/** What the person on a call can be waiting for. */
 type CallWait = "reply" | "chat" | "card";
 
 /**
@@ -139,13 +152,8 @@ interface Attempt {
 }
 
 /**
- * Why an attempt failed before it started:
- * - `credits`: the account cannot pay for a session.
- * - `voice-unavailable`: a renewal's voice is no longer offered.
- * - `voice-unconfirmed`: the answer did not confirm the voice asked for.
- * - `session-changed`: the call's account is no longer the one signed in,
- *   whatever the cause; nothing more of the call is sent or used.
- * - `unavailable`: anything else.
+ * A missing renewal voice differs from an unconfirmed selection. If the
+ * call loses its sign-in, stop using or sending its data.
  */
 type AttemptFailure =
   | "credits"
@@ -154,7 +162,6 @@ type AttemptFailure =
   | "voice-unconfirmed"
   | "session-changed";
 
-/** Says that `voice` speaks this call in place of the `replaced` one, if any. */
 function noteReplacedVoice(replaced: string | null, voice: string): void {
   if (replaced === null) return;
   useVoiceSessionStore
@@ -195,7 +202,6 @@ function stopPlayer(player: HTMLAudioElement): void {
   player.srcObject = null;
 }
 
-/** The account signed in now; `null` signed out. */
 function signedInAccount(): string | null {
   return useAuthStore.getState().contextMetadata?.userId ?? null;
 }
@@ -217,13 +223,9 @@ function signInLossReason(callAccount: string | null): VoiceEndReason {
  * once, app-wide; a message box's Call and call bar reach it through the
  * store's `driver`.
  *
- * A call is in one open chat, a bot's or a thread's. Each thing the person
- * says, closed by the voice's acknowledgement (one of the lines the mint
- * names), is one message sent into it, verbatim, and each reply the bot
- * addresses to the person there is given to the voice to say
- * (`createCallConversation`). A card the chat raises is read aloud, and what
- * the person says while it waits on them is held to it first
- * (`createCallCards`). Nothing else runs here.
+ * In a chat call, use the voice's acknowledgement to group spoken words
+ * into a verbatim message. Read replies addressed to the person and
+ * supported cards aloud. Offer eligible answers to the active card first.
  *
  * Ending is a terminal latch, whatever the reason: the microphone stops
  * first, then the vendor's close and the end route, asynchronously; the
@@ -266,6 +268,10 @@ export function CallController(): ReactNode {
   // One scheduler per window, built at the first call and reset at each
   // call's end.
   const attemptRef = useRef<Attempt | null>(null);
+  const [analytics] = useState(createCallAnalytics);
+  useEffect(reportClosedCalls, []);
+  const landingChatRef = useRef<LandingCallChat | null>(null);
+  const landingReadyTimerRef = useRef<number | null>(null);
   const speechRef = useRef<SpeechScheduler | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const boundaryRef = useRef<UtteranceBoundary | null>(null);
@@ -318,7 +324,11 @@ export function CallController(): ReactNode {
   /** A line of the app's own, said once at the next quiet moment. */
   const lineSerialRef = useRef(0);
   const sayLine = useCallback(
-    (kind: string, text: string, onSettled: (() => void) | null): string => {
+    (
+      kind: string,
+      text: string,
+      onSettled: ((delivered: boolean) => void) | null,
+    ): string => {
       lineSerialRef.current += 1;
       const id = `${kind}:${lineSerialRef.current}`;
       const speech = ensureSpeech();
@@ -335,8 +345,8 @@ export function CallController(): ReactNode {
           text,
         }),
         closing: null,
-        onDelivered: onSettled,
-        onGivenUp: onSettled,
+        onDelivered: onSettled === null ? null : () => onSettled(true),
+        onGivenUp: onSettled === null ? null : () => onSettled(false),
       };
       // What is said of a reply that was not read stands in the reply's place:
       // after the next one it would be about that.
@@ -376,38 +386,75 @@ export function CallController(): ReactNode {
 
   /** What the person waits on now; one wait for as long as there is any. */
   const waitsRef = useRef(new Set<CallWait>());
-  /** The chat has a card open, so a turn that runs waits on the person. */
-  const cardOpenRef = useRef(false);
+  /** An open card can block the reply while the bot waits for an answer. */
+  const cardPresenceRef = useRef<CallCardPresence>("none");
+  const isAssistantChatRef = useRef(false);
+  const heldCardsHintRef = useRef<{ id: string } | "said" | null>(null);
   /** Whether a wait goes on, as the hold line was last told. */
   const isWaitingRef = useRef(false);
   const holdTimerRef = useRef<number | null>(null);
   /** The last hold line given to the voice, if any. */
   const holdItemRef = useRef<string | null>(null);
+  /** Lets an appended hint finish so the scheduler can confirm its delivery. */
+  const withdrawHold = useCallback((onlyHint: boolean): boolean => {
+    const id = holdItemRef.current;
+    if (id === null) return false;
+    const hint = heldCardsHintRef.current;
+    if (hint !== "said" && hint?.id === id) {
+      if (speechRef.current?.withdrawUnappended(id) !== true) return false;
+      heldCardsHintRef.current = null;
+      holdItemRef.current = null;
+      return true;
+    }
+    if (!onlyHint) speechRef.current?.withdraw(id);
+    return false;
+  }, []);
   /**
    * One hold line once a wait has run past the delay, taken back if it is not
    * said by the time it is over.
    */
   const followHold = useCallback((): void => {
     const waits = waitsRef.current;
+    const canOfferHint = (): boolean =>
+      heldCardsHintRef.current !== "said" &&
+      !isAssistantChatRef.current &&
+      !waits.has("chat") &&
+      !waits.has("card") &&
+      cardPresenceRef.current === "held";
     const waiting =
       waits.has("chat") ||
       waits.has("card") ||
-      (waits.has("reply") && !cardOpenRef.current);
-    if (waiting === isWaitingRef.current) return;
+      (waits.has("reply") && cardPresenceRef.current !== "open");
+    if (waiting === isWaitingRef.current) {
+      if (waiting && !canOfferHint() && withdrawHold(true)) {
+        // This wait has already run past the delay.
+        holdItemRef.current = sayLine("hold", CALL_HOLD_LINE, null);
+      }
+      return;
+    }
     isWaitingRef.current = waiting;
     if (holdTimerRef.current !== null) {
       window.clearTimeout(holdTimerRef.current);
       holdTimerRef.current = null;
     }
-    if (holdItemRef.current !== null) {
-      speechRef.current?.withdraw(holdItemRef.current);
-    }
+    withdrawHold(false);
     if (!waiting) return;
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
-      holdItemRef.current = sayLine("hold", CALL_HOLD_LINE, null);
+      if (heldCardsHintRef.current === null && canOfferHint()) {
+        const id = sayLine("hold", CALL_HELD_CARDS_LINE, (delivered) => {
+          const current = heldCardsHintRef.current;
+          if (current !== "said" && current?.id === id) {
+            heldCardsHintRef.current = delivered ? "said" : null;
+          }
+        });
+        heldCardsHintRef.current = { id };
+        holdItemRef.current = id;
+      } else {
+        holdItemRef.current = sayLine("hold", CALL_HOLD_LINE, null);
+      }
     }, CALL_HOLD_DELAY_MS);
-  }, [sayLine]);
+  }, [sayLine, withdrawHold]);
   /**
    * The person began or stopped waiting: for the reply of a turn that runs, for
    * a chat that is away to take their words, or for a card to take them.
@@ -421,8 +468,8 @@ export function CallController(): ReactNode {
     [followHold],
   );
   const followCardOpen = useCallback(
-    (open: boolean): void => {
-      cardOpenRef.current = open;
+    (presence: CallCardPresence): void => {
+      cardPresenceRef.current = presence;
       followHold();
     },
     [followHold],
@@ -477,7 +524,6 @@ export function CallController(): ReactNode {
     [],
   );
 
-  /** Words began or stopped waiting for a chat that is away. */
   const followAway = useCallback(
     (away: boolean): void => {
       followWait("chat", away);
@@ -495,7 +541,6 @@ export function CallController(): ReactNode {
     [followWait],
   );
 
-  /** Looks whether anything the person said waits for a chat that is away. */
   const lookForAway = useCallback((): void => {
     const chat = conversationRef.current;
     if (chat === null) return;
@@ -582,8 +627,13 @@ export function CallController(): ReactNode {
     });
     conversationRef.current = opened;
     setConversation(opened);
+    const isAssistantChat =
+      useVoiceSessionStore.getState().placedFrom?.epicId ===
+      readAssistantTaskId();
+    isAssistantChatRef.current = isAssistantChat;
     const openedCards = createCallCards({
       speech: ensureSpeech,
+      isAssistantChat,
       inputHeard: () => useVoiceSessionStore.getState().inputHeard,
       takesWords: opened.takesWords,
       route: routeCardAnswer,
@@ -594,8 +644,13 @@ export function CallController(): ReactNode {
       toBot: sendToBot,
       onCardOpen: followCardOpen,
       onSettledElsewhere: () => {
-        if (holdItemRef.current !== null) {
-          ensureSpeech().cutShort(holdItemRef.current);
+        const holdItem = holdItemRef.current;
+        if (holdItem !== null) {
+          const hint = heldCardsHintRef.current;
+          if (hint !== "said" && hint?.id === holdItem) {
+            heldCardsHintRef.current = null;
+          }
+          ensureSpeech().cutShort(holdItem);
         }
       },
     });
@@ -649,7 +704,6 @@ export function CallController(): ReactNode {
   /** From a dial until its first engine goes live: nothing can end yet. */
   const firstOpeningRef = useRef(false);
 
-  /** What the shell's voice item shows for this window's live call. */
   const reportShellIndicator = useCallback(() => {
     const { muted } = useVoiceSessionStore.getState();
     void shellIndicatorAsync({ muted }).catch((error: unknown) => {
@@ -793,12 +847,15 @@ export function CallController(): ReactNode {
   }, [auth, speakerOf]);
 
   /**
-   * Everything local a call leaves: capture first, then playback, timers,
-   * the scheduler's items, the chat, and the sends still waiting (an end has
-   * sent them as its last words by then). Synchronous, so a page going away
-   * releases the microphone before it is gone.
+   * Release synchronously so the microphone stops before the page goes away.
+   * On a live call, run sendLastWords before this cleanup drops pending work.
    */
   const releaseLocal = useCallback(() => {
+    landingChatRef.current = null;
+    if (landingReadyTimerRef.current !== null) {
+      window.clearTimeout(landingReadyTimerRef.current);
+      landingReadyTimerRef.current = null;
+    }
     releaseAudio();
     clearTimers();
     followWait("reply", false);
@@ -809,7 +866,9 @@ export function CallController(): ReactNode {
     cardsRef.current?.close();
     cardsRef.current = null;
     setCards(null);
-    cardOpenRef.current = false;
+    cardPresenceRef.current = "none";
+    isAssistantChatRef.current = false;
+    heldCardsHintRef.current = null;
     speechRef.current?.reset();
     boundaryRef.current?.reset();
     outboxRef.current = [];
@@ -817,8 +876,7 @@ export function CallController(): ReactNode {
     setShellVoiceLive(false);
   }, [clearTimers, followAway, followWait, releaseAudio, setShellVoiceLive]);
   /**
-   * A live call's end, here: the microphone stops, what the call left unsent
-   * goes, and then everything else is let go.
+   * Stop capture before sending last words and releasing the chat.
    */
   const finishLocal = useCallback(
     (reason: VoiceEndReason | null): void => {
@@ -826,16 +884,17 @@ export function CallController(): ReactNode {
       sendLastWords();
       releaseLocal();
       useVoiceSessionStore.getState().sessionEnded(reason);
+      analytics.ended(reason ?? "ended");
     },
-    [releaseAudio, releaseLocal, sendLastWords],
+    [analytics, releaseAudio, releaseLocal, sendLastWords],
   );
-  /** The same, for a dial that never became a call. */
   const refuseLocal = useCallback(
     (refusal: VoiceRefusal) => {
       releaseLocal();
       useVoiceSessionStore.getState().sessionRefused(refusal);
+      analytics.failed(refusal);
     },
-    [releaseLocal],
+    [analytics, releaseLocal],
   );
 
   /**
@@ -933,10 +992,6 @@ export function CallController(): ReactNode {
     };
   }, [applyCapture, followAway, followWait, lookForAway, sayLine, sendToBot]);
 
-  /**
-   * Why a call whose session was lost ends: its sign-in session changing,
-   * when that is so, and else the connection it was running on.
-   */
   const lostSessionReason = useCallback(
     (authority: VoiceCallAuthority): VoiceEndReason =>
       auth.isVoiceCallAuthorityLive(authority)
@@ -985,11 +1040,8 @@ export function CallController(): ReactNode {
         return result;
       };
       /**
-       * The attempt failed before it started: it is taken away and settled.
-       * The first opening never was a call, so nothing ended. A replacement
-       * is the live call ending, with the reason its mint gave or else the
-       * connection it was running on. Either way no other session is asked
-       * for: the attempt's id is ended and the call is over.
+       * A failed first dial is refused. A failed replacement ends a live
+       * call. Settle this attempt without requesting another session.
        */
       const failAttempt = (): false => {
         attemptRef.current = null;
@@ -1229,6 +1281,7 @@ export function CallController(): ReactNode {
         expiresAt: attempt.expiresAt,
         engine: attempt.engine,
       });
+      analytics.live();
       ensureSpeech().setReady(true);
       conversationRef.current?.begin();
       cardsRef.current?.begin();
@@ -1252,6 +1305,7 @@ export function CallController(): ReactNode {
       return true;
     },
     [
+      analytics,
       auth,
       clearTimers,
       endRoute,
@@ -1348,9 +1402,8 @@ export function CallController(): ReactNode {
   }, [remint, requestRemintWhenClear]);
 
   /**
-   * The availability read a call makes as it starts, under its own account:
-   * the voices it may ask for come from this answer, never a cached one. A
-   * read that throws is a failed read.
+   * Choose from a fresh availability read under the caller's account.
+   * A failed read cannot fall back to cached voices.
    */
   const readCallVoices = useCallback(
     async (
@@ -1372,12 +1425,9 @@ export function CallController(): ReactNode {
   );
 
   /**
-   * Settles what the call asks for its voice from its own availability read:
-   * the voice chosen on this device or the default one, or, on a connection
-   * that offers no choice, nothing, which the call says. The answer also
-   * refreshes the window's cached one. The refusal when the dial cannot go on:
-   * a read that failed, an account that changed while it was out, or a
-   * deployment that turned voice off (Call hides).
+   * A failed read or changed account blocks the dial. A valid reply
+   * refreshes the cache and may disable calls. Otherwise use the device
+   * choice or default, or warn if the service offers no choice.
    */
   const callVoiceRefusal = useCallback(
     (
@@ -1425,9 +1475,8 @@ export function CallController(): ReactNode {
   );
 
   /**
-   * Whether the dial goes on to its mint once its availability read is in:
-   * a dial ended or replaced meanwhile takes nothing from the answer, and
-   * one the answer cannot carry is refused with the reason, minting nothing.
+   * Ignore replies for ended or replaced dials. A refusal stops the
+   * current dial before it requests a session.
    */
   const beginCallVoice = useCallback(
     (
@@ -1443,40 +1492,8 @@ export function CallController(): ReactNode {
     [callVoiceRefusal, refuseLocal],
   );
 
-  /**
-   * The dial: the microphone, then the voices offered now, then the mint. A
-   * call already running ends first: one call per window.
-   */
-  const start = useCallback(
-    async (target: CallTarget, title: string): Promise<void> => {
-      if (useVoiceSessionStore.getState().availability !== "live") return;
-      end("ended");
-      useVoiceSessionStore.getState().sessionConnecting(target, title);
-      // The call's account, settled once for the whole call: every mint and
-      // end of it goes under this account.
-      const authority = auth.captureVoiceCallAuthority();
-      if (authority === null) {
-        refuseLocal("unavailable");
-        return;
-      }
-      // Read once for this call, beside the microphone, and waited for before
-      // the first mint.
-      const callVoices = readCallVoices(authority);
-      callAccountRef.current = signedInAccount();
-      callAuthorityRef.current = authority;
-      firstOpeningRef.current = true;
-      shortSessionsRef.current = 0;
-      openConversation();
-      const { sessionToken: token, engineGeneration: generation } =
-        useVoiceSessionStore.getState();
-      const stillStarting = (): boolean => {
-        const now = useVoiceSessionStore.getState();
-        return (
-          now.phase === "connecting" &&
-          now.sessionToken === token &&
-          now.engineGeneration === generation
-        );
-      };
+  const prepareMicrophone = useCallback(
+    async (stillStarting: () => boolean): Promise<boolean> => {
       let access: MicrophoneAccessStatus;
       try {
         access = await microphoneAccessAsync();
@@ -1485,12 +1502,12 @@ export function CallController(): ReactNode {
           error: describeLogError(error),
         });
         if (stillStarting()) refuseLocal("microphone");
-        return;
+        return false;
       }
-      if (!stillStarting()) return;
+      if (!stillStarting()) return false;
       if (access === "denied") {
         refuseLocal("microphone-denied");
-        return;
+        return false;
       }
       let stream: MediaStream;
       try {
@@ -1507,34 +1524,198 @@ export function CallController(): ReactNode {
             isPermissionRefusal(error) ? "microphone-denied" : "microphone",
           );
         }
-        return;
+        return false;
       }
       // Ended while the permission prompt was up: the microphone just opened
       // is closed again before anything hears it.
       if (!stillStarting()) {
         for (const track of stream.getTracks()) track.stop();
-        return;
+        return false;
       }
       micStreamRef.current = stream;
       watchCapture(stream, () => {
         if (micStreamRef.current === stream) end("interrupted");
       });
       applyCapture();
-      const answer = await callVoices;
-      if (!beginCallVoice(answer, authority, stillStarting)) return;
-      await connectEngine(authority);
+      return true;
+    },
+    [applyCapture, end, microphoneAccessAsync, refuseLocal],
+  );
+
+  const dial = useCallback(
+    (origin: CallTarget | string, title: string) => {
+      end("ended");
+      const store = useVoiceSessionStore.getState();
+      store.sessionConnecting(origin, title);
+      analytics.started(typeof origin === "string" ? "start_page" : "chat");
+      const { sessionToken, signIn } = useVoiceSessionStore.getState();
+      const current = (): boolean => {
+        const now = useVoiceSessionStore.getState();
+        return now.phase === "connecting" && now.sessionToken === sessionToken;
+      };
+      const authority = auth.captureVoiceCallAuthority();
+      if (authority === null) {
+        refuseLocal("unavailable");
+        return { current, authority, signIn };
+      }
+      callAccountRef.current = signedInAccount();
+      callAuthorityRef.current = authority;
+      firstOpeningRef.current = true;
+      shortSessionsRef.current = 0;
+      return { current, authority, signIn };
+    },
+    [analytics, auth, end, refuseLocal],
+  );
+
+  const prepareCall = useCallback(
+    async (
+      authority: VoiceCallAuthority,
+      current: () => boolean,
+      beforeCreate: boolean,
+    ): Promise<boolean> => {
+      const voices = readCallVoices(authority);
+      if (beforeCreate) {
+        if (!beginCallVoice(await voices, authority, current)) return false;
+        const userId = callAccountRef.current;
+        const options = queryClient.defaultQueryOptions(
+          authUserQueryOptions(auth, false, userId),
+        );
+        const cached = queryClient
+          .getQueryCache()
+          .find<AuthenticatedUser | null>({
+            queryKey: options.queryKey,
+            exact: true,
+          });
+        const user = cached?.state.data;
+        const subscription = user?.userSubscription;
+        const staleTime = options.staleTime;
+        if (
+          cached !== undefined &&
+          user?.user.id === userId &&
+          subscription?.totalPlanCredits !== undefined &&
+          !cached.isStaleByTime(
+            typeof staleTime === "function" ? staleTime(cached) : staleTime,
+          )
+        ) {
+          const { totalAvailable, totalConsumed } =
+            creditBreakdown(subscription);
+          if (totalAvailable <= totalConsumed) {
+            refuseLocal("credits");
+            return false;
+          }
+        }
+        return prepareMicrophone(current);
+      }
+      if (!(await prepareMicrophone(current))) return false;
+      return beginCallVoice(await voices, authority, current);
     },
     [
-      applyCapture,
       auth,
       beginCallVoice,
-      connectEngine,
-      end,
-      microphoneAccessAsync,
-      openConversation,
+      prepareMicrophone,
+      queryClient,
       readCallVoices,
       refuseLocal,
     ],
+  );
+
+  const start = useCallback(
+    async (target: CallTarget, title: string): Promise<void> => {
+      if (useVoiceSessionStore.getState().availability !== "live") return;
+      const call = dial(target, title);
+      if (call.authority === null) return;
+      openConversation();
+      if (await prepareCall(call.authority, call.current, false))
+        await connectEngine(call.authority);
+    },
+    [connectEngine, dial, openConversation, prepareCall],
+  );
+
+  const startLanding = useCallback(
+    (
+      draftId: string,
+      empty: boolean,
+      submit: (submission: LandingCallSubmission) => void,
+    ) => {
+      if (useVoiceSessionStore.getState().availability !== "live") {
+        if (!empty)
+          submit({ empty, current: () => false, opened: () => undefined });
+        return;
+      }
+      const call = dial(draftId, DEFAULT_CALLED_BOT);
+      if (call.authority !== null) setShellVoiceLive(true);
+      let chat: LandingCallChat | null = null;
+      let prepared = false;
+      const replay = (): void => {
+        if (!prepared || chat === null || !call.current()) return;
+        landingChatRef.current = chat;
+        useVoiceSessionStore.getState().focusLandingChat(chat.target);
+        landingReadyTimerRef.current = window.setTimeout(() => {
+          if (call.current()) refuseLocal("unavailable");
+        }, CALL_AWAY_LIMIT_MS);
+        openConversation();
+      };
+      const submission = {
+        empty,
+        current: call.current,
+        opened: (destination: LandingCallChat | null) => {
+          if (chat !== null) return;
+          const state = useVoiceSessionStore.getState();
+          const current = call.current();
+          const refused =
+            state.refusal !== null && state.signIn === call.signIn;
+          if (state.landingDraftId !== draftId || (!current && !refused))
+            return;
+          if (destination === null) {
+            if (current) refuseLocal("unavailable");
+            return;
+          }
+          chat = destination;
+          state.placeLandingChat(destination.target);
+          replay();
+        },
+      };
+      const preparing =
+        call.authority === null
+          ? null
+          : prepareCall(call.authority, call.current, empty);
+      if (!empty) submit(submission);
+      void preparing?.then((allowed) => {
+        if (!allowed || !call.current()) return;
+        prepared = true;
+        if (empty) submit(submission);
+        else replay();
+      });
+    },
+    [dial, openConversation, prepareCall, refuseLocal, setShellVoiceLive],
+  );
+
+  const replayLandingCall = useCallback(
+    (state: ChatSessionState) => {
+      const chat = landingChatRef.current;
+      const authority = callAuthorityRef.current;
+      if (chat === null || authority === null) return;
+      const readiness = landingChatReadiness(state);
+      if (readiness === "refused") {
+        refuseLocal("unavailable");
+        return;
+      }
+      if (readiness !== "ready") return;
+      const settings =
+        chat.emptySettings ??
+        state.currentComposerSettings ??
+        state.chat?.settings;
+      if (!settings?.model) return;
+      landingChatRef.current = null;
+      if (landingReadyTimerRef.current !== null) {
+        window.clearTimeout(landingReadyTimerRef.current);
+        landingReadyTimerRef.current = null;
+      }
+      if (chat.emptySettings !== null)
+        state.setCurrentComposerSettings(settings);
+      void connectEngine(authority);
+    },
+    [connectEngine, refuseLocal],
   );
 
   const setMuted = useCallback(
@@ -1551,13 +1732,14 @@ export function CallController(): ReactNode {
       start: (target, title) => {
         void start(target, title);
       },
+      startLanding,
       end,
       setMuted,
     });
     return () => {
       useVoiceSessionStore.getState().setDriver(null);
     };
-  }, [end, setMuted, start]);
+  }, [end, setMuted, start, startLanding]);
 
   // The shell's voice item, shown while this window is away: its Mute or
   // Unmute and its End act on this window's call as the call bar's do.
@@ -1579,13 +1761,16 @@ export function CallController(): ReactNode {
   // what the person reads on return.
   useEffect(() => {
     const subscription = runnerHost.onSystemSuspended((cause) => end(cause));
-    const onPageHide = (): void => end("ended");
+    const onPageHide = (): void => {
+      analytics.leaving();
+      end("ended");
+    };
     window.addEventListener("pagehide", onPageHide);
     return () => {
       subscription.dispose();
       window.removeEventListener("pagehide", onPageHide);
     };
-  }, [end, runnerHost]);
+  }, [analytics, end, runnerHost]);
 
   // A call is minted and billed under one account, and every surface draws it
   // only for the sign-in it was placed under. So a call no longer owned by
@@ -1631,6 +1816,7 @@ export function CallController(): ReactNode {
       conversation={conversation}
       cards={cards}
       clampSettingsRef={clampSettingsRef}
+      replayLandingCall={replayLandingCall}
     />
   );
 }
@@ -1643,9 +1829,28 @@ const WINDOW_TIMERS = {
   },
 };
 
-/** The called bot's name, as the call's own lines say it. */
+function landingChatReadiness(
+  state: ChatSessionState,
+): "pending" | "ready" | "refused" {
+  const spoken = state.takesSpokenMessages();
+  if (
+    state.fatalClose !== null ||
+    state.accessVerdict.kind === "refused" ||
+    state.access?.canAct === false ||
+    (state.snapshotLoaded && state.connectionStatus === "open" && !spoken)
+  ) {
+    return "refused";
+  }
+  return state.snapshotLoaded &&
+    state.chatRole.kind === "bot" &&
+    state.access?.canAct === true &&
+    spoken
+    ? "ready"
+    : "pending";
+}
+
 function calledName(): string {
-  return useVoiceSessionStore.getState().callTitle ?? "the bot";
+  return useVoiceSessionStore.getState().callTitle ?? DEFAULT_CALLED_BOT;
 }
 
 /**
@@ -1663,7 +1868,6 @@ function watchCapture(stream: MediaStream, onLost: () => void): void {
   });
 }
 
-/** A `getUserMedia` refusal: the person (or the OS on their behalf) said no. */
 function isPermissionRefusal(error: unknown): boolean {
   return error instanceof DOMException && error.name === "NotAllowedError";
 }
@@ -1677,8 +1881,9 @@ function CallSession(props: {
   readonly conversation: CallConversation;
   readonly cards: CallCards;
   readonly clampSettingsRef: RefObject<CallSpeaker["clampSettings"]>;
+  readonly replayLandingCall: (state: ChatSessionState) => void;
 }): null {
-  const { cards, conversation, clampSettingsRef } = props;
+  const { cards, conversation, clampSettingsRef, replayLandingCall } = props;
   const { epicId, chatId, hostId } = props.focus;
   const session = useFollowedChatSessionHandle(epicId, chatId, hostId);
   const harnesses = useGuiHarnessesQueryForClient(
@@ -1711,6 +1916,9 @@ function CallSession(props: {
     }
     conversation.attach(session.store);
     cards.attach(session.store);
-  }, [cards, conversation, session]);
+    const stop = session.store.subscribe(replayLandingCall);
+    replayLandingCall(session.store.getState());
+    return stop;
+  }, [cards, conversation, replayLandingCall, session]);
   return null;
 }

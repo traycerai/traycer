@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Default branch: `main`. Bun 1.4.4 workspaces + Nx.
+Default branch: `main`. Bun 1.5.0 workspaces + Nx.
 
 Open-source **clients, CLI, and protocol**. The Traycer Host and cloud backends
 are **not** here — the CLI provisions a signed host from GitHub Releases; see
@@ -60,9 +60,9 @@ While you work, check only what you touched:
 - One package's `compile`, only to diagnose its failure. Never run `tsc`.
 
 **Commits** need DCO (`git commit -s`) and nothing run by hand first. The
-hook lints the changed files, formats, and type-checks the affected projects,
-inside one machine-wide slot. Tests and builds run in CI. nx runs without its
-daemon (`useDaemonProcess: false`): leave it off.
+hook lints the changed files, formats the staged ones, and type-checks the
+affected projects, inside one machine-wide slot. Tests and builds run in CI.
+nx runs without its daemon (`useDaemonProcess: false`): leave it off.
 
 ## When CI runs
 

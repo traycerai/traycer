@@ -21,15 +21,16 @@ import { cn } from "@/lib/utils";
 import "./courier-bubble-stamp.css";
 
 /**
- * The least room the person's bubble keeps for its time, in the time's own
- * em: wider than "59 minutes ago" in both this app's typeface and the fallback
- * font (9.07em in the fallback), so the room does not change when the app's
- * typeface replaces the fallback nor as a recent message ages from "Just now"
- * through "59 minutes ago". A day-and-clock label (or another locale's wider
- * label) is wider and widens the room to itself, so the width can still change
- * at the hour mark and at midnight.
+ * The room the person's bubble keeps for a time no longer than "59 minutes
+ * ago", in the time's own em: wider than that label in both this app's
+ * typeface and the fallback font (9.07em in the fallback), so the room does not
+ * change when the app's typeface replaces the fallback nor as a recent message
+ * ages from "Just now" through "59 minutes ago". A longer label, as most with a
+ * day and a clock are, has the room of its own width, so the width can still
+ * change at the hour mark and at midnight. A bubble narrower than the room caps
+ * it, and the time breaks between words.
  */
-const PERSON_STAMP_MIN = "9.2em";
+const PERSON_STAMP_WIDTH = "9.2em";
 const WIDEST_RELATIVE_LABEL = "59 minutes ago";
 
 /**
@@ -45,10 +46,10 @@ const WIDEST_RELATIVE_LABEL = "59 minutes ago";
  * The bot's and the person's bubbles draw it the same way, each with its own
  * time from the first paint. The person's corner never reads a status: a
  * message on its way shows its time too, so nothing in the corner changes as
- * the message is sent, stored and taken. Its bubble keeps at least
- * `PERSON_STAMP_MIN` (covering "59 minutes ago" in both typefaces), and for a
- * day-and-clock time the room of that day with the widest clock this device
- * writes, on the last line of text and on the time's own line alike — so the
+ * the message is sent, stored and taken. Its bubble keeps
+ * `PERSON_STAMP_WIDTH` (covering "59 minutes ago" in both typefaces), and for a
+ * longer day-and-clock time the room of that day with the widest clock this
+ * device writes, on the last line of text and on the time's own line alike — so the
  * width stays fixed across the font swap and within each range, while it can
  * still change at the hour mark and at midnight. The Layout setting that hides message times
  * hides the corner, which then keeps no room. The content is drawn fainter
@@ -115,8 +116,11 @@ export function CourierStampedBubble(props: {
           ? undefined
           : ({
               "--courier-stamp": JSON.stringify(room),
-              "--courier-stamp-min":
-                props.side === "person" ? PERSON_STAMP_MIN : "0",
+              "--courier-stamp-width":
+                props.side === "person" &&
+                room.length <= WIDEST_RELATIVE_LABEL.length
+                  ? PERSON_STAMP_WIDTH
+                  : "auto",
             } as CSSProperties)
       }
     >
@@ -162,7 +166,7 @@ const WAITING_LABEL = "Waiting";
  * `WIDEST_RELATIVE_LABEL` while `waiting` draws the bar in place of a time
  * (whatever `createdAt` the queued row carries) and for any relative time, or
  * the day with the widest clock this device writes once a day-and-clock time
- * is drawn; on the bot's, whose times do not change, its own. With times
+ * is drawn. The bot side uses its current label. With times
  * hidden only the waiting bar draws a corner, in the room of the word it
  * stands for.
  */

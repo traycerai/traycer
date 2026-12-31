@@ -1,3 +1,4 @@
+import { invalidateListAfterMutation, noteListJoin } from "@/lib/list-reads";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import {
@@ -62,6 +63,7 @@ import { couldntStartLine } from "@/lib/sandboxes/sandbox-strings";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
+  fetchSandboxListObservation,
   sandboxListQueryOptions,
   sandboxListReadBoundary,
   sandboxListReadSequence,
@@ -433,9 +435,7 @@ function prepareStagedPress(
 } | null {
   const anchor = terminalRequestAnchor(surfaceKey, picked);
   // A task tab's picker sends its terminal with the task; a draft's goes
-  // before any task exists. A run without them keeps no saved request: main's
-  // picker and mobile dialog tests drive a tab's run with no task and no Web
-  // Locks, and their expectations hold.
+  // before any task exists. Other runs keep no saved terminal request.
   const ownRun = isTaskTerminalSurface(surfaceKey)
     ? taskId !== null && picked.sendTaken
     : taskId === null;
@@ -1115,14 +1115,18 @@ async function listProvesGone(
   hostId: string,
   boundary: number,
 ): Promise<boolean> {
-  const { queryKey } = sandboxListQueryOptions(deps.auth, deps.userId, true);
-  await deps.queryClient.cancelQueries({ queryKey });
-  const response = await deps.queryClient
-    .fetchQuery({
-      ...sandboxListQueryOptions(deps.auth, deps.userId, true),
-      staleTime: 0,
-    })
-    .catch(() => undefined);
+  const options = sandboxListQueryOptions(
+    deps.auth,
+    deps.userId,
+    true,
+    "sandbox-destroy:reconcile",
+  );
+  await deps.queryClient.cancelQueries({ queryKey: options.queryKey });
+  noteListJoin(deps.queryClient, options.queryKey, "sandbox-destroy:reconcile");
+  const response = await fetchSandboxListObservation(
+    deps.queryClient,
+    options,
+  ).catch(() => undefined);
   if (response === undefined || response === null) return false;
   const sequence = sandboxListReadSequence(response);
   if (sequence === null || sequence <= boundary) return false;
@@ -1495,7 +1499,7 @@ function createSandbox(
       onSettled: (result) => {
         if (!sandboxSessionCurrent(run.session, auth)) return;
         void directory.refresh();
-        void queryClient.invalidateQueries({
+        void invalidateListAfterMutation(queryClient, {
           queryKey: authQueryKeys.registeredHostsAll(),
         });
         if (
@@ -2109,8 +2113,19 @@ async function readRow(
   );
   if (selected === null) return undefined;
   const { row, sentAt, sequence } = selected;
-  if (row?.hostId === started.hostId && setup.needsSetup(row))
-    started.newSend?.awake(row, trigger, selected.kind);
+  if (
+    row?.hostId === started.hostId &&
+    setup.needsSetup(row) &&
+    started.newSend?.awake(row, trigger, selected.kind)
+  ) {
+    deps.directory.refreshAfterJoinedMiss(
+      () =>
+        stillCurrent(surfaceKey, input.clientRequestId) &&
+        (setup.setupFor(started.hostId)?.proof === null ||
+          dialableHostEndpoint(deps.directory.findById(started.hostId)) ===
+            null),
+    );
+  }
   if (!rowAnswerIsCurrent(selected.kind, sequence, started, row)) {
     driveBeforeAdmission(input, before, row);
     return undefined;
@@ -2476,7 +2491,7 @@ function stopOrphan(
 function refreshAfterStopSettled(deps: StagedSandboxRunDeps): void {
   void deps.directory.refresh();
   deps.refreshFleet();
-  void deps.queryClient.invalidateQueries({
+  void invalidateListAfterMutation(deps.queryClient, {
     queryKey: authQueryKeys.registeredHostsAll(),
   });
   refreshSandboxCostQueries(deps.queryClient, sandboxQueryKeys.costsAll());

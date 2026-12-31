@@ -27,13 +27,12 @@ import {
 import { historyGestureOwnerAttribute } from "@/components/layout/shell/desktop-history-gesture-ownership";
 import { ImagePreview, type ImagePreviewStatus } from "./image-preview";
 import { fitInstance } from "./fit-instance";
-import { zoomInstanceTo } from "./zoom-instance-to";
+import { zoomInstanceByStep, zoomInstanceTo } from "./zoom-instance-to";
 import {
   clampPositionToVisibleBounds,
   MAX_SCALE,
   MIN_SCALE,
   SCALE_EPSILON,
-  ZOOM_STEP,
   type ImagePreviewTransformReport,
   type ImagePreviewTransformState,
 } from "./image-preview-transform";
@@ -190,9 +189,7 @@ interface CompactRootSizing {
  * blank. This is a CHROME-driven floor, not a primary sizing mechanism: it
  * only ever binds in that degenerate regime (`aspect-ratio`/`max-height`
  * govern every normal case), the same shape as the fluid-layout rule's own
- * icon/touch-target carve-out for small chrome dimensions - stated
- * explicitly here since this rule has now been litigated twice on this
- * file.
+ * icon/touch-target carve-out for small chrome dimensions.
  */
 function compactRootSizing(
   compact: boolean,
@@ -275,14 +272,9 @@ export function ImageDiffView(props: ImageDiffViewProps): ReactNode {
   // callback assumption always holds here.
   const oldPendingSyncRef = useRef(0);
   const newPendingSyncRef = useRef(0);
-  // Per-side, never a single shared value, and never manually toggled - this
-  // component previously kept its OWN `isFitted`/`isActualSize` booleans,
-  // unconditionally cleared by every gesture callback, which could drift
-  // from the real transforms: a pinch that lands exactly at scale 1, or back
-  // at the fit transform, left the matching button unpressed. Each side's
-  // `ImagePreview` already derives its own mode correctly - these just
-  // mirror what it reports, and the toolbar's actual pressed state below is
-  // COMPUTED from them, never stored.
+  // Derive toolbar state from each side's reported mode. A pinch can
+  // land exactly at actual size or fit, so clearing both flags on every
+  // gesture would leave the matching button unpressed.
   const [oldMode, setOldMode] = useState<SideMode>(DEFAULT_SIDE_MODE);
   const [newMode, setNewMode] = useState<SideMode>(DEFAULT_SIDE_MODE);
   // Per-side, never a single shared value: each side can have its own
@@ -437,13 +429,13 @@ export function ImageDiffView(props: ImageDiffViewProps): ReactNode {
     dualDispatch((instance) => fitInstance(instance, 0));
   }, [dualDispatch]);
   const handleActualSize = useCallback(() => {
-    dualDispatch((instance) => instance.centerView(1, 0));
+    dualDispatch((instance) => void instance.centerView(1, 0));
   }, [dualDispatch]);
   const handleZoomIn = useCallback(() => {
-    dualDispatch((instance) => instance.zoomIn(ZOOM_STEP, 0));
+    dualDispatch((instance) => zoomInstanceByStep(instance, "in", 0));
   }, [dualDispatch]);
   const handleZoomOut = useCallback(() => {
-    dualDispatch((instance) => instance.zoomOut(ZOOM_STEP, 0));
+    dualDispatch((instance) => zoomInstanceByStep(instance, "out", 0));
   }, [dualDispatch]);
   const handleZoomTo = useCallback(
     (percent: number) => {
@@ -457,9 +449,6 @@ export function ImageDiffView(props: ImageDiffViewProps): ReactNode {
   // - that would mirror a raw fit/actual transform computed for THIS side's
   // size onto the differently-sized peer instead of the peer computing its
   // own.
-  // Derived, never stored. Gated on `oldActive`/`newActive`, never
-  // `oldSideExists`/`newSideExists` - a non-image or failed side must never
-  // count toward "every side agrees".
   const { isFitted, isActualSize } = combinedMode(
     oldActive,
     oldMode,
@@ -478,9 +467,7 @@ export function ImageDiffView(props: ImageDiffViewProps): ReactNode {
   const zoomDisabled = !oldActive && !newActive;
   // Disable when EITHER ACTIVE side is at ITS OWN boundary - each side's
   // `minScale` already reflects its own fit floor, so this stays correct
-  // even when the two sides' floors differ; a non-image or failed side never
-  // contributes since `sideAtMin`/`sideAtMax` gate on `active` before
-  // reading its bounds at all.
+  // even when the two sides' floors differ.
   const zoomOutDisabled =
     zoomDisabled ||
     sideAtMin(oldActive, oldBounds) ||
@@ -600,8 +587,7 @@ function dispatchToSide(
 /**
  * Mirrors `state` onto `peerRef`, clamped to the peer's OWN live bounds -
  * `setTransform` calls the library's `setState` directly, bypassing
- * `limitToBounds` entirely (verified against installed v4.0.4), so an
- * unclamped mirror onto a smaller peer could push its content wholly
+ * `limitToBounds`. An unclamped mirror onto a smaller peer could push it
  * offscreen OR past its own interactive zoom range. Scale clamps to the
  * peer's OWN `setup.minScale`/`maxScale` FIRST (two grossly mismatched sides
  * can have different bounds, and `setTransform` would otherwise happily
@@ -628,14 +614,14 @@ function mirrorTransform(
   const content = peer.instance.contentComponent;
   peerPendingRef.current += 1;
   if (wrapper === null || content === null) {
-    peer.setTransform(state.positionX, state.positionY, scale, 0);
+    void peer.setTransform(state.positionX, state.positionY, scale, 0);
   } else {
     // `getBoundingClientRect()` for the wrapper, `offsetWidth`/`offsetHeight`
     // for the content - the same measurement split `fitInstance` above uses.
     const wrapperRect = wrapper.getBoundingClientRect();
     const scaledWidth = content.offsetWidth * scale;
     const scaledHeight = content.offsetHeight * scale;
-    peer.setTransform(
+    void peer.setTransform(
       clampPositionToVisibleBounds(
         state.positionX,
         wrapperRect.width,
@@ -684,8 +670,7 @@ function ImageDiffSide(props: {
       <BinaryPlaceholder
         fileName={props.effectivePath}
         sizeBytes={null}
-        // A document side (PDF, Word) is a deliberate product cut (workspace
-        // tile previews documents; diffs don't - PDF preview design, Q7), so
+        // Diffs omit the workspace tile's document preview by design, so
         // its copy must read as a limit, not as "unsupported format" next to
         // a file the app previews elsewhere. It promises no action: the only
         // Open Externally here opens the CURRENT path, which for a cross-type
@@ -719,8 +704,7 @@ function ImageDiffSide(props: {
       fileName={props.effectivePath}
       compact
       gesturesEnabled={!props.compact}
-      // One motion language within the diff view (better-ui
-      // audit): double-click is intercepted entirely by
+      // With gestures enabled, keep both sides in sync. Double-click goes to
       // `doubleClickOverride` - it drives the shared toolbar's own
       // dual-dispatch instead of this instance's internal
       // fit/actual handler, so both sides move together and each computes

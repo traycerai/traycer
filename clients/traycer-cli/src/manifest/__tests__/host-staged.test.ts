@@ -1,16 +1,19 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readHostStagedRecordAt as readStageHint } from "@traycer/protocol/config/installation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
 
 let sandboxRoot = "";
 
-// `store/paths` computes `TRAYCER_HOME` from `os.homedir()` once at module
-// load - any export this mock leaves un-overridden would otherwise resolve
-// against the REAL production `~/.traycer`, not this sandbox. Redirect the
-// `os` boundary itself so `vi.importActual`'s fresh module evaluation picks
-// up the sandbox (falling back to the real tmpdir, never the real home,
-// before the first `beforeEach` has set `sandboxRoot`).
+// Path helpers resolve the data root on use. Mock homedir with a tmpdir
+// fallback so even calls before setup stay clear of the real home.
 // `vi.mock` factories are hoisted above this file's own top-level `let
 // sandboxRoot` - a direct reference hits a TDZ `ReferenceError`, so the
 // live value has to live in `vi.hoisted` instead.
@@ -70,6 +73,7 @@ describe("host-staged sidecar (readHostStagedRecordAt / writeHostStagedRecordAt)
   });
 
   afterEach(() => {
+    vi.mocked(readFile).mockReset();
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -83,6 +87,19 @@ describe("host-staged sidecar (readHostStagedRecordAt / writeHostStagedRecordAt)
   it("returns null when staged.json is absent", async () => {
     expect(await readHostStagedRecordAt(dir)).toBeNull();
   });
+
+  it.each(["EIO", "EACCES", "EPERM", "EBUSY"])(
+    "keeps status available but refuses a CLI decision on %s reading the sidecar",
+    async (code) => {
+      await writeHostStagedRecordAt(dir, sampleRecord("1.5.0"));
+      const failure = Object.assign(new Error("read failed"), { code });
+      vi.mocked(readFile)
+        .mockRejectedValueOnce(failure)
+        .mockRejectedValueOnce(failure);
+      await expect(readStageHint(dir)).resolves.toBeNull();
+      await expect(readHostStagedRecordAt(dir)).rejects.toBe(failure);
+    },
+  );
 
   it("returns null for malformed JSON instead of throwing", async () => {
     writeFileSync(join(dir, "staged.json"), "{not json");

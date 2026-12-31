@@ -107,10 +107,7 @@ const JUDGE_REVIEWING_LABEL: Record<
 };
 
 /**
- * Single canonical surface for ALL pending approvals - one row when there
- * is one, N rows when many. Replaces the prior split where a single
- * approval lived in the composer slot and ≥2 spilled inline. Keeps the
- * action surface consistent regardless of queue depth.
+ * Keep pending approvals in one place at every queue depth.
  *
  * Under the `auto` permission mode a row can be here without being a question:
  * an approval a judge is still deciding rides the same list carrying
@@ -433,8 +430,8 @@ function ApprovalRow(props: ApprovalRowProps) {
       ) : null}
       {connector === null ? judge : null}
       {rowStage !== null ? (
-        // No buttons and no override while a judge is deciding (plan decision
-        // 19). The state rides the subscribe frame only, and the host retires
+        // No buttons or override while judging. Only the subscribe frame
+        // carries this state. The host retires
         // the row with its own resolution frame on every exit that announced
         // one - the allow, a Stop during stage 2, a failed journal write and
         // the agents-only denial alike.

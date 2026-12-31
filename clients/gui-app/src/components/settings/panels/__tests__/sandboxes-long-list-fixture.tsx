@@ -28,6 +28,7 @@ import {
   createFakeSandboxBinding,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { sandboxesPanelBinding } from "./sandboxes-panel-binding";
 import {
   sandboxCostFixture,
   sandboxHostEntryFixture,
@@ -117,16 +118,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     ) {
       return cached.value;
     }
-    const auth = Object.assign(sandboxBinding.auth, authnBinding.auth);
-    Object.setPrototypeOf(
-      auth,
-      Object.getPrototypeOf(authnBinding.auth) as object | null,
-    );
     const value = {
-      ...authnBinding,
-      ...sandboxBinding,
+      ...sandboxesPanelBinding(authnBinding, sandboxBinding),
       directory: authnBinding.directory,
-      auth,
     };
     mocks.merged = { authn: authnBinding, sandbox: sandboxBinding, value };
     return value;
@@ -338,7 +332,6 @@ export function longListWorld(count: number, pods: number): World {
       response: { sandboxes: structuredClone(state.rows) },
     }),
   );
-  // The team's pods, in slots 1..pods; every read answers new objects.
   binding.auth.getSandboxAutomation.mockImplementation(() =>
     Promise.resolve({
       kind: "ok",

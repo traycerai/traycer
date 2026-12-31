@@ -21,6 +21,7 @@ import * as floatingUi from "@floating-ui/dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { useLayoutEffect, useState } from "react";
+import { ThreadAnchor } from "@/editor-core/extensions/thread-anchor";
 import { artifactDocumentBundle } from "@/editor-core";
 import { artifactLinkExtension } from "@/editor-core/artifact-document-bundle";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
@@ -59,6 +60,7 @@ function makeEditor(content: Content): Editor {
       extensions: [
         StarterKit.configure({ link: false }),
         artifactLinkExtension,
+        ThreadAnchor,
       ],
       content,
     }),
@@ -341,6 +343,49 @@ describe("ArtifactLinkPopover", () => {
     expect(screen.queryByRole("dialog", { name: "Edit link" })).toBeNull();
   });
 
+  it.each([
+    { original: "Ex", rest: "ample", next: "Renamed", start: 0, end: 0 },
+    { original: "Ex", rest: "ample", next: "Examples", start: 0, end: 2 },
+    { original: "Ex", rest: "ample", next: "An Example", start: 3, end: 5 },
+    { original: "a", rest: "a", next: "aaa", start: 0, end: 1 },
+    { original: "Ex", rest: "ample", next: "Exe", start: 0, end: 2 },
+    { original: "Ex😀", rest: "!", next: "Ex😄!", start: 0, end: 2 },
+    { original: "Ex😀", rest: "!", next: "Ex🈀!", start: 0, end: 2 },
+  ])(
+    "preserves partial marks on unchanged characters when renaming to $next",
+    async ({ original, rest, next, start, end }) => {
+      const editor = makeEditor(
+        `<p><a href="https://example.com"><strong><span data-thread-id="thread-1"><em><span data-thread-id="partial">${original}</span></em>${rest}</span></strong></a></p>`,
+      );
+      expect(
+        editor.state.doc
+          .nodeAt(1)
+          ?.marks.filter((m) => m.type.name === "threadAnchor"),
+      ).toHaveLength(2);
+      const partial = editor.state.doc.nodeAt(1)?.marks;
+      expect(partial?.some((mark) => mark.type.name === "italic")).toBe(true);
+      const marks = editor.state.doc.nodeAt(1 + original.length)?.marks;
+      expect(marks?.map((mark) => mark.type.name)).toEqual(
+        expect.arrayContaining(["link", "bold", "threadAnchor"]),
+      );
+      setCaretAndRender(editor, true);
+      await screen.findByRole("dialog", { name: "Link preview" });
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      const displayText = await screen.findByRole("textbox", {
+        name: "Link display text",
+      });
+      fireEvent.change(displayText, { target: { value: next } });
+      fireEvent.submit(screen.getByRole("form", { name: "Edit link" }));
+
+      expect(editor.getText()).toBe(next);
+      for (let i = 0; i < next.length; i += 1) {
+        expect(editor.state.doc.nodeAt(1 + i)?.marks).toEqual(
+          i >= start && i < end ? partial : marks,
+        );
+      }
+    },
+  );
+
   it("does not overwrite a peer prefix when saving dirty link display text", async () => {
     const { first, doc } = makeCollaborativeEditors(
       '<p><a href="https://example.com">Example</a> tail</p>',
@@ -619,9 +664,7 @@ describe("ArtifactLinkPopover", () => {
     const anchor = editor.view.dom.querySelector("a");
     if (anchor === null) throw new Error("Expected anchor");
 
-    // "Example" spans positions 1-8; the pointer enters mid-word, resolving
-    // (via posAtCoords) to position 5 - distinct from the link's range.from
-    // (1) that the pre-fix implementation always anchored to.
+    // Position 5 is inside Example (1–8), away from the link start.
     vi.spyOn(editor.view, "posAtCoords").mockReturnValue({ pos: 5, inside: 5 });
     fireEvent.pointerOver(anchor, { clientX: 15, clientY: 140 });
     await act(() => vi.advanceTimersByTimeAsync(300));
@@ -635,11 +678,8 @@ describe("ArtifactLinkPopover", () => {
   it("anchors a wrapped link's hover card to the specific visual line the pointer resolves to, not a box spanning both lines", async () => {
     vi.useFakeTimers();
     const editor = makeEditor(`${LINK_CONTENT}<p>Elsewhere</p>`);
-    // JSDOM has no real layout engine, so a genuine line-wrap can't be
-    // rendered; this pins two divergent coordsAtPos rects for positions
-    // within the SAME link the way a real wrapped line would, so the test
-    // still exercises the position-resolution codepath (posAtCoords ->
-    // coordsAtPos) rather than an array-matching shortcut.
+    // JSDOM has no layout. Mock two lines in one link so the position from
+    // posAtCoords selects the second rectangle through coordsAtPos.
     vi.spyOn(editor.view, "coordsAtPos").mockImplementation((position) => ({
       left: position < 5 ? position * 10 : (position - 5) * 10,
       right: position < 5 ? position * 10 + 5 : (position - 5) * 10 + 5,
@@ -694,9 +734,7 @@ describe("ArtifactLinkPopover", () => {
 
   it("anchors the caret-triggered card to the caret's own position, not the link's start", async () => {
     const editor = makeEditor(`${LINK_CONTENT}<p>Elsewhere</p>`);
-    // "Example" spans positions 1-8; place the caret at 4, distinct from the
-    // link's range.from (1) that the pre-fix implementation always anchored
-    // to regardless of the caret's actual position within the link.
+    // Place the caret at 4 inside Example (1–8), away from the link start.
     editor.commands.setTextSelection(4);
     renderPopover(editor, false);
 
@@ -721,9 +759,7 @@ describe("ArtifactLinkPopover", () => {
       editor.commands.setTextSelection(6);
     });
 
-    // trackEditor's coordsAtPos stub returns `left: position * 10`, so the
-    // anchor following the caret to 6 (not staying pinned at 2, the
-    // pre-fix behavior) yields left = 60.
+    // The stub maps position 6 to left = 60.
     await waitFor(() => expect(lastAnchorRect().left).toBe(60));
     // The card stayed open on the SAME target rather than being closed and
     // reopened: `onOpenChange` doesn't fire again for an in-range move.
@@ -1049,6 +1085,33 @@ describe("ArtifactLinkPopover", () => {
       "https://traycer.ai",
     );
     expect(updates).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps title editing focused across an unrelated mapped document change", async () => {
+    const editor = makeEditor("<p>Create me</p>");
+    editor.commands.setTextSelection({ from: 1, to: 7 });
+    renderPopover(editor, true);
+    fireEvent.keyDown(editor.view.dom, { key: "k", ctrlKey: true });
+
+    const url = await screen.findByRole<HTMLInputElement>("textbox", {
+      name: "Link URL",
+    });
+    const title = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Link display text",
+    });
+    fireEvent.change(url, { target: { value: "https://example.com" } });
+    title.focus();
+    fireEvent.change(title, { target: { value: "A useful title" } });
+
+    act(() => {
+      editor.view.dispatch(
+        editor.state.tr.insertText("!", editor.state.doc.content.size - 1),
+      );
+    });
+
+    expect(document.activeElement).toBe(title);
+    expect(title.value).toBe("A useful title");
+    expect(url.value).toBe("https://example.com");
   });
 
   it("closes after a boundary insert follows an accepted interior edit", async () => {

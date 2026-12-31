@@ -15,7 +15,6 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import type { GuiHarnessCatalogEntry } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { ModelRowsState } from "../harness-model-picker-empty";
 
 const mocks = vi.hoisted(() => ({
@@ -46,8 +45,6 @@ vi.mock("@/hooks/providers/use-landing-provider-terminal-login", () => ({
   }),
 }));
 
-// Mirrors the fixture shape in `harness-model-picker-empty-report-issue.test.tsx`
-// (kept local rather than imported since that file does not export it).
 function harnessEntry(
   overrides: Partial<GuiHarnessCatalogEntry>,
 ): GuiHarnessCatalogEntry {
@@ -173,8 +170,6 @@ describe("<ModelRowsState /> provider setup CTA (reasonix)", () => {
     });
     mocks.start.mockClear();
     setScopeSupport("supported");
-    useProvidersFocusStore.getState().clearFocusHarnessId();
-    useProvidersFocusStore.getState().clearFocusTab();
   });
 
   it.each([
@@ -214,64 +209,10 @@ describe("<ModelRowsState /> provider setup CTA (reasonix)", () => {
       ).toBeDefined();
       expect(screen.queryByRole("button", { name: "Add API key" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Set up CLI" }));
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBe(id);
-      // The destination is asserted at the SEAM, not in the store. The real
-      // callback (`openProviderSettings`) ends by setting the focus tab
-      // itself, so a store write made here before it runs is overwritten - an
-      // earlier version of this test asserted `focusTab === "general"` with
-      // the callback stubbed to `vi.fn()`, and passed precisely because the
-      // thing that overwrites it had been mocked away.
       expect(onOpenProviderSettings).toHaveBeenCalledTimes(1);
       expect(onOpenProviderSettings).toHaveBeenCalledWith("general");
     },
   );
-
-  // The control for the defect the seam assertion above describes. `vi.fn()`
-  // cannot catch it: the callback has to actually WRITE the focus tab, the way
-  // the picker's own `openProviderSettings` does, before "the CTA reaches
-  // General" means anything. Under the original code - the CTA writing
-  // `setFocusTab("general")` itself and calling a no-argument callback - the
-  // stand-in below is passed nothing and writes `undefined`, so this fails.
-  //
-  // What it does NOT prove is that the real callback honours the argument:
-  // this stand-in honours it by construction. A regression inside
-  // `openProviderSettings` would leave this green. That half is asserted end
-  // to end in `home/__tests__/harness-model-picker.test.tsx`, which clicks Set
-  // up CLI in the real picker and reads the focus store afterwards. Both
-  // exist on purpose - the end-to-end test would not localise a regression,
-  // and this one would not detect one in the callback.
-  it("lands on General once the picker's own callback has set the tab", () => {
-    render(
-      modelRowsStateFixture({
-        catalogLoading: false,
-        catalogError: false,
-        hostUnavailableLabel: null,
-        hasQuery: false,
-        activeProvider: harnessEntry({
-          id: "kiro",
-          label: "Kiro",
-          available: false,
-          requiresApiKey: true,
-          unavailableReason: "missing-binary",
-          error: "The resolver exhausted its candidates.",
-        }),
-        activeProviderState: null,
-        rowsCount: 0,
-        // Stands in for `openProviderSettings` in `harness-model-picker.tsx`:
-        // its last act is to set the focus tab, which is what made a write
-        // performed before the call unobservable.
-        onOpenProviderSettings: (focusTab: string) => {
-          useProvidersFocusStore.getState().setFocusTab(focusTab);
-        },
-        terminalLoginSurface: null,
-        runTargetHostId: null,
-        onClosePicker: () => undefined,
-      }),
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "Set up CLI" }));
-    expect(useProvidersFocusStore.getState().focusTab).toBe("general");
-  });
 
   it.each([
     { id: "cursor", label: "Cursor" },
@@ -305,7 +246,6 @@ describe("<ModelRowsState /> provider setup CTA (reasonix)", () => {
 
       expect(screen.queryByRole("button", { name: "Set up CLI" })).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Add API key" }));
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBe(id);
       expect(onOpenProviderSettings).toHaveBeenCalledTimes(1);
       expect(onOpenProviderSettings).toHaveBeenCalledWith("account");
     },

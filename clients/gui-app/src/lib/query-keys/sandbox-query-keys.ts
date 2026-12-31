@@ -59,6 +59,20 @@ export const sandboxQueryKeys = {
     userId,
     sandboxId,
   ],
+  revokedHost: (
+    auth: object | null,
+    userId: string | null,
+    hostId: string | null,
+    sandboxId: string | null,
+  ): readonly unknown[] => [
+    "auth",
+    "sandbox",
+    "revoked-host",
+    auth,
+    userId,
+    hostId,
+    sandboxId,
+  ],
   // One sandbox's live lifecycle row during start and delivery. Not under
   // `registeredHostsAll`: directory ticks must not fan out per sandbox.
   row: (
@@ -132,6 +146,11 @@ export const sandboxQueryKeys = {
     userId: string | null,
   ): readonly unknown[] => ["auth", "traycer-models", authService, userId],
   teamBalances: (): readonly unknown[] => ["auth", "team-balance"],
+  payerCredits: (verification: object): readonly unknown[] => [
+    "auth",
+    "payer-credits",
+    verification,
+  ],
   teamBalance: (
     authService: object | null,
     userId: string | null,

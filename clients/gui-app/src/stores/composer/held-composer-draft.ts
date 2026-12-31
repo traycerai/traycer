@@ -85,7 +85,6 @@ function prefixOf(address: ChatDraftAddress): string | null {
 
 const ownKey = (prefix: string): string => `${prefix}${windowToken}`;
 
-/** `fallback` where storage is disabled or refuses. */
 function withStorage<T>(
   action: "read" | "write",
   fallback: T,
@@ -134,7 +133,6 @@ function parseEntry(raw: string | null): HeldEntry | null {
   };
 }
 
-/** Keeps `entry` for this window, here and in storage. */
 function keep(prefix: string, entry: Omit<HeldEntry, "stored">): void {
   const stored = withStorage("write", false, (storage) => {
     storage.setItem(
@@ -310,7 +308,6 @@ function hold(
   });
 }
 
-/** Keeps where the caret is in the text held for the chat, if any is. */
 export function holdComposerSelection(
   address: ChatDraftAddress,
   selection: DraftSelection,
@@ -362,12 +359,12 @@ export function storeHeldComposerDraft(
   const prefix = prefixOf(address);
   const held = prefix === null ? undefined : entries.get(prefix);
   if (prefix === null || held === undefined) return true;
-  const elsewhere = takenOver(prefix, held);
-  forget(prefix);
   const stored =
-    !elsewhere &&
+    !takenOver(prefix, held) &&
     !sameDraftHostContent(held.content, held.from) &&
     storeAsDraft(address, hostId, held);
+  // A join also returns false. Keep the held copy if the write throws.
+  forget(prefix);
   publish();
   return stored;
 }

@@ -1,11 +1,6 @@
 /**
  * Layered auto-layout for the agents-only communication graph, via dagre.
  *
- * Replaces a hand-rolled "one row per lineage depth, columns in order" pass that
- * placed nodes without ever considering who talks to whom: conversing agents
- * landed at opposite ends of a row and read as unrelated, while the drawn edges
- * had to cross the whole canvas to reach them.
- *
  * TWO EDGE SETS GO IN, ONLY ONE COMES OUT ON SCREEN:
  *
  * - LINEAGE (`parentId` → child) is a layout constraint, never a drawn edge. It
@@ -27,7 +22,11 @@
  * Coordinates are React Flow FLOW-space units, not CSS layout - the canvas
  * surface itself stays fluid.
  */
-import dagre from "@dagrejs/dagre";
+import dagre, {
+  type EdgeLabel,
+  type GraphLabel,
+  type NodeLabel,
+} from "@dagrejs/dagre";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphAgentNodeId,
@@ -158,7 +157,9 @@ export function layoutCommGraphNodes(
   const positions = new Map<string, CommGraphNodePosition>();
   if (nodes.length === 0) return positions;
 
-  const graph = new dagre.graphlib.Graph({ directed: true });
+  const graph = new dagre.graphlib.Graph<GraphLabel, NodeLabel, EdgeLabel>({
+    directed: true,
+  });
   graph.setGraph({
     rankdir: "TB",
     nodesep: NODE_SEPARATION,
@@ -206,11 +207,14 @@ export function layoutCommGraphNodes(
   dagre.layout(graph);
 
   for (const node of ordered) {
-    const laidOut = graph.node(node.id);
+    const { x, y } = graph.node(node.id);
+    if (x === undefined || y === undefined) {
+      throw new Error("Dagre did not position a communication graph node");
+    }
     // dagre reports CENTRES; React Flow positions from the top-left corner.
     positions.set(node.id, {
-      x: laidOut.x - COMM_GRAPH_NODE_WIDTH / 2,
-      y: laidOut.y - COMM_GRAPH_NODE_HEIGHT / 2,
+      x: x - COMM_GRAPH_NODE_WIDTH / 2,
+      y: y - COMM_GRAPH_NODE_HEIGHT / 2,
     });
   }
   return positions;

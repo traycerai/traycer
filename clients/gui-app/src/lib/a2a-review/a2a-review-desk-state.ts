@@ -120,7 +120,6 @@ export interface A2aReviewEarmark {
   readonly generation: number | null;
 }
 
-/** One loaded page as the desk sees it, by place in the list. */
 export interface A2aReviewPageAnswer {
   /** The generation of the page's current assignment. */
   readonly generation: number;
@@ -130,7 +129,6 @@ export interface A2aReviewPageAnswer {
   readonly failed: boolean;
 }
 
-/** What the earmark does with the pages as they stand. */
 export type A2aReviewEarmarkStep =
   | { readonly type: "bind"; readonly generation: number }
   | { readonly type: "accept"; readonly ids: readonly string[] }
@@ -154,8 +152,8 @@ export function a2aReviewEarmarkStep(
 ): A2aReviewEarmarkStep | null {
   if (earmark === null || earmark.index >= pages.length) return null;
   const page = pages[earmark.index];
-  // A reassigned page drops the request before anything else is looked at,
-  // and so does a failure of the very assignment it was bound to.
+  // Once bound, drop the request on failure or reassignment even if pages
+  // are not yet contiguous.
   if (earmark.generation !== null && page.generation !== earmark.generation) {
     return { type: "clear" };
   }
@@ -169,7 +167,6 @@ export function a2aReviewEarmarkStep(
   return page.rowIds === null ? null : { type: "accept", ids: page.rowIds };
 }
 
-/** A finished decision, as the desk records it. */
 export interface A2aReviewDeskDecision {
   readonly run: Pick<A2aReviewDecideRun, "results" | "unconfirmed" | "unsent">;
   readonly submitted: readonly string[];
@@ -308,7 +305,6 @@ function followCurrent(
   state: A2aReviewDeskState,
   action: Extract<A2aReviewDeskAction, { readonly type: "follow" }>,
 ): A2aReviewDeskState {
-  // Replaced by another message, or by none (the queue went empty).
   const replaced =
     state.currentId !== null && action.reviewId !== state.currentId;
   const automatic = replaced && state.advancing !== state.currentId;
@@ -458,7 +454,6 @@ function isSelection(
   return Object.hasOwn(SELECTION, action.type);
 }
 
-/** Moving the reader: opening a message, following the list, the panes. */
 function reduceNavigation(
   state: A2aReviewDeskState,
   action: DeskActionOf<NavigationType>,
@@ -493,7 +488,6 @@ function reduceNavigation(
   }
 }
 
-/** What the list shows: seen rows, the asked-for page, opened messages. */
 function reduceListing(
   state: A2aReviewDeskState,
   action: DeskActionOf<ListingType>,
@@ -526,7 +520,6 @@ function reduceListing(
   }
 }
 
-/** The session's own record: drafts, pruning, decisions, and its reset. */
 function reduceSession(
   state: A2aReviewDeskState,
   action: DeskActionOf<"draft" | "prune" | "decided" | "cooled" | "reset">,
@@ -568,7 +561,6 @@ export type A2aReviewDeskMode =
   /** The selection, decided together. */
   | "selection";
 
-/** The queue as the desk takes it in. */
 export interface A2aReviewDeskInput {
   /** Every loaded row, oldest first; `null` until the queue first answers. */
   readonly rows: readonly A2aReviewSummary[] | null;
@@ -583,7 +575,6 @@ export interface A2aReviewDeskInput {
   readonly narrow: boolean;
 }
 
-/** The desk as it draws, from its state and the queue. */
 export interface A2aReviewDeskView {
   /** Rows the list shows, oldest first: seen, and not settled this session. */
   readonly shown: readonly A2aReviewSummary[];

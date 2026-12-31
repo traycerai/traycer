@@ -697,11 +697,6 @@ describe("letters that leave ahead of their answers", () => {
       "read 40",
       `keyUp ${fortieth}`,
     ]);
-    expect(
-      mounted.sent
-        .slice(beforeWheel)
-        .filter((frame) => frame.kind === "keyboard" && frame.type === "keyUp"),
-    ).toHaveLength(1);
     expect(pressed(mounted.sent)).toBe(typed);
     expect(timesTold(mounted.fieldConflicts)).toBe(0);
   });

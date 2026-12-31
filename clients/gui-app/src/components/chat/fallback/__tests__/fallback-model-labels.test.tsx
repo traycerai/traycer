@@ -13,36 +13,13 @@ import {
 } from "@/components/chat/fallback/fallback-identity";
 import { ChatOpencodeLineContext } from "@/hooks/harnesses/chat-opencode-line-context";
 
-/**
- * `useFallbackModelLabels`'s own resolution rules, isolated from any
- * component that consumes it - see `fallback-identity.ts` for the full
- * design note. Every routing surface (the grace card, the waiting card, the
- * return banner, the retry row, the transcript announcer) calls this same
- * hook and reads `identity.model` off its answer, so a defect here reaches
- * every one of them identically; that is also why it is worth pinning on its
- * own rather than only through one card's rendered text.
- *
- * The two RPC-level hooks it composes (`useGuiHarnessesQueryForClient`,
- * `useHostQueries`) are mocked directly, which is what lets this file avoid a
- * `QueryClientProvider` and any live transport - the real fetch/cache
- * machinery is exercised by whichever component tests need one; this file is
- * only about the MAPPING logic layered on top of it. {@link HOST_SPINE} is a
- * `HostClient` in name only for that reason: it is never dialled, and exists
- * so the readiness snapshot has a non-null client to be honest about.
- */
-
-/**
- * The fields `useFallbackModelCatalogues`'s `unsettled` memo actually reads.
- * Extra catalogue-row keys exist on the wire; this double only has to be
- * honest about the ones the settled flag consults.
- */
+// Isolate label mapping for the retry row and settled card. Mock both RPC
+// hooks to avoid live transport and a QueryClientProvider.
+/** Catalogue fields used to decide whether a harness has settled. */
 interface HarnessSettledRow {
   readonly id: string;
   readonly available: boolean;
-  // `enabled` is a SEPARATE wire field from `available`, and the hook consults
-  // both - a harness the user switched off can still report itself available.
-  // Absent from this double it would read `undefined`, and the rows would be
-  // filtered out for a reason no test asked for.
+  // A user can disable an available harness. Both fields affect filtering.
   readonly enabled: boolean;
   readonly availabilityPending: boolean;
   readonly error: string | null;
@@ -64,11 +41,7 @@ const modelsByHarness = vi.hoisted(() => ({
   value: new Map<string, ReadonlyArray<{ slug: string; label: string }>>(),
 }));
 
-/**
- * The merged `listProviderModels` read: what every account of a provider has,
- * and how many accounts have yet to answer. `supported` is off by default, so
- * the other cases resolve from the one-account list alone.
- */
+// Leave merged reads off by default to exercise the single-account path.
 const merged = vi.hoisted(() => ({
   supported: false,
   accountsPending: 0,
@@ -88,37 +61,13 @@ const hostQueriesCalls = vi.hoisted(() => ({
   }>,
 }));
 
-/**
- * Whether the model reads report as ANSWERED. Default `true`, because most
- * cases here are about the availability half and want the model half out of
- * the way - but it has to be controllable, or the double can only ever prove
- * that a settled catalogue settles, never that a pending one waits.
- */
+// Settle model reads by default to isolate availability.
 const modelsSettled = vi.hoisted(() => ({ value: true }));
 
-/**
- * Whether the host can be dialled at all. Default `true`.
- *
- * This is the condition both query hooks disable themselves on, so it is the
- * one that decides whether an unanswered read is going to be answered later or
- * is simply not running. It is NOT interchangeable with an errored read: the
- * harness query is a condition-poll method whose error lanes re-issue in 800ms,
- * so a failure there is a late answer, while this is no answer.
- */
+// An undialable host disables reads. An errored harness read can still poll.
 const hostCanExecute = vi.hoisted(() => ({ value: true }));
 
-/**
- * Derived from the client argument the way the real snapshot derives it, not
- * asserted independently of it. `hasRpcEndpoint` is `client !== null && ...` in
- * production, so a null client forces `canExecute` false no matter how ready
- * the host is - and a double free to report `canExecute: true` alongside a null
- * client describes a state the app cannot reach, which is a bad thing for the
- * next reader to take as a description of readiness.
- *
- * That is why the cases below pass {@link HOST_SPINE} rather than `null`: the
- * control names whether the HOST is dialable, and the client has to be present
- * for that question to arise at all.
- */
+// Even when isReady is true, canExecute needs a non-null client.
 vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
   useReactiveHostReadiness: (client: unknown) => {
     const hasRpcEndpoint = client !== null && hostCanExecute.value;
@@ -138,9 +87,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
     _client: unknown,
     activity: { readonly enabled: boolean },
   ) => ({
-    // Honors `enabled` the way a real disabled TanStack query would: no read,
-    // no data - which is the one thing this double has to get right for the
-    // "disabled surface" case below to mean anything.
+    // A disabled surface must see no data from this mock.
     data: activity.enabled ? harnessesData.value : undefined,
     isPending: activity.enabled ? harnessesQueryState.isPending : false,
     isError: activity.enabled ? harnessesQueryState.isError : false,
@@ -156,11 +103,7 @@ vi.mock("@/hooks/host/use-host-queries", () => ({
         readonly workingDirectory: string | null;
       };
     }>;
-    // The real hook forwards `combine` to `useQueries` and returns ITS value,
-    // not the result array. A double that ignored it would hand the caller
-    // raw query results where production hands back the combined projection -
-    // the double quietly standing in for a different hook than the one that
-    // ships, and passing while the mapping under test never runs.
+    // Invoke production's combine callback to exercise the projection.
     readonly combine?: (
       results: ReadonlyArray<{
         readonly data: {
@@ -182,10 +125,7 @@ vi.mock("@/hooks/host/use-host-queries", () => ({
             },
       isPending: !modelsSettled.value,
       isError: false,
-      // Production's `combine` treats `isSuccess || isError || !enabled` as
-      // settled. Without this the double would report every available
-      // harness's catalogue as still in flight, and `settledFor` tests
-      // below would be pinning the mock rather than the memo.
+      // An enabled model query without success or error can still be pending.
       isSuccess: modelsSettled.value,
     }));
     return args.combine === undefined ? results : args.combine(results);
@@ -239,14 +179,7 @@ const SETTLED_TRUE = {
   lastSettledAvailable: true,
 } as const;
 
-/**
- * A `HostClient` that is never dialled - both RPC hooks are mocked above, so
- * nothing reaches the messenger. It exists so the hooks receive the non-null
- * client that a ready readiness snapshot implies (see the readiness mock).
- *
- * This is not the "real `HostClient`" the file header declines: what that note
- * rules out is the fetch/cache machinery, and this spine carries none of it.
- */
+// Supply the client for canExecute. The mocked hooks never dial it.
 const HOST_SPINE: HostClient<HostRpcRegistry> = new HostClient<HostRpcRegistry>(
   {
     registry: hostRpcRegistry,
@@ -264,10 +197,7 @@ describe("useFallbackModelLabels", () => {
     harnessesQueryState.isPending = false;
     harnessesQueryState.isError = false;
     modelsSettled.value = true;
-    // Reset here too, not only in the second describe. A case that leaves the
-    // host frozen would otherwise silence every test after it in THIS block,
-    // and they would pass for the wrong reason: no read because no host,
-    // rather than the mapping rule each one is about.
+    // Reset readiness so a frozen host cannot mask a pending catalogue.
     hostCanExecute.value = true;
     harnessesData.value = {
       harnesses: [
@@ -293,8 +223,6 @@ describe("useFallbackModelLabels", () => {
     const { result } = renderHook(() =>
       useFallbackModelLabels(HOST_SPINE, ["claude"], true),
     );
-    // Falsification: drop the `.toLowerCase()` on either side of the map
-    // lookup in `fallback-identity.ts` - this goes red on the mixed-case slug.
     expect(result.current("claude", "CLAUDE-FABLE-5-1[1M]")).toBe(
       "Claude Fable",
     );
@@ -307,8 +235,6 @@ describe("useFallbackModelLabels", () => {
     const { result } = renderHook(() =>
       useFallbackModelLabels(HOST_SPINE, ["claude"], true),
     );
-    // A model the provider has since dropped, or one never in this catalogue
-    // read - the only honest degradation the module's own doc describes.
     expect(result.current("claude", "claude-opus-5")).toBe("claude-opus-5");
   });
 
@@ -316,13 +242,9 @@ describe("useFallbackModelLabels", () => {
     const { result } = renderHook(() =>
       useFallbackModelLabels(HOST_SPINE, ["claude", "codex"], true),
     );
-    // Falsification: drop the `available` filter from `harnessIds`'s memo -
-    // this goes red, since a query would then be issued for "codex" too.
     expect(hostQueriesCalls.requests.map((r) => r.params.harnessId)).toEqual([
       "claude",
     ]);
-    // "codex" is unavailable, so its slug renders as typed - never blank,
-    // never an invented name.
     expect(result.current("codex", "gpt-5")).toBe("gpt-5");
   });
 
@@ -330,9 +252,7 @@ describe("useFallbackModelLabels", () => {
     harnessesData.value = {
       harnesses: [
         settledRow("claude", true, SETTLED_TRUE),
-        // The shape the bare `available` check let through: the provider is
-        // reachable, the user has switched the harness off. `available` and
-        // `enabled` are separate wire fields, so this row is not hypothetical.
+        // Reachable but disabled by the user.
         settledRow("codex", true, {
           enabled: false,
           availabilityPending: false,
@@ -346,14 +266,11 @@ describe("useFallbackModelLabels", () => {
       useFallbackModelLabels(HOST_SPINE, ["claude", "codex"], true),
     );
 
-    // Falsification: relax `harnessIds`'s filter back to `harness.available`
-    // alone and this goes red - "codex" is requested again, and an error on
-    // that query would refetch on every later mount.
+    // A failed query for a disabled harness could retry on every mount.
     expect(hostQueriesCalls.requests.map((r) => r.params.harnessId)).toEqual([
       "claude",
     ]);
     expect(result.current("codex", "gpt-5")).toBe("gpt-5");
-    // The enabled sibling is unaffected: this is a per-row gate, not a bail.
     expect(result.current("claude", "claude-fable-5-1[1m]")).toBe(
       "Claude Fable",
     );
@@ -374,18 +291,13 @@ describe("useFallbackModelLabels", () => {
     const { result } = renderHook(() =>
       useFallbackModelCatalogues(HOST_SPINE, ["codex"], true),
     );
-    // No request is issued for it, so a caller that waited would wait forever
-    // and the manual-switch announcement would never be spoken at all.
+    // No catalogue will arrive to unblock a manual-switch announcement.
     expect(result.current.settledFor("codex")).toBe(true);
   });
 
   it("settles a disabled harness whose own availability probe is still unresolved", () => {
-    // Same claim as the case above, on the one fixture that can prove it. That
-    // row is `available: true`, so the availability branch excludes it on
-    // `!row.available` before `row.enabled` is ever consulted - deleting the
-    // `enabled` conjunct leaves it green. Here `available` is false, so
-    // `enabled` is the only conjunct standing between this row and an
-    // unreleasable wait.
+    // With available false, only the enabled check prevents an indefinite
+    // wait on the unresolved probe.
     harnessesData.value = {
       harnesses: [
         settledRow("codex", false, {
@@ -400,9 +312,6 @@ describe("useFallbackModelLabels", () => {
     const { result } = renderHook(() =>
       useFallbackModelCatalogues(HOST_SPINE, ["codex"], true),
     );
-    // A disabled harness is not fanned out, so no catalogue is coming however
-    // its probe resolves. Waiting on one is the indefinite-silence half of the
-    // trade, and it is the half with no second chance.
     expect(result.current.settledFor("codex")).toBe(true);
   });
 
@@ -429,16 +338,8 @@ describe("useFallbackModelLabels", () => {
   });
 });
 
-/**
- * `settledFor` is keyed off the WANTED ids, not off the ids that already
- * survived the availability filter. Walking only those survivors reported
- * every still-loading id as settled - including, before `listHarnesses`
- * answered, every id in play.
- *
- * Falsification for the pending-query case: restore the memo that only
- * walked `harnessIds` (empty while `available === undefined`) and
- * `settledFor("claude")` goes back to `true`.
- */
+// Track requested ids before availability filtering. While listHarnesses
+// is pending, none may have passed the filter yet.
 describe("useFallbackModelCatalogues.settledFor", () => {
   beforeEach(() => {
     harnessesQueryState.isPending = false;
@@ -446,10 +347,6 @@ describe("useFallbackModelCatalogues.settledFor", () => {
     harnessesData.value = undefined;
     modelsByHarness.value = new Map();
     hostQueriesCalls.requests = [];
-    // Both of these are reset HERE and not only in the first describe. A
-    // control left where the previous case put it is inherited by whatever is
-    // appended next, which passes or fails for a reason its own body does not
-    // state - and the last case in a file is exactly where the next one lands.
     modelsSettled.value = true;
     hostCanExecute.value = true;
   });
@@ -464,8 +361,7 @@ describe("useFallbackModelCatalogues.settledFor", () => {
 
     expect(result.current.settledFor("claude")).toBe(false);
     expect(result.current.settledFor("codex")).toBe(false);
-    // Unasked-for ids have no read in flight; treating them as unsettled
-    // would block on a request that will never be made.
+    // Unrequested ids have no read to wait for.
     expect(result.current.settledFor("grok")).toBe(true);
   });
 
@@ -543,10 +439,8 @@ describe("useFallbackModelCatalogues.settledFor", () => {
     );
 
     expect(result.current.labelFor("claude", "default")).toBe("Default");
-    // The model a caller reads capability off is the catalogue's own, label
-    // included; only the displayed name is neutralised.
+    // Neutralize only the displayed Claude label. Keep the capability model.
     expect(result.current.modelFor("claude", "default")).toBe(claudeDefault);
-    // Only Claude's default is neutralised.
     expect(result.current.labelFor("codex", "default")).toBe(
       "Default (GPT-5.5)",
     );
@@ -560,13 +454,8 @@ describe("useFallbackModelCatalogues.settledFor", () => {
       useFallbackModelCatalogues(HOST_SPINE, ["claude"], true),
     );
 
-    // This assertion used to read `true`, on the words "a failed read is never
-    // coming". It is coming: `agent.gui.listHarnesses` declares
-    // `initialErrorLane: HARNESS_INITIAL_ERROR_POLL_LANE`, which is a spread of
-    // the 800ms `harnesses.pending` lane, and the queries are pinned
-    // `retry: false` so a single dropped frame lands here on its own. Settling
-    // would consume the manual-switch announcement with a raw slug 800ms before
-    // the real name arrived, and that sentence cannot be corrected afterwards.
+    // Initial errors poll again despite retry: false, from 800ms up to 5s.
+    // Announcing a raw slug now would spend the one-shot announcement.
     expect(result.current.settledFor("claude")).toBe(false);
   });
 
@@ -585,9 +474,6 @@ describe("useFallbackModelCatalogues.settledFor", () => {
     const { result: pending } = renderHook(() =>
       useFallbackModelCatalogues(HOST_SPINE, ["claude"], true),
     );
-    // Falsification: skip the availabilityPending arm. `harnessIds` drops
-    // this row (`available: false`), so walking only survivors reports it
-    // settled while its catalogue fetch has not even started.
     expect(pending.current.settledFor("claude")).toBe(false);
 
     harnessesData.value = {
@@ -605,12 +491,8 @@ describe("useFallbackModelCatalogues.settledFor", () => {
     );
     expect(settledUnavailable.current.settledFor("claude")).toBe(true);
 
-    // A row that previously answered unavailable and is being RE-PROBED still
-    // has an answer coming, so it must wait. This assertion used to read
-    // `true`, on the theory that a prior negative verdict meant no catalogue
-    // was coming - but a probe can succeed, and settling here consumed the
-    // manual-switch announcement with a raw slug that no later resolution
-    // could correct, because that path advances a sequence counter.
+    // A new probe can succeed even after an unavailable verdict.
+    // Wait because announcing now advances the sequence permanently.
     harnessesData.value = {
       harnesses: [
         settledRow("claude", false, {
@@ -628,11 +510,7 @@ describe("useFallbackModelCatalogues.settledFor", () => {
   });
 
   it("HOLDS a pending row when a refetch errored and TanStack retained the last good rows", () => {
-    // `listHarnesses` succeeded once, so `data` is populated, and a later
-    // refetch failed. The error reducer spreads existing state rather than
-    // clearing `data`, so `isError` and a full row set are true together -
-    // which is precisely the `harnesses.stale-error` lane, re-issuing in 800ms
-    // with this row's probe still outstanding.
+    // TanStack retains rows as stale-error polling backs off from 800ms to 5s.
     harnessesData.value = {
       harnesses: [
         settledRow("claude", false, {
@@ -649,17 +527,11 @@ describe("useFallbackModelCatalogues.settledFor", () => {
       useFallbackModelCatalogues(HOST_SPINE, ["claude"], true),
     );
 
-    // Falsification: gate either branch of the availability wait on
-    // `harnessesQuery.isError` and this goes red. That is the version this
-    // replaces, and it spent the unrecoverable direction of the trade - a
-    // permanently wrong slug - on the single commonest failure there is.
     expect(result.current.settledFor("claude")).toBe(false);
   });
 
   it("still waits on a pending MODEL read while the harness read is erroring - they are separate reads", () => {
-    // `claude` is available, so it reaches `requests` and the model read
-    // governs it. Pinned from the other side: the availability half having an
-    // opinion must not decide the catalogue half either way.
+    // An errored harness read can still leave a model read pending.
     harnessesData.value = {
       harnesses: [settledRow("claude", true, SETTLED_TRUE)],
     };
@@ -674,10 +546,7 @@ describe("useFallbackModelCatalogues.settledFor", () => {
   });
 
   it("settles every requested id when the host cannot be dialled at all", () => {
-    // The case the `isError` test was reaching for and missing. Both query
-    // hooks disable on `!readiness.canExecute`, and a disabled query sits at
-    // `isPending` with nothing scheduled, so there is no later frame to wait
-    // for. THIS is a read that is not coming; an errored one is a late one.
+    // Disabled reads can report isPending with no work scheduled.
     hostCanExecute.value = false;
     harnessesData.value = undefined;
 
@@ -689,9 +558,7 @@ describe("useFallbackModelCatalogues.settledFor", () => {
   });
 
   it("settles a row still mid-probe when the host cannot be dialled", () => {
-    // Retained rows plus a frozen read: the probe that would clear
-    // `availabilityPending` cannot run, so waiting on it is permanent silence
-    // about a switch that did happen.
+    // A frozen host cannot finish a retained row's probe.
     hostCanExecute.value = false;
     harnessesData.value = {
       harnesses: [
@@ -712,12 +579,7 @@ describe("useFallbackModelCatalogues.settledFor", () => {
   });
 
   it("settles a pending MODEL read when the host cannot be dialled", () => {
-    // The model half of the same gate, and the one `enabled` alone did not
-    // cover: `useHostQueries` disables on an unbound client and on un-settled
-    // readiness as well as on this hook's flag, so a cold catalogue slot on a
-    // host that cannot be reached reported `isPending` with nothing behind it.
-    // Falsification: drop the `readsFrozen` arm from `combine`'s `settled` and
-    // this goes red.
+    // A missing client or frozen readiness can disable even an enabled read.
     hostCanExecute.value = false;
     harnessesData.value = {
       harnesses: [settledRow("claude", true, SETTLED_TRUE)],
@@ -739,7 +601,6 @@ describe("useFallbackModelCatalogues across a provider's accounts", () => {
     harnessesData.value = {
       harnesses: [settledRow("codex", true, SETTLED_TRUE)],
     };
-    // The account in use lists nothing called `gpt-standin-pro`.
     modelsByHarness.value = new Map();
     modelsSettled.value = true;
     hostCanExecute.value = true;
@@ -786,4 +647,46 @@ describe("useFallbackModelCatalogues across a provider's accounts", () => {
 
     expect(result.current.settledFor("codex")).toBe(false);
   });
+
+  it.each(["opencode", "openrouter"] as const)(
+    "keeps %s chat-line catalogue details separate from default-line merged rows",
+    (harnessId) => {
+      harnessesData.value = {
+        harnesses: [settledRow(harnessId, true, SETTLED_TRUE)],
+      };
+      modelsByHarness.value = new Map([
+        [
+          harnessId,
+          [modelOption(harnessId, "shared-model", "Chat line label")],
+        ],
+      ]);
+      merged.accountsPending = 1;
+      merged.byHarness = new Map([
+        [
+          harnessId,
+          [
+            modelOption(harnessId, "shared-model", "Default line label"),
+            modelOption(harnessId, "default-only", "Default only"),
+          ],
+        ],
+      ]);
+
+      const { result } = renderHook(
+        () => useFallbackModelCatalogues(HOST_SPINE, [harnessId], true),
+        {
+          wrapper: ({ children }) => (
+            <ChatOpencodeLineContext.Provider value={1}>
+              {children}
+            </ChatOpencodeLineContext.Provider>
+          ),
+        },
+      );
+
+      expect(result.current.labelFor(harnessId, "shared-model")).toBe(
+        "Chat line label",
+      );
+      expect(result.current.modelFor(harnessId, "default-only")).toBeNull();
+      expect(result.current.settledFor(harnessId)).toBe(true);
+    },
+  );
 });

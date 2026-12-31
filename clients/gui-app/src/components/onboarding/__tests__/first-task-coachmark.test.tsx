@@ -16,7 +16,6 @@ import { FirstTaskCoachmark } from "@/components/onboarding/first-task-coachmark
 import { OnboardingCoachmark } from "@/components/onboarding/onboarding-coachmark";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 
-/** The editable element of a mounted box, or a plain textbox with that label. */
 function boxInput(label: string): HTMLElement {
   const group = screen.queryByRole("group", { name: label });
   if (group === null) return screen.getByRole("textbox", { name: label });
@@ -25,10 +24,8 @@ function boxInput(label: string): HTMLElement {
   return input;
 }
 
-// Click-through and the stacking order are stylesheet rules, and jsdom loads
-// no stylesheet - a computed style comes back empty either way. So they are
-// read from the real source file, which is still an output independent of the
-// component under test.
+// jsdom loads no stylesheet here. Read click-through and stacking rules
+// directly from the CSS.
 const guideCss = readFileSync(
   join(process.cwd(), "src/components/onboarding/first-task-guide.css"),
   "utf8",
@@ -40,10 +37,8 @@ function ruleBody(selector: string): string {
   return guideCss.slice(start, guideCss.indexOf("}", start));
 }
 
-// jsdom has no layout, so Floating UI is stubbed rather than run: a fixed
-// placement, and an `autoUpdate` that measures once, synchronously. What stays
-// real is WHICH element the coachmark hands it - every anchoring assertion
-// below reads the reference the component passed.
+// jsdom has no layout. Stub placement and measure once synchronously,
+// keeping the actual anchor the component passes to Floating UI.
 vi.mock("@floating-ui/dom", () => ({
   computePosition: vi.fn(() =>
     Promise.resolve({
@@ -69,7 +64,6 @@ vi.mock("@floating-ui/dom", () => ({
 
 const positioned = vi.mocked(computePosition);
 
-/** Every element the card has been anchored to, oldest first. */
 function anchors(): Element[] {
   return positioned.mock.calls
     .map(([reference]) => reference)
@@ -116,16 +110,11 @@ function SharedCoachmarkHarness() {
   );
 }
 
-/**
- * A step with no `action` whose target carries nothing pressable, which is the
- * one arrangement that used to put a live-looking button on the card with
- * nothing behind it.
- */
+// Exercise the default action with no pressable target.
 function UnpressableCoachmarkHarness() {
   const rootRef = useRef<HTMLDivElement>(null);
   return (
     <div ref={rootRef} data-testid="unpressable-guide-root">
-      {/* No button, no link, nothing focusable inside it either. */}
       <div data-testid="unpressable-target">Read only</div>
       <OnboardingCoachmark
         id="unpressable-guide"
@@ -472,12 +461,8 @@ describe("FirstTaskCoachmark", () => {
       expect(screen.queryByTestId("guide-coachmark")).toBeNull(),
     );
 
-    // The card is inserted during React's commit, and a MutationObserver
-    // callback for that insertion is a microtask of the commit's own task -
-    // while the effects React schedules for that same commit are a later task.
-    // So this presses Escape at the first instant the card is on screen, ahead
-    // of anything the commit only queued. Escape armed from an effect keyed on
-    // the target is dropped here every time; Escape armed by the commit is not.
+    // The insertion observer runs in a microtask before deferred effects.
+    // Escape must work as soon as the card appears during the commit.
     const statusOnArrival = new Promise<string>((resolve) => {
       const observer = new MutationObserver(() => {
         if (screen.queryByTestId("guide-coachmark") === null) return;
@@ -592,6 +577,19 @@ describe("FirstTaskCoachmark", () => {
     expect(onNext).toHaveBeenCalledTimes(2);
     fireEvent.click(continueButton);
     expect(onNext).toHaveBeenCalledTimes(3);
+  });
+
+  it("focuses the workspace guide when its target resolves after mount", async () => {
+    const onTarget = vi.fn();
+    render(<ActionCoachmarkHarness step="workspace" onTarget={onTarget} />);
+    makeTargetVisible(screen.getByTestId("workspace-settings"));
+    fireEvent(window, new Event("resize"));
+
+    const card = await screen.findByTestId("guide-coachmark");
+    await waitFor(() => expect(document.activeElement).toBe(card));
+    fireEvent.keyDown(card, { key: "Enter" });
+
+    expect(onTarget).toHaveBeenCalledOnce();
   });
 
   it("leaves application input Enter and caret movement untouched", async () => {
@@ -755,10 +753,8 @@ describe("FirstTaskCoachmark", () => {
     expect(useFirstTaskGuideStore.getState().status).toBe("finished");
   });
 
-  // Escape means "close this guide" wherever it was pressed: someone reaching
-  // for it wants out of the guidance, not out of whatever holds focus. Only a
-  // dismissable surface that is genuinely elsewhere - the picker cases above -
-  // answers it first.
+  // Escape closes the guide regardless of focus unless another dismissible
+  // surface, such as a picker, handles it first.
   it("closes the guide on an Escape aimed at neither the card nor the target", async () => {
     render(
       <>
@@ -808,7 +804,6 @@ describe("FirstTaskCoachmark", () => {
     );
     expect(screen.getByTestId("guide-coachmark")).toBeTruthy();
 
-    // Opening one is what settles the step.
     fireEvent.click(screen.getByTestId("imported-task-b"));
     await waitFor(() =>
       expect(useFirstTaskGuideStore.getState().acknowledgedHints).toContain(
@@ -817,21 +812,17 @@ describe("FirstTaskCoachmark", () => {
     );
   });
 
-  // The default action presses whatever the card points at. When there is
-  // nothing to press it has to LEAVE: a card whose only button neither moves the
-  // guide nor closes it is a dead end the user cannot reason their way out of.
+  // Dismiss when the default action cannot advance, or the user is stuck.
   it("dismisses instead of doing nothing when the default action has nothing to press", async () => {
     render(<UnpressableCoachmarkHarness />);
     makeTargetVisible(screen.getByTestId("unpressable-target"));
     fireEvent(window, new Event("resize"));
     const card = await screen.findByTestId("guide-coachmark");
 
-    // The bare default label, which is what a step with no `action` shows.
     fireEvent.click(screen.getByRole("button", { name: /Try it/ }));
 
     expect(useFirstTaskGuideStore.getState().status).toBe("finished");
 
-    // The keyboard path through the same default carries the same guard.
     useFirstTaskGuideStore.getState().activate();
     fireEvent.keyDown(card, { key: "ArrowRight" });
 

@@ -55,6 +55,7 @@ export type LandingProviderTerminalLoginStarter =
  */
 export function useLandingProviderStartTerminalLogin(args: {
   readonly providerId: ProviderId;
+  readonly profileId?: string;
   readonly hostId: string | null;
   /**
    * The dead sign-in tab this gesture was launched FROM (its "Start again"
@@ -70,8 +71,8 @@ export function useLandingProviderStartTerminalLogin(args: {
 }): LandingProviderTerminalLoginStarter {
   const { providerId, hostId, launchedFromSessionId, onOpened } = args;
   const client = useHostClientForHostId(hostId);
-  // Press order. `start` pushes, the capture below shifts; TanStack runs each
-  // mutation's `onMutate` in the order the `mutate()`s were called.
+  // Queue page IDs in press order. Each onMutate capture takes the next
+  // ID so a late result opens the terminal on the originating page.
   const queuedLandingPageIdsRef = useRef<string[]>([]);
 
   const onSuccess = useCallback(
@@ -98,13 +99,14 @@ export function useLandingProviderStartTerminalLogin(args: {
         landingPageId,
         hostId: requestHostId,
         providerId,
+        ...(args.profileId === undefined ? {} : { profileId: args.profileId }),
         sessionId: result.sessionId,
         replacedSessionId: result.replacedSessionId,
         launchedFromSessionId,
         dismissed,
       });
     },
-    [launchedFromSessionId, onOpened, providerId],
+    [launchedFromSessionId, onOpened, providerId, args.profileId],
   );
 
   const startTerminalLogin = useProvidersStartTerminalLoginForClient(
@@ -121,6 +123,7 @@ export function useLandingProviderStartTerminalLogin(args: {
       queuedLandingPageIdsRef.current.push(landingPageId);
       startTerminalLogin.mutate({
         providerId,
+        profileId: args.profileId ?? null,
         scope: { kind: "independent" },
         // An initial size only; the panel tile resizes on mount. Same fixed
         // geometry the epic hook sends, for the same reason.
@@ -128,7 +131,7 @@ export function useLandingProviderStartTerminalLogin(args: {
         rows: 24,
       });
     },
-    [providerId, startTerminalLogin],
+    [providerId, args.profileId, startTerminalLogin],
   );
 
   return { ...startTerminalLogin, start };

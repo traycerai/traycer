@@ -3,8 +3,12 @@ import { Factory } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-/** The words "Start a factory" puts in the box, for the person to finish. */
-const START_A_FACTORY_TEXT = "/factory-onboarding lets build a factory for";
+/**
+ * What "Start a factory" puts in the box: the skill that sets one up, and a
+ * request the person can send as it is or add to.
+ */
+const START_A_FACTORY_TEXT =
+  "/traycer-factory-setup Look at my work and tell me what you could take over.";
 
 /**
  * Ideas above a new task's message box, offered while the box is empty and

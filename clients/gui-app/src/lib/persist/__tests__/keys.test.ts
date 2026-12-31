@@ -32,11 +32,7 @@ import {
   worktreeListingCacheKey,
 } from "@/lib/persist/keys";
 
-// CRITICAL: every literal below is HAND-TRANSCRIBED from the current store
-// source (its `name:` / `*PersistKey` builder), NOT derived from the builders
-// or a sibling constant. A wrong leaf must fail HERE, before any store adopts
-// the builder. Do not "simplify" these to `persistKey(STORE_KEYS.x)` — that
-// would make the test circular and unable to catch a divergence.
+// Keep literals independent of builders and constants to catch key drift.
 
 describe("persist key builders — output-preserving against current source", () => {
   it("emits the current localStorage key for each static store", () => {
@@ -153,6 +149,10 @@ describe("persist key builders — output-preserving against current source", ()
     // Source: src/stores/onboarding/terminal-account-mention-store.ts
     expect(persistKey("terminal-account-mention")).toBe(
       "traycer-gui-app:terminal-account-mention",
+    );
+    // Source: src/stores/comments/attached-comment-revision-store.ts
+    expect(persistKey("attached-comment-revisions")).toBe(
+      "traycer-gui-app:attached-comment-revisions",
     );
   });
 

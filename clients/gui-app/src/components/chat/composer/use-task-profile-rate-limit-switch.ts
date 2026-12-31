@@ -17,12 +17,9 @@ interface AffectedTaskChat {
 
 export interface TaskProfileRateLimitSwitch {
   /**
-   * How many chats in this task (epic) a task-wide switch would move off the
-   * limited profile - every registry-backed chat on this tab's host whose
-   * persisted settings pin the same harness + profile, always counting this
-   * chat itself. `1`
-   * (just this chat) whenever the epic store is unavailable, so the banner
-   * simply hides the task-wide affordance on surfaces without an epic.
+   * Counts this chat even if archived, plus unarchived chats on this host
+   * that match its task, harness, profile and model. Without a task store,
+   * only this chat counts.
    */
   readonly affectedChatCount: number;
   /**
@@ -72,13 +69,9 @@ export function taskChatInheritsProfileSwitch(
 }
 
 /**
- * Task-wide counterpart of the composer's rate-limit switch prompt: finds the
- * registry-backed sibling chats of this task that are pinned to the SAME
- * limited profile so the banner can offer "switch all N chats in this task",
- * not just the current session. The record projection establishes which new
- * chats belong to this tab's host; authoritative run settings are then read
- * from that host. Legacy doc-only chats and chats on other hosts are outside
- * this operation by design.
+ * Finds unarchived registry chats on this tab's host that can switch with
+ * the current chat. Switching an archived chat makes the host load it back
+ * from the cloud.
  */
 export function useTaskProfileRateLimitSwitch(input: {
   readonly enabled: boolean;
@@ -119,7 +112,7 @@ export function useTaskProfileRateLimitSwitch(input: {
     return chatRecords.allIds
       .filter((candidateChatId) => {
         const chat = chatRecords.byId[candidateChatId];
-        return chat.hostId === tabHostId;
+        return chat.hostId === tabHostId && chat.archivedAt === null;
       })
       .toSorted((left, right) => left.localeCompare(right));
   }, [chatRecords, enabled, epicId, tabHostId]);
@@ -183,28 +176,17 @@ export function useTaskProfileRateLimitSwitch(input: {
       if (epicId === null) return;
       for (const chat of affected) {
         if (chat.chatId === chatId) continue;
-        // Narrow profile-only update: the host patches its own authoritative
-        // persisted tuple (and, for a warm session, moves queued prompts and
-        // a not-yet-spawned parked turn with it). Deliberately NOT a
-        // client-side `{ ...chat.settings, profileId }` rebuild - the store
-        // projection can lag the sibling's real settings, and re-persisting
-        // a stale full tuple just to move the profile is exactly the
-        // subset-field misuse `epic.updateChatRunSettings` v1.1 forbids.
+        // Persist only the profile. The host patches authoritative settings and
+        // moves queued prompts and unstarted parked work in warm sessions.
+        // Sending the full projected tuple could overwrite newer settings.
         updateChatProfileMutate({
           epicId,
           chatId: chat.chatId,
           profileId: nextProfileId,
         });
-        // Warm sessions re-seed their composer toolbar from
-        // `currentComposerSettings`, so an open sibling tile reflects the
-        // switch immediately instead of stomping it on its next send. This is
-        // local display state, not a wire persist.
-        //
-        // Peeked on THIS TAB'S host, which is also the host the registry
-        // candidates were filtered by: the sibling being
-        // re-seeded is by construction a chat of this tab's host, and a
-        // same-id chat on another host is a different agent whose composer
-        // must not be touched by this switch.
+        // Update local toolbar state so a warm sibling keeps the switch on its
+        // next send. Scope by tab host because identical chat ids elsewhere can
+        // belong to other agents.
         const warmSession = getChatSessionRegistry().peek(
           epicId,
           chat.chatId,

@@ -30,12 +30,8 @@ import { resolveCliVersion } from "../cli-version";
 // owned by the package manager so `traycer cli upgrade` routes to the
 // right upgrade environment.
 //
-// User-facing rename of "manual" went into `cli re-anchor`. This
-// command rejects `--source manual` to prevent the upgrade-lockout
-// footgun documented on the user-facing wrapper: passing
-// `--source homebrew` (or any PM source) on a manually-installed binary
-// permanently disables `cli upgrade` since it routes through the wrong
-// package manager.
+// Marking a manual install as package-managed would disable self-upgrade
+// and direct the user to a package manager that does not own the binary.
 
 // Allowed sources here are the PM hooks + the special `desktop` slot.
 // `manual` is explicitly excluded - re-anchoring a manual install is the

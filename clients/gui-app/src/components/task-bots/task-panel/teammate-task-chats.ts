@@ -3,7 +3,15 @@ import type {
   CloudChatSummaryV14,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
-import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
+import {
+  inBotsOrderingByStart,
+  type BotsOrdering,
+} from "@/lib/bots-in-tasks/bots-ordering";
+import {
+  cloudChatLastActiveAt,
+  cloudChatRowKey,
+} from "@/lib/chats/unified-chat-list";
+import { displayTitle } from "@/lib/display-title";
 import { cloudChatRoles } from "./cloud-chat-roles";
 import {
   threadDisplayRows,
@@ -37,9 +45,8 @@ export function chatOnHostKey(hostId: string, chatId: string): string {
 
 /**
  * Whether the viewer's own list shows the chat. A team's computer that serves
- * the task records every member's chats, which the cloud list still gives to
- * the member who started each. A team's chat the viewer started is in that
- * list only once it is recorded, which can be long after the cloud has it.
+ * the task records every member's chats. A team's chat is in that list only
+ * once it is recorded, which can be long after the cloud has it.
  */
 function inOwnList(
   chat: CloudChatSummaryV14,
@@ -230,10 +237,13 @@ export function cloudThreadOriginOf(chat: CloudChatSummaryV13): string | null {
  * the order the Bots list draws them (`threadDisplayRows`): each under the
  * thread it was started from (`cloudThreadOriginOf`) while that one is among
  * `threads` too, else under the bot. `threads` are one owner's, so a source
- * is only ever found among that owner's threads of the same bot.
+ * is only ever found among that owner's threads of the same bot. A sort
+ * (`ordering`) orders each run of siblings by the title and time its row
+ * shows.
  */
 export function teammateThreadRows(
   threads: ReadonlyArray<CloudChatSummaryV14>,
+  ordering: BotsOrdering,
 ): ReadonlyArray<ThreadDisplayRow<CloudChatSummaryV14>> {
   return threadDisplayRows(
     threads.map((row) => ({
@@ -246,5 +256,18 @@ export function teammateThreadRows(
       },
       row,
     })),
+    ordering === null
+      ? null
+      : (siblings) =>
+          inBotsOrderingByStart(
+            siblings,
+            ({ row }) => ({
+              id: row.identity.chatId,
+              title: displayTitle(row.title ?? "", "thread"),
+              createdAt: row.createdAt,
+              updatedAt: cloudChatLastActiveAt(row),
+            }),
+            ordering,
+          ),
   ).map(({ thread, ...line }) => ({ ...line, thread: thread.row }));
 }

@@ -109,10 +109,6 @@ function okWithHosts(): Response {
   });
 }
 
-function requestUrl(input: unknown): string {
-  return typeof input === "string" ? input : String(input);
-}
-
 const trackedServices: AuthService[] = [];
 
 function makeService(): { service: AuthService; host: MockRunnerHost } {
@@ -165,7 +161,7 @@ describe("AuthService.fetchRegisteredHosts — in-flight coalescing", () => {
     };
     restoreFetch();
     restoreFetch = installFetch((input) => {
-      const url = requestUrl(input);
+      const url = String(input);
       if (url === HOSTS_URL) {
         hostsCalls += 1;
         return new Promise<Response>((resolve) => {
@@ -177,7 +173,11 @@ describe("AuthService.fetchRegisteredHosts — in-flight coalescing", () => {
     });
 
     const callA = service.fetchRegisteredHosts(service.currentAuthEra());
-    const callB = service.fetchRegisteredHosts(service.currentAuthEra());
+    const joined = vi.fn();
+    const callB = service.fetchRegisteredHosts(service.currentAuthEra(), {
+      joined,
+    });
+    expect(joined).toHaveBeenCalledOnce();
 
     expect(hostsCalls).toBe(1);
     pending.resolve?.(okWithHosts());
@@ -195,7 +195,7 @@ describe("AuthService.fetchRegisteredHosts — in-flight coalescing", () => {
     let hostsCalls = 0;
     restoreFetch();
     restoreFetch = installFetch((input) => {
-      const url = requestUrl(input);
+      const url = String(input);
       if (url === HOSTS_URL) {
         hostsCalls += 1;
         return Promise.resolve(okWithHosts());
@@ -219,7 +219,7 @@ describe("AuthService.fetchRegisteredHosts — in-flight coalescing", () => {
     let hostsCalls = 0;
     restoreFetch();
     restoreFetch = installFetch((input) => {
-      const url = requestUrl(input);
+      const url = String(input);
       if (url === HOSTS_URL) {
         hostsCalls += 1;
         if (hostsCalls === 1) {
@@ -255,7 +255,7 @@ describe("AuthService.fetchRegisteredHosts — in-flight coalescing", () => {
     };
     restoreFetch();
     restoreFetch = installFetch((input) => {
-      const url = requestUrl(input);
+      const url = String(input);
       if (url === HOSTS_URL) {
         hostsCalls += 1;
         return new Promise<Response>((resolve) => {
@@ -284,12 +284,8 @@ describe("AuthService.fetchRegisteredHosts — in-flight coalescing", () => {
  * The boundary the same-bearer tests above cannot see: coalescing across an
  * AUTH IDENTITY change.
  *
- * The memo used to be a single unkeyed promise, and one `AuthService` outlives
- * an account switch. So signing out of A and into B while A's request was in
- * flight served B the answer to A's question — another account's host names,
- * ids and public keys rendered as B's own, until some later refresh happened
- * to correct it. Every test in the suite above passed throughout, because they
- * all ask about one identity.
+ * AuthService outlives account switches. An unkeyed in-flight request
+ * could expose A's host names, IDs and public keys to B.
  */
 describe("AuthService.fetchRegisteredHosts — identity boundary", () => {
   let restoreFetch: () => void = () => undefined;
@@ -348,7 +344,7 @@ describe("AuthService.fetchRegisteredHosts — identity boundary", () => {
     };
     restoreFetch();
     restoreFetch = installFetch((input, init) => {
-      const url = requestUrl(input);
+      const url = String(input);
       if (url === HOSTS_URL) {
         const authorization = init?.headers?.["Authorization"] ?? "";
         bearersSeen.push(authorization);
@@ -385,10 +381,7 @@ describe("AuthService.fetchRegisteredHosts — identity boundary", () => {
       service.currentAuthEra(),
     );
 
-    // B got its OWN request, under its own bearer...
     expect(bearersSeen).toEqual(["Bearer token-a", "Bearer token-b"]);
-    // ...and its own hosts. This is the assertion the bug failed: B saw
-    // `host-of-a`.
     expect(resultB?.hosts.map((entry) => entry.hostId)).toEqual(["host-of-b"]);
 
     // A's request settling afterwards is dropped whole at acceptance: it is
@@ -396,8 +389,6 @@ describe("AuthService.fetchRegisteredHosts — identity boundary", () => {
     pendingA.resolve?.(hostsResponseFor("host-of-a"));
     await expect(callA).rejects.toBeInstanceOf(SupersededAuthEraError);
 
-    // And the slot A's `finally` sees is B's, not its own — a third caller
-    // still gets a real read rather than a cleared-then-stale memo.
     await service.fetchRegisteredHosts(service.currentAuthEra());
     expect(bearersSeen).toEqual([
       "Bearer token-a",
@@ -450,7 +441,7 @@ describe("AuthService.fetchRegisteredHosts — host-key admission", () => {
     await service.start();
     restoreFetch();
     restoreFetch = installFetch((input) => {
-      const url = requestUrl(input);
+      const url = String(input);
       if (url === HOSTS_URL) {
         const next = answers.shift();
         return Promise.resolve(hostsAnswer(next === undefined ? null : next));

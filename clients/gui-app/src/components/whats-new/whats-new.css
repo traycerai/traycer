@@ -108,6 +108,8 @@
 }
 
 .whats-new-content {
+  --copy-left: clamp(20px, 4.4cqi, 68px);
+  --copy-width: min(388px, 33.5cqi);
   position: absolute;
   top: var(--safe-area-inset-top);
   right: var(--safe-area-inset-right);
@@ -127,10 +129,10 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: clamp(20px, 4.4cqi, 68px);
+  left: var(--copy-left);
   display: flex;
   flex-direction: column;
-  width: min(388px, 33.5cqi);
+  width: var(--copy-width);
   height: fit-content;
   max-height: calc(100% - 32px);
   margin-block: auto;
@@ -713,9 +715,9 @@
       background: linear-gradient(90deg, #060e10 35.5%, #060e1000 41.5%);
     }
 
-    .whats-new-copy {
-      left: clamp(160px, 14.2cqi, 236px);
-      width: min(380px, 25.5cqi);
+    .whats-new-content {
+      --copy-left: clamp(160px, 14.2cqi, 236px);
+      --copy-width: min(380px, 25.5cqi);
     }
 
     .whats-new-copy h1 {
@@ -796,6 +798,8 @@
 
 .whats-new-leave {
   position: absolute;
+  /* Over the lamp's press area, which reaches it on a small phone. */
+  z-index: 1;
   top: 14px;
   right: 16px;
   padding: 8px 14px;
@@ -821,11 +825,17 @@
 /* --------------------------------------------------- a floor's big picture */
 
 .whats-new-window {
-  --lamp-x: 50%;
+  /* Read inside this container, so 100cqi is the picture's width. */
+  --lamp-x: 50cqi;
+  --switch-width: clamp(34px, 6.6cqi, 60px);
+  /* On the wall between the words and the picture. */
+  --switch-x: calc(4px - var(--switch-width));
+  --switch-y: 40cqb;
   position: absolute;
-  right: 4%;
+  right: 1.5%;
   bottom: 41cqb;
-  left: 41%;
+  /* The safe area narrows this but not the words: the switch keeps its room. */
+  left: max(44.5%, var(--copy-left) + var(--copy-width) + 36px);
   height: min(66cqi * 0.62, 59cqb - 72px);
   container-type: size;
   animation: whats-new-dock 0.4s 0.95s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
@@ -1016,8 +1026,67 @@
   background: none;
 }
 
-/* The lamp's switch hangs beside it, clear of the picture. */
+/* The light's switch on the wall. */
 .whats-new-switch {
+  --plate: #5d6a7a;
+  --plate-light: #75849a;
+  --plate-dark: #454f60;
+  --plate-shadow: #0007;
+  --slot: #1c1622;
+  --lever: #a9b6c4;
+  --lever-y: 4px;
+  --dot: #ffb84d;
+  position: absolute;
+  z-index: 1;
+  top: var(--switch-y);
+  left: var(--switch-x);
+  width: var(--switch-width);
+}
+
+.whats-new-switch[aria-checked="true"] {
+  --plate: #f6e3bd;
+  --plate-light: #fff6df;
+  --plate-dark: #cfae7d;
+  --lever: var(--tour-lamp);
+  --lever-y: 0px;
+  --dot: #cfae7d;
+  filter: drop-shadow(0 0 10px #ffcf6b66);
+}
+
+@media (hover: hover) {
+  .whats-new-switch:hover {
+    filter: brightness(1.15) drop-shadow(0 0 10px #ffcf6b8c);
+  }
+}
+
+/* A finger's room around it. */
+.whats-new-switch::before {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
+/* Pressing the lamp works its switch. */
+.whats-new-switch::after {
+  content: "";
+  position: absolute;
+  top: calc(-25px - var(--switch-y));
+  left: calc(var(--lamp-x) - var(--switch-x) - 48px);
+  width: 96px;
+  height: 52px;
+}
+
+.whats-new-switch svg {
+  display: block;
+  width: 100%;
+}
+
+.whats-new-switch-lever {
+  transform: translateY(var(--lever-y));
+  transition: transform 0.12s steps(2);
+}
+
+.whats-new-replay {
   position: absolute;
   z-index: 1;
   top: -17px;
@@ -1034,37 +1103,8 @@
   font-weight: 600;
 }
 
-/* Pressing the lamp works its switch. */
-.whats-new-switch:not(.whats-new-replay)::after {
-  content: "";
-  position: absolute;
-  top: -8px;
-  left: 100%;
-  width: 96px;
-  height: 52px;
-}
-
-.whats-new-switch:hover {
+.whats-new-replay:hover {
   border-color: var(--tour-ink);
-}
-
-.whats-new-switch i {
-  width: 28px;
-  height: 14px;
-  background: linear-gradient(#9db2b6, #9db2b6) 2px 50% / 10px 10px no-repeat
-    #24363b;
-  transition: background-position 0.25s;
-}
-
-.whats-new-switch[aria-checked="true"] i {
-  background-color: #5a4415;
-  background-image: linear-gradient(var(--tour-lamp), var(--tour-lamp));
-  background-position-x: 16px;
-}
-
-.whats-new-switch[aria-checked="false"] span:first-child,
-.whats-new-switch[aria-checked="true"] span:last-child {
-  color: var(--tour-ink);
 }
 
 /* A floor seen before is as its picture left it. */
@@ -2740,7 +2780,10 @@
 
   .whats-new-window {
     /* The lamp hangs between its switch and the way out. */
-    --lamp-x: 57%;
+    --lamp-x: 57cqi;
+    --switch-width: 36px;
+    --switch-x: calc(var(--lamp-x) - 72px);
+    --switch-y: -48px;
     top: 58px;
     right: 12px;
     bottom: auto;
@@ -2972,13 +3015,14 @@
   }
 
   .whats-new-window {
+    top: 58px;
     bottom: 23.5cqb;
-    height: calc(76.5cqb - 58px);
+    height: auto;
   }
 
   .whats-new-window:is([data-floor="1"], [data-floor="4"]) {
-    bottom: 6cqb;
-    height: calc(94cqb - 58px);
+    bottom: max(8px, 6cqb - var(--safe-area-inset-bottom));
+    height: auto;
   }
 
   /* The way on takes most of the row beside the setup. */
@@ -3106,7 +3150,7 @@
   }
 }
 
-@container (max-height: 300px) {
+@container (max-height: 320px) {
   .whats-new-homes {
     padding: 0.4em 0.6em;
   }

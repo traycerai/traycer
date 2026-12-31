@@ -8,6 +8,7 @@ import {
   resolvedHostLabel,
 } from "@/hooks/agent/use-host-reachability";
 import {
+  tileDeadMessage,
   tileHostLoadMessage,
   tileLoadNoun,
   type TileLoadSubject,
@@ -23,22 +24,9 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
  * The words a tile shows while it is waiting on its host, and the words it
  * shows when that wait ends without content (invariant 6).
  *
- * This is the surface that retires the BARE SKELETON. Terminal and
- * shell-output tiles rendered an animated placeholder with no text at all for
- * `checking` and `host-starting` - a person watching one could not
- * tell a host booting from a host that would never answer, and neither state
- * ever ended. Chats had words for one of the two states and nothing for the
- * other. Every tile now says which host it is waiting on and stops waiting.
- *
- * It does NOT replace `dead-tile-banner.tsx`'s taxonomy, which is
- * audit-confirmed correct and stays: that one is keyed on DIRECTORY
- * membership (`useHostReachability`) and answers "can this tab's host be
- * reached at all". This one is keyed on the LEASE and answers "did this
- * tile's content arrive". A tile whose host is absent from the directory
- * renders the banner and never reaches here; the `dead` arm below fires in
- * the narrower window where the authority has published a verdict the
- * directory has not caught up with yet - which is precisely the state F13
- * says to render instead of a disabled-query spinner.
+ * Name the host and bound the wait. The caller supplies pending state.
+ * A dead lease can trigger this view before the directory reports the
+ * host unreachable to the dead-tile banner.
  */
 
 export interface TileHostLoadStateProps {
@@ -111,7 +99,10 @@ export function TileHostLoadState(props: TileHostLoadStateProps): ReactNode {
           <ReportIssueAction
             context={createReportIssueContext({
               title: `This ${noun} could not be loaded`,
-              message: `The ${noun}'s host did not answer within the load budget.`,
+              message:
+                props.load.kind === "dead"
+                  ? tileDeadMessage(props.load.dead, noun, null)
+                  : `The ${noun}'s host did not answer within the load budget.`,
               code: null,
               source: "Host",
             })}

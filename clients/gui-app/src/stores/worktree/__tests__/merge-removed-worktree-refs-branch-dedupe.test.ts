@@ -1,14 +1,5 @@
-/**
- * `mergeRemovedWorktreeRefs` folds newly observed sweep evidence into
- * evidence already held. The branch list must be DEDUPED by repo-qualified
- * identity, not concatenated: a caller that folds the same observation
- * repeatedly (the consumer-observing subscription does, once per staging
- * mutation, for as long as a hash-only send stays live) would otherwise grow
- * an unbounded list of identical records - 101 copies after 101 unchanged
- * observations - when every reader of the list only ever asks "was this
- * branch removed", an identity question plain concatenation answers no
- * better with 101 entries than with one.
- */
+// While a hash-only send is live, each staging change can surface the same
+// removed branch. Deduplicate by repo and branch to bound the evidence.
 import { describe, expect, it } from "vitest";
 
 import { mergeRemovedWorktreeRefs } from "@/stores/worktree/worktree-intent-staging-store";
