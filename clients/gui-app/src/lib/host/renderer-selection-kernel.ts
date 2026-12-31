@@ -2,6 +2,7 @@ import type { SelectionAuthorityClient } from "@traycer-clients/shared/host-sele
 import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
 import { selectionAuthorityLog } from "@/lib/host/authority-log";
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { appLogger } from "@/lib/logger";
 
 /**
@@ -94,4 +95,22 @@ export function acquireRendererSelectionKernel(
     });
   });
   return kernel;
+}
+
+/** Read the installed kernel without starting or attaching a client. */
+export function readChatLease(hostId: string) {
+  const kernel = owned?.kernel;
+  const revision = kernel?.appliedLeasesRevision;
+  return {
+    storeLease:
+      useSelectionAuthorityStore
+        .getState()
+        .leases.find((row) => row.hostId === hostId)?.status ?? "missing",
+    kernelRevision:
+      revision !== undefined && revision >= 0 ? revision : "unknown",
+    kernelLease: kernel
+      ? (kernel.snapshot().leases.find((row) => row.hostId === hostId)
+          ?.status ?? "missing")
+      : "unknown",
+  };
 }

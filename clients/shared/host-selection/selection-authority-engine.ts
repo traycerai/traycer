@@ -623,6 +623,7 @@ type QueuedAuthorityEvent =
     }
   | {
       readonly kind: "leases";
+      readonly local: HostLeaseSnapshot | undefined;
       readonly event: SelectionRevisioned<readonly HostLeaseSnapshot[]>;
     }
   | { readonly kind: "reattach"; readonly event: SelectionReattachRequired };
@@ -1482,6 +1483,71 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     );
   }
 
+  private matchesLiveSession(
+    session: LiveSessionRecord,
+    hostId: string,
+    requireAuthenticated: boolean,
+    stopped: ReadonlySet<string> | undefined,
+  ): boolean {
+    return (
+      session.hostId === hostId &&
+      (!requireAuthenticated || session.hostInstanceId !== undefined) &&
+      (typeof session.hostInstanceId !== "string" ||
+        !stopped?.has(session.hostInstanceId))
+    );
+  }
+
+  // Delivery can trail derivation during re-entrant commits. Publish just
+  // the local projection with its own batch, without changing the IPC event.
+  private publishedLocal: HostLeaseSnapshot | undefined;
+  private deliveredLeases:
+    SelectionRevisioned<readonly HostLeaseSnapshot[]> | undefined;
+
+  get emittedLocalLease() {
+    return this.publishedLocal;
+  }
+
+  // A locality change can leave the delivered vector equal. Keep the
+  // projection from that same derivation without another fleet walk.
+  private derivedLocal: HostLeaseSnapshot | undefined;
+
+  // The lease belongs to the delivered event. Session counts are live at
+  // capture and cannot describe it if a reentrant commit staged a successor.
+  visitLocalSessions(
+    source: "lease" | "clear",
+    visit: (id: string, transport: SelectionTransportKind) => void,
+  ) {
+    const delivered = this.deliveredLeases;
+    const current = delivered?.change === this.leases;
+    const hostId = this.fleet.localHostId;
+    const row =
+      source === "clear" && current ? this.derivedLocal : this.publishedLocal;
+    const matches = row !== undefined && row.hostId === hostId;
+    const result = {
+      row: source === "lease" || matches ? row : undefined,
+      revision: delivered?.revision,
+      counted: current && matches,
+    };
+    if (!result.counted || hostId === null) return result;
+    const evidence = this.evidence.get(hostId);
+    for (const { attachment } of this.reporters.values()) {
+      if (!attachment) continue;
+      for (const [id, session] of attachment.sessions) {
+        if (
+          !this.matchesLiveSession(
+            session,
+            hostId,
+            evidence?.awaitingAuthenticatedSession === true,
+            evidence?.stoppedHostInstanceIds,
+          )
+        )
+          continue;
+        visit(id, session.transportKind);
+      }
+    }
+    return result;
+  }
+
   private hasMatchingLiveSession(
     hostId: string,
     requireAuthenticated: boolean,
@@ -1492,10 +1558,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       if (attachment === null) continue;
       for (const session of attachment.sessions.values()) {
         if (
-          session.hostId === hostId &&
-          (!requireAuthenticated || session.hostInstanceId !== undefined) &&
-          (typeof session.hostInstanceId !== "string" ||
-            !stopped?.has(session.hostInstanceId))
+          this.matchesLiveSession(
+            session,
+            hostId,
+            requireAuthenticated,
+            stopped,
+          )
         ) {
           return true;
         }
@@ -3293,10 +3361,18 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         };
   }
 
-  private deriveLeases(now: number): readonly HostLeaseSnapshot[] {
-    return this.fleet.hosts.map((entry) =>
-      this.deriveLease(entry.hostId, entry.kind === "local", now),
-    );
+  private deriveLeases(now: number): {
+    leases: readonly HostLeaseSnapshot[];
+    local: HostLeaseSnapshot | undefined;
+  } {
+    let local: HostLeaseSnapshot | undefined;
+    const leases = this.fleet.hosts.map((entry) => {
+      const isLocal = entry.kind === "local";
+      const lease = this.deriveLease(entry.hostId, isLocal, now);
+      if (isLocal) local = lease;
+      return lease;
+    });
+    return { leases, local };
   }
 
   /**
@@ -4035,7 +4111,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // ensure from raw evidence - would duplicate the arm order that IS the
     // evidence hierarchy.
     const initialLeases = this.deriveLeases(now);
-    const leases = this.requestLocalEnsureIfDown(initialLeases, now)
+    const { leases, local } = this.requestLocalEnsureIfDown(
+      initialLeases.leases,
+      now,
+    )
       ? this.deriveLeases(now)
       : initialLeases;
     this.trackUsability(leases, now);
@@ -4102,10 +4181,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         },
       });
     }
+    this.derivedLocal = local;
     if (!leasesEqual(leases, this.leases)) {
       this.leases = leases;
       this.eventQueue.push({
         kind: "leases",
+        local,
         event: { revision: this.nextRevision(), change: leases },
       });
     }
@@ -4148,6 +4229,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (queued.kind === "leases") {
+      this.publishedLocal = queued.local;
+      this.deliveredLeases = queued.event;
       for (const listener of Array.from(this.leaseListeners)) {
         this.deliver(() => listener(queued.event), "leasesChanged");
       }

@@ -198,7 +198,10 @@ export class ChatSessionRegistry {
         // prompt in a store nothing can reacquire, which is the same loss by a
         // quieter route. The idle path is held off in `hasActiveWork` instead,
         // where the deferral is bounded by `MAX_ACTIVE_CHAT_IDLE_DEFER_MS`.
-        onBeforeDispose: () => "dispose",
+        onBeforeDispose: (handle, cause) => {
+          if (handle.primarySend) handle.primarySend.disposal = cause;
+          return "dispose";
+        },
         dispose: (handle) => {
           handle.dispose();
         },
@@ -237,6 +240,13 @@ export class ChatSessionRegistry {
     const entry = this.sessions.peekEntry(key);
     if (entry === null || entry.scopeKey !== scopeKey) return null;
     return this.sessions.get(key);
+  }
+
+  peekOwner(epicId: string, chatId: string, hostId: string) {
+    const entry = this.sessions.peekEntry(
+      chatSessionKey(epicId, chatId, hostId),
+    );
+    return entry?.session.servingHostId === hostId ? entry : null;
   }
 
   peek(
