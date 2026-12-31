@@ -734,6 +734,29 @@ it.each(["hidden release", "sibling edit"])(
   },
 );
 
+it("reads an edit to a delivered page once while hidden and retries on return", async () => {
+  const view = render(tab(true));
+  await flush();
+  expect(screen.getByTitle("Report")).toBeTruthy();
+  view.rerender(tab(false));
+  request.mockResolvedValueOnce({ kind: "unavailable", reason: "failed" });
+  const edited = (selected: boolean) => (
+    <TabBodySelectedContext value={selected}>
+      <Report sha256="edited" published />
+    </TabBodySelectedContext>
+  );
+  view.rerender(edited(false));
+  await flush();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[1][1].sha256).toBe("edited");
+  await advance(5000);
+  expect(request).toHaveBeenCalledTimes(2);
+  view.rerender(edited(true));
+  await flush();
+  expect(request).toHaveBeenCalledTimes(3);
+  expect(screen.getByTitle("Report")).toBeTruthy();
+});
+
 it("forgets the failed version when new bytes arrive during hidden release", async () => {
   request
     .mockResolvedValueOnce({ kind: "unavailable", reason: "failed" })

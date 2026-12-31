@@ -1182,6 +1182,7 @@ function SandboxFrameInstance(props: {
     runnerHost,
     pageNavigation: caller.pageNavigation,
     keptPath: caller.pageNavigation?.path ?? null,
+    replacing: servedFrame !== null,
     stage,
     onFailed: props.onFailed,
   }));
@@ -1304,7 +1305,7 @@ function SandboxFrameInstance(props: {
         attempt.outcome = { failures, settledAt };
         reportOutcome(false);
       }
-      setAttempt({
+      const next = {
         failures,
         settledAt,
         run: () => {
@@ -1319,7 +1320,11 @@ function SandboxFrameInstance(props: {
             () => schedule(failures + 1, Date.now()),
           );
         },
-      });
+      };
+      // Refresh a page already delivered even in a hidden pane. Only its
+      // first read can run there, so a failure waits for the reader to return.
+      if (failures === 0 && inputs.replacing) next.run();
+      else setAttempt(next);
     };
     const stopWatching = watchRegistration(mount.ready, () =>
       reportOutcome(true),
