@@ -18,7 +18,7 @@ function notifyStopHold(): void {
 }
 
 /** Starts this chat's hold, or restarts it from now on a second send. */
-function holdStopAfterSend(chatId: string, remaining:number): void {
+function holdStopAfterSend(chatId: string, remaining: number): void {
   const running = stopHoldTimers.get(chatId);
   if (running !== undefined) window.clearTimeout(running);
   stopHoldTimers.set(
@@ -38,17 +38,29 @@ export function subscribeStopHold(listener: () => void): () => void {
   };
 }
 
-let landingDeadline:number|null=null;
-export function phoneLandingPress(submit:()=>void):void {
-  landingDeadline=Date.now()+STOP_HOLD_AFTER_SEND_MS;
-  try{submit();}finally{landingDeadline=null;}
+let landingDeadline: number | null = null;
+export function phoneLandingPress(submit: () => void): void {
+  landingDeadline = Date.now() + STOP_HOLD_AFTER_SEND_MS;
+  try {
+    submit();
+  } finally {
+    landingDeadline = null;
+  }
 }
 // Account selection may defer the same manual press beyond the callback.
-export function currentLandingDeadline():number|null{return landingDeadline;}
-export function holdReservedChat(chatId:string,deadline:number|null):void{
-  if(deadline===null)return;
-  const remaining=deadline-Date.now();
-  if(remaining>0 && !stopHoldTimers.has(chatId))holdStopAfterSend(chatId,remaining);
+export function currentLandingDeadline(): number | null {
+  return landingDeadline;
 }
-export const stopHeld=(chatId:string):boolean=>stopHoldTimers.has(chatId);
-export function holdChatStop(chatId:string):void{holdStopAfterSend(chatId,STOP_HOLD_AFTER_SEND_MS);}
+export function holdReservedChat(
+  chatId: string,
+  deadline: number | null,
+): void {
+  if (deadline === null) return;
+  const remaining = deadline - Date.now();
+  if (remaining > 0 && !stopHoldTimers.has(chatId))
+    holdStopAfterSend(chatId, remaining);
+}
+export const stopHeld = (chatId: string): boolean => stopHoldTimers.has(chatId);
+export function holdChatStop(chatId: string): void {
+  holdStopAfterSend(chatId, STOP_HOLD_AFTER_SEND_MS);
+}

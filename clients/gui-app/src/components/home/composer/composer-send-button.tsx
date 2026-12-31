@@ -1,4 +1,9 @@
-import {stopHeld,subscribeStopHold,phoneLandingPress,holdChatStop} from "@/lib/composer/phone-stop-hold";
+import {
+  stopHeld,
+  subscribeStopHold,
+  phoneLandingPress,
+  holdChatStop,
+} from "@/lib/composer/phone-stop-hold";
 import { ArrowUp, Square } from "lucide-react";
 import {
   memo,
@@ -97,7 +102,7 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
 
   const cancelWait = use(CancelAccountWaitContext);
   const submit = () => {
-    if(phone && chatId==="landing")return phoneLandingPress(onSubmit);
+    if (phone && chatId === "landing") return phoneLandingPress(onSubmit);
     onSubmit();
     if (phone) holdChatStop(chatId);
   };
@@ -131,7 +136,6 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
   if (!touchSlop && !(phone && opening === "draft")) return button;
   return <span className={TOUCH_SLOP_CLEARANCE_CLASS_NAME}>{button}</span>;
 }
-
 
 export const ComposerSendButton = memo(ComposerSendButtonImpl);
 

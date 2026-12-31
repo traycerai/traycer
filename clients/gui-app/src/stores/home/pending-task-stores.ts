@@ -3,7 +3,8 @@ import { afterPhoneDraftSave } from "@/lib/persist/phone-draft-commits";
 import { withFollowUpNotice } from "@/lib/persist/phone-draft-journal";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
-  openingStopFor,retireNewTaskOpening,
+  openingStopFor,
+  retireNewTaskOpening,
   selectInitialChatHandoff,
   taskFollowUpBlocks,
   useInitialChatHandoffStore,
@@ -135,8 +136,15 @@ export const pendingTaskStores: TaskReservationStores = {
     return claim.tab;
   },
   takeBack: (task, taskMayExist, held) => {
-    const stop=openingStopFor(useInitialChatHandoffStore.getState(),{...scopeOf(task),chatId:task.ids.chatId});
-    if(!taskMayExist && stop?.target.clientActionId===task.ids.clientActionId)stop.finish(false);
+    const stop = openingStopFor(useInitialChatHandoffStore.getState(), {
+      ...scopeOf(task),
+      chatId: task.ids.chatId,
+    });
+    if (
+      !taskMayExist &&
+      stop?.target.clientActionId === task.ids.clientActionId
+    )
+      stop.finish(false);
     if (taskMayExist) {
       const row = selectInitialChatHandoff(
         useInitialChatHandoffStore.getState(),
@@ -172,8 +180,12 @@ export const pendingTaskStores: TaskReservationStores = {
     return paragraphs;
   },
   moveTask: (task, ids) => {
-    const entry=useInitialChatHandoffStore.getState().openingStops.find(({stop})=>stop.target.clientActionId===task.ids.clientActionId);
-    if(entry && !entry.stop.reserved)entry.stop.finish(false);
+    const entry = useInitialChatHandoffStore
+      .getState()
+      .openingStops.find(
+        ({ stop }) => stop.target.clientActionId === task.ids.clientActionId,
+      );
+    if (entry && !entry.stop.reserved) entry.stop.finish(false);
 
     const queued = queuedFollowUps(task);
     if (queued.length > 0)

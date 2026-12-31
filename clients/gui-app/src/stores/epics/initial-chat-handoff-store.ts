@@ -1,5 +1,9 @@
-import {deferRetryStop} from "../home/pending-task";
-import { OpeningStop, type OpeningStopEntry, type OpeningTarget } from "../chats/opening-stop";
+import { deferRetryStop } from "../home/pending-task";
+import {
+  OpeningStop,
+  type OpeningStopEntry,
+  type OpeningTarget,
+} from "../chats/opening-stop";
 import {
   isEpicCreateIntentChatCommitted,
   type CreateEpicRequestV15,
@@ -221,7 +225,7 @@ interface NewTaskOpening {
 }
 
 interface InitialChatHandoffStore {
- readonly openingStops: readonly OpeningStopEntry[];
+  readonly openingStops: readonly OpeningStopEntry[];
   /** Local to the window that sent the task. Only the delivery record is persisted. */
   readonly newTaskOpenings: ReadonlyMap<string, NewTaskOpening>;
   /**
@@ -605,7 +609,8 @@ const handoffState: StateCreator<
   >(
     (set) => ({
       handoffs: {},
-      openingStops:[],newTaskOpenings: new Map(),
+      openingStops: [],
+      newTaskOpenings: new Map(),
       sentDrafts: new Map(),
       settledFollowUpIds: new Map(),
       pendingConsumeKeys: new Set(),
@@ -958,7 +963,8 @@ const handoffState: StateCreator<
       resetForTests: () => {
         set({
           handoffs: {},
-          openingStops:[],newTaskOpenings: new Map(),
+          openingStops: [],
+          newTaskOpenings: new Map(),
           sentDrafts: new Map(),
           settledFollowUpIds: new Map(),
           pendingConsumeKeys: new Set(),
@@ -1618,10 +1624,15 @@ export function trackChatView(
 
 /** Delivery survives a sign-in change, but the outgoing renderer presentation ends. */
 export function clearNewTaskOpenings(): void {
-  const { newTaskOpenings, sentDrafts,openingStops } = useInitialChatHandoffStore.getState();
-  for(const {stop} of openingStops) stop.finish(false);
- if (newTaskOpenings.size > 0 || sentDrafts.size > 0)
-    setHandoffMemory({ openingStops:[],newTaskOpenings: new Map(), sentDrafts: new Map() });
+  const { newTaskOpenings, sentDrafts, openingStops } =
+    useInitialChatHandoffStore.getState();
+  for (const { stop } of openingStops) stop.finish(false);
+  if (newTaskOpenings.size > 0 || sentDrafts.size > 0)
+    setHandoffMemory({
+      openingStops: [],
+      newTaskOpenings: new Map(),
+      sentDrafts: new Map(),
+    });
 }
 
 /** What a draft's Send shows of its first message while it is on its way. */
@@ -2115,57 +2126,154 @@ registerExtraImageRootSource({
     ),
 });
 
-export function openingStopFor(state:InitialChatHandoffStore, chat:InitialChatHandoffScope & {readonly chatId:string|null}):OpeningStop|undefined {
-  return state.openingStops.find(({stop:{target}})=>target.userId===chat.userId && target.epicId===chat.epicId && target.hostId===chat.hostId && target.chatId===chat.chatId)?.stop;
+export function openingStopFor(
+  state: InitialChatHandoffStore,
+  chat: InitialChatHandoffScope & { readonly chatId: string | null },
+): OpeningStop | undefined {
+  return state.openingStops.find(
+    ({ stop: { target } }) =>
+      target.userId === chat.userId &&
+      target.epicId === chat.epicId &&
+      target.hostId === chat.hostId &&
+      target.chatId === chat.chatId,
+  )?.stop;
 }
 
-function matchesSeed(target:OpeningTarget,row:InitialChatHandoff|null):row is InitialChatHandoff{
- return row!==null && row.userId===target.userId && row.hostId===target.hostId && row.epicId===target.epicId && row.chatId===target.chatId && row.messageId===target.messageId && row.clientActionId===target.clientActionId;
+function matchesSeed(
+  target: OpeningTarget,
+  row: InitialChatHandoff | null,
+): row is InitialChatHandoff {
+  return (
+    row !== null &&
+    row.userId === target.userId &&
+    row.hostId === target.hostId &&
+    row.epicId === target.epicId &&
+    row.chatId === target.chatId &&
+    row.messageId === target.messageId &&
+    row.clientActionId === target.clientActionId
+  );
 }
 
-export function stopOpening(target:OpeningTarget):OpeningStop {
- const state=useInitialChatHandoffStore.getState();
- const row=selectInitialChatHandoff(state,target);
- const seed=matchesSeed(target,row)?row:null;
- const previous=openingStopFor(state,target);
- if(previous && previous.target.messageId===target.messageId && previous.target.clientActionId===target.clientActionId) return previous;
- const stop:OpeningStop=new OpeningStop(target,()=>{
-   const latest=selectInitialChatHandoff(useInitialChatHandoffStore.getState(),target);
-   return !matchesSeed(target,latest) || (latest.opening!==undefined && latest.unsent!==true) || latest.status==="waitingChat" || latest.status==="sending" || latest.status==="failed";
- },(retireFallback)=>{
-   setHandoffMemory(current=>{
-    const latest=selectInitialChatHandoff(current,target);
-    return {openingStops:current.openingStops.filter(entry=>entry.stop!==stop),
-      ...(retireFallback && matchesSeed(target,latest) && !latest.opening ? {pendingConsumeKeys:withPendingConsumeKey(current.pendingConsumeKeys,latest)}:{})};
-   });
- });
- stop.reserved=deferRetryStop(target.clientActionId,ids=>{
-   if(stop.finished)return;
-   if(ids?.clientActionId===target.clientActionId){
-      stop.reserved=false;
-      setHandoffMemory(current=>({openingStops:[...current.openingStops]}));
+export function stopOpening(target: OpeningTarget): OpeningStop {
+  const state = useInitialChatHandoffStore.getState();
+  const row = selectInitialChatHandoff(state, target);
+  const seed = matchesSeed(target, row) ? row : null;
+  const previous = openingStopFor(state, target);
+  if (
+    previous &&
+    previous.target.messageId === target.messageId &&
+    previous.target.clientActionId === target.clientActionId
+  )
+    return previous;
+  const stop: OpeningStop = new OpeningStop(
+    target,
+    () => {
+      const latest = selectInitialChatHandoff(
+        useInitialChatHandoffStore.getState(),
+        target,
+      );
+      return (
+        !matchesSeed(target, latest) ||
+        (latest.opening !== undefined && latest.unsent !== true) ||
+        latest.status === "waitingChat" ||
+        latest.status === "sending" ||
+        latest.status === "failed"
+      );
+    },
+    (retireFallback) => {
+      setHandoffMemory((current) => {
+        const latest = selectInitialChatHandoff(current, target);
+        return {
+          openingStops: current.openingStops.filter(
+            (entry) => entry.stop !== stop,
+          ),
+          ...(retireFallback && matchesSeed(target, latest) && !latest.opening
+            ? {
+                pendingConsumeKeys: withPendingConsumeKey(
+                  current.pendingConsumeKeys,
+                  latest,
+                ),
+              }
+            : {}),
+        };
+      });
+    },
+  );
+  stop.reserved = deferRetryStop(target.clientActionId, (ids) => {
+    if (stop.finished) return;
+    if (ids?.clientActionId === target.clientActionId) {
+      stop.reserved = false;
+      setHandoffMemory((current) => ({
+        openingStops: [...current.openingStops],
+      }));
       return;
-   }
-   stop.finish(false);
-   if(ids)stopOpening({...target,...ids});
- });
- setHandoffMemory({openingStops:[...state.openingStops,{stop,intent:seed?.opening?.intent??null,committed:seed?.opening?.committed===true}]});
- return stop;
+    }
+    stop.finish(false);
+    if (ids) stopOpening({ ...target, ...ids });
+  });
+  setHandoffMemory({
+    openingStops: [
+      ...state.openingStops,
+      {
+        stop,
+        intent: seed?.opening?.intent ?? null,
+        committed: seed?.opening?.committed === true,
+      },
+    ],
+  });
+  return stop;
 }
 
-export function noteOpeningAnswer(scope: InitialChatHandoffScope,actionId:string,response:CreateEpicResponseV17):void {
- const {openingStops}=useInitialChatHandoffStore.getState();
- const entry=openingStops.find(({stop:{target}})=>target.clientActionId===actionId && target.epicId===scope.epicId && target.hostId===scope.hostId && target.userId===scope.userId);
- if(!entry || entry.stop.reserved) return;
- const {intent}=response;
- const {target}=entry.stop;
- if(intent && (intent.epicId!==target.epicId || intent.chatId!==target.chatId || intent.messageId!==target.messageId || (entry.intent && (entry.intent.intentId!==intent.intentId || entry.intent.revision>=intent.revision)))) return;
- if(response.refusal || (intent && (intent.step.kind==="task-refused" || intent.step.kind==="abandoned"))){
-   if(!entry.committed)entry.stop.finish(false);
-   return;
- }
- const committed=intent?isEpicCreateIntentChatCommitted(intent.step):response.task?.epic?.light?.id===target.epicId;
- if(!committed && (!intent || entry.committed))return;
- const next={...entry,committed,intent:intent?{intentId:intent.intentId,revision:intent.revision,kind:intent.step.kind}:null};
- setHandoffMemory({openingStops:openingStops.map(item=>item===entry?next:item)});
+export function noteOpeningAnswer(
+  scope: InitialChatHandoffScope,
+  actionId: string,
+  response: CreateEpicResponseV17,
+): void {
+  const { openingStops } = useInitialChatHandoffStore.getState();
+  const entry = openingStops.find(
+    ({ stop: { target } }) =>
+      target.clientActionId === actionId &&
+      target.epicId === scope.epicId &&
+      target.hostId === scope.hostId &&
+      target.userId === scope.userId,
+  );
+  if (!entry || entry.stop.reserved) return;
+  const { intent } = response;
+  const { target } = entry.stop;
+  if (
+    intent &&
+    (intent.epicId !== target.epicId ||
+      intent.chatId !== target.chatId ||
+      intent.messageId !== target.messageId ||
+      (entry.intent &&
+        (entry.intent.intentId !== intent.intentId ||
+          entry.intent.revision >= intent.revision)))
+  )
+    return;
+  if (
+    response.refusal ||
+    (intent &&
+      (intent.step.kind === "task-refused" || intent.step.kind === "abandoned"))
+  ) {
+    if (!entry.committed) entry.stop.finish(false);
+    return;
+  }
+  const committed = intent
+    ? isEpicCreateIntentChatCommitted(intent.step)
+    : response.task?.epic?.light?.id === target.epicId;
+  if (!committed && (!intent || entry.committed)) return;
+  const next = {
+    ...entry,
+    committed,
+    intent: intent
+      ? {
+          intentId: intent.intentId,
+          revision: intent.revision,
+          kind: intent.step.kind,
+        }
+      : null,
+  };
+  setHandoffMemory({
+    openingStops: openingStops.map((item) => (item === entry ? next : item)),
+  });
 }

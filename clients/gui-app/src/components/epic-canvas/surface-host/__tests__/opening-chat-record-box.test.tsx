@@ -25,10 +25,10 @@ import {
 
 installChatTileStartupHandoffHooks();
 
-const phone = vi.hoisted(() => ({active:false}));
-vi.mock("@/hooks/ui/use-mobile-viewport",async (original)=>({
-  ...await original<typeof import("@/hooks/ui/use-mobile-viewport")>(),
-  useIsMobileViewport:()=>phone.active,
+const phone = vi.hoisted(() => ({ active: false }));
+vi.mock("@/hooks/ui/use-mobile-viewport", async (original) => ({
+  ...(await original<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => phone.active,
 }));
 
 // The box's folder controls read the host; they are no part of what is held.
@@ -56,36 +56,57 @@ async function pendingTask(text: string, caret: number) {
   });
   const base = fixture.sendingBeginInput(content);
   // The press saves its record as the Send does, which also opens the task.
-  const start=()=>expect(
-    pending.begin({
-      ...base,
-      saveHandoff: (ids) =>
-        registerInitialChatHandoff({
-          hostId: fixture.SENDING_HOST_ID,
-          userId: fixture.SENDING_USER_ID,
-          epicId: ids.epicId,
-          chatId: ids.chatId,
-          content,
-          settings: base.launch.settings,
-          worktreeIntent: null,
-          placement: null,
-          opensNewTask: true,
-          messageId: ids.messageId,
-          clientActionId: ids.clientActionId,
-          createdAt: 1,
-          unsent: true,
-        }),
-    }),
-  ).toBe(true);
-  if(phone.active){
-    const {ComposerSendButton}=await import("@/components/home/composer/composer-send-button");
-    vi.useFakeTimers({toFake:["Date","setTimeout","clearTimeout"]});
-    onTestFinished(()=>{vi.useRealTimers()});
-    const landing=render(<TooltipProvider><ComposerSendButton canSubmit attachmentPending={false} activeTurnStatus={null} stopDisabled={false} onStopTurn={null} disabledHint={null} onSubmit={start}/></TooltipProvider>);
-    fireEvent.click(screen.getByRole("button",{name:"Send"}));
+  const { currentLandingDeadline } =
+    await import("@/lib/composer/phone-stop-hold");
+  const start = () =>
+    expect(
+      pending.begin({
+        ...base,
+        stopDeadline: currentLandingDeadline(),
+        saveHandoff: (ids) =>
+          registerInitialChatHandoff({
+            hostId: fixture.SENDING_HOST_ID,
+            userId: fixture.SENDING_USER_ID,
+            epicId: ids.epicId,
+            chatId: ids.chatId,
+            content,
+            settings: base.launch.settings,
+            worktreeIntent: null,
+            placement: null,
+            opensNewTask: true,
+            messageId: ids.messageId,
+            clientActionId: ids.clientActionId,
+            createdAt: 1,
+            unsent: true,
+          }),
+      }),
+    ).toBe(true);
+  if (phone.active) {
+    const { ComposerSendButton } =
+      await import("@/components/home/composer/composer-send-button");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const landing = render(
+      <TooltipProvider>
+        <ComposerSendButton
+          canSubmit
+          attachmentPending={false}
+          activeTurnStatus={null}
+          stopDisabled={false}
+          onStopTurn={null}
+          disabledHint={null}
+          onSubmit={start}
+        />
+      </TooltipProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
     landing.unmount();
-    act(()=>{vi.advanceTimersByTime(200)});
-  }else start();
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+  } else start();
   const reservation = (
     await import("@/stores/home/pending-task")
   ).taskReservationsSnapshot();
@@ -100,113 +121,14 @@ async function pendingTask(text: string, caret: number) {
   };
 }
 
-async function showTask(task:{readonly ids:{readonly epicId:string;readonly chatId:string};readonly userId:string;readonly hostId:string}){
-    const { OpeningChatRecordDock } =
-      await import("@/components/epic-canvas/surface-host/opening-chat-record");
-    const { ThemeProvider } = await import("@/providers/theme-provider");
-    render(
-      <QueryClientProvider client={queryClient}>
-        <ThemeProvider>
-          <TooltipProvider delayDuration={0}>
-            <OpeningChatRecordDock
-              opening={{
-                chat: {
-                  userId: task.userId,
-                  hostId: task.hostId,
-                  epicId: task.ids.epicId,
-                  chatId: task.ids.chatId,
-                },
-                tile: {
-                  ...TILE,
-                  epicId: task.ids.epicId,
-                  chatId: task.ids.chatId,
-                },
-              }}
-              environment={null}
-              presented
-              focused
-              composing={false}
-            >
-              {null}
-            </OpeningChatRecordDock>
-          </TooltipProvider>
-        </ThemeProvider>
-      </QueryClientProvider>,
-    );
-
-}
-describe("a new task's opening box", () => {
-  it.each(["desktop","phone"] as const)("shows Stopping before the reserved task has a session on %s", async (screenType) => {
-    phone.active=screenType==="phone";
-    onTestFinished(()=>{phone.active=false;});
-    answers.showToolbar = true;
-    const task = await pendingTask("", 1);
-    await showTask(task);
-    const stop=screen.getByRole("button",{name:"Stop"});
-    if(phone.active){
-      act(()=>{vi.advanceTimersByTime(299)});
-      fireEvent.click(stop);
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(stop.hasAttribute("disabled")).toBe(true);
-      act(()=>{vi.advanceTimersByTime(1)});
-      expect(stop.hasAttribute("disabled")).toBe(false);
-      vi.useRealTimers();
-    }
-    fireEvent.click(stop);
-    if(phone.active){
-      const dialog=await screen.findByRole("dialog");
-      fireEvent.click(within(dialog).getByRole("button",{name:"Stop"}));
-    }
-    expect(screen.getByRole("button", {name:"Stopping"}).hasAttribute("disabled")).toBe(true);
-  });
-  it("starts from the held text and caret, and writes each edit and the caret back to the Send", async () => {
-    const task = await pendingTask("Fix the build", 4);
-    const {pendingTaskSelection,pendingTaskText}=await import("@/stores/home/pending-task");
-    await showTask(task);
-    const editor = await screen.findByRole("textbox");
-    expect(editor.textContent).toContain("Fix the build");
-
-    act(() => {
-      editor.focus();
-    });
-    await userEvent.keyboard("X");
-
-    await waitFor(() =>
-      expect(JSON.stringify(pendingTaskText(task.ids.epicId))).toContain(
-        "FixX the build",
-      ),
-    );
-    expect(pendingTaskSelection(task.ids.epicId)).toEqual({ from: 5, to: 5 });
-  });
-});
-
-it("shows the connecting call on the reserved opening chat before create answers", async () => {
-  answers.showToolbar = true;
-  const task = await pendingTask("Fix the build", 4);
+async function showTask(task: {
+  readonly ids: { readonly epicId: string; readonly chatId: string };
+  readonly userId: string;
+  readonly hostId: string;
+}) {
   const { OpeningChatRecordDock } =
     await import("@/components/epic-canvas/surface-host/opening-chat-record");
   const { ThemeProvider } = await import("@/providers/theme-provider");
-  const { useVoiceSessionStore, DEFAULT_CALLED_BOT } =
-    await import("@/stores/voice/voice-session-store");
-  const end = vi.fn();
-  onTestFinished(() =>
-    useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true),
-  );
-  act(() => {
-    useVoiceSessionStore.setState({
-      availability: "live",
-      driver: {
-        start: vi.fn(),
-        startLanding: vi.fn(),
-        end,
-        setMuted: vi.fn(),
-      },
-    });
-    useVoiceSessionStore
-      .getState()
-      .sessionConnecting(task.ids.draftId, DEFAULT_CALLED_BOT);
-  });
-  expect(useVoiceSessionStore.getState().placedFrom).toBeNull();
   render(
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
@@ -236,6 +158,91 @@ it("shows the connecting call on the reserved opening chat before create answers
       </ThemeProvider>
     </QueryClientProvider>,
   );
+}
+describe("a new task's opening box", () => {
+  it.each(["desktop", "phone"] as const)(
+    "shows Stopping before the reserved task has a session on %s",
+    async (screenType) => {
+      phone.active = screenType === "phone";
+      onTestFinished(() => {
+        phone.active = false;
+      });
+      answers.showToolbar = true;
+      const task = await pendingTask("", 1);
+      await showTask(task);
+      const stop = screen.getByRole("button", { name: "Stop" });
+      if (phone.active) {
+        act(() => {
+          vi.advanceTimersByTime(299);
+        });
+        fireEvent.click(stop);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(stop.hasAttribute("disabled")).toBe(true);
+        act(() => {
+          vi.advanceTimersByTime(1);
+        });
+        expect(stop.hasAttribute("disabled")).toBe(false);
+        vi.useRealTimers();
+      }
+      fireEvent.click(stop);
+      if (phone.active) {
+        const dialog = await screen.findByRole("dialog");
+        fireEvent.click(within(dialog).getByRole("button", { name: "Stop" }));
+      }
+      expect(
+        screen
+          .getByRole("button", { name: "Stopping" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    },
+  );
+  it("starts from the held text and caret, and writes each edit and the caret back to the Send", async () => {
+    const task = await pendingTask("Fix the build", 4);
+    const { pendingTaskSelection, pendingTaskText } =
+      await import("@/stores/home/pending-task");
+    await showTask(task);
+    const editor = await screen.findByRole("textbox");
+    expect(editor.textContent).toContain("Fix the build");
+
+    act(() => {
+      editor.focus();
+    });
+    await userEvent.keyboard("X");
+
+    await waitFor(() =>
+      expect(JSON.stringify(pendingTaskText(task.ids.epicId))).toContain(
+        "FixX the build",
+      ),
+    );
+    expect(pendingTaskSelection(task.ids.epicId)).toEqual({ from: 5, to: 5 });
+  });
+});
+
+it("shows the connecting call on the reserved opening chat before create answers", async () => {
+  answers.showToolbar = true;
+  const task = await pendingTask("Fix the build", 4);
+  const { useVoiceSessionStore, DEFAULT_CALLED_BOT } =
+    await import("@/stores/voice/voice-session-store");
+  const end = vi.fn();
+  onTestFinished(() =>
+    useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true),
+  );
+  act(() => {
+    useVoiceSessionStore.setState({
+      availability: "live",
+      driver: {
+        start: vi.fn(),
+        startLanding: vi.fn(),
+        end,
+        setMuted: vi.fn(),
+      },
+    });
+    useVoiceSessionStore
+      .getState()
+      .sessionConnecting(task.ids.draftId, DEFAULT_CALLED_BOT);
+  });
+  expect(useVoiceSessionStore.getState().placedFrom).toBeNull();
+  await showTask(task);
   expect(await screen.findByTestId("composer-call-bar")).toBeDefined();
   const endButton = screen.getByTestId("composer-call-end");
   await waitFor(() => expect(endButton.closest("[inert]")).toBeNull());

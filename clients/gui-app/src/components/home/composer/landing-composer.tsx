@@ -1,4 +1,4 @@
-import {currentLandingDeadline} from "@/lib/composer/phone-stop-hold";
+import { currentLandingDeadline } from "@/lib/composer/phone-stop-hold";
 import { CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { LandingComposerCallContext } from "@/components/layout/voice/composer-call-context";
 import {
@@ -1191,7 +1191,7 @@ function landingEditMarkOf(
 }
 
 interface ManualSendAuthority extends StagedSendScope {
- readonly stopDeadline:number|null;
+  readonly stopDeadline: number | null;
   readonly press: WritePress;
   readonly current: () => boolean;
   readonly draftCurrent?: (() => boolean) | undefined;
@@ -3283,7 +3283,7 @@ function ComputerLandingComposer(
       };
       return {
         press,
-        stopDeadline:currentLandingDeadline(),
+        stopDeadline: currentLandingDeadline(),
         stagedSource,
         auth: admissionAuth,
         signIn: press.signIn,
@@ -3527,7 +3527,7 @@ function ComputerLandingComposer(
         const sentBox = measureSentBox(source.draftId);
         if (
           !actions.beginTask({
- stopDeadline:authority.stopDeadline,
+            stopDeadline: authority.stopDeadline,
             runtime: source,
             content: editorRef.current.getJSON(),
             hostId: resolvedHostId,

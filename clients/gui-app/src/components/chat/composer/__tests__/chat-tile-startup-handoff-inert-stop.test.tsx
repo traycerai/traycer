@@ -1,7 +1,6 @@
 /**
- * The lower surfaces hand the composer a Stop only when the turn has a way to
- * stop: with none (a new task's first message, drawn as a running turn before
- * the chat can act), Stop is drawn as a live one and a press does nothing.
+ * Check the lower surfaces with a live handler and with a deliberately missing
+ * one. The reserved new-task button has its own tests in opening-chat-record-box.
  * Setup: `chat-tile-startup-handoff-test-support.tsx`.
  */
 import { QueryClientProvider } from "@tanstack/react-query";

@@ -25,7 +25,8 @@ import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-sto
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
-  stopOpening,selectHasActiveInitialChatHandoffForEpic,
+  stopOpening,
+  selectHasActiveInitialChatHandoffForEpic,
   selectInitialChatHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
@@ -85,11 +86,17 @@ import {
 } from "@/stores/composer/__tests__/composer-web-locks-fixture";
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import * as registry from "@/lib/registries/chat-session-registry";
-import { createLegacyChatSessionHarness,emitLegacySnapshot } from "@/stores/chats/__tests__/chat-session-test-support";
+import {
+  createLegacyChatSessionHarness,
+  emitLegacySnapshot,
+} from "@/stores/chats/__tests__/chat-session-test-support";
 import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import { useInitialChatHandoffDriver } from "@/hooks/chats/use-initial-chat-handoff-driver";
 import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
-import { readComposerDraftSnapshot,useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { NO_FILES } from "@/lib/composer/message-files";
 import {
   deviceFile,
@@ -1466,100 +1473,219 @@ describe("useLandingComposerActions durable create intent", () => {
     },
   );
 
-  function stopReservedTask(draftId:string) {
-    const reservation=taskReservationsSnapshot().get(draftId);
-    if(!reservation?.userId)throw new Error("Expected a signed in reservation");
-    const target={...reservation,userId:reservation.userId,snapshotHostId:reservation.hostId};
-    act(()=>{stopOpening(target)});
-    const chat=createLegacyChatSessionHarness(target);
-    const existing=vi.spyOn(registry,"useExistingChatSessionHandle").mockReturnValue(null);
-    const follow=vi.spyOn(registry,"useFollowedChatSessionHandle").mockReturnValue(chat.handle);
-    onTestFinished(()=>{chat.handle.dispose();existing.mockRestore();follow.mockRestore();});
-    const opening=render(<MountedOpeningIntentStreams/>);
-    const snapshot=(withdrawn:boolean)=>{
-      const {messageId}=target;
-      const callbacks=chat.callbacks();
-      emitLegacySnapshot({...callbacks,onSnapshot:frame=>callbacks.onSnapshot({...frame,snapshot:{...frame.snapshot,
-        runStatus:withdrawn?"idle":"running",
-        activeTurn:withdrawn?null:{agentMode:"regular", sameTurnSteeringSupported:false,turnId:"seed",status:"starting",harnessId:"claude",model:"haiku",profileId:null,userMessageId:messageId,startedAt:2,updatedAt:2,reasoningEffort:null,serviceTier:null},
-        messageDelivery:withdrawn?{messageId,revision:2,state:{phase:"withdrawn",code:"MESSAGE_START_INTERRUPTED",reason:"Stopped",missingHashes:[],restore:{content:jsonContentForPrompt(SUBMITTED_PROMPT)},restoreClaimed:false},worktreeIntent:null}:null,
-      }})},target,{pendingFallback:undefined,pendingReturn:undefined});
+  function stopReservedTask(draftId: string) {
+    const reservation = taskReservationsSnapshot().get(draftId);
+    if (!reservation?.userId)
+      throw new Error("Expected a signed in reservation");
+    const target = {
+      ...reservation,
+      userId: reservation.userId,
+      snapshotHostId: reservation.hostId,
     };
-    return {chat, target, existing, follow, opening,snapshot};
+    act(() => {
+      stopOpening(target);
+    });
+    const chat = createLegacyChatSessionHarness(target);
+    const existing = vi
+      .spyOn(registry, "useExistingChatSessionHandle")
+      .mockReturnValue(null);
+    const follow = vi
+      .spyOn(registry, "useFollowedChatSessionHandle")
+      .mockReturnValue(chat.handle);
+    onTestFinished(() => {
+      chat.handle.dispose();
+      existing.mockRestore();
+      follow.mockRestore();
+    });
+    const opening = render(<MountedOpeningIntentStreams />);
+    const snapshot = (withdrawn: boolean) => {
+      const { messageId } = target;
+      const callbacks = chat.callbacks();
+      emitLegacySnapshot(
+        {
+          ...callbacks,
+          onSnapshot: (frame) =>
+            callbacks.onSnapshot({
+              ...frame,
+              snapshot: {
+                ...frame.snapshot,
+                runStatus: withdrawn ? "idle" : "running",
+                activeTurn: withdrawn
+                  ? null
+                  : {
+                      agentMode: "regular",
+                      sameTurnSteeringSupported: false,
+                      turnId: "seed",
+                      status: "starting",
+                      harnessId: "claude",
+                      model: "haiku",
+                      profileId: null,
+                      userMessageId: messageId,
+                      startedAt: 2,
+                      updatedAt: 2,
+                      reasoningEffort: null,
+                      serviceTier: null,
+                    },
+                messageDelivery: withdrawn
+                  ? {
+                      messageId,
+                      revision: 2,
+                      state: {
+                        phase: "withdrawn",
+                        code: "MESSAGE_START_INTERRUPTED",
+                        reason: "Stopped",
+                        missingHashes: [],
+                        restore: {
+                          content: jsonContentForPrompt(SUBMITTED_PROMPT),
+                        },
+                        restoreClaimed: false,
+                      },
+                      worktreeIntent: null,
+                    }
+                  : null,
+              },
+            }),
+        },
+        target,
+        { pendingFallback: undefined, pendingReturn: undefined },
+      );
+    };
+    return { chat, target, existing, follow, opening, snapshot };
   }
 
-  it("keeps Stop across a lost answer, then restores a withdrawal once Retry confirms the opening", async()=>{
-    recordNegotiatedHostManifest(TEST_HOST_ID,{"epic.create":{major:1,minor:7}});
-    const draftId="lost-stop";
-    openDraftTab(draftId,SUBMITTED_PROMPT);
-    const {result}=setupActionsHarness(draftId);
+  it("keeps Stop across a lost answer, then restores a withdrawal once Retry confirms the opening", async () => {
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 7 },
+    });
+    const draftId = "lost-stop";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    const { result } = setupActionsHarness(draftId);
     loseFirstAnswer();
-    pressTask(result.current.actions,draftId,SUBMITTED_PROMPT);
-    const {chat,target,existing,follow,opening,snapshot}=stopReservedTask(draftId);
-    const {epicId,chatId,messageId,userId}=target;
-    const queue=["sent","unsent"].map(text=>({text,messageId:text,clientActionId:text,deliveryPolicy:"after_safe_point" as const}));
-    act(()=>{useInitialChatHandoffStore.getState().attachFollowUps(target,chatId,messageId,queue);});
-    const completed=submitUntilSettled(result.current.actions,draftId);
-    await act(async()=>{await completed;await locks.idle()});
+    pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+    const { chat, target, existing, follow, opening, snapshot } =
+      stopReservedTask(draftId);
+    const { epicId, chatId, messageId, userId } = target;
+    const queue = ["sent", "unsent"].map((text) => ({
+      text,
+      messageId: text,
+      clientActionId: text,
+      deliveryPolicy: "after_safe_point" as const,
+    }));
+    act(() => {
+      useInitialChatHandoffStore
+        .getState()
+        .attachFollowUps(target, chatId, messageId, queue);
+    });
+    const completed = submitUntilSettled(result.current.actions, draftId);
+    await act(async () => {
+      await completed;
+      await locks.idle();
+    });
     expect(follow).not.toHaveBeenCalled();
     expect(epicCreateCalls()).toHaveLength(1);
-    const saved=handoffOf(epicId);
-    if(!saved) throw new Error("Expected retryable opening");
+    const saved = handoffOf(epicId);
+    if (!saved) throw new Error("Expected retryable opening");
     expect(saved.opening?.committed).toBe(false);
     expect(saved.followUps).toEqual(queue);
     existing.mockReturnValue(chat.handle);
-    opening.rerender(<MountedOpeningIntentStreams/>);
-    act(()=>snapshot(false));
-    expect(chat.sent).toMatchObject([{kind:"stop",turnId:"seed"}]);
-    const draftTarget=plainRestoreTarget(epicId,chatId);
-    const options={handle:chat.handle,nodeId:chatId,profileUserId:userId,draftTarget,scope:target,getDraftBlobBridgeSupported:()=>false,isQueueEditOpen:()=>false,supplyFiles:()=>{throw new Error("unexpected attachment")}};
-    act(()=>{
-      useInitialChatHandoffStore.getState().markFollowUpsSettled(saved,["sent"]);
+    opening.rerender(<MountedOpeningIntentStreams />);
+    act(() => snapshot(false));
+    expect(chat.sent).toMatchObject([{ kind: "stop", turnId: "seed" }]);
+    const draftTarget = plainRestoreTarget(epicId, chatId);
+    const options = {
+      handle: chat.handle,
+      nodeId: chatId,
+      profileUserId: userId,
+      draftTarget,
+      scope: target,
+      getDraftBlobBridgeSupported: () => false,
+      isQueueEditOpen: () => false,
+      supplyFiles: () => {
+        throw new Error("unexpected attachment");
+      },
+    };
+    act(() => {
+      useInitialChatHandoffStore
+        .getState()
+        .markFollowUpsSettled(saved, ["sent"]);
       snapshot(true);
     });
-    renderHook(()=>{
-      const waitingForFollowUps=useInitialChatHandoffDriver(options);
-      useChatMessageDeliveryRestoreDriver({...options,waitingForFollowUps});
+    renderHook(() => {
+      const waitingForFollowUps = useInitialChatHandoffDriver(options);
+      useChatMessageDeliveryRestoreDriver({ ...options, waitingForFollowUps });
     });
-    await act(()=>locks.idle());
+    await act(() => locks.idle());
     expect(chat.sent).toHaveLength(1);
     expect(handoffOf(epicId)?.followUps).toEqual(queue);
-    await act(async()=>{await result.current.actions.retryOpening(saved);await locks.idle()});
-    await act(()=>locks.idle());
+    await act(async () => {
+      await result.current.actions.retryOpening(saved);
+      await locks.idle();
+    });
+    await act(() => locks.idle());
     expect(sentIdsAt(1)).toEqual(sentIdsAt(0));
-    expect(chat.sent.map(frame=>frame.kind)).toEqual(["stop","messageDeliveryRestored"]);
-    const text=JSON.stringify(readComposerDraftSnapshot({epicId,chatId}).content);
+    expect(chat.sent.map((frame) => frame.kind)).toEqual([
+      "stop",
+      "messageDeliveryRestored",
+    ]);
+    const text = JSON.stringify(
+      readComposerDraftSnapshot({ epicId, chatId }).content,
+    );
     expect(text).toContain(SUBMITTED_PROMPT);
     expect(text.match(/"unsent"/g)).toHaveLength(1);
     expect(text).not.toContain('"sent"');
   });
 
-  it("follows a hidden chat when the pending intent commits after Stop",async()=>{
-    recordNegotiatedHostManifest(TEST_HOST_ID,{"epic.create":{major:1,minor:7}});
-    onTestFinished(resetDoorbellHosts);
-    const draftId="hidden-stop";
-    openDraftTab(draftId,SUBMITTED_PROMPT);
-    const {result}=setupActionsHarness(draftId);
-    const answer=Promise.withResolvers<void>();
-    landingMocks.request.mockImplementation(async(method,payload)=>{
-      if(method!=="epic.create")return {};
-      await answer.promise;
-      return createIntentAnswer(payload,2,()=>({kind:"creating-task",backend:"records",retry:null}));
+  it("follows a hidden chat when the pending intent commits after Stop", async () => {
+    recordNegotiatedHostManifest(TEST_HOST_ID, {
+      "epic.create": { major: 1, minor: 7 },
     });
-    pressTask(result.current.actions,draftId,SUBMITTED_PROMPT);
-    const completed=submitUntilSettled(result.current.actions,draftId);
-    const {chat,follow,snapshot}=stopReservedTask(draftId);
-    await act(async()=>{answer.resolve();await completed;await locks.idle()});
+    onTestFinished(resetDoorbellHosts);
+    const draftId = "hidden-stop";
+    openDraftTab(draftId, SUBMITTED_PROMPT);
+    const { result } = setupActionsHarness(draftId);
+    const answer = Promise.withResolvers<void>();
+    landingMocks.request.mockImplementation(async (method, payload) => {
+      if (method !== "epic.create") return {};
+      await answer.promise;
+      return createIntentAnswer(payload, 2, () => ({
+        kind: "creating-task",
+        backend: "records",
+        retry: null,
+      }));
+    });
+    pressTask(result.current.actions, draftId, SUBMITTED_PROMPT);
+    const completed = submitUntilSettled(result.current.actions, draftId);
+    const { chat, follow, snapshot } = stopReservedTask(draftId);
+    await act(async () => {
+      answer.resolve();
+      await completed;
+      await locks.idle();
+    });
     expect(follow).not.toHaveBeenCalled();
-    const stream=doorbellHosts.clients.get(TEST_HOST_ID)?.sessions.at(-1);
-    if(!stream) throw new Error("Expected pending intent stream");
-    const {intent}=createIntentAnswer(epicCreateCalls()[0][1],3,epicId=>({kind:"chat-committed",chatKind:"bot",task:taskFixture(epicId),permissionState:"verified",retry:null}));
-    act(()=>stream.emit({kind:"transition",hasBinaryPayload:false,intent},null));
-    await act(()=>locks.idle());
+    const stream = doorbellHosts.clients.get(TEST_HOST_ID)?.sessions.at(-1);
+    if (!stream) throw new Error("Expected pending intent stream");
+    const { intent } = createIntentAnswer(
+      epicCreateCalls()[0][1],
+      3,
+      (epicId) => ({
+        kind: "chat-committed",
+        chatKind: "bot",
+        task: taskFixture(epicId),
+        permissionState: "verified",
+        retry: null,
+      }),
+    );
+    act(() =>
+      stream.emit(
+        { kind: "transition", hasBinaryPayload: false, intent },
+        null,
+      ),
+    );
+    await act(() => locks.idle());
     expect(follow).toHaveBeenCalled();
-    act(()=>snapshot(false));
-    expect(chat.sent).toMatchObject([{kind:"stop",turnId:"seed"}]);
-    act(()=>snapshot(true));
+    act(() => snapshot(false));
+    expect(chat.sent).toMatchObject([{ kind: "stop", turnId: "seed" }]);
+    act(() => snapshot(true));
     expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
   });
 

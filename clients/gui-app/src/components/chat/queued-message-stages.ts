@@ -63,7 +63,9 @@ export function composerStopAction(
   );
   const acceptedId = state.lastAcceptedStopId;
   return {
-    pendingId: state.heldStop?.opening ? state.heldStop.clientActionId : pending?.clientActionId ?? state.heldStop?.clientActionId,
+    pendingId: state.heldStop?.opening
+      ? state.heldStop.clientActionId
+      : (pending?.clientActionId ?? state.heldStop?.clientActionId),
     epoch: state.connectionEpoch,
     accepted: (id) => acceptedId === id,
   };

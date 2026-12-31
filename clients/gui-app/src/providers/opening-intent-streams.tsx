@@ -1,6 +1,12 @@
-import {useExistingChatSessionHandle,useFollowedChatSessionHandle} from "@/lib/registries/chat-session-registry";
-import {useInitialChatLanded} from "@/lib/epics/landed-initial-chats";
-import type { OpeningStop,OpeningStopEntry } from "@/stores/chats/opening-stop";
+import {
+  useExistingChatSessionHandle,
+  useFollowedChatSessionHandle,
+} from "@/lib/registries/chat-session-registry";
+import { useInitialChatLanded } from "@/lib/epics/landed-initial-chats";
+import type {
+  OpeningStop,
+  OpeningStopEntry,
+} from "@/stores/chats/opening-stop";
 import {
   readDraftOwnerLifetimeSnapshot,
   subscribeDraftOwnerLifetime,
@@ -18,7 +24,8 @@ import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useInitialChatHandoffStore,
-  noteOpeningAnswer,selectInitialChatHandoff,
+  noteOpeningAnswer,
+  selectInitialChatHandoff,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { settleOpeningAnswer } from "@/components/home/hooks/use-landing-composer-actions";
 
@@ -30,27 +37,92 @@ export function OpeningIntentStreams({
 }): ReactNode {
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
   const rows = useInitialChatHandoffStore((state) => state.handoffs);
-  const held=useInitialChatHandoffStore(state=>state.openingStops);
+  const held = useInitialChatHandoffStore((state) => state.openingStops);
   if (userId === null) return null;
-  return <>{held.map(entry=>!entry.stop.reserved && entry.stop.target.userId===userId?<OpeningStopWatch key={entry.stop.id} entry={entry} navigate={navigate}/>:null)}
-  {Object.values(rows).map((row) => {
-    const { hostId, epicId, clientActionId, opening } = row;
-    const intent = opening?.intent;
-    if (
-      row.userId !== userId ||
-      hostId === null ||
-      clientActionId === null ||
-      row.status === "failed" ||
-      intent === null ||
-      intent === undefined ||
-      (opening?.committed &&
-        intent.kind !== "chat-committed" &&
-        intent.kind !== "awaiting-sign-in")
-    )
-      return null;
+  return (
+    <>
+      {held.map((entry) =>
+        !entry.stop.reserved && entry.stop.target.userId === userId ? (
+          <OpeningStopWatch
+            key={entry.stop.id}
+            entry={entry}
+            navigate={navigate}
+          />
+        ) : null,
+      )}
+      {Object.values(rows).map((row) => {
+        const { hostId, epicId, clientActionId, opening } = row;
+        const intent = opening?.intent;
+        if (
+          row.userId !== userId ||
+          hostId === null ||
+          clientActionId === null ||
+          row.status === "failed" ||
+          intent === null ||
+          intent === undefined ||
+          (opening?.committed &&
+            intent.kind !== "chat-committed" &&
+            intent.kind !== "awaiting-sign-in")
+        )
+          return null;
+        return (
+          <OpeningIntentStream
+            key={row.key}
+            hostId={hostId}
+            userId={userId}
+            epicId={epicId}
+            actionId={clientActionId}
+            intentId={intent.intentId}
+            navigate={navigate}
+          />
+        );
+      })}
+    </>
+  );
+}
+
+function OpeningStopWatch({
+  entry,
+  navigate,
+}: {
+  readonly entry: OpeningStopEntry;
+  readonly navigate: UseNavigateResult<string>;
+}): ReactNode {
+  const { stop, committed, intent } = entry;
+  const { hostId, epicId, chatId, userId, clientActionId } = stop.target;
+  const existing = useExistingChatSessionHandle(epicId, chatId, hostId);
+  const landed = useInitialChatLanded(hostId, epicId, chatId);
+  const row = useInitialChatHandoffStore((state) =>
+    selectInitialChatHandoff(state, stop.target),
+  );
+  const same =
+    row?.chatId === chatId &&
+    row.clientActionId === clientActionId &&
+    row.messageId === stop.target.messageId &&
+    row.hostId === hostId;
+  const failed = same && row.status === "failed";
+  useEffect(() => {
+    if (failed) stop.finish(false);
+  }, [failed, stop]);
+  if (failed) return null;
+  if (
+    stop.confirmed ||
+    committed ||
+    landed ||
+    (existing &&
+      existing.servingHostId === hostId &&
+      existing.userId === userId) ||
+    (same && row.opening?.committed)
+  )
+    return (
+      <FollowOpeningStop
+        stop={stop}
+        ready={committed || landed || stop.readyForIdle()}
+      />
+    );
+  if (intent && (!same || row.opening?.intent?.intentId !== intent.intentId))
     return (
       <OpeningIntentStream
-        key={row.key}
         hostId={hostId}
         userId={userId}
         epicId={epicId}
@@ -59,35 +131,25 @@ export function OpeningIntentStreams({
         navigate={navigate}
       />
     );
-  })}</>;
+  return null;
 }
 
-function OpeningStopWatch({entry,navigate}:{readonly entry:OpeningStopEntry;readonly navigate:UseNavigateResult<string>}):ReactNode{
- const {stop,committed,intent}=entry;
- const {hostId,epicId,chatId,userId,clientActionId}=stop.target;
- const existing=useExistingChatSessionHandle(epicId,chatId,hostId);
- const landed=useInitialChatLanded(hostId,epicId,chatId);
- const row=useInitialChatHandoffStore(state=>selectInitialChatHandoff(state,stop.target));
- const same=row?.chatId===chatId && row.clientActionId===clientActionId && row.messageId===stop.target.messageId && row.hostId===hostId;
- const failed=same && row.status==="failed";
- useEffect(()=>{if(failed)stop.finish(false);},[failed,stop]);
- if(failed)return null;
- if(stop.confirmed || committed || landed || (existing && existing.servingHostId===hostId && existing.userId===userId) || (same && row.opening?.committed))
-    return <FollowOpeningStop stop={stop} ready={committed || landed || stop.readyForIdle()}/>;
- if(intent && (!same || row.opening?.intent?.intentId!==intent.intentId))
-  return <OpeningIntentStream hostId={hostId} userId={userId} epicId={epicId} actionId={clientActionId} intentId={intent.intentId} navigate={navigate}/>;
- return null;
-}
-
-function FollowOpeningStop({stop,ready}:{readonly stop:OpeningStop;readonly ready:boolean}):ReactNode{
- const {epicId,chatId,hostId,userId}=stop.target;
- const handle=useFollowedChatSessionHandle(epicId,chatId,hostId);
- useEffect(()=>{
-   if(!handle || handle.servingHostId!==hostId || handle.userId!==userId)return;
-   if(ready)stop.confirmed=true;
-   handle.store.getState().adoptOpeningStop?.(stop);
- },[handle,hostId,userId,stop,ready]);
- return null;
+function FollowOpeningStop({
+  stop,
+  ready,
+}: {
+  readonly stop: OpeningStop;
+  readonly ready: boolean;
+}): ReactNode {
+  const { epicId, chatId, hostId, userId } = stop.target;
+  const handle = useFollowedChatSessionHandle(epicId, chatId, hostId);
+  useEffect(() => {
+    if (!handle || handle.servingHostId !== hostId || handle.userId !== userId)
+      return;
+    if (ready) stop.confirmed = true;
+    handle.store.getState().adoptOpeningStop?.(stop);
+  }, [handle, hostId, userId, stop, ready]);
+  return null;
 }
 
 function OpeningIntentStream({
@@ -131,7 +193,8 @@ function OpeningIntentStream({
       const parsed = epicCreateIntentServerFrameSchema.safeParse(frame);
       if (!parsed.success || parsed.data.kind === "pong") return;
       const { intent } = parsed.data;
-      if(intent.intentId===intentId)noteOpeningAnswer(scope,actionId,{roomInfo:null,intent});
+      if (intent.intentId === intentId)
+        noteOpeningAnswer(scope, actionId, { roomInfo: null, intent });
       const store = useInitialChatHandoffStore.getState();
       const row = selectInitialChatHandoff(store, scope);
       if (
