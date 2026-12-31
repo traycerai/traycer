@@ -240,7 +240,6 @@ describe("indexWorkers", () => {
     );
     const clearedChildren = workerChildren(cleared, "bot", false);
     expect(clearedChildren?.ids.indexOf("archived-B")).toBe(50);
-    expect(clearedChildren?.ids.slice(0, 50)).not.toContain("archived-B");
   });
 
   it("reuses structural sibling order after an unrelated rename and dirties only the changed parent's urgency order", () => {
@@ -355,26 +354,35 @@ describe("indexWorkers", () => {
     });
   });
 
-  it("counts simultaneous parent asking and leaf failure once, then clears only the asking count", () => {
+  it("ranks a parent asking alongside a failed leaf ahead of a newer asking sibling until the failure clears", () => {
     const workerIndex = workerIndexForTest(
       [
         bot("bot"),
         worker("parent", "bot", 1, null),
+        worker("newer", "bot", 4, null),
         worker("middle", "parent", 2, null),
         worker("leaf", "middle", 3, null),
       ],
       [],
       null,
     );
+    const needs = new Map([
+      ["parent", { kind: "question" }],
+      ["newer", { kind: "question" }],
+    ]);
     const askingAndFailed = orderWorkers(
       workerIndex,
       {
         failures: new Map([[chatFailureKey(HOST, "leaf"), true]]),
-        needs: new Map([["parent", { kind: "question" }]]),
+        needs,
         activity: { working: new Set(), turn: new Set() },
       },
       null,
     );
+    expect(workerChildren(askingAndFailed, "bot", false)?.ids).toEqual([
+      "parent",
+      "newer",
+    ]);
     expect(workerCounts(askingAndFailed, "middle")).toEqual({
       failed: 1,
       asking: 0,
@@ -387,22 +395,26 @@ describe("indexWorkers", () => {
     });
     expect(workerCounts(askingAndFailed, "bot")).toEqual({
       failed: 1,
-      asking: 1,
+      asking: 2,
       working: 0,
     });
 
     const cleared = orderWorkers(
       workerIndex,
       {
-        failures: new Map([[chatFailureKey(HOST, "leaf"), true]]),
-        needs: new Map(),
+        failures: new Map(),
+        needs,
         activity: { working: new Set(), turn: new Set() },
       },
       askingAndFailed,
     );
+    expect(workerChildren(cleared, "bot", false)?.ids).toEqual([
+      "newer",
+      "parent",
+    ]);
     expect(workerCounts(cleared, "bot")).toEqual({
-      failed: 1,
-      asking: 0,
+      failed: 0,
+      asking: 2,
       working: 0,
     });
   });

@@ -63,15 +63,7 @@ function projection(
 ): WorkerProjection {
   return {
     index: rows,
-    order: orderWorkers(
-      rows,
-      {
-        failures: new Map(),
-        needs: new Map(),
-        activity: { working: new Set(), turn: new Set() },
-      },
-      null,
-    ),
+    order: emptyOrder(rows),
     pages: new Map([
       ["bot", { open: true, limit: 50, extra: null }],
       ["thread", { open: true, limit: 50, extra: null }],
