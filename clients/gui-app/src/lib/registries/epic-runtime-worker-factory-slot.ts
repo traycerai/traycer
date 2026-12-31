@@ -19,6 +19,15 @@
  */
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 
+const overrideListeners = new Set<() => void>();
+
+export function onWorkerFactoryOverride(listener: () => void): () => void {
+  overrideListeners.add(listener);
+  return () => {
+    overrideListeners.delete(listener);
+  };
+}
+
 let runtimeWorkerFactoryOverride: (() => RuntimeWorkerLike) | null = null;
 
 /**
@@ -35,6 +44,7 @@ export function __setEpicRuntimeWorkerFactoryForTests(
   factory: (() => RuntimeWorkerLike) | null,
 ): void {
   runtimeWorkerFactoryOverride = factory;
+  if (factory) for (const listener of overrideListeners) listener();
 }
 
 /** The installed override, or `null` to use the production constructor. */

@@ -1,7 +1,5 @@
-import {
-  createEpicRuntimeWorker,
-  type RuntimeWorkerLike,
-} from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
+import { takeEpicRuntimeWorker } from "./spare-epic-worker";
+import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import {
   createContext,
   useCallback,
@@ -310,7 +308,7 @@ export function subscribeEpicOwnershipReleased(
  * cannot execute.
  */
 export function getEpicRuntimeWorkerFactory(): () => RuntimeWorkerLike {
-  return getEpicRuntimeWorkerFactoryOverride() ?? createEpicRuntimeWorker;
+  return getEpicRuntimeWorkerFactoryOverride() ?? takeEpicRuntimeWorker;
 }
 
 export function __getOpenEpicRegistryForTests(): OpenEpicSessionRegistry {

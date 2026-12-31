@@ -97,6 +97,8 @@ import "@/lib/window-controls-overlay";
 import { installCaretRest } from "@/lib/dom/caret-rest";
 import { readNewTaskHost } from "@/lib/composer/new-bot-account-facts";
 import { installNewTaskHostReader } from "@/lib/composer/new-task-host-reader";
+import { installSpareEpicWorker } from "@/lib/registries/spare-epic-worker";
+import { resolveDesktopPlatform } from "@/lib/windows/desktop-capabilities";
 import { installOpenSelection } from "@/lib/perf/open-selection";
 import { startMainThreadBlockProbe } from "@/lib/perf/main-thread-block-probe";
 import { markStartupFirstPaint } from "@/lib/perf/startup-marks";
@@ -196,6 +198,11 @@ export interface TraycerAppProps {
  */
 export function TraycerApp(props: TraycerAppProps): ReactNode {
   useEffect(installOpenSelection, []);
+  useEffect(
+    () =>
+      installSpareEpicWorker(resolveDesktopPlatform(props.runnerHost) !== null),
+    [props.runnerHost],
+  );
   useEffect(installCaretRest, []);
   const desktopWindowId = readDesktopWindowId(props.runnerHost);
   const router = useMemo(

@@ -788,6 +788,11 @@ export function spawnEpicRuntimeWorker<TProjection>(
   };
 }
 
+export interface PreparedEpicRuntimeWorker {
+  readonly worker: Worker;
+  claim(): RuntimeWorkerLike;
+}
+
 /**
  * The production worker.
  *
@@ -808,7 +813,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
  * it. An inline worker (`?worker&inline`) is the form that would need a policy
  * line, and this is deliberately not it.
  */
-export function createEpicRuntimeWorker(): RuntimeWorkerLike {
+export function prepareEpicRuntimeWorker(): PreparedEpicRuntimeWorker {
   const worker = new Worker(
     new URL("./epic-runtime-worker-entry.ts", import.meta.url),
     {
@@ -816,10 +821,6 @@ export function createEpicRuntimeWorker(): RuntimeWorkerLike {
       name: "traycer-epic-runtime",
     },
   );
-  // Before anything else listens or is posted: on a shell that reports worker
-  // failures this opts the worker in, and claims its reports before the
-  // bridge sees them.
-  enrollWorkerForErrorReports(worker);
   // Forwarded rather than returned directly, and this is the ONE place the
   // DOM-event shape of a worker fault is known. Both events land on the same
   // listener because both mean the same thing to the spawner - no further
@@ -832,7 +833,7 @@ export function createEpicRuntimeWorker(): RuntimeWorkerLike {
   //                    deserialize. It carries no message at all, and a bridge
   //                    that has started dropping frames is not a bridge a
   //                    session can wait on.
-  return {
+  const handle: RuntimeWorkerLike = {
     postMessage: (message, transfer) => {
       worker.postMessage(message, transfer);
     },
@@ -858,6 +859,18 @@ export function createEpicRuntimeWorker(): RuntimeWorkerLike {
       });
     },
   };
+  return {
+    worker,
+    claim(): RuntimeWorkerLike {
+      // Capture the current reporting client before the first bridge post.
+      enrollWorkerForErrorReports(worker);
+      return handle;
+    },
+  };
+}
+
+export function createEpicRuntimeWorker(): RuntimeWorkerLike {
+  return prepareEpicRuntimeWorker().claim();
 }
 
 function assertNever(value: never): never {

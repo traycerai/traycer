@@ -58,6 +58,30 @@ interface DisplayedChatReader {
 
 let active: ActiveOpen | null = null;
 let pendingOpen = false;
+
+export function isOpenInProgress(): boolean {
+  return pendingOpen || active !== null;
+}
+
+const presented = new Set<() => void>();
+
+function notifyPresentation(outcome: Outcome): void {
+  if (
+    outcome === "painted" ||
+    outcome === "shown" ||
+    outcome === "empty" ||
+    outcome === "folded"
+  )
+    for (const listener of presented) listener();
+}
+
+export function onOpenPresented(listener: () => void): () => void {
+  presented.add(listener);
+  return () => {
+    presented.delete(listener);
+  };
+}
+
 const pendingRequests: RequestTiming[] = [];
 const surfaces = new Map<string, Surface>();
 // Session identities stay private. A prewarm, pool slot or replacement worker
@@ -502,6 +526,7 @@ export function selectOpen(
     });
     retireRequests(requests);
     storeGates.clear();
+    notifyPresentation(outcome);
   }
 
   if (open.checkFailure()) return null;
