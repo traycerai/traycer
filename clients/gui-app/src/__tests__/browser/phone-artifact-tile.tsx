@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { domMax, LazyMotion } from "motion/react";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -21,6 +22,7 @@ import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-drawer-surface";
 import { HeaderlessCallRow } from "@/components/layout/voice/header-call-control";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostBinding } from "@/lib/host";
@@ -502,6 +504,32 @@ function AppHeaderStandIn(): ReactNode {
   );
 }
 
+/**
+ * The phone's navigation drawer over the tile. Its button takes a key and no
+ * room, so that opening it is not a press beside the comment box.
+ */
+function NavigationDrawer(): ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    <LazyMotion features={domMax}>
+      <button type="button" className="sr-only" onClick={() => setOpen(true)}>
+        Open the menu
+      </button>
+      <MobileNavDrawerSurface
+        open={open}
+        onOpenChange={setOpen}
+        widthClassName="w-3/4"
+        groundClassName="bg-popover"
+        label="Menu"
+        followsOpenDrag={false}
+      >
+        <button type="button">Settings</button>
+        <input aria-label="Search tasks" />
+      </MobileNavDrawerSurface>
+    </LazyMotion>
+  );
+}
+
 export function PhoneArtifactTileFixture(): ReactNode {
   return (
     <FixtureProviders
@@ -533,6 +561,10 @@ export function PhoneArtifactTileFixture(): ReactNode {
                       </div>
                     </SnapshotLoadingProvider>
                   </TabHostProvider>
+                  {/* For the specs that ask for it before the page loads. */}
+                  {Reflect.has(window, "withNavigationDrawer") ? (
+                    <NavigationDrawer />
+                  ) : null}
                 </div>
               </CanvasArtifactFixtureProvider>
             </EpicViewTabContext>

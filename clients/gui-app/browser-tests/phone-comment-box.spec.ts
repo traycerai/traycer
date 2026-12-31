@@ -293,3 +293,61 @@ for (const { held, viewport, keyboard } of [
     await expect(reply).toBeInViewport();
   });
 }
+
+test.describe("with the phone's navigation drawer", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      Reflect.set(window, "withNavigationDrawer", true);
+    });
+  });
+
+  const drawer = (page: Page) => page.getByTestId("mobile-nav-drawer");
+
+  /** By key, as a tap beside the box would itself ask about the comment. */
+  async function openDrawer(page: Page): Promise<void> {
+    await page.getByRole("button", { name: "Open the menu" }).press("Enter");
+    await expect(drawer(page)).toHaveAttribute("aria-modal", "true");
+    await expect(drawer(page)).toBeFocused();
+  }
+
+  // The box hears every Escape that nobody has cancelled, the drawer's too.
+  test("an Escape that closes the drawer asks nothing about the comment being written, and the next one does", async ({
+    page,
+  }) => {
+    const questions = answerQuestions(page);
+    await openCommenting(page, null);
+    await commentOnHeading(page, 1);
+    await written(page).fill("unsent words");
+    await openDrawer(page);
+
+    await page.keyboard.press("Escape");
+
+    await expect(drawer(page)).toHaveAttribute("aria-modal", "false");
+    expect(questions.asked).toEqual([]);
+    await expect(written(page)).toHaveText("unsent words");
+
+    await page.keyboard.press("Escape");
+
+    await expect.poll(() => questions.asked).toEqual([QUESTION]);
+    await expect(written(page)).toHaveText("unsent words");
+  });
+
+  for (const focus of [
+    { where: "on the drawer itself", control: null },
+    { where: "on a button in it", control: "button" },
+    { where: "in a text field in it", control: "textbox" },
+  ] as const)
+    test(`an Escape ${focus.where} closes the drawer`, async ({ page }) => {
+      await openPhoneArtifact(page, "pages");
+      await openDrawer(page);
+      if (focus.control !== null) {
+        const control = drawer(page).getByRole(focus.control);
+        await control.focus();
+        await expect(control).toBeFocused();
+      }
+
+      await page.keyboard.press("Escape");
+
+      await expect(drawer(page)).toHaveAttribute("aria-modal", "false");
+    });
+});

@@ -344,7 +344,7 @@
   "browser-tests/parked-before-index.spec.ts": 60.9,
   "browser-tests/phone-canvas-comments.spec.ts": 89.1,
   "browser-tests/phone-canvas-row.spec.ts": 69,
-  "browser-tests/phone-comment-box.spec.ts": 45.7,
+  "browser-tests/phone-comment-box.spec.ts": 60.1,
   "browser-tests/phone-drawer-history.spec.ts": 24.2,
   "browser-tests/phone-drawer-row-menu.spec.ts": 148.9,
   "browser-tests/phone-html-artifact-row.spec.ts": 53,
