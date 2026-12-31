@@ -272,7 +272,7 @@ function OpeningChatDockOwner(
       composing={props.composing}
     >
       <OpeningStopContext value={gate}>{props.children}</OpeningStopContext>
-      {confirmation && (
+      {confirmation ? (
         <ConfirmTurnStop
           open
           onOpenChange={(open) => {
@@ -297,7 +297,7 @@ function OpeningChatDockOwner(
             live?.adoptOpeningStop?.(stop);
           }}
         />
-      )}
+      ) : null}
     </OpeningChatComposerOwner>
   );
 }
