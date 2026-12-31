@@ -50,7 +50,7 @@ export function ScriptsReviewDialog(props: {
   // A non-blocking warning rendered above the fields (e.g. the source-branch
   // scripts read failed, so the editor starts blank). `null` when there's none.
   readonly errorNote: string | null;
-  // Optional caption for the scripts section, separate from the dialog text.
+  // Pass null when the scripts section needs no caption of its own.
   readonly scriptsNote: string | null;
   readonly inUseNote: string | null;
   // Branch naming follows scripts when present. Only then does the scripts

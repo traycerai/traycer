@@ -146,7 +146,8 @@ export function presentEpicWriteCommand(
 }
 
 /**
- * Name the committing host when known. Other hosts can replace the change.
+ * Name the committing host when known. Its acknowledgement does not
+ * guarantee durability across devices. Another device can replace the edit.
  */
 function presentCommitted(
   resolution: CommandRecord<EpicWriteCommandIntent>["resolution"],

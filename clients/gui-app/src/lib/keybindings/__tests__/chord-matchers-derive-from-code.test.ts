@@ -802,8 +802,8 @@ describe("the key-read scan sees every shape a read can take", () => {
 });
 
 describe("what the key-read scan cannot see", () => {
-  // Each case must escape the inventory. If a case becomes visible, the test
-  // fails so we narrow the documented limit
+  // These reads escape the scan today. If the scan learns to spot one,
+  // the failing case tells us to narrow the documented limit
   // on purpose rather than by accident.
   //
   // The boundaries are syntactic, and stating them as such is what keeps the

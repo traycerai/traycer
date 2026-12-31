@@ -441,8 +441,8 @@ export function artifactSyncOutstanding(
  *
  * A connected local room alone cannot establish cloud durability.
  *
- * - Without a protection key or negotiated legs, a legacy peer signals
- *   cloud durability by omitting `durability`.
+ * - Outside the pool, keep legacy rendering for absent `durability`
+ *   when both the protection key and negotiated legs are absent.
  * - `durability: "cloud"` is the POSITIVE cloud-durable statement the `@1.6`
  *   enum now carries, and it is the ONLY durability value that licenses calm.
  *   An absent `durability` from a `@1.6` peer means UNKNOWN - the frame's own

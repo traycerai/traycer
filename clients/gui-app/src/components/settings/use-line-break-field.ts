@@ -13,9 +13,9 @@ interface LineBreakField {
 }
 
 /**
- * Keep multiline mode for the row's lifetime once a value or paste contains a
- * break, so deleting it preserves the caret. Intercept paste before the input
- * strips breaks and replace the selection with text normalized to LF.
+ * Keep multiline mode once a value or paste contains a line break so
+ * removing the last break preserves the caret. Intercept multiline pastes
+ * before the input strips breaks and normalize them to LF.
  */
 export function useLineBreakField(
   lineBreak: boolean,

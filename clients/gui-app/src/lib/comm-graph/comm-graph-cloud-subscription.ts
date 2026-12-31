@@ -769,8 +769,8 @@ export class CommGraphCloudSubscriptionManager {
   /**
    * Publishes applied rows, at most once per window.
    *
-   * Apply rows as they arrive. A history burst can deliver hundreds of
-   * frames a second, each of which would otherwise render the whole feed.
+   * Apply rows as they arrive and batch updates so a burst of history
+   * frames need not trigger a render for each frame.
    *
    * LEADING EDGE, THEN A TRAILING ONE. A frame that arrives after a quiet
    * window publishes immediately, so a lone live row lands as it always did.

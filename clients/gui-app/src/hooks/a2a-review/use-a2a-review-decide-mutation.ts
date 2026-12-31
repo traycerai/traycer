@@ -31,8 +31,8 @@ export interface A2aReviewDecideVariables {
 }
 
 /**
- * Gate on useHostSupportsMethod(hostId, "a2aReview.decide"). Up to 100
- * messages share one environment and optional comment. Each gets its own
+ * The queue checks useHostMethodSupport(hostId, "a2aReview.decide"). Up to
+ * 100 messages share an environment and optional comment. Each gets its own
  * decision, so even a failed call can partly succeed. Invalidate the
  * original host's queue on settlement unless the response is a refusal,
  * which latches immediately for this opening.

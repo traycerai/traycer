@@ -1,5 +1,5 @@
-// Use the command id for deduplication. Read description, status and monitor
-// state live from the owning chat stream, even after restoring the tile.
+// Use the command ID for deduplication. Read live command details from the
+// output stream when the tile opens or is restored.
 import { v4 as uuidv4 } from "uuid";
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import { TILE_KIND_MANAGED_COMMAND_OUTPUT } from "../tile-kinds";

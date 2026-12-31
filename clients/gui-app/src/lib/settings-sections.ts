@@ -145,8 +145,9 @@ export const APPEARANCE_LABEL = "Appearance";
  * below, which preserves this order) and it groups the sidebar. Entries must
  * stay contiguous per group or the sidebar renders a group heading twice.
  *
- * Shortcuts follow the sidebar and command palette order. Only the first ten
- * visible entries get a digit (`SINGLE_DIGIT_LEADER_INDEX_LIMIT`).
+ * The first ten visible sections can have a leader digit
+ * (`SINGLE_DIGIT_LEADER_INDEX_LIMIT`). The palette uses the same order
+ * but skips the current section.
  *
  * Section `id`s are a compatibility surface — routes (`/settings/<id>`), the
  * settings-modal panel table, the command palette and remembered tab paths key

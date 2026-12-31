@@ -13,12 +13,11 @@ import type { MessageSegment } from "@/stores/composer/chat-store";
  *
  * ## The predicate, and why each clause is load-bearing
  *
- * Skip queue notices by code. They follow the failure and have separate
- * controls. Prefer the last typed failure because it describes the terminal
- * attempt after any extension errors and drives the host's recovery checks.
- * Otherwise use the last eligible error. The host can synthesize a failure
- * for lastFailedAttempt even when no stored block carries one. Return null
- * if no eligible error remains.
+ * Skip the queue-pause notice because the queue has its own controls.
+ * Prefer the last typed failure so a terminal failure takes precedence
+ * over earlier extension errors. Otherwise use the last eligible error.
+ * The host can synthesize a failure for lastFailedAttempt even when no
+ * stored block carries one. Return null if no eligible error remains.
  *
  * ## Why this runs over the whole turn, in the store
  *

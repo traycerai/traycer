@@ -20,9 +20,9 @@ import { isMobileApp } from "@/lib/mobile-app";
  * checks the requested era against the credential it will send. A separate auth
  * read here could race rotation.
  *
- * A null response clears remote entries only for a signed-out era. A current
- * bearer's 401, an unverified session or a network failure retains the last
- * known hosts so an active remote stays bound.
+ * A null response clears remote entries only for a signed-out era. On a
+ * 401, an unverified session or a network failure, retain only the same
+ * account's hosts so an active remote can stay bound.
  *
  * A superseded era or a read deferred during verdict projection leaves
  * discovery open. The transition triggers another refresh. Sign-out installs a

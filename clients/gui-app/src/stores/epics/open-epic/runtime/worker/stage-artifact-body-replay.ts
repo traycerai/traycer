@@ -651,8 +651,8 @@ export function undeclaredBodyContentInDoc(
  * `artifactProofSchema`, which has the same nodes and marks.
  *
  * Refuse undeclared nodes or marks to prevent silent deletion on write-back.
- * No proof or placement is possible and takeover retains the unreadable
- * body. Keep `artifact-replay-schema.ts` complete for host-written bodies.
+ * A failed read returns null for the supplied schema. Keep the replay schema
+ * complete so host-written bodies can be placed without dropping content.
  */
 function readReplayBody(
   doc: Y.Doc,

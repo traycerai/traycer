@@ -11,8 +11,8 @@ import type { WorktreeDisplayedPrState } from "@/components/worktree/worktree-pr
  * hover card's tinted pill (`worktree-pr-metadata.tsx`) and the sidebar row's
  * icon-only variant (`worktree-pr-state-icons.tsx`).
  *
- * Check the shared glyph color against the pill tint.
- * The glyph conveys state, so checking label contrast alone is insufficient.
+ * Check the shared glyph against the pill tint for 3:1 contrast. The
+ * glyph conveys state, so label contrast alone is insufficient.
  *
  * Distinct SHAPES, not just distinct colours: open / merged / closed stay
  * separable for a red-green colourblind reader, and they are the glyphs GitHub

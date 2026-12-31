@@ -288,7 +288,7 @@ export function publishedChatSessionState(
     fatalClose: null,
     poolCopyRefusal: null,
     poolStreamHandshake: null,
-    // Show the complete transcript without a loading gate.
+    // Show the converted transcript without waiting for a stream.
     snapshotLoaded: true,
     poolSnapshotSubscriptionId: null,
     poolChatIdentityMismatch: false,
@@ -326,8 +326,8 @@ export function publishedChatSessionState(
       pinnedUserProviderHandle: null,
       activeSessionChain: null,
       claudePendingWakes: [],
-      // Carry messages and events only on the state. Duplicating the fully
-      // materialized transcript here would double peak transcript memory.
+      // Keep the materialized transcript on the state to avoid a second copy
+      // in the chat record.
       archivedAt: null,
     },
     access: {

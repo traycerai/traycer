@@ -1,6 +1,6 @@
-// Derive the range from pr.subscribeDetail on reopen so it tracks force pushes.
-// Read the local patch per file when pr.getLocalDiffSummary is supported.
-// Otherwise fall back to pr.getLocalDiff for the whole patch.
+// Derive the range from pr.subscribeDetail on reopen to track force pushes.
+// Try pr.getLocalDiffSummary and fetch patches per file. Fall back to
+// pr.getLocalDiff for the whole patch only on E_HOST_UNSUPPORTED.
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import { prDiffTileId } from "@/lib/pr/pr-diff-tile";
 import { TILE_KIND_PR_DIFF } from "../tile-kinds";

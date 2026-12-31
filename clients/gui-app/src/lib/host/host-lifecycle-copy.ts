@@ -159,9 +159,9 @@ export const HOST_FOREGROUND_UPDATE_READY_UNMANAGED =
   "Update ready. A host you started in a terminal is running; update it yourself.";
 
 /**
- * During a foreground run, withhold update controls in every mode. Stopping
- * the run lets the app finish the update only if it manages the host and has
- * no pending restart to switch to none.
+ * The CLI refuses local host updates from the app during a foreground run.
+ * Stopping the run lets the app finish the update only if it manages the
+ * host and has no pending restart to switch to none.
  */
 export function hostForegroundUpdateLine(
   view: HostLifecycleView | undefined,
@@ -174,7 +174,7 @@ export function hostForegroundUpdateLine(
 }
 
 /**
- * The CLI refuses registration until the user stops the foreground run.
+ * The CLI refuses desktop service registration during a foreground run.
  */
 export const HOST_FOREGROUND_REGISTER_SERVICE_REASON =
   "A host you started in a terminal is running; stop it, then register the service.";

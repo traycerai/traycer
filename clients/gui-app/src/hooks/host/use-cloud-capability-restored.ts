@@ -16,10 +16,10 @@ import {
  *
  * Observe the authorization transition in the store for two reasons.
  *
- * 1. Repeated verification without a lapse must not clear backoff and
- *    cause a hot rebuild loop. Compare previous and current state.
- * 2. `applyExternalSession` can restore authorization without calling
- *    `announceSessionVerified()`.
+ * 1. Compare previous and current authorization so repeated store writes
+ *    cannot keep clearing backoff and cause a hot rebuild loop.
+ * 2. This observes the store commit directly. applyExternalSession
+ *    announces verification after committing a promotion.
  *
  * The ordering the signal exists to protect still holds here: the auth store's
  * verdict is committed AFTER the context call that carries the new bearer (see

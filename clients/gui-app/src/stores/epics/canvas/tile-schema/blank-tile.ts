@@ -10,8 +10,8 @@ import { readTileInstanceId } from "./instance-id";
 export const BLANK_TILE_NAME = "New tab";
 
 /**
- * The opener binds the default host when creating content. The blank body
- * ignores the placeholder host.
+ * The blank tile carries a placeholder host. The opener resolves the host
+ * for the content being opened.
  */
 export function makeBlankTileRef(): BlankTileRef {
   return {

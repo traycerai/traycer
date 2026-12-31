@@ -1,10 +1,9 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * Reserve room for a 320px inspector beside the app at its 768px breakpoint.
- * The 768px mobile viewport check alone would admit a 900px window.
- * Below 1100px, open the full-width Layout page in Settings on entry and
- * close an active session together with its sample tab.
+ * The mobile breakpoint alone would admit a 900px window with little
+ * room beside the 380px inspector. Below 1100px, route entry to Layout
+ * settings and close a running session with its sample tab.
  */
 export const LAYOUT_EDITOR_MIN_WIDTH = 1100;
 

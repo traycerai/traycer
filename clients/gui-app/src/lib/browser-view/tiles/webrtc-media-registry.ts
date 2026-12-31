@@ -48,7 +48,7 @@ export interface WebrtcSignalPort {
     readonly sdp: string;
     /**
      * Batch early candidates with the answer. Send an empty array if none
-     * are ready. Older hosts ignore this field.
+     * are ready.
      */
     readonly candidates: readonly WebrtcIceCandidate[];
   }): void;
@@ -242,9 +242,9 @@ export interface BrowserMediaEntry {
 export const RELEASE_GRACE_MS = 1_000;
 
 /**
- * Flush the initial answer once gathering completes or the deadline
- * expires. Allow two RTTs for STUN plus a retry or relay hop, bounded
- * to 150–500 ms.
+ * Once the initial answer is ready, wait for gathering or the deadline.
+ * Allow two RTTs for STUN and a retry or relay hop, bounded to 150–500 ms.
+ * A paused port holds the answer until it resumes.
  */
 const ICE_TRICKLE_BATCH_DEADLINE: ControlPlaneDeadlineSpec = {
   floorMs: 150,
@@ -635,7 +635,7 @@ function createPlayback(createPeer: MediaPeerFactory): Playback {
     });
   };
 
-  /** Each offer gets a fresh batch even when a restart reuses the peer. */
+  /** Reset the batch for each negotiation, even on a reused peer. */
   const negotiateRound = (started: ActiveRound, restarting: boolean): void => {
     const offer = started.offer;
     const { port, sdp, iceServers } = offer;
@@ -656,8 +656,9 @@ function createPlayback(createPeer: MediaPeerFactory): Playback {
         for (const candidate of started.pendingCandidates.splice(0)) {
           void started.peer.addRemoteCandidate(candidate).catch(noop);
         }
-        // If gathering finishes before the answer resolves, try to flush
-        // immediately as for a restart. A held port must still wait.
+        // Flush as soon as the answer is ready for a restart or if gathering
+        // already finished. Otherwise batch until gathering finishes or the
+        // RTT-based timer fires. A held port must still wait.
         const flush = (): void => {
           if (!isCurrent() || started.answerSent || heldPorts.has(port)) return;
           clearFlushTimer(started);
@@ -1040,9 +1041,9 @@ function applyAdaptiveJitterBufferTarget(
 const H264_RTPMAP_PATTERN = /a=rtpmap:\d+ h264\//i;
 
 /**
- * Prefer H.264 on the answerer after setRemoteDescription and before
- * createAnswer so the answer carries the preference. Keep the default
- * VP8-first order unless the offer includes H.264 and we can decode it.
+ * Prefer H.264 after setRemoteDescription and before createAnswer so the
+ * answer carries the preference. Leave the codec order alone unless the
+ * offer includes H.264 and we can decode it.
  */
 function preferH264IfCapable(
   connection: RTCPeerConnection,

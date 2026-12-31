@@ -135,7 +135,7 @@ describe("a command intent the app still holds", () => {
     },
   );
 
-  // A refusal already shown to the user leaves no pending work.
+  // A terminally rejected rename leaves no pending write to protect.
   it("a window whose only record is a terminal refusal is not listed as unsynced", async () => {
     const { handle, artifactId } = await openCleanSession(() =>
       Promise.reject(new Error("the host refused this command")),

@@ -19,9 +19,9 @@ import type {
  * unreachable. A retained active update could keep `holdsLifecycleGate`
  * set indefinitely, blocking the restart needed for recovery.
  *
- * Derive freshness consistently for the local banner, Overview and fleet.
- * Stamp from `dataUpdatedAt`, check expiry against a live clock and expire
- * unhealthy reads immediately.
+ * Stamp local banner, Overview and fleet observations from `dataUpdatedAt`
+ * and expire unhealthy reads immediately. Local views use a ticking clock
+ * for holder proofs and `dataUpdatedAt` for wire freshness.
  * ────────────────────────────────────────────────────────────────────────────
  */
 

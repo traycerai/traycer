@@ -16,8 +16,8 @@ const SEEDED_PROFILE_REFRESH_MS = 15 * 60 * 1000;
  * of its own (unlike the main chat composer), so a source's profileId that
  * was tombstoned since it last ran must be caught HERE, at seed time.
  *
- * The fork dialog passes the tab client explicitly because the tab can
- * target a different host with different profiles from the active host.
+ * The fork dialog passes the selected destination's client through the
+ * toolbar. Its profiles may differ from the tab's or active host's.
  */
 export function useResolvedSeededProfileId(
   harnessId: GuiHarnessId,

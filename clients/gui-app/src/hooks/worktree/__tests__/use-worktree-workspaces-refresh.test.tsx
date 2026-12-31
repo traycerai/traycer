@@ -163,8 +163,8 @@ describe("useWorktreeWorkspacesRefresh", () => {
   });
 
   it("waits for the VISIBLE branch list before reporting done", async () => {
-    // A deleted branch must stop being selectable by the time the visible
-    // picker's spinner clears.
+    // Wait for the active branch query so a successful refresh doesn't
+    // leave deleted branches selectable. Inactive pickers need no fetch.
     const fixture = createFixture();
     const rendered = renderHook(() => usePicker(fixture.client, PATHS, true), {
       wrapper: fixture.Wrapper,

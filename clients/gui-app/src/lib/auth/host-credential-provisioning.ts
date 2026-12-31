@@ -338,8 +338,9 @@ export const appHostCredentialMintFlow: HostCredentialMintFlow = (request) => {
       return Promise.resolve(mintedBeforeOpen.outcome);
   }
   if (mintAwaitingAdoption(hostId)) {
-    // A new mint could revoke the credential in transit. Preserve the
-    // caller's attempt so it can retry at claim expiry if delivery fails.
+    // Wait for adoption. Spending a newer credential could retire the one
+    // in transit. Preserve the caller's attempt so it can retry at claim
+    // expiry if delivery fails.
     return Promise.resolve({
       kind: "pending-elsewhere",
       retryAfterMs: remainingAdoptionClaimMs(hostId),

@@ -1343,9 +1343,9 @@ export interface TranscriptWindow {
    * genuinely drops, which is what lets eviction make progress post-rebase
    * when the carry holds every fresh span's records too.
    *
-   * Charge live records too, so even a send-only session can evict cold
-   * scrollback. Live records must stay because they lack ordinals for range
-   * hydration.
+   * Charge live records too so a growing live tail can evict cold scrollback.
+   * Span eviction leaves them alone because some have no ordinal for range
+   * hydration. Live events have a separate cap.
    *
    * The two terms cannot double-count. A record a fresh span references is
    * removed from the live set by {@link pruneSupersededLiveRecords} - that
@@ -8617,9 +8617,9 @@ function provedSpanRuns(
  *
  * ## That seed is exact only while the rewritten row is HYDRATED
  *
- * Call {@link recordSharingOrdinals} first. The skeleton can identify siblings
- * of an unhydrated row even when that row has no span to supply record ids.
- * The seed then finds the records those siblings hold.
+ * For an unhydrated row, use {@link recordSharingOrdinals} first.
+ * The skeleton identifies siblings even when the row has no span to supply
+ * record ids. The seed then finds the records those siblings hold.
  *
  * The cost lands where it is cheapest: an `updated` almost always names the
  * streaming row at the tail, whose span the next snapshot re-seeds inline.
@@ -8959,7 +8959,7 @@ function demoteHydratedSpans(
 /**
  * The window's own copy of a record - the one {@link hydratedRecords} RENDERS.
  *
- * Fresh and stale spans share one ledger entry, updated in place as the turn
+ * Fresh and stale spans share one ledger entry, replaced as the turn
  * streams. Live records supply only ids missing from the ledger.
  */
 export function heldMessageCopy(
@@ -12027,8 +12027,8 @@ function mergeSpansByOrdinal(
  * LEDGER.
  *
  * Position comes from the first span encountered, which the ordinal-ordered
- * walk makes the earliest. All references resolve to one ledger entry updated
- * at the seat.
+ * walk makes the earliest. Span references to the same id read one ledger
+ * entry. Live records with no span are read directly.
  *
  * Spans FIRST, live records after, and both facts matter. Chronologically an
  * unplaced record is the newest thing the client has, so it sorts last anyway;
@@ -12613,10 +12613,9 @@ export function unhydratedRowCount(window: TranscriptWindow): number {
  *    reader may never reach on every single snapshot. Once the tail is in,
  *    hydration is the viewport's business.
  * 2. **`required`** - rows something OTHER than the viewport is blocked on.
- *    A pending interview question may appear only in the composer. A tail
- *    request often already covers it, so check required rows after that
- *    request and before optional scrollback. Turn windows check visible
- *    gaps first.
+ *    A tail request often covers a pending interview question shown only
+ *    in the composer. Check required rows after any tail request and before
+ *    optional scrollback. Turn windows check visible gaps first.
  * 3. **The visible span**, whichever part of it is not hydrated.
  *
  * An invalidated window returns `null`: no range can repair a void index, and

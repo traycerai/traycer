@@ -28,9 +28,9 @@ import { appLogger } from "@/lib/logger";
  *
  * ## Why it reads the shared connection registry and not a directory hook
  *
- * Sidebar rows must work without a runtime provider or host binding. The
- * registry returns null without an installed source, and its per-host
- * subscription wakes the row only for changes to its own host.
+ * Sidebar tests render rows without a runtime provider or host binding.
+ * The shared registry needs neither. Its subscription is scoped to this
+ * row's host.
  *
  * Both subscriptions are keyed to this row's own pair, the snapshot is a
  * primitive, and nothing is allocated per render, which is what keeps an

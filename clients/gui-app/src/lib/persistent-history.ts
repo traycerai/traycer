@@ -26,9 +26,9 @@ type ParsedHistoryState = HistoryState & {
 };
 
 /**
- * The app-owned history controller updates subscribers on prune and real
- * navigation without calling history.notify(). Navigate via history methods
- * so the router sees actual moves.
+ * A prune that changes the stack updates controller subscribers without
+ * notifying the router. Navigate via history methods so the router sees
+ * actual moves.
  */
 export interface PersistentHistoryController {
   getEntries(): ReadonlyArray<string>;
@@ -103,9 +103,10 @@ export function getHistoryController(
 /**
  * URL persistence for the Electron renderer.
  *
- * Electron's app:// and file:// launches lose the path. Read per-window
- * localStorage synchronously to avoid a flash at boot. Persist in navigation
- * methods because createMemoryHistory().subscribe() was unreliable.
+ * Electron launches can lose the route unless the shell supplies one. Read
+ * per-window localStorage synchronously to avoid a flash at boot. Persist in
+ * navigation methods because createMemoryHistory().subscribe() can miss
+ * changes.
  */
 
 const STORAGE_KEY_PREFIX = "traycer-gui-app:last-route";
@@ -522,8 +523,8 @@ export function createPersistentMemoryHistory(
   let persisted = loadPersistedState(windowId);
   const shellOverride = consumeShellOverride(initialRoute, windowId);
   if (shellOverride === "/") {
-    // A zero-window launch or auth fallback requests a clean start. Clear
-    // old routes because persistState skips the landing page.
+    // A shell override of / requests a clean stack. Clear the old one
+    // here because persistState skips the landing page.
     clearPersistedState(windowId);
     persisted = null;
   }

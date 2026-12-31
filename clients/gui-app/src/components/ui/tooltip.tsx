@@ -36,8 +36,8 @@ function TooltipProvider({
 }
 
 /**
- * Provide a fallback outside the app shell, including in isolated tests.
- * Radix throws without a provider.
+ * Supply a fallback only when no TooltipProvider is above this tooltip.
+ * Radix throws without one, including in isolated tests.
  *
  * The nesting is deliberate rather than unconditional: `TooltipProvider` also
  * carries `delayDuration`, and several surfaces tune it for their own subtree

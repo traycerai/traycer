@@ -133,9 +133,9 @@ export class HostDirectoryService implements IHostDirectoryService {
    * which would disable local provisioning and Retry. Project the twin as a
    * non-dialable local row so selection can still resolve and bind the ID.
    *
-   * Start with the persisted ID, then prefer durable shell PID metadata and
-   * live snapshots. Keep the ID across outages. Even a stale ID protects an
-   * obsolete twin that this machine should no longer dial.
+   * Start with the persisted ID, then prefer the shell's durable ID and
+   * live snapshots. Keep the ID across outages to avoid dialing a registry
+   * twin through the relay.
    *
    * Shells without a local host (including mobile and desktop `none` mode)
    * must ignore remembered IDs. An old row may now belong to a host moved
@@ -166,10 +166,9 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   private hasObservedRemoteListing = false;
   /**
-   * A failed request concludes an attempt even when no listing arrived.
-   * Otherwise callers could wait through an entire outage before showing the
-   * failure. `signed-out` clears both flags for missing or rejected bearers.
-   * On relay-only shells discovery can also wait for the fleet refresh.
+   * Failure concludes an attempt even without a listing so callers can
+   * show an outage. Sign-out clears both flags. On relay-only shells,
+   * discovery can also wait for the fleet refresh.
    */
   private hasConcludedRemoteAttempt = false;
   /**
@@ -385,9 +384,9 @@ export class HostDirectoryService implements IHostDirectoryService {
     this.hasConcludedRemoteAttempt = false;
     this.concludedUnderIdentity = null;
     this.concludedAsFailure = false;
-    // Seed before the first refresh. During a reinstall the host can be down
-    // with no persisted ID or live snapshot. Only shell PID metadata can
-    // identify its registry twin. Shells without a local host have none.
+    // Seed before the first refresh. During a reinstall there may be no
+    // persisted ID or live snapshot. The shell can still identify the twin
+    // from enrollment or, for legacy installs, PID metadata.
     if (this.hasLocalHost) {
       await this.seedLocalHostIdFromShell();
     }
@@ -894,8 +893,8 @@ export class HostDirectoryService implements IHostDirectoryService {
 
   /**
    * Only a listing establishes membership. Local and remembered rows can
-   * make a snapshot nonempty even after the first fetch fails. A missing
-   * bearer during auth startup can produce `signed-out`, clearing this flag.
+   * make a snapshot nonempty after the first fetch fails. A null response
+   * clears this flag when the auth era has no identity.
    *
    * A caller pairs this with the rows it already renders from. Those can be a
    * beat behind the flag, so this is for decisions a stale pairing merely
@@ -1025,11 +1024,10 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * A push replaces the timer and drives both directory refresh and query
-   * invalidation. Never seed the query from rows fetched with another
-   * process's bearer. Invalidation lets observed queries refetch through
-   * `AuthService.fetchRegisteredHosts(era)` with their own credential check
-   * and costs no read for unobserved queries.
+   * Use shell pushes instead of a window timer. Visible windows refresh on
+   * matching pushes. Hidden ones catch up on return. Invalidate the query
+   * so active readers check their own credentials rather than reusing rows
+   * fetched with another process's bearer.
    *
    * Compare the fetch-time user ID across processes because their credential
    * generation counters are independent.
@@ -1244,8 +1242,8 @@ export class HostDirectoryService implements IHostDirectoryService {
       concludedBefore,
       failedBefore,
     );
-    // Clear the conclusion on sign-out, including a rejected bearer. A
-    // listing can also wait for the fleet before concluding discovery.
+    // Clear the conclusion on sign-out. A rejected bearer alone does not
+    // establish sign-out. A listing can wait for the fleet before concluding.
     this.hasConcludedRemoteAttempt = listed && fleetStep !== "hold-conclusion";
     this.concludedUnderIdentity = this.hasConcludedRemoteAttempt
       ? era.identity
@@ -1503,10 +1501,10 @@ export class HostDirectoryService implements IHostDirectoryService {
     const foreignObservedListing =
       this.lastCommitIdentity !== era.identity && this.hasObservedRemoteListing;
     if (this.dropForeignResidue(era)) {
-      // Dropping an empty foreign listing changes zero to unknown without
-      // changing rows. Announce a first conclusion explicitly too, even if
-      // another flag usually forces the emit. Remembered rows can exist
-      // without a listing, and snapshot comparison cannot see either flag.
+      // In an empty directory, dropping a foreign listing changes zero to
+      // unknown. Announce the first conclusion explicitly too. Remembered
+      // rows can exist without a listing and snapshot comparison sees neither
+      // flag.
       if (foreignObservedListing || !concludedBefore) {
         this.emit();
       } else {
@@ -1554,9 +1552,9 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * Retry on existing refreshes until the ID is known. The initial
-   * IPC query has no retries, can cache null for a minute and may have no
-   * persisted fallback on a fresh profile.
+   * Retry after a listing or sign-out if the local ID is still unknown.
+   * The initial IPC query has no retries, can cache null for a minute and
+   * may have no persisted fallback on a fresh profile.
    *
    * Without the ID the twin looks remote. An expired lease can make chats
    * read-only because neither the empty-directory nor booting-local guard
@@ -1839,16 +1837,15 @@ function hostDirectorySnapshotsEqual(
 }
 
 /**
- * A missing local snapshot can mean boot or restart. A busy host that
- * still has a live snapshot keeps its endpoint even after a missed probe.
- * Keep the registry label and version as the freshest description here.
- * A null URL blocks relay dials in the app and individual tabs. Local kind
- * keeps provisioning and the loading or Retry card available.
+ * A missing local snapshot can mean boot or restart. A busy host with a
+ * live snapshot keeps its endpoint. Reuse the registry label and version
+ * when the snapshot is missing. A null URL blocks relay dials in the app
+ * and individual tabs. Local kind keeps provisioning and the loading or
+ * Retry card available.
  *
- * Never copy dialability from the presence lease. Terminal tombstone recovery
- * needs the transition to dialable to retry a pending kill. Firing before the
- * URL exists rejects the mutation and loses the real edge, leaving the host
- * terminal alive.
+ * A presence lease cannot supply the missing local URL. Keep the twin
+ * non-dialable until an endpoint exists so terminal tombstone recovery
+ * can detect when a pending kill has a route.
  *
  * Only a direct process observation can establish local availability. The
  * coarse `offline` result here means the snapshot is missing. The registry

@@ -19,9 +19,9 @@ import { contentFingerprint } from "@/lib/text-hash";
  * characters. Block sizes vary by ~1000x, so an entry cap bounds memory
  * poorly - and counting characters was the deeper mistake: what is retained is
  * a React element tree, roughly an order of magnitude above any character
- * count. The tree's size follows its span count (see
- * {@link ESTIMATED_BYTES_PER_SPAN}). One character of source produces about
- * nine characters of highlighted markup.
+ * count. Estimate the tree's size from its span count (see
+ * {@link ESTIMATED_BYTES_PER_SPAN}). Markup expansion varies with
+ * tokenization, so source length is a poor proxy.
  *
  * Every fenced block reads and writes through its own
  * {@link HighlightCacheSlot}, which owns at most one entry: the one its block

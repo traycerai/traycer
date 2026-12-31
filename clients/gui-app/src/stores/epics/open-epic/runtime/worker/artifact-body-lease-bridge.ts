@@ -107,8 +107,8 @@ export interface HotBodyBudget {
  *
  * `"awaiting-seed"` deliberately echoes `LeaseGrant`'s member of the same name
  * in the runtime, because it is the same fact one layer out: the demand is
- * held. On the lane arm the lease is the subscription. Releasing it before
- * the bytes arrive would cut off the seed.
+ * held. Releasing the last demand before the bytes arrive can close the
+ * subscription that would supply the seed.
  *
  * A holder must release an `"awaiting-seed"` grant exactly as it releases a
  * `"granted"` one. That is why both carry `docKey` and `release` and why a
@@ -385,7 +385,7 @@ export function createArtifactBodyLeaseBridge(options: {
    * The BACKSTOP ceiling on hot docs - not the reclaim mechanism, which is the
    * linger.
    *
-   * Main caps hot docs separately from the tier's cold entries.
+   * Main limits hot docs separately from the tier's materialized replicas.
    *
    * A pinned (still-leased) doc is never evicted, so this can legitimately be
    * exceeded by editors genuinely in use - the tier says the same, and treats
@@ -815,8 +815,8 @@ export function createArtifactBodyLeaseBridge(options: {
     }
     // A granted answer with no identity is FORWARD-ONLY, not unavailable.
     //
-    // @1 bodies omit identity by design. They cannot settle cold without
-    // a recorded guid, but editors still need their relay mirror.
+    // Without a guid the body uses release instead of cold settlement.
+    // Editors still need the relay mirror.
     return installAcquiredBody(
       {
         docKey,
@@ -1133,13 +1133,9 @@ export function createArtifactBodyLeaseBridge(options: {
         // have claimed the same key. Only this attempt's holder may install.
         if (stillAwaiting !== held) return;
         stillAwaiting.retrying = false;
-        // THE RETURNED KEY, not the captured one, and re-keyed BEFORE either
-        // outcome is handled rather than only on the granted one. On the `@1`
-        // arm a doc key is the ROOM id, and the legacy root projection can
-        // reassign this artifact to a different room while its
-        // materialization is awaiting a seed - so the answer can name a room
-        // this retry did not ask about. Using the old key would leave the
-        // editor blank and the worker holding an untracked subscription.
+        // If a retry returns a different key, move the demand before
+        // installing the body. Keeping the old key could leave the editor
+        // blank and the worker holding an untracked subscription.
         //
         // The reassignment does not wait for the new room to have bytes. A
         // non-null `docKey` beside `update: null` is the AWAITING answer, and

@@ -210,8 +210,8 @@ function visitSiblings(
 /**
  * Whether this slash chip will fail to come back.
  *
- * Only a leading `/name` in recovery text converts back to a chip. Skills
- * are legal mid-sentence but paste back there as prose.
+ * A recovered `/name` must be leading to become a chip again. Skills can
+ * appear mid-sentence but paste back there as prose.
  */
 function lostSlashChip(
   node: JsonContent,

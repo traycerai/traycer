@@ -19,8 +19,8 @@ const MAX_IMMEDIATE_RETURNS = 50;
  * from another frame, such as a board being played, announces neither, so that
  * is looked for on a timer, only while a frame has it.
  *
- * Re-read the frame at each check. Use `isOnScreen` to distinguish editable
- * frames from waiting ones, which must never get the keyboard.
+ * Re-read the waiting frame at each check. Use isOnScreen to recognize
+ * visible frames that can receive focus back. Return the detach function.
  */
 export function attachWaitingFrameFocusReturn(
   readFrame: () => HTMLIFrameElement | null,

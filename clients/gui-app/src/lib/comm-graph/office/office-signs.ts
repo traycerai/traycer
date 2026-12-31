@@ -129,8 +129,8 @@ export interface OfficeFloorSignToDraw {
  *
  * Supplied by the renderer, because only the renderer has the font: the plate
  * is set in a bold tracked-out monospace it owns, and a character count is not
- * a width. Choose the widest board summary that fits. The renderer can
- * ellipsize name plates, since abbreviations can lose the name.
+ * a width. Boards take the first summary that fits or the last if none
+ * fits. The renderer can ellipsize names that lose meaning if abbreviated.
  */
 export type OfficePlateMeasure = (text: string) => number;
 

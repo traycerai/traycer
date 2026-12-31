@@ -29,9 +29,9 @@ export type ChatTranscriptJumpTarget =
   /** A durable event projected as an inline transcript row. */
   | { readonly kind: "event"; readonly eventId: string }
   /**
-   * The sender's harness block id never reaches the host. At jump time,
-   * match the Sent message card's agentMessageSend against the event by
-   * receiver and verbatim text. Timestamp breaks ties for repeated sends.
+   * The graph jump has no sender block id. Match the Sent message card
+   * by receiver and exact text, then use the nearest timestamp to
+   * distinguish repeated sends.
    */
   | {
       readonly kind: "sent-message";
@@ -46,8 +46,8 @@ export type ChatTranscriptJumpTarget =
    */
   | { readonly kind: "receipt"; readonly messageId: string }
   /**
-   * A Created event has no message anchor. Land on the first message
-   * once available, which is the task for an A2A-created child.
+   * A Created event has no message anchor. Land on the first transcript
+   * row once it is loaded.
    */
   | { readonly kind: "first-message" }
   /**

@@ -1,9 +1,9 @@
 import { create } from "zustand";
 
 /**
- * Keep this view transient so Settings starts on inventory. Shared section
- * paths need no extra parameter. A focused run may have expired, in which
- * case history opens on the list.
+ * Start on inventory in a fresh session. Keeping the view out of the
+ * section path lets callers share that path. If a focused run has
+ * expired, history shows the list.
  */
 export type WorktreeCleanupView = "settings" | "cleanupHistory";
 

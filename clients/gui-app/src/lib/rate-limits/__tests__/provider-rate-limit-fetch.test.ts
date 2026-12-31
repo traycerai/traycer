@@ -369,7 +369,7 @@ describe("fetchProviderRateLimits", () => {
     );
 
     await flush();
-    // All targets must start before any settles.
+    // All four distinct profiles can start while the responses are held.
     expect(request).toHaveBeenCalledTimes(4);
     expect(calls.map((c) => c.profileId).sort()).toEqual(profileIds.sort());
 

@@ -2021,8 +2021,8 @@ describe("activateTabIntent / navigateToTabIntent seam", () => {
 // a History/Settings tab boots with a truly EMPTY layout (`resetStores()`
 // below matches that exactly) and an initial router location equal to the
 // source tab's route. The route bridge passes it to observeLocation.
-// resolveExternalSystem opens and focuses a tab unless the window
-// can show that page as a modal.
+// resolveExternalSystem shows a modal where applicable. Here it opens
+// and focuses the requested tab.
 describe("T10 Area 3: external boot into a system-tab route (new-window copy)", () => {
   beforeEach(async () => {
     resetStores();

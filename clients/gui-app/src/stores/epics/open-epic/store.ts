@@ -766,20 +766,10 @@ export interface OpenEpicState {
   /** Documents whose held edits are waiting for a computer to read its records. */
   readonly heldForRecordsByArtifactId: Readonly<Partial<Record<string, true>>>;
   /**
-   * Per-artifact-room HOST-side sync state, mirrored from the current
-   * `epic.subscribe@1.1` `dirtySnapshot` and later `artifactRoomDirty`
-   * deltas: `true` means the host holds work for that room its cloud
-   * connection has not acknowledged.
-   *
-   * Deliberately separate from `artifactRooms` (availability) - artifact rooms
-   * are local-first, so a room stays `ready` and editable across a cloud drop
-   * while accumulating unsynced bodies. Once `hasDirtySnapshotForOpenCycle`
-   * is true, a room absent from this record is clean; before that snapshot,
-   * the entire record is unknown rather than implicitly clean.
-   *
-   * Also distinct from the `dirtyWatermark*` fields below, which track the
-   * RENDERER's local replica against the host. This is the leg further down
-   * the chain - host against cloud.
+   * Per-room host-to-cloud sync state is separate from room availability
+   * and local edits awaiting the host. The status lane reports aggregate
+   * dirtiness in `rootDirty` and leaves this map empty, so a missing entry
+   * cannot establish that a particular room is clean.
    */
   readonly artifactRoomDirtyByArtifactRoomId: Readonly<Record<string, boolean>>;
   /**
@@ -1978,8 +1968,8 @@ export interface OpenEpicStoreHandle {
    */
   isClean: () => boolean;
   /**
-   * Resident Y.Doc keys for tests, by room on @1 or artifact on lanes.
-   * Inspect the resident set without acquiring or warming a body.
+   * Resident Y.Doc keys for tests. Inspect the main-thread documents
+   * without acquiring or warming a body.
    */
   hotArtifactRoomIdsForTests: () => ReadonlyArray<string>;
 }
@@ -7900,7 +7890,8 @@ export function createOpenEpicStore(
           wakeTransport: () => {
             // Ended covers BOTH exits: a disposed handle has nothing to wake,
             // and a detached one is frozen by contract ("takes no further
-            // input").
+            // input"). Waking reconnects the transport without replacing
+            // the replica or queue, so unsynced edits need no special gate.
             if (sessionEndedReason !== null) return;
             options.onWakeTransport();
           },
@@ -8210,9 +8201,9 @@ export function createOpenEpicStore(
                 : Promise.resolve(record);
             const current = terminalCommand(get());
             if (current !== undefined) return finish(current);
-            // Settle every command wait when the session ends. One stranded
-            // command keeps bulk delete waiting on allSettled and prevents
-            // its finally handler from clearing deletePending.
+            // Resolve, reject or follow a replacement when the session ends.
+            // A stranded wait would keep bulk delete from reaching the
+            // finally block that clears deletePending.
             if (sessionEndedReason !== null) {
               return (
                 commandWaiters.get(commandId)?.replacement ??
@@ -8641,9 +8632,9 @@ export function createOpenEpicStore(
             for (const drain of bodyWriterDrains) drain();
             acknowledgedCommentDeletions.clear();
             endSession("disposed");
-            // Flush before dropAll and worker disposal because settling reads
-            // the live docs. Waiting out the linger would keep both sides
-            // alive after the session ends.
+            // Flush before dropAll and worker disposal because demotion
+            // reads live docs. Cancel the timers now so they cannot fire
+            // against a disposed bridge.
             bodyLeases.flushLingering();
             namedBodies.discard("dispose", undefined);
             bodyDocs.dropAll();
@@ -8795,7 +8786,7 @@ export function createOpenEpicStore(
             );
           },
           getArtifactBodyDocKey: (artifactId) => {
-            // Lanes use the artifact id. @1 requires a nonempty room id.
+            // Lanes use the artifact id. Otherwise require a nonempty room id.
             const state = get();
             if (state.installedArm === "lanes") return artifactId;
             if (!Object.hasOwn(state.artifacts.byId, artifactId)) return null;

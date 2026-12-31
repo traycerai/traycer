@@ -328,8 +328,8 @@ function requestKeyFor(request: FileAssetRequest): string {
  * request (by design - neither is part of what decides whether a single
  * mount's own effect needs to re-run).
  *
- * A worktree refocus must force a fresh transfer even while a different
- * pane is still fetching the same file.
+ * Include the refocus generation so a worktree refresh cannot join another
+ * pane's older in-flight transfer for the same file.
  *
  * MUST be `nextFocusRefreshGeneration`'s module-global value, never a
  * per-hook local counter: two DIFFERENT hooks'
@@ -640,7 +640,8 @@ export function useHostFileAsset(args: {
   // this on the pane's blurred->focused transition, so a still-mounted tile
   // reopens the stream and picks up an externally edited file. An immutable
   // git-object request never bumps it - refetching would only re-confirm the
-  // same OID.
+  // same OID. Use a shared counter so independent refreshes from different
+  // hooks cannot accidentally share a subscription key.
   const wasFocusedRef = useRef(paneFocused);
   const [focusRefreshGeneration, setFocusRefreshGeneration] = useState(0);
   useEffect(() => {

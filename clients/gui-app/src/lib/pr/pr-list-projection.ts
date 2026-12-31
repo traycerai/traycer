@@ -591,7 +591,7 @@ export interface PrChecksSummary {
  * breakdown behind it.
  *
  * A single label avoids confusing a failed check with a review rejection.
- * The detailed counts remain available on hover.
+ * The PR row shows the detailed counts on hover.
  */
 export function prChecksSummary(
   rollup: PrLightItem["checksRollup"],

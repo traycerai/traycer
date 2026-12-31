@@ -16,7 +16,8 @@
  * Floor tiles deliberately have none - an outlined tile grid reads as a cage.
  */
 
-// Keep the sprite maps free of runtime dependencies.
+// The type-only import checks accessory coverage without adding a runtime
+// dependency.
 import type { OfficeCharacterAccessory } from "@/lib/comm-graph/office/office-types";
 
 /** Rows of equal length, top to bottom. */

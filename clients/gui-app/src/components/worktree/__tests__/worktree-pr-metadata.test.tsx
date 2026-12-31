@@ -462,7 +462,7 @@ describe("worktree PR metadata", () => {
       />,
     );
 
-    // The interactive HoverCard must expose a reachable PR link.
+    // Check the PR link's accessible name and destination in the HoverCard.
     const ownerContent = screen.getByTestId("owner-workspace-prs-/repos/app");
     const link = within(ownerContent).getByRole("link", {
       name: "Open PR #42 Open",

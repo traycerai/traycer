@@ -345,10 +345,10 @@ export interface ProviderNoticeSegment {
   id: string;
   kind: "provider_notice";
   status: "streaming" | "completed" | "errored";
-  // Tone and title cannot identify fallback notices. `fallback_applied`
-  // shows its title without its message. A `fallback_settled` notice with
-  // a receipt goes into the settled card. The live announcer speaks only
-  // fallback kinds among provider notices.
+  // Tone and title cannot identify fallback notices. The collapsed
+  // fallback_applied notice omits the message. The last top-level notice
+  // with a receipt on the recovery row joins the settled card. The live
+  // announcer speaks only fallback kinds among provider notices.
   noticeKind: ProviderNoticeKind;
   /** Local display choice for a transient Codex retry; never persisted. */
   presentation?: "retry";

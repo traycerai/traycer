@@ -1,11 +1,10 @@
 /**
- * Every host-dependent wait needs a deadline and a terminal presentation. Keep
- * the budgets together at 15 seconds until measurements justify different
- * waits.
+ * Host-dependent loading states need deadlines and terminal presentations.
+ * Share these 15-second budgets so each surface need not choose its own.
  *
- * After a slow start, show the unreachable state with actions like Clone.
- * Preserve HostReachability.basis so the timeout cannot trigger a permanent
- * terminal closure notification.
+ * After a slow start, offer actions like Clone. Set the unreachable
+ * verdict's basis to starting-deadline so a timeout cannot trigger a
+ * permanent terminal closure notification.
  *
  * The selection authority shares this budget when neither a computer nor the
  * pool can serve the window.
@@ -19,8 +18,8 @@ export { HOST_STARTING_BUDGET_MS } from "@traycer-clients/shared/host-selection/
 export const TILE_CONTENT_BUDGET_MS = 15_000;
 
 /**
- * Show the gap if authority attachment or the session snapshot times out. Arm
- * the detached deadline in a separate effect so reattachment stays out of the
- * acquisition dependencies.
+ * Bound the wait for authority attachment and a session snapshot.
+ * The controller tracks a selection gap separately so it can time
+ * out even before it has a peer to acquire.
  */
 export const ESTABLISHING_DEADLINE_MS = 15_000;

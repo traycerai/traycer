@@ -852,8 +852,8 @@ describe("<TestEpicSessionTab />", () => {
   });
 
   it("preserves the setup worker after a fixture-only test installs nothing", () => {
-    // A null override selects the production Worker constructor, which
-    // would crash the next jsdom session.
+    // Keep this after the fixture-only case to check that teardown restores
+    // the setup factory. A null override would select the production Worker.
     expect(setupWorkerFactory).not.toBeNull();
     expect(getEpicRuntimeWorkerFactoryOverride()).toBe(setupWorkerFactory);
   });

@@ -115,8 +115,8 @@ interface StreamState {
 }
 
 /**
- * Null hasLocalHost means no RunnerHostProvider. Relay-only shells resolve
- * boundHostId through useAddressableHostId independently of the local host.
+ * Null hasLocalHost models a missing RunnerHostProvider. A relay-only
+ * shell falls back to useAddressableHostId when no local entry exists.
  */
 interface ServingHostFallbackState {
   hasLocalHost: boolean | null;
@@ -7193,8 +7193,8 @@ describe("<NotificationsSessionProvider />", () => {
         expect(resetSpy).toHaveBeenCalledTimes(1);
       });
 
-      // Unknown support triggers another pass but retains the settled cloud
-      // projection. Status remains unverified, so no second demotion occurred.
+      // Rerender with unknown support while still unverified. The mock keeps
+      // version 1.2, so the cloud projection stays in place.
       act(() => {
         streamState.cloudFeedSupport = "unknown";
         view.rerender(

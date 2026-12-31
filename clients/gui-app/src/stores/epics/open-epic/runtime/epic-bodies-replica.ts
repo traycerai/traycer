@@ -392,8 +392,8 @@ export function createEpicBodiesReplica(
 
   function publishAvailability(): void {
     const artifactRooms = deriveArtifactRooms();
-    // The records plane may request this on every root frame. Skip unchanged
-    // projections to avoid waking every subscriber.
+    // Skip unchanged room projections so repeated availability checks do not
+    // wake subscribers unnecessarily.
     if (artifactRoomsUnchanged(artifactRooms)) return;
     sink.publish({
       artifactRooms,

@@ -3920,8 +3920,8 @@ registerLandingDraftRootSource({
   ],
 });
 /**
- * The composer reads content on mount by draft id. Subscribe only to
- * identity, folders and settings so typing does not rerender the page.
+ * Leave content out of the shell selector so typing alone does not
+ * trigger a page render. The composer reads initial content on mount.
  */
 export function useActiveLandingDraftShell(): {
   readonly draftId: string | null;

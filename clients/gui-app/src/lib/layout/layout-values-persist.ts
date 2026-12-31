@@ -24,9 +24,9 @@ import type { RegionId } from "@/lib/layout/region-id";
  * Validate each stored override against this build's renderable values.
  * Reading only known keys ignores retired regions without a migration.
  *
- * Preserve explicit picks even when the current preset agrees. Otherwise
- * switching density loses preferences that Settings cannot undo. Measure
- * differences in layout-diff.ts for change indicators, counts and reverts.
+ * Keep explicit picks even when they match the preset so reloading
+ * preserves the user's choices. layout-diff.ts compares values for
+ * change indicators, counts and reverts.
  */
 export function resolvePersistedOverrides(value: unknown): LayoutOverrides {
   return resolveOverrides(value, null);

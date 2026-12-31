@@ -16,9 +16,9 @@ export const LANDING_BROWSER_RECOVERY_ATTEMPT_MS = 30_000;
 export type LandingBrowserRecoveryQueue = ReadonlyMap<string, number>;
 
 /**
- * Supply unique routed hosts in oldest tombstone order. Hosts that never
- * yielded go first, then those that yielded longest ago. Stable sorting
- * preserves the supplied order on ties.
+ * The bridge supplies unique routed hosts in oldest tombstone order.
+ * Hosts that never yielded go first, then those that yielded longest
+ * ago. Stable sorting preserves the supplied order on ties.
  */
 export function selectLandingBrowserRecoveryHostIds(args: {
   readonly candidateHostIds: readonly string[];

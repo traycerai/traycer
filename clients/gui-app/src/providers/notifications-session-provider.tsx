@@ -691,12 +691,12 @@ function NotificationsSessionBody(
           presenceEntity,
           Date.now(),
         );
-      // Mixed mode needs both acknowledgements. Cloud fan-out covers the
-      // complement of the local partition, so neither call can return early.
-      // The entity RPC writes the serving host's entire origin, including
-      // cloud replicas whose markers can propagate upstream. Check both the
-      // entity's host binding and current cloud authority at dispatch, even
-      // if an unverified session can still read the host feed.
+      // Consider both acknowledgements in mixed mode. Cloud fan-out covers the
+      // complement of the local partition, so withholding the host call must
+      // not skip fan-out. The entity RPC marks the whole serving origin,
+      // including cloud replicas whose markers can propagate upstream. Check
+      // the host binding and cloud authority at dispatch even if an unverified
+      // session can read the host feed.
       if (
         hasServingHostClient &&
         servingHostId !== null &&
@@ -1501,8 +1501,8 @@ function NotificationsSessionBody(
     // The shell holds the published mode during a reconnect. Only a change
     // to that mode invalidates the rows and cursors for this projection.
     if (previousFeedModeRef.current !== notificationFeedMode) {
-      // The initial read must preserve a remounted offline replica while
-      // capability is pending.
+      // Preserve the host replica on the first mode read while capability
+      // is pending. The cloud relay resets separately.
       const projectionChanged = previousFeedModeRef.current !== null;
       previousFeedModeRef.current = notificationFeedMode;
       tearDown();

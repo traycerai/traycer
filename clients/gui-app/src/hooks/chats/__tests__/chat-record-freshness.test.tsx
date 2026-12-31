@@ -13,7 +13,7 @@
  * to detect mismatched cache keys or polling options.
  *
  * Explicit-client creates must invalidate the list so a new tab can open
- * before the next poll. Background updates depend on polling being enabled.
+ * before the next poll. Opt in to polling for the 20 s refresh interval.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactNode } from "react";

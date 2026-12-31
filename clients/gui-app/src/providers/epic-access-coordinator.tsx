@@ -758,8 +758,8 @@ export function EpicAccessCoordinator() {
           false,
         );
       }
-      // Collapse shared splits and duplicate references in one transaction
-      // with a single persistence flush.
+      // Pass the whole batch so the coordinator can collapse shared splits
+      // and duplicate references in one layout transaction.
       for (const epicId of lostIds) dropPendingPoolCheck(epicId);
       tabCommandCoordinator.handleEpicAccessLoss(lostIds, notification.userId);
       if (anyWasActive) {

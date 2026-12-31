@@ -10,10 +10,10 @@
  *
  * ## What the constant has to be
  *
- * On cold start rootByteCost charges each unmeasured resident root the
- * largest blob any writer can store. A lower charge can exceed the budget.
- * See WRITERS for the bounds. Legacy animations can exceed the paste limit
- * because re-encoding cannot preserve every frame.
+ * On cold start rootByteCost uses the per-image ceiling when neither a measured
+ * nor a positive declared size is available. Undercharging risks exceeding the
+ * budget. See WRITERS for the bounds. Legacy animations can exceed the paste
+ * limit because re-encoding can lose frames.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";

@@ -159,8 +159,8 @@ export interface TraycerAppProps {
   readonly runnerHost: IRunnerHost;
   readonly registry: HostRpcRegistry;
   /**
-   * The dev runner supplies a fixture fetcher. Production shells pass null
-   * to use the host runtime's default remote fetcher.
+   * A shell can supply a remote host fetcher for development or fixtures.
+   * Pass null to use the host runtime's default fetcher.
    */
   readonly remoteFetcher: RemoteHostFetcher | null;
   readonly initialRoute?: string | null;

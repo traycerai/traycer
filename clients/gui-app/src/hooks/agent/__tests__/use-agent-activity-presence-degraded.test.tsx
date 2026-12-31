@@ -455,8 +455,8 @@ describe("useAgentActivityPresenceDegraded", () => {
     expect(result.current).toBe("stream-down");
   });
 
-  // An absent serving slice can coexist with a healthy alternate stream.
-  // An empty store has no stream anywhere.
+  // A missing serving slice can coexist with a healthy alternate stream.
+  // An empty store has no alternate health reading to use.
   describe("absent slice for the serving host", () => {
     it("stays null past the grace when the sole alternate slice is open and healthy - that slice is OPEN and healthy, so null", () => {
       setHostHealthFor("some-other-host", { connectionStatus: "open" });

@@ -182,8 +182,8 @@ export interface EpicRuntimeWorkerCore {
  *
  * Awaiting exists because on the LANE arm the lease IS the subscribe
  * (`epic-replica-runtime.ts`, "so the lease is also the subscribe"), so a cold
- * open can have demand before bytes arrive. Releasing the lease would
- * close the subscription before delivery and prevent a retry.
+ * open can have demand before bytes arrive. Releasing the last lease
+ * can close the subscription before the seed arrives.
  *
  * The awaiting answer states nothing it does not know: `docGuid: null` because
  * no bytes were cut so no identity was cut either (and fabricating one is

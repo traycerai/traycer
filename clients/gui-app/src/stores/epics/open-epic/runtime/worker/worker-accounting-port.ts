@@ -8,7 +8,8 @@
  * the accountant rather than a second reference to one - so the worker gets
  * this instead, and the books stay on main where there is exactly one set.
  *
- * Reporting methods return void, so the worker can forward them asynchronously.
+ * The worker forwards its own byte reports asynchronously. Main settles its
+ * own projection directly.
  *
  * **The inbound direction is the hard half, and it is not symmetric.** Main's
  * accountant asks four questions SYNCHRONOUSLY during a reconcile. Three are

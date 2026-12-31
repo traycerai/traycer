@@ -371,7 +371,8 @@ export function useAutoJudgeBilling(
   runProfileId: string | null,
 ): AutoJudgeBilling | null {
   const client = useHostClientForHostId(hostId);
-  // A named target need not wait for a directory row.
+  // Check support for the named host directly. When following, use the resolved
+  // client's host so the checks match the reads.
   const followingHostId = useReactiveHostReadiness(client).hostId;
   const resolvedHostId = hostId ?? followingHostId;
   const supported = useHostSupportsMethod(resolvedHostId, "autoJudge.get");

@@ -71,9 +71,9 @@ export function showErrorNoticeToast(
   // `rememberErrorNotice` has already retained this id so nothing replays it.
   // See `createRetainingReportAction`.
   //
-  // The app-level toaster outlives the signed-in tree.
-  // Register the toast in retained-draft-toasts so the identity boundary
-  // can remove it on sign-out before another account sees the draft.
+  // The app-level toaster survives sign-out. Track a toast that holds the
+  // only copy of a draft until dismissal so the identity boundary can
+  // remove it before someone else signs in.
   const retained = noticeCarriesOnlyCopy(notice);
   const options: ExternalToast | undefined = retained
     ? {

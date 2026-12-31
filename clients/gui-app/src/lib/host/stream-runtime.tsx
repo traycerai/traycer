@@ -122,8 +122,8 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
   // initializer rather than `useRef(create())`, which would rebuild and
   // discard the closure on every render.
   //
-  // Keep one pacer per owner. A per-host pacer would split its failure
-  // streak. `markBuilt` compares identities across builds.
+  // Keep one pacer across builds. markBuilt resets the streak when
+  // the client's transport identity changes.
   const [rebuildBackoff] = useState(() =>
     processReconnectEngine().createRebuildPacer(),
   );

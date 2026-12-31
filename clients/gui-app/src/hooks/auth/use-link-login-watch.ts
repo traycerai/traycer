@@ -84,7 +84,7 @@ export interface LinkLoginWatch {
    * The mint query. Rotation is paused while a claim is live AND while the
    * displayed code is externally dead — a dead code costs zero further
    * requests, and an automatic re-mint would supersede the other surface
-   * right back. Only an explicit user restart replaces a dead code.
+   * right back. A dead code alone does not trigger a new mint.
    */
   readonly code: UseQueryResult<MintLinkLoginCodeResponse | null>;
   /** External termination of the displayed code, rendered — never reacted to. */

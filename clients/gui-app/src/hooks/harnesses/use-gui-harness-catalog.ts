@@ -272,7 +272,8 @@ const EMPTY_GUI_MODEL_REQUESTS: ReadonlyArray<{
  * SCOPED one.
  */
 function useDefaultHostClient(): HostClient<HostRpcRegistry> | null {
-  // A null client disables the default-host wrapper queries.
+  // Allow a null client without a runtime binding. A query that requires a
+  // computer can still run to report that refusal.
   // The binding is read HERE rather than inside a shared hook. Roughly forty
   // suites inject a binding by overriding `useHostBinding` on `@/lib/host`, and
   // a hook that read the binding through its own module import would bypass

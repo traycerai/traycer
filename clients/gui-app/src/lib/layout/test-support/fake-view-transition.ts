@@ -8,8 +8,8 @@
  * update callback, and the bugs that live there (an exit whose teardown lands
  * after a re-open has already begun) are invisible without one of these.
  *
- * Share the fake across motion and session tests to keep browser timing
- * consistent.
+ * Motion and session tests share one fake so their simulations of browser
+ * timing stay in sync.
  */
 export class FakeViewTransition {
   private settle: (() => void) | null = null;

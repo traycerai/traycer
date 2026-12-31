@@ -233,7 +233,7 @@ function paneReports(tabId: string): readonly SeededPaneReport[] {
   const canvas = readCanvas(tabId);
   if (canvas === null || canvas.root === null) return [];
   const out: SeededPaneReport[] = [];
-  // Tile groups can have any number of children.
+  // Walk the children array so groups with more than two panes are covered.
   const walk = (node: TileLayoutNode): void => {
     if (node.kind === "pane") {
       out.push({ paneId: node.id, tileIds: [...node.tabInstanceIds] });

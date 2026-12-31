@@ -822,8 +822,8 @@ export function deriveEpicDurabilityView(
     return { kind: "cloudDurable", protection: stated };
   }
   if (status === null || status === "unknown") {
-    // Even `armed` local protection cannot establish cloud sync when a `@1.4`
-    // peer omits `durability`.
+    // With durability legs, even armed local protection cannot establish
+    // cloud sync when the peer omits durability.
     return { kind: "indeterminate", protection: stated };
   }
   // `stated` KEEPS its protection leg rather than collapsing to
@@ -2457,12 +2457,12 @@ export interface EpicTabTitle {
 }
 
 /**
- * Every tile renderer must use this hook. Withheld titles keep `node.name`.
- * Otherwise, check identity separately for display and saving the tab
- * snapshot. Try the matching projection, cloud list for a missing chat record,
- * then arm title. Fall back to the bound terminal session, managed command and
- * finally the snapshot, which the tab strip updates for readers without live
- * state.
+ * Tile renderers must use this hook for fallback titles. The tab strip
+ * can prefer a conversation, browser or terminal title. Here, withheld
+ * titles keep `node.name`. Check ownership separately for display and
+ * saving. Try the projection, cloud list for a missing chat, then arm
+ * title. Fall back to the terminal session, managed command and saved
+ * name so readers without live state still have a title.
  *
  * Use the epic session client for cloud titles to share the sidebar's cache
  * and agree while the projection catches up.
@@ -2979,10 +2979,10 @@ export function useEpicArtifactStatus(id: string): number | null {
  *
  * ## Subscribed to the ANSWER
  *
- * Body writes stamp `updatedAt` and can replace the tree without changing
- * ancestors. Both workspace versions of Zustand compare Set membership in
- * `useShallow`, keeping the sidebar expansion state stable. Reveals depend on
- * the `revealRequest` nonce, so stable membership cannot suppress one.
+ * Body writes can replace the tree without changing ancestors. Comparing
+ * Set membership with useShallow avoids invalidating sidebar expansion
+ * for those writes. The reveal effect also depends on revealRequest,
+ * so a new request still runs it when the ancestors stay the same.
  */
 export function useAncestorIds(nodeId: string | null): ReadonlySet<string> {
   return useEpicStore(

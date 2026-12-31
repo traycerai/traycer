@@ -52,9 +52,8 @@ describe("observeNestedFocusTraversals", () => {
     expect(claimsTheRequestWasLeft(REQUEST_IDENTITY)).toBe(true);
   });
 
-  // Memory history clamps at boundaries (`Math.max(index - 1, 0)`) yet still
-  // emits `notify({ type: "BACK" })` without moving, so the observer must
-  // compare entry identity rather than trusting the action alone.
+  // Back and Forward at a boundary and go(0) can notify without moving.
+  // Compare entry identity so a no-op cannot cancel pending focus.
   it("claims nothing when a traversal notifies without moving", () => {
     const history = createMemoryHistory({ initialEntries: [TILE_Y] });
     observeNestedFocusTraversals(history);

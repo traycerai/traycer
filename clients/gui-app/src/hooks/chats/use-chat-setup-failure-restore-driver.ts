@@ -53,8 +53,8 @@ import { mergedIntoDraft } from "./use-chat-message-delivery-restore-driver";
  *
  * Already-restored events are tracked by `eventId` so a stale snapshot or a
  * `setup.failed` echoed across reconnects does not re-restore a draft the
- * user may have edited. Windowed snapshots repeat the interruption, so
- * only its eventId distinguishes a new failure from a replay.
+ * user may have edited. Windowed snapshots can repeat an interruption. Use its
+ * eventId to recognize replays for this handle.
  *
  * An event is marked handled only once the restore is decided. Three waits
  * leave it unmarked, to be asked again: the target composer cannot take a
@@ -144,7 +144,8 @@ export function useChatSetupFailureRestoreDriver(
     dedupe.ids.add(eventId);
     store.takeSetupFailedRestoration(interruption.messageId);
     if (restored !== "restored") return;
-    // Failures with a workspace path already have an inline card.
+    // A failure without a workspace path has no inline card. Toast only after
+    // restoring here so a replay cannot repeat the warning.
     if (
       interruption.eventType === "setup.failed" &&
       (interruption.workspacePath === null ||

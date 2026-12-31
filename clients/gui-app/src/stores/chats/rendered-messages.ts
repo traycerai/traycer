@@ -7860,8 +7860,8 @@ const BLOCK_HANDLERS: {
   }),
   // Artifact-operation cards render top-level regardless of the authoring agent
   // (main or subagent) and are intentionally NOT folded into a subagent's
-  // children. This keeps them prominent and clickable even when a subagent's
-  // conversation is collapsed. As top-level cards they need no parentBlockId.
+  // children. Subagent summaries omit artifact operations, so nesting would
+  // hide the clickable card. Leave parentBlockId off the segment.
   artifact_operation: (block) => ({
     kind: "artifact_operation",
     operation: block.operation,

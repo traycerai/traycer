@@ -180,8 +180,8 @@ export function RootComponent() {
           during token validation for user intent. */}
       {admission.admitted ? <TabNavigationRouteBridge /> : null}
       <StartupKeysBridge admitted={admission.admitted} />
-      {/* Keep the modal outside the gate to explain cold starts. Losing
-          admission unmounts it and resets its once-per-window latch. */}
+      {/* Keep the modal outside the gate so it can explain cold starts. Mount
+          it only while admitted. */}
       {admission.admitted ? (
         <WindowHostModalHost bypassed={isHostIndependentRoute} />
       ) : null}

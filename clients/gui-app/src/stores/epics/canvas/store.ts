@@ -3539,8 +3539,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         insertNodeOnTabStrip: (tabId, targetPaneId, targetIndex, node) => {
           if (!mayLeaveStartupTile(tabId, () => true)) return;
-          // An open node in another pane becomes a move. Before commit,
-          // flush the tab and any siblings promoted by the source closing.
+          // A cross-pane move can remount the tab and any siblings promoted
+          // when the source closes. Flush their viewports before committing.
           const before = canvasForExistingTab(get(), tabId);
           if (before !== null) {
             const existing = findPaneTabForRef(before, node);

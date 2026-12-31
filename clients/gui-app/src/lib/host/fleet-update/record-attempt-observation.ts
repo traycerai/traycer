@@ -26,10 +26,10 @@ import type { FleetUpdateRecordObservation } from "@/lib/host/fleet-update/fleet
  *
  * ## Why `failed` is the exception
  *
- * A failed activation after macOS bootout may leave no live host to
- * report it. The projector uses the record as lastKnownKind under
- * `unknown`, qualified as "last seen". Completed work needs no such
- * warning, and a superseded attempt already projects as idle when live.
+ * A failed activation after macOS bootout can leave no host to report it.
+ * Keep the failure as `lastKnownKind` under `unknown` to show it as last
+ * seen. Skip completed and superseded records. A live superseded attempt
+ * can still yield to a pending restart or staged update.
  *
  * The memorial is BOUNDED, which is what makes it honest. A terminal record
  * past `TERMINAL_ATTEMPT_RETENTION_MS` (seven days) is pruned at attempt-store

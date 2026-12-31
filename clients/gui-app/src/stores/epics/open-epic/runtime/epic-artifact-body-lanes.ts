@@ -1,9 +1,8 @@
 /**
  * One `artifact.subscribe@1.0` adapter per body the UI is actually showing.
  *
- * Unlike the shared `@1` stream, each body lane serves one document under one
- * authority epoch. Follow the records lane's epoch and close the body lane
- * when demand ends.
+ * Unlike the shared epic stream at v1, each body lane serves one document
+ * under the status lane's authority epoch. Close it when demand ends.
  *
  * ## Demand, not tiles
  *

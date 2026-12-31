@@ -65,9 +65,9 @@ export function openDurableStreamTransport(
     /** Same-user credentialUpdate keeps open host contexts current. */
     readonly subscribeBearerRotation: (onRotation: () => void) => () => void;
     /**
-     * Demotion rotates the bearer and withdraws the verdict together.
-     * Promotion can reuse that bearer, so rotation alone would leave
-     * the host refusing requests until redial.
+     * On a retained context, demotion withdraws the verdict before rotating
+     * the bearer. Promotion can reuse it, so listening only for rotations
+     * could leave requests refused until redial.
      */
     readonly subscribeCloudVerdictChange: (onChange: () => void) => () => void;
     /**

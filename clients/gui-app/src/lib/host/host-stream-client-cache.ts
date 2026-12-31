@@ -19,9 +19,8 @@ import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
  * subscription`, the two PR ones) key their ref-counted entry on
  * `client.instanceId | ...params`, deliberately - a rebuilt client must never
  * be served an entry whose session belongs to a previous, possibly closed one.
- * Sharing the object shares its instanceId. Separate clients duplicate
- * subscriptions even over one remote session, and local clients also
- * open separate sockets.
+ * Sharing the object shares its instanceId. Separate clients can duplicate
+ * subscriptions even when they share a socket.
  *
  * ─── THE COMPOSITION WITH `pin`/`unpin` ───────────────────────────────────
  *
@@ -56,9 +55,9 @@ import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
  *   - Closing on the last release preserves immediate cleanup for a single
  *     consumer without introducing another timer.
  *
- * A handoff between the last consumer and a new one in the same commit
- * still closes and re-dials because React cleans up before running new
- * effects. A linger could avoid this.
+ * A handoff in one commit can close the wrapper before the new effect
+ * runs. A linger here could avoid rebuilding it. The remote session
+ * may already stay warm.
  * Anyone adding one must first re-derive the identity below: a lingering entry
  * has NO consumer vouching for it, which is precisely the condition
  * `RemoteSessionIdentity.authEpoch` exists for and which cannot arise here.

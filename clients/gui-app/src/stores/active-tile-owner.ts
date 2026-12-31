@@ -7,7 +7,7 @@ import type { TileFindActiveOwner } from "@/stores/tile-find/types";
  * The tile that owns pane-scoped global keys right now, or `null` when nothing
  * does.
  *
- * The find store resolves ownership for all pane-scoped keys.
+ * The find store also resolves ownership for pane-scoped global shortcuts.
  *
  *  - every tile registers a target through `TileFindScope` with
  *    `isEligible: isActive && paneFocused`, so the owner is the active tile of

@@ -74,8 +74,8 @@ describe("useHostLease selects by value, not by lease-object identity", () => {
     });
   });
 
-  // The kernel rebuilds the fleet on every publish. Keep A's value equal
-  // but allocate a new object to expose reference-based comparison.
+  // Republish A as a fresh object with the same value while B changes.
+  // Comparing A by reference would rerender its consumer.
   it("does NOT re-render host A's consumer when only host B's lease changed", () => {
     const first: readonly HostLeaseSnapshot[] = [
       { hostId: "host-a", status: "ready", dead: null },

@@ -170,7 +170,8 @@ describe("useHostQueries condition cadence", () => {
       hostRpcMethod: "speech.getModelStatus",
     });
     const clientRetry = fixture.queryClient.getDefaultOptions().queries?.retry;
-    // A false or missing default could hide a forced retry override.
+    // A false default would mask a forced false. Require a defined policy
+    // so the equality check proves inheritance.
     expect(clientRetry).not.toBe(false);
     expect(clientRetry).not.toBeUndefined();
     expect(query.options.retry).toBe(clientRetry);

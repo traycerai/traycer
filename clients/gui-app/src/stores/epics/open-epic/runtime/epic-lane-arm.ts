@@ -165,9 +165,8 @@ export interface EpicLaneArmSources {
 export interface EpicLaneArm {
   /**
    * Probe unresolved support with just the status subscription. Waiting
-   * for the manifest can stall because a subscribe may be needed to learn
-   * support. A refusal costs one request. On success, attach can reuse
-   * this stream and bodies can read its authority epoch.
+   * for a manifest can stall until a subscribe resolves. On success,
+   * attach can reuse this stream and bodies can read its authority epoch.
    */
   probe(): void;
   /**
@@ -250,11 +249,10 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
   } = sources;
 
   /**
-   * Fetch workspace context on attach. Refresh on reconnect and every
-   * migration or permission frame, using raw control frames before
-   * translation loses information.
-   * The runtime owns disposal. Disposing on detach would permanently stop
-   * refreshes after a manifest change reinstalls the lanes.
+   * Start workspace context reads on attach. Refresh on reconnect and
+   * migration or permission events before translating them for the store.
+   * The policy lives with the runtime so detaching and reattaching the
+   * lanes does not permanently stop refreshes.
    */
   const workspaceContext = createWorkspaceContextRefreshPolicy({
     epicId,
@@ -962,8 +960,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
           probeSucceeded = true;
           onProbeSucceeded();
         }
-        // Observe raw frames before legacyControlEventOf drops dirty: null
-        // and re-parses the permission role.
+        // Pass the adapter event to the policy before legacyControlEventOf
+        // narrows the permission role.
         workspaceContext.noteControlEvent(event);
         if (event.kind === "permission-changed") {
           // Access may have been taken away and given back in the gap.
@@ -1069,9 +1067,9 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       // Open status first or reuse the probe. Probing with both lanes
       // would risk two rejected subscriptions on an unsupported host.
       ensureStatusAttached();
-      // Start the tab-open read on attach so a refused probe never
-      // writes snapshotMeta. Reattaching is idempotent here. The epoch
-      // trigger handles refresh after a manifest change.
+      // Defer the tab-open read until attach so probing alone does not
+      // start it. Repeated starts do nothing. Epoch changes trigger their
+      // own refresh.
       workspaceContext.start();
       if (stateAttached) return;
       stateAttached = true;

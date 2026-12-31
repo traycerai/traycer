@@ -1,5 +1,5 @@
 // Recompute the id from the epic on load for one graph across hosts.
-// Subscriptions span the agents' hosts, so new tiles use a placeholder host.
+// The graph can use different relays, so new tiles use a placeholder host.
 import { v4 as uuidv4 } from "uuid";
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -97,7 +97,7 @@ function readCommGraphViewMode(value: unknown): CommGraphTileViewState["mode"] {
   return value === "office" ? "office" : "graph";
 }
 
-/** Use the picker registry to reject future views we cannot render. */
+/** Read known view IDs, including retired layouts the picker omits. */
 function readOfficeViewId(value: unknown): OfficeViewId | null {
   if (typeof value !== "string") return null;
   return OFFICE_VIEW_IDS.find((id) => id === value) ?? null;
@@ -197,7 +197,7 @@ export function parseCommGraphTileViewState(
     degradesFrom(value.officeCameraView, officeCameraView);
   const mode = readCommGraphViewMode(value.mode);
   const camera: CommGraphTileCamera = {
-    // A stale Office view must not discard unrelated Graph framing.
+    // Stale Office views leave Graph coordinates intact unless migrating.
     x: readFiniteNumber(value.x, PERSISTED_COMM_GRAPH_VIEW.x),
     y: readFiniteNumber(value.y, PERSISTED_COMM_GRAPH_VIEW.y),
     // A persisted zoom of 0 (or negative) would render an invisible canvas the
@@ -224,7 +224,7 @@ export function parseCommGraphTileViewState(
     officeView,
     officeAutoView,
     officeAutoGeneration,
-    // Clear both Office fields if the old layout cannot be drawn.
+    // A retired or unknown layout invalidates the camera and its view ID.
     officeCameraView: stale ? null : framedView,
     officeCamera: stale ? null : officeCamera,
   };

@@ -839,8 +839,8 @@ export interface HostNotificationsCloudLane {
 
 export function openHostNotificationsStream(
   /**
-   * Use the host registry's reconnect policy and a separate retry lane
-   * so another stream's refusal cannot delay this one.
+   * Give each stream its own retry lane on the host connection's
+   * reconnect engine so another stream's refusal cannot delay it.
    */
   reconnectEngine: HostReconnectEngine,
   wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>,

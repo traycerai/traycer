@@ -11,7 +11,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
  *
  * Calling createRequesterForHostId on the pinned proxy
  * falls through `Reflect.get` to the spine. Every host-scoped panel in the app
- * must preserve the pin when resolving its subtree client.
+ * that needs the pin should use the subtree client directly.
  *
  * Keep useHostBinding at the call site and pass its result explicitly. A hook
  * here would bypass tests that override the consumer's import and could
@@ -64,9 +64,9 @@ export function resolveNamedHostClient(
  * pool is dialable without a serving computer. Only builds without a pool
  * use the surface client here.
  *
- * Dispatch chooses who answers each call. An eligible computer can serve a
- * negotiated method. Otherwise the pool answers in pool builds. Keys and
- * capabilities must follow that peer via hostRpcServingTierHostId.
+ * In pool builds, an eligible computer can answer negotiated account-wide
+ * calls. The pool handles the rest of this family, including pool-only
+ * calls. Align keys and capabilities via hostRpcServingTierHostId.
  */
 export function resolvePoolTierHostClient(
   surfaceClient: HostClient<HostRpcRegistry>,

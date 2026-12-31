@@ -1672,8 +1672,9 @@ export class OfficeScene {
    * to that first draft. Once the feed settles, the office is owed a plan that
    * seats everybody anew, and no OTHER trigger makes one.
    *
-   * A settled first sync already has that plan. Reconnects and late messages
-   * from another computer must not reshuffle a settled office.
+   * Latch the first settled sync. If it is the first sync, the ordinary plan
+   * already suffices. Reconnects and late messages must not trigger another
+   * fresh seating plan.
    */
   private feedSettled = false;
   private pulse: CommGraphPulse | null = null;
@@ -1933,7 +1934,7 @@ export class OfficeScene {
     //
     // Before the dispatch below, which asks who is still on their feet - so it
     // reads the settled floor it already sees for the two gated creators.
-    // Ordinary arrivals have no civic claim, so they keep walking in.
+    // This pass leaves ordinary arrivals alone. They have no civic claim.
     if (this.motionSuppressed()) this.settleCivicWalks();
     // LAST, after all three passes and after the errand-end loop, because
     // every one of them is something a dispatch reads. A police car asks who
@@ -3492,9 +3493,9 @@ export class OfficeScene {
     // contract is that a status flip planned with the previous layout
     // preserves seats - so a settle that passed them would ask the planner to
     // preserve the very floor it exists to replace, and the planner would
-    // oblige. Only the provisional size survives as a minimum via `draft`. The
-    // seat book reports changed seats so `rehomeCharacters` can move their
-    // occupants.
+    // oblige. Pass the provisional layout as `draft` so views can keep its
+    // size without having to preserve seats. The seat book reports changes
+    // so `rehomeCharacters` can move the occupants.
     const planned = this.view.plan({
       ...facts,
       // Clear all four stability inputs on settlement. Each view can preserve
@@ -4164,7 +4165,8 @@ export class OfficeScene {
   /**
    * Put a vehicle on the road for this room, or join the one already there.
    *
-   * Coalesce by room because multiple storeys can share a plaza infirmary.
+   * Coalesce trips of the same kind by room across storeys. A departing
+   * vehicle cannot take new riders.
    */
   private summon(args: {
     readonly kind: OfficeVehicleKind;
@@ -4317,8 +4319,8 @@ export class OfficeScene {
   /**
    * Every vehicle, one tick on.
    *
-   * Position follows elapsed time within each phase along the road, so the
-   * same tick sequence replays the same trip.
+   * Elapsed time sets position along each leg. Replaying the same ticks
+   * also needs the same joins and rider arrivals to reproduce the wait.
    */
   private advanceVehicles(dtMs: number): void {
     if (this.vehicles.length === 0) return;

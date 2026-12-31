@@ -214,9 +214,9 @@ export interface ScreencastSession {
   readonly releaseForwardedPageKeys: () => void;
   readonly respondToDialog: ScreencastController["respondToDialog"];
   /**
-   * A presented JPEG marks the tile live and supplies the sequence for pointer
-   * hit tests. Arrival already acknowledged the frame so the host can capture
-   * again before paint.
+   * An accepted JPEG supplies the pointer hit-test sequence and makes a
+   * waiting tile live. Arrival already acknowledged the frame so the host
+   * can capture again before paint.
    */
   readonly notePresented: (image: ScreencastImage) => void;
   /**
@@ -1487,8 +1487,8 @@ export function useScreencastSession(
       // Every shell drives the tab it shows: phone, web and desktop alike.
       // The host still honours `"viewer"` from older builds that declare it.
       role: "tile",
-      // Read at subscribe time. A late token triggers `handoffTokenGeneration`
-      // so the host can release the claim promptly. Replaying a spent token
+      // Read at subscribe time. A late token changes handoffTokenGeneration,
+      // restarting the subscription to release the claim. A spent token
       // has no effect.
       handoffToken: handoffTokenFor({ hostId, sessionId, tabId }),
       callbacks: { onServerFrame, onConnectionStatus },
@@ -2116,8 +2116,8 @@ function sameTextFieldRect(
 }
 
 /**
- * Both planes share the caller's `subscribed` flag with the interaction state
- * so they agree on whether the tile is active.
+ * Share the subscription check with interaction state to hide stale video
+ * and stats. The image follows the current client independently.
  */
 function deriveScreencastPlaneView(input: {
   readonly client: ScreencastHostClient | null;

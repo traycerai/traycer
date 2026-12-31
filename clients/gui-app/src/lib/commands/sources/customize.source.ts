@@ -8,7 +8,7 @@ import type { CommandItem, ReactCommandSource } from "@/lib/commands/types";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 
 /**
- * The palette offers two layout commands. "Customize layout" opens
+ * The palette can offer two layout commands. "Customize layout" opens
  * the editor on the sample workspace, "Layout settings" opens the same form in
  * Settings. Both outrank tasks for "layout" (`paletteFilter`).
  *

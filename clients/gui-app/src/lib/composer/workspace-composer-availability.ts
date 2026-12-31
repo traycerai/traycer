@@ -24,9 +24,10 @@ export type WorkspaceComposerAvailability =
     }
   | {
       // Missing paths that block send take priority over ready. Show the
-      // hint and flag picker rows. Focus and pane activation refresh
-      // `worktree.getBinding` so recovery needs no send. The host rechecks
-      // on send for races and sends outside the composer.
+      // hint and flag picker rows. Visible chats with an active binding
+      // can refresh worktree.getBinding on focus or activation to recover
+      // without a send. The host rechecks on send for races and sends
+      // outside the composer.
       readonly status: "worktree-missing";
       readonly disabledHint: string;
       readonly missingWorkspacePaths: ReadonlyArray<string>;
@@ -47,8 +48,8 @@ export const WORKSPACE_FOLDER_CHECK_FAILED_HINT =
   "Couldn't check folders on this host. Return to the app to retry.";
 
 /**
- * Match the host's `worktreeMissingMessage` so the hint, recovery toast
- * and send rejection agree.
+ * Name missing folders as the host's `worktreeMissingMessage` does
+ * so the hint and send rejection point to the same paths.
  *
  * `missingWorkspacePaths` are binding-entry KEYS (that is what the host's
  * `missingWorktreePaths` signal carries, so the picker chip can match its row),

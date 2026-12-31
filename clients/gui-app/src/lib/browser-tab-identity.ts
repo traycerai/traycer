@@ -79,8 +79,8 @@ const identityListeners = new Set<() => void>();
 /**
  * Subscribe to REGENERATION of this tab's identity, for `useSyncExternalStore`.
  *
- * Collisions resolve asynchronously. Reading the id once at mount leaves
- * the component sharing state with its duplicate until another render.
+ * Collisions resolve asynchronously. Subscribe so a mounted component
+ * stops using the duplicate tab's id when this tab gets a new one.
  *
  * The rule that follows: anything keying COMPONENT state by this id subscribes;
  * anything reading it at the moment of an action may still just call

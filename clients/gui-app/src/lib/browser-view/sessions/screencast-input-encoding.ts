@@ -427,7 +427,8 @@ export function isScreencastPasteChord(event: KeyboardEvent): boolean {
  * `object-contain` letterboxing both display planes use - null when the
  * surface has no area yet.
  *
- * Keep pointer mapping the exact inverse of `agent-cursor-overlay.tsx`.
+ * Match the cursor overlay's painted box so the mappings are inverses
+ * for points inside the frame.
  */
 function containFit(
   box: { readonly width: number; readonly height: number },

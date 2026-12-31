@@ -316,8 +316,8 @@ function attachHomeCacheSync(
     const localHome = status === "local" || status === "promoting";
     if (localHome === lastSyncedLocalHome) return;
     lastSyncedLocalHome = localHome;
-    // Update every host for this user. History and tab pinning may use a
-    // different effective host and keep stale home data indefinitely.
+    // Patch this user's caches across hosts. History and tab pinning can
+    // read a different host's cached home long after a promotion.
     setEpicLocalHomeInCloudTaskCaches(
       queryClient,
       { hostId: null, userId },

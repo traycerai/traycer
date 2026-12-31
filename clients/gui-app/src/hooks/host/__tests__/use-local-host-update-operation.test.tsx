@@ -299,8 +299,8 @@ describe("useLocalHostUpdateOperation — F1 host-down window (Ticket 07 §5.2.7
       expect(result.current.view.targetVersion).toBe("2.5.0");
       expect(result.current.hostId).toBe(LOCAL_HOST_ID);
 
-      // The failed status query has dataUpdatedAt zero. Require the exact
-      // controller read time to catch any other clock, even a nonzero one.
+      // The failed status query has dataUpdatedAt zero. Compare with the
+      // frozen controller read time so a different nonzero value fails too.
       expect(result.current.view.lastObservedAtMs).toBe(CONTROLLER_READ_AT_MS);
     } finally {
       vi.useRealTimers();

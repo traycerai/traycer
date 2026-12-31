@@ -33,8 +33,8 @@ interface Expectation {
  * applied reply use separate IPC channels, so the first spends the
  * expectation. Keep one tracker per window's lifecycle bridge.
  *
- * Reporting a CLI write requires a previous policy and the Web Lock.
- * A leadership handoff can miss an event while no window holds the lock.
+ * Only the leader reports CLI changes after a baseline. Without Web Locks
+ * each window leads itself. A lock handoff can miss an event.
  */
 export class HostLifecycleModeSetAnalytics {
   private seen: SeenPolicy | null = null;

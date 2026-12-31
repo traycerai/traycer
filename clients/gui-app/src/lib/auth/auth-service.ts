@@ -3444,8 +3444,8 @@ export class AuthService
   /**
    * Tail of {@link runSessionRecovery}, once `validateToken` has answered.
    *
-   * Recheck pending undo after validation so a tick only acts on a pair
-   * the store still intends to serve.
+   * After validation, recheck for pending undo before admitting local work
+   * or rotating credentials. An undo can start while validation is in flight.
    */
   private async applyRecoveryValidationOutcome(
     stored: StoredCredentials,
@@ -4189,7 +4189,8 @@ export class AuthService
    * cross-user). Same-user refresh rotates the existing context's lease in
    * place and is observably silent on the provider - the rotated bearer is
    * picked up the next time a transport reads its injected bearer source,
-   * which is the same lease object. Lint limits bearer reads to transports.
+   * which is the same lease object. Lint restricts direct bearer reads
+   * through context credentials.
    */
   getRequestContextProvider(): RequestContextProvider {
     return this.contextProvider;
@@ -6456,8 +6457,8 @@ export class AuthService
   }
 
   /**
-   * Keep local work available after a refresh rejection. Signing out
-   * would interrupt editing and purge persisted reading positions.
+   * Keep local work available on shells with a local host so a refresh
+   * rejection does not interrupt editing. Other shells return to sign-in.
    *
    * The bearer in hand is the right one to hold on: the REFRESH token is what
    * was rejected, the access token keeps its own TTL, and it is the credential
@@ -7874,8 +7875,8 @@ export class AuthService
     // auth read those listeners can reach must already hold its
     // post-transition value by the time the announcement goes out.
     //
-    // Otherwise the new account could fetch hosts with the old bearer and
-    // still pass the commit check once the fields catch up.
+    // Set both fields first so a synchronous hosts read sees the new
+    // account and passes the identity check before dispatch.
     //
     // The rotate branch needs it just as much: `rotateCurrentBearer` notifies
     // its own listeners, and they are entitled to the same guarantee.
@@ -7888,7 +7889,8 @@ export class AuthService
     // `announceSessionVerified()` call at the end of this method, which is
     // what actually loads the directory for those transitions.
     this.commitLiveCredential(bearerToken, profile, cleanContinuation);
-    // See `isProjectingVerdictFor` for reads during this transition.
+    // Mark a pending promotion so the host directory treats a deferred
+    // read as not asked until the refresh after the store commit.
     this.verdictProjectionIdentity = heldVerdict ? null : profile.userId;
     try {
       if (entitlement === "commit") {
@@ -8106,11 +8108,9 @@ export class AuthService
    *
    * every step of which runs BEFORE its first `await`. That last call reads
    * `useAuthStore.getState().status`, which is still pre-transition here — so
-   * the transition-driven hosts refresh is refused when the status changes
-   * to `signed-in`. Without another refresh after the commit, the directory
-   * could stay empty until the ~60s registry poll on a cold start or an
-   * `unverified` promotion. A cross-user switch reads `signed-in` on both
-   * sides of the transition.
+   * a refresh during promotion can be refused until the store commits.
+   * Without another refresh, discovery could wait for the next poll.
+   * An already verified session can pass the status check.
    *
    * On promotion, `announceSessionVerified()` triggers another refresh
    * after the store commit. Keep the store update after the context calls

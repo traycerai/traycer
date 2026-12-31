@@ -117,9 +117,9 @@ export function isCurrentLocalFirstRevalidation(
  * either way. The generation is kept - a later dispatch still supersedes -
  * but the claim is released so the same episode can be claimed again.
  *
- * Authorization loss marks the page unavailable, so the arriving result is
- * dropped. On restoration the pending page needs a new claim because mount,
- * focus and reconnect refetches are disabled and staleTime is infinite.
+ * If authorization lapses, a result can arrive while the page is
+ * unavailable and be dropped. Release the claim so a mounted view can
+ * revalidate when authorization returns without waiting for a remount.
  *
  * A stale lease (superseded by a newer episode) releases nothing: the claim
  * it would clear belongs to the newer dispatch.

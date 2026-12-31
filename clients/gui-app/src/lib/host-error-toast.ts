@@ -71,8 +71,8 @@ export function showPreSendTransportNotice(message: string): void {
 /**
  * The ambiguous arm gets its OWN id rather than sharing the one above.
  *
- * Users may need to check before repeating a delete. A later pre-send notice
- * must never replace that warning. Keep at most two notices per flap.
+ * A later pre-send notice must not replace advice to check before retrying
+ * a delete. Use distinct toast IDs to deduplicate each message separately.
  */
 const TRANSPORT_UNKNOWN_OUTCOME_TOAST_ID = "host-transport-notice-unknown";
 
@@ -730,10 +730,9 @@ const SIGN_IN_AGAIN_MESSAGE = "Please sign in again.";
  * case whose real cause is NOT the `code` on the error. Returns `null` when it
  * does not apply and the ordinary code mapping should run.
  *
- * Callers must handle transport failures first: a retryable timeout
- * attestation also has RPC_ERROR and a nonempty reason whose raw text is not a
- * terminal verdict. Do not re-check transport in an unreachable branch here;
- * split from hostErrorToastMessage to stay under the complexity limit.
+ * Handle transport failures before mapping verdicts. A retryable timeout
+ * can also carry RPC_ERROR and a reason, but that text is no verdict.
+ * Keep this helper separate to limit hostErrorToastMessage complexity.
  */
 function hostTerminalVerdictMessage(error: HostRpcError): string | null {
   // For generic RPC_ERROR with a nonempty verdict reason, match the durable
@@ -786,9 +785,8 @@ export const HOST_UNSUPPORTED_MESSAGE =
   "This needs a newer Traycer host. Update the host to continue.";
 
 /**
- * Match the fixed role-gate phrases and omit raw user and task IDs. The editor
- * gate refuses callers without a task role, so name the task they cannot
- * change.
+ * Match the fixed role-gate phrases and omit raw user and task IDs. The
+ * editor gate requires an editor or owner, so say the task cannot be changed.
  */
 function forbiddenToastMessage(message: string): string {
   if (message.includes(EDITOR_ACCESS_DENIED_PHRASE)) {
@@ -1064,10 +1062,9 @@ const HOST_ERROR_DETAIL_MAX_CHARS = 240;
 /**
  * Bound a free-form host message down to something a toast can be.
  *
- * Worktree failures can carry unbounded paths and stderr for many folders.
- * Show the first nonempty line with its reason, capped for a toast. Count
- * other nonempty lines so more failures stay visible without an expander and
- * trailing newlines never inflate the count.
+ * Worktree failures can include long paths and multiline stderr. Cap the
+ * first nonempty line and count the rest so omitted detail stays visible
+ * without an expander. Ignore blank lines, including trailing newlines.
  */
 function summarizeHostErrorDetail(raw: string): string {
   const lines = raw

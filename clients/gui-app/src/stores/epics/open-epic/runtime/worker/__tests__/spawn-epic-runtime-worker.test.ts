@@ -390,9 +390,8 @@ describe("spawnEpicRuntimeWorker", () => {
   });
 
   it("releases the transport when the worker fatals, without waiting for a retry", () => {
-    // The provider marks the handle dead. Its acquire effect may never run
-    // again without a retry or reopen, so a fatal must close subscriptions
-    // itself.
+    // The session factory marks the handle dead. A mounted task may never
+    // retry or reopen, so fatal teardown must close subscriptions itself.
     //
     // Cap-eviction cannot stand in for it either: the registry's prune walk
     // only ever tears down UNMOUNTED, over-cap entries - a fatal can land on

@@ -29,7 +29,7 @@ export function AppLocalNotificationsPersistLifecycleBridge(
       retargetPersistedStore({
         store: useAppLocalNotificationsStore,
         name: appLocalNotificationsKey(transitionUserId),
-        // This store has always used canonical user ids.
+        // The key uses the canonical user ID, so no alias needs migration.
         legacyName: null,
       });
       if (transitionUserId !== null) {

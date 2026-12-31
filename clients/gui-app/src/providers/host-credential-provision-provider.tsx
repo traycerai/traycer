@@ -53,9 +53,9 @@ export function HostCredentialProvisionProvider(props: {
           platform: null,
         });
         if (identityRef.current !== identityAtStart) {
-          // A successful mint already supersedes the old credential. Drop
-          // the departing user's result before it reaches another user's
-          // transport, even though the host also checks the token's owner.
+          // A successful mint can supersede older sessions for that user
+          // on this host. Drop the result here so it never reaches the
+          // next user's transport, even with the host's owner check.
           return { kind: "unavailable" };
         }
         if (result.kind !== "ok") {

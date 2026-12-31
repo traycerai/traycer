@@ -73,14 +73,14 @@ export function resolveProviderRateLimitViewState(
     };
   }
   if (props.isError) return { kind: "error" };
-  // Delayed collection keeps the fetch open while retrieving a host answer.
-  // Keep the card loading until the read finishes.
+  // With no reading or error, keep the card loading during delayed
+  // collection so it doesn't go blank while waiting for the host's answer.
   if (props.isFetching) return { kind: "loading" };
   return { kind: "empty" };
 }
 
 /**
- * Omit the surrounding border and padding only for an empty body.
+ * Loading and error lines count as content for the surrounding frame.
  */
 export function hasProviderRateLimitContent(
   props: ProviderRateLimitQueryState,
@@ -305,7 +305,7 @@ export function resolveProviderPlanLabel(
     // Pro"), already display-ready, so it is shown verbatim.
     case "antigravity":
       return data.planName;
-    // These providers lack a plan name. Cursor reports only its allowance.
+    // These readings have no plan name. Cursor can report a credit allowance.
     case "openrouter":
     case "kilocode":
     case "huggingface":

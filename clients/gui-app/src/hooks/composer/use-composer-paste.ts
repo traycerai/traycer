@@ -1793,7 +1793,7 @@ export function useComposerHashPasteAdapter(
   );
   const imageIngest = useMemo(
     (): ComposerImageIngest => ({
-      // Chat surfaces allow ingest during submission, so no disabled gate here.
+      // Chat callers pass no submission state to gate ingest here.
       convert: (files, signal) =>
         hashImageAttrsFromFiles(files, signal, preparationSession, memoryOnly),
       onSettled: (accepted) => {

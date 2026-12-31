@@ -756,9 +756,9 @@ function refuseStaleIssue(
  * creating host is not the one this window's record stream is keyed to. See
  * `stores/epics/open-epic/pending-chat-creations.ts`.
  *
- * Sharing this mutation callback covers every caller and keeps the row's
- * host, parent and title tied to the request. TanStack drops per-call
- * callbacks when the submitting component unmounts, often immediately.
+ * Share the callback across callers of this create hook so the row's host,
+ * parent and title come from the request. TanStack drops per-call callbacks if
+ * the submitting component unmounts before the reply.
  *
  * Capture {@link CreateChatMutationContext.ownerUserId} at mutate time.
  * Reading it on success could attribute the chat to a different user.

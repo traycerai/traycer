@@ -7,9 +7,8 @@ import {
 import type { BrowserViewBridge } from "@traycer-clients/shared/platform/browser-view";
 import { browserMutationKeys, browserQueryKeys } from "@/lib/query-keys";
 
-// Saving logins across restarts defaults on for the whole machine.
-// Each window has its own bridge and receives no change notifications
-// from other windows, so read on every mount.
+// Saving logins defaults on for windows sharing the desktop profile.
+// Other windows do not push changes to this bridge, so read on each mount.
 
 /**
  * Key and fetch together, so the bridge the read depends on is named in the
@@ -33,8 +32,8 @@ function saveLoginsQueryOptions(browserView: BrowserViewBridge | null) {
     enabled: browserView !== null,
     staleTime: 0,
     refetchOnMount: "always",
-    // Override the app default so mounted tours and toasts pick up changes
-    // from other windows on refocus. Until then their cached value may lag.
+    // Refetch on focus so mounted consumers pick up changes from other
+    // windows. Until then their cached value may lag.
     refetchOnWindowFocus: true,
     // One machine-local read: a retry would only delay the toggle's answer.
     retry: false,

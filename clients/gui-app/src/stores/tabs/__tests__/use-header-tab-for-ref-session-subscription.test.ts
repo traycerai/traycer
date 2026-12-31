@@ -1,6 +1,6 @@
-// A mounted drag overlay must update on a registry stamp or repoint alone.
-// getHeaderTabs re-reads state on demand, so only a live hook here can
-// expose a missing subscription.
+// Keep useHeaderTabForRef mounted through a registry stamp and repoint.
+// Calling getHeaderTabs would read fresh state even if the hook lacked
+// the subscription that updates the drag overlay.
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import {

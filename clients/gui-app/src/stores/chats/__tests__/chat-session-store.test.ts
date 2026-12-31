@@ -5619,8 +5619,9 @@ describe("createChatSessionStore", () => {
     ).toHaveLength(1);
   });
 
-  // Branch names alone are ambiguous across workspaces. Include the
-  // workspace so users can re-pick each branch. Omit it for one workspace.
+  // Name each workspace when several branches were staged so users can
+  // re-pick them. A single entry can also need a workspace outside its
+  // original context.
   it("associates each staged branch with its workspace when several are staged", () => {
     const notice = statedNoticeWithIntent({
       entries: [
@@ -6410,7 +6411,7 @@ describe("createChatSessionStore", () => {
     expect(notice.message).not.toContain("re-pick that before resending");
   });
 
-  // When two sends are rejected, the first claims the restoration slot.
+  // With an empty restoration slot, the first rejection claims it here.
   // The second loses its optimistic row, so the notice must include both
   // the displaced prompt and the host's reason.
   it("states a rejection-displaced send's text, not just the host's reason", () => {
@@ -7046,9 +7047,9 @@ describe("createChatSessionStore", () => {
     expect(notice.message).not.toContain("re-pick");
   });
 
-  // A stop after acceptance but before transcript confirmation must
-  // restore the worktree with the prompt to avoid resending in the
-  // previous checkout.
+  // If a send stops after acceptance but before transcript confirmation,
+  // re-stage its worktree intent with the prompt to avoid resending in the
+  // previous checkout. Preserve a newer selection.
   it("re-stages the worktree intent when a stranded send is restored", () => {
     const harness = createHarness();
     const callbacks = harness.callbacks();

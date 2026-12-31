@@ -91,8 +91,8 @@ describe("rebasing the entry snapshot on an external write", () => {
 
   /**
    * The entry's own pick and the external writer's move can land on
-   * different fields. Moving two fields catches a last-writer-wins rebase
-   * that would pass the single-field cases.
+   * different fields. A last-writer-wins rebase would lose one change
+   * and still pass the single-field cases.
    */
   const ownVersusTheirs: ReadonlyArray<{
     readonly name: string;

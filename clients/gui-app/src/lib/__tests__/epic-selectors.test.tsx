@@ -986,7 +986,7 @@ function chat(id: string, harnessId: GuiHarnessId | null): ChatProjection {
 /**
  * `deriveEpicCloudFreshnessView` - `s5-mirror-first-serving`.
  *
- * All renderers must treat missing freshness as unknown.
+ * The shared selector treats a missing cloud reading as unknown.
  */
 describe("deriveEpicCloudFreshnessView", () => {
   it("reads an absent datum as unknown, never as current", () => {

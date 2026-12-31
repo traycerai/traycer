@@ -158,11 +158,11 @@ export function useEpicSetPinned() {
         // old bit back on the next cold open.
         noteHistoryConfirmedWrite(ctx.userId);
         notePinnedConfirmedWrite(ctx.userId);
-        // Avoid refetching batches of up to 50 IDs. Cancel stale refetches and
-        // patch found rows across this user's hosts. The pin is shared, but
-        // host-keyed copies can stay stale indefinitely. Only propagate the
-        // committed bit because another host may already have it and inverse
-        // rollback would be wrong there.
+        // Cancel stale refetches and patch found rows across this user's hosts
+        // to avoid reloading whole batches for one pin. A host-keyed copy can
+        // stay stale indefinitely. Propagate only the committed bit because
+        // another host may already have it and inverse rollback would be wrong
+        // there. Pool writes can still refresh the window's computer below.
         await cancelInFlightTaskContextsReads(
           queryClient,
           ctx.userId,
@@ -321,7 +321,7 @@ export function epicPinDispatchAdmitted(
   variables: SetEpicPinnedVariables,
   followingHostId: string | null,
 ): boolean {
-  // Resolve the owning host before falling back to the caller's window.
+  // Prefer the named peer so the menu and dispatch check the same host.
   const dispatchHostId = variables.hostId ?? followingHostId;
   if (isLocalHomePinExempt(variables, dispatchHostId)) return true;
   return authorizesCloudCapability(useAuthStore.getState().status);

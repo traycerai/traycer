@@ -296,10 +296,10 @@ export function useTerminalSessionHandle(
       previousCurrentCwd = state.currentCwd;
       previousCurrentCwdReported = state.currentCwdReported;
       if (metadataChanged) {
-        // Stream metadata is authoritative. Invalidating terminal.list
-        // would refetch the tile's bootstrap dependency, release the
-        // handle and resubscribe. Each new snapshot would repeat the
-        // loop and could leave the reattached terminal blank.
+        // Patch authoritative stream metadata directly. Invalidating
+        // terminal.list would refetch data we already have. Gating the
+        // handle on a pending refetch could loop through release and
+        // resubscription on each snapshot and leave the terminal blank.
         queryClient.setQueriesData<ListTerminalsResponseV23>(
           { queryKey: hostQueryKeys.methodScope(args.hostId, "terminal.list") },
           (data) => {

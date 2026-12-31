@@ -67,7 +67,7 @@ const NO_PART_CUTS: readonly string[] = [];
  * and every consumer that reads those would silently get the lie. Worse, the
  * renderer's row comparators are keyed on `ChatMessage` fields: a row that went
  * from empty to real content without changing a compared field would stay
- * stale. Hydration must therefore change the row's `kind`.
+ * stale. Replacing a placeholder with a hydrated row changes its kind.
  *
  * ## Placement comes from the SPANS, not from the skeleton
  *
@@ -375,7 +375,7 @@ interface BackingTierSources {
  * assistant turn carrying a non-null `runState` is live whatever the record
  * plumbing says - and precisely because it says
  * nothing about records, it can never place a row in the stale tier, which
- * would suppress an active row).
+ * could suppress an active row without live backing).
  */
 interface BackingChannel {
   readonly servesTiers: readonly BackingTier[];

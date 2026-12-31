@@ -223,7 +223,8 @@ describe("resolveRateLimitFetchEligibility", () => {
       state({ providerId: "codex", profiles: [disabled] }),
     );
 
-    // Keep the managed lane visible but skip disabled rows during fetch.
+    // Retained auth keeps the managed lane visible. Skip disabled rows
+    // when fetching usage automatically.
     expect(eligibility.managedProfiles).toBe(true);
     expect(isRateLimitProfileFetchEligible(eligibility, disabled)).toBe(false);
   });

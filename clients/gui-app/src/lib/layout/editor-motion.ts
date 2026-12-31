@@ -199,9 +199,8 @@ function slideInspectorOut(apply: () => void): void {
 }
 
 /**
- * lib.dom.d.ts requires both APIs, but jsdom lacks them and webviews
- * before Chrome 111 lack startViewTransition. Model them as optional so
- * the type checker allows runtime guards.
+ * Model these DOM methods as optional so the runtime guards also work
+ * in test environments and webviews that lack them.
  */
 interface DocumentMaybeWithViewTransitions {
   readonly startViewTransition:

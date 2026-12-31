@@ -82,7 +82,7 @@ export interface ArtifactLinkPopoverProps {
   /**
    * The activating event travels with the link: `ctrl`/`meta` forces the OS
    * browser and `alt` inverts the configured mode, and both are decided by
-   * the link handler.
+   * the link handler for configurable web URLs.
    */
   readonly openLink: (
     link: OpenableArtifactLink,
@@ -109,8 +109,8 @@ interface LinkTargetBase {
 interface EditLinkTarget extends LinkTargetBase {
   readonly mode: "edit";
   readonly trigger: "hover" | "caret";
-  /** Hover and caret opens start read-only. Edit promotes the card.
-   * Escape reverts a promoted card without closing it. */
+  /** Hover and caret previews start read-only. Escape undoes Edit,
+   * but dismisses a form opened directly with Cmd/Ctrl+K. */
   readonly editing: boolean;
 }
 

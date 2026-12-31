@@ -380,8 +380,9 @@ export function cloneChatOnHostSwitch(
     {
       boundary: "latest",
       sourceChatId: args.sourceChatId,
-      // The cloud can use the displayed owner to recover history when no
-      // local record remains. Pass null if unknown. The host trusts this ID.
+      // Pass the displayed owner or null. Without local owner evidence,
+      // the host needs this hint to verify the source of cloud history.
+      // A conflicting hint fails the owner check.
       sourceOwnerUserId: args.sourceOwnerUserId,
     },
     undefined,

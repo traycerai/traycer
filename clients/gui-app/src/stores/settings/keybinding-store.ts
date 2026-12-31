@@ -106,7 +106,8 @@ function readPersistedBindings(
       persistedBindings[actionId] = canonicalPersisted(actionId, value);
     }
   }
-  // A valid drafts binding, including null, takes priority over legacy stash.
+  // Read the old stash key directly because ACTION_IDS skips renamed keys.
+  // Preserve a valid drafts binding, including an explicit null.
   const legacyStash = bindings["composer.stash"];
   if (
     persistedBindings["composer.drafts"] === undefined &&

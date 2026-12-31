@@ -9,9 +9,9 @@ import {
 import { FLEET_ACTIVE_POLL_MS } from "@/lib/host/fleet-update/fleet-poll-policy";
 import type { FleetUpdateView } from "@/lib/host/fleet-update/fleet-update-view";
 
-// Share one timer per host so adding observers cannot multiply status RPCs.
-// This suite has no automatic RTL cleanup. Unmount to release subscriptions
-// and their reference counts before the next test.
+// Share the timer per query client and host so extra observers don't
+// multiply status RPCs. Unmount to release subscriptions and reference
+// counts because this suite has no automatic RTL cleanup.
 
 const ACTIVE_VIEW: FleetUpdateView = {
   kind: "downloading",

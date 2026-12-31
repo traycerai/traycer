@@ -1,7 +1,7 @@
 /**
  * Optimistic overlay for command metadata: rename, epic title, artifact
- * reparent/status, and subtree deletion. Covers both Yjs-backed and
- * registry-backed rows as well as narrow viewports (`use-switcher-rename.ts`).
+ * reparent/status, and acknowledged subtree deletion. Mobile chat and
+ * artifact renames use the overlay too (`use-switcher-rename.ts`).
  *
  * ## What this replaces, and what it RESTORES
  *

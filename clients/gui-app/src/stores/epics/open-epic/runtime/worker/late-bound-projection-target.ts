@@ -11,15 +11,15 @@
  *
  * The gap is not theoretical and not brief: the worker composes and calls
  * `runtime.start()` INSIDE the spawn, over a synchronous pipe. Every slice
- * published during composition can precede attachment. Missing a one-time
- * `installedArm` change would leave @1 bodies keyed by the wrong id.
+ * published during composition can precede attachment. Missing the lanes
+ * installation would make body lookups use room IDs instead of artifact IDs.
  *
  * The session handle factory and test harness share these rules:
  *
  *  1. **Buffer at `apply`.** Publications made before the attach are queued in
  *     arrival order - the ordering layer has already sequenced them - and
  *     replayed on attach.
- *  2. Parse independently of store state. Reject only foreign payloads.
+ *  2. Parse without store state so only foreign payloads return `null`.
  */
 import type { RuntimeProjectionHandlers } from "@traycer-clients/shared/replica-runtime/worker/runtime-projection-subscription";
 

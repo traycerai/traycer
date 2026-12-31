@@ -1,7 +1,7 @@
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 
-// Shared browser surfaces cannot import the canvas store. The tile schema
-// re-exports these defaults. See browser-tile-canvas-boundary.test.ts.
+// Shared browser surfaces must avoid direct canvas store imports. The tile
+// schema re-exports these defaults. See browser-tile-canvas-boundary.test.ts.
 
 /**
  * The address a browser tab opens on, and the one the tile reads as "show the

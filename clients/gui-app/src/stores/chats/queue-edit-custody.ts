@@ -34,9 +34,8 @@ export type QueueEditIntent = "save" | "steer";
 /**
  * A pending frame can still receive an ack. After disconnect, unconfirmed
  * frames need host evidence. A confirming steer awaits permission to end
- * the running turn, so keep its unsent settings and report no outcome.
- * Cancelling with no replacement marks it answered without reporting a
- * steer result. Unanswered text still needs its own outcome.
+ * the running turn. Cancelling without a replacement reports no steer
+ * result. Keep the record as answered if the edit still needs a verdict.
  */
 export type QueueEditFrameOutcome =
   | "pending"
@@ -201,10 +200,10 @@ export type QueueEditSettlement =
       readonly requestedChanges: ReadonlyArray<string>;
     }
   /**
-   * Folder-only edits need matching queued choices. Even saved text
-   * leaves uncertainty if the row contradicts a sent choice. Report this
-   * once with the follow-up outcome and retire the record. Returning the
-   * same text would invite a duplicate send.
+   * Folder-only edits need matching queued choices. Saved text can still
+   * leave folders uncertain if the row contradicts a sent choice. When
+   * settling that uncertainty here, report the follow-up outcome once
+   * and retire the record. Returning the same text risks a duplicate.
    */
   | {
       readonly kind: "workspace_unconfirmed";

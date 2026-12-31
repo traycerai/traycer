@@ -199,8 +199,8 @@ function roomPlanFor(
   };
 }
 
-// Follow partition order (HQ, teams, bullpen) so all views agree on groups
-// even when team membership differs from the parentId hierarchy.
+// Use the partition's HQ, teams and bullpen order so Campus agrees with
+// the boards even when teams differ from the parentId hierarchy.
 function roomPlansFor(
   host: OfficeHostPopulation,
   present: ReadonlyArray<OfficeAgentInput>,

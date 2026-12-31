@@ -41,8 +41,8 @@ const ACCEPTED_AT = Date.UTC(2026, 9, 20, 12);
  * A claim inside it is a claim about the move's pace, not the steady one.
  */
 const WITHIN_THE_MOVE_MS = 4_000;
-// Leave over two seconds of slack before the steady 5 s read so a slow
-// runner won't count it as a move-triggered read.
+// The 2.5 s check leaves room for scheduling delays before the steady
+// 5 s read could be mistaken for a move-triggered read.
 const BEFORE_THE_STEADY_READ_MS = 2_500;
 
 const clientMock = vi.hoisted(

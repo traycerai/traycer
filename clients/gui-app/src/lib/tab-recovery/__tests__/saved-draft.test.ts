@@ -558,7 +558,7 @@ describe("prepareSavedDraft", () => {
     // an ordinary state, since a landing row naming a hash roots it whether
     // or not the bytes were ever fetched here. Ordinary admission charges
     // nothing for a rooted candidate, which is right for a root whose bytes
-    // are present. Absent bytes must count against the partition budget.
+    // are present. Recovery must budget for missing bytes before storing them.
     const hash = await sha256Hex(IMAGE_BYTES);
     useLandingDraftStore.setState({
       drafts: [localDraft("rooting-row", imageDocumentWithSize(hash, 0))],

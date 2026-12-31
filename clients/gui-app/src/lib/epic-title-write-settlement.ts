@@ -100,10 +100,10 @@ export function settleEpicTitleWrite(
 /**
  * Terminal handler for the DETACHED half of a direct epic-title rename.
  *
- * The caller does not await the void `onCommit` callback. The bridge returns
- * null on teardown but rethrows decode and worker errors. Report faults
- * outside the settlement handler here so the rename cannot fail silently.
- * Session cancellation needs no failure toast.
+ * Callers do not await `onCommit`. The bridge returns null on teardown but
+ * rethrows worker and decode faults. Report detached failures here so the
+ * rename cannot fail silently. Session cancellation needs no toast. The
+ * separate settlement handler rethrows unexpected faults.
  */
 export function settleDetachedEpicTitleCommit(
   commit: Promise<void>,

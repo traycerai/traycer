@@ -620,9 +620,9 @@ export function buildEpicRuntimeCorePorts(
    * Demand retained for a body that has no bytes YET - one release per docKey,
    * held rather than called.
    *
-   * On lanes the lease opens `artifact.subscribe`. Releasing on a cold
-   * open would close the subscription before the bytes arrive and the
-   * tile effect cannot retry on an unchanged docKey.
+   * On lanes a lease requests `artifact.subscribe`. Releasing the last
+   * lease on a cold open could close it before the bytes arrive. The tile
+   * effect does not retry while the handle, artifact id and docKey stay put.
    *
    * Disjoint from {@link heldLeases} BY CONSTRUCTION, and the disjointness is
    * what makes "already held" answerable in one question: a docKey is resident

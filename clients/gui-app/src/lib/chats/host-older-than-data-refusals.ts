@@ -192,8 +192,8 @@ export function clearHostOlderThanDataRefusal(
  * landed-snapshot invalidation still covers that host.
  *
  * Keep this useSyncExternalStore snapshot pure. Eviction would notify
- * other rows during render. Let the recorder effect replace stale entries
- * when the host answers again.
+ * subscribers during render. Ignore a stale build until a new verdict
+ * replaces or clears the entry.
  */
 export function hostRefusesEpicStore(input: {
   readonly hostId: string;

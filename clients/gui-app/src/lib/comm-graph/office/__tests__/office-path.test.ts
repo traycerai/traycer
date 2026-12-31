@@ -91,7 +91,8 @@ describe("findOfficePath", () => {
     for (let index = 1; index < path.length; index += 1) {
       expect(isAdjacent(path[index - 1], path[index])).toBe(true);
     }
-    // Check detours around desks and other agents' chairs up to the goal.
+    // Require walkable tiles before the goal so the route avoids desks and
+    // other agents' chairs.
     for (const tile of path.slice(0, -1)) {
       expect(layout.walkable[tile.row][tile.col]).toBe(true);
     }

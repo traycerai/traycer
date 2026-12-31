@@ -35,7 +35,7 @@ import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
  * `commGraphPlaybackPace` advances multiple rows per tick past the
  * renderer floor so 32x can replay 2,000 rows in about 44 seconds.
  * More than seven speeds would make cycling back to 1x cumbersome.
- * Use a menu before adding another.
+ * Consider a menu for an eighth speed.
  */
 export const COMM_GRAPH_PLAYBACK_SPEEDS: ReadonlyArray<number> = [
   0.5, 1, 2, 4, 8, 16, 32,

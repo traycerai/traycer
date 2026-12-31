@@ -264,8 +264,8 @@ describe("useSurfaceHostStreamBinding", () => {
 
   describe("pinned to another host, transport key NOT yet matched - PENDING", () => {
     it("returns null - not the ambient binding - while the underlying hook has not built a client yet", () => {
-      // The binding can still be null until the effect runs after commit.
-      // Return null so child subscriptions wait.
+      // The pinned binding can still be null before the effect runs.
+      // Return null so a child cannot subscribe to B over A's socket.
       refs.effective = "host-a";
       refs.entry = HOST_B;
       refs.binding = null;

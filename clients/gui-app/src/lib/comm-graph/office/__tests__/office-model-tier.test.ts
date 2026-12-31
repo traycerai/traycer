@@ -62,7 +62,7 @@ const CASES: ReadonlyArray<TierCase> = [
 ];
 
 /**
- * Size takes precedence over family when a slug matches both.
+ * Small markers take precedence over large model families.
  */
 describe("officeModelTier", () => {
   for (const entry of CASES) {

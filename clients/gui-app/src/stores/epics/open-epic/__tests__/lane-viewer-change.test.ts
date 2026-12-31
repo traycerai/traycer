@@ -109,7 +109,7 @@ describe("viewer changes on a task session", () => {
     signedInAs("user-b");
     expect(read(opened.store.getState())).toBe(false);
 
-    // Only a second mark detects a stale true flag blocking the setter.
+    // Mark again to expose a stale true flag that would skip the write.
     mark(opened.store.getState());
     expect(read(opened.store.getState())).toBe(true);
   });

@@ -21,17 +21,12 @@ import { isWorktreeChangedStreamCovered } from "@/lib/worktree/worktree-changed-
  * can spawn enough CLI or SDK work to stall the host and trigger another
  * recovery.
  *
- * Marking catalog entries stale would defer the storm. TanStack
- * treats an invalidated query as stale regardless of `staleTime`, so
- * `refetchType: "none"` still sets `isInvalidated` and the next mount
- * refetches. The picker mounts `useGuiHarnessCatalog` with
- * `enabled: catalogActive` and a `listModels` observer per harness, so
- * marking entries stale moves the burst to the next picker open. Instead,
- * an errored or aged entry is ALWAYS due at an intent edge
- * (`harnessCatalogEntryNeedsRefresh`), so a catalog stranded by an outage
- * still recovers on the next picker open or harness selection - selectively,
- * one entry at a time. Keep manual refresh and app-load prefetch.
- * Provider config changes also leave these keys alone.
+ * Even marking entries stale without refetching can trigger work on
+ * a later mount. The picker reads cached models for the full list and
+ * checks individual entries on selection or open. Skip a fetch already
+ * in progress and retry failed or stale entries when needed. Manual
+ * refresh and app-load prefetch remain separate. Provider selection
+ * changes can invalidate both models and commands.
  */
 const ACTIVE_REFETCH_EXEMPT_METHODS: ReadonlySet<string> = new Set([
   "agent.gui.listModels",
@@ -195,8 +190,8 @@ export function createHostQueryInvalidator(
               : recoverySweepReaches(query, options.recovery),
           ),
         );
-        // Log once per sweep at info. Counting per-client debug messages
-        // would multiply the count by the number of live clients.
+        // Count active sweeps here. Several clients can report the same
+        // recovery before HostClient combines their reports.
         // `recovery` and `inFlight` say which edge fired and how many reads
         // the sweep left to answer on their own: without them the line
         // cannot tell a reconnect's sweep from a stall's.

@@ -55,8 +55,9 @@ export function claimLayoutSnapshotWindow(now: number): boolean {
 }
 
 /**
- * Release only after a failed send. A rejected payload or failed PostHog
- * initialization should not suppress a full day of snapshots.
+ * Claim before sending so concurrent launches can see the claim. Release it
+ * only on failure so a rejected payload or failed initialization does not
+ * suppress snapshots for a day.
  */
 export function releaseLayoutSnapshotWindow(): void {
   try {

@@ -327,9 +327,8 @@ export type FleetUpdateViewKind =
   /**
    * The host came up and ANSWERED — with a refusal. Bytes are installed at the
    * target, the process is serving, and it rejected the CLI's authenticated
-   * check, so verification never completed. Two consecutive UNAUTHORIZED or
-   * FORBIDDEN responses end verification with host-refuses-rpc. The host
-   * answered, but verification did not establish success.
+   * check, so verification never completed. Two consecutive diagnoses of
+   * RPC refusal or sign-in rejection end verification with `host-refuses-rpc`.
    *
    * Diagnostic and repairable, like `unavailable`, and carries that kind's
    * affordance set rather than the failure arm's.
@@ -478,9 +477,9 @@ export function projectFleetUpdateView(
     return UNKNOWN_FLEET_UPDATE_VIEW;
   }
 
-  // A record alone cannot prove progress. Only a fresh holder probe can
-  // establish a live restart. Retain other phases from the disconnected
-  // perspective so a last-seen restart reads as reconnecting.
+  // For a record, only a fresh holder probe can establish a live restart.
+  // Otherwise keep the last phase as history and use the disconnected
+  // view so a last-seen restart reads as reconnecting.
   if (isRecordObservation(observation)) {
     return recordObservationView(observation, nowMs);
   }

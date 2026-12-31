@@ -113,9 +113,10 @@ function parseSavedComposerRecord(
 }
 
 /**
- * Return null in `record` if no draft or pending delete needs writing.
- * Malformed saved records cannot hydrate and can be replaced. For retries,
- * `moved` includes matching drafts already placed but excludes dropped rows.
+ * Return a null record if the retired data is unreadable or the saved
+ * record needs no changes. Replace missing or unreadable saved records
+ * even when no draft or pending delete is added. For retries, moved
+ * includes matching drafts already placed but excludes dropped rows.
  */
 function withRetiredComposerDrafts(
   savedRaw: string | null,

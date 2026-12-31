@@ -1090,8 +1090,8 @@ export const useLandingPanelStore = create<LandingPanelStoreState>()(
               : {}),
           };
         }),
-      // Write a fresh array even on a miss so the three drains wake and
-      // recheck the shared tombstones.
+      // Write a fresh array even on a miss so subscribers can recheck
+      // the shared tombstones.
       clearPendingKill: (identity) =>
         set((state) => {
           const key = landingTabRefKey(identity);

@@ -2,10 +2,10 @@
  * Which chat tiles a pane keeps ALIVE, as opposed to merely which one it
  * currently shows.
  *
- * Remounting restores an estimated scroll position that visibly shifts as
- * LegendList measures. Keeping recent chats mounted lets ChatMessages
- * restore the anchor on an already measured list, as for top-level tabs.
- * chat-tile.tsx hides a retained chat whenever its tab is deselected.
+ * Remounting can shift the estimated scroll position as LegendList
+ * measures. Keeping recent chats mounted lets ChatMessages restore the
+ * anchor on an already measured list, as for top-level tabs. A retained
+ * chat is visible only while its pane is visible and its tab selected.
  *
  * ## Why the pane's own `activationHistory`
  *

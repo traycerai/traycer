@@ -254,7 +254,7 @@ describe("chat-session-store messageDelivery: deferred-windowed-snapshot superse
 
       completeTail(harness);
 
-      // The fold would restore DELIVERY_A if only live state changed.
+      // The fold must keep the newer delivery for this message.
       expect(harness.handle.store.getState().messageDelivery).toEqual(
         DELIVERY_B,
       );
@@ -274,8 +274,8 @@ describe("chat-session-store messageDelivery: deferred-windowed-snapshot superse
 
       emitMessageDeliveryChanged(callbacks, DELIVERY_B);
 
-      // An incomplete tail re-enters the same frame. Keep `heldAux` so
-      // the original DELIVERY_A cannot replace the live push.
+      // An incomplete tail re-enters the same frame. Reuse the held updates
+      // and keep the newer delivery revision.
       callbacks.onRange({
         kind: "range",
         hasBinaryPayload: false,

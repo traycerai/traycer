@@ -74,8 +74,8 @@ function providerState(
   };
 }
 
-// Any runnable binary satisfies the gate, so bundled stands in for PATH
-// and custom binaries here.
+// Use a bundled candidate to exercise the generic runnable fallback.
+// That check accepts available PATH and custom candidates too.
 function runnableProviderState(
   providerId: ProviderCliState["providerId"],
   managedInstallState: ProviderManagedInstallState | null,

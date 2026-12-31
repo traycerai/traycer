@@ -155,8 +155,8 @@ export const subscribeHostBindingSnapshot = runtime.subscribeBindingSnapshot;
  * call sites, and a later fix to this chain must not land in only some.
  *
  * Use the same authority projection as {@link getAppHostClientSnapshot}.
- * The spine always returns `null`, which selects the unresolved bucket
- * and hides the current host's saved settings and workspace folders.
+ * The spine returns `null` even when the window has a host, so callers
+ * could miss access changes scoped to that host.
  */
 export function activeHostIdOrNull(): string | null {
   return readEffectiveHostIdSnapshot();

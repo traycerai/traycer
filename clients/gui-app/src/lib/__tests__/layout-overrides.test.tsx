@@ -172,7 +172,7 @@ describe("layout override seam", () => {
   });
 
   it("merges the arrangement field by field", () => {
-    // Subscribe per field so unrelated changes do not trigger renders.
+    // Subscribe per field so unrelated store writes don't trigger renders.
     // Merge nested overrides and preserve untouched store values by identity.
     const nested = (children: ReactNode): ReactNode => (
       <LayoutOverrideProvider value={{ arrangement: { minimapSide: "left" } }}>

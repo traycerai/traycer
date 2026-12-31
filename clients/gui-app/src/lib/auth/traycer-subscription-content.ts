@@ -69,8 +69,8 @@ export function usesCreditView(subscription: TraycerSubscription): boolean {
 // it isn't a pricing-generation tag on an otherwise-equivalent tier.
 const VERSION_SUFFIX_PATTERN = /_V\d+$/;
 
-// A newer backend can add statuses. Partial allows the title-case fallback
-// for unknown tokens.
+// Partial makes missing labels explicit. For a status added by a newer
+// backend, subscriptionPlanLabel falls back to title case.
 const PLAN_LABELS: Partial<Record<SubscriptionStatus, string>> = {
   FREE: "BYOA",
   PENDING: "BYOA",

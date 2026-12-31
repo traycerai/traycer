@@ -64,7 +64,8 @@ function trackFor(
 }
 
 /**
- * Each one-second gap trims to BASE_STEP_MS, placing rows at 0, 0.5 and 1.
+ * One-second gaps cap at BASE_STEP_MS, keeping the fixture's normalized
+ * positions at 0, 0.5 and 1 for tests unrelated to trimming.
  */
 const TRACK = trackFor(EVENTS);
 

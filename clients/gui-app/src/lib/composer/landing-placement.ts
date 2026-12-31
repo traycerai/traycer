@@ -98,8 +98,8 @@ export type LandingPlacement =
  * withheld.
  *
  * The subject is `epic.create`'s OWN negotiated line: `@1.1` is the minor from
- * which the create is local-first. A null version means no handshake yet,
- * so refuse until the chip rechecks when the manifest arrives.
+ * which the create is local-first. Without cloud authorization, refuse
+ * if no version is known for this method, including before the handshake.
  *
  * Applied AFTER `resolveLandingPlacement` says `ready`, on the same host id
  * that placement named, so the version consulted is the target's own. A

@@ -1,6 +1,6 @@
 /**
- * A chat composer image held only in this window renders through
- * `useChatImageFetcher`'s `getImageBytes` fallback.
+ * The composer can fetch image bytes from this window's local store
+ * through the getImageBytes fallback when no chat or epic has them.
  *
  * A separate, minimal harness from `use-chat-image-fetcher.test.tsx`'s (which
  * this file does not import from) so it is not entangled with that suite's

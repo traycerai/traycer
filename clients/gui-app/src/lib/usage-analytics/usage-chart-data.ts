@@ -177,9 +177,9 @@ export function seriesKeysByTotalCost(
  * - **Stable ordering** among the selected keys is alphabetical, which is
  *   independent of the totals. Harness colors then apply fixed brand anchors
  *   and collision-safe preferences; model colors retain positional slots.
- *   A refetch that only changes ranks must preserve colors across the
- *   chart and harness split. The stack can change when a series crosses
- *   the selection cutoff.
+ *   With the same selected keys, a change in rank preserves colors in
+ *   the chart and harness split. Crossing the cutoff can change both
+ *   stack order and colors.
  *
  * Overflow keys are appended after the selected ones purely so the chosen
  * scale builder still sees them and emits the "Other" sentinel;

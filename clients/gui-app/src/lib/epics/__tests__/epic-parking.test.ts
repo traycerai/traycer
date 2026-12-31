@@ -1936,7 +1936,8 @@ describe("epic-parking - chat plane gating & missing-entry safeguard (Codex revi
   // would ever announce the plane reopening. Failing closed while the plane is
   // blind is deliberate; staying deferred forever afterwards is the bug.
   //
-  // subscribeAgentActivity must trigger the retry when activity returns.
+  // When the activity store can answer again, subscribeAgentActivity must
+  // trigger a retry even without a visibility change.
   it("retries a park deferred by a blind activity plane once the plane answers again, with no visibility edge and no timer (pin 3d)", () => {
     __resetAgentActivityStoreForTests();
     const EPIC = "epic-park-plane-recovers-pin3d";

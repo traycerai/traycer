@@ -1,8 +1,7 @@
 /**
- * The camera and Auto share zoom thresholds so fitting a tile agrees with
- * what the camera draws. Overview (0) uses a block map and state pips when
- * characters are too small. Office (1) adds signs and selected name tags.
- * Close-up (2) shows full detail.
+ * The opening camera uses the Office threshold when a full fit would
+ * show only the overview map and state pips. Office (1) adds signs
+ * and selected name tags. Close-up (2) shows full detail.
  */
 import type { OfficeLod } from "@/lib/comm-graph/office/office-types";
 

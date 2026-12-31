@@ -28,9 +28,9 @@ export const TILE_KIND_DASHBOARD = "dashboard";
 /** Epic-scoped recovery surface for retained artifact deletions. */
 export const TILE_KIND_DELETED_ARTIFACTS = "deleted-artifacts";
 /**
- * The read-only published copy stays available when its host is unreachable.
- * A distinct kind lets it coexist with a live session sharing the chat id,
- * including after a fork or when the host returns.
+ * A published copy can be read while its host is unreachable. Its own
+ * tile kind and prefixed ID let it coexist with a live chat sharing the
+ * chat ID, including after a fork or when the host returns.
  */
 export const TILE_KIND_PUBLISHED_CHAT = "published-chat";
 /**

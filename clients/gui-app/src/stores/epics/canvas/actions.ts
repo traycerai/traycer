@@ -2643,8 +2643,8 @@ export function updateCommGraphTileView(
         ref.view.officeAutoView === view.officeAutoView &&
         // Resetting a neutral camera can change only the framed view.
         ref.view.officeCameraView === view.officeCameraView &&
-        // A view pick or default change may reset only the office camera.
-        // Compare values because writers allocate fresh objects.
+        // View picks and default changes can reset the Office camera.
+        // Compare by value since equal cameras can be distinct objects.
         sameOfficeCamera(ref.view.officeCamera, view.officeCamera) &&
         // Preserve equality for legacy metadata still present in stored tiles.
         ref.view.officeAutoGeneration === view.officeAutoGeneration

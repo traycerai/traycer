@@ -118,8 +118,8 @@ export interface EpicRuntimeCorePorts {
      * Let go of a FORWARD-ONLY body: release its retained lease and detach its
      * observers, settling nothing.
      *
-     * `settle` needs document identity to return bytes. Requiring that
-     * identity just to free memory would leak `@1` bodies.
+     * `settle` needs a document GUID to return bytes. Requiring a GUID to
+     * release a hold would leak bodies that never supplied one.
      */
     release(
       docKey: string,
@@ -241,8 +241,8 @@ export function createEpicRuntimeWorkerCore(
    * Write the settled record, unless this doc's lifetime ended while the settle
    * was in flight.
    *
-   * Within a lifetime the per-docKey queue preserves posting order, so the
-   * last completion is the newest and no generation comparison is needed.
+   * The per-docKey queue orders completions within a lifetime. The caller
+   * already checked the generation before starting the settle.
    *
    * Across lifetimes the ordering argument does NOT hold: `materializeBody`
    * bumps the epoch while a settle from the previous lifetime is still out, and

@@ -84,8 +84,8 @@ function platformModKeys(): {
 }
 
 /**
- * Dispatch on the focused node so the fallback can detect editable fields
- * from the event target and composed path.
+ * Dispatch on the focused node. The target identifies the tile, and the
+ * composed path tells the fallback whether an editor owns the shortcut.
  */
 function dispatchModL(target: EventTarget): KeyboardEvent {
   const event = new KeyboardEvent("keydown", {

@@ -573,7 +573,8 @@ export const HOST_METHOD_POLL_TABLE = {
   // the host watches `host-name.json`, so a rename made anywhere else lands on
   // the next read (or the next explicit invalidation) rather than needing one.
   "host.identity.get": { ...LATEST_SCHEDULING, poll: null },
-  // Each rename must land. The caller must order edits with different names.
+  // Keep every rename. The heartbeat publishes the persisted name. Different
+  // names use separate FIFO queues, so press order depends on the caller.
   "host.identity.set": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -831,12 +832,11 @@ export const HOST_METHOD_POLL_TABLE = {
     latestScope: (params) => [params.epicId, params.chatId],
     poll: null,
   },
-  // Keep every fallback action. FIFO queues differ by method and params, so
-  // revisions can race. The host checks the expected revision or attempt and
-  // can refuse the loser inside a successful response. Callers needing press
-  // order must share a MutationScope. Never poll because replaying a stale
-  // action can yield traversal_advanced and falsely tell the user the chat
-  // already resumed.
+  // Keep every fallback action. FIFO queues differ by method and params,
+  // so revisions can race. The host can refuse a stale revision or attempt
+  // inside a successful response. A shared MutationScope can enforce press
+  // order. Never poll because replaying a stale action can yield
+  // traversal_advanced and falsely report that the chat already resumed.
   "chat.fallback.cancel": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1169,7 +1169,8 @@ export const HOST_METHOD_POLL_TABLE = {
   // whose tab trigger carries a count of these rows. The host has no change
   // signal for port forwards - nothing is pushed when a forward stops, binds or
   // is cut from another machine - so with no cadence the count kept whatever
-  // the page read on open. Poll every 15 s while page and window are visible.
+  // the page read on open. The Overview count opts into polling every 15 s
+  // while the window is visible.
   "portForward.listForHost": {
     ...LATEST_SCHEDULING,
     poll: { kind: "fixed", intervalMs: 15 * SECOND_MS },
@@ -1769,8 +1770,8 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Each goal action must land. The caller must order pause and resume because
-  // their payloads differ.
+  // Keep every goal action. Pause and resume have separate FIFO queues,
+  // so preserving press order depends on the caller.
   "chat.codexGoal": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2102,8 +2103,9 @@ export const HOST_METHOD_POLL_TABLE = {
         // first boot, and `providers.pending` decays to 30s while an install
         // needs a bounded 5s - taking the faster, tighter-capped lane while
         // bytes are moving is the only ordering that keeps progress readable.
-        // Poll even when percent is null to notice completion of a
-        // sibling-owned transfer.
+        // A version row can be `downloading` while auto-install is idle.
+        // Keep polling fast even with null percent to notice when a
+        // sibling-owned transfer finishes.
         const hasInstallInFlight = data.providers.some((provider) =>
           providerHasManagedInstallInFlight(provider),
         );

@@ -132,9 +132,9 @@ describe("positive controls — the search machinery can still find something re
 });
 
 describe("registeredHostsAll is a genuine PREFIX of registeredHosts (F22 invalidation)", () => {
-  // Outside React the poll lacks the AuthService needed for a full key.
-  // TanStack matches by prefix, so compare each segment in order. A drift
-  // could silently stop Settings refreshes while invalidation still returns.
+  // The directory poll invalidates registered hosts by prefix so observers can
+  // refresh across accounts. Check each segment in order because a mismatch
+  // could silently stop Settings refreshes.
   it("every element of registeredHostsAll() matches the corresponding element of registeredHosts(...) in order", () => {
     const authServiceStub = {};
     const all = authQueryKeys.registeredHostsAll();

@@ -26,7 +26,7 @@ import {
  * # What the accumulated-changes panel renders, on either line
  *
  * The pinned panel above the composer lists every file the chat has touched.
- * Inline changes include the full before and after contents.
+ * Inline changes can carry before and after contents for line counts.
  *
  * On the windowed line those contents do not arrive: the snapshot carries
  * SUMMARIES, and contents come from `chat.readAccumulatedFileChange` when a

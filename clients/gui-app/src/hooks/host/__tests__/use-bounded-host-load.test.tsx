@@ -173,7 +173,7 @@ describe("useBoundedHostLoad", () => {
     });
   });
 
-  // A single lease cannot distinguish lookup by host ID from taking row one.
+  // With just the requested host, taking row one would also pass.
   it("reads THIS host's lease, not merely the first one published", () => {
     useSelectionAuthorityStore.getState().applyKernelSnapshot({
       attached: true,

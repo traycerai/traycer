@@ -16,7 +16,8 @@ export function retargetPersistedStore<State>(input: {
    * the email to the canonical `userId`, or `null` for a store that never had
    * one.
    *
-   * Each bridge must explicitly choose a legacy key or null.
+   * Require an explicit choice so forgetting a migration cannot look like
+   * a deliberate decision to skip it.
    */
   readonly legacyName: string | null;
 }): void {
@@ -36,11 +37,11 @@ export function retargetPersistedStore<State>(input: {
  * transitional tier that several accounts keep reading is the same leak in
  * miniature, and it never terminates. Two accounts SHARING an email - the
  * exact case this whole change exists for - race for the one legacy blob, and
- * the first to sign in takes it while the second starts clean.
+ * adoption skips accounts that already have a user ID key.
  *
  * Exported for the ONE persisted store that is not a singleton behind a
- * lifecycle bridge. Adopt before creating each open-epic handle because
- * creation binds the key to `persist`.
+ * lifecycle bridge. For signed-in users, check for a legacy key before
+ * creating the open-epic store because creation binds its persist key.
  */
 export function adoptLegacyPersistedKey(
   name: string,

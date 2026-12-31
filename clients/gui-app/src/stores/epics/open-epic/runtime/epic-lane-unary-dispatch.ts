@@ -3,8 +3,8 @@
  * through the session's requester. Main supplies `epicId` so the worker cannot
  * target another task. Send a reason string because structured cloning can
  * lose error details. This dispatcher has no retry queue. The next workspace
- * refresh trigger can retry a failed read.
- * The runtime marks a failed migration retry as refused.
+ * refresh trigger can retry a failed read. The runtime marks a failed epic
+ * migration retry as refused and settles chat retries either way.
  */
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import { hostErrorSummary } from "@traycer-clients/shared/platform/host-error-report";

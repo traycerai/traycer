@@ -941,9 +941,9 @@ export function createMetadataOverlayStore(
         registryBackedRequestIds.delete(requestId);
       } else {
         pending.set(requestId, { ...entry, landed: true });
-        // If polling fails, chain expiry can briefly reveal a stale row until
-        // the next successful poll. Bounding the overlay lets peer writes
-        // through.
+        // A baseline value can mean a slow echo or a peer reverting the
+        // write. Expire the landed chain so the peer's value can surface,
+        // even if failed polls leave a stale row visible until a refresh.
         scheduleLandedExpiry(requestId);
       }
       republish();

@@ -976,8 +976,8 @@ export interface DesktopReportIssueForm {
   readonly type: DesktopReportType;
   // The single required question ("What were you trying to do?").
   readonly intent: string;
-  // Null when left unselected (default) or hidden because the ledger
-  // already knows the repeat count.
+  // Null when unselected or hidden. Only errors with a completed
+  // occurrence check and no known repeat offer frequency choices.
   readonly frequency: DesktopReportFrequency | null;
   // Only non-null when the user actively changed the pre-filled
   // "Where did this happen?" selector away from its default.

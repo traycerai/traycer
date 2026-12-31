@@ -75,8 +75,8 @@ const NO_SURFACE_INDICATORS: SurfaceNotificationIndicators = {
  *
  * ## `hostId` is the caller's to name
  *
- * A chat stays on its host, and different hosts can mint the same chat ID.
- * Using the active host could light a retained tab for an unrelated chat.
+ * Ask the host serving the chat. Different hosts can mint the same chat
+ * ID, so the active host could light a tab for an unrelated chat.
  *
  * `null` means the NOTIFICATION host - the machine whose feed the centre
  * renders - and it is the right answer for exactly one shape of caller: one

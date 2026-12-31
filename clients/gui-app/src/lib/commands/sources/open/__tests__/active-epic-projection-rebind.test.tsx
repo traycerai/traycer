@@ -16,10 +16,10 @@ import {
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 /**
- * Swapping handles without changing the epic ID refreshes the snapshot
- * once. Only a subsequent change to the new store proves resubscription.
- * Renders cannot detect a leaked old subscription. It reads the same
- * replacement snapshot from the registry, so React skips the render.
+ * Swapping handles can update the snapshot even if the subscription stays on
+ * the old store. Change the new store after the swap to verify resubscription.
+ * Render counts cannot prove the old listener was released because an unchanged
+ * snapshot can skip a render.
  */
 
 const EPIC = "epic-rebind";

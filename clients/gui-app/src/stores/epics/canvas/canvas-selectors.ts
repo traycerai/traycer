@@ -174,8 +174,8 @@ export function isTileRefRecordLive(
   // With no projection host yet, a disabled record query cannot classify a
   // ref as same-host or cross-host and therefore cannot prove it disappeared.
   if (isHostAuthoritativeRef(ref) && projectionHostId === null) return true;
-  // Match the exemption in `tab-group-view.tsx` so the renderer can
-  // mount the remote tile we open without a local record.
+  // A remote chat can lack a local record. Match tab-group-view.tsx so
+  // the renderer can mount it even when the local projection omits it.
   if (
     isHostAuthoritativeRef(ref) &&
     projectionHostId !== null &&
@@ -284,8 +284,8 @@ export function useActiveEpicArtifactRef(
 }
 
 /**
- * Subscribe to a boolean per node, row or pane. Passing the active ID
- * through the list would rerender every item when only two change.
+ * Select a boolean per node so only nodes whose active state changes
+ * need to rerender when the active ID changes.
  */
 export function makeSelectIsActiveEpicArtifact(
   tabId: string | undefined,
@@ -322,7 +322,8 @@ export function useIsActiveEpicArtifact(
  * active. When `hostId` is provided, the active ref must match both id and
  * owner host so two fleet terminals that share a terminalId do not highlight
  * together. `hostId: null` preserves id-only matching for PR/published-chat
- * rows.
+ * rows. Select a boolean per row so an active ID change need not
+ * rerender the whole list.
  */
 export function makeSelectIsActiveTile(
   tabId: string | undefined,

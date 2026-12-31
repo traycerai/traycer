@@ -99,10 +99,10 @@ export function evictChatTabPersistenceForEpics(
 }
 
 /**
- * On canvas close, promote live registry state for each removed chat tile
- * before evicting its tab key. An inactive tile may never have mounted,
- * so component cleanup alone cannot save it. For active tiles, a later
- * scroll cache cleanup wins.
+ * On canvas close, promote live state before evicting the tab key when
+ * the sweep can resolve the chat identity. Inactive tiles may never
+ * mount, so component cleanup alone cannot save them. A later scroll
+ * save from an active tile takes precedence.
  */
 export function promoteChatTabPersistenceToDurable(
   identity: ChatTabPersistenceIdentity,

@@ -60,9 +60,9 @@ import {
  * has it in hand - another mount is reading it now, or a mount of this
  * renderer settled it and the settlement still stands (its mirror is still in
  * the landing store, or it settled without one and the row has not been
- * republished since). Landing and every tab share the coordinator. A local
- * cache could suppress rereads after the coordinator forgets a republished
- * digest or a removed mirror. Ownership never moves, so a row
+ * republished since). Landing and tab mirrors share the coordinator. A
+ * per-mount cache could duplicate reads or skip a needed reread after
+ * republication or mirror removal. Ownership never moves, so a row
  * whose owner differs from the listing is a different row under the same id,
  * and a different coordinator key.
  */

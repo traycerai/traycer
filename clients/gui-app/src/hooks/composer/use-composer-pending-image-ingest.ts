@@ -30,9 +30,9 @@
  *
  * ## Why this is a shared hook rather than four copies
  *
- * Stored images need a write deadline and reconciliation for late writes.
- * Keep unsupported formats inline, check format before reserving budget
- * and track each reservation by image index.
+ * Share the write deadline and late-write reconciliation across composers.
+ * Keep decodable unsupported formats inline. Check format before budget
+ * admission and key paste reservations by image index.
  */
 import type { ApplyImage, ImageJob } from "@/lib/composer/composer-image-jobs";
 import { useCallback, useMemo, useRef } from "react";

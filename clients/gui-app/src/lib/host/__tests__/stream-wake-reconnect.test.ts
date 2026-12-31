@@ -48,8 +48,8 @@ function makeClient() {
     userId: "user-a",
     endpoint: () => null,
     bearer: () => null,
-    // Local ignores remote mint, sweep and auto-start flags. Fail closed so
-    // changing the fixture to remote cannot silently mint a grant.
+    // Keep cloud authorization off so switching to a remote fixture cannot
+    // silently mint an attach grant.
     cloudAuthorized: () => false,
     authnBaseUrl: "http://localhost:5005",
     auth: null,

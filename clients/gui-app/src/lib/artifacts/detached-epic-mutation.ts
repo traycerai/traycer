@@ -18,7 +18,7 @@ import { appLogger } from "@/lib/logger";
  *    RPC's rejection, never its own.
  *  - The RETIRE-only arm, for a kind with no RPC to ack it.
  *
- * Share the handler so every surface covers all three rejection paths.
+ * Share the handler so callers log whichever of these paths rejects.
  *
  * A LOG, not a toast: these are the paths whose user-visible outcome is already
  * decided elsewhere (an optimistic overlay that rolls back, a projection that

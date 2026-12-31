@@ -729,8 +729,8 @@ describe.each(OFFICE_VIEW_IDS)("%s at a thousand agents", (viewId) => {
   });
 
   it("never has more than the motion cap away from their desks at once", () => {
-    // Offscreen walkers still incur path, movement and sorting costs each
-    // tick. Frame the whole world so culling cannot mask the cap.
+    // Frame the whole world so culling cannot hide offscreen walkers from the
+    // count. They still move each tick.
     const scene = new OfficeScene(view, null);
     scene.sync(idleSceneInput());
     const world = scene.worldSize();

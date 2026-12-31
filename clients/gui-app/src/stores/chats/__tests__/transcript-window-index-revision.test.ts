@@ -494,8 +494,9 @@ describe("applyWindowedSnapshot: a steady-state frame always carries a real numb
 
   /**
    * ## The two readings of a LOWER non-null revision, driven rather than argued
-   * Refuse a straggler to preserve the next delta. A restart must first
-   * cross the null revision boundary.
+   * Ignore a late transcript revision within the same epoch to preserve
+   * the next delta. After a counter restart at that epoch, a null revision
+   * and skeleton rebuild let the client adopt a lower revision.
    */
   it("REWIND: refusing the straggler is what keeps the next delta applicable", () => {
     const window = windowAtRevision(5);

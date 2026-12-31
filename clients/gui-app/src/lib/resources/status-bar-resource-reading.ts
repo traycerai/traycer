@@ -81,7 +81,8 @@ export function statusBarResourceReading(
   // Since 1.5 a sample can lack RSS but still report CPU and process count.
   const memoryBytes =
     base.rssBytes === null ? null : base.rssBytes + (desktopApp?.rssBytes ?? 0);
-  // Add desktop share directly. Only the cores label needs it scaled by count.
+  // Only local readings include desktop share. Add it directly to the host
+  // share and scale it by CPU count for the cores label.
   const desktopShare = desktopApp?.cpuSharePercent ?? 0;
   const perCore =
     base.cpuPercent + desktopShare * (projection.app?.hostCpuCount ?? 0);
@@ -191,10 +192,9 @@ const METRIC_SUBJECTS: Record<ResourceMetric, string> = {
 };
 
 /**
- * Show waiting only before a supported host's first sample. Once a sample
- * arrives, distinguish a missing field from a missing denominator. RSS can
- * be absent for one sample, but a zero total means the host does not report
- * its memory capacity.
+ * Show waiting when the stream is not known to be unsupported and the
+ * current projection has no sample. RSS can be missing for one sample,
+ * but a zero total means the host does not report its memory capacity.
  */
 function unavailableReason(input: {
   readonly metric: ResourceMetric;

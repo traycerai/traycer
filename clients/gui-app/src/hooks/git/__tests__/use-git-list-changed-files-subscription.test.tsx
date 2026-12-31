@@ -2236,9 +2236,8 @@ describe("useGitListChangedFilesSubscription", () => {
     });
 
     it("hands the rich slot back when the stream terminates", async () => {
-      // Close retains the negotiated version until resetForReconnect.
-      // The unary query must take over even if the dead stream still
-      // reports a minor that supports the rich slot.
+      // Closing a session can leave its negotiated minor intact. Hand the rich
+      // slot back to the unary query when the stream terminates.
       mockWsStreamClient.methodSchemaVersion = { major: 1, minor: 1 };
       const repo = await renderRepo("/repo-a");
       repo.session.negotiatedSchemaVersion = { major: 1, minor: 1 };

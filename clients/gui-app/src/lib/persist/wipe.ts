@@ -10,8 +10,8 @@ import {
 } from "@/stores/epics/canvas/canvas-browser-storage";
 // Destructive "wipe all gui-app persisted state" utility.
 //
-// The caller checks for the host clear RPC and passes it in to keep this
-// sequence testable without React context.
+// Inject the window clear operation to test the sequence without React
+// context. The caller can supply a fallback or null.
 //
 //   1. Drain                   — drain any pending projection push (so the
 //      unload-time flush can't resurrect the snapshot we're about to clear).

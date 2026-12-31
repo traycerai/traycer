@@ -17,9 +17,9 @@ const NEIGHBOUR_OFFSETS: ReadonlyArray<OfficeTilePos> = [
 ];
 
 /**
- * A thousand-agent sync can run dozens of searches of 103,896 cells each.
- * Reuse both grids across synchronous, non-reentrant searches. Each clears
- * the active range of `seen` and reads only its own links in `cameFrom`.
+ * Reuse both grids across synchronous, non-reentrant searches to avoid
+ * allocating two floor-sized arrays per walk. Clear the active range of
+ * seen and follow only links written by this search in cameFrom.
  */
 let scratchCameFrom = new Int32Array(0);
 let scratchSeen = new Uint8Array(0);

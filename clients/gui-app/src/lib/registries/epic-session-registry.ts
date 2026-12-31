@@ -714,8 +714,8 @@ function projectEpicSessionHostId(
   const epicId = canonicalEpicIds.at(0);
   const handle = epicId === undefined ? null : registry.peek(epicId);
   const hostId = handle === null ? null : getEpicSessionHandleHostId(handle);
-  // Host IDs can equal "none" but cannot contain NUL. Escape the NUL
-  // in source so search tools do not treat this file as binary.
+  // Distinguish no host from a host named "none". Escape the NUL so
+  // search tools do not treat this file as binary.
   return { signature: hostId ?? "\u0000none", snapshot: hostId };
 }
 

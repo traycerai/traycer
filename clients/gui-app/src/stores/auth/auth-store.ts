@@ -8,8 +8,9 @@ import { Analytics } from "@/lib/analytics";
  * The store keeps status as plain string literals so `gui-app` does not pull
  * in the AuthnV3 user type graph just for four status tokens.
  *
- * Signed-out users see AuthLandingPage. An unverified identity
- * can still access local epics when the shell admits it.
+ * A signed-out user normally sees AuthLandingPage on the landing route.
+ * An unverified identity can still access local epics when the shell
+ * admits it.
  *
  * `unverified` means: a stored session identity IS present on this device, but
  * no successful `/api/v3/user` verdict is currently held for it. It is
@@ -102,10 +103,9 @@ export function admitsLocalPlane(status: AuthStatus): boolean {
  * `unverified` by definition does not have. There is no local disk to fall
  * back to and no remote host to attach to.
  *
- * Return relay-only sessions without a verified credential to
- * the auth surface. An unfetched directory is unknown so failed
- * polls never imply there are no hosts. Neither no-host
- * guidance nor the narrator can explain that empty workspace.
+ * An unverified session on a relay-only shell needs the auth surface.
+ * An empty directory stays unknown until a listing succeeds. Waiting
+ * for no-host guidance or the narrator could leave a blank workspace.
  *
  * The same premise fails a second way on a shell that DOES have a local host:
  * the host verifies the held bearer like any other, and refuses it once it has

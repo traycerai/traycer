@@ -198,7 +198,7 @@ export type FollowingSurfaceResetListener = (input: {
 
 const followingSurfaceResetListeners = new Set<FollowingSurfaceResetListener>();
 
-/** Reset host-dependent UI when a following surface changes hosts. */
+/** Register a reset listener for surfaces that follow the effective host. */
 export function subscribeFollowingSurfaceReset(
   listener: FollowingSurfaceResetListener,
 ): () => void {
@@ -247,8 +247,8 @@ interface SurfaceHostSelectionStoreState {
     resolvedHostId: string,
   ) => void;
   /**
-   * Clear non-composer pins on deregistration. An offline host may return,
-   * so keep its pins while it is away.
+   * On deregistration clear pins except those for window composers.
+   * Keep pins while a host is offline because it may return.
    *
    * Every surface pinned to `hostId` is cleared, not just the caller's - the
    * host left the account for all of them at once. A window's composer keeps

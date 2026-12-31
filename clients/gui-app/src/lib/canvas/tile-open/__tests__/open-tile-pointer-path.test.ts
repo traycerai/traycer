@@ -1,6 +1,6 @@
 /**
- * Exercise the palette, planner and canvas store together. The request
- * must name the mounted instance or it looks restored and skips the
+ * Run the palette's opener leaf through the planner and canvas store. The
+ * requested id must match the mounted tile or it looks restored and skips the
  * sandbox wake or agent start.
  */
 import { beforeEach, describe, expect, it } from "vitest";

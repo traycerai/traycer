@@ -7,8 +7,8 @@
  * NOT share one correlated trace: this test's `~12s` gap is a real
  * `setTimeout` before this fixture's own fake `onMessageAccepted` callback
  * fires, standing in for "the host round trip took ~12s" - it says nothing
- * about how the host spent that time. The GUI's jsdom setup lacks host and
- * common aliases and cannot load the host's native SQLite dependencies.
+ * about how the host spent that time. The GUI's jsdom configuration
+ * provides no aliases for the host or common packages.
  *
  * What this DOES show: `pendingUserMessages` keeps the row, and no
  * reconciliation-door phase (`pending_replaced_by_acceptance` etc.) fires,

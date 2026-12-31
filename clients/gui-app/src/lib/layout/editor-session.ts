@@ -121,7 +121,7 @@ export function openLayoutEditor(input: OpenLayoutEditorInput): boolean {
   // first, so a teardown left in flight would end the session this call is
   // about to begin and close the sample tab it just activated.
   flushPendingTeardown();
-  // Use the full page when the canvas cannot fit beside the 320px panel.
+  // Use the full page below the editor's window width threshold.
   if (!layoutEditorFitsWindow()) {
     // A press that does nothing is worse than one that explains itself: the
     // redirect has nowhere to go before the modal bridge publishes an API
@@ -336,10 +336,10 @@ function exitArea(
 }
 
 /**
- * runCommandItem awaits run before dismissing the modal in finally.
- * Flush an open palette here so unmount and Radix focus restoration finish
- * before navigation. The palette mounts above RouterProvider, so use
- * navigateToTabIntent to activate the sample instead of useNavigate().
+ * The layout command opens the editor before runCommandItem closes the
+ * palette. Flush the dialog unmount before navigation so it can restore
+ * focus. The palette mounts above RouterProvider, so activate the sample
+ * with navigateToTabIntent.
  */
 function dismissCommandPalette(): void {
   if (!useCommandPaletteStore.getState().open) return;
@@ -349,9 +349,9 @@ function dismissCommandPalette(): void {
 }
 
 /**
- * The header bell and side drawer share a popover above the editor. Flush
- * its normal close lifecycle before navigating to the sample workspace.
- * A narrow window redirects directly to Settings and skips this step.
+ * The header bell and side drawer share a popover above the editor.
+ * Flush its normal close before navigating to the sample workspace.
+ * A narrow window tries Settings first and skips this step.
  */
 function dismissNotificationCenter(): void {
   if (!useNotificationsPopoverStore.getState().open) return;

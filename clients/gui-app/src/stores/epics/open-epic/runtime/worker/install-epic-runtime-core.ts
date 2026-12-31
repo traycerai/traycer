@@ -228,8 +228,8 @@ export function epicRuntimeCorePortSourceOf(
 /**
  * @param buildFactories How to construct the four typed stream clients.
  *
- * Production passes proxy factories. A provider override or test can
- * supply its own stream through the same parameter.
+ * Production builds factories over the proxy. In-process tests supply
+ * their own factories through the same parameter.
  *
  * A PARAMETER rather than a module-scoped override slot, deliberately: this
  * module is on the worker entry's value graph, where a module-scoped `let` is

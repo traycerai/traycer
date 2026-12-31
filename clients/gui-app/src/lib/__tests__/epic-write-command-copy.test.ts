@@ -151,7 +151,7 @@ describe("presentEpicWriteCommand", () => {
       canRetry: false,
       canDiscard: false,
     });
-    // A queued command has no durable backing.
+    // Queued commands have no durable backing. Don't call them saved.
     expect(presentation.detail).not.toMatch(/saved/i);
   });
 

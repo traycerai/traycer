@@ -53,8 +53,8 @@ function parsePersistedBoolean(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
 }
 
-// Default missing or invalid fields. A legacy selectedWorktree cannot
-// supply selectedRepo, so the panel must pick a default root.
+// Default missing or invalid fields. A legacy selectedWorktree alone leaves
+// selectedRepo null so the panel can try an available default root.
 function migratePersistedEpicState(value: unknown): GitPanelEpicState {
   if (!isRecord(value)) return defaultEpicState;
   return {

@@ -123,9 +123,9 @@ function hiddenTabsByIdForDesktopProjection(
 }
 
 /**
- * Desktop sync reparses every tab, even on echoes of our own writes.
- * Reuse records with matching epic, name and surface mode under the same
- * tab ID to avoid rerendering tabsById consumers.
+ * Desktop projection builds new records for valid tabs. Reuse a record
+ * when the tab ID, epic, name and surface mode match so unchanged tabs
+ * can keep their identity.
  */
 function reuseUnchangedTabRecords(
   next: Readonly<Record<string, EpicViewTab | undefined>>,

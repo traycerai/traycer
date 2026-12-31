@@ -30,7 +30,7 @@ import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store"
  *
  * Take membership from openTabOrder because tabsById retains closed tabs.
  * The parking reconciler tracks opens, restores, swaps and transfers.
- * The last departing member releases the session.
+ * The last departure requests release, which pending writes can delay.
  *
  * A surface (visible or retained), a metadata hold or an owed write
  * keeps residency. A pending generated title can start a hidden session
@@ -41,9 +41,10 @@ import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store"
  * A pane in an off-screen window alone cannot start a new session.
  * Start other unseen entries suspended. Opening a session can convert
  * the task and would otherwise build a worker for every restored tab.
- * Hold one mount unit while needed. Only demand-free sessions can be
- * evicted by the warm cap or parked after five minutes. Reacquiring
- * solely because a handle vanished would undo that release.
+ * Hold one mount unit while needed. The warm cap can evict only sessions
+ * without demand. After five minutes hidden, even a retained session can
+ * park if idle and safe to release. A missing handle alone must not
+ * trigger reacquisition.
  *
  * Claim desktop ownership lazily per tab before acquisition and release
  * it on departure. Two windows can open the same epic under different IDs.
@@ -56,10 +57,11 @@ import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store"
  *
  * ## Write-throughs
  *
- * Attach tab name, History title and home marker writers per held handle.
- * Move them on replacement and detach them on auth changes. Warm sessions
- * can stay attached but must check for a loaded snapshot and open transport
- * at write time or stale titles can undo History renames. Flush on reopen.
+ * Mirror tab names per eligible handle. With a query client and cache user,
+ * also update the History title and home marker. Move writers on replacement
+ * and detach on auth changes. Even warm sessions need a loaded snapshot
+ * and open transport to write, or stale titles can undo History renames.
+ * Flush when the session becomes live again.
  *
  * The hold observes the title. Only the tab-name writer updates the tab.
  * Flush before releasing demand so eviction cannot outrun a writer.
@@ -590,7 +592,7 @@ interface ControllerEntry {
   tabSnapshots: Map<string, EpicSessionTabSnapshot>;
   /** The last snapshot handed out per tab, for by-value stability. */
   readonly lastTabSnapshots: Map<string, EpicSessionTabSnapshot>;
-  /** Resume on input changes only for mounted, on-screen, unparked tabs. */
+  /** Resume on changed inputs for an unparked surface in a visible window. */
   suspendedInputKey: string | null;
   /**
    * Unobserved metadata is a ONE-SHOT demand: spent once a session has been
@@ -1686,8 +1688,8 @@ function createEpicSessionController(): EpicSessionController {
   // ── Desktop ownership, per tab ────────────────────────────────────────────
 
   /**
-   * Claim for attached panes, unsuspended title or write demand, and
-   * explicit restore requests once signed in.
+   * Claim for attached panes or unsuspended title or write demand.
+   * A restore request alone needs a signed-in user.
    */
   function claimTabsInDemand(entry: ControllerEntry): void {
     const surfaced = surfaces.get(entry.epicId);
@@ -2597,7 +2599,7 @@ function createEpicSessionController(): EpicSessionController {
     );
   }
 
-  /** Cancel retries when the scope they were armed for changes. */
+  /** Cancel backoff when ownership, user or target host changes. */
   function syncBackoffScope(
     entry: ControllerEntry,
     inputs: ReconcileInputs,
@@ -2633,8 +2635,8 @@ function createEpicSessionController(): EpicSessionController {
     entry.automaticReturn = null;
   }
 
-  // Changed inputs can rebuild after sign-out. Hidden entries must stay
-  // released until a separate demand or explicit retry arrives.
+  // After sign-out, changed inputs can resume a mounted surface in an
+  // on-screen window. Input changes alone leave unmounted entries suspended.
   function resumeSurfacedIfInputsMoved(
     entry: ControllerEntry,
     inputs: ReconcileInputs,
@@ -3924,8 +3926,8 @@ function createEpicSessionController(): EpicSessionController {
       };
       presentUnserved(entry, targetHostId, unserved);
     }
-    // Adopt the registry's winner if it replaced both candidates. Waiting
-    // on a handle the registry dropped could leave us establishing forever.
+    // Adopt a live registry winner or report failure if it died. Waiting
+    // for a handle the registry dropped could leave us establishing forever.
     const adoptWinner = (winner: OpenEpicStoreHandle): void => {
       settled = true;
       disposeRepointCandidate();
@@ -4220,8 +4222,8 @@ function createEpicSessionController(): EpicSessionController {
 
     function candidateReady(): boolean {
       const state = nextHandle.store.getState();
-      // Install a gone verdict so the access coordinator closes the tab.
-      // Retry would repeat it. Hold refusals of own-computer tasks instead.
+      // Install deletions so the coordinator closes the tab. Pool access
+      // loss can instead end move tracking or wait for the owner's computer.
       if (candidateRevoked()) return installRevokedCandidate();
       if (replaceLostPoolWinner()) return false;
       if (showsConversion(nextHandle, current)) return true;
@@ -4344,9 +4346,9 @@ function createEpicSessionController(): EpicSessionController {
       const nextSession: MountedSessionState = {
         handle: nextHandle,
         hostId,
-        // The captured reading may describe the outgoing host. Leave a
-        // mismatched key absent and fill it on the next pass to avoid
-        // discarding the replacement's merged document.
+        // A reading for the outgoing host could make us discard the merged
+        // document. Leave the key absent until a later pass can supply
+        // the replacement host's own identity.
         ownerIdentityKey: ownerIdentityKeyForHost(
           hostId,
           ownerIdentityKey,
@@ -4675,7 +4677,8 @@ function createEpicSessionController(): EpicSessionController {
       publishSnapshots(entry);
       return;
     }
-    // Another window can unpark the task. Resume only for a local surface.
+    // Another window can unpark the task. Clear suspension here only for a
+    // local surface in an on-screen window.
     if (surfaceIsSeen(epicId)) entry.suspended = false;
     requestReconcile(epicId);
   }

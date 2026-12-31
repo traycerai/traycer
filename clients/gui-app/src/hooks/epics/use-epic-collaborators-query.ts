@@ -109,9 +109,9 @@ export interface UseEpicCollaboratorsQueryOptions {
  *   same-user demotion would otherwise carry through on the retained host
  *   credential (`preflight`, the same read every other cloud-gated query
  *   makes);
- * - the PROJECTION: `data` is `undefined` when disabled or on a lasting
- *   access refusal even if TanStack retains cached rows; transient failures
- *   keep the current key's data while exposing the error.
+ * - the projection hides cached grants when the caller disables the read or
+ *   access is refused permanently. A transient error can accompany cached data
+ *   for the current key.
  */
 export function useEpicCollaboratorsQuery(
   epicId: string,

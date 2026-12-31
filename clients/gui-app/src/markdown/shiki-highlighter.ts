@@ -246,8 +246,8 @@ export function getOrCreateHighlighter(): Promise<CuratedHighlighter> {
 }
 
 /**
- * Memoize one load per preset, including rejections, so failed presets use
- * plain code for the session instead of retrying forever.
+ * Cache theme-pair loads by preset, including rejections, to avoid
+ * repeated attempts. Use plain code when the requested theme is missing.
  */
 const themePairLoads = new Map<ThemePreset, Promise<void>>();
 

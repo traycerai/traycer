@@ -252,9 +252,9 @@ describe("panel-resizing-class participant registry", () => {
       const hookListener = (): void => {
         order.push("hook");
       };
-      // Match use-pointer-drag-commit's registration order at pointerdown.
-      // The hook commits or cancels before the registry's pointerup listener
-      // calls stop, which must tolerate a second call.
+      // Register the hook first, as at pointerdown. It stops the interaction
+      // before committing or cancelling, removing the registry listener.
+      // Repeated stops are harmless.
       window.addEventListener("pointerup", hookListener);
 
       trackedRegister({

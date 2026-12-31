@@ -67,9 +67,9 @@ export function useComposerSurfaceHostKey(): string {
   );
   const windowId = useSyncExternalStore(subscribeBrowserTabId, readWindowId);
   const surfaceKey = useMemo(() => composerSurfaceKey(windowId), [windowId]);
-  // Move the original tab's pin and clear its old key so the duplicate
-  // cannot inherit it. Multiple mounted composers may migrate together.
-  // Ignore an absent source and preserve any selection at the new key.
+  // Try to move the original tab's pin on rotation so the duplicate does
+  // not inherit it. Multiple composers may try. Preserve an existing choice
+  // at the new key and ignore a missing source.
   const previousSurfaceKeyRef = useRef<string | null>(null);
   useEffect(() => {
     const previous = previousSurfaceKeyRef.current;

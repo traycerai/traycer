@@ -10,8 +10,8 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
  * generation at submit entry, and before any dispatch-and-clear ask whether the
  * draft is still the one that was captured.
  *
- * Share this check across upload and inline sends on both surfaces so new
- * async paths follow the same rule.
+ * Share this check across upload and inline sends so new async paths
+ * follow the same rule.
  *
  * WHAT COUNTS AS THE GENERATION is the caller's to name, because the surfaces
  * disagree about what a draft is: the chat composer's `revision` bumps on both

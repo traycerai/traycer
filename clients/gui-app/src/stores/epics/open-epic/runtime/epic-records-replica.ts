@@ -144,8 +144,8 @@ export interface EpicRecordsReplica {
   /**
    * Recompute and publish unconditionally.
    *
-   * Combined writes for snapshots, rooms leaving ready and role loss
-   * must still notify subscribers when divergence is unchanged.
+   * A room snapshot or loss of readiness can invalidate bindings even
+   * when divergence is unchanged.
    */
   publishDivergence(): void;
   /** What a fresh subscription cycle settles on this plane. */
@@ -431,7 +431,7 @@ export function createEpicRecordsReplica(
   }
 
   /**
-   * Publish counters and pending-creation changes to the main thread even
+   * Publish changes to the counters and the pending-creation flag even
    * when the visible slice is unchanged. Skip the full rebuild in that case.
    *
    * A hidden revision can advance ingestSeq. A stale dispatch fence would

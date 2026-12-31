@@ -182,9 +182,9 @@ function announcementKindFor(
 
 export interface ChatAnnouncementsInput {
   readonly messages: ReadonlyArray<ChatMessage>;
-  /** ChatSessionState.transcriptBaselineEpoch marks a snapshot reset. */
+  /** The connection epoch whose snapshot established the baseline. */
   readonly baselineEpoch: number;
-  /** ChatSessionState.transcriptHydrationSequence tracks range loads. */
+  /** A range load can reveal old rows that should not sound like arrivals. */
   readonly hydrationSequence: number;
   /**
    * `ChatSessionState.coldRewrittenMessageIds` - rows the store rewrote while
@@ -245,7 +245,8 @@ export function useChatAnnouncements(
     observedRef.current = observed;
     baselineEpochRef.current = baselineEpoch;
     hydrationSequenceRef.current = hydrationSequence;
-    // Absorb history silently.
+    // On first observation or a new baseline, silently absorb the visible
+    // rows so reconnect history never sounds like a new reply.
     if (previous === null || previousEpoch !== baselineEpoch) {
       // The store clears its own set on a rebase, so the consumption record
       // has to go with it - otherwise an id reused across epochs would find
@@ -685,9 +686,8 @@ export function fallbackNoticeAnnouncements(
       ) {
         continue;
       }
-      // Share the settings-link gate's list so visible affordances and
-      // announcements agree. Both return outcomes matter, including staying
-      // put. The title distinguishes them.
+      // Announce both return outcomes, including staying put. The notice
+      // title says which happened.
       if (!isFallbackNoticeKind(segment.noticeKind)) {
         continue;
       }
@@ -782,7 +782,8 @@ export function createFallbackAnnouncementObserver(): FallbackAnnouncementObserv
   const seenManualOutcomes = new Set<string>();
   const seenUnattendedOutcomes = new Set<string>();
 
-  // Producers must check the same rule before observe updates readiness.
+  // Share this check with callers deciding whether to deliver an event.
+  // observe updates readiness, so a later check could disagree.
   const willAbsorb = (input: {
     readonly ready: boolean;
     readonly baselineEpoch: number;

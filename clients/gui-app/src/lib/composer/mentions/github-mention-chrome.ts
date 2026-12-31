@@ -19,8 +19,8 @@ export const GITHUB_MENTION_REFRESH_TIMEOUT_MS = 20_000;
 
 export const GITHUB_MENTION_SEARCHING_LABEL = "Searching GitHub…";
 
-// Rejection leaves the banner, notice and freshness unchanged. Show an
-// error row even over cached results and offer retry through Refresh.
+// A rejection supplies no new banner, notice or freshness data. Once
+// search settles, show an error even over cached rows and offer Refresh.
 export const GITHUB_MENTION_ERRORED_LABEL = "Couldn't reach GitHub.";
 
 // Distinct from "no matching pull requests" on purpose: one says the search

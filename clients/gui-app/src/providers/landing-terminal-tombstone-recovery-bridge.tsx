@@ -68,9 +68,10 @@ const CAPABLE_CLOSE_RETRY_MAX_MS = 300_000;
 const PENDING_CREATE_KILL_ANSWER_BUDGET = 10;
 
 /**
- * Track the RPC used. A capable host serves both: plain close rejects
- * unknown terminals, while kill tries the plain registry then the legacy
- * manager and returns `killed: false` for an absent session.
+ * Track the RPC used. Even a capable host may need kill retries while
+ * a create is pending. Plain close rejects unknown terminals. Kill
+ * checks the plain registry, then the legacy manager, and returns
+ * `killed: false` for an absent session.
  */
 type TombstoneCloseArm = "plain" | "kill";
 
@@ -78,7 +79,11 @@ interface CapableCloseRetry {
   /** Keep the host separately because landingTabRefKey is opaque. */
   readonly hostId: string;
   attempt: number;
-  /** Resolved closes that left the tombstone outstanding. */
+  /**
+   * Count resolved kill attempts that leave the tombstone outstanding.
+   * A rejection advances backoff but gives no evidence of absence, so
+   * it must not spend the pending-create budget.
+   */
   answers: number;
   timer: number | null;
   due: boolean;
@@ -140,8 +145,8 @@ function landingBrowserRecoveryAnswering(
   return sessions.inventoryReady;
 }
 
-// Host ids cannot contain NUL. Join and split with the same separator
-// so equal device lists always have the same recovery key.
+// Recovery keys rely on NUL-free host IDs. Use the same separator to join
+// and split each list so cohort comparisons stay stable.
 const RECOVERY_HOST_KEY_SEPARATOR = "\u0000";
 
 /**
@@ -497,8 +502,8 @@ function dispatchTombstoneClose(args: {
   if (entry === undefined) return;
   if (args.action === "wait") return;
   if (args.action === "discard") {
-    // A fresh listing lost an acknowledged session, or a pending create
-    // exhausted its absence budget without a contrary live projection.
+    // A fresh listing omits an acknowledged session, or a pending create
+    // exhausted its answer budget without a fresh listing showing it.
     useLandingPanelStore.getState().clearPendingKill(args.pending);
     clearCapableCloseRetry(args.refs.retries.current, args.key);
     return;
@@ -658,8 +663,8 @@ export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
       landingBrowserRecoveryAnswering(browserSessions[hostId] ?? null),
     )
     .join(RECOVERY_HOST_KEY_SEPARATOR);
-  // Use list contents as dependencies. Unrelated host readiness changes
-  // and terminal tombstone writes can recreate both arrays.
+  // Use list contents as dependencies so unrelated readiness changes
+  // and terminal updates do not keep rescheduling the rotation timer.
   const browserCandidateKey = browserCandidateHostIds.join(
     RECOVERY_HOST_KEY_SEPARATOR,
   );
@@ -673,15 +678,15 @@ export function LandingTerminalTombstoneRecoveryBridge(): ReactNode {
     readonly answered: ReadonlySet<string>;
     readonly dueAtMs: number;
   } | null>(null);
-  // Rotate only when a device is waiting. Otherwise the stream can
-  // reconnect in place. Inventory extends the lease without cancelling
-  // it: even an answering device may keep refusing closes.
+  // Rotate only when a device is waiting. Otherwise the stream can reconnect in
+  // place. Each device's first inventory in this group renews the lease without
+  // cancelling it. Even a device that answers may keep refusing closes.
   //
   // Read the current lists from their keys. Drained devices leave the
-  // candidates, changing the mounted group and cancelling this timer.
-  // At expiry all remaining mounts yield to the back of the queue. They
-  // keep their tombstones. The drain retries refused closes independently,
-  // even without contention. A new ready generation resets its backoff.
+  // candidates, changing the mounted group and cancelling this timer. At expiry
+  // all remaining mounts yield to the back of the queue. They keep their
+  // tombstones. The drain retries refused closes independently, even without
+  // contention. A new ready generation resets its backoff.
   useEffect(() => {
     const candidateHostIds = splitRecoveryHostKey(browserCandidateKey);
     const mountedHostIds = splitRecoveryHostKey(browserMountedKey);

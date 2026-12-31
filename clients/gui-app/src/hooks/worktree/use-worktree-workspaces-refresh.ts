@@ -271,8 +271,9 @@ export function useWorktreeWorkspacesRefresh(args: {
         // Traycer sitting in the new-worktree source picker until the list
         // refetches.
         //
-        // Wait for visible pickers to drop stale branches before clearing
-        // the spinner. Inactive lists must not delay it with relay reads.
+        // Await the active branch refetch so a visible picker can drop stale
+        // branches before the spinner clears. Skip inactive lists to avoid
+        // waiting on relay reads for closed pickers.
         await queryClient.invalidateQueries({
           queryKey: queryKeys.hostMethodScope(
             context.hostId,

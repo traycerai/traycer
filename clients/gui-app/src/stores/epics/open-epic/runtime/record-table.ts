@@ -91,7 +91,7 @@
  *
  * Reachable - the three channels are unserialized (patches ride the poll,
  * `applyUpsert` the stream, `applyPointRead` a mutation response) - and
- * accepted. The next quiet write's patch repairs the ordering. If needed,
+ * accepted. A later matching patch can repair the ordering. If needed,
  * `setRow` could retain the patch revision and `updatedAt` for an older
  * incoming revision without changing the content revision.
  *

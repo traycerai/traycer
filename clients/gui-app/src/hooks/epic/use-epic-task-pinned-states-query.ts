@@ -337,10 +337,10 @@ export function useLocalHomedOpenTaskRows(
 ) {
   const binding = useHostBinding();
   const localHomedByHost = useLocalHomedOpenEpicHostIds(epicIds);
-  // With infinite freshness, include each host's open local epic IDs in
-  // its query key so newly opened epics get a read. Never key on missing
-  // answers. A host can omit a row indefinitely, creating a refetch loop.
-  // Opening the menu explicitly retries an unanswered reading.
+  // Include open local epic IDs in each host's key. With infinite
+  // freshness, a host-only key could keep omitting new epics. Keying on
+  // missing answers could loop if a host keeps omitting a row. Retry
+  // unanswered reads on menu open.
   const pinReadingPopulations = useMemo(() => {
     const byHost = new Map<string, Array<string>>();
     for (const [epicId, hostId] of localHomedByHost) {
@@ -385,7 +385,8 @@ export function useLocalHomedOpenTaskRows(
               hostId,
               userId,
               params: pinReadingParams,
-              // Other hosts' tab changes must not trigger this host's fetch.
+              // Key by this host's local tasks so other hosts' tab changes
+              // leave this population unchanged.
               population,
             }),
             // Local registry rows require no cloud authorization.
@@ -459,9 +460,9 @@ export function combineLocalPinReadings(
 }
 
 /**
- * A queried host may miss local tasks owned elsewhere. Overlay local
- * evidence from live sessions only. Unmounted or evicted sessions leave
- * the tab dependent on the batch, whose settled misses remain unknown.
+ * The queried host may miss local tasks owned elsewhere. A live session can
+ * supply their home even without a mounted view. Without a session the tab
+ * relies on the batch, whose settled misses remain unknown.
  */
 export function overlayLocalHomedPinnedStates(
   queried: ReadonlyMap<string, TaskPinnedState>,
@@ -555,7 +556,7 @@ export function combineTaskPinnedStateResults(
       pinnedStates.set(epicId, {
         pinned: task.pinned ?? false,
         home: localHomedSet?.has(epicId) === true ? "local" : undefined,
-        // The combined results lack host identity. Live sessions supply it.
+        // A live local session can supply the missing host ID in the overlay.
         hostId: null,
         // The host RESOLVED this epic, so `pinned` is its answer. (`?? false`
         // above is the wire's absent-means-not-pinned, not a stand-in for a

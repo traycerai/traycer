@@ -678,8 +678,8 @@ describe("ArtifactLinkPopover", () => {
   it("anchors a wrapped link's hover card to the specific visual line the pointer resolves to, not a box spanning both lines", async () => {
     vi.useFakeTimers();
     const editor = makeEditor(`${LINK_CONTENT}<p>Elsewhere</p>`);
-    // JSDOM has no layout. Give positions in the same link different line
-    // rectangles so posAtCoords and coordsAtPos must agree.
+    // JSDOM has no layout. Mock two lines in one link so the position from
+    // posAtCoords selects the second rectangle through coordsAtPos.
     vi.spyOn(editor.view, "coordsAtPos").mockImplementation((position) => ({
       left: position < 5 ? position * 10 : (position - 5) * 10,
       right: position < 5 ? position * 10 + 5 : (position - 5) * 10 + 5,

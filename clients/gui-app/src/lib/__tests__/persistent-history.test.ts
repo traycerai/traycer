@@ -406,7 +406,8 @@ describe("createPersistentMemoryHistory", () => {
       first.push("/settings/general");
       expect(controllerOf(first).getIndex()).toBe(2);
 
-      // The first back swipe must never reopen a previous session.
+      // A cold launch without a window ID needs a fresh stack so the first
+      // back swipe can't open a previous session.
       const next = createPersistentMemoryHistory(null, null);
       const controller = controllerOf(next);
 

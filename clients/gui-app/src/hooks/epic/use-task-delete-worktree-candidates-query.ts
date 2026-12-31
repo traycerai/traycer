@@ -49,10 +49,9 @@ const TASK_DELETE_WORKTREE_PROBED_PAGE_LIMIT = 8;
 const TASK_DELETE_WORKTREE_MAX_PAGES = 256;
 
 /**
- * The RPC surface is frozen, so derive candidates from activity-probed
- * worktree.listAllForHost pages on the computer deleting the tasks.
- * Other hosts handle their own cleanup. Default selection needs proof
- * of removability from PR, base or ancestry checks.
+ * The RPC surface is frozen, so read activity-probed worktree.listAllForHost
+ * pages on the specified host. Default selection requires proof of a merged,
+ * at-base or unreferenced worktree once the departing owners are removed.
  *
  * Pass null for deletedEpicIds while closed. A failed page means the
  * host-wide owner list is incomplete, so offer no candidates on error.

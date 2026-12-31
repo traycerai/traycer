@@ -44,8 +44,8 @@ const HOST_STATUS_PROBE = {};
  *
  * ## Why the incompatible arm must be anchored at all
  *
- * Null ranks below every session. Anchoring just successes would let
- * an old compatible verdict suppress a fresh incompatibility.
+ * Capture the rejection's session so the authority can discard a late
+ * mismatch from an older session when both verdicts have anchors.
  */
 const compatAnchorAtSuccess = new Map<string, string | null>();
 const compatAnchorAtFailure = new Map<string, string | null>();
@@ -204,8 +204,8 @@ export function useHostCompatibilityProbe(): HostCompatibility {
 }
 
 /**
- * Incompatible hosts need separate probes to regain eligibility because
- * the app-wide probe follows the effective host.
+ * Probe incompatible hosts separately when they are no longer effective.
+ * The app-wide probe follows the effective host, so it can miss recovery.
  */
 export function useHostCompatibilityProbeForClient(
   client: HostRequester<HostRpcRegistry> | null,
@@ -249,9 +249,9 @@ export function useHostCompatibilityProbeForClient(
           ? ["data", "error", "isError", "isFetching"]
           : ["data", "error", "isError"];
       },
-      // Allow up to two retries for transient failures. Retrying a terminal
-      // handshake cannot help. RetryableTransportError has exhausted the
-      // transport retries, so another attempt would stack dial timeouts.
+      // Allow up to two retries. Skip terminal incompatibility because another
+      // handshake cannot help. Leave RetryableTransportError to the transport
+      // so query retries cannot stack dial timeouts.
       retry: (failureCount, error) => {
         // This predicate is our hook at rejection, since use-host-query owns
         // the query function. Capture each retry failure so the last session
@@ -400,13 +400,12 @@ function compatibilityVerdict(answer: ProbeAnswer): HostCompatibility {
 }
 
 /**
- * A blocking mismatch excludes a host from failover and prompts an update
- * even if Settings can still install one over the live socket.
- * Report in an effect after each render. React may repeat renders and
- * identical answers can carry new sessions. Deduplicate by session too so
- * the authority can rank results by session recency despite late arrivals,
- * downgrades or same-version restarts. Without an announced session, null
- * ranks lowest and arrival order breaks ties among null anchors.
+ * A blocking mismatch can exclude a host from failover even if Settings
+ * can still update it. Report in an effect after each render. Deduplicate
+ * by session too, since the same verdict on a newer session is new evidence.
+ * The authority compares session ranks only when both are known. An
+ * unanchored mismatch can block a host, but an unanchored success cannot
+ * clear an anchored mismatch. Among unanchored verdicts the last wins.
  */
 export function useHostCompatibilityAuthorityReport(
   compatibility: HostCompatibility,
@@ -463,9 +462,9 @@ export function useHostCompatibilityAuthorityReport(
 }
 
 /**
- * An incompatible host cannot become effective. A change between known
- * directory versions signals an update. Invalidate just its probe to
- * refresh in the background while keeping the previous answer.
+ * A host excluded from selection may miss the effective host's probes.
+ * When its directory version changes between known values, invalidate
+ * just its probe so a background refresh can replace the held answer.
  */
 export function useHostStatusReprobeOnRowVersionChange(
   hostId: string,
@@ -569,10 +568,10 @@ function describeCompatVerdictForAuthority(compatibility: HostCompatibility): {
 }
 
 /**
- * A retryable transport failure guarantees no send. An abort during a
- * binding change says nothing about the incoming host. These and the
- * minimum-version gate leave the probe pending. Ordinary connection
- * failures settle it. Accept unknown for cache-level error readers.
+ * After a binding change an abort tells us nothing about the new host.
+ * Without a held answer, leave aborts, retryable transport errors and
+ * minimum-version failures pending. Other transport errors settle the
+ * probe. Accept unknown for cache readers.
  */
 function isPendingHostProbeError(error: unknown): boolean {
   return (
@@ -583,9 +582,8 @@ function isPendingHostProbeError(error: unknown): boolean {
 }
 
 /**
- * After pending errors are filtered, a transport failure means no reply
- * or a retryable fatal (such as a sign-in service outage). Describe the
- * connection in copy and telemetry. This classification never gates UI.
+ * After filtering pending errors, classify transport failures as
+ * unreachable for copy and telemetry. The failed state is already decided.
  */
 function isHostUnreachableError(error: HostRpcError): boolean {
   return error instanceof HostTransportFailureError;

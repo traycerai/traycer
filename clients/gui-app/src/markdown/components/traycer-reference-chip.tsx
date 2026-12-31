@@ -26,8 +26,8 @@ interface TraycerReferenceChipProps {
 }
 
 /**
- * Shared inline chip for legacy `<traycer-*>` references. The button
- * shows an icon and the model-authored label.
+ * Inline chip for legacy `<traycer-*>` references. The button shows the
+ * icon and label supplied by its caller.
  *
  * When `onOpen` is `null` the reference is not openable (missing id, or an
  * unresolved same-epic node) and the chip degrades to the plain label text - no

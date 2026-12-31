@@ -2,7 +2,7 @@
 // instead, such as a dust sheet over an archived desk.
 import type { OfficeDeskState } from "@/lib/comm-graph/office/views/office-view";
 
-/** Idle monitors stay lit but unattended, even at six pixels across. */
+/** Dimming marks idle monitors as unattended even at small sizes. */
 export const OFFICE_IDLE_MONITOR_ALPHA = 0.6;
 
 // Archived art can be faint. Most views also use an off sprite or a sheet.

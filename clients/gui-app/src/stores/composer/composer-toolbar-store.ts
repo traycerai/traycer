@@ -502,12 +502,12 @@ export function createComposerToolbarStore(
       );
       const needsAccountCatalog =
         purpose === "run" || values.reasoning.length > 0;
-      // A run's account change or a setting's retained effort waits for the
-      // account catalog. A setting switching to a named default without
-      // effort skips that wait. A remembered slug can propagate before
-      // confirmation, which guards memory writes separately. A display
-      // substitute can launch but cannot be emitted into chat settings.
-      // Defer the edit until a real choice is available.
+      // Runs need a matching account catalog. Settings need that match
+      // only with retained effort. A remembered slug may be emitted before
+      // models load. Catalog confirmation guards the separate memory write.
+      // Defer unresolved or rerouted selections and display substitutes
+      // so a model used for launch does not replace the user's choice in
+      // chat settings.
       if (
         state.catalog.waitingForPack ||
         settings.model.length === 0 ||
@@ -582,9 +582,9 @@ export function createComposerToolbarStore(
           ultracode: next.harnessId === "claude" && get().values.ultracode,
         });
       },
-      // Restore the remembered model, effort and tier together to emit at
-      // most once. Empty strings request defaults. Only composer switches
-      // count toward `HarnessChanged`.
+      // Apply the model, effort and tier together to emit at most once.
+      // Empty strings avoid carrying previous choices. Only run stores
+      // track harness changes here.
       applyComposerSelection: ({ selection, reasoning, serviceTier }) => {
         const previous = get().values;
         if (
@@ -1302,9 +1302,9 @@ function sameShownPick(
  * the surface. Only a DEFERRED user edit ever emits from here: a catalog load
  * on its own never changes the chat's settings.
  *
- * Persist a new model only when the user picks it. If a timed-out probe
- * returns a fabricated row, saving its display substitute could break
- * future turns on every device sharing the chat.
+ * Do not emit a display substitute on catalog refresh. Saving a fabricated
+ * row from a timed-out probe could break future turns on every device
+ * sharing the chat.
  */
 function decideCatalogTransition(
   state: ComposerToolbarState,
@@ -1410,7 +1410,7 @@ function resolveModelSlug(
   return findDefaultModel(models)?.slug ?? "";
 }
 
-// Settings and held models must show even a delisted stored slug.
+// Settings and held models keep a nonempty slug even if delisted.
 // An empty slug can still resolve to the loaded default.
 function presentedModelSlug(
   selection: HarnessModelSelection,

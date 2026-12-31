@@ -190,7 +190,7 @@ describe("per-host stream clients are shared between surfaces", () => {
   });
 
   it("still defers a pinned transport's close past its own surface's unmount", () => {
-    // With one consumer, only the pin can keep the transport open.
+    // After this sole consumer unmounts, only the pin keeps the transport open.
     globalClientRef.value = buildGlobalClient();
     const surface = renderSurface(HOST_B);
     const binding = surface.result.current;
@@ -206,8 +206,8 @@ describe("per-host stream clients are shared between surfaces", () => {
   });
 
   it("ignores an unpin the surface never pinned, instead of closing a sibling's transport", () => {
-    // Asset coalescing can unpin from two paths. Each surface must release
-    // only its own pins or it could close a sibling's shared transport.
+    // Asset coalescing can unpin on completion or last release. A surface
+    // must not return a sibling's reference and close its shared transport.
     globalClientRef.value = buildGlobalClient();
     const first = renderSurface(HOST_B);
     const second = renderSurface(HOST_B);

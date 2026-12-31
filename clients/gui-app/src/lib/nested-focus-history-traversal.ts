@@ -20,9 +20,9 @@ import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
  * What a committed history destination says about a pending artifact-focus
  * request, which is the one question this module answers.
  *
- * History bypasses navigateNestedFocus and keeps the request key. The route
- * samples the nested target only on first arrival, so the key alone cannot
- * reveal a later move.
+ * History bypasses navigateNestedFocus. A traversal can keep the same
+ * request key, so the nested target sampled on the key's first arrival
+ * cannot reveal a later move.
  */
 type TraversedFocusDecision =
   /** The destination names a tile. Landing on it is choosing it. */
@@ -108,9 +108,9 @@ function entryIdentity(location: HistoryLocation): string {
  * Back use app commands on the branded stack. Neither needs a prediction or
  * timer in navigateHistory.
  *
- * Subscribe in createAppRouter before RouterProvider registers its loader.
- * History notifies synchronously in insertion order so intent must be decided
- * before the route reacts on both backends. Unsubscribe on teardown.
+ * Subscribe in createAppRouter before RouterProvider so both history
+ * backends record intent before the route reacts. Return the unsubscribe
+ * callback for routers with a shorter lifetime.
  */
 export function observeNestedFocusTraversals(
   history: RouterHistory,

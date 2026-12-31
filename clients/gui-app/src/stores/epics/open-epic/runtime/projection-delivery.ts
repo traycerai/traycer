@@ -9,7 +9,7 @@
  *
  * ## Why the batch window is not optional
  *
- * Zustand notifies every subscriber on every `set`, and each
+ * Each store update that changes state notifies subscribers. Each
  * notification re-runs the selector of every mounted `useStore` consumer - so
  * splitting one frame into three writes is three full notification rounds over
  * an epic's entire component tree. Selectors would still skip the renders, but

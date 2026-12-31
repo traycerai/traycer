@@ -180,9 +180,9 @@ export function enrollWorkerForErrorReports(
 }
 
 /**
- * Report bridge `fatal` events and projection table decode failures with
- * the stack when available, otherwise just the message. Worker load errors
- * and uncaught throws reach Sentry via the page's `onerror` instead.
+ * Report bridge failures and projection table decode failures when worker
+ * reporting is enabled. Include the stack if available. Worker errors go
+ * through the browser's error event path.
  *
  * Captured in place, unlike a rejection: the caller has already torn the
  * runtime down, so nothing waits on this report. That teardown has queued the

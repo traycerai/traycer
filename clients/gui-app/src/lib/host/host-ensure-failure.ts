@@ -5,10 +5,9 @@ import type {
 
 /**
  * Main runs launch and retries, so renderer errors miss those failures.
- * Main records each failed ensure and clears it on success or when the
- * host becomes reachable. Show the CLI's user-facing message verbatim
- * for any code. Hide it while a controller mutation or renderer converge
- * is pending because the new attempt may succeed.
+ * Use main's last ensure failure and show its user-facing message verbatim.
+ * A reachable host can still require reopening on Windows. Hide the message
+ * during a controller mutation or renderer converge that may succeed.
  */
 export function settledEnsureFailure(
   status: HostControllerStatus | undefined,

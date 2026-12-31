@@ -292,9 +292,8 @@ export interface EpicRuntimeWorkerHandle {
   /**
    * Tell the worker who is signed in.
    *
-   * This event supplies the projector's viewer identity. With a null user,
-   * the display filter leaves other people's chats visible. The host
-   * enforces access.
+   * This event supplies the projector's viewer identity. A null viewer
+   * leaves the supplied rows visible regardless of ownership.
    *
    * Pushed rather than answered on demand, because the worker needs it before
    * its first projection and identity arrives on main's own schedule (the auth
@@ -366,8 +365,8 @@ export function spawnEpicRuntimeWorker<TProjection>(
   );
   // The proxy host owns the REAL sessions the worker opens. It is the object
   // this side detaches, not the socket.
-  // Detach clears the proxy. Rebinding respawns the worker and merges the
-  // retained handle into a new session.
+  // Detach clears the proxy. A new worker gets its own proxy when the
+  // session is rebuilt.
   const buildProxy = (
     streams: IStreamClient<HostStreamRpcRegistry>,
   ): StreamProxyHost =>
@@ -562,7 +561,7 @@ export function spawnEpicRuntimeWorker<TProjection>(
         return;
       case "fatal":
         surfaceFatal(event.message, event.stack);
-        // Report caught failures here. DOM faults already reach page onerror.
+        // Report bridge failures here. Worker events use onWorkerFault.
         reportRuntimeWorkerFatal(event.message, event.stack);
         return;
       default:

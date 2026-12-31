@@ -24,9 +24,9 @@ import type { RangeDeclaration } from "@/stores/chats/range-record-cache";
  *
  * ## Entries, not flags
  *
- * A requested or announced scope stays untrusted until its entry closes
- * or another carries the obligation. Exhausting the watchdog budget leaves
- * streams abandoned but rendered as degraded. Append-only chats can stay
+ * A replacement entry carries the obligation forward. Replacing a request
+ * does not establish trust. When the watchdog stops retrying, abandoned
+ * streams still render as degraded. Append-only chats can stay
  * at epoch 0 forever, so a per-epoch budget is not a
  * global bound and abandonment must be representable.
  *
@@ -198,10 +198,10 @@ export interface RecoveryLedger {
    */
   readonly hasOpenResnapshot: (epoch: number) => boolean;
   /**
-   * Observe every chunk, including recovery and nonzero starts if the first
-   * chunk was lost. Replace the prior generation even if its final chunk
-   * never arrived. Reopen the same generation until contiguous coverage
-   * through the final chunk is confirmed.
+   * Observe current-epoch chunks before checking for gaps, even on recovery
+   * or a nonzero start. A new generation replaces the previous one even if
+   * its final chunk was lost. Each observation reopens the assembly until
+   * the caller confirms contiguous coverage through a final chunk.
    */
   readonly observeSummaryChunk: (generation: number) => void;
   /** The generation's final chunk landed with contiguous coverage. */
@@ -483,9 +483,9 @@ export function createRecoveryLedger(
       }
       // The boundary answers resnapshot requests from any epoch.
       dropRecoveries((entry) => entry.scope !== "resnapshot");
-      // Older streams cannot arrive. A fresh boundary carries abandoned
-      // obligations so repeated rebuilds at a fixed epoch leave no residue.
-      // Keep open obligations for the current epoch.
+      // Discard entries from other epochs and abandoned entries so repeated
+      // rebuilds at the same epoch cannot accumulate them. Keep open skeleton
+      // requests for this epoch.
       dropRecoveries(
         (entry) => entry.epoch === input.epoch && entry.state === "open",
       );

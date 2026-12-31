@@ -118,9 +118,9 @@ export interface ThreadTabState {
 export type ThreadTabStates = ReadonlyMap<string, ThreadTabState>;
 
 /**
- * Use the same thread summaries as the Bots panel so desktop tabs agree
- * with their rows. Omit a thread when its workers are idle and there
- * is no prompt or worker failure.
+ * Use child activity and failures from the Bots panel's summaries so
+ * the thread's own status stays separate. Omit a thread when its workers
+ * are idle and there is no prompt or worker failure.
  */
 export function threadTabStates(
   bots: ReadonlyArray<TaskBotSummary>,

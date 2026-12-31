@@ -267,11 +267,10 @@ import {
 } from "@/components/layout/host-readiness-controller-context";
 
 /*
- * The window requester is pinned to the effective host ID and reads the
- * directory on each access. For a row change, publish through the registry so
- * the provider’s projections re-read the same host. A row mutation cannot
- * switch hosts. To swap, replace bindingRef and rerender to model
- * useHostBinding.
+ * The requester looks up its pinned host when resolving a request.
+ * Publish row changes through the registry so the provider reads that
+ * host again. To switch hosts, call pointWindowAt and rerender. A row
+ * change alone cannot move the selection.
  */
 
 /** The window's directory. Rows move; the requester pinned to an id does not. */
@@ -348,8 +347,8 @@ function installDirectory(directory: TestHostDirectory): void {
 }
 
 /**
- * Null means no effective host. Each call creates a fresh binding, which
- * retriggers the build effect, so call once unless swapping hosts.
+ * Null means no effective host. A new binding retriggers the build effect
+ * on rerender, so call once unless swapping hosts.
  */
 function pointWindowAt(
   client: HostClient<HostRpcRegistry>,

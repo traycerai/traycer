@@ -26,8 +26,8 @@
  *
  * ## Why a separate "needed" predicate
  *
- * Keep all three submit paths synchronous when there is nothing to resolve.
- * An unnecessary await could reorder writes against the next keystroke.
+ * If nothing needs resolving, avoid an extra await for images. Yielding
+ * could reorder writes against the next keystroke.
  */
 import type { JsonContent } from "@traycer/protocol/common/registry";
 

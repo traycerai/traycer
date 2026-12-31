@@ -94,8 +94,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// A starting deadline alone cannot justify a persisted terminal closure.
-// Other verdicts must keep their directory basis.
+// A starting deadline alone cannot justify a persistent terminal closure
+// notification. Other verdicts keep their directory basis.
 describe("useHostReachability - starting-deadline basis", () => {
   it("keeps an absent computer checking past the starting budget until the first listing answers", () => {
     firstListing.value = true;

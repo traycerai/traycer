@@ -95,6 +95,7 @@ export function useRegisteredHostsPollLiveness(): void {
   const auth = binding === null ? null : binding.auth;
   const signedIn = useAuthStore((s) => s.status === "signed-in");
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  // Both observers refetch stale data on focus without a second timer.
+  // The directory poll invalidates this key so the query checks its own
+  // credentials. Both observers also refetch stale data on focus.
   useQuery(registeredHostsQueryOptions(auth, userId, signedIn, false));
 }

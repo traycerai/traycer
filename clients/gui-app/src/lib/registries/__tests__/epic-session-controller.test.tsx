@@ -14362,7 +14362,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       expect(state.getArtifactBodyAvailability(restoredTicketId)).toBe("ready");
     });
 
-    // Prove recovery after release to isolate any pre-release failure.
+    // After confirming recovery, check what finished before writer release.
     expect({
       subscribedBeforeWriterRelease,
       materializedBeforeWriterRelease,

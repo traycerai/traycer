@@ -1,4 +1,4 @@
-// Sizing, resize handles and drop-zone hit tests must agree on thresholds.
+// Shared split sizing limits and separate drop-zone thresholds.
 
 /** Minimum normalized fraction a pane may occupy inside its group. */
 export const MIN_SPLIT_SIZE = 0.1;

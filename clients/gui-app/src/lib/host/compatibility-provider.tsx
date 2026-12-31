@@ -21,8 +21,8 @@ export function HostCompatibilityProvider(props: {
   useHostCompatibilityAuthorityReport(compatibility, effectiveHostId);
   // The keyed probe cannot see the pointer move between hosts.
   useHostStatusReprobeOnRepoint(effectiveHostId);
-  // Incompatible hosts cannot become effective to earn a new verdict.
-  // Watch their directory versions for updates and probe each separately.
+  // Watch non-effective hosts marked dead for incompatibility. Selection
+  // can skip them, so probe each separately when a new version is visible.
   const leases = useHostLeases();
   const directory = useHostDirectoryList();
   const rows = directory.data ?? [];

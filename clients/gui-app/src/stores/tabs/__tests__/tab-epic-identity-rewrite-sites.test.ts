@@ -9,8 +9,8 @@ import { describe, expect, it } from "vitest";
 // For other writes, guardCanvasMutation rejects a task change that retains
 // a stored tile instanceId. It logs violations and drops invalid writes.
 // Public setState also throws in development and tests, while hydration
-// keeps the previous state. Empty tabs and replacement instanceIds are safe
-// because tiles mount by instanceId, so no composer survives the change.
+// keeps the previous state. Tiles mount by instanceId, so an empty tab
+// or fresh instanceIds leave no old composer attached to the new task.
 // See stores/epics/canvas/tile-identity-invariant.ts.
 const REMOUNT_RULE =
   "A chat composer and its queue actions keep the task they mounted with. A new path that rewrites a mounted tab's task in place must remount them first; see https://github.com/traycerai/traycer/pull/4418#discussion_r4737310765 and https://github.com/traycerai/traycer/pull/4418#discussion_r4737310776.";

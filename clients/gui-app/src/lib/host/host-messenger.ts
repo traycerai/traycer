@@ -146,10 +146,10 @@ export interface BuildRawHostMessengerForTargetParams<
    */
   readonly bearer: BearerSourceProvider;
   /**
-   * Inject the permission for visibility and testing. On remote hosts
-   * it gates only attach-grant minting. Pools have no mint and report
-   * it on open. Local team admission uses the app-wide cloud verdict
-   * and shared member minter.
+   * Inject the verdict for visibility and testing. It gates remote
+   * attach-grant minting. Both remote and pool sessions report it to
+   * the host. Pools skip the mint. Local team admission uses the
+   * app-wide verdict and shared member minter.
    */
   readonly cloudAuthorized: () => boolean;
   /**
@@ -344,10 +344,9 @@ export interface BuildRuntimeHostMessengerParams<
   readonly credentialRenewal: CredentialRenewal<Registry> | null;
   readonly requestId: RequestIdProvider;
   /**
-   * Wire remote readiness to HostClient.notifyHostAvailabilityRecovered.
-   * For a host outside active and tab transports, this may be the only
-   * session. Queries that failed before send while it dialed would
-   * otherwise wait for retry backoff (measured at 15–20 seconds).
+   * Call HostClient.invalidateHostScopeUnannounced to retry queries
+   * stranded during dial. Announcing recovery here could reset the
+   * binding that reported it. This may be the host's only session.
    */
   readonly onRemoteAvailabilityRecovered: (hostId: string) => void;
   /**
@@ -466,10 +465,9 @@ class RuntimeHostMessenger<
   // remote binding no caller remains to ever release.
   private disposed = false;
   /**
-   * Keep at most one pending recovery listener per host. A new binding
-   * takes over because one host invalidation retries all generations.
-   * This avoids accumulating listeners across picker visits, even when
-   * the picker reuses the same session mid-dial.
+   * Keep at most one released listener per host. One host invalidation
+   * covers queries from earlier bindings, so a new binding can take over
+   * without accumulating listeners across visits to the same dialing session.
    */
   private readonly owedOrphanDetachByHost = new Map<string, () => void>();
   /**
@@ -880,9 +878,8 @@ class RuntimeHostMessenger<
   }
 
   /**
-   * The cache keeps a replaced session warm. At release, check live
-   * readiness. A ready session already signalled recovery, even if that
-   * happened before this binding adopted it. Detach immediately.
+   * A released session can stay warm. Detach immediately if it is ready,
+   * even if it signalled recovery before this binding adopted it.
    *
    * During a first dial or reconnect, queries may still need one ready
    * event even if the session was ready earlier. Keep the listener until
@@ -1201,9 +1198,9 @@ function remoteTransportKey(entry: HostDirectoryEntry): string | null {
   ) {
     return null;
   }
-  // Status polls must not rebuild a healthy transport. Include ownership
-  // as the stream key does because opensReleasedWay affects sign-in
-  // eligibility at build time. Each dial also rereads the row.
+  // Exclude status so polling alone won't replace a healthy binding.
+  // An ownership change replaces the binding, but each dial checks
+  // sign-in eligibility against the current row.
   return [
     entry.hostId,
     entry.websocketUrl,

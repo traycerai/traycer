@@ -113,7 +113,8 @@ export const useGitPanelStore = create<GitPanelStore>()(
     }),
     {
       ...basePersistOptions(GIT_PANEL_PERSIST_KEY),
-      // Migrate persisted entries before hydrating the current repo shape.
+      // Rebuild v1 rows so a legacy selectedWorktree alone leaves selectedRepo
+      // null instead of undefined.
       ...GIT_PANEL_MIGRATION,
       storage: createJSONStorage(() =>
         migrateOnRead(preferenceStorage, GIT_PANEL_MIGRATION),

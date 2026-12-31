@@ -588,8 +588,8 @@ export interface CommGraphTileViewState extends CommGraphTileCamera {
  * epic-scoped id, following the `git-diff` precedent: reopening the graph for
  * the same epic dedups onto the same tile rather than stacking duplicates.
  *
- * Merge one subscription per host because each holds part of the event
- * log. `hostId` is a placeholder for `TabHostProvider`. The tile body
+ * The graph combines a shared cloud feed with environment history.
+ * `hostId` is a placeholder for `TabHostProvider`. The tile body
  * must never read `useTabHostId()`.
  */
 export interface CommGraphTileRef {

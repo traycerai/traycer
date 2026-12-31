@@ -1,7 +1,7 @@
 /**
  * Keep views pure. OfficeScene runs the simulation, and the scene and
  * renderer own caches because they know when to discard them.
- * Plan in tiles with stable IDs. Auto measures with the same packing rules
+ * Plan in tiles with stable IDs. Measure with the same packing rules
  * without building a walkable layout. The painter projects it into sprites.
  */
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/foundation";

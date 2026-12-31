@@ -4,9 +4,9 @@ import { useWorktreeHostListingForClient } from "@/hooks/worktree/use-worktree-h
 import { countTaskWorktrees } from "@/components/epics/sweep-host-model";
 
 /**
- * Read the shared non-spawning listing on demand for a reachable popover
- * row. Return null while loading or unavailable so only a known empty
- * result can display zero.
+ * Read the shared non-spawning listing on demand for a reachable popover row.
+ * Return null while loading or unavailable. The row displays only positive
+ * counts.
  */
 export function useEpicSweepHostWorktreeCount(input: {
   readonly client: HostClient<HostRpcRegistry> | null;

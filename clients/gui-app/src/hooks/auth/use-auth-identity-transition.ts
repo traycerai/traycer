@@ -31,7 +31,7 @@ import {
  * intent, epic canvas, landing terminals, reading positions, GitHub mention
  * filters), and host ids in particular are account-scoped, so an inherited pin
  * names a host the new fleet does not contain.
- * Use one identity field so bridges cannot mix emails and user IDs.
+ * Use userId consistently across bridges to avoid mixing IDs and emails.
  */
 export type AuthIdentityTransition =
   | {

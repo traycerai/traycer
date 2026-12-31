@@ -325,7 +325,8 @@ interface AlignedSetupCardWindow {
  * seam the costly direction is the other one, which re-attaches a new lifecycle
  * to a historical row.
  *
- * Compare persisted host timestamps on both sides. Never use local time.
+ * Both timestamps come from the host. Live events use frame.event, so
+ * the comparison does not mix host time with a local clock.
  *
  * ## Without it, the legacy inference stands
  *
@@ -378,7 +379,7 @@ function observedBoundaryClosing(
 /**
  * Distribute one local window's events across the host windows it covers.
  *
- * Return the furthest host window reached so the cursor can resume there.
+ * Return the furthest host window reached so the cursor resumes after it.
  *
  * An explicit event owner takes precedence and sets the next anchor.
  * Otherwise walk forward through windows started by the event timestamp.

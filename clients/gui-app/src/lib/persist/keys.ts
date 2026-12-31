@@ -141,7 +141,7 @@ export const rememberedHostsKey = (identity: string): string =>
   scopedPersistKey("remembered-hosts", scopeBucket(identity));
 
 // The installed mobile app's window identity (browser-tab-identity.ts).
-// The key belongs to the device across sign-ins.
+// The app installation keeps one window ID across sign-ins.
 export const mobileWindowIdKey = (): string => persistKey("mobile-window");
 
 export const appLocalNotificationsKey = (userId: string | null): string =>

@@ -3910,9 +3910,9 @@ function draftsWithSync(
     current.generation > current.syncedGeneration
   )
     return drafts;
-  // Clamp only within the same numbering line. A known change of owner starts
-  // a new one. A missing owner alone proves no change. Cloud and computer
-  // revisions use separate numbering once a revision is established.
+  // Clamp within one numbering line. Two known, different owners start a
+  // new line. Ignore unknown owners in that check. Once a revision exists,
+  // cloud and computer revisions use separate numbering.
   const sameLine = continuesComposerLine(current, sync);
   const settled = editAfterSync(current, sync, sameLine);
   if (!settled) return drafts;

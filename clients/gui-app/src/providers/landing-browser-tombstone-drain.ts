@@ -78,11 +78,10 @@ export function landingBrowserTombstoneDecision(args: {
 }
 
 /**
- * Share the panel's coordinator through the fleet's report-only provider
- * so each device needs just one stream. The bridge caps and rotates routed
- * devices so stalled streams cannot starve the panel or other tombstones.
- * Unmounted devices wait for their turn. The coordinator retries streams
- * refused at the window cap on release or a failed open that frees a slot.
+ * Share the panel's coordinator through the fleet's report-only provider so
+ * each device needs just one stream. The bridge caps and rotates routed devices
+ * to give waiting devices a turn. The coordinator retries streams refused at
+ * the window cap on release or a failed open that frees a slot.
  *
  * Retry refused closes separately. A healthy connection with no competing
  * device may never rotate or reconnect.
@@ -164,8 +163,8 @@ export function useLandingBrowserTombstoneDrain(args: {
           useLandingPanelStore.getState().clearPendingKill(pending);
         })
         .catch((cause: unknown) => {
-          // Log silently for this off-screen background close. Keep the
-          // attempt marked to block immediate retries on the same stream.
+          // Log this off-screen failure without a toast. Leave the attempt
+          // marked so the same stream waits for its retry timer.
           appLogger.warn("[landing-browser] tombstone close failed", {
             hostId: pending.hostId,
             error: describeLogErrorSummary(cause),

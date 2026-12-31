@@ -83,8 +83,9 @@ interface RefBox<T> {
 }
 
 /**
- * Leader hints follow the held modifier. The route-aware dispatcher
- * handles digit shortcuts immediately from the actual key event.
+ * Leader hints follow the held modifier. The route-aware dispatcher matches
+ * digits on keydown independently of the hint delay. Ambiguous sequences can
+ * wait for more digits or the commit timer.
  */
 export function KeybindingProvider(props: KeybindingProviderProps) {
   const { router, children } = props;
@@ -249,7 +250,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
 
     // During a continuous hold, switch visible hints instantly to avoid
     // flicker. Restart a pending delay only when the combination changes.
-    // A spent session stays spent until release.
+    // A spent session ignores transitions until reset.
     const transitionLeaderSession = (modifier: LeaderModifier) => {
       const session = hintSessionRef.current;
       if (session.status === "spent") return;
@@ -335,8 +336,8 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       // actual winner before releasing held page keys. Moving focus from
       // the tile's IME input can otherwise lose their keyup events.
       //
-      // Forwarded landing digits also need an active leader scope to
-      // dispatch. The Start Page supplies it while the panel has a tab.
+      // Forwarded landing digits need an active leader scope. On the active
+      // Start Page the panel must be open with a tab and no system tab overlay.
       const chord = resolveMatchingChord(event);
       if (
         !isTextHistoryShortcut(event, isMac()) &&

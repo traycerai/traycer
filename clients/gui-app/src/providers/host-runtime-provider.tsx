@@ -92,10 +92,10 @@ export interface HostRuntimeBinding<Registry extends VersionedRpcRegistry> {
   readonly auth: AuthService;
   /**
    * Keep the host ID paired with its client, as in `StreamRuntimeBinding`.
-   * Only the app-wide binding uses `null` to follow the effective host.
-   * Rebuilding a requester from the ambient ID would bypass a subtree's pin.
-   * Never infer this ID from `getActiveHostId()`. It returns `null` while
-   * a pinned directory row is unresolved and would lose the pin mid-dial.
+   * A null ID follows the effective host. Rebuilding a requester from the
+   * ambient ID would bypass a subtree's pin. Never infer the ID from
+   * `getActiveHostId()`. It returns `null` while a pinned directory row is
+   * unresolved and would lose the pin mid-dial.
    */
   readonly hostId: string | null;
 }
@@ -169,10 +169,10 @@ export interface TypedHostRuntime<Registry extends VersionedRpcRegistry> {
 }
 
 /**
- * Bind typed hooks to this registry. Start auth before the directory so
- * desktop can check main's persisted session before displaying it. Seed
- * the directory, start the runtime, then publish the binding. Unmount
- * disposes the runtime and its services.
+ * Bind typed hooks to this registry. Start auth first so desktop can
+ * check main's persisted session. Seed the directory so first paint
+ * need not wait for the remote listing. Start the runtime, then publish
+ * the binding. Dispose the runtime and services on unmount.
  */
 export function createHostRuntime<Registry extends VersionedRpcRegistry>(
   schedulingPolicy: RpcSchedulingPolicy<Registry>,
@@ -311,10 +311,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
                           ?.credentials ?? null,
                     },
               requestId,
-              // Retry queries stranded during dial before stream wiring exists.
-              // Invalidate only this host silently so recovery cannot trigger
-              // a reset of the very binding that recovered. The stream runtime
-              // handles steady-state recovery over the shared session.
+              // Silently retry this host's queries stranded during dial.
+              // Avoid signaling recovery from the binding itself. The
+              // stream runtime handles steady-state recovery over the
+              // shared session.
               onRemoteAvailabilityRecovered: (hostId) => {
                 if (runtime === null) {
                   return;
@@ -593,8 +593,9 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         lifecycle.disposed = true;
         stopClearingDoorStates();
         selectionBridge?.dispose();
-        // Keep the renderer kernel and relay alive for pooled sessions that
-        // survive this provider's unmount.
+        // Keep the renderer kernel and relay alive across remounts. Cleanup
+        // here could detach the window and leave surviving pooled sessions
+        // reporting to a disposed kernel.
         runtimeMessenger?.dispose();
         runtimeTransportUnsubscribe();
         taskHostRefusalResetSubscription();

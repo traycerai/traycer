@@ -133,7 +133,7 @@ export function usageProvidersChanged(arrangement: LayoutArrangement): boolean {
   );
 }
 
-/** Compare status bar visibility on mobile viewports with the shipped default. */
+/** Compare the mobile footer preference with its shipped default. */
 export function mobileFooterChanged(arrangement: LayoutArrangement): boolean {
   return arrangement.mobileFooter !== DEFAULT_ARRANGEMENT.mobileFooter;
 }
@@ -322,9 +322,9 @@ export function pinnedFieldOrderChanged(
 
 /**
  * Whether the status reads `<Preset> · Modified` rather than the name alone,
- * which also controls the Layout presets dot. Reapplying a preset cannot
- * undo arrangement or panel visibility changes, so show those only in
- * View changes and on their own areas' dots.
+ * which also controls the Layout presets dot. Reapplying a preset keeps
+ * arrangement and panel visibility changes. They count toward View changes
+ * and their own areas' dots, but leave the preset status alone.
  */
 export function layoutModified(snapshot: LayoutSnapshot): boolean {
   return layoutChanges(snapshot).styles.length > 0;
@@ -824,15 +824,15 @@ function settingPropertyValue(
 
 /**
  * Include every setting or STRICT_EVENTS drops the snapshot. Count changes
- * against shipped defaults. Only explicitly selected arrangement facts
- * may be sent. Keep shownProfiles, providerLimits, hiddenProviders and
- * limitKeys out of analytics.
+ * against shipped defaults. layoutSnapshotProperties selects arrangement
+ * fields explicitly to exclude shownProfiles, providerLimits, hiddenProviders
+ * and limitKeys from this event.
  */
 export interface LayoutSnapshotProperties {
-  // Generated settings are strings. The index also covers the fields below
-  // and cannot constrain key names. sanitizeAnalyticsProperties checks key
-  // count and layout-analytics.test.ts checks the exact set, including
-  // accidental additions from the arrangement.
+  // Generated settings are strings. The index covers the fields below too and
+  // cannot restrict names. sanitizeAnalyticsProperties checks names and count.
+  // layout-analytics.test.ts checks declared settings and catches extra
+  // arrangement fields by count.
   readonly [key: string]: string | number | boolean;
   readonly base_preset: LayoutPresetId;
   readonly changed_from_default_count: number;

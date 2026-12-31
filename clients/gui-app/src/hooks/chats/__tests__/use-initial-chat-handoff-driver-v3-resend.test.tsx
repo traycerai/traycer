@@ -430,10 +430,9 @@ function mountDriver(
   handle: ChatSessionStoreHandle,
   isQueueEditOpen: () => boolean,
 ): void {
-  // Match the tile's getter. Read live store state at resend time, but keep
-  // the getter stable across renders. A fresh identity retriggers the
-  // useSeededSendContent effect, whose setResolved can loop until the
-  // worker dies without reporting a test failure.
+  // Match the tile's stable getter and read the store at resend time.
+  // A fresh identity retriggers the useSeededSend effect, whose setResolved
+  // can loop until the worker dies without reporting a test failure.
   const getDraftBlobBridgeSupported = (): boolean =>
     handle.store.getState().draftBlobBridgeSupported;
   const draftTarget = plainRestoreTarget(handle.epicId, CHAT_ID);

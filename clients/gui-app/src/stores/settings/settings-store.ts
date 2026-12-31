@@ -253,14 +253,13 @@ export interface SettingsState {
    * Which office view an epic's office opens on when nobody has picked
    * one for that tile.
    *
-   * A tile keeps its explicit choice. Auto picks the view that fits.
+   * A tile keeps its explicit choice when the default changes.
    */
   agentOfficeDefaultView: OfficeViewChoice;
   /**
-   * Persist a random stamp so a closed tile can reuse its Auto outcome
-   * after restart unless the default changed, even away from Auto and
-   * back. Compare for equality only. Incrementing would let concurrent
-   * changes in separate windows produce the same stamp.
+   * Persist a random stamp to distinguish default changes, even a switch
+   * away from Auto and back. Compare for equality only. Incrementing would
+   * let concurrent changes in separate windows produce the same stamp.
    */
   agentOfficeDefaultViewGeneration: number;
   pointerCursors: boolean;
@@ -1271,7 +1270,7 @@ function resolvePersistedAgentOfficeView(value: unknown): OfficeViewChoice {
 }
 
 /**
- * Reset invalid stamps to zero so tiles can match a valid generation.
+ * Keep nonnegative integer stamps and reset other values to zero.
  */
 function resolvePersistedAgentOfficeGeneration(value: unknown): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0

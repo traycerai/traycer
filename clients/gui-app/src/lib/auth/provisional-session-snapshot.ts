@@ -2,10 +2,10 @@
  * The last VALIDATED user, cached beside the credentials so boot can paint
  * before it validates.
  *
- * Cache the full AuthenticatedUser for applySignedIn in renderer-local
- * encrypted storage. The shared credentials file holds only id, email and
- * name for the user. Widening it risks a shape mismatch that the CLI,
- * desktop main process or host can interpret as no session.
+ * Cache a versioned user snapshot in the shell's secure storage so startup
+ * can show the account before validation finishes. The shared credentials
+ * file has fewer user fields. Changing its shape could make other readers
+ * treat the session as missing.
  *
  * ## Fail closed, and let the protocol say when
  *

@@ -16,10 +16,9 @@ type ProviderUsageState = ProviderCliState &
   Pick<ProvidersListResponse["providers"][number], "localSignIn">;
 
 /**
- * Cheap HTTP reads let observers fetch on a fixed cadence. Observers never
- * fetch CLI probes directly. fetchProviderRateLimits tells the host when a
- * read is forced so it can answer automatic reads from its gauge and bound
- * concurrent probes per provider.
+ * Eligible HTTP observers poll on a fixed cadence. CLI probes go through
+ * fetchProviderRateLimits so the host can reuse a gauge for automatic
+ * reads. The host separately limits concurrent probes per provider.
  */
 export type RateLimitFetchLane = "httpFetch" | "ephemeralProcess";
 

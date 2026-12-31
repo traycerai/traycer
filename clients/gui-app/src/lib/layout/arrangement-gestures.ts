@@ -7,8 +7,8 @@ import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 
 /**
- * Route inspector, canvas and rail changes through recordGesture so undo
- * sees each change. A drag previews reflow and writes once on drop.
+ * Record editor arrangement changes for Undo. A canvas drag previews
+ * reflow and writes once if the drop changes position.
  *
  * Lives in `lib/layout/`, not beside the editor's own component code
  * (`components/layout-editor/layout-gestures.ts`), because the rail's

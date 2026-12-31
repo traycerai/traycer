@@ -553,7 +553,7 @@ export function acquireBrowserSessionsCoordinator(args: {
  * Every failed coordinator is re-asked here, not only the cap-refused ones,
  * because a release genuinely frees a slot and any of them may now fit.
  *
- * A retry can trigger another release in two ways:
+ * Two paths can lead back to release during a retry sweep.
  *   - The always-mounted tombstone recovery bridge reaches this edge on its
  *     own. `LANDING_BROWSER_RECOVERY_HOST_CAP`'s docblock says so outright: a
  *     release happens "when its tombstones drain, and, since the rotation

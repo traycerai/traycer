@@ -553,13 +553,13 @@ function referenceMatchesRow(
   ) {
     return false;
   }
-  // Hostnames ignore case. Preserve exact rank for mixed-case URLs.
+  // Fold the URL host so mixed-case hostnames keep their exact rank.
   if (reference.kind === "url") {
     if (reference.githubHost.toLowerCase() !== row.githubHost.toLowerCase()) {
       return false;
     }
-    // GitHub shares a numbering sequence across issues and PRs. Only URLs
-    // specify kind. Enforce it so Enter cannot insert an issue for a pull link.
+    // Only URLs specify a kind. A pull request link must not give an issue
+    // with the same number an exact match, or vice versa.
     return referenceSectionMatchesKind(reference.section, row.kind);
   }
   return true;

@@ -165,7 +165,8 @@ describe("containsPendingInlineImageNode (F2 - the format verdict)", () => {
   });
 
   it("a node with no declared mimeType defaults to PNG - the same default collectImageAtoms applies", () => {
-    // The collector must claim any missing-type node the draft waits for.
+    // The pending check and collector must agree on the default MIME type or a
+    // draft could wait on an image the collector ignores.
     const content = docWith(
       inlineImageNodeWithMime("no-mime-bytes", undefined),
     );

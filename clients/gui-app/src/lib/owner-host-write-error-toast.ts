@@ -132,9 +132,9 @@ export function toastOwnerSandboxAsleep(): void {
 /**
  * Whether this failure proves the request never reached the host.
  *
- * Only promise no changes when a transport failure proves non-dispatch.
- * The cause may be the network, relay or host. `fatalDetails` indicates a
- * verdict or contact with the host. An abort is caller cancellation.
+ * Only promise no changes for a proven non-dispatch. The cause may be
+ * the network, relay or host. Exclude caller aborts and errors with
+ * `fatalDetails`, which can also describe local refusals.
  */
 export function isOwnerHostUnreachableFailure(error: HostRpcError): boolean {
   return (
@@ -150,9 +150,9 @@ export function isOwnerHostUnreachableFailure(error: HostRpcError): boolean {
  * (archive or delete an agent, delete a Task): when the request never reached
  * that host, say so and say nothing on it changed.
  *
- * Lost replies and post-send aborts get a distinct unknown-outcome toast.
- * Silence is safe for cancellation only before dispatch. Other failures
- * use ordinary error handling.
+ * Lost replies and post-send aborts get an unknown-outcome toast.
+ * Distinguish them from a known failure to reach the owner or a
+ * cancellation before dispatch.
  */
 export function toastFromOwnerHostWriteError(
   error: HostRpcError,

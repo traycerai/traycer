@@ -357,8 +357,8 @@ function rejectEditWithCause(
 let harness: Harness | null = null;
 
 beforeEach(() => {
-  // Confirmations are per account. Signed out, every negative memo check
-  // would pass even if the refusal never retracted the confirmation.
+  // Match the store's account to the owner passed to the memo checks.
+  // A null owner would make a lookup return false regardless of refusal.
   useAuthStore.setState({
     contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
   });

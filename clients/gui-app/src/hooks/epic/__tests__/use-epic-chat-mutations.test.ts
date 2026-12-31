@@ -1877,9 +1877,9 @@ describe("useEpicArchiveChat", () => {
         | undefined;
       onError: (e: HostRpcError) => void;
     };
-    // Refresh the record list without an optimistic write. The chat database
-    // stores `archivedAt` and the epic stream never replicates it, so the
-    // archived chat would otherwise stay in the tree until the next poll.
+    // Refresh chat records without inventing an optimistic archive state.
+    // The chat database owns archivedAt, so a swept chat could stay visible
+    // until the next poll without a refresh.
     expect(opts.onMutate).toBeDefined();
     expect(opts.onSuccess).toBeDefined();
   });

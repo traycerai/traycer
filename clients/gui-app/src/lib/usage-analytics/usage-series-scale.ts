@@ -5,8 +5,8 @@
  * The generic model scale has sixteen fixed slots, assigned in the order the
  * caller supplies. The harness scale layers semantic brand preferences over
  * the same validated slots, with dedicated anchors for its key identities.
- * `buildUsageSeriesScaleForBuckets` selects by spend and orders selected
- * keys alphabetically so rank changes alone cannot swap colors. Slots 9–16
+ * `buildUsageSeriesScaleForBuckets` selects by spend. Alphabetical order
+ * keeps colors stable as ranks change within the same selection. Slots 9–16
  * are variants of the first eight hues. Fold overflow into “Other” because
  * a generated color could be indistinguishable under color vision deficiency.
  */

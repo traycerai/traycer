@@ -44,8 +44,8 @@ function carriesUserRefusalCode(
   );
 }
 
-/** After refusal, show just the failed turn's actions on any host. The
- *  refusal has no receipt, so it cannot become a settled card either. */
+/** Hide the refusal notice on any host. Keep the failed turn's card and
+ *  actions. The notice has no receipt to make it a settled card. */
 export function isRoutingCancellationNotice(segment: MessageSegment): boolean {
   return (
     segment.kind === "provider_notice" &&

@@ -306,7 +306,7 @@ describe("record reads are scoped to the session generation", () => {
       ).toBe(true);
     });
 
-    // Recheck after settling so a late answer cannot revive the deleted row.
+    // After B's read settles, check the store itself for the deleted row.
     expect(
       Object.hasOwn(handleB.store.getState().chats.byId, "chat-doomed"),
     ).toBe(false);

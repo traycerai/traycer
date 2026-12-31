@@ -610,7 +610,7 @@ function hasUnsettledChatWork(handle: ChatSessionStoreHandle): boolean {
   const state = handle.store.getState();
   if (Object.keys(state.pendingActions).length > 0) return true;
   // Parking unmounts the handoff driver and can lose the only prompt copy.
-  // Wait for ackFailedSendRestoration after the draft is handed back.
+  // Keep the session busy while the restoration slot is occupied.
   if (state.failedSendRestoration !== null) return true;
   // A recovery is the same kind of hold, one step earlier. Its action has left
   // `pendingActions` (the host answered it) and its prompt has not reached
@@ -621,9 +621,9 @@ function hasUnsettledChatWork(handle: ChatSessionStoreHandle): boolean {
   // An accepted action is not finished at its ACK - but what "finished" means
   // is the action's own, so `acceptedActionIsUnsettled` decides per kind
   // against the live queue (a `restoreCheckpoint` record is retired by its
-  // own frames instead, so for it existence is the hold). The pruner must
-  // protect unsettled records from age and cap eviction. confirmedByHost
-  // is send-only and would prevent parking after a pause.
+  // own frames instead, so for it existence is the hold). confirmedByHost
+  // cannot settle a pause. Use the queue for that. The pruner protects
+  // lifecycle-locked actions from age and count limits.
   const settlement = { queue: state.queue };
   for (const action of Object.values(state.acceptedActions)) {
     if (acceptedActionIsUnsettled(action, settlement)) return true;

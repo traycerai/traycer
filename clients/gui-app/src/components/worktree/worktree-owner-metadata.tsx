@@ -98,8 +98,8 @@ export function WorktreeOwnerMetadataTooltip(props: {
       trigger={props.trigger}
       content={
         // Run settings size the card from 24rem to 36rem, both capped at
-        // 92vw. Title and workspace blocks follow that width. Truncate the
-        // model at the ceiling to keep permission mode visible on one line.
+        // 92vw. Title and workspace blocks follow that width. The model and
+        // reasoning labels can truncate to keep permission mode visible.
         <div
           className="block w-fit min-w-[min(92vw,24rem)] max-w-[min(92vw,36rem)]"
           data-testid={`chat-navigator-worktree-hover-${props.ownerId}`}

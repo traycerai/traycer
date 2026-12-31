@@ -17,7 +17,7 @@ import { isMobileApp } from "@/lib/mobile-app";
  * be chrome nobody on that shell can use.
  *
  * Gestures bypass this predicate and share goBack and goForward with the
- * desktop arrows. Both commands do nothing without a controller.
+ * desktop arrows. Without a controller, both use plain history.
  *
  * Stated once, here, because the predicate has three call sites that cannot see
  * each other: this hook, the keybinding router adapter (which the palette reads

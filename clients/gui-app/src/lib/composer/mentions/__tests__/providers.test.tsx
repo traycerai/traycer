@@ -1496,7 +1496,8 @@ describe("pasted-URL root ranking", () => {
   });
 
   it("ranks an enterprise-host row first for a pasted URL on that host", () => {
-    // Keep the enterprise host in the description and in the competing path.
+    // The rewritten query retains the enterprise host, so include it in the row
+    // description and the competing file path to test ranking.
     const row = pullRequestRow({
       githubHost: "ghe.corp",
       owner: "acme",

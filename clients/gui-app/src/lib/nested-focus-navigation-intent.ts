@@ -318,7 +318,7 @@ export function lastReturnedToNestedFocusRequestSeq(
  * Drop a tab's stamp when its sampling surface goes, so a stamp is released
  * promptly rather than waiting for {@link MAX_TRACKED_TABS} to evict it.
  *
- * Notify on actual removal because the external store snapshot changes.
+ * Notify on removal. A missing stamp reads as zero, never above a baseline.
  */
 export function forgetExplicitNestedFocusIntents(
   epicId: string,

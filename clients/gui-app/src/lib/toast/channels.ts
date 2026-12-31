@@ -36,7 +36,8 @@ export const authSignInFailureToast =
   scopedToastChannel("auth-session")("sign-in-failed");
 
 /**
- * Repeat link-login QR scans on a signed-in phone get the same answer.
+ * Reuse one toast for repeated link-login QR scans on a signed-in phone.
+ * Someone who missed the first answer may scan again.
  */
 export const linkLoginAlreadySignedInToast =
   scopedToastChannel("link-login")("already-signed-in");
@@ -64,9 +65,8 @@ export const insecureConnectionToast =
   scopedToastChannel("connection")("insecure");
 
 /**
- * Main refused a cross-window auth-session projection this window pushed
- * (`WindowsBridgeAuthSessionBridge`) - the bearer failed verification, so the
- * sibling window did not adopt it. This refusal is global.
+ * Cross-window session refusals and local restore failures share one toast
+ * id so repeated warnings replace one another.
  */
 export const authSessionRefusedToast =
   scopedToastChannel("auth-session")("refused");

@@ -62,11 +62,10 @@ export function useTaskHosts(
 }
 
 /**
- * On verification, reset failed and in-flight task-host reads because
- * refusals are terminal. First cancel silently without reverting so a late
- * refusal cannot stick. Mounted reads refetch, others wait for mount.
- * Limit resets to this viewer so their ACL-filtered answer never enters
- * another viewer's cache.
+ * On verification, reset this viewer's failed and in-flight task-host
+ * reads. Refusals skip automatic retries. Cancel silently without reverting
+ * first so a late refusal cannot stick. Active reads can refetch now.
+ * Keep ACL-filtered answers under the viewer who requested them.
  */
 export function subscribeTaskHostRefusalReset(args: {
   readonly requestContextProvider: Pick<

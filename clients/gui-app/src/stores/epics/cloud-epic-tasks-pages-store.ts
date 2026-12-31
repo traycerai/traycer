@@ -250,8 +250,9 @@ export const useCloudEpicTasksPagesStore =
       });
     },
     setTaskLocalHome: (identityPrefix, epicId, localHome) => {
-      // Promotions must also enable cloud actions on rows from Show more.
-      // Like pinning, preserve unchanged identities and the generation.
+      // Show more rows live outside the first page cache. Patch their
+      // home too so promoted tasks can be pinned. Preserve unchanged
+      // pages and the generation.
       set((state) =>
         patchPagesAcrossIdentities(
           state,

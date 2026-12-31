@@ -66,8 +66,9 @@ const RECONCILE_METHOD = "epic.getTaskContexts" as const;
 const LOCAL_HOME_LIST_LIMIT = 100;
 
 /**
- * Coalesce remounts for 30 seconds while still detecting remote deletes.
- * Host, user and hydration changes give the run a new identity.
+ * Reuse results across remounts for 30 seconds. Later mounts can check for
+ * remote deletes. Host, user, canvas hydration and recovery readiness
+ * distinguish runs.
  */
 const EXISTENCE_STALE_TIME_MS = 30_000;
 

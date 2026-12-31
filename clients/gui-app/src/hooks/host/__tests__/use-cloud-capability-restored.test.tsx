@@ -106,7 +106,8 @@ describe("useCloudCapabilityRestored", () => {
     expect(onRestored).not.toHaveBeenCalled();
   });
 
-  // Measure the actual rebuild delay with the real pacer.
+  // Check the real pacer's next delay after clearing a ceiling streak.
+  // A callback alone wouldn't prove the next rebuild can run immediately.
   it("releases a real pacer's ceiling backoff so the rebuild after verification is instant", () => {
     const pacer = createHostReconnectEngine().createRebuildPacer();
     let rebuilds = 0;

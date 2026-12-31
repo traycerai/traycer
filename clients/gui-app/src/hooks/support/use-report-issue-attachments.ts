@@ -236,8 +236,8 @@ export function useReportIssueAttachments(): UseReportIssueAttachmentsResult {
   // via `commitImage`/`removeImage` below) rather than a stale closure.
   const imagesRef = useRef<ReadonlyArray<ReportIssueAttachmentImage>>(images);
   const activeRef = useRef(true);
-  // Count overlapping batches so submit waits for the last one to finish
-  // and includes every committed image.
+  // Count overlapping batches so submit stays disabled until the last read
+  // settles, even when another batch finishes first.
   const pendingIngestCountRef = useRef(0);
 
   useEffect(() => {

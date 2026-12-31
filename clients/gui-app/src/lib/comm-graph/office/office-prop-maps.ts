@@ -1164,7 +1164,7 @@ export const FLOOR_POD_WARM_B_MAP: SpriteMap = [
 
 /**
  * A planter box marking a pod's edge: a wooden trough under a clipped hedge.
- * Reuse the sprite on every side.
+ * One sprite serves both horizontal and vertical edges.
  */
 export const PLANTER_MAP: SpriteMap = [
   "................",

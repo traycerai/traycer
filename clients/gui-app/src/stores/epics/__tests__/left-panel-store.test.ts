@@ -308,8 +308,8 @@ describe("useLeftPanelStore", () => {
     );
   });
 
-  // All tabs share one width. Use the widest mounted rail's natural width
-  // as the floor to avoid clipping icons.
+  // The widest mounted rail raises the shared width floor to avoid
+  // clipping icons, up to the sidebar's maximum width.
   it("widens the floor to match the widest mounted rail's reported width", () => {
     useSidebarRailWidthStore.getState().setRailNaturalWidthPx("tab-a", 260);
 

@@ -39,9 +39,9 @@ export function clearAllScheduledTitlePending(
 }
 
 /**
- * During epic creation an empty stored title ("") projects as null.
- * Until a title write lands, null or a matching nonempty placeholder
- * can keep the pending spinner visible.
+ * The spinner can stay visible for a null title or a matching placeholder
+ * until an update at or after the start. The epic title projects as null
+ * when both the live title and snapshot fallback are empty.
  */
 export function pendingTitleVisible(
   entry: PendingTitleEntry | undefined,

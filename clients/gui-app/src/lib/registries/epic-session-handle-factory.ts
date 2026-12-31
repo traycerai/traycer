@@ -418,7 +418,7 @@ export function createEpicSessionHandle(
       ...(spec.artifactRecordsFor === undefined
         ? {}
         : { artifactRecords: spec.artifactRecordsFor(wsStreamClient) }),
-      // The registry checks this host against the activity owner at the cap.
+      // At the cap, the registry checks activity coverage for this host.
       hostId,
       accounting,
       readArtifactPage: (request, signal, current) => {
@@ -468,9 +468,10 @@ export function createEpicSessionHandle(
     projection.attach(created.projection);
     bodyTarget = created.body;
 
-    // The stream handles recovery. Only UNAUTHORIZED triggers single-flight
-    // sign-out revalidation. Other failures also set snapshotFetchError.
-    // This subscription lives until the registry disposes the store.
+    // The stream handles recovery. Ask for sign-out revalidation only on
+    // UNAUTHORIZED. Other failures also set snapshotFetchError. The controller
+    // checks whether this host presents sign-in. The subscription lasts until
+    // the registry disposes the store.
     let revalidatedForUnauthorized = false;
     created.store.subscribe((state) => {
       if (state.snapshotFetchError?.code !== "UNAUTHORIZED") {

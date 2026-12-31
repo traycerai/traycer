@@ -2683,9 +2683,9 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     const boundTo = newChatHostByEpicId.get(epicId);
     if ((boundTo ?? patch.ownerHostId) !== hostId) continue;
     if (patch.draftId === null) continue;
-    // The upsert path calls `rememberSynced`, never `applyUpsert`. Record the
-    // write host as owner so the modal draft stays listed after unbinding
-    // removes the `newChatBoundHostId` fallback.
+    // The modal save calls `rememberSynced` without applying the row.
+    // Record the write host as owner so the draft stays listed when
+    // unbinding removes the `newChatBoundHostId` fallback.
     useNewConversationModalStore
       .getState()
       .setNewChatOwnerHostId(epicId, hostId);

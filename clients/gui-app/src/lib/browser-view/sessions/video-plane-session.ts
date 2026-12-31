@@ -37,10 +37,10 @@ export function startPlayback(element: HTMLVideoElement): void {
 /**
  * Until a track is decoded, its element can mount and decode invisibly
  * beneath the current surface. On initial handoff from JPEG, the first
- * decoded frame sets `active` and signals live for the host to confirm.
- * The session uses the video element to detect the first frame and owns
- * the decode deadline. The registry handles peer failures. The broker
- * retries connectivity with a fresh attachment on each subscription.
+ * decoded frame sets `active` and lets the registry report live once the
+ * answer is sent. The session watches the decode deadline. The registry
+ * handles peer failures and can reuse a peer across subscriptions. The
+ * broker owns connectivity retries.
  */
 export interface VideoPlaneView {
   /** Non-null from `ontrack` onwards, blank until the first decoded frame. */
@@ -219,7 +219,7 @@ export function createVideoPlaneSession(options: {
    */
   const probeDataChannelRtt = (): void => {
     if (pingSentAt !== null) {
-      // Expire a lost probe, then skip a tick. Replies have no ID, so an
+      // Skip this tick when a probe expires. Replies have no ID, so an
       // immediate replacement could get credit for a late pong.
       pingSentAt = null;
       return;

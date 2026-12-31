@@ -20,7 +20,7 @@ export type NotificationNotifies = (
  * Push switches instead, the set it has muted for the signed-in account: one
  * switch decides both the push while the app is away and the toast while it
  * is in front. Until that set is known, or while push is not on (when the
- * switches cannot be changed either), every kind interrupts.
+ * switches cannot be changed either), this check allows every kind.
  * `NotificationEmissionController` keeps the phone's
  * two reads current app-wide; this only reads what they cached.
  */

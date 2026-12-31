@@ -1,8 +1,8 @@
 /**
- * All restoration registries derive both keys here to keep formats aligned.
+ * Use these keys for chat registries that share state by epicId:chatId.
  * The tab key is unique per open and evicted on permanent close. The
- * durable epicId:chatId key survives reopening. The last write wins across
- * tiles sharing that chat key.
+ * last durable write wins across tiles sharing a chat key. Reading
+ * positions use a separate content key that includes the host.
  */
 export interface ChatTabPersistenceIdentity {
   readonly tileInstanceId: string;

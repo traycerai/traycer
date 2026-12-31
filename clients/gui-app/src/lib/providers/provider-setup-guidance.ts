@@ -257,8 +257,8 @@ export function defaultTerminalSignInGuidance(
  *
  * Every surface that renders a terminal action resolves through this - the
  * picker's setup CTA (via `resolveProviderTerminalSetup` below) and the
- * composer banner's `TerminalLoginRow`. Shared copy prevents instructions
- * for a code the CLI never prints. A provider with no
+ * composer banner's `TerminalLoginRow`. Sharing the Qwen override avoids
+ * asking for a code Qwen never prints. A provider with no
  * terminal sign-in at all never reaches either surface - the capability gate
  * (`providerSupportsTerminalLogin`) decides that, not the copy.
  */

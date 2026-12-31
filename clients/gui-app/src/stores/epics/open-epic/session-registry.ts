@@ -1043,8 +1043,8 @@ export class OpenEpicSessionRegistry {
             session.handle,
             transportCloseTriggerForCause(cause),
           );
-          // Even retained entries must stop callbacks into the registry once
-          // they leave it.
+          // Stop the session and activity subscriptions when the entry
+          // leaves the registry, even if its handle is retained.
           unsubscribeSession(session);
           // Desktop ownership belongs to the tab/Epic, not to one transient
           // transport during that tab's lifetime, so a re-point deliberately
@@ -2428,14 +2428,13 @@ export class OpenEpicSessionRegistry {
    * Release this epic's session because nothing is watching it, leaving its
    * tabs open. Answers whether the epic is now subscription-free.
    *
-   * A warm session still holds its subscription and visibility lease even
-   * when the retention pool unmounts its surface. Discard mounted and warm
-   * entries alike so the stream, worker, rooms and body leases end. Dropping
-   * one mount reference would leave the session warm.
+   * A warm session can keep subscriptions after its surface unmounts.
+   * Discard mounted and warm entries alike so the handle is disposed.
+   * Releasing one mount alone can leave the session warm.
    *
    * Keep retained buffers and use pendingPark to preserve the open tab's
-   * desktop ownership. On show the provider calls acquireMounted to build
-   * a fresh handle.
+   * desktop ownership. When the tab returns, the session controller can
+   * acquire a fresh handle.
    */
   park(epicId: string): boolean {
     return this.sessions.transact(() => {
@@ -2999,8 +2998,8 @@ export class OpenEpicSessionRegistry {
         this.sessions.notify();
       });
     };
-    // Gate on eligibility changes so typing does not trigger a prune walk
-    // and broadcast a new unsynced snapshot on every keystroke.
+    // Skip pruning and notification while the eligibility key and the
+    // start of the unknown-activity period both stay unchanged.
     // Test fakes don't always hand back a full zustand store, so guard on
     // the method existing before calling.
     const maybeSubscribe = handle.store.subscribe;

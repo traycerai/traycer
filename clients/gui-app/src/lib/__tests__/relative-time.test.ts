@@ -1222,7 +1222,8 @@ describe("formatFullTimestamp", () => {
     expect(result).toBe(expected);
     // The equality above still passes if the source and this fixture ever
     // drift to the same wrong options, so anchor the year independently - it
-    // is the part this format exists to restore.
+    // is the part this format exists to restore. Read it from the formatter
+    // because the locale can change both the digits and the calendar.
     const yearPart = new Intl.DateTimeFormat(undefined, options)
       .formatToParts(new Date(timestamp))
       .find((part) => part.type === "year");

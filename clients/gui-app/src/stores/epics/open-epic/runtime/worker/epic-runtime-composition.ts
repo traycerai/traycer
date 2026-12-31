@@ -9,11 +9,8 @@
  *   - {@link createEpicRuntimeComposition} takes those factories as an
  *     EXPLICIT option and constructs the runtime.
  *
- * The factories are an option rather than something this module derives, and
- * that is one seam with two users rather than a testing convenience: the
- * production bootstrap passes the proxy-built ones, and a caller that supplies
- * its own stream (the provider's override seam, and `store.test.ts`'s fake)
- * passes its own factories through an in-process worker to the same core.
+ * Production builds the factories over the proxy. Tests can pass their
+ * own factories through an in-process worker to exercise the same core.
  *
  * What this module does NOT do is decide where its live reads come from. The
  * negotiated manifest and the signed-in user are main-thread facts, pushed in

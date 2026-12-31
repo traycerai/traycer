@@ -345,8 +345,8 @@ export const DEFAULT_TOOLBAR_RIGHT: ReadonlyArray<ToolbarRegionId> = [
  * Which canvas order group a region's element belongs to, or `null` for a
  * region the canvas cannot reorder.
  *
- * Default lists define static membership. normalizeArrangement returns
- * misplaced toolbar regions to their own cluster.
+ * Use the default lists for a stable canvas group even when a toolbar
+ * region moves to the other side. Only model is pinned to the right.
  *
  * It lives here rather than being read off the region registry's own
  * `position-order` row for a second reason, which is load order:
@@ -612,10 +612,8 @@ function movedToBar(
 }
 
 /**
- * Whether the strip has anything to hold, which is whether it exists at all on
- * a desktop viewport.
- *
- * Either reading alone keeps the strip visible.
+ * Either reading can occupy the strip. The shell also checks whether
+ * the hosted readings are enabled or the editor is open.
  */
 export function statusBarHostsAnyRegion(
   arrangement: LayoutArrangement,

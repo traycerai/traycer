@@ -35,9 +35,9 @@ export type ChatPublicationDefinitiveReason =
  * `null` when the ordinary reading applies and the state may still move on its
  * own; otherwise the reason, terminal by definition.
  *
- * Older hosts can omit `definitive` even on epic.chatPublicationState
- * v1.0 because ws-rpc-client casts same-version responses without parsing.
- * Treat absence like null to keep polling. Unknown strings still mean stop.
+ * Older hosts can omit `definitive` on epic.chatPublicationState v1.0.
+ * ws-rpc-client casts same-version responses without parsing. Absence
+ * permits polling if needed. An unknown reason stops it.
  */
 export function chatPublicationDefinitiveReason(
   definitive: string | null | undefined,

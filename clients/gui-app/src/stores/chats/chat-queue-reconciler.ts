@@ -133,9 +133,9 @@ export const QUEUE_EDIT_WORKSPACE_UNCONFIRMED_MESSAGE =
   "The folder change for a queued message could not be confirmed.";
 
 /**
- * After settlement the notice may hold the only copy of a draft. The store
- * must retain it beyond the ring cap and toasts must replay it on focus
- * without expiring it. All three decisions depend on this predicate.
+ * After settlement the notice may hold the only copy of a draft. Keep
+ * it beyond the ring cap, replay it on focus if unseen, and keep its
+ * toast from expiring. All three decisions depend on this predicate.
  */
 export function noticeCarriesOnlyCopy(notice: ChatErrorNotice): boolean {
   return notice.code === SEND_NOT_RECORDED_NOTICE_CODE;
@@ -689,8 +689,8 @@ function deliveryClause(policy: ChatQueueDeliveryPolicy | null): string {
  * What a mid-dispatch sweep did to a send's staged binding, per ENTRY.
  *
  * A `WorktreeIntent` holds one binding per workspace folder and those are
- * independent. Report each folder separately so a partial sweep never
- * labels a surviving binding as deleted.
+ * independent. Distinguish swept bindings from survivors so a partial
+ * sweep never labels a surviving binding as deleted.
  */
 export interface WorktreeSweepAccount {
   /** Recovery outside the original workspace must name even a single folder. */

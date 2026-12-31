@@ -120,7 +120,7 @@ function parsePersistedEpicViewTab(value: unknown): EpicViewTab | null {
   ) {
     return null;
   }
-  // Restore order uses mostRecentTabIdByEpicId, ignoring legacy lastSeenAt.
+  // Restore the strip from openTabOrder. Ignore legacy lastSeenAt.
   const surfaceMode = parsePersistedSurfaceMode(value.surfaceMode);
   return {
     tabId: value.tabId,

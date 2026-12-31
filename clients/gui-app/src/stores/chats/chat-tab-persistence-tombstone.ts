@@ -1,14 +1,12 @@
 /**
- * Durable writes check tombstones so a close sweep or later commit cannot
- * restore deleted state. Chat deletion fences an exact key. Epic access
- * loss fences a prefix. Mounting a chat signals renewed access and clears
- * both separately, since clearing the exact key leaves the prefix intact.
+ * Durable cache writes check tombstones to prevent a close sweep or later
+ * commit from restoring state while a key is fenced. Chat deletion fences
+ * an exact key and epic access loss a prefix. A mount clears both separately
+ * because clearing the exact key leaves the prefix intact.
  *
- * A delete takes effect here on host success. A tile reopened before the
- * reply may clear its key too early, leaving writes blocked after the reply.
- * We accept this race because ChatTile can mount ChatMessages only while
- * the local chats.byId projection still shows the chat. Closing that gap
- * would require changing delete ordering or document sync.
+ * A successful delete sets the tombstone. If a tile remounts before that
+ * reply, it can clear the key too early and leave writes blocked until
+ * the key is cleared or pruned.
  *
  * FIFO pruning bounds storage and the prefix scan on each write. Protect
  * every prefix in the current access-loss batch until the canvas sweep

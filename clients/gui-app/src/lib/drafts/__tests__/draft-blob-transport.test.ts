@@ -1548,14 +1548,9 @@ describe("draft blob transport", () => {
 });
 
 /**
- * `drafts.putBlob` must use
- * `requestWithOptions` (digest key + the extended budget) while the read path
- * still uses `request`, and a rejection alone proves nothing: both loops in
- * `draft-blob-transport.ts` catch a non-capability error and return the
- * accumulated result, so an empty result is the same observation whether the
- * intended member answered `ok: false` or the other member threw. Recording the
- * member is what makes a dispatch that moved to the other one fail on the log
- * rather than on an empty result.
+ * Record which member handles each call. A put uses requestWithOptions with a
+ * digest key and extended timeout. The recovery read uses request. Both can
+ * return empty results after an error, hiding a call to the wrong member.
  */
 type RecordedMember = "request" | "requestWithOptions";
 
@@ -1591,8 +1586,8 @@ function putBlobDispatchOptions(sha256: string): HostRequestDispatchOptions {
 }
 
 describe("draft blob transport: dispatch shape and positive controls", () => {
-  // A transport replay needs an idempotency key so the host can recognize
-  // a duplicate. The memo and in-flight join cover client repeats only.
+  // A successful keyed put is the control for digest mismatch. If every put
+  // failed, the mismatch test would still see an unconfirmed hash.
   it("an ok putBlob confirms the hash, through the KEYED member", async () => {
     const hash = await putAndEnd(startImageWrite(), pngBytes());
     const { client, calls } = recordingClient(() =>

@@ -840,9 +840,8 @@ function selectPlaneSpansFleet(
   byHost: ReadonlyMap<string, HostAgentActivity>,
 ): boolean {
   for (const host of byHost.values()) {
-    // Merged-plane hosts can stamp local frames even while
-    // rebuilding fleet awareness. Older cloud-plane hosts stamp
-    // only cloud frames.
+    // A local frame can carry a link stamp while fleet awareness rebuilds.
+    // Check servedBy as well as the stamp before claiming fleet coverage.
     if (
       hostActivityAnswers(host) &&
       host.servedBy === "cloud" &&
@@ -896,10 +895,9 @@ function selectPlaneAnswers(
 /**
  * {@link AgentActivityCoverage} for ONE host, from a `byHost` snapshot.
  *
- * Covered hosts have usable evidence. An unserved host reads as
- * unknown, while an indeterminate result leaves the previous
- * reading in place and lets the status pill signal a plane
- * outage.
+ * For a known host, unserved means the plane answers elsewhere, so show unknown
+ * here. If nothing answers, keep the prior reading and let the status pill
+ * signal the outage.
  * A `null` host cannot detect EXCLUSION - a surface that cannot name the machine
  * an entity lives on has no entity for a narrow union to have excluded - so it
  * answers `indeterminate` and keeps the reading it already had.

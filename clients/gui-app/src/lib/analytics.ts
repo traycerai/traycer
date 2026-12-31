@@ -1207,9 +1207,9 @@ export interface AnalyticsEventProperties {
   readonly [AnalyticsEvent.LayoutSnapshot]: LayoutSnapshotProperties;
   /**
    * Once on Customize layout exit. `source` identifies the opener and
-   * `entry` distinguishes keyboard from pointer. Omit `scene` because every
-   * session edits the sample workspace. `changed_count` is the delta against
-   * the last-applied preset at exit (the Styles lines on the change list),
+   * `entry` distinguishes keyboard from pointer. The sample workspace
+   * needs no `scene`. At exit `changed_count` counts style and panel
+   * changes against the last-applied preset,
    * `regions_touched_count` is the distinct regions that moved between entry
    * and exit, and `discarded` is whether the session ended in Discard rather
    * than a separate exit-reason property.
@@ -1224,9 +1224,9 @@ export interface AnalyticsEventProperties {
     readonly discarded: boolean;
   };
   /**
-   * One right-click quick verb, sent when its toast resolves -
-   * undone, dismissed or left to expire - rather than as a second event, so a
-   * verb a user takes back costs no extra noise over one that stands.
+   * Report one quick verb when its toast resolves or another replaces it.
+   * Include whether it was undone so Undo needs no second event. Drop a
+   * pending verb on account change.
    */
   readonly [AnalyticsEvent.LayoutQuickVerb]: {
     readonly region: RegionId;

@@ -25,17 +25,14 @@ export interface NotificationHost {
 const NO_NOTIFICATION_HOST: NotificationHost = { hostId: null, client: null };
 
 /**
- * Use the host serving both notification streams for origin IDs, activation,
- * mutations, pagination and indicators. Following the active selection could
- * send one host's cursor or mark-read request to another host.
+ * Use the notification host for host-backed feed actions. Following the
+ * active selection could send one host's cursor or mark-read request to
+ * another host. Chat indicators can name their own host.
  *
- * Reading the same binding the streams use makes that skew unrepresentable
- * rather than merely unlikely - which is why this resolves through the
- * provider's own authority and NOT through `useReactiveLocalHostEntry()`
- * directly. They agree on every shell that has a local host, and diverge on
- * exactly the shell where the local rule has no subject: a relay-only shell
- * (Capacitor mobile, web) serves its feeds from the BOUND host, where the
- * local entry is permanently `null` and would leave mutations inert.
+ * A relay-only shell can use its bound host when no local host is
+ * expected. Reading just the local entry would leave those mutations
+ * inert. A team computer cannot serve personal notifications, so the
+ * hook can return no notification host even with a local entry.
  */
 export function useNotificationResolveHost(): NotificationHost {
   const entry = useNotificationsServingHostEntry();

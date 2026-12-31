@@ -110,7 +110,7 @@ export function settingsSectionPath(section: SettingsSectionId): string {
  * Whether `pathname` is a Settings route, which is what makes a Settings
  * surface showing it the OWNER of the route: it then draws that route's
  * section in preference to its remembered path (`SettingsSurface`).
- * The mover must use the same rule or it can miss the route owner.
+ * Use the remembered path only when the current route is outside Settings.
  */
 export function settingsOwnsPath(pathname: string): boolean {
   return pathname.startsWith(SETTINGS_PATH_PREFIX);

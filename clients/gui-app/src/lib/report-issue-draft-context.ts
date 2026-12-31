@@ -73,7 +73,7 @@ export interface ReportIssuePrivateDiagnostics {
 }
 
 /**
- * Assemble public prefill and private diagnostics once at report open.
+ * A draft pairs caller-supplied public prefill with private diagnostics.
  * For private IPC see {@link serializeReportIssuePrivateDiagnostics}.
  */
 export interface ReportIssueDraftContext {

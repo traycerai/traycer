@@ -44,7 +44,7 @@ export interface OfficePopulationMember {
    * team's colour so the two read as one team across two buildings - and
    * `null` for a solo that belongs to no team at all.
    *
-   * Use `agentClass` to decide who sits in the room.
+   * Use `teamId` for the team accent and `agentClass` for room membership.
    */
   readonly teamId: string | null;
   /** There at this position, and not only given a desk to come to. */
@@ -134,8 +134,9 @@ interface Draft {
 }
 
 /**
- * The floor plan opens cabins for roots and orphans. Only the first true
- * root on each host gets HQ. A missing creator cannot establish seniority.
+ * The floor plan opens cabins for roots and orphans. The partition gives
+ * HQ to the first-created true root shown on each host. A missing parent
+ * cannot establish seniority.
  */
 function buildLineage(agents: ReadonlyArray<OfficeAgentInput>): Lineage {
   const byId = new Map(agents.map((agent) => [agent.id, agent]));

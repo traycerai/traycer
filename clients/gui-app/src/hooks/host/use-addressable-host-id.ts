@@ -14,12 +14,13 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
  * reason this hook still exists: `useEffectiveHostId()` names the computer that
  * serves (`null` there means Traycer cloud serves, or nothing does), while this
  * answers whether that host is addressable YET. Consumers gating on "can I talk to a
- * host" want this one. Use the effective id to describe selection.
+ * host" want this one. useEffectiveHostId names the serving computer. The
+ * selected one may still be connecting.
  *
  * "App-wide" above means the DEFAULT, not an override of the subtree: beneath a
  * host-scoped panel this answers that panel's host, because it resolves through
- * the same hook the panel's RPCs do. Mixing the ambient id with a pinned
- * client would attribute readiness to the wrong host.
+ * the same client resolver as the panel's RPCs. Mixing the ambient ID with a
+ * pinned client would attribute readiness to the wrong host.
  */
 export function useAddressableHostId(): string | null {
   const binding = useHostBinding();

@@ -362,8 +362,8 @@ function useEpicDeleteArtifactCommand(
   failurePresentation: "individual" | "aggregate",
 ) {
   const handle = useOpenEpicHandle();
-  // A queued delete cannot refresh the tombstone list. Invalidate that
-  // host query separately.
+  // Committing a delete does not update the tombstone list automatically.
+  // Invalidate that host query after the command succeeds.
   const client = useEpicSessionHostClient();
   const queryClient = useQueryClient();
   const isPending = useStore(handle.store, (state) =>
@@ -507,7 +507,7 @@ function analyticsTicketStatus(status: number): 0 | 1 | 2 {
   return 0;
 }
 
-/** Keep the title read-only while pending. Success is silent. */
+/** Report pending renames for a supplied artifact ID. Success is silent. */
 export function useEpicRenameArtifact(
   artifactId: string | null,
   trackUserIntent: boolean,

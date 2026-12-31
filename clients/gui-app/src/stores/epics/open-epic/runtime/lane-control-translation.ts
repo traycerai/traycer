@@ -1,17 +1,17 @@
 /**
  * The status lane's `ControlEvent` in the `@1` control replica's vocabulary.
  *
- * Both wires share one replica for migration, access loss, transport status,
- * freshness and write policy. Translate their events at the boundary.
+ * Translate status events here so the control replica owns migration,
+ * access loss, transport status, freshness and write policy.
  *
  * ## `permission-changed`: the seam widened the role, so this narrows it back
  *
- * Adapters can use different role vocabularies, so `ControlEvent` carries
- * `string | null`. Resolve with `grantedRole` to map unknown roles to `null`
- * (unattributed, distinct from access loss).
+ * Adapters can use different role vocabularies. `grantedRole` maps unknown
+ * roles to null. A null permission change revokes access, while a null
+ * control snapshot leaves the role pending.
  *
- * The replica drops `canWrite` and recomputes it from the role. Unknown roles
- * must stay unwritable to match the adapter’s fail-closed decision.
+ * Translation omits `canWrite`. The replica recomputes writability from the
+ * role, so unknown roles must stay unwritable.
  *
  * ## `aggregate-dirty`: one boolean, and the per-room map is EMPTY by design
  *
@@ -20,8 +20,8 @@
  * answer with no room detail. `selectHostDirtyState` combines the root flag
  * with an empty room map, preserving that aggregate.
  *
- * The adapter emits nothing for `dirty: null`. Until a snapshot establishes
- * dirtiness, silence means unknown and must never imply clean.
+ * A snapshot with `dirty: null` emits no dirty event. A later `dirtyChanged`
+ * can establish the answer. Until then, silence means unknown, never clean.
  */
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type { EpicCloudSyncStatus } from "@traycer/protocol/host/epic/subscribe";

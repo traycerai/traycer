@@ -24,7 +24,7 @@ export interface ScopeDescriptor {
 }
 
 /**
- * Chips render in this order. Keep the list short to save header space.
+ * Use the same descriptors for prefix lookup in both directions.
  */
 export const SCOPE_DESCRIPTORS: ReadonlyArray<ScopeDescriptor> = [
   {

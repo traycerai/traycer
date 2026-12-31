@@ -575,20 +575,20 @@ export function useCloudChatRead(
  * keys on): a new publication commits its head first and its payloads after,
  * so the list is re-asked once per edge and the markers for payloads
  * published with the new head heal along with the transcript. It does NOT
- * heal a late payload until another head change or remount.
+ * heal a late payload on its own. Another head change or remount can.
  *
  * HOST_METHOD_POLL_TABLE owns polling. This response gives no completion
  * signal. Missing payloads may be local-only, too large, unreadable or from
- * an older publisher. A live chat refreshes publishedAt each turn and
- * browser clock skew makes server timestamps unreliable. The reader cannot
- * infer the publisher's retry and parking schedule.
+ * an older publisher. New turns can refresh publishedAt, and browser clock
+ * skew makes server timestamps unreliable. The reader cannot infer the
+ * publisher's retry and parking schedule.
  *
  * ## What the host would have to emit instead
  *
- * Only the publisher knows whether more payloads are coming. A reader on
- * another device needs that signal from the cloud row. Local backup status
- * describes the wrong host. Older clients reject added response keys even
- * if nullable, so the signal needs a version bridge or an optional method.
+ * The publisher tracks outstanding payloads. A remote reader would need
+ * that signal on the cloud row because local backup status describes the
+ * host being queried. To preserve older contracts, use a new major with a
+ * bridge or an optional method.
  *
  * The four refetch rules - one request per mount with no
  * interval behind it, a remount that refetches, a focus event that does not,

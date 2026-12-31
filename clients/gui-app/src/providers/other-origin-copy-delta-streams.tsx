@@ -57,13 +57,13 @@ import {
  * directory host that serves personal notifications, a matching owner
  * and no dead lease. Merge full origin deltas across indicators.
  *
- * Pin `feed.subscribe@1.9`. An older host refuses before sending. Cache
- * refusals, including STREAM_METHOD_NOT_FOUND, across outages until a
- * handshake reports a different version or the owner identity changes.
+ * Pin `host.notifications.feed.subscribe` to 1.9. Skip known older
+ * versions. Remember unsupported versions and STREAM_METHOD_NOT_FOUND
+ * across outages for this owner identity until negotiation changes.
  *
- * Drop the stream and slice when eligibility or the outage ends. Missing
- * live status reads as unavailable on the copy. Remember origins that
- * served a delta for their dots until this account's outage ends.
+ * The caller keys these streams by account in cloud mode. Drop the stream
+ * and slice when eligibility or the outage ends. Missing live status reads
+ * as unavailable. Remember origins for their dots until the outage ends.
  */
 export function OtherOriginCopyDeltaStreams(props: {
   readonly servingHostId: string | null;

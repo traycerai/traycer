@@ -1509,7 +1509,7 @@ function routeEpicChatNotification(
  * host instead, and a same-id tile of another host would swallow it. That
  * tile, when one is open, lends the tab, kind and name; otherwise the chat
  * opens in its task under the untitled fallback its live title replaces.
- * Returns false without a chat id or target host, or during a pending move.
+ * Return false without a chat ID or host, or for a pending move on that host.
  */
 function routeChatOnTargetHost(
   navigate: NotificationNavigate,

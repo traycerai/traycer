@@ -35,8 +35,7 @@ export type EpicRoomEvent =
    * A whole body, with the arm's own account of what it is.
    *
    * The adapter states the seed mode and document identity for replacement
-   * decisions. `@1` supports no offers or identity, so it supplies `full`
-   * and `null`. Preserve a missing watermark as `null` instead of inventing
+   * decisions. Keep a missing watermark null so it cannot be mistaken for
    * an empty vector.
    */
   | {
@@ -73,10 +72,9 @@ export type EpicRoomEvent =
        * The doc identity these bytes describe, or `null` on an arm that states
        * none.
        *
-       * Forward the GUID so the replica can drop delayed updates after a
-       * reseed. Applying one would irreversibly merge unrelated Yjs
-       * histories. `@1` supplies null on both snapshots and updates, so it
-       * cannot establish a change of identity.
+       * Forward the GUID so the replica can drop delayed updates from a
+       * previous document. Applying one would irreversibly merge unrelated
+       * Yjs histories. A null GUID cannot establish a change of identity.
        */
       readonly docGuid: string | null;
       /**
@@ -250,9 +248,9 @@ export type EpicControlEvent =
        * RECORD ROWS.
        *
        * `@1` carries records and owns control on one socket. Separate lanes
-       * share close handling but only the records lane supplies rows. A
-       * blended open status can hide a records reconnect and let stale
-       * comment threads outrank a fresher poll.
+       * share close handling but only the records lane supplies rows. Track
+       * that lane directly so comment threads can prefer a fresher poll when
+       * records reconnect.
        */
       readonly carriesRecords: boolean;
     };

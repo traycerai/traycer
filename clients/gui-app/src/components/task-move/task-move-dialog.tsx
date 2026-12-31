@@ -449,8 +449,9 @@ function useMoveChoicesDraft(draftKey: string): {
 }
 
 /**
- * Preserve choices across refreshes and visits to Slack Connectors settings.
- * Save the safe dependency snapshot when the move starts.
+ * Keep move choices across preview refreshes and trips to Connectors.
+ * Save the setup snapshot before sending the start request when the
+ * viewer and target are known.
  */
 function TaskMoveOverviewDialog(props: {
   readonly target: TaskMoveDialogTarget;

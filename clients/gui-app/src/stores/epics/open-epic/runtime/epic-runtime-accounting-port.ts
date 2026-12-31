@@ -32,9 +32,9 @@ export interface HotDocEvictionOutcome extends EvictionOutcome {
 }
 
 /**
- * Reconciliation is synchronous, so main answers reads from cached worker
- * reports. Demotion must run in the worker. The proxy dispatches it and
- * reports zero bytes reclaimed until the settlements arrive.
+ * Reconciliation is synchronous, so the main-thread proxy reads cached
+ * worker reports. It requests demotion in the worker and reports zero bytes
+ * reclaimed. Later settlements update the accounting books.
  */
 export interface EpicRuntimeAccountingSource {
   /** Rooms currently resident as live `Y.Doc`s. */

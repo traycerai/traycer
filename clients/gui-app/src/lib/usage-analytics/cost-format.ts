@@ -5,7 +5,7 @@ export type UsageCostCoverage = UsageSummaryResponse["coverage"];
 export type UsageServedBy = UsageSummaryResponse["servedBy"];
 
 /**
- * Use the same wording under every priced figure’s asterisk.
+ * Shared footnote for priced headlines, before any coverage suffix.
  */
 const FOOTNOTE_BASE = "* if billed at full API rate";
 

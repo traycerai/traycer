@@ -610,11 +610,11 @@ export function formatClockTime(at: number): string {
  * Use this 12-hour format across fallback surfaces. The Claude wake row has its
  * own 24-hour `formatWakeupTime`.
  *
- * At a day or more, add the weekday. The default wait is six hours, but
- * settings allow seven days and errors also name resets beyond that cap.
- * Provider windows reset within a week, so the weekday disambiguates the time.
+ * Add the weekday at a day or more. A clock alone could suggest the next
+ * occurrence. The default wait is six hours, but settings allow seven days and
+ * errors can name resets beyond that cap.
  *
- * Pass `now` from the shared minute clock to keep rendering pure.
+ * Accept `now` so renderers can pass the shared minute clock and stay pure.
  */
 export function formatWaitTime(at: number, now: number): string {
   return isFarReset(at, now) ? formatResetDateTime(at) : formatClockTime(at);

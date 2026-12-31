@@ -46,8 +46,8 @@ export function useAutoPolicyQuery(): UseQueryResult<
   const client = usePoolTierHostClient(useHostClient());
   // Marking a host query stale still serves cached data synchronously.
   // Partition by viewer so a new account cannot edit the previous policy.
-  // All accounts pass through the empty viewer id at startup or sign-in.
-  // Disable reads there to keep data undefined and the editor closed.
+  // While the viewer is unknown, disable reads to avoid sharing one empty
+  // cache key across accounts.
   //
   // `autoJudge.get` deliberately does NOT take this: it answers from a file
   // only this GUI writes ON THAT MACHINE, so it is host-owned and the host key

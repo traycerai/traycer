@@ -56,7 +56,7 @@ import {
 // Schema copied from `lib/composer/prompt-stash-repository.ts`, the writer
 // this reader outlives: db `traycer-gui-app:prompt-stash` at version 2, with
 // `entries` keyed by `id` and `blobs` keyed by `hash` (`meta` is ignored -
-// nothing here reads a revision).
+// the migration needs no revision from the stash).
 export const STASH_DB_NAME = `${PERSIST_PREFIX}:prompt-stash`;
 const STASH_DB_VERSION = 2;
 const ENTRIES_STORE = "entries";

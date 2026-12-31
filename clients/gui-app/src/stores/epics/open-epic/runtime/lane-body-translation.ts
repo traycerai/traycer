@@ -1,14 +1,13 @@
 /**
  * `artifact.subscribe@1.0`'s body events in the rooms replica's vocabulary.
  *
- * Like `lane-control-translation.ts`, translate at the wire boundary so both
- * arms share the replica, body tier, lease policy and accounting.
+ * Translate at the wire boundary to keep protocol details out of the
+ * replica, body tier, lease policy and accounting.
  *
  * ## The key changes meaning, and that is the point
  *
- * `EpicRoomEvent.artifactRoomId` is the body tier’s document key. On `@1` a
- * room can hold many artifacts. `artifact.subscribe` has no rooms and uses the
- * artifact id instead.
+ * `EpicRoomEvent.artifactRoomId` is the body tier's document key.
+ * `artifact.subscribe` uses the artifact id, even at major 1.
  *
  * ## What does NOT translate
  *

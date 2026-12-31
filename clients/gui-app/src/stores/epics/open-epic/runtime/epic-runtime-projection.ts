@@ -230,9 +230,9 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   /**
    * Comment threads as the RECORDS LANE serves them, grouped by artifact.
    *
-   * `epic.subscribe@1` carries no comment records, so this stays empty on
-   * legacy connections. `epic.listCommentThreads` handles cold reads on both
-   * arms. Prefer a source that has reported on the requested artifact.
+   * The state lane supplies comment records. For cold reads, use
+   * `epic.listCommentThreads`. Prefer a source that has reported on the
+   * requested artifact.
    *
    * Absence of an artifact key is NOT emptiness - see `CommentThreadsSlice`.
    */
@@ -298,8 +298,8 @@ export interface EpicRoomsProjection {
    * Monotonic invalidation counter for LIVE-Y BINDINGS.
    *
    * When a body binding changes, holders of its `Y.Doc`, `XmlFragment` or
-   * `Awareness` must re-read the reference. The UI uses the store's
-   * `bindingVersion` to decide when to remount.
+   * `Awareness` must re-read the reference. The store publishes this epoch
+   * as `bindingVersion`.
    *
    * Bumped on: a room materialising under a new lease, a snapshot seeding a
    * room that had no prior replica, a room leaving `ready`, a viewer downgrade
@@ -611,10 +611,10 @@ export interface EpicRuntimeProjection
   /**
    * Which adapter arm is installed, projected.
    *
-   * `null` before selection. `getArtifactBodyDocKey` needs the arm
-   * synchronously to choose the artifact id on lanes or the room id on `@1`.
-   * Keep it at the top level where `delivery.publish` writes it. A control
-   * slice copy would overwrite it with the initial `null` on each delivery.
+   * `null` before selection. `getArtifactBodyDocKey` reads this synchronously
+   * to use the artifact id on lanes and fall back to a nonempty room id
+   * otherwise. Keep it at the top level where `delivery.publish` writes it.
+   * A control slice copy would reset it to `null` on each delivery.
    */
   readonly installedArm: EpicAdapterArm | null;
 }

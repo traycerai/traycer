@@ -9,8 +9,8 @@ import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/
  * ## Why this exists again
  *
  * Registry row changes trigger React reads without clearing queries.
- * A fresh dial emits no recovery signal either. WsStreamClient reports
- * recovery on reopen after a drop, a pong after a stall or a wake reply.
+ * A fresh WsStreamClient dial need not signal recovery. Remote sessions
+ * report even the first open, but a host can have no live session.
  * HostClient.invalidateHostScopeAfterKeyRotation spares harness catalogs
  * and cloud epic-tasks history. Force-refetching that history can drop
  * optimistically inserted local-first epics.

@@ -72,8 +72,8 @@ export function subscribeRecordListDeltaStamps(
  * comparison leaving nothing to detect it with. The mount therefore announces
  * after routing, and only for a delta it actually routed.
  *
- * Hosts below @1.4 send no stamp, so the mount announces nothing and the
- * client still takes a snapshot per change.
+ * Without a usable stream frame the mount has no stamp to announce.
+ * The next list poll can cover several changes in one snapshot.
  *
  * The listener set is copied before iteration so a listener that unsubscribes
  * during the notification - an epic torn down by the very delta being

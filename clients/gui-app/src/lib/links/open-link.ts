@@ -51,7 +51,7 @@ export type OpenLink = (
  * for the one caller that needs to know (the report-issue publish flow keeps
  * its preview screen on a failed open, L1). The in-app path resolves
  * immediately - it has already handed off to `openBrowserUrl`, which owns its
- * own failure toast. Nothing needs to await it: the bridge promise
+ * own failure toast. Callers can ignore the result because the promise
  * carries its own rejection handler (see {@link useOpenLinkWithPending}), so a
  * plain `void openLink(...)` is safe.
  */

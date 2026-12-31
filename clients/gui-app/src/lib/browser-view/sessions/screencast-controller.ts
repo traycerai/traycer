@@ -717,10 +717,9 @@ export interface ScreencastController {
    */
   readonly noteArmDisplaced: () => void;
   /**
-   * The host refused a pre-arm (another viewer is driving). Latches hover
-   * pre-arm off for the rest of this transport's life so a pointer crossing a
-   * contested tile cannot flood the mux. An explicit click can still request
-   * control.
+   * After a pre-arm denial, suppress hover requests until control is granted so
+   * crossing a contested tile cannot flood the mux. A click can still
+   * request control.
    */
   readonly notePreArmDenied: () => void;
   readonly noteTypingRefused: (armEpoch: number, seq: number) => void;

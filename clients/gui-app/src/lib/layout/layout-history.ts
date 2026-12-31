@@ -258,8 +258,7 @@ function rebaseArrangement(
  * One field's rebased value: the external write's if it moved the field, the
  * entry's otherwise.
  *
- * Both sides are plain data from the same resolvers, so key order is
- * stable for JSON comparison.
+ * Compare serialized fields. A different key order counts as a change.
  */
 function pick<Value>(entry: Value, previous: Value, next: Value): Value {
   return JSON.stringify(previous) === JSON.stringify(next) ? entry : next;

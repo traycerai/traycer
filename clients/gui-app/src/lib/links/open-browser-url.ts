@@ -83,7 +83,7 @@ interface MatchedTab {
  * machine is not where the person asked for it. Middle-click bypasses the
  * match on purpose. It means "another one, in the background".
  *
- * A failure never falls back to the OS browser automatically. The user gets
+ * No automatic OS fallback. For ordinary tab failures the user gets
  * the reason and an explicit "Open in browser" action, because silently
  * sending a link somewhere else is indistinguishable from the setting not
  * working - except for a loopback page on another computer
@@ -278,7 +278,7 @@ interface InFlightBrowserOpen {
 }
 
 /**
- * Unsettled `openTab` requests keyed by host and page.
+ * Pending `openTab` requests that other clicks can join by host and page.
  *
  * The snapshot only learns about a new tab when the session frame lands, so
  * two clicks on the same link inside that window would each see no match and
@@ -462,7 +462,7 @@ function browserNodeTileIntent(args: {
   };
 }
 
-/** The first live tab on this host that can serve the requested page. */
+/** First same-page tab eligible for reuse on this host. */
 function findSamePageTab(
   hostId: string,
   items: readonly BrowserSessionInfo[],

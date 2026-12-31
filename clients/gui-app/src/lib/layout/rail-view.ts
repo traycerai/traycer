@@ -28,9 +28,9 @@ import { useLayoutStore } from "@/stores/layout/layout-store";
  * preview cannot change which panels mount.
  *
  * Record visibility gestures here for every caller. During editing,
- * watchExternalLayoutWrites rebases unrecorded changes as external,
- * preventing Undo and Discard. Outside editing recordGesture passes
- * the write through.
+ * watchExternalLayoutWrites rebases unrecorded changes into the snapshots, so
+ * Undo and Discard cannot reverse those changes. Outside editing recordGesture
+ * passes the write through.
  */
 export function useLayoutRail(): ReadonlyArray<RailEntry> {
   return useLayoutStore((state) => state.arrangement.rail);
@@ -70,9 +70,8 @@ export function applyRail(nextRail: ReadonlyArray<RailEntry>): void {
 }
 
 /**
- * Pass null when the panel's own presence rule already matches the choice.
- * Clear the override because storing auto would pin a preference against
- * future preset changes.
+ * Pass null to clear the override and follow the preset, including its
+ * presence rule when set to auto. Explicit Hide passes false.
  */
 export function setRailVisibilityOverride(
   panelId: RailPanelId,

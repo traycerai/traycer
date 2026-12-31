@@ -157,9 +157,9 @@ export interface EpicReplicaRuntimeOptions {
   readonly onBodyOffered?: (offered: BodyOffered) => void;
   readonly onPlacedRefused?: (refused: BodyPlacedRefused) => void;
   /**
-   * Inject main's accounting port. Importing the singleton in a worker
-   * would create an independent set of accounts. The worker graph test
-   * keeps that import on main.
+   * Inject an accounting port. Workers forward reports to main because
+   * importing the singleton would create independent accounts. The worker
+   * graph test keeps that import on main.
    */
   readonly accounting: EpicRuntimeAccountingPort;
   /**
@@ -538,9 +538,8 @@ export function createEpicReplicaRuntime(
   let hasUsedState2Records = false;
   let legacyRecordsAuthority: string | null = null;
   /**
-   * Remember the last transition across inbound frames so a second lane
-   * reporting the same event cannot cause a second rebuild. See
-   * {@link replaceForAuthority}.
+   * Keep the latest authority transition token across frames to coalesce
+   * matching lane reports. See {@link replaceForAuthority}.
    */
   let replacementSettledForTransition: ReplicaTransitionToken | null = null;
   const isDisposed = (): boolean => disposed;
@@ -2168,8 +2167,8 @@ export function createEpicReplicaRuntime(
    * reset, so the transport legs may honestly go back to `connecting`.
    *
    * Keep the switch exhaustive so new reset reasons require a decision.
-   * Manifest changes, host switches and client reseeds replace sockets.
-   * In-band changes and rejected resumes keep the sessions open.
+   * Start transport state afresh for manifest changes, host switches and
+   * client reseeds. Preserve it for in-band changes and rejected resumes.
    */
   function replacesTransportUnderReset(cause: ReplicaResetCause): boolean {
     if (cause.origin === "client") return true;
@@ -2192,10 +2191,9 @@ export function createEpicReplicaRuntime(
   /**
    * Empty every plane, carrying the cause.
    *
-   * The caller closes replaced sockets before reset and reopens afterward.
-   * Start those sessions at connecting so they do not look synced while
-   * dialing. Preserve transport state for in-band resets because an open
-   * session will never report open again.
+   * Start replacement connections at connecting so they do not look
+   * synced while dialing. Keep transport state for in-band resets because
+   * an already-open session may never report open again.
    */
   function resetAllPlanes(cause: ReplicaResetCause): void {
     const keepShown = keepsRecordsShown(cause);

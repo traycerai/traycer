@@ -177,7 +177,7 @@ describe("startAwaitingRetry - the rejection arm unlatches retrying", () => {
     // Let the rejection's `.then` handler run.
     await flushMicrotasks();
 
-    // A subsequent projection must start a fresh materialize.
+    // A later projection reporting this room ready must retry materialization.
     leases.retryAwaitingBodies((_docKey, preferred) => preferred);
     expect(worker.materializeCalls).toHaveLength(3);
   });

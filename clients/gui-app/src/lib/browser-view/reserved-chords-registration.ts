@@ -78,8 +78,8 @@ import {
  * alike, because the palette and epic/tab navigation have handlers wherever
  * the reader is.
  *
- * Browser shortcuts are fixed. `browserScopedChordLabel` warns users that
- * a focused tile claims them even when an app action is rebound.
+ * Browser shortcuts are fixed. The rebinding UI uses browserScopedChordLabel
+ * to warn that a focused tile claims them even after an app rebind.
  */
 const BROWSER_SCOPED_CHORDS: readonly BrowserViewReservedChord[] = [
   { token: "mod+w", command: "closeTab" },

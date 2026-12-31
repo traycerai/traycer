@@ -524,11 +524,10 @@ function closedTileAt(href: string): ClosedTile | null {
 }
 
 /**
- * Restore before navigating. Prefer the route's pane if it survives so the
- * href resolves without evicting an unrelated preview; otherwise fall back to
- * the active pane. Return false when an artifact's deletion answer is withheld
- * so navigation stops without discarding its saved tab. The route sweep can
- * close a reopened preview on later proof of deletion.
+ * Restore before navigating so the href resolves. Prefer the route's pane
+ * to avoid disturbing another pane's preview. Otherwise use the active or
+ * first pane, creating one on an empty canvas. If the artifact's deletion
+ * status is withheld, return false so navigation keeps the saved tab.
  */
 function prepareClosedTilePreview(href: string): boolean {
   const closed = closedTileAt(href);

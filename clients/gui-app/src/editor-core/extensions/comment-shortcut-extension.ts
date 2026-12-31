@@ -13,8 +13,8 @@ export interface CommentShortcutExtensionOptions {
 }
 
 /**
- * Viewers and editors share the toolbar’s start-comment-draft logic.
- * A null trigger leaves the shortcut unhandled on unsupported tiles.
+ * The shortcut and toolbar share startCommentDraft. Leave the shortcut
+ * unhandled if the trigger is absent or returns false.
  */
 export const CommentShortcutExtension =
   Extension.create<CommentShortcutExtensionOptions>({

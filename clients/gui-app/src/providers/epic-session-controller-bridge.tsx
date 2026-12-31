@@ -37,9 +37,9 @@ import { SESSION_ARTIFACT_INDEX_LANE } from "@/lib/registries/artifact-index-sea
 import "@/lib/epics/epic-parking-open-tabs";
 
 /**
- * Supply React-only dependencies throughout the authenticated runtime.
- * Hidden tabs need sessions and cache writes even without mounted surfaces.
- * The controller owns host selection, ownership and retries.
+ * Supply React-only dependencies throughout the authenticated runtime. Hidden
+ * tabs can need sessions and cache writes without mounted surfaces. The
+ * controller owns host selection, ownership and retries.
  */
 export function EpicSessionControllerBridge(): ReactNode {
   const openTransport = useDurableStreamTransportFactory();

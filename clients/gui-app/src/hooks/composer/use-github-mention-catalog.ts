@@ -47,9 +47,9 @@ import { mentionQueryKeys } from "@/lib/query-keys";
 // is being opened and closed. A cache-only call is cheap but not free.
 const CATALOG_STALE_TIME_MS = 60_000;
 
-// The menu unmounts its observers on close. Keep a single cached answer per
-// (host, scope, section) beyond the default five minutes so root search can
-// rank those rows on reopen without mixing scopes.
+// Keep a catalog per host, scope and section for 30 minutes after its last
+// observer leaves. Root search can reuse the rows on reopen without mixing
+// scopes.
 const CATALOG_GC_TIME_MS = 30 * 60_000;
 
 export interface GithubMentionScope {

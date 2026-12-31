@@ -100,8 +100,8 @@ export function WorktreeOwnerSettingsHeader(props: {
     subscribed: hasSubject,
   });
 
-  // A null profileId still gets the ambient profile's dot. Subscribe even
-  // then so it updates when the cache fills, without fetching the list.
+  // A null profileId can match the ambient profile. Subscribe even then
+  // so its dot can appear when the cache fills without fetching the list.
   const providersList = useProvidersListForClient(hostClient, {
     enabled: false,
     subscribed: true,
@@ -121,10 +121,9 @@ export function WorktreeOwnerSettingsHeader(props: {
 }
 
 /**
- * Keep settings on one line so permission mode stays visible. The brand
- * mark identifies the harness and its corner dot represents the profile,
- * whose name could force wrapping. Let the card widen to its viewport cap,
- * then truncate the model before reasoning or permissions.
+ * Keep settings on one line so permission mode stays visible. A profile
+ * dot on the harness mark avoids wrapping long account names. At the
+ * width limit, the model and reasoning labels can both truncate.
  */
 function OwnerSettingsHeaderRows(props: {
   readonly view: OwnerSettingsHeaderView;
@@ -142,7 +141,7 @@ function OwnerSettingsHeaderRows(props: {
       : {
           key: "model",
           node: (
-            // Only the model may shrink at the card's width limit.
+            // Let long model names truncate to leave room for permissions.
             <span
               className="flex min-w-0 items-center gap-1 truncate font-medium"
               data-testid="owner-settings-model"

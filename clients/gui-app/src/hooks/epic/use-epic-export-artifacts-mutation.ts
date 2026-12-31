@@ -315,8 +315,9 @@ function useWholeListExport(source: "host" | "recovery") {
               if (firstArtifact === undefined) {
                 throw new Error("Select at least one artifact to export.");
               }
-              // Without an editor, export must lease each body to read it.
-              // Serialize and release one at a time to bound resident memory.
+              // Export leases Markdown bodies without mounting an editor.
+              // Release each lease after serialization so the selection does
+              // not keep all the rooms resident at once.
               const current = epicHandle.store.getState();
               if (
                 input.includeNested &&
@@ -372,7 +373,8 @@ function useWholeListExport(source: "host" | "recovery") {
                 const hold = await holdArtifactBody(
                   epicHandle,
                   artifact.id,
-                  // Skip the 60s cooldown or serialized bodies stay resident.
+                  // Export reads each body once. Skip the 60s cooldown so
+                  // finished bodies need not stay resident during later reads.
                   "immediate",
                   null,
                 ).catch((cause: unknown) => {

@@ -1289,8 +1289,9 @@ export class DraftMirrorSession {
     // the withholds-the-methods flag, and the per-hash unbridgeable formats),
     // and the cloud-payload memo is its sibling for the read this host pipes.
     // Reconnect re-lists without re-acquiring. A restarted host can lose its
-    // blob store or gain methods after an upgrade. Risk one refused RPC per
-    // reconnect to avoid blocking image reads until unmount.
+    // blob store or gain methods after an upgrade. Recheck host-backed
+    // drafts even if another RPC may be refused, or image reads can stay
+    // blocked until unmount.
     if (!this.keptInCloud()) {
       forgetBlobUnsupportedHost(this.hostId);
       forgetCloudDraftPayloadUnsupportedHost(this.hostId);

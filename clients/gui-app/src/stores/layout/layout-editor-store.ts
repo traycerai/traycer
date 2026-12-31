@@ -182,8 +182,8 @@ export interface LayoutEditorState {
    * Whether the layout differs from {@link entrySnapshot}, which is what the
    * Discard button is enabled by.
    *
-   * The layout watcher sees every write. A selector would serialize the
-   * whole snapshot twice per editor update, even on pointer movement.
+   * Watch layout writes during the session so pointer updates alone
+   * do not serialize both snapshots in an editor selector.
    */
   readonly dirty: boolean;
   readonly lockedBy: LayoutEditorLock;

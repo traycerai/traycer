@@ -5,8 +5,8 @@
  * ## The defect this pins
  *
  * Taking the lease opens artifact.subscribe before bytes arrive. Keep it
- * open while waiting. The artifact id doubles as the stable body key, so
- * a key change cannot trigger a new lease.
+ * open while waiting. The lane key stays equal to the artifact id, so
+ * the tile cannot rely on a key change to reacquire the lease.
  *
  * ## Why it is pinned HERE rather than one layer down
  *

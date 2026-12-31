@@ -108,8 +108,8 @@ export function runWhenNativeKeyboardSettled(fn: () => void): () => void {
  * written; nor is it in a browser or on desktop. An unset or unparsable value
  * reads 0.
  *
- * Read inline to avoid style resolution because the bridge is the sole writer.
- * Subscribe via subscribeNativeKeyboardState for changes.
+ * Read the bridge's inline value to skip style resolution. It can reach
+ * zero before hiding ends. Subscribe via subscribeNativeKeyboardState.
  */
 export function readNativeKeyboardInsetPx(): number {
   if (typeof document === "undefined") return 0;

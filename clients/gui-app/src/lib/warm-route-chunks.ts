@@ -9,7 +9,7 @@ import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 /**
  * Warm tab modules at idle to spare the first open a Vite transform
  * waterfall in development or a chunk download in a packaged build.
- * Prime only the module cache. Avoid loaders and host RPCs during startup.
+ * This imports modules without running route loaders or their host RPCs.
  *
  * The phone warms only its epic list at first idle. Waiting for the first
  * route render delays a restored task without improving first paint. Settings,

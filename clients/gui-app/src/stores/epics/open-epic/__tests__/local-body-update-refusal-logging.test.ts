@@ -1,8 +1,8 @@
 /**
- * A dropped or rejected body/update leaves the main doc as the only proven
- * holder. Keep isDirty set until retirement. Log refusals except teardown
- * with BridgeDisposedError. Rethrowing from the voided chain would create
- * an unhandled rejection per edit.
+ * If body/update is dropped or rejected while its document is current,
+ * keep the edit dirty until retirement. Ignore bridge disposal during
+ * teardown. Log other failures without rethrowing on the unawaited
+ * promise, which would leave an unhandled rejection.
  *
  * Use the store and real bridge endpoint for rejection and disposal. Local
  * edits require a resident doc from body/materialize. On the lanes arm the

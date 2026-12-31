@@ -29,10 +29,9 @@ import type { AgentActivityTier } from "@/lib/agent-activity";
  * cannot be answered halfway: the member has to be classified before anything
  * builds.
  *
- * Keep all consumers on `isOfficeHotStatus` so partitioning, seat claims and
- * rendering agree.
- * Keep the union's order so omissions line up. Archived agents have
- * finished their work and idle agents have none yet, so both are cold.
+ * Keep all consumers on `isOfficeHotStatus` so partitioning, seat claims
+ * and rendering agree. Follow the union's order so omissions line up.
+ * Archived and idle statuses count as cold.
  */
 export const OFFICE_STATUS_IS_HOT: Readonly<
   Record<OfficeAgentStatus, boolean>

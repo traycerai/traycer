@@ -5,8 +5,9 @@
  * interface but has no requester and cannot initiate a reseed.
  *
  * The stream also carries queue, turn, approvals, worktree and delta frames.
- * Its owner keeps the socket and generation checks for all frames and
- * forwards only legacy snapshots here.
+ * Its owner forwards only legacy snapshots here so all callbacks share
+ * one generation guard. The consumer must account for the whole snapshot
+ * because it cannot fetch evicted rows by range.
  */
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type {

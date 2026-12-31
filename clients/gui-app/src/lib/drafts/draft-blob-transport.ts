@@ -214,8 +214,8 @@ export function currentDraftBlobOwnerId(): string | null {
  * as B, A's bytes are already in B's partition - and rooted there by the
  * session entry `LandingImageRestore.putAtHash` seeds on its way through.
  *
- * As in cloud reads, check both owner and authorization. A false negative
- * costs one wasted fetch.
+ * As in cloud reads, check both owner and authorization. A change
+ * during the request can leave a completed fetch unusable.
  */
 function stillServingBlobIdentity(owner: string | null): boolean {
   return (
@@ -426,8 +426,8 @@ export async function putDraftBlobs(
 /**
  * How many `drafts.putBlob` requests one call keeps in flight at once.
  *
- * Three parallel uploads avoid serial round trips without overwhelming a
- * remote session's pacer. Each prepared base64 copy costs about 5 MiB.
+ * Limit uploads to three per host to ease pressure on remote sessions
+ * and bound memory. A prepared image can reach 5 MiB in base64.
  */
 export const DRAFT_BLOB_UPLOAD_CONCURRENCY = 3;
 

@@ -1560,8 +1560,8 @@ export function canvasBootstrap(
     if (displayMode === "inline" || displayMode === "fullscreen")
       fullscreen = displayMode === "fullscreen";
   });
-  // Only inputs that use arrows keep them. Clicking a checkbox, button or file
-  // input must leave arrow navigation with the board.
+  // Only these input types own arrows by default. A checkbox, button or file
+  // input can still be inside an arrow control such as a grid.
   const ARROW_INPUT_TYPES = new Set([
     "text",
     "search",
@@ -1605,11 +1605,11 @@ export function canvasBootstrap(
       return heard || event.defaultPrevented;
     };
   };
-  // Reading pages keep Escape. Editing and comment modes use it to step out of
-  // selection or leave comments. In uncovered play, give the page first refusal
-  // and wait for cancellation or a native `input`, `cancel` or `beforetoggle`
-  // event. In fullscreen play, an unused Escape first blurs an arrow control so
-  // the next arrow steps the board and the next Escape leaves.
+  // Reading pages keep bare Escape. Editing and comments use it to step
+  // out of selection or leave comments. In uncovered play the page can
+  // answer by cancelling the key or with input, cancel or beforetoggle.
+  // In fullscreen play, blur an arrow control on an unanswered Escape
+  // so arrows can step the board before the next Escape is forwarded.
   window.addEventListener(
     "keydown",
     (event) => {

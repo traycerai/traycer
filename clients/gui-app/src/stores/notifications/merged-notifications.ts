@@ -1980,9 +1980,9 @@ export function useMergedNotificationsActions(): MergedNotificationsActions {
   } = useNotificationReadDispatch();
   const sendsHomeSelector = feedMode === "cloud";
   /**
-   * All three pagers need the list floor for home. The 2.2 to 1.0 downgrade
-   * refuses home across majors, but 2.0 and 2.1 silently strip it and
-   * return whole-origin rows in the cloud lane.
+   * All three pagers need the list floor for home. Downgrading to 1.0
+   * refuses home, but 2.0 and 2.1 silently strip it and return whole-origin
+   * rows in the cloud lane.
    */
   const partitionedListFloor = (): RequiredHostMethodVersion | null =>
     sendsHomeSelector

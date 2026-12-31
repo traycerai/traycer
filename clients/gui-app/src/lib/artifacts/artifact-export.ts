@@ -27,9 +27,9 @@ export interface ArtifactExportSource {
   /**
    * The artifact's body, ALREADY SERIALIZED - not the live fragment.
    *
-   * A fragment is readable only while its room is leased. Passing text lets
-   * the caller release each lease before reading the next body, avoiding
-   * holding all selected documents in memory.
+   * Serialize the fragment while its room is leased. Passing text lets the
+   * caller release each lease before reading the next body without keeping
+   * all the rooms resident.
    *
    * A row without either body keeps its path in a guarded archive but
    * contributes no file.

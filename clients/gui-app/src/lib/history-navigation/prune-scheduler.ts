@@ -27,7 +27,8 @@ export interface PruneSchedulerOptions {
 }
 
 /**
- * Install after the canvas and draft stores hydrate and the router mounts.
+ * HistoryPruneProvider waits for store and window bridge hydration before
+ * installing this scheduler.
  *
  * Behavior:
  * - **Coalesce**: a burst of store mutations schedules at most one pending

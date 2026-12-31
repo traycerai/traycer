@@ -84,9 +84,9 @@ export function readChatPublicationState(
  * host the capability gate means no request is issued at all, so the common
  * mixed-fleet case costs nothing and produces no error noise.
  *
- * An unresolved capability disables the query. Its unknown result lets the
- * fork proceed even if the capability never resolves. On this path the host
- * is the only authority left.
+ * An unresolved capability disables the query. An unknown result does
+ * not block a fork on publication grounds. On this path the host is
+ * the only authority left.
  *
  * "The host is the only authority left" is a statement about the UNKNOWN path
  * specifically, and it is not a general claim that the host backstops whatever

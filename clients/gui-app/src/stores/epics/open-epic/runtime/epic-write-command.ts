@@ -743,9 +743,10 @@ export function classifyEpicWriteCommandFailure(
       kind: "queued",
       reason: error instanceof Error ? error.message : String(error),
       boundedRetry: dialExhausted,
-      // An open transport and a fresh snapshot trigger the reconnect drain. A
-      // stale binding also wakes on transport change. A missing requester or
-      // host id past the gate is unexpected and gets no timer either.
+      // Reconnect drains wait for an open transport and a fresh snapshot.
+      // Retry also depends on role and record readiness. A stale binding wakes
+      // on transport change. A missing requester or host id past the gate is
+      // unexpected and gets no timer either.
       //
       // Unary calls dial separately. A failed dial can leave the lanes open
       // with no event to wake the FIFO head or the writes behind it.

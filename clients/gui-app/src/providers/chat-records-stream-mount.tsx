@@ -56,14 +56,15 @@ interface ArrivedFrame {
  *
  * ## The poll is the backup and the deltas keep it quiet
  *
- * After applying a batch, publish each frame's list revision in order.
- * One-step advances let list hooks skip a full read on the next poll.
+ * After applying the batch, publish its revisions in order if the
+ * viewer's user ID is still present and unchanged. One-step advances
+ * can save a full list read on the next poll.
  *
  * ## What has arrived together is applied together
  *
- * Each row arrives separately, but applying one rebuilds the whole list.
- * Group queued frames by epic in stream order on the next task without
- * waiting for future messages.
+ * Applying one row rebuilds the list. Group queued frames by epic in
+ * stream order on the next task, or flush on cleanup, without waiting
+ * for future messages.
  *
  * ## Terminal closes reopen on the host's lane
  *

@@ -1,5 +1,5 @@
-// Run the real directory mapper and hook together. An unknown connectivity
-// verdict must not hide a working session behind an unreachable state.
+// Run the directory mapper and hook together. Unknown connectivity alone
+// does not establish that the host is unreachable.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -375,8 +375,8 @@ describe("useHostReachability — composed against real hostListItemToDirectoryE
   });
 
   it("flips to reachable when a fuse-recovery dial becomes ready with NO directory change", async () => {
-    // The directory can stay offline until the lease expires, so the hook
-    // must react to session readiness independently.
+    // The directory row can still say offline after the dial succeeds.
+    // React to readiness without waiting for a directory change.
     const recentLastSeen = new Date(Date.now() - 60_000).toISOString();
     const entry = directoryEntry("host-late-ready", "offline", recentLastSeen);
     directoryRef.value = makeDirectory([entry]).directory;

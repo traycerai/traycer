@@ -15,9 +15,9 @@
  *
  * ## Why the existing suites miss it
  *
- * A single held lease misses overlapping mounts. Each mount leases the
- * body twice, once for the fragment and once for awareness. Leave the room
- * unseeded to exercise the interval before bytes arrive.
+ * Model a mount that takes two leases for the fragment and awareness.
+ * Overlap mounts and leave the room unseeded to exercise the interval
+ * before bytes arrive.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";

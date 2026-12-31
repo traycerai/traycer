@@ -18,10 +18,10 @@ interface WatchHostStoreState {
    * keeping the unset case distinct is what lets a single-host user never see a
    * stale id after their only host is re-registered.
    *
-   * Keep one pick across launches so switching views cannot silently change
-   * machines. These views only watch. A stale Settings pick could direct a
-   * destructive action to the wrong machine. Show a missing or unreachable
-   * pick with a way back to the active host instead of switching silently.
+   * Persist one pick so Usage and Resources show the same machine across
+   * launches. Keep Settings separate so a stale pick cannot direct an
+   * administrative action. Show missing or unreachable picks with a way
+   * back to the active host.
    */
   readonly scopedHostId: string | null;
   readonly scopedHostName: string | null;

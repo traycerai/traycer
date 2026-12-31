@@ -48,8 +48,8 @@ const activeHostIdStub: { value: string | null } = vi.hoisted(() => ({
   value: "stub-host",
 }));
 /**
- * Activation resolves the host by ID at render time. Each fixture using
- * this stub has one host, so the client can return itself as requester.
+ * Activation resolves the app-wide client by ID during render. This
+ * stub returns one requester regardless of the host ID.
  */
 interface StubActivationHostClient {
   readonly getActiveHostId: () => string | null;
@@ -1275,9 +1275,9 @@ describe("useNotificationActivation origin-host guard (P0-1)", () => {
     expect(onResult).toHaveBeenCalledWith("success");
   });
 
-  // Activation leaves app-wide selection intact. The caller decides whether
-  // to navigate. For an origin-required prompt, evidence of routing elsewhere
-  // must block acknowledgement so the prompt stays unread.
+  // Activation leaves app-wide selection intact. Route before deciding
+  // whether to acknowledge. If a prompt requires its origin and routing
+  // falls back to a known different host, keep the prompt unread.
 
   it("opens a cloud approval on its origin host while another host is effective, and acknowledges it", () => {
     // Host A is effective, the approval was raised on host B, and no B-bound

@@ -333,8 +333,9 @@ export function readLiveSettingsOwnHostId(
 }
 
 /**
- * Keep the default computer across restart gaps in live, directory or
- * registry rows. Removal or sign-out ends that association.
+ * Keep the viewer's own computer as the unpicked Environment default
+ * across gaps in live, directory or registry rows during restart.
+ * Removal or sign-out ends that association.
  */
 export function useSettingsEnvironmentDefaultHost(
   list: SettingsEnvironmentHostList,

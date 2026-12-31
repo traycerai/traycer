@@ -115,7 +115,7 @@ export interface OpenNewChatInActiveTileArgs {
    *  degrades to the settings-only retry, where no fork seed exists for the
    *  host to gap-fill from. */
   readonly title: string;
-  /** Null selects the host defaults. */
+  /** Null lets the host choose settings, including inheritance on a fork. */
   readonly settings: ChatRunSettings | null;
   /** Null creates a chat without a fork. */
   readonly forkSource: CreateChatMutationInput["forkSource"] | null;
@@ -215,7 +215,7 @@ function openCreatedChatWhenProjectedInternal(
   navigateNestedFocus: NavigateNestedFocus,
   mobileTarget: MobileTileOpenTarget | null,
 ): CancelFn {
-  // Wait only while the chat is missing. A vanished target ends the attempt.
+  // Wait only while the chat is missing. An attempted open ends the wait.
   if (
     openProjectedChat(intent, navigateNestedFocus, mobileTarget) !==
     "not_projected"
@@ -370,7 +370,7 @@ function openProjectedChat(
     navigateNestedFocus,
     { ...MANUAL_TILE_OPEN, provenance: intent.provenance, mobileTarget },
   );
-  // A vanished pane ends the attempt without fallback or chat_opened.
+  // If the opener returns null, stop here without retrying.
   if (opened === null) return "target_unavailable";
   return "opened";
 }

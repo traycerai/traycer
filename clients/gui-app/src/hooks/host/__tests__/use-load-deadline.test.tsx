@@ -13,9 +13,9 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-// The epic's single loading deadline tracks the elapsed episode. Disarming
-// and waiting for the same key starts a new episode. Resetting a boolean in
-// an effect would flash the old timeout for one commit.
+// Track the elapsed key per hook. Disarming and waiting for the same
+// key starts a new episode. Resetting a boolean in an effect would
+// flash the old timeout for one commit.
 describe("useLoadDeadline", () => {
   it("answers false before the budget elapses", () => {
     const { result } = renderHook(() => useLoadDeadline("host-1", BUDGET_MS));

@@ -214,7 +214,8 @@ const UNSUPPORTED: ChatLocateRowAnswer = {
 };
 const FAILED: ChatLocateRowAnswer = { status: "missing", cause: "failed" };
 
-// An in-flight answer can outlive a rebase. Wait for the new epoch's read.
+// A found ordinal can outlive a rebase. Wait for the new epoch's read before
+// using it.
 function locatedInEveryRow(
   data: ChatLocateRowResponse,
   epoch: number,

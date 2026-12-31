@@ -311,9 +311,9 @@ export function createEpicControlReplica(
    * The session's transport leg: the WORST of the required legs below, never
    * the last one to report.
    *
-   * The sockets reconnect independently. A status snapshot can restore
-   * freshness while records are still down, so reporting open too early would
-   * admit body writes. On `@1` one socket reports both legs.
+   * Status and records reconnect independently. A status snapshot can
+   * restore freshness while records are down, so reporting open too early
+   * would admit body writes.
    */
   let transportStatus: StreamConnectionStatus = "connecting";
   /**
@@ -1156,9 +1156,9 @@ export function createEpicControlReplica(
     },
 
     noteTransportDetached(): void {
-      // Publish closed for `isClean()` and the sync pill. Keep the retained
-      // handle frozen. Changing internal `transportStatus` to closed would
-      // make `applyLocalUpdate` queue post-detach edits that cannot drain.
+      // Publish closed for the detached transport without changing internal
+      // transport state. The runtime fences writes separately so it can keep
+      // the replica and its unsynced work.
       publish({
         hostTransportStatus: "closed",
         controlTransportStatus: "closed",
