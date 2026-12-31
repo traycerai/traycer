@@ -554,6 +554,254 @@ describe("ordered directory delivery", () => {
     });
   });
 
+  it.each(["failure first", "excluded first"])(
+    "keeps observations excluded after a failed reservation, %s",
+    async (order) => {
+      const { authority, info } = reader();
+      const population = { ...authority, coverage: "coherent" as const };
+      const read = () =>
+        fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+          authority: population,
+          current: () => true,
+          caller: {},
+          info,
+        });
+      const early = Promise.withResolvers<Response>();
+      const check = Promise.withResolvers<Response>();
+      const overlapping = Promise.withResolvers<Response>();
+      const y = { ...row("11"), hostId: "other" };
+      const given = {
+        ...row("7"),
+        owner: { kind: "team", id: "team", name: "Team" } as const,
+      };
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn<typeof fetch>()
+          .mockResolvedValueOnce(reply(row("7")))
+          .mockReturnValueOnce(early.promise)
+          .mockResolvedValueOnce(reply(y))
+          .mockReturnValueOnce(check.promise)
+          .mockReturnValueOnce(overlapping.promise)
+          .mockResolvedValueOnce(reply(given, y)),
+      );
+      const original = decision(await read(), "host-1");
+      if (original.kind !== "present") throw new Error("expected admission");
+      const old = read();
+      await read();
+      const reserved = read();
+      const excluded = read();
+      if (order === "failure first") {
+        check.reject(new TypeError("offline"));
+        expect((await reserved).kind).toBe("failed");
+      }
+      overlapping.resolve(reply(given, y));
+      const other = await excluded;
+      expect(decision(other, "host-1")).toMatchObject({
+        kind: "withheld",
+        reason: "excluded",
+      });
+      expect(decision(other, "other")).toMatchObject({
+        kind: "present",
+        row: { registrationRevision: "11" },
+      });
+      if (order === "excluded first") {
+        check.reject(new TypeError("offline"));
+        expect((await reserved).kind).toBe("failed");
+      }
+      expect(original.access()).toBe(true);
+      expect(original.status()).toBe("stale");
+      const confirmed = decision(await read(), "host-1");
+      early.resolve(reply(row("19")));
+      expect(decision(await old, "host-1")).toMatchObject({
+        kind: "withheld",
+        reason: "excluded",
+      });
+      expect(original.access()).toBe(false);
+      expect(confirmed).toMatchObject({
+        kind: "present",
+        row: { owner: given.owner },
+      });
+      expect(decision(other, "host-1")).toMatchObject({
+        kind: "withheld",
+        reason: "excluded",
+      });
+      expect(
+        memoryRegistrations.get(registry, "host-1")?.accepted
+          .registrationRevision,
+      ).toBe("7");
+    },
+  );
+
+  it("keeps an admitted owner when a delayed competing owner is below the floor", async () => {
+    const { authority, info } = reader();
+    const input = { authority, info, current: () => true };
+    const old = Promise.withResolvers<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<typeof fetch>()
+        .mockReturnValueOnce(old.promise)
+        .mockResolvedValueOnce(reply(row("15"))),
+    );
+    const earlier = fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+      ...input,
+      caller: {},
+    });
+    const now = decision(
+      await fetchRegisteredHostsViaHttp(AUTHN, "jwt", input),
+      "host-1",
+    );
+    old.resolve(
+      reply({ ...row("7"), owner: { kind: "team", id: "t", name: "Team" } }),
+    );
+    expect(decision(await earlier, "host-1")).toMatchObject({
+      kind: "withheld",
+      reason: "stale",
+    });
+    if (now.kind !== "present") throw new Error("expected admission");
+    expect(now.status()).toBe("current");
+  });
+
+  it("settles the current save before deciding whether a late hint needs a check", async () => {
+    const { list } = reader();
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const earlier = Promise.withResolvers<Response>();
+    const send = vi
+      .fn<typeof fetch>()
+      .mockReturnValueOnce(earlier.promise)
+      .mockResolvedValueOnce(reply(row("15")));
+    vi.stubGlobal("fetch", send);
+    const settle = memoryRegistrations.settle.bind(memoryRegistrations);
+    const writer = vi
+      .spyOn(memoryRegistrations, "settle")
+      .mockImplementationOnce(async (...args) => {
+        waiting.resolve();
+        await release.promise;
+        return settle(...args);
+      });
+    try {
+      const old = list();
+      const current = list();
+      await waiting.promise;
+      earlier.resolve(reply(row("15")));
+      expect(await old).toEqual({ kind: "discarded" });
+      release.resolve();
+      expect(decision(await current, "host-1").kind).toBe("present");
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      release.resolve();
+      writer.mockRestore();
+    }
+  });
+
+  it("discards a stored hint when its per-host authority was lost before dispatch", async () => {
+    const { authority, info } = reader();
+    const live = { current: () => true, bearer: () => "jwt", changed: vi.fn() };
+    const earlier = Promise.withResolvers<Response>();
+    const current = Promise.withResolvers<Response>();
+    const send = vi
+      .fn<typeof fetch>()
+      .mockReturnValueOnce(earlier.promise)
+      .mockReturnValueOnce(current.promise);
+    vi.stubGlobal("fetch", send);
+    let first = true;
+    let valid = true;
+    const source = {
+      ...authority,
+      captureAccess() {
+        const wasFirst = first;
+        first = false;
+        return () => !wasFirst || valid;
+      },
+    };
+    const list = () =>
+      fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+        authority: source,
+        info,
+        current: () => true,
+        live,
+      });
+    const old = list();
+    const latest = list();
+    earlier.resolve(reply(row("19")));
+    await old;
+    valid = false;
+    current.resolve(reply(row("11")));
+    expect(decision(await latest, "host-1").kind).toBe("present");
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not let a disposed action publish a corrective result", async () => {
+    const { authority, info } = reader();
+    let interested = true;
+    const held = Promise.withResolvers<Response>();
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(reply(row("7")))
+      .mockReturnValueOnce(held.promise);
+    vi.stubGlobal("fetch", send);
+    const list = () =>
+      fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+        authority,
+        info,
+        current: () => interested,
+      });
+    await list();
+    const old = list();
+    interested = false;
+    held.resolve(reply(row("19")));
+    expect(await old).toEqual({ kind: "discarded" });
+    expect(
+      memoryRegistrations.get(registry, "host-1")?.accepted
+        .registrationRevision,
+    ).toBe("7");
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it("withholds a stale settlement beside the same writer's independent success", async () => {
+    const { authority, info } = reader();
+    const first = Promise.withResolvers<void>();
+    const blocked = Promise.withResolvers<void>();
+    const settle = memoryRegistrations.settle.bind(memoryRegistrations);
+    const writer = vi
+      .spyOn(memoryRegistrations, "settle")
+      .mockImplementationOnce(async (...args) => {
+        first.resolve();
+        await blocked.promise;
+        return settle(...args);
+      });
+    const y = { ...row("11"), hostId: "other" };
+    const responses = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(reply(row("11"), y))
+      .mockResolvedValueOnce(reply(row("15")));
+    vi.stubGlobal("fetch", responses);
+    try {
+      const delayed = fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+        authority,
+        current: () => true,
+        info,
+      });
+      await first.promise;
+      await reader().list();
+      blocked.resolve();
+      const result = await delayed;
+      expect(decision(result, "host-1")).toMatchObject({
+        kind: "withheld",
+        reason: "stale",
+      });
+      expect(decision(result, "other")).toMatchObject({
+        kind: "present",
+        row: y,
+      });
+    } finally {
+      blocked.resolve();
+      writer.mockRestore();
+    }
+  });
+
   it("distinguishes regression from unknown combined coverage", async () => {
     const { list } = reader();
     vi.stubGlobal(
