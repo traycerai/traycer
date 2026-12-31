@@ -1,4 +1,6 @@
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { localHostCredential } from "@/lib/host/test-support/local-host-credential";
 /**
@@ -279,13 +281,15 @@ function WhenSessionOpen(props: { readonly children: ReactNode }): ReactNode {
 
 function mountCanvas(): void {
   render(
-    <rig.Wrapper>
-      <WhenSessionOpen>
-        <TabHostContext.Provider value="host-tile">
-          <ObjectArtifactTile node={CANVAS} epicId={EPIC_ID} />
-        </TabHostContext.Provider>
-      </WhenSessionOpen>
-    </rig.Wrapper>,
+    <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
+      <rig.Wrapper>
+        <WhenSessionOpen>
+          <TabHostContext.Provider value="host-tile">
+            <ObjectArtifactTile node={CANVAS} epicId={EPIC_ID} />
+          </TabHostContext.Provider>
+        </WhenSessionOpen>
+      </rig.Wrapper>
+    </RunnerHostProvider>,
   );
 }
 
