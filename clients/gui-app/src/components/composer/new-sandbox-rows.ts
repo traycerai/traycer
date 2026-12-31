@@ -50,6 +50,7 @@ import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   nextCreateAccount,
+  stagedCreateNeedsFreshKey,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
 
@@ -134,14 +135,14 @@ function newRowShape(
       );
 }
 
-/** The create a stage's New row sends again, on the terms it was first sent. */
+/** What a press on a stage's New row keeps: its shape, and who pays for it. */
 interface KeptNewCreate {
   readonly configuration: StageConfiguration;
   readonly shape: StageShape;
   readonly account: AccountContext;
 }
 
-/** `null` when the row's next create is a new one, on the terms of today. */
+/** `null` when the row's next create takes the terms of today. */
 export function keptNewCreate(
   stage: StagedSandbox | null,
 ): KeptNewCreate | null {
@@ -149,7 +150,14 @@ export function keptNewCreate(
   const account = nextCreateAccount(stage);
   if (account === null) return null;
   const { configuration, shape } = stage.target;
-  return { configuration, shape, account: stage.createdAccount ?? account };
+  return {
+    configuration,
+    shape,
+    // An answered create says who pays; one that takes a new key is not it.
+    account: stagedCreateNeedsFreshKey(stage)
+      ? account
+      : (stage.createdAccount ?? account),
+  };
 }
 
 export function newRowFacts(

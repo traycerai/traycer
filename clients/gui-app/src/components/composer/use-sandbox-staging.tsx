@@ -671,6 +671,7 @@ export function useSandboxStaging(input: {
   const sheetFacts = newRowOf(rows, sheetKey);
   const stagedNewTarget =
     sheetFacts === null ? null : stagedNewTargetOf(stage, sheetKey);
+  const keptAccount = kept === null ? null : kept.account;
   const sheet =
     sheetFacts === null ? null : (
       <SandboxShapeSheet
@@ -690,6 +691,7 @@ export function useSandboxStaging(input: {
             : stagedNewTarget.shape
         }
         initialName={stagedNewTarget === null ? "" : stagedNewTarget.name}
+        initialAccount={stagedNewTarget === null ? null : keptAccount}
         context={{
           audience: audienceFor(sheetFacts.configuration),
           reachHost: reachFor(
@@ -697,13 +699,14 @@ export function useSandboxStaging(input: {
             configurationPrincipal(sheetFacts.configuration, viewerUserId),
           ),
         }}
-        onUseShape={(shape, name, wake) => {
+        onUseShape={(shape, name, wake, account) => {
           placeNew({
             kind: "new",
             configuration: sheetFacts.configuration,
             shape,
             name,
             wakeString: wake,
+            ...(account === null ? {} : { account }),
           });
           const key = stageConfigurationKey(sheetFacts.configuration);
           const memory = useSandboxShapeMemoryStore.getState();

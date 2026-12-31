@@ -11,6 +11,8 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import {
   creditsOfAccount,
+  payerChoiceValue,
+  payerOfChoice,
   sandboxPayerAccount,
 } from "@/lib/sandboxes/sandbox-payer";
 import { sandboxPayerChangeable } from "@/lib/sandboxes/sandbox-row-lines";
@@ -19,9 +21,6 @@ import {
   changedPayerLine,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useAuthStore } from "@/stores/auth/auth-store";
-
-/** The radio's value for the person's own account; a team's is its id. */
-const OWN_ACCOUNT = "own";
 
 /**
  * Changes which account pays for one of the person's own sandboxes from now
@@ -76,7 +75,7 @@ function ChangePayerForm(props: {
   const chosen =
     picked ?? (currentCredits === null ? { type: "PERSONAL" } : current);
   const chosenCredits = creditsOfAccount(chosen, teams);
-  const changed = radioValueOf(chosen) !== radioValueOf(current);
+  const changed = payerChoiceValue(chosen) !== payerChoiceValue(current);
   const asleep = sandboxPayerChangeable(sandbox.state);
   return (
     <PatchForm
@@ -88,17 +87,14 @@ function ChangePayerForm(props: {
     >
       <RadioGroup
         aria-label="Who pays"
-        value={radioValueOf(chosen)}
-        onValueChange={(value) =>
-          setPicked(
-            value === OWN_ACCOUNT
-              ? { type: "PERSONAL" }
-              : { type: "TEAM", teamId: value },
-          )
-        }
+        value={payerChoiceValue(chosen)}
+        onValueChange={(value) => setPicked(payerOfChoice(value))}
         disabled={props.pending}
       >
-        <PayerChoice value={OWN_ACCOUNT} label="Your own account" />
+        <PayerChoice
+          value={payerChoiceValue({ type: "PERSONAL" })}
+          label="Your own account"
+        />
         {teams.map((team) => (
           <PayerChoice
             key={team.teamId}
@@ -138,8 +134,4 @@ function PayerChoice(props: {
       <span className="min-w-0 wrap-anywhere">{props.label}</span>
     </label>
   );
-}
-
-function radioValueOf(account: AccountContext): string {
-  return account.type === "PERSONAL" ? OWN_ACCOUNT : account.teamId;
 }

@@ -69,6 +69,11 @@ export type StagedSandboxTarget =
       readonly name: string;
       /** The class's wake string, or `null` for a class this build does not know. */
       readonly wakeString: string | null;
+      /**
+       * Who the person chose to pay for this sandbox of their own. Absent
+       * while they left it to the account Settings shows.
+       */
+      readonly account?: AccountContext;
     }
   | {
       readonly kind: "existing";
@@ -304,9 +309,21 @@ export function stagedCreateAccount(
     : (stage.createAccount ?? { type: "PERSONAL" });
 }
 
-/** The account its next create names; `null` when that takes a fresh key. */
+/** Who the person chose to pay for the new sandbox; `null` for no choice. */
+export function chosenCreateAccount(
+  target: StagedSandboxTarget,
+): AccountContext | null {
+  return target.kind === "new" ? (target.account ?? null) : null;
+}
+
+/**
+ * The account its next create names: the one its key went out with, else the
+ * person's choice for this sandbox. `null` leaves it to the default.
+ */
 export function nextCreateAccount(stage: StagedSandbox): AccountContext | null {
-  return stagedCreateNeedsFreshKey(stage) ? null : stagedCreateAccount(stage);
+  return stagedCreateNeedsFreshKey(stage)
+    ? chosenCreateAccount(stage.target)
+    : stagedCreateAccount(stage);
 }
 
 /** Who a press on the stage is shown will pay; read as the press is made. */
@@ -499,6 +516,7 @@ function launchKeptByRename(
     previous.configuration === target.configuration &&
     previous.shape === target.shape &&
     previous.wakeString === target.wakeString &&
+    previous.account === target.account &&
     previous.name !== target.name &&
     (trimmed === ""
       ? /^sandbox-[a-z0-9]{4}$/.test(target.name)
@@ -704,7 +722,9 @@ function newCreateAccount(
   pressed: AccountContext | undefined,
 ): Pick<StagedCreateOrigin, "createAccount"> {
   return target.kind === "new" && target.configuration.kind === "personal"
-    ? { createAccount: pressed ?? readSandboxCreateAccount() }
+    ? {
+        createAccount: pressed ?? target.account ?? readSandboxCreateAccount(),
+      }
     : {};
 }
 

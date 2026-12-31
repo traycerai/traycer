@@ -234,6 +234,9 @@ export function stagedTargetToJson(
         shape: { ...target.shape },
         name: target.name,
         wakeString: target.wakeString,
+        ...(target.account === undefined
+          ? {}
+          : { account: { ...target.account } }),
       };
 }
 

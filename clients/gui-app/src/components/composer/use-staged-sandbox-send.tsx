@@ -110,6 +110,7 @@ import {
   handoffOwnerLive,
   holdHandoffOwner,
   isTerminalRequestRetiring,
+  chosenCreateAccount,
   nextCreateAccount,
   wakeHandoffOwner,
   markStagedSandboxInUse,
@@ -777,7 +778,9 @@ function stageCredits(
     ? configuration
     : accountCredits(
         configuration,
-        stage.createdAccount ?? stagedCreateAccount(stage),
+        stage.createdAccount ??
+          stagedCreateAccount(stage) ??
+          chosenCreateAccount(stage.target),
       );
 }
 

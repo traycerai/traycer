@@ -77,12 +77,15 @@ export function parseStagedTarget(value: unknown): StagedSandboxTarget | null {
   if (value.kind !== "new") return null;
   const shape = parseShape(value.shape);
   if (shape === null) return null;
+  const account = accountContextSchema.optional().safeParse(value.account);
+  if (!account.success) return null;
   return {
     kind: "new",
     configuration,
     shape,
     name: value.name,
     wakeString: typeof value.wakeString === "string" ? value.wakeString : null,
+    ...(account.data === undefined ? {} : { account: account.data }),
   };
 }
 

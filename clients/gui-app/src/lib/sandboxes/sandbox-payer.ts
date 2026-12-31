@@ -58,3 +58,18 @@ export function creditsOfAccount(
         paysForOwn: true,
       };
 }
+
+/** A choice's value for the person's own account; a team's is its id. */
+const OWN_ACCOUNT = "own";
+
+/** An account as the value of a control that chooses who pays. */
+export function payerChoiceValue(account: AccountContext): string {
+  return account.type === "PERSONAL" ? OWN_ACCOUNT : account.teamId;
+}
+
+/** {@link payerChoiceValue} read back. */
+export function payerOfChoice(value: string): AccountContext {
+  return value === OWN_ACCOUNT
+    ? { type: "PERSONAL" }
+    : { type: "TEAM", teamId: value };
+}
