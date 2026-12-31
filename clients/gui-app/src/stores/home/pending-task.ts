@@ -552,6 +552,10 @@ export class PendingTask {
     )
       return null;
 
+    // A late launch change can leave the edit under the old ids until
+    // the lookup answers. Its Stop must never join the original on error.
+    if (issued.ids === reservation.ids)
+      this.reservation = { ...reservation, launch };
     return issued.check().then((outcome) => {
       if (this.attempt !== attempt || this.issued !== issued) return false;
       if (outcome === "unknown") {
@@ -671,6 +675,24 @@ export class PendingTask {
     this.view.setState({ deliveryError: message });
   }
 
+  // Attachment preparation precedes reconciliation. Only an exact repeat can
+  // pass its press to the unanswered create under these provisional ids.
+  private keepIssuedStop(attempt: DraftSubmissionAttempt): void {
+    const { issued, reservation } = this;
+    if (
+      this.retryStop &&
+      issued &&
+      reservation?.ids === issued.ids &&
+      sameSentTask(
+        issued,
+        reservation.hostId,
+        attempt.content,
+        reservation.launch,
+      )
+    )
+      this.settleRetryStop(issued.ids);
+  }
+
   /**
    * The create certainly made nothing: the host refused it, or a lookup
    * found no task.
@@ -728,6 +750,7 @@ export class PendingTask {
 
   finish(attempt: DraftSubmissionAttempt): void {
     if (this.attempt !== attempt) return;
+    if (!attempt.abortController.signal.aborted) this.keepIssuedStop(attempt);
     this.attempt = null;
     if (this.view.getState() === null) return;
     if (attempt.abortController.signal.aborted && !attempt.createStarted) {

@@ -7189,8 +7189,11 @@ function buildChatSessionStore(
 
     const openingWires = new Set<string>();
     let acceptedOpening: OpeningStop | null = null;
+    let parkedOpening: OpeningStop | null = null;
+    let returnedOpeningId: string | null = null;
 
     function detachOpening(stop: OpeningStop): void {
+      if (parkedOpening === stop) parkedOpening = null;
       if (get().heldStop?.opening !== stop) return;
       const attempt = stop.attempt;
       rawSet((state) => ({
@@ -7268,19 +7271,30 @@ function buildChatSessionStore(
       );
     }
 
+    function settleInactiveOpening(
+      stop: OpeningStop,
+      state: ChatSessionState,
+    ): void {
+      if (waitingForOpeningTurn(stop, state)) return;
+      if (!stop.interrupted) return endOpening(stop, true);
+      detachOpening(stop);
+      parkedOpening = stop;
+      stop.parked = true;
+      stop.settle(true);
+    }
+
     function flushOpening(stop: OpeningStop, state: ChatSessionState): void {
       if (stop.finished || stop.owner !== get) return endOpening(stop, false);
       const access = openingAccess(state);
       if (access === "closed") return endOpening(stop, false);
       if (access === "wait") return;
       const id = stop.target.messageId;
+      if (stop.interrupted && stop.hasHostWork(state)) stop.interrupted = false;
       if (withdrawnMessageDeliveryId(state.messageDelivery) === id)
         return endOpening(stop, false);
       const active = state.activeTurn;
-      if (active?.userMessageId !== id) {
-        if (!waitingForOpeningTurn(stop, state)) endOpening(stop, true);
-        return;
-      }
+      if (active?.userMessageId !== id)
+        return settleInactiveOpening(stop, state);
       stop.seen = true;
       if (active.status === "stopping") return;
       if (active.status !== "starting" && active.status !== "running")
@@ -7342,8 +7356,33 @@ function buildChatSessionStore(
       }
     }
 
-    function flushHeldStop(): void {
-      const state = get();
+    function acknowledgeReturnedOpening(state: ChatSessionState): boolean {
+      if (
+        returnedOpeningId !== null &&
+        withdrawnMessageDeliveryId(state.messageDelivery) ===
+          returnedOpeningId &&
+        openingAccess(state) === "ready"
+      ) {
+        // The local upload already returned the prompt. A real withdrawal
+        // still needs its receipt so another session cannot return it again.
+        const restoration = state.peekMessageDeliveryRestoration();
+        const id = returnedOpeningId;
+        returnedOpeningId = null;
+        if (parkedOpening?.target.messageId === id) parkedOpening.finish(false);
+        if (restoration) {
+          state.settleMessageDeliveryRestoration(restoration, false);
+          state.messageDeliveryRestored({
+            messageId: id,
+            expectedRevision: restoration.revision,
+          });
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function reconcileOpeningStop(state: ChatSessionState): boolean {
+      if (acknowledgeReturnedOpening(state)) return true;
       if (
         acceptedOpening &&
         state.activeTurn?.userMessageId &&
@@ -7353,6 +7392,24 @@ function buildChatSessionStore(
           rawSet({ lastAcceptedStopId: null });
         acceptedOpening = null;
       }
+      const held = state.heldStop;
+      if (!held && parkedOpening && openingAccess(state) === "ready") {
+        const stop = parkedOpening;
+        const id = stop.target.messageId;
+        if (
+          state.activeTurn?.userMessageId === id ||
+          (!stop.returned && stop.hasHostWork(state))
+        ) {
+          stop.resume(state);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function flushHeldStop(): void {
+      const state = get();
+      if (reconcileOpeningStop(state)) return;
       const held = state.heldStop;
       if (held?.opening) return flushOpening(held.opening, state);
       if (
@@ -19545,6 +19602,8 @@ function buildChatSessionStore(
           frame,
           rejectedPending,
         );
+        const beforeAck = get();
+        const nextHeldStop = heldStopAfterActionAck(beforeAck, frame);
         set((state) => {
           const pending = pendingActionForId(
             state.pendingActions,
@@ -19568,7 +19627,7 @@ function buildChatSessionStore(
             state.fallbackChoiceLease,
             frame,
           );
-          const nextHeldStop = heldStopAfterActionAck(state, frame);
+
           const nextSessionStop = reconcileSessionStopAck(
             state.pendingBackgroundSessionStop,
             frame,
@@ -19741,6 +19800,9 @@ function buildChatSessionStore(
             ),
           };
         });
+        // Release the matching press after the rejection has published its
+        // restoration, never inside the state reduction or on a silent retry.
+        finishReleasedOpening(beforeAck, nextHeldStop);
         // `queue` is one of the six, and this handler removes an optimistic
         // item from it. The direction is the OPPOSITE of the growth cases
         // above, and it is a defect for the same reason: the accountant keeps
@@ -22290,6 +22352,12 @@ function buildChatSessionStore(
         if (stop.owner !== get) stop.detach?.();
         stop.owner = get;
         stop.detach = () => detachOpening(stop);
+        if (stop.returned) returnedOpeningId = stop.target.messageId;
+        if (stop.parked) {
+          parkedOpening = stop;
+          flushHeldStop();
+          return;
+        }
         set({
           heldStop: {
             opening: stop,
@@ -23533,6 +23601,8 @@ function buildChatSessionStore(
                   },
                 },
         });
+        if (state.heldStop?.messageId === messageId)
+          state.heldStop.opening?.finish(false);
         // Arm 2 of the class in {@link forgetRefusedContentBlobAcks}: this door
         // hands hash-carrying content back to the composer, so a resend of it
         // would meet the same ack memo. Defensive rather than the reached path
@@ -23659,7 +23729,7 @@ function buildChatSessionStore(
       },
       dispose: () => {
         if (disposed) return;
-        const opening = get().heldStop?.opening;
+        const opening = get().heldStop?.opening ?? parkedOpening;
         if (opening?.owner === get) {
           opening.owner = null;
           opening.detach = null;
@@ -24711,6 +24781,13 @@ function refusedInterruptsAfterRejection(
     pending.requestId !== undefined
     ? [...refused, pending.requestId]
     : refused;
+}
+
+function finishReleasedOpening(
+  before: ChatSessionState,
+  remaining: ChatSessionState["heldStop"],
+): void {
+  if (!remaining) before.heldStop?.opening?.finish(false);
 }
 
 /** Cancel success or a terminal send refusal discharges only its own Stop. */

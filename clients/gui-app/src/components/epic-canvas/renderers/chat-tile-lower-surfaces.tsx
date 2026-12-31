@@ -473,7 +473,7 @@ export interface ChatLowerTurnState {
   /** Reads the live turn lifecycle, including ID-less activation boundaries. */
   readonly getStopConfirmationTarget: () => ChatStopConfirmationTarget;
   readonly stopDisabled: boolean;
-  /** None while nothing here can stop the turn: Stop is drawn, and inert. */
+  /** The toolbar offers Stop only while a handler is available. */
   readonly onStopTurn: (() => string | null) | null;
 }
 
@@ -826,10 +826,12 @@ const ChatLowerInteractionSurfacesBody = memo(
           turnGetSteerWithOtherSettingsEndsTurn,
         getActiveTurnForSteer: turnGetActiveTurnForSteer,
         getStopConfirmationTarget: turnGetStopConfirmationTarget,
+        openingStop: early ?? null,
         stopDisabled: turnStopDisabled,
         onStopTurn: turnOnStopTurn === null ? null : requestStopTurn,
       }),
       [
+        early,
         turnActiveTurnStatus,
         turnSteerCapable,
         turnSteerProtocolSupported,
@@ -3275,6 +3277,7 @@ function LiveChatComposer(props: {
       queueEditChangesWorkspace={model.queue.editChangesWorkspace}
       queueEditFoldersBlocked={model.queue.editFoldersBlocked}
       hasPendingApprovals={props.hasPendingApprovals}
+      stopsOpening={!draftOnly && !!model.turn.openingStop}
       stopDisabled={draftOnly || model.turn.stopDisabled}
       onStopTurn={draftOnly ? null : model.turn.onStopTurn}
       workspaceControls={workspaceControls}

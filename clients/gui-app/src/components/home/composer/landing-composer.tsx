@@ -1,4 +1,7 @@
-import { currentLandingDeadline } from "@/lib/composer/phone-stop-hold";
+import {
+  currentLandingDeadline,
+  phoneLandingPress,
+} from "@/lib/composer/phone-stop-hold";
 import { CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { LandingComposerCallContext } from "@/components/layout/voice/composer-call-context";
 import {
@@ -3805,9 +3808,10 @@ function ComputerLandingComposer(
         task.edit();
         return;
       }
-      void handleSubmit(undefined, undefined);
+      if (isMobile) phoneLandingPress(() => void pressSend());
+      else void pressSend();
     });
-  }, [runtime, handleSubmit, canSubmit, resolvedHostId]);
+  }, [runtime, pressSend, canSubmit, resolvedHostId, isMobile]);
 
   // A layout effect, so the staged handoff's effect (a passive one, declared
   // earlier) reads this render's submit, not the last one's. A send no host

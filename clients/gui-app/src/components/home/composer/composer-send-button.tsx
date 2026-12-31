@@ -20,6 +20,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { OpeningStopPressContext } from "@/components/chat/opening-stop-context";
 import { OpeningBotBoxContext } from "@/components/layout/voice/composer-call-context";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -102,34 +103,35 @@ function ComposerSendButtonImpl(props: ComposerSendButtonProps) {
 
   const cancelWait = use(CancelAccountWaitContext);
   const submit = () => {
-    if (phone && chatId === "landing") return phoneLandingPress(onSubmit);
+    if (phone && chatId === "landing" && activeTurnStatus === null)
+      return phoneLandingPress(onSubmit);
     onSubmit();
     if (phone) holdChatStop(chatId);
   };
   const action = cancelWait
     ? { canSubmit: true, onPress: cancelWait, disabledHint: null }
     : { canSubmit, onPress: submit, disabledHint };
-  const button =
-    activeTurnStatus === null || sendsMidTurn ? (
-      <SendButton
-        waiting={cancelWait !== null}
-        {...action}
-        attachmentPending={attachmentPending}
-        queueing={activeTurnStatus !== null && activeTurnStatus !== "stopping"}
-        touchSlop={touchSlop}
-      />
-    ) : (
-      <StopButton
-        activeTurnStatus={activeTurnStatus}
-        disabled={
-          (phone && stopHeldNow) ||
-          stopDisabled ||
-          activeTurnStatus === "stopping"
-        }
-        onPress={onStopTurn}
-        touchSlop={touchSlop}
-      />
-    );
+  const sending = activeTurnStatus === null || sendsMidTurn;
+  const button = sending ? (
+    <SendButton
+      waiting={cancelWait !== null}
+      {...action}
+      attachmentPending={attachmentPending}
+      queueing={activeTurnStatus !== null && activeTurnStatus !== "stopping"}
+      touchSlop={touchSlop}
+    />
+  ) : (
+    <StopButton
+      activeTurnStatus={activeTurnStatus}
+      disabled={
+        (phone && stopHeldNow) ||
+        stopDisabled ||
+        activeTurnStatus === "stopping"
+      }
+      onPress={onStopTurn}
+      touchSlop={touchSlop}
+    />
+  );
   // A new bot's first Send already leaves the space Stop will need. Its
   // actual hit area only grows once the turn starts.
   const opening = use(OpeningBotBoxContext);
@@ -150,38 +152,51 @@ function usePressGuard(
   onPress: () => void,
 ): {
   readonly onPointerDown: () => void;
+  readonly onPointerCancel: () => void;
   readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
   readonly onKeyUp: (event: KeyboardEvent<HTMLButtonElement>) => void;
   readonly onBlur: () => void;
   readonly onClick: (event: MouseEvent<HTMLButtonElement>) => void;
 } {
+  const opening = use(OpeningStopPressContext);
+  const pressedOpening = useRef<(() => void) | null>(null);
   const pressedHere = useRef(false);
   const spaceDown = useRef(false);
-  useLayoutEffect(() => {
+  const spaceOpening = useRef<(() => void) | null>(null);
+  const clear = () => {
     pressedHere.current = false;
+    pressedOpening.current = null;
+    spaceOpening.current = null;
     spaceDown.current = false;
-  }, [action, enabled]);
+  };
+  useLayoutEffect(clear, [action, enabled]);
   return {
+    onPointerCancel: clear,
     onPointerDown: () => {
+      clear();
+      pressedOpening.current = action === "stop" ? opening : null;
       pressedHere.current = enabled;
     },
     onKeyDown: (event) => {
       if (event.key === "Enter" && event.repeat) event.preventDefault();
-      if (event.key === " " && !event.repeat) spaceDown.current = enabled;
+      if (event.key === " " && !event.repeat) {
+        spaceDown.current = enabled;
+        spaceOpening.current = action === "stop" ? opening : null;
+      }
     },
     onKeyUp: (event) => {
       if (event.key !== " ") return;
       if (!spaceDown.current) event.preventDefault();
       spaceDown.current = false;
     },
-    onBlur: () => {
-      spaceDown.current = false;
-    },
+    onBlur: clear,
     onClick: (event) => {
       const pressed = pressedHere.current;
-      pressedHere.current = false;
+      const captured =
+        event.detail === 0 ? spaceOpening.current : pressedOpening.current;
+      clear();
       if (event.detail !== 0 && !pressed) return;
-      onPress();
+      (captured ?? onPress)();
     },
   };
 }
@@ -373,7 +388,6 @@ function SendButton(props: SendButtonProps) {
 interface StopButtonProps {
   activeTurnStatus: ChatActiveTurn["status"];
   disabled: boolean;
-  /** None while nothing here can stop the turn: drawn as it is, and inert. */
   onPress: (() => void) | null;
   /** Widen the hit area to 44px - only where the row leaves room for it. */
   touchSlop: boolean;
@@ -382,9 +396,8 @@ interface StopButtonProps {
 function StopButton(props: StopButtonProps) {
   const { activeTurnStatus, disabled, onPress, touchSlop } = props;
   const label = activeTurnStatus === "stopping" ? "Stopping" : "Stop";
-  const press = usePressGuard("stop", !disabled && onPress !== null, () => {
-    onPress?.();
-  });
+  const press = usePressGuard("stop", !disabled, () => onPress?.());
+  if (!onPress && activeTurnStatus !== "stopping") return null;
   return (
     <TooltipWrapper
       label="Stop assistant turn"
@@ -392,18 +405,14 @@ function StopButton(props: StopButtonProps) {
       sideOffset={undefined}
       align={undefined}
     >
-      <span
-        data-layout-passive
-        className="inline-flex"
-        inert={onPress === null}
-      >
+      <span data-layout-passive className="inline-flex">
         <Button
           type="button"
           size="icon"
           {...press}
           disabled={disabled}
           aria-label={label}
-          data-stop-turn={onPress === null ? undefined : ""}
+          data-stop-turn=""
           data-testid="chat-stop-button"
           className={cn(
             BUTTON_CLASS_NAME,

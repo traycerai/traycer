@@ -10,7 +10,13 @@ import {
 } from "@/lib/persist/keys";
 import { writePersistedDeliveryRestoreAck } from "@/lib/chats/delivery-restore-ack-persistence";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  waitFor,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { useLayoutEffect } from "react";
 import { useStore } from "zustand";
@@ -31,11 +37,18 @@ import type {
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { OpeningIntentStreams } from "@/providers/opening-intent-streams";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
+import {
+  createLegacyChatSessionHarness,
+  emitLegacySnapshot,
+  emitOpeningTurn,
+} from "@/stores/chats/__tests__/chat-session-test-support";
 import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import {
   buildAttachmentsFromJSONContent,
@@ -2749,10 +2762,10 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     handle: ChatSessionStoreHandle,
     nodeId: string,
     supplyFiles: ChatFilesSupply,
-  ): void {
+  ) {
     const getDraftBlobBridgeSupported = (): boolean => false;
     const draftTarget = plainRestoreTarget(handle.epicId, nodeId);
-    renderHook(() => {
+    return renderHook(() => {
       const paused = useInitialChatHandoffDriver({
         handle,
         nodeId,
@@ -2830,8 +2843,28 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
     },
   );
 
-  it("suppresses a fallback across an upload when Stop meets a writable idle chat", async () => {
+  const firstMessage = {
+    ...ADDRESS,
+    hostId: HOST_ID,
+    snapshotHostId: HOST_ID,
+    userId: USER_ID,
+    messageId: "msg-1",
+    clientActionId: "cai-1",
+  };
+
+  function openChat() {
+    const chat = createLegacyChatSessionHarness(firstMessage);
+    handles.push(chat.handle);
+    emitLegacySnapshot(chat.callbacks(), firstMessage, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    });
+    return chat;
+  }
+
+  async function interruptUpload(withQueue: boolean) {
     const file = await deviceFile("opening.csv");
+    const content = textWithFile("first message", file);
     const computer = fileComputer({
       hostId: HOST_ID,
       files: [file],
@@ -2843,33 +2876,216 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
       uploading.resolve();
       return upload.promise;
     });
-    registerWaitingHandoff(textWithFile("first message", file), true);
-    const handle = actableHandle();
-    mountSending(handle, CHAT_ID, computer.supply);
+    const supplied = Promise.withResolvers<void>();
+    const supply: ChatFilesSupply = (prompt, press) =>
+      computer.supply(prompt, press).finally(supplied.resolve);
+    registerWaitingHandoff(content, true);
+    if (withQueue) {
+      attachTwoFollowUps();
+      const store = useInitialChatHandoffStore.getState();
+      const row = selectInitialChatHandoff(store, SCOPE);
+      if (!row) throw new Error("Missing opening");
+      store.markFollowUpsSettled(row, ["queued-action-1"]);
+      useComposerDraftStore
+        .getState()
+        .replaceDraft(ADDRESS, textDoc("new typing"), null);
+    }
+    const chat = openChat();
+    const mount = () => mountSending(chat.handle, CHAT_ID, supply);
+    const view = mount();
     await uploading.promise;
     act(() => {
-      const stop = stopOpening({
-        hostId: HOST_ID,
-        userId: USER_ID,
-        epicId: EPIC_ID,
-        chatId: CHAT_ID,
-        messageId: "msg-1",
-        clientActionId: "cai-1",
-      });
-      handle.store.setState({
-        transcriptBaselineEpoch: handle.store.getState().connectionEpoch,
-      });
-      handle.store.getState().adoptOpeningStop?.(stop);
+      chat.handle.store
+        .getState()
+        .adoptOpeningStop?.(stopOpening(firstMessage));
     });
-    await act(async () => {
-      upload.resolve({ ok: true });
-      await upload.promise;
+    const finish = async (success: boolean) => {
+      await act(async () => {
+        if (success) upload.resolve({ ok: true });
+        else upload.reject(new Error("Upload refused"));
+        await supplied.promise;
+      });
+      expect(chat.handle.store.getState().pendingUserMessages).toHaveLength(0);
+      expect(chat.handle.store.getState().failedSendRestoration).toBeNull();
+    };
+    return { chat, content, finish, view, mount, file };
+  }
+
+  it.each(["late success", "late refusal", "late turn"] as const)(
+    "returns the unsent opening with files once on Stop during upload (%s)",
+    async (scenario) => {
+      const { chat, content, finish, mount, view } =
+        await interruptUpload(false);
+      const draft = () =>
+        useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content;
+      expect(draft()).toEqual(content);
+      expect(chat.handle.store.getState().heldStop).toBeNull();
+      await finish(scenario !== "late refusal");
+      view.unmount();
+      expect(chat.sent).toEqual([]);
+      if (scenario === "late turn") {
+        chat.handle.dispose();
+        useAuthStore.setState({
+          profile: {
+            userId: USER_ID,
+            userName: "Owner",
+            email: "owner@example.com",
+          },
+        });
+        const sessions = getChatSessionRegistry();
+        const watch = render(<OpeningIntentStreams navigate={vi.fn()} />);
+        const replacement = openChat();
+        onTestFinished(() => sessions.forceRelease(EPIC_ID, CHAT_ID, HOST_ID));
+        act(() => {
+          sessions.acquire(
+            { ...firstMessage, scopeKey: "replacement" },
+            () => ({ ...replacement.handle, servingHostId: HOST_ID }),
+          );
+        });
+        mountSending(replacement.handle, CHAT_ID, supplyWithNoComputer);
+        const withdrawal = {
+          ...ADDRESS,
+          kind: "messageDeliveryChanged" as const,
+          hasBinaryPayload: false as const,
+          delivery: openingDelivery(2, {
+            phase: "withdrawn",
+            code: "MESSAGE_START_INTERRUPTED",
+            reason: "Stopped",
+            missingHashes: [],
+            restore: { content },
+            restoreClaimed: false,
+          }),
+        };
+        act(() => {
+          emitOpeningTurn(
+            replacement.callbacks(),
+            firstMessage,
+            "msg-1",
+            "late",
+          );
+          expect(replacement.sent).toMatchObject([
+            { kind: "stop", turnId: "late" },
+          ]);
+          replacement.callbacks().onMessageDeliveryChanged(withdrawal);
+        });
+        await act(() => locks.idle());
+        expect(replacement.sent).toMatchObject([
+          { kind: "stop", turnId: "late" },
+          { kind: "messageDeliveryRestored", messageId: "msg-1" },
+        ]);
+        watch.unmount();
+        sessions.forceRelease(EPIC_ID, CHAT_ID, HOST_ID);
+        const reopened = openChat();
+        act(() => reopened.callbacks().onMessageDeliveryChanged(withdrawal));
+        expect(
+          reopened.handle.store.getState().peekMessageDeliveryRestoration(),
+        ).toBeNull();
+        expect(reopened.sent).toMatchObject([
+          { kind: "messageDeliveryRestored", messageId: "msg-1" },
+        ]);
+      } else mount();
+      expect(draft()).toEqual(content);
+    },
+  );
+
+  it("holds the interrupted upload and unsent suffix through refused draft writes and remount", async () => {
+    desktopRelease.refuseRestore = true;
+    const { chat, finish, mount, view, file } = await interruptUpload(true);
+    await finish(false);
+    expect(chat.sent).toEqual([]);
+    expect(draftText()).toBe("new typing");
+    expect(selectFollowUps()).toHaveLength(2);
+    view.unmount();
+    desktopRelease.refuseRestore = false;
+    mount();
+    expect(draftText()).toMatch(/first message.*second queued.*new typing/s);
+    expect(draftText()).not.toContain("first queued");
+    const restored =
+      useComposerDraftStore.getState().drafts[chatDraftKey(ADDRESS)]?.content;
+    if (!restored) throw new Error("Missing restored draft");
+    expect(messageFiles(restored).map((item) => item.hash)).toEqual([
+      file.hash,
+    ]);
+    expect(
+      selectInitialChatHandoff(useInitialChatHandoffStore.getState(), SCOPE),
+    ).toBeNull();
+    expect(chat.sent).toEqual([]);
+  });
+
+  it("leaves a blocked return to the host if delivery appears before restoration", async () => {
+    desktopRelease.refuseRestore = true;
+    const { chat, view, mount, finish } = await interruptUpload(false);
+    view.unmount();
+    chat.handle.store.setState({
+      messageDelivery: openingDelivery(1, STARTED),
     });
-    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
-    expect(handle.store.getState().heldStop).toBeNull();
-    expect(handle.store.getState().pendingActions).toEqual({});
-    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+    desktopRelease.refuseRestore = false;
+    mount();
+    await finish(true);
     expect(draftText()).toBe("");
+    expect(chat.sent).toEqual([]);
+  });
+
+  it.each(["direct", "setup failed first"] as const)(
+    "finishes the held opening Stop when the host rejects its seeded send (%s)",
+    (order) => {
+      registerWaitingHandoff(textDoc("first message"), true);
+      const chat = openChat();
+      mountSending(chat.handle, CHAT_ID, supplyWithNoComputer);
+      expect(chat.sent).toMatchObject([
+        { kind: "send", clientActionId: "cai-1" },
+      ]);
+      const callbacks = chat.callbacks();
+      act(() => {
+        callbacks.onTurnStateChanged({
+          ...ADDRESS,
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          runStatus: "running",
+          activeTurn: null,
+        });
+        chat.handle.store
+          .getState()
+          .adoptOpeningStop?.(stopOpening(firstMessage));
+      });
+      expect(chat.handle.store.getState().heldStop?.messageId).toBe("msg-1");
+      if (order === "setup failed first") {
+        act(() => {
+          expect(
+            chat.handle.store.getState().takeSetupFailedRestoration("msg-1"),
+          ).toEqual(textDoc("first message"));
+        });
+      }
+      act(() =>
+        callbacks.onActionAck({
+          ...ADDRESS,
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          clientActionId: "cai-1",
+          action: "send",
+          status: "rejected",
+          reason: "refused",
+          code: null,
+          backgroundStopTaskIds: [],
+          token: null,
+        }),
+      );
+      expect(chat.handle.store.getState().heldStop).toBeNull();
+      expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(
+        0,
+      );
+      expect(chat.sent).toHaveLength(1);
+    },
+  );
+
+  it("never infers an upload return from an idle snapshot alone", () => {
+    registerWaitingHandoff(textDoc("first message"), true);
+    const chat = openChat();
+    chat.handle.store.getState().adoptOpeningStop?.(stopOpening(firstMessage));
+    mountSending(chat.handle, CHAT_ID, supplyWithNoComputer);
+    expect(draftText()).toBe("");
+    expect(chat.sent).toEqual([]);
+    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
   });
 
   it("sends the opening once when the same person signs in again during its upload", async () => {
