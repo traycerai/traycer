@@ -44,3 +44,13 @@ The chat handles End on the window in capture and stops propagation. The documen
 - `hide` and `regrow` compare the position of the last reply with the physical scroll range.
 
 A temporary scroll range beyond the rendered text can produce an apparent gap even while the same text remains in view. Check the last row bottom and the tracked reading row across paints.
+
+## Compare the end-command change in the full chat
+
+`compare.spec.ts` runs on either revision. Copy it into the browser tests and invoke just that file as above. The fresh pages use the windowed chat with 40 turns, no dock and a 900 × 700 viewport. Each test writes `run.json` into its Playwright output directory. A successful trial records observations. Compare the painted frames to decide if the view moved.
+
+- Each of the four actions runs 50 times with a 60 px shrink alone and 50 with an additional 30 px growth. The message above the top edge is shortened using a border-box height. The growth is below the edge and above the final reply. Text streams separately. The action starts two independent timers for text and layout.
+- Opening mounts the chat over the fixture store. Sending calls the fixture composer, accepts the message and starts a reply. End and the button follow a 210 px wheel up. The button uses the browser's reduced-motion preference. The samples record the command the list actually received.
+- Forced trials add a test hook to the bundled timeline to prepend a copy of a row under a new key. This lets React and the list create a real structural lock. They issue a separate instant last-index command after the action. The six orders exercise plain layout, frame delivery, a report, content, expiry and a data change. Check the recorded lock, command and deferred work before interpreting a forced result.
+- `trace` entries record event, time, live offset, physical limit, model offset, temporary pad, mode, lock key, command offset, animation flag, initial flag, source lock, scheduled size work, tail key, tail bottom relative to viewport bottom, data anchoring, client height, queued end request and committed reader anchor. A normal last reply ends 16 px above the bottom. The frame reader captures final layout before paint.
+- `samples` record internal pass, time, lock, command, animation, initial placement, source lock, pending or running size work, last-index alignment and target reached. This read-only instrumentation also counts entry into the branch's saved-position path. `sizes` records the key and actual message geometry for each controlled resize.
