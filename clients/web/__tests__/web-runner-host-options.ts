@@ -8,6 +8,6 @@ export const WEB_RUNNER_HOST_OPTIONS = {
   poolBaseUrl: "",
   fleetHostIds: null,
   staging: false,
-  hostKeyPins: null,
+  hostKeyPins: { approve: async () => false },
   sandboxArtifacts: null,
 };

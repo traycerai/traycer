@@ -3,6 +3,7 @@ import { showHostKeyPinMismatch } from "@traycer-clients/gui-app";
 import {
   canonicalHostStaticKey,
   heldHostPqKey,
+  HostKeyPinUnavailableError,
   hostVerificationCode,
   installHostKeyPinStore,
   sameHostStaticKey,
@@ -30,18 +31,31 @@ interface HostKeyApproval {
 }
 
 /**
- * Every computer's first-seen keys, kept in this browser across reloads. Each
- * change is one read-write transaction, so two tabs cannot both be first. They
- * are public keys and stay after a sign-out: forgetting them would trust the
- * next key a server names.
+ * First-seen keys survive sign-out. When storage works, a read-write
+ * transaction also makes two tabs agree on which key was first.
  */
 export class HostKeyPins implements HostKeyPinStore {
   private writes = 0;
   private connection: Promise<IDBDatabase> | null = null;
 
-  /** Rejects in a browser that gives a page no database. */
-  async open(): Promise<void> {
-    await this.database();
+  private constructor(
+    private readonly pagePins: Map<string, PinRecord> | null,
+  ) {}
+
+  // Choose once at startup. A later failure must never replace an existing
+  // database of trusted keys with an empty map.
+  static async open(): Promise<HostKeyPins> {
+    const pins = new HostKeyPins(null);
+    try {
+      await pins.database();
+      return pins;
+    } catch (error) {
+      console.warn(
+        "[host-key-pin] computer keys will only be remembered until this page reloads",
+        error,
+      );
+      return new HostKeyPins(new Map());
+    }
   }
 
   async read(hostId: string): Promise<string | null> {
@@ -57,22 +71,21 @@ export class HostKeyPins implements HostKeyPinStore {
           publicKey: canonicalHostStaticKey(publicKey),
           pqPublicKey: null,
         },
-    );
+    ).catch(refuseUnavailablePin);
     return stored.publicKey;
   }
 
   async readPq(hostId: string, publicKey: string): Promise<string | null> {
-    return pqKeyUnder(await this.record(hostId), publicKey);
+    return pqKeyUnder(
+      await this.record(hostId).catch(refuseUnavailablePin),
+      publicKey,
+    );
   }
 
   async readAllPq() {
     const writes = this.writes;
-    const values: unknown[] = await this.readRecords((records) =>
-      records.getAll(),
-    );
-    const byHost = new Map(
-      values.map(parseRecord).map((record) => [record.hostId, record]),
-    );
+    const byHost =
+      this.pagePins === null ? await this.storedPins() : new Map(this.pagePins);
     return {
       isCurrent: () => this.writes === writes,
       pqKeyFor: (hostId: string, publicKey: string) =>
@@ -98,6 +111,7 @@ export class HostKeyPins implements HostKeyPinStore {
   }
 
   describeLocation(): string {
+    if (this.pagePins !== null) return "this tab's memory";
     return `the ${DATABASE} database in this browser's storage`;
   }
 
@@ -144,10 +158,20 @@ export class HostKeyPins implements HostKeyPinStore {
   }
 
   private async record(hostId: string): Promise<PinRecord | null> {
+    if (this.pagePins !== null) return this.pagePins.get(hostId) ?? null;
     const value: unknown = await this.readRecords((records) =>
       records.get(hostId),
     );
     return value === undefined ? null : parseRecord(value);
+  }
+
+  private async storedPins(): Promise<Map<string, PinRecord>> {
+    const values: unknown[] = await this.readRecords((records) =>
+      records.getAll(),
+    );
+    return new Map(
+      values.map(parseRecord).map((record) => [record.hostId, record]),
+    );
   }
 
   private async readRecords<T>(
@@ -173,6 +197,12 @@ export class HostKeyPins implements HostKeyPinStore {
     change: (current: PinRecord | null) => PinRecord,
   ): Promise<PinRecord> {
     this.writes += 1;
+    if (this.pagePins !== null) {
+      // No await between reading and writing, including during approval.
+      const next = change(this.pagePins.get(hostId) ?? null);
+      this.pagePins.set(hostId, next);
+      return next;
+    }
     const database = await this.database();
     return new Promise((resolve, reject) => {
       const transaction = database.transaction(RECORDS, "readwrite");
@@ -209,6 +239,12 @@ export class HostKeyPins implements HostKeyPinStore {
   }
 }
 
+function refuseUnavailablePin(cause: unknown): never {
+  throw new HostKeyPinUnavailableError("Cannot check the computer's keys", {
+    cause,
+  });
+}
+
 function openDatabase(onClosed: () => void): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DATABASE, 1);
@@ -225,7 +261,11 @@ function openDatabase(onClosed: () => void): Promise<IDBDatabase> {
       resolve(database);
     };
     request.onerror = () => reject(storageError(request.error));
-    request.onblocked = () => reject(storageError(null));
+    request.onblocked = () => {
+      // The request can still succeed after this page has stopped waiting.
+      request.onsuccess = () => request.result.close();
+      reject(storageError(null));
+    };
   });
 }
 
@@ -266,21 +306,10 @@ function pqKeyUnder(
 
 /**
  * Makes this browser remember every computer's key. Call it before the first
- * computer list is read. `null` in a browser that gives a page no database:
- * keys then last only as long as the page, because an installed store that
- * cannot answer refuses every computer.
+ * computer list is read, including when the pins can only live in this tab.
  */
-export async function installHostKeyPins(): Promise<HostKeyPins | null> {
-  const pins = new HostKeyPins();
-  try {
-    await pins.open();
-  } catch (error) {
-    console.warn(
-      "[host-key-pin] this browser cannot remember computer keys",
-      error,
-    );
-    return null;
-  }
+export async function installHostKeyPins(): Promise<HostKeyPins> {
+  const pins = await HostKeyPins.open();
   installHostKeyPinStore({
     store: pins,
     onPinWriteFailed: (hostId, cause) => {
@@ -292,7 +321,7 @@ export async function installHostKeyPins(): Promise<HostKeyPins | null> {
     onMismatch: (error) => {
       console.error(
         "[host-key-pin] refusing a host whose key changed",
-        error.message,
+        error.hostId,
       );
       showHostKeyPinMismatch(error.hostId);
     },

@@ -1,7 +1,7 @@
 // The browser's remembered computer keys, through the real pin check, approval
 // and runner host. One "tab" is one fresh module graph over the same database.
 import { Buffer } from "node:buffer";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
@@ -49,7 +49,7 @@ const changed = hostRow({
 
 interface Tab {
   readonly keys: typeof import("@traycer-clients/shared/host-client/host-key-pin");
-  readonly pins: import("../src/host-key-pins").HostKeyPins | null;
+  readonly pins: import("../src/host-key-pins").HostKeyPins;
   readonly WebRunnerHost: typeof import("../src/web-runner-host").WebRunnerHost;
 }
 
@@ -187,7 +187,7 @@ describe("the browser's computer keys", () => {
     await expect(
       host.verifyHostKey("host-1", codeFor(tab, rows[0])),
     ).resolves.toBe(false);
-    await expect(tab.pins?.read("host-1")).resolves.toBe(original.publicKey);
+    await expect(tab.pins.read("host-1")).resolves.toBe(original.publicKey);
   });
 
   it("changes nothing when the sign-in changes while it runs", async () => {
@@ -206,7 +206,7 @@ describe("the browser's computer keys", () => {
     await expect(
       host.verifyHostKey("host-1", codeFor(tab, changed)),
     ).resolves.toBe(false);
-    await expect(tab.pins?.read("host-1")).resolves.toBe(original.publicKey);
+    await expect(tab.pins.read("host-1")).resolves.toBe(original.publicKey);
   });
 
   it("names a refused computer in the list it answers", async () => {
@@ -225,17 +225,139 @@ describe("the browser's computer keys", () => {
     });
   });
 
-  it("still lists computers in a browser that opens no database", async () => {
-    vi.stubGlobal("indexedDB", {
-      open: () => {
-        throw new DOMException("denied", "SecurityError");
-      },
+  function blockPinDatabase(): () => void {
+    const open = indexedDB.open.bind(indexedDB);
+    const blocked = vi
+      .spyOn(indexedDB, "open")
+      .mockImplementation((name, version) => {
+        if (name === "traycer-host-key-pins")
+          throw new DOMException("denied", "SecurityError");
+        return open(name, version);
+      });
+    return () => blocked.mockRestore();
+  }
+
+  it("requires the computer's code when both keys change without a pin database", async () => {
+    blockPinDatabase();
+    const tab = await openTab();
+    const { ensureBrowserKey } =
+      await import("@traycer-clients/shared/auth/web-session/browser-key");
+    await ensureBrowserKey();
+    const rows = [original];
+    const host = await signedInHost(tab, rows, async () => undefined);
+    const list = () => host.listRegisteredHosts("access-token");
+    await expect(list()).resolves.toMatchObject({
+      kind: "ok",
+      response: { hosts: [{ hostId: original.hostId }] },
     });
 
-    const tab = await openTab();
+    rows[0] = changed;
+    const refused = {
+      kind: "ok",
+      response: {
+        hosts: [],
+        blockedHosts: [{ hostId: original.hostId, canVerify: true }],
+      },
+    };
+    await expect(list()).resolves.toMatchObject(refused);
+    const { showHostKeyPinMismatch } = await import("@traycer-clients/gui-app");
+    expect(showHostKeyPinMismatch).toHaveBeenCalledWith(original.hostId);
+    await expect(host.verifyHostKey(original.hostId, "wrong")).resolves.toBe(
+      false,
+    );
+    await expect(list()).resolves.toMatchObject(refused);
+    await expect(
+      host.verifyHostKey(original.hostId, codeFor(tab, changed)),
+    ).resolves.toBe(true);
+    await expect(list()).resolves.toMatchObject({
+      kind: "ok",
+      response: { hosts: [{ hostId: changed.hostId }] },
+    });
+  });
 
-    expect(tab.pins).toBeNull();
-    await expect(tab.keys.applyHostKeyPins([original])).resolves.toEqual([
+  it("keeps temporary approvals in the page and uses the saved pin when storage returns", async () => {
+    const saved = await openTab();
+    await saved.keys.applyHostKeyPins([original]);
+    const restore = blockPinDatabase();
+    const temporary = await openTab();
+    await temporary.keys.applyHostKeyPins([original]);
+    const host = await signedInHost(
+      temporary,
+      [changed],
+      async () => undefined,
+    );
+    await expect(
+      host.verifyHostKey(original.hostId, codeFor(temporary, changed)),
+    ).resolves.toBe(true);
+    const reloaded = await openTab();
+    await expect(reloaded.pins.read(original.hostId)).resolves.toBeNull();
+    restore();
+    const recovered = await openTab();
+    await expect(recovered.keys.applyHostKeyPins([changed])).resolves.toEqual(
+      [],
+    );
+  });
+
+  it("keeps one winner for concurrent first sightings in a tab without storage", async () => {
+    blockPinDatabase();
+    const { keys } = await openTab();
+    const admitted = await Promise.all([
+      keys.applyHostKeyPins([original]),
+      keys.applyHostKeyPins([changed]),
+    ]);
+    expect(admitted.flat()).toHaveLength(1);
+    const [winner] = admitted.flat();
+    await expect(
+      keys.applyHostKeyPins([{ ...winner, pqPublicKey: null }]),
+    ).resolves.toEqual([]);
+    await expect(keys.applyHostKeyPins([winner])).resolves.toEqual([winner]);
+  });
+
+  it("refuses a new computer when its first pin write fails and keeps the saved ones", async () => {
+    const { keys } = await openTab();
+    const known = hostRow({ hostId: "known", pqPublicKey: null });
+    await keys.applyHostKeyPins([known]);
+    const put = vi
+      .spyOn(IDBObjectStore.prototype, "put")
+      .mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+    const admitted = await keys.applyHostKeyPins([original, known]);
+    expect(admitted.map((row) => row.hostId)).toEqual([known.hostId]);
+    expect(
+      keys.isHostKeyRowAdmitted(
+        original.hostId,
+        original.publicKey,
+        original.pqPublicKey ?? null,
+      ),
+    ).toBe(false);
+    put.mockRestore();
+    await expect(keys.applyHostKeyPins([original])).resolves.toEqual([
+      original,
+    ]);
+  });
+
+  it("refuses a host if its saved second key becomes unreadable after the static key check", async () => {
+    const first = await openTab();
+    await first.pins.pin(original.hostId, original.publicKey);
+    await first.pins.pinPq(
+      original.hostId,
+      original.publicKey,
+      pqKeyWire("first"),
+    );
+    const { keys } = await openTab();
+    const get = IDBObjectStore.prototype.get;
+    let reads = 0;
+    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(
+      function (this: IDBObjectStore, key) {
+        if (++reads === 2) throw new DOMException("denied", "SecurityError");
+        return get.call(this, key);
+      },
+    );
+    const offered = { ...original, pqPublicKey: changed.pqPublicKey };
+    const admitted = await keys.applyHostKeyPins([offered]);
+    expect(admitted).toHaveLength(0);
+    await expect(keys.applyHostKeyPins([original])).resolves.toEqual([
       original,
     ]);
   });

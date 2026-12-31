@@ -49,8 +49,7 @@ interface WebRunnerHostOptions {
   readonly fleetHostIds: InPageRunnerHostOptions["fleetHostIds"];
   /** Whether this build signs in to staging. */
   readonly staging: boolean;
-  /** The remembered computer keys, or `null` where the browser keeps none. */
-  readonly hostKeyPins: HostKeyPins | null;
+  readonly hostKeyPins: Pick<HostKeyPins, "approve">;
   /** `null` for a build with no site of its own for the folder pages. */
   readonly sandboxArtifacts: IRunnerHost["sandboxArtifacts"];
 }
@@ -105,7 +104,7 @@ export class WebRunnerHost extends InPageRunnerHost implements IRunnerHost {
   readonly statusBarTap = null;
   readonly haptics = null;
   private readonly visibility: PageVisibility;
-  private readonly hostKeyPins: HostKeyPins | null;
+  private readonly hostKeyPins: WebRunnerHostOptions["hostKeyPins"];
 
   constructor(options: WebRunnerHostOptions) {
     const visibility = new PageVisibility();
@@ -173,7 +172,7 @@ export class WebRunnerHost extends InPageRunnerHost implements IRunnerHost {
   async verifyHostKey(hostId: string, code: string): Promise<boolean> {
     const version = this.tokenStore.credentialVersion();
     const signIn = await this.tokenStore.get();
-    if (this.hostKeyPins === null || signIn === null) return false;
+    if (signIn === null) return false;
     return this.hostKeyPins.approve({
       hostId,
       code,
