@@ -6,7 +6,7 @@
  * `restoreQueuedEditDraft` (reachable via `cancelQueueEditMode`) is the other
  * half: it must clear that claim when the queue-edit is abandoned.
  */
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -17,6 +17,7 @@ import type {
 import {
   useChatQueueActions,
   type ChatQueueActionsInput,
+  type ChatQueueActionsResult,
 } from "@/components/epic-canvas/renderers/use-chat-queue-actions";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import { createChatSessionStore } from "@/stores/chats/chat-session-store";
@@ -187,6 +188,14 @@ function baseInput(
   };
 }
 
+function finishAcceptedQueueEdit(
+  result: Partial<ChatQueueActionsResult>,
+): void {
+  const finish = result.finishQueueEdit;
+  if (finish === undefined) return;
+  act(() => finish());
+}
+
 beforeEach(() => {
   __resetHostHeldImageHashesForTests();
   __resetComposerContentImageRootsForTests();
@@ -238,6 +247,160 @@ describe("editQueuedItem seeds host-held custody", () => {
     result.current.cancelQueueEditMode();
 
     expect(hostHeldImageHashes(NODE_ID, null).size).toBe(0);
+  });
+});
+
+describe("retrying Move on the same queued row", () => {
+  it("keeps one inserted copy when the exact top block is still intact", () => {
+    const movedContent: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "move me" }] },
+      ],
+    };
+    const address = epic1Chat(NODE_ID);
+    useComposerDraftStore.getState().replaceDraft(
+      address,
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "existing words" }],
+          },
+        ],
+      },
+      null,
+    );
+    const item = queuedPromptItem("same_turn", movedContent);
+    const replaceDraftContent = vi.fn(
+      (target: ChatDraftAddress, content: JsonContent) => {
+        useComposerDraftStore.getState().replaceDraft(target, content, null);
+      },
+    );
+    const { result } = renderHook(() =>
+      useChatQueueActions(
+        baseInput({
+          replaceDraftContent,
+          chatActions: fakeChatActions({ queueCancel: () => "cancel-request" }),
+        }),
+      ),
+    );
+
+    result.current.editQueuedItem(item);
+    result.current.editQueuedItem(item);
+
+    expect(replaceDraftContent).toHaveBeenCalledTimes(1);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.content,
+    ).toEqual({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "move me" }] },
+        { type: "paragraph" },
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "existing words" }],
+        },
+      ],
+    });
+  });
+
+  it("inserts again when the previously inserted top block was edited", () => {
+    const item = queuedPromptItem("same_turn", {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "move me" }] },
+      ],
+    });
+    const address = epic1Chat(NODE_ID);
+    const { result } = renderHook(() =>
+      useChatQueueActions(
+        baseInput({
+          replaceDraftContent: (target, content) =>
+            useComposerDraftStore
+              .getState()
+              .replaceDraft(target, content, null),
+        }),
+      ),
+    );
+
+    result.current.editQueuedItem(item);
+    useComposerDraftStore.getState().replaceDraft(
+      address,
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "edited moved text" }],
+          },
+        ],
+      },
+      null,
+    );
+    result.current.editQueuedItem(item);
+
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.content,
+    ).toEqual({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "move me" }] },
+        { type: "paragraph" },
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "edited moved text" }],
+        },
+      ],
+    });
+  });
+
+  it("preserves two different moved rows in order", () => {
+    const address = epic1Chat(NODE_ID);
+    const { result } = renderHook(() =>
+      useChatQueueActions(
+        baseInput({
+          replaceDraftContent: (target, content) =>
+            useComposerDraftStore
+              .getState()
+              .replaceDraft(target, content, null),
+        }),
+      ),
+    );
+    const first = queuedPromptItem("same_turn", {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "first move" }] },
+      ],
+    });
+    const second = {
+      ...queuedPromptItem("same_turn", {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "second move" }],
+          },
+        ],
+      }),
+      queueItemId: "queue-2",
+      messageId: "message-2",
+    };
+
+    result.current.editQueuedItem(first);
+    result.current.editQueuedItem(second);
+
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.content,
+    ).toEqual({
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "second move" }] },
+        { type: "paragraph" },
+        { type: "paragraph", content: [{ type: "text", text: "first move" }] },
+      ],
+    });
   });
 });
 
@@ -471,7 +634,7 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
     );
   }
 
-  it("a successful save (editingQueueItemId -> null) releases the root, not just the ref", () => {
+  it("an accepted Save restores the held draft before releasing its image root", () => {
     useComposerDraftStore
       .getState()
       .replaceDraft(epic1Chat(NODE_ID), savedDraftContent(), null);
@@ -479,7 +642,7 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
     // anything yet.
     const { result, rerender } = mountQueueActionsWithProps({
       editingQueueItemId: "queue-1",
-      activeEditingQueueItemId: null,
+      activeEditingQueueItemId: "queue-1",
     });
 
     result.current.editQueuedItem(
@@ -490,11 +653,12 @@ describe("R1: a successful save (or a switch into same_turn) releases the saved-
     );
     expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
 
-    // The successful-send transition: the tile clears editing mode and the
-    // send has already gone out - this draft is not coming back.
+    // This is the accepted-Save callback, distinct from the effect that
+    // discards a snapshot when editing ends for another reason.
+    finishAcceptedQueueEdit(result.current);
     rerender({ editingQueueItemId: null, activeEditingQueueItemId: null });
 
-    expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(false);
+    expect(landingLiveImageRootHashes().has(SAVED_HASH)).toBe(true);
   });
 
   it("switching a normal queue edit into the same_turn branch releases the root once editing mode clears", () => {

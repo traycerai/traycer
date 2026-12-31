@@ -473,6 +473,11 @@ export interface ChatComposerKeptPicks {
 }
 
 export interface ChatComposerSubmitInput {
+  /** A folder question can delay dispatch beyond this editor's lifetime. */
+  readonly queueEdit?: {
+    readonly current: () => boolean;
+    readonly clear: () => void;
+  };
   readonly submittedAt?: number;
   readonly desktopAttempt?: DesktopDraftAttempt;
   readonly onTabBlocked?: (
@@ -1447,7 +1452,7 @@ function ChatComposerImpl(
       }) !== null,
     [currentEpicId, tabHostId, taskId],
   );
-  const { sendNotice, noteKey, repeatsRefusal } =
+  const { sendNotice, noteKey, repeatsSubmit } =
     useSendNotice(sendDisabledNotice);
   const {
     canWaitForStop,
@@ -1596,7 +1601,6 @@ function ChatComposerImpl(
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       dismissLastSignIn?.();
-      if (repeatsRefusal()) return;
       if (startsSandboxOnly && maySubmit) {
         onStartSandbox?.("send");
         return;
@@ -1614,13 +1618,18 @@ function ChatComposerImpl(
       dismissLastSignIn,
       maySubmit,
       onStartSandbox,
-      repeatsRefusal,
       setComposerExpanded,
       startsSandboxOnly,
       submitDraft,
       taskId,
       uploadNoticeDue,
     ],
+  );
+  const handleKeyboardSubmit = useCallback(
+    (source: ChatComposerSubmitSource) => {
+      if (!repeatsSubmit()) handleSubmitDraft(source);
+    },
+    [handleSubmitDraft, repeatsSubmit],
   );
   const handleSubmitFromButton = useCallback((): void => {
     handleSubmitDraft("enter");
@@ -1816,7 +1825,7 @@ function ChatComposerImpl(
                           }
                           onUserInput={handleEditorInput}
                           onSelectionChange={saveEditorSelection}
-                          onSubmit={handleSubmitDraft}
+                          onSubmit={handleKeyboardSubmit}
                           steerHintActive={steerHintActive}
                           introPlaceholder={emptyBoxWords(
                             openingDraft,
@@ -1905,30 +1914,25 @@ function ChatComposerImpl(
 }
 
 /**
- * Send's tooltip as `sendDisabledNotice` uses it: what a Send that is off
- * joins, and whether the submit under way only repeats a refusal it has said.
- * A held Enter does: it asked at its first press, and its repeats would keep
- * the tooltip open and speak it over and over.
+ * A held submit key can reach a freshly focused editor with the prior
+ * draft back in it. Only keyboard submits consult the captured key.
  */
 function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]): {
   readonly sendNotice: RefObject<ComposerSendNotice | null> | null;
   /** Hears each key before the editor does. */
   readonly noteKey: (event: ReactKeyboardEvent) => void;
-  readonly repeatsRefusal: () => boolean;
+  readonly repeatsSubmit: () => boolean;
 } {
   const tooltip = useRef<ComposerSendNotice | null>(null);
   const keyRepeats = useRef(false);
   const noteKey = useCallback((event: ReactKeyboardEvent): void => {
     keyRepeats.current = event.repeat;
   }, []);
-  const repeatsRefusal = useCallback(
-    (): boolean => keyRepeats.current && tooltip.current !== null,
-    [],
-  );
+  const repeatsSubmit = useCallback((): boolean => keyRepeats.current, []);
   return {
     sendNotice: where === "tooltip" ? tooltip : null,
     noteKey,
-    repeatsRefusal,
+    repeatsSubmit,
   };
 }
 

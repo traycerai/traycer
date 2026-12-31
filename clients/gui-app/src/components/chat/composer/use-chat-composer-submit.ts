@@ -654,6 +654,8 @@ export function useChatComposerSubmit(
    * because clearing state inside an effect body is its own rule.
    */
   type SubmitReentry = {
+    readonly queueEditTargetId: string | null;
+    readonly resetEpoch: number;
     readonly afterStop?: LocalStop;
     readonly automaticAccount: ComposerSubmitAccount | null;
     readonly submittedAt: number;
@@ -723,6 +725,7 @@ export function useChatComposerSubmit(
     (
       input: ChatComposerSubmitInput,
       automaticAccount: ComposerSubmitAccount | null,
+      press: WritePress,
     ): boolean => {
       const deferHostDelete = (input.restore.draftDeliveries?.length ?? 0) > 0;
       const draft = { keepProjection: false };
@@ -744,9 +747,42 @@ export function useChatComposerSubmit(
               },
             }
           : input;
+      // A confirmed folder change runs dispatch synchronously in the tile.
+      // Retire the submitted correction there, before the tile puts back the
+      // first pencil's draft. The later promise must leave that draft alone.
+      let message: ChatComposerSubmitInput = submit;
+      if (queueEditTargetId !== null) {
+        const incarnation = editorRef.current?.getEditorIncarnation();
+        const edits = readBoxRevision?.();
+        message = {
+          ...submit,
+          queueEdit: {
+            current: () => {
+              const editor = editorRef.current;
+              return (
+                !writePressEnded(press) &&
+                (automaticAccount === null ||
+                  !submitAccountChangedOnHost(automaticAccount, {
+                    ...toolbarStore.getState().selection,
+                    hostId: targetHostId,
+                  })) &&
+                queueEditTargetIdRef.current === queueEditTargetId &&
+                editor !== null &&
+                editor.getEditorIncarnation() === incarnation &&
+                edits === readBoxRevision?.() &&
+                jsonValuesEqual(editor.getJSON(), input.restore.content)
+              );
+            },
+            clear: () => {
+              draft.keepProjection = true;
+              clearAcceptedDraft(deferHostDelete);
+            },
+          },
+        };
+      }
       const accepted =
         onSubmitMessage !== null
-          ? attempt(submit, automaticAccount)
+          ? attempt(message, automaticAccount)
           : (
               appendMessage(taskId, {
                 role: "user",
@@ -784,6 +820,9 @@ export function useChatComposerSubmit(
     },
     [
       appendMessage,
+      toolbarStore,
+      editorRef,
+      queueEditTargetId,
       clearAcceptedDraft,
       draftAddress,
       draftStored,
@@ -916,6 +955,9 @@ export function useChatComposerSubmit(
         intent,
         current: (live, stored) =>
           !writePressEnded(intent.press) &&
+          intent.queueEditTargetId === queueEditTargetIdRef.current &&
+          intent.resetEpoch ===
+            readComposerDraftSnapshot(storedDraft).resetEpoch &&
           (lifetime === null
             ? captureDraftOwnerLifetime() === null
             : draftOwnerLifetimeCurrent(lifetime)) &&
@@ -978,6 +1020,8 @@ export function useChatComposerSubmit(
       // Re-enter the same press with its original account and send time.
       const toolbar = toolbarStore.getState();
       const sendPress: SubmitReentry = reentry ?? {
+        queueEditTargetId,
+        resetEpoch: readComposerDraftSnapshot(storedDraft).resetEpoch,
         automaticAccount: automaticAccountAtPress(toolbar, targetHostId),
         submittedAt: Date.now(),
         source,
@@ -1260,6 +1304,7 @@ export function useChatComposerSubmit(
               finalizeSend(
                 { ...sendInput, restartConfirmed: true },
                 automaticAccount,
+                press,
               );
               return;
             }
@@ -1298,7 +1343,7 @@ export function useChatComposerSubmit(
             return;
           }
         }
-        finalizeSend(sendInput, automaticAccount);
+        finalizeSend(sendInput, automaticAccount, press);
       };
 
       // Hash-only image nodes this client still owes bytes for. A hash the
@@ -1538,7 +1583,11 @@ export function useChatComposerSubmit(
               ) {
                 // Bounded to ONE: typing through both passes sends nothing and
                 // clears nothing, leaving the draft intact to send again.
-                if (!sideChatPreflight && submitReentryAttempt.current === 0) {
+                if (
+                  intent.queueEditTargetId === null &&
+                  !sideChatPreflight &&
+                  submitReentryAttempt.current === 0
+                ) {
                   submitReentryRequested.current = true;
                 }
                 return;
@@ -1738,13 +1787,24 @@ export function useChatComposerSubmit(
     }
     // The re-entered Send's hand-over: the wait it follows can outlast the
     // account the Send was made as, and then it ends unsent.
-    if (writePressEnded(reentry.press)) {
+    if (
+      writePressEnded(reentry.press) ||
+      reentry.queueEditTargetId !== queueEditTargetId ||
+      reentry.resetEpoch !== readComposerDraftSnapshot(storedDraft).resetEpoch
+    ) {
       submitReentryAttempt.current = 0;
       return;
     }
     startingReentry.current = reentry;
     submitDraft(reentry.source);
-  }, [submitReentryTick, submitDraft, targetHostId, toolbarStore]);
+  }, [
+    submitReentryTick,
+    submitDraft,
+    targetHostId,
+    toolbarStore,
+    queueEditTargetId,
+    storedDraft,
+  ]);
 
   const restartStagedConflict = useCallback(
     (pendingConflict: PendingSteerConflict, answer: ConflictAnswer): void => {
@@ -1801,6 +1861,7 @@ export function useChatComposerSubmit(
             restartConfirmed: restart,
           },
           pendingConflict.automaticAccount,
+          pendingConflict.press,
         )
       ) {
         setPendingConflict(null);

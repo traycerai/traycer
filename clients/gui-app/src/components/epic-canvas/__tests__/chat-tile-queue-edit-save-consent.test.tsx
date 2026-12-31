@@ -8,6 +8,8 @@ import {
   within,
 } from "@testing-library/react";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import {
@@ -46,6 +48,12 @@ import {
   CHAT_ARTIFACT,
   EPIC_ID,
 } from "./chat-tile-queue-edit-harness";
+import {
+  CHAT_ADDRESS,
+  composerText,
+  draftText,
+  editEnded,
+} from "./chat-tile-queue-edit-row-test-support";
 import { drawQueueAsRows } from "./queue-rows-test-support";
 
 beforeEach(drawQueueAsRows);
@@ -91,6 +99,41 @@ function labelAgent(): void {
 }
 
 describe("chat-tile saving a queued message's folders while a chat shell runs where the chat is bound", () => {
+  it("restores the draft through the real accepted Save and keeps its image rooted", async () => {
+    const imageHash = "e".repeat(64);
+    useComposerDraftStore.getState().replaceDraft(
+      CHAT_ADDRESS,
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "my other message" }],
+          },
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "saved-draft-image",
+              fileName: "notes.png",
+              mimeType: "image/png",
+              size: 128,
+              hash: imageHash,
+            },
+          },
+        ],
+      },
+      { from: 3, to: 3 },
+    );
+    await editRow(null, []);
+
+    expect(await saveEdit(submitCapture.onSubmitMessage)).toBe(true);
+    await editEnded();
+
+    expect(composerText()).toContain("my other message");
+    expect(draftText()).toContain("my other message");
+    expect(landingLiveImageRootHashes().has(imageHash)).toBe(true);
+  });
+
   it("asks before a Save that moves a folder off the worktree a shell runs in, and says Save", async () => {
     await editRow(null, [SHELL_UNDER_A]);
     pickInEdit(LOCAL_PICK);
@@ -259,5 +302,32 @@ describe("chat-tile saving a queued message's folders while a chat shell runs wh
     expect(screen.getByTestId("teardown-disclosure").textContent).not.toMatch(
       /agent is still working/,
     );
+  });
+
+  it("does not accept the old Save after the draft is replaced while confirmation is open", async () => {
+    await editRow(null, [SHELL_UNDER_A]);
+    pickInEdit(LOCAL_PICK);
+    const outcome = saveEdit(submitCapture.onSubmitMessage);
+    await screen.findByTestId("teardown-commit-dialog");
+
+    useComposerDraftStore.getState().replaceDraft(
+      CHAT_ADDRESS,
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "newer draft" }],
+          },
+        ],
+      },
+      null,
+    );
+    fireEvent.click(screen.getByTestId("teardown-commit-immediate"));
+
+    expect(await outcome).toBe(false);
+    expect(queueEditFrames()).toEqual([]);
+    expect(editingPillQueueItemId()).toBe(QUEUE_ITEM_ID);
+    expect(draftText()).toBe("newer draft");
   });
 });

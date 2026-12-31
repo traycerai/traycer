@@ -44,6 +44,7 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import {
+  hostHeldImageHashes,
   clearHostHeldImageHashes,
   setHostHeldImageHashes,
 } from "@/lib/composer/host-held-image-hashes";
@@ -54,7 +55,11 @@ import {
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import type { QueueEditFollowUpReplacement } from "@/stores/chats/queue-edit-custody";
 import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
-import { sameJsonContent } from "@/stores/home/landing-draft-content";
+import { contentHasInput } from "@/lib/composer/composer-blocks";
+import {
+  sameDraftHostContent,
+  sameJsonContent,
+} from "@/stores/home/landing-draft-content";
 import { appendBelow } from "@/components/chat/quote/append-quote-to-draft";
 import {
   heldReplyQuoteOf,
@@ -354,7 +359,40 @@ const EDITED_ROW_STARTED_NOTICE =
 const EDITED_ROW_REMOVED_NOTICE =
   "This message was removed before your edit was saved. Your changes are in the composer.";
 
+// Invalidate a Move even if the person later types identical words.
+// Typing below the inserted block leaves it alone.
+function watchMovedBlock(
+  address: ChatDraftAddress,
+  top: JsonContent[],
+  onLost: () => void,
+): () => void {
+  const id = selectComposerDraft(
+    useComposerDraftStore.getState().drafts,
+    address,
+  )?.draftId;
+  const unsubscribe = useComposerDraftStore.subscribe((state, before) => {
+    const live = selectComposerDraft(state.drafts, address);
+    if (live === selectComposerDraft(before.drafts, address)) return;
+    if (
+      live &&
+      live.draftId === id &&
+      sameDraftHostContent(
+        { type: "doc", content: top },
+        {
+          type: "doc",
+          content: live.content.content?.slice(0, top.length) ?? [],
+        },
+      )
+    )
+      return;
+    unsubscribe();
+    onLost();
+  });
+  return unsubscribe;
+}
+
 interface QueuedEditDraftSnapshot {
+  readonly inherited: readonly string[];
   readonly hadDraft: boolean;
   readonly content: JsonContent;
   readonly selection: { readonly from: number; readonly to: number } | null;
@@ -444,6 +482,7 @@ export interface ChatQueueActionsResult {
   readonly editQueuedItem: (item: OpenChatQueuedPromptItem) => void;
   readonly cancelQueuedItem: (item: OpenChatQueuedItem) => void;
   readonly abortSteerQueuedItem: (item: OpenChatQueuedPromptItem) => void;
+  readonly finishQueueEdit: () => void;
   readonly cancelQueueEditMode: () => void;
   readonly reorderQueuedItem: (
     item: OpenChatQueuedItem,
@@ -628,16 +667,7 @@ export function useChatQueueActions(
     [savedDraftHolderId],
   );
 
-  /**
-   * The ONLY place the saved-draft ref is dropped, and it always releases the
-   * root with it.
-   *
-   * Written as one function on purpose. The two were separate, and the discard
-   * effect below cleared the ref without releasing - so a SUCCESSFUL queue-edit
-   * save left the discarded draft's image hashes rooted for the life of the
-   * mounted tile. Any future path that drops this snapshot has to come through
-   * here, which is what stops the next one from forgetting.
-   */
+  // Keep the hold until the draft has a new root or is discarded.
   const dropQueuedEditSnapshot =
     useCallback((): QueuedEditDraftSnapshot | null => {
       const snapshot = queuedEditRestoreDraftRef.current;
@@ -675,6 +705,7 @@ export function useChatQueueActions(
     // these hashes by the time the hold is released. There is never a moment
     // when no root names them. Releasing first would open exactly the window a
     // debounced reconcile runs in.
+    setHostHeldImageHashes(nodeId, null, snapshot.inherited);
     replaceDraftContent(draftAddress, snapshot.content, snapshot.selection);
     dropQueuedEditSnapshot();
   }, [
@@ -704,14 +735,61 @@ export function useChatQueueActions(
     [nodeId],
   );
 
+  // A refused cancellation can leave Move available. Only the very block
+  // put at the top by this row counts, even when two rows say the same thing.
+  const lastMove = useRef<{
+    readonly row: OpenChatQueuedPromptItem;
+    readonly forget: () => void;
+  } | null>(null);
+  useEffect(() => () => lastMove.current?.forget(), [draftAddress]);
+
+  const moveQueuedItem = useCallback(
+    (item: OpenChatQueuedPromptItem) => {
+      if (chatActions.queueCancel(item.queueItemId) === null) return;
+      const previous = lastMove.current?.row;
+      if (
+        previous?.queueItemId === item.queueItemId &&
+        previous.messageId === item.messageId &&
+        sameDraftHostContent(previous.message.content, item.message.content)
+      )
+        return;
+      lastMove.current?.forget();
+      const draft = selectComposerDraft(
+        useComposerDraftStore.getState().drafts,
+        draftAddress,
+      );
+      const below =
+        draft && contentHasInput(draft.content)
+          ? (draft.content.content ?? [])
+          : [];
+      const next = below.length
+        ? appendBelow(item.message.content, below)
+        : item.message.content;
+      const inherited = hostHeldImageHashes(nodeId, null);
+      const hashes = new Set(blobHashesFromContent(item.message.content));
+      for (const hash of blobHashesFromContent(next)) {
+        if (inherited.has(hash)) hashes.add(hash);
+      }
+      setHostHeldImageHashes(nodeId, null, [...hashes]);
+      replaceDraftContent(draftAddress, next, null);
+      const blocks = next.content ?? [];
+      const forget = watchMovedBlock(
+        draftAddress,
+        blocks.slice(0, blocks.length - below.length),
+        () => {
+          lastMove.current = null;
+        },
+      );
+      lastMove.current = { row: item, forget };
+      dispatchUi({ type: "endQueueEdit" });
+    },
+    [chatActions, draftAddress, nodeId, replaceDraftContent, dispatchUi],
+  );
+
   const editQueuedItem = useCallback(
     (item: OpenChatQueuedPromptItem): void => {
       if (item.delivery === "same_turn") {
-        const actionId = chatActions.queueCancel(item.queueItemId);
-        if (actionId === null) return;
-        inheritQueuedItemImageCustody(item.message.content);
-        replaceDraftContent(draftAddress, item.message.content, null);
-        dispatchUi({ type: "endQueueEdit" });
+        moveQueuedItem(item);
         return;
       }
       // A reply's quote is not the person's to edit: the composer gets what
@@ -729,6 +807,11 @@ export function useChatQueueActions(
           draftAddress,
         );
         const snapshot = {
+          inherited: draft
+            ? blobHashesFromContent(draft.content).filter((hash) =>
+                hostHeldImageHashes(nodeId, null).has(hash),
+              )
+            : [],
           hadDraft: draft !== undefined,
           content: draft?.content ?? EMPTY_COMPOSER_DRAFT.content,
           selection: draft?.selection ?? null,
@@ -758,7 +841,8 @@ export function useChatQueueActions(
       });
     },
     [
-      chatActions,
+      moveQueuedItem,
+      nodeId,
       dispatchUi,
       draftAddress,
       inheritQueuedItemImageCustody,
@@ -823,11 +907,7 @@ export function useChatQueueActions(
 
   useEffect(() => {
     if (editingQueueItemId === null) {
-      // The SUCCESSFUL-SAVE path (and the switch into the `same_turn` branch).
-      // The saved draft is deliberately discarded here - the queued item took
-      // its place and the composer has already been cleared - but the discard
-      // still has to release the root, or those hashes stay live for the life
-      // of this tile with nothing able to restore them.
+      // Side questions and Move end editing without saving this row.
       dropQueuedEditSnapshot();
       return;
     }
@@ -871,6 +951,14 @@ export function useChatQueueActions(
     },
     [chatActions],
   );
+
+  // The submitter has already cleared or detached the accepted edit. A
+  // second clear here could retire the new desktop draft identity.
+  const finishQueueEdit = useCallback(() => {
+    if (queuedEditRestoreDraftRef.current?.hadDraft) restoreQueuedEditDraft();
+    else dropQueuedEditSnapshot();
+    dispatchUi({ type: "endQueueEdit" });
+  }, [dispatchUi, dropQueuedEditSnapshot, restoreQueuedEditDraft]);
 
   const cancelQueueEditMode = useCallback((): void => {
     restoreQueuedEditDraft();
@@ -1278,6 +1366,7 @@ export function useChatQueueActions(
     editQueuedItem,
     cancelQueuedItem,
     abortSteerQueuedItem,
+    finishQueueEdit,
     cancelQueueEditMode,
     reorderQueuedItem,
     steerQueuedItemNow,
