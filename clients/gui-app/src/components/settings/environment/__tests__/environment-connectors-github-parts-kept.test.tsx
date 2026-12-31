@@ -201,12 +201,13 @@ describe("a window over the list in the phone's drawer", () => {
       "focus",
     );
     const refused: HTMLElement[] = [];
-    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(
-      function (this: HTMLElement, options) {
-        if (this.closest("[hidden]") === null) focus.call(this, options);
-        else refused.push(this);
-      },
-    );
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (
+      this: HTMLElement,
+      options,
+    ) {
+      if (this.closest("[hidden]") === null) focus.call(this, options);
+      else refused.push(this);
+    });
     const page = await mount([CONNECTED], true);
     page.harness.cloudResponses.set(`GET ${GITHUB_ACCOUNT_PATHS.loss}`, () =>
       json(200, {

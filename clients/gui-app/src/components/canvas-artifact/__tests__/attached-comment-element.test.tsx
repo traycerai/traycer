@@ -366,6 +366,10 @@ describe("finding the element of an attached comment on its board", () => {
     await pass(page, 100);
 
     expect(page.scrolls()).toEqual([scenario.locator]);
+    // The page watches the sight of one element, the one an open comment is on.
+    expect(page.asked("traycer/canvas/element-box")).toContainEqual(
+      scenario.locator,
+    );
     expect(selection()).toMatchObject({
       artifactId: ARTIFACT_ID,
       boardPath: BOARD,

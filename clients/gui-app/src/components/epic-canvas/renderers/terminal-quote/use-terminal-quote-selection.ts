@@ -142,6 +142,7 @@ export function useTerminalQuoteSelection(
       // Read before the updater, as `publish` does: React may invoke an
       // updater more than once, and `readSelection` measures live DOM.
       const next = readSelection();
+      if (next === null && menuOpenRef.current) return;
       setSelection((current) => (current === null ? null : next));
     });
 

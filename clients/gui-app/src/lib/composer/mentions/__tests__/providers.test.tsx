@@ -266,6 +266,37 @@ describe("mention provider registry", () => {
     expect(unsupportedLabels).not.toContain("Resolve in Issues...");
   });
 
+  it.each(["chat", "terminal"])(
+    "counts a pasted %s id as a root match",
+    (kind) => {
+      const query = "dc47f191-8713-46f9-b69d-6254565fca8f";
+      const result = mentionProviderRegistry.entriesWithMatches(
+        ROOT_MENTION_STEP,
+        context({
+          query,
+          currentEpicId: "epic-1",
+          unlistedChatEntries:
+            kind === "chat" ? [chatEntry(query, "Compile", 1)] : [],
+          terminalEntries:
+            kind === "terminal"
+              ? [
+                  terminal({
+                    terminalId: query,
+                    label: "Console",
+                    cwd: "/repo",
+                    updatedAt: 1,
+                  }),
+                ]
+              : [],
+        }),
+      );
+      expect(result.entries.map((entry) => entry.label)).toContain(
+        kind === "chat" ? "Compile" : "Console",
+      );
+      expect(result.matchedCount).toBe(1);
+    },
+  );
+
   it("counts an author-login root match toward the zero-match verdict", () => {
     // `githubMentionMatchScore` matches the author's login, so the source
     // includes this row at root - but no rendered segment carries the login.

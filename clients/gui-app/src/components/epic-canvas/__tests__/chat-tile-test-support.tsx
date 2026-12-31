@@ -340,7 +340,10 @@ const hoisted_remoteSessionTestState = vi.hoisted(() => ({
 }));
 export const remoteSessionTestState = hoisted_remoteSessionTestState;
 const hoisted_poolChatRoutingTestState = vi.hoisted(() => ({
-  authority: null as SelectionAuthorityFixture | null,
+  authority: null as Pick<
+    SelectionAuthorityFixture,
+    "snapshot" | "fleetComputers" | "hasLiveTransport"
+  > | null,
   sandboxSessionReady: false,
   enabled: false,
   namedHostClientsEnabled: false,
@@ -4856,6 +4859,19 @@ export async function openChatOnComputer(
   directoryEnabled: boolean,
   chatOwner: string,
 ) {
+  const opened = mountChatOnComputer(pool, owner, directoryEnabled, chatOwner);
+  await advanceLegendListTime(0);
+  await opened.content("Computer copy", true);
+  pasteComputerDraft("kept words");
+  return opened;
+}
+
+export function mountChatOnComputer(
+  pool: boolean,
+  owner: "remote" | "local",
+  directoryEnabled: boolean,
+  chatOwner: string,
+) {
   poolChatRoutingTestState.enabled = pool;
   poolChatRoutingTestState.directoryEnabled = directoryEnabled;
   poolChatRoutingTestState.directoryConcluded = true;
@@ -4879,7 +4895,6 @@ export async function openChatOnComputer(
     ...CHAT_ARTIFACT,
     ownerUserId: chatOwner,
   });
-  await advanceLegendListTime(0);
   const snapshot = (messageText: string, canAct: boolean) => {
     act(() => {
       const callbacks = chatHarness.callbacks();
@@ -4905,8 +4920,6 @@ export async function openChatOnComputer(
     snapshot(messageText, canAct);
     await settleLegendList();
   };
-  await content("Computer copy", true);
-  pasteComputerDraft("kept words");
   return { authority, content, view, snapshot };
 }
 

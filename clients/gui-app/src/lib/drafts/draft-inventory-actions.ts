@@ -952,6 +952,7 @@ function restoreNewChatDraft(
   const store = useNewConversationModalStore.getState();
   store.setContent(epicId, content);
   if (patch.settings !== null) store.setSettings(epicId, patch.settings);
+  store.setAccountFollowsDefault(epicId, patch.accountFollowsDefault === true);
   restoreNewChatFolders(epicId, patch);
   if (patch.selection !== null) store.setSelection(epicId, patch.selection);
   store.setReturnedSandbox(epicId, patch.returnedSandbox ?? null);

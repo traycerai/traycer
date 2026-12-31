@@ -11,8 +11,12 @@ import type {
 } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import { useWorktreeHostListingForClient } from "@/hooks/worktree/use-worktree-host-listing";
+import {
+  useWorktreeHostListingForClient,
+  type WorktreeHostListing,
+} from "@/hooks/worktree/use-worktree-host-listing";
 import { useWorktreeSetRepoScriptsFor } from "@/hooks/worktree/use-worktree-set-repo-scripts-mutation";
 import { ScriptsReviewDialog } from "@/components/workspaces/scripts-review-dialog";
 import { type RepoScriptsSeed } from "@/components/workspaces/repo-scripts-form";
@@ -78,8 +82,6 @@ export function WorktreeScriptsDialog(props: {
 }) {
   if (!props.open || props.target === null) return null;
   return (
-    // The same path can belong to another computer. Reset the held intent,
-    // save mutation and editor together, but keep them across draft ID changes.
     <WorktreeScriptsDialogBody
       key={props.context.stagingKey.hostId}
       workspacePath={props.target.workspacePath}
@@ -210,12 +212,16 @@ function WorktreeScriptsDialogBody(props: {
   // NOT silently seed the primary checkout (the stale value this whole flow
   // avoids). Surface it and start the editor blank instead.
   const branchReadFailed =
-    branchScriptsQuery.isError && branchScriptsQuery.data === undefined;
+    sourceRef !== null &&
+    branchScriptsQuery.isError &&
+    branchScriptsQuery.data === undefined;
   const stagedScripts =
     effectiveStagedEntry !== null && effectiveStagedEntry.kind === "worktree"
       ? effectiveStagedEntry.scripts
       : null;
-  const seedPending = !branchReadSettled && stagedScripts === null;
+  const listing = worktreeSeedState(resolved, hostWorktrees);
+  const seedPending =
+    listing.pending || (!branchReadSettled && stagedScripts === null);
 
   const saveMutation = useWorktreeSetRepoScriptsFor(context.hostClient);
   // Radix's Dialog dismissable layer listens for Escape on `document` in the
@@ -236,14 +242,10 @@ function WorktreeScriptsDialogBody(props: {
     [],
   );
 
-  const { scriptSeed, errorNote } = resolveScriptSeed({
+  const scriptSeed = resolveScriptSeed({
     resolved,
     summary,
-    stagedScripts,
-    listingPending: hostWorktrees.isPending,
-    // A failed refresh can still supply the previous successful listing.
-    listingError: hostWorktrees.dataUpdatedAt > 0 ? null : hostWorktrees.error,
-    seedPending,
+    stagedEntry: effectiveStagedEntry,
     worktreeOwnScripts,
     branchScripts,
     branchReadFailed,
@@ -273,12 +275,13 @@ function WorktreeScriptsDialogBody(props: {
     if (!result.updated) throw new Error("Repository scripts were not updated");
   };
 
-  // Only a different target should start a fresh form. The listing or
-  // branch read can finish after the person has already started typing.
-  const seedKey =
-    resolved.kind === "existing-worktree"
-      ? `existing:${resolved.worktreePath}`
-      : JSON.stringify([resolved.kind, workspacePath, sourceRef]);
+  const seedKey = resolveSeedKey({
+    resolved,
+    workspacePath,
+    sourceRef,
+    worktreeScriptsResolved: !listing.pending,
+    branchScriptsResolved: !seedPending,
+  });
 
   return (
     <ScriptsReviewDialog
@@ -289,7 +292,11 @@ function WorktreeScriptsDialogBody(props: {
       path={descriptor.path}
       scriptSeed={scriptSeed}
       seedPending={seedPending}
-      errorNote={errorNote}
+      errorNote={
+        branchReadFailed
+          ? "Couldn't read this branch's committed scripts — starting blank. Saving will set new scripts for the worktree."
+          : listing.errorNote
+      }
       scriptsNote={descriptor.scriptsNote}
       // `null`, not an always-truthy element wrapping a component that
       // internally renders nothing, so `ScriptsReviewDialog` can tell a real
@@ -618,21 +625,69 @@ function sourceRefForStagedEntry(
     : stagedEntry.branch.name;
 }
 
+function worktreeSeedState(
+  resolved: ResolvedScriptsTarget,
+  { dataUpdatedAt, error }: WorktreeHostListing,
+) {
+  // A failed refresh still has the previous answer. Older hosts without
+  // the listing use the checkout's scripts as before.
+  if (
+    resolved.kind !== "existing-worktree" ||
+    dataUpdatedAt > 0 ||
+    (error instanceof HostRpcError &&
+      (error.code === "E_HOST_UNSUPPORTED" ||
+        error.code === "DOWNGRADE_UNSUPPORTED"))
+  ) {
+    return { pending: false, errorNote: null };
+  }
+  return {
+    pending: true,
+    errorNote: error === null ? null : "Couldn't load this worktree's scripts.",
+  };
+}
+
+/**
+ * Remount when a cold seed arrives. A staged override is already editable,
+ * so the branch read must leave those edits in place.
+ */
+function resolveSeedKey(input: {
+  readonly resolved: ResolvedScriptsTarget;
+  readonly workspacePath: string;
+  readonly sourceRef: string | null;
+  readonly worktreeScriptsResolved: boolean;
+  readonly branchScriptsResolved: boolean;
+}): string {
+  const {
+    resolved,
+    workspacePath,
+    sourceRef,
+    worktreeScriptsResolved,
+    branchScriptsResolved,
+  } = input;
+  if (resolved.kind === "existing-worktree") {
+    return `existing:${resolved.worktreePath}:${worktreeScriptsResolved ? "1" : "0"}`;
+  }
+  if (
+    resolved.kind === "new-branch-worktree" ||
+    resolved.kind === "checkout-branch-worktree"
+  ) {
+    return `${resolved.kind}:${workspacePath}:${sourceRef ?? ""}:${branchScriptsResolved ? "1" : "0"}`;
+  }
+  return `${resolved.kind}:${workspacePath}`;
+}
+
 function resolveScriptSeed(input: {
   readonly resolved: ResolvedScriptsTarget;
   readonly summary: WorktreeWorkspaceSummaryV14;
-  readonly stagedScripts: RepoScriptsSeed | null;
-  readonly listingPending: boolean;
-  readonly listingError: Error | null;
-  readonly seedPending: boolean;
+  readonly stagedEntry: WorktreeFolderIntent | null;
   readonly worktreeOwnScripts: RepoScriptsSeed | null;
   readonly branchScripts: RepoScriptsSeed | null;
   readonly branchReadFailed: boolean;
-}) {
+}): RepoScriptsSeed | null {
   const {
     resolved,
     summary,
-    stagedScripts,
+    stagedEntry,
     worktreeOwnScripts,
     branchScripts,
     branchReadFailed,
@@ -640,40 +695,26 @@ function resolveScriptSeed(input: {
   if (resolved.kind === "existing-worktree") {
     // The worktree's own env, falling back to the repo's scripts if it isn't in
     // the host worktrees list (e.g. an externally-created worktree).
-    return {
-      scriptSeed: input.listingPending
-        ? undefined
-        : (worktreeOwnScripts ?? { fallback: summary.scripts }),
-      errorNote:
-        input.listingError === null
-          ? null
-          : "Couldn't load this worktree's scripts. Saving will replace them.",
-    };
+    return worktreeOwnScripts ?? summary.scripts;
   }
   if (
     resolved.kind === "new-branch-worktree" ||
     resolved.kind === "checkout-branch-worktree"
   ) {
-    if (stagedScripts !== null)
-      return { scriptSeed: stagedScripts, errorNote: null };
-    if (input.seedPending) return { scriptSeed: undefined, errorNote: null };
+    const staged =
+      stagedEntry !== null && stagedEntry.kind === "worktree"
+        ? stagedEntry.scripts
+        : null;
+    if (staged !== null) return staged;
     // A failed source-branch read must NOT seed the primary checkout (the stale
     // value this flow avoids); start blank and surface the error to the user.
-    if (branchReadFailed)
-      return {
-        scriptSeed: null,
-        errorNote:
-          "Couldn't read this branch's committed scripts — starting blank. Saving will set new scripts for the worktree.",
-      };
+    if (branchReadFailed) return null;
     // Otherwise preview the SOURCE branch's committed scripts - the file the new
     // worktree actually inherits - falling back to the primary checkout only
     // when the ref carries none.
-    return {
-      scriptSeed: branchScripts ?? { fallback: summary.scripts },
-      errorNote: null,
-    };
+    return branchScripts ?? summary.scripts;
   }
-  return { scriptSeed: summary.scripts, errorNote: null };
+  return summary.scripts;
 }
 
 function describeTarget(input: {

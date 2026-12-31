@@ -23,22 +23,30 @@ const SIDEBAR_FRAME_PX = 860;
 export function HistoryFilterDrawer(props: {
   /** The History frame, which the drawer covers the left of. */
   readonly frame: HTMLElement | null;
+  readonly onVisibilityChange?: ((visible: boolean) => void) | undefined;
   readonly sections: ReadonlyArray<HistoryFilterSection>;
   /** How many filters are on. */
   readonly count: number;
   readonly onClear: () => void;
 }): ReactNode {
-  const { count, frame } = props;
+  const { count, frame, onVisibilityChange } = props;
   const [open, setOpen] = useState(false);
   // The sidebar takes over once the frame has room for it.
   useEffect(() => {
-    if (!open || frame === null) return;
-    const observer = new ResizeObserver(() => {
-      if (frame.clientWidth >= SIDEBAR_FRAME_PX) setOpen(false);
-    });
+    if (frame === null) return;
+    const report = () => {
+      const beside = frame.clientWidth >= SIDEBAR_FRAME_PX;
+      if (beside && open) setOpen(false);
+      onVisibilityChange?.(beside || open);
+    };
+    report();
+    const observer = new ResizeObserver(report);
     observer.observe(frame);
-    return () => observer.disconnect();
-  }, [frame, open]);
+    return () => {
+      observer.disconnect();
+      onVisibilityChange?.(false);
+    };
+  }, [frame, open, onVisibilityChange]);
   return (
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetTrigger asChild>

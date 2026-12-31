@@ -1,3 +1,4 @@
+import type { SettlingRouter } from "@/lib/router-settled";
 import {
   HOST_ID,
   record,
@@ -181,16 +182,17 @@ async function mountRouter(initialRoute: string) {
   return { router, published };
 }
 
-async function commitRoute(
-  router: { readonly commitLocationPromise: Promise<void> | undefined },
-  send: () => void,
-) {
-  await act(() => {
-    send();
-    const committed = router.commitLocationPromise;
-    if (committed === undefined) throw new Error("expected a route commit");
-    return committed;
-  });
+async function commitRoute(router: SettlingRouter, send: () => void) {
+  const committed = Promise.withResolvers<void>();
+  const unsubscribe = router.subscribe("onResolved", committed.resolve);
+  try {
+    await act(() => {
+      send();
+      return committed.promise;
+    });
+  } finally {
+    unsubscribe();
+  }
 }
 
 beforeEach(() => {

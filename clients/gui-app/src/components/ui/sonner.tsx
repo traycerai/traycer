@@ -193,7 +193,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
         const rect = first.getBoundingClientRect();
         toasterSizeRef.current = { width: rect.width, height: rect.height };
       }
+      const wasVisible = toastVisibleRef.current;
       toastVisibleRef.current = first !== null;
+      if (wasVisible && first === null) recomputeAnchor();
       // The invitation can outlive the Start page. Keep timed notices readable
       // beside it, whichever arrived first, until the invitation leaves.
       setMoveInvitationVisible(
@@ -213,7 +215,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
     return () => {
       observer.disconnect();
     };
-  }, [accountGeneration]);
+  }, [accountGeneration, recomputeAnchor]);
 
   useEffect(() => subscribeTileRects(recomputeAnchor), [recomputeAnchor]);
 

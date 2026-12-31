@@ -28,9 +28,7 @@ vi.mock("@/lib/composer/landing-placement", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/composer/landing-placement")
   >()),
-  resolveLandingPlacement: (
-    target: LandingPlacementTarget,
-  ): LandingPlacement =>
+  resolveLandingPlacement: (target: LandingPlacementTarget): LandingPlacement =>
     target.resolvedHostId === null || target.client === null
       ? { kind: "refused", message: "no host" }
       : { kind: "ready", hostId: target.resolvedHostId, client: target.client },

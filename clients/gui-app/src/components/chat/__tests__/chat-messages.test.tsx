@@ -2185,13 +2185,28 @@ describe("ChatMessages scroll policy", () => {
 
     // The list pads its content end for a frame when the DOM lags the size it
     // laid out; an End inside that padding paints an empty viewport.
-    it("takes End to the list's content end while it holds padding past it", async () => {
+    it("uses the padded list's content end for End and keeps Space free-scrolling", async () => {
+      const useLatch = followLatchModule.useChatTimelineFollowLatch;
+      const steps: followLatchModule.ChatTimelineReaderGesture[] = [];
+      const spy = vi
+        .spyOn(followLatchModule, "useChatTimelineFollowLatch")
+        .mockImplementation((ref, following, hasRows, options) =>
+          useLatch(ref, following, hasRows, {
+            ...options,
+            onReaderGesture(gesture) {
+              if (gesture.stepPx !== undefined) steps.push(gesture);
+              options.onReaderGesture?.(gesture);
+            },
+          }),
+        );
+      onTestFinished(() => spy.mockRestore());
       const PAD_PX = 80;
       renderChatMessages({
         messages: makeTranscript(20),
         scrollStateKey: "kbd-end-inside-pad",
       });
       await settleLegendList();
+      await enterFreeScrollingAwayFromEnd();
       const scrollNode = getScrollNode();
       const domEnd = maxScrollTopFor(scrollNode);
       const list = legendListRefHolder.current;
@@ -2206,9 +2221,6 @@ describe("ChatMessages scroll policy", () => {
       );
       if (content === null) throw new Error("content container is missing");
       content.style.paddingBottom = `${PAD_PX}px`;
-      act(() => {
-        scrollNode.scrollTop = 0;
-      });
 
       const end = new KeyboardEvent("keydown", {
         key: "ArrowDown",
@@ -2222,6 +2234,29 @@ describe("ChatMessages scroll policy", () => {
 
       expect(end.defaultPrevented).toBe(true);
       expect(scrollNode.scrollTop).toBe(domEnd - PAD_PX);
+      expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
+
+      // Space requests a smooth scroll. Hold it before the first scroll report.
+      const scrollBy = vi.fn();
+      Object.defineProperty(scrollNode, "scrollBy", {
+        configurable: true,
+        value: scrollBy,
+      });
+      act(() => dispatchKeyInScope(" "));
+      expect(scrollBy).toHaveBeenCalledWith({
+        top: Math.floor(scrollNode.clientHeight * 0.875),
+        behavior: "smooth",
+      });
+      expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
+
+      // A second End before the first scroll report moves nothing.
+      act(() => dispatchKeyInScope("End"));
+      expect(steps).toMatchObject([
+        { stepPx: domEnd - PAD_PX },
+        { keyEndScrollTop: undefined },
+        { stepPx: 0 },
+      ]);
+      expect(scrollNode.dataset.scrollMode).toBe("following-end");
     });
 
     it("leaves a macOS command-arrow chord to a custom keybinding", async () => {

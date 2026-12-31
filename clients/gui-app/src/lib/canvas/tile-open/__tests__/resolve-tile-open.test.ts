@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
+import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import type { TileLayoutNode, TilePane } from "@/stores/epics/canvas/tile-tree";
 import {
   makeOpenableNodeRef,
@@ -691,6 +692,24 @@ describe("pip", () => {
       singleTileViewport: false,
     });
     expect(plan.kind).toBe("open-in-pane");
+  });
+
+  it("places an explicit simulator on the canvas when browser placement is pip", () => {
+    const simulator = makeSimulatorTileRef({
+      hostId: TEST_HOST_ID,
+      simulatorId: "simulator-1",
+      platform: "ios",
+      name: "iPhone 17",
+      instanceKey: "instance-1",
+    });
+    const plan = resolve({
+      intent: { ...BASE_INTENT, node: simulator },
+      settings: PIP_SETTINGS,
+      canvas: SINGLE_PANE_CANVAS,
+      singleTileViewport: false,
+    });
+
+    expect(plan).toMatchObject({ kind: "split", paneId: "p1", edge: "right" });
   });
 });
 

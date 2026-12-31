@@ -664,10 +664,14 @@ async function idleWork(name: string, step: () => unknown): Promise<string[]> {
   return [...before].flatMap(([testId, screen]) => {
     const current = after.get(testId);
     if (current === undefined) return [];
+    // A hidden landing toolbar must stay idle even when it only follows
+    // its parent. Changing only the Send handler still costs a render.
+    const hiddenDraft = testId.startsWith("top-level-surface-draft-");
     const labels = (work.get(testId) ?? [])
       .filter(
         (render) =>
-          hasItsOwnReason(render) &&
+          (hasItsOwnReason(render) ||
+            (hiddenDraft && render.component === "ComposerToolbarView")) &&
           !accepted.some((entry) => isAccepted(render, entry)),
       )
       .map((render) => render.label);

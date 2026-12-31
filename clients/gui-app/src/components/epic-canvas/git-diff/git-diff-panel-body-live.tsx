@@ -55,6 +55,7 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { worktreeRowKey } from "@/lib/worktree/worktree-row-key";
 import { isGitSelectable } from "@/lib/worktree/worktree-git-selectable";
+import { isBrowsable } from "@/lib/worktree/worktree-row-browsable";
 import { isWorkspaceResolvePending } from "@traycer-clients/shared/worktree/worktree-row-state";
 import { withoutResolvedMissingRows } from "@/lib/worktree/worktree-row-resolved-missing";
 import { getBasename } from "@/lib/path/cross-platform-path";
@@ -341,7 +342,7 @@ function renderGitDiffPanelBody(input: {
   // dial that fails is recoverable where an un-pickable row is not. That only
   // helps while the picker outlives the failure.
   if (input.emptyStateStandsAlone && hasNothingToDiff(input)) {
-    return <NoGitWorktrees />;
+    return <NoGitWorktrees hasFolders={input.rows.some(isBrowsable)} />;
   }
   return (
     <GitDiffPanelDegraded
@@ -420,7 +421,7 @@ function degradedGitDiffBody(input: {
     if (input.rows.some(isWorkspaceResolvePending)) {
       return <DiffLoadingSkeleton variant="panel" />;
     }
-    return <NoGitWorktrees />;
+    return <NoGitWorktrees hasFolders={input.rows.some(isBrowsable)} />;
   }
   if (allRowsKnownUnavailable(input.gitRows, input.unavailableGitRootKeys)) {
     // Every bound root probed unavailable: an explicit, recoverable degrade -

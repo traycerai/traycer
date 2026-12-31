@@ -286,7 +286,15 @@ describe("WhatsNewPage", () => {
     expect(document.body.textContent).toContain(
       "Agents could start agents, and you found them all in one list.",
     );
+    const previous = document.querySelector<HTMLElement>(".whats-new-before");
+    const heading = document.querySelector<HTMLElement>(".whats-new-now h1");
+    expect(document.activeElement).toBe(previous);
+    expect(previous?.hasAttribute("inert")).toBe(false);
+    expect(heading?.closest("[inert]")).not.toBeNull();
     press("Turn on the light");
+    expect(document.activeElement).toBe(heading);
+    expect(previous?.hasAttribute("inert")).toBe(true);
+    expect(heading?.closest("[inert]")).toBeNull();
     expect(lampSwitch()?.getAttribute("aria-checked")).toBe("true");
     expect(scenes.at(-1)).toMatchObject({ step: 0, lamp: true });
     fireEvent.click(screen.getByRole("switch"));

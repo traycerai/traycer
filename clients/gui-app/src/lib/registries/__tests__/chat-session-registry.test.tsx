@@ -330,6 +330,13 @@ import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-pro
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { scopedPersistKey } from "@/lib/persist/keys";
+import {
+  beginMove,
+  updateMove,
+  useMoveActivityBridge,
+  type MoveActivity,
+} from "@/stores/settings/move-activity";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   applyEpicCanvasDesktopProjection,
@@ -3041,6 +3048,70 @@ describe("a tile holding an open expectation follows the line of the peer servin
     });
     expect(notifications()).toBe(1);
   });
+
+  it.each([
+    ["after dispatch in another window", "sibling", "host_claimed", 0],
+    ["after commit here", "committed", "host_claimed", 0],
+    ["while the chat is open", "open", "host_claimed", 1],
+    ["outside a move", "none", "host_claimed", 1],
+    ["when the session was revoked", "committed", "session_revoked", 1],
+    ["when another computer moves", "other", "host_claimed", 1],
+  ] as const)(
+    "reports only unexpected closes %s",
+    async (_when, stage, reason, count) => {
+      const notifications = watchNotifications();
+      const opened = serveFromAMachine();
+      const { result, unmount } = renderHook(useShownChat, { wrapper });
+      await waitFor(() => expect(opened).toHaveLength(1));
+      loadChat(opened[0]);
+      const handle = result.current;
+      expect(handle?.store.getState().snapshotLoaded).toBe(true);
+      if (stage !== "open") {
+        unmount();
+        await settle();
+      }
+      const move: MoveActivity = {
+        userId: CHAT_PROFILE_USER_ID,
+        hostId: stage === "other" ? "other" : OWNER_HOST_ID,
+        hostName: "Atlas",
+        attemptId: crypto.randomUUID(),
+        direction: "team_to_personal",
+        sourceEnvironmentId: "team",
+        targetEnvironmentId: "personal",
+        destinationKind: "personal",
+        commitGeneration: 2,
+        acceptanceId: crypto.randomUUID(),
+        committed: stage !== "sibling",
+        stopped: false,
+        lastAnswer: Date.now(),
+      };
+      const key = scopedPersistKey(
+        "moving",
+        move.userId,
+        encodeURIComponent(move.hostId),
+      );
+      try {
+        if (stage === "sibling") {
+          renderHook(() => useMoveActivityBridge(move.userId));
+          const newValue = JSON.stringify(move);
+          window.localStorage.setItem(key, newValue);
+          act(() => {
+            window.dispatchEvent(
+              new StorageEvent("storage", { key, newValue }),
+            );
+          });
+        } else if (stage !== "none") act(() => beginMove(move));
+        expect(opened[0].session.closed).toBe(false);
+        act(() => opened[0].session.emitClosed(unauthorizedClose(reason)));
+        await settle();
+        expect(handle?.store.getState().fatalClose?.doorReason).toBe(reason);
+        expect(notifications()).toBe(count);
+      } finally {
+        act(() => updateMove(move.attemptId, null));
+        window.localStorage.removeItem(key);
+      }
+    },
+  );
 
   it("notifies for a left chat on the person's other computer, and keeps it for the return", async () => {
     const notifications = watchNotifications();

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -23,7 +24,6 @@ import { RepoScriptsFields } from "@/components/workspaces/repo-scripts-fields";
 import {
   repoScriptsRequestPayload,
   repoScriptsValueFromScripts,
-  type OsForm,
   type RepoScriptsSeed,
   type RepoScriptsValue,
 } from "@/components/workspaces/repo-scripts-form";
@@ -31,51 +31,6 @@ import {
 type ScriptReviewSaveState = "idle" | "saving" | "saved";
 
 const SCRIPT_REVIEW_SAVED_CLOSE_MS = 650;
-
-type ScriptSeed =
-  | RepoScriptsSeed
-  | { readonly fallback: RepoScriptsSeed | null }
-  | null
-  | undefined;
-
-function useScriptsBaseline(
-  scriptSeed: ScriptSeed,
-  errorNote: string | null,
-  saveState: ScriptReviewSaveState,
-) {
-  // The primary checkout can seed the form, but a missing or unreadable
-  // file must not replace scripts we already read from the target.
-  const fallback =
-    scriptSeed !== undefined && scriptSeed !== null && "fallback" in scriptSeed;
-  const answer =
-    scriptSeed === undefined
-      ? null
-      : {
-          scripts: repoScriptsValueFromScripts(
-            fallback ? scriptSeed.fallback : scriptSeed,
-          ),
-          errorNote,
-        };
-  const [baseline, setBaseline] = useState(answer);
-  if (saveState !== "idle" || answer === null) return baseline;
-
-  // Refresh untouched fields and the Save comparison together. A new
-  // object with the same commands must not trigger another render.
-  const changed =
-    baseline !== null &&
-    scriptSeed !== null &&
-    !fallback &&
-    !worktreeScriptsEqual(
-      repoScriptsRequestPayload(answer.scripts),
-      repoScriptsRequestPayload(baseline.scripts),
-    );
-  if (
-    baseline === null ||
-    (errorNote === null && (baseline.errorNote !== null || changed))
-  )
-    setBaseline(answer);
-  return baseline;
-}
 
 /**
  * The agreed setup/teardown editor surface, shared by Settings ▸ Worktrees and
@@ -98,15 +53,14 @@ export function ScriptsReviewDialog(props: {
    * two were never set or omitted independently, so the type says so.
    */
   readonly path: { readonly label: string; readonly value: string } | null;
-  // Save waits for an outstanding read (undefined). A null answer lets
-  // the editor open blank but cannot clear a previous successful read.
-  readonly scriptSeed: ScriptSeed;
+  readonly scriptSeed: RepoScriptsSeed | null;
   // `true` while the seed is still being fetched (e.g. reading a source branch's
   // committed scripts). The fields are replaced by a spinner so the editor never
-  // flashes a stale seed before the real one resolves.
+  // flashes a stale seed before the real one resolves; the caller remounts (via
+  // `key`) with the resolved seed once it lands.
   readonly seedPending: boolean;
-  // A non-blocking warning rendered above the fields (e.g. the source-branch
-  // scripts read failed, so the editor starts blank). `null` when there's none.
+  // While the seed is unavailable an error replaces the spinner. A resolved
+  // seed can instead carry a warning above the editable fields.
   readonly errorNote: string | null;
   // Explanatory caption for the scripts section (e.g. where this save
   // targets) - relocated here from the old top-level `description` so that
@@ -139,28 +93,15 @@ export function ScriptsReviewDialog(props: {
   readonly onEscapeKeyDown: (event: KeyboardEvent) => void;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
-  // Keep even a deliberate empty string. A late answer can still fill
-  // untouched fields, including scripts on other platforms.
-  const [edits, setEdits] = useState<
-    Record<keyof RepoScriptsValue, Partial<OsForm>>
-  >({ setup: {}, teardown: {} });
-  const [saveState, setSaveState] = useState<ScriptReviewSaveState>("idle");
-  const baseline = useScriptsBaseline(
-    props.scriptSeed,
-    props.errorNote,
-    saveState,
+  const seedFailed = props.seedPending && props.errorNote !== null;
+  const [scripts, setScripts] = useState<RepoScriptsValue>(() =>
+    repoScriptsValueFromScripts(props.scriptSeed),
   );
-  const initialScripts = baseline?.scripts ?? repoScriptsValueFromScripts(null);
-  const scripts = {
-    setup: { ...initialScripts.setup, ...edits.setup },
-    teardown: { ...initialScripts.teardown, ...edits.teardown },
-  };
-  const { saveBusy, canSave, handleSave, handleOpenChange } =
+  const { saveState, saveBusy, canSave, handleSave, handleOpenChange } =
     useScriptsReviewSave({
-      saveState,
-      setSaveState,
       scripts,
-      initialScripts,
+      scriptSeed: props.scriptSeed,
+      seedPending: props.seedPending,
       onSave: props.onSave,
       onOpenChange: props.onOpenChange,
     });
@@ -194,11 +135,8 @@ export function ScriptsReviewDialog(props: {
                 {props.scriptsNote}
               </p>
             ) : null}
-            <ScriptsErrorNote
-              note={baseline?.errorNote ?? null}
-              testId={props.testId}
-            />
-            {baseline === null && props.seedPending ? (
+            <ScriptsErrorNote note={props.errorNote} testId={props.testId} />
+            {props.seedPending && !seedFailed ? (
               <div
                 className="flex min-h-[8rem] items-center justify-center gap-2 text-muted-foreground"
                 data-testid={`${props.testId}-seed-loading`}
@@ -210,18 +148,11 @@ export function ScriptsReviewDialog(props: {
                   testId={`${props.testId}-seed-spinner`}
                   variant={undefined}
                 />
-                <span className="sr-only">Loading scripts…</span>
+                <span>Loading scripts…</span>
               </div>
-            ) : (
-              <RepoScriptsFields
-                value={scripts}
-                onChange={(type, os, text) =>
-                  setEdits((current) => ({
-                    ...current,
-                    [type]: { ...current[type], [os]: text },
-                  }))
-                }
-              />
+            ) : null}
+            {props.seedPending ? null : (
+              <RepoScriptsFields value={scripts} onChange={setScripts} />
             )}
             {props.inUseNote !== null ? (
               <p className="text-ui-xs text-muted-foreground">
@@ -249,7 +180,8 @@ export function ScriptsReviewDialog(props: {
             type="button"
             variant="default"
             size="sm"
-            disabled={!canSave || baseline === null}
+            hidden={seedFailed}
+            disabled={!canSave}
             aria-live="polite"
             onClick={handleSave}
           >
@@ -271,14 +203,14 @@ export function ScriptsReviewDialog(props: {
 
 /** Holds the edit lock until all writes settle, then closes after confirmation. */
 function useScriptsReviewSave(props: {
-  readonly saveState: ScriptReviewSaveState;
-  readonly setSaveState: (state: ScriptReviewSaveState) => void;
   readonly scripts: RepoScriptsValue;
-  readonly initialScripts: RepoScriptsValue;
+  readonly scriptSeed: RepoScriptsSeed | null;
+  readonly seedPending: boolean;
   readonly onSave: (scripts: WorktreeEntryScripts) => Promise<unknown>;
   readonly onOpenChange: (open: boolean) => void;
 }) {
-  const { scripts, saveState, setSaveState } = props;
+  const { scripts } = props;
+  const [saveState, setSaveState] = useState<ScriptReviewSaveState>("idle");
   const closeTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const clearSaveTimers = useCallback((): void => {
@@ -288,9 +220,17 @@ function useScriptsReviewSave(props: {
     }
   }, []);
 
-  const scriptsChanged = !worktreeScriptsEqual(
-    repoScriptsRequestPayload(scripts),
-    repoScriptsRequestPayload(props.initialScripts),
+  const initialScripts = useMemo(
+    () => repoScriptsValueFromScripts(props.scriptSeed),
+    [props.scriptSeed],
+  );
+  const scriptsChanged = useMemo(
+    () =>
+      !worktreeScriptsEqual(
+        repoScriptsRequestPayload(scripts),
+        repoScriptsRequestPayload(initialScripts),
+      ),
+    [initialScripts, scripts],
   );
 
   useEffect(() => {
@@ -302,7 +242,7 @@ function useScriptsReviewSave(props: {
   }, [clearSaveTimers]);
 
   const saveBusy = saveState !== "idle";
-  const canSave = !saveBusy && scriptsChanged;
+  const canSave = !saveBusy && !props.seedPending && scriptsChanged;
 
   const handleOpenChange = (nextOpen: boolean): void => {
     if (!nextOpen && saveBusy) return;
@@ -331,7 +271,7 @@ function useScriptsReviewSave(props: {
     );
   };
 
-  return { saveBusy, canSave, handleSave, handleOpenChange };
+  return { saveState, saveBusy, canSave, handleSave, handleOpenChange };
 }
 
 function ScriptsPathRow(props: {

@@ -164,6 +164,7 @@ const savedElsewhere = vi.hoisted(
 );
 vi.mock("@/hooks/auto-mode/use-auto-policy-query", () => ({
   useAutoPolicyQuery: () => ({
+    isEnabled: true,
     data:
       scopeStore.get().hostId === "host-b" && savedElsewhere.current !== null
         ? savedElsewhere.current

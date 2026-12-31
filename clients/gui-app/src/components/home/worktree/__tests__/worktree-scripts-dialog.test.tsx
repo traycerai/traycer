@@ -1,3 +1,4 @@
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -15,8 +16,7 @@ import type {
   WorktreeIntent,
   WorktreeWorkspaceSummaryV14,
 } from "@traycer/protocol/host/worktree-schemas";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { createTwoPeerHostClient } from "@/lib/host/test-support/two-peer-host-client";
+import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   useWorktreeIntentStagingStore,
@@ -224,7 +224,7 @@ function osScript(value: string): WorktreeEntryScripts["setup"] {
 }
 
 const initialWorktreeScripts = {
-  setup: { ...osScript("other"), linux: "linux only" },
+  setup: { ...osScript("make setup"), linux: "linux only" },
   teardown: osScript("make clean"),
 };
 
@@ -344,13 +344,6 @@ const IN_EPIC_CONTEXT: WorktreeScriptsContext = {
 };
 
 function onComputer(hostId: string): WorktreeScriptsContext {
-  const computer = { ...mockLocalHostEntry, hostId };
-  const { spine } = createTwoPeerHostClient({
-    queryClient: new QueryClient(),
-    computer,
-    computerHandlers: {},
-    poolHandlers: {},
-  });
   return {
     ...IN_EPIC_CONTEXT,
     stagingKey: {
@@ -360,7 +353,7 @@ function onComputer(hostId: string): WorktreeScriptsContext {
       ownerId: "chat-1",
       ownerKind: "chat",
     },
-    hostClient: spine.createRequester(computer),
+    hostClient: buildEnvironmentClient({ hostId, handlers: {} }).client,
   };
 }
 
@@ -408,8 +401,6 @@ function setupDefaultField(): HTMLTextAreaElement {
 }
 
 function saveScriptsButton(): HTMLElement {
-  // One footer action for the whole dialog (independent of Branch naming's
-  // Apply): it persists scripts and branch-prefix changes together.
   return screen.getByRole("button", { name: "Save" });
 }
 
@@ -452,7 +443,7 @@ describe("<WorktreeScriptsDialog />", () => {
           error: null,
         });
         moveTo(next);
-        expect(setupDefaultField().value).toBe("");
+        expect(screen.queryByLabelText("Setup script (Default)")).toBeNull();
       }
       answerListing({ setup: osScript("setup B"), teardown: osScript("") });
       moveTo(next);
@@ -623,198 +614,95 @@ describe("<WorktreeScriptsDialog />", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
   });
 
-  it("keeps typed setup and fills untouched scripts when the worktree listing arrives", () => {
+  it("waits for the first listing before offering to replace a saved Setup", () => {
     mocks.listAllForHost.mockReturnValue({
       data: undefined,
       isSuccess: false,
       error: null,
     });
     const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
-    const setup = setupDefaultField();
-    setup.focus();
-    fireEvent.change(setup, { target: { value: "make build" } });
+    expect(screen.getByRole("status").textContent).toContain("Loading scripts");
+    expect(screen.queryByLabelText("Setup script (Default)")).toBeNull();
     expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+
     answerListing(initialWorktreeScripts);
     rerender();
-
-    expect(setupDefaultField().value).toBe("make build");
-    expect(document.activeElement).toBe(setup);
-    fireEvent.click(saveScriptsButton());
-    expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
-      workspacePath: "/wt/a",
-      setup: { default: "make build", linux: "linux only" },
-      teardown: { default: "make clean" },
-    });
+    expect(setupDefaultField().value).toBe("make setup");
   });
 
-  it("keeps the last listing when the worktree file becomes unreadable", () => {
-    answerListing(initialWorktreeScripts);
-    const { rerender } = renderDialog(
-      IN_EPIC_CONTEXT,
-      summaryWith({
-        setup: osScript("primary"),
-        teardown: osScript("primary teardown"),
-        updatedAt: 0,
-      }),
-    );
-    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
-
-    answerListing(null);
-    rerender();
-    fireEvent.click(saveScriptsButton());
-
-    expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
-      setup: { default: "make build", linux: "linux only" },
-      teardown: { default: "make clean" },
-    });
-  });
-
-  it("saves another window's refreshed commands alongside the edited Setup", () => {
+  it("keeps typed Setup when a refresh fails after a good listing", () => {
     answerListing(initialWorktreeScripts);
     const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
-    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
-
-    answerListing({
-      setup: { ...osScript("new"), linux: "new linux" },
-      teardown: osScript("new teardown"),
+    fireEvent.change(setupDefaultField(), { target: { value: "bun i" } });
+    mocks.listAllForHost.mockReturnValue({
+      data: {
+        worktrees: [{ worktreePath: "/wt/a", scripts: initialWorktreeScripts }],
+      },
+      isSuccess: false,
+      error: new Error("offline"),
     });
     rerender();
-    expect(setupDefaultField().value).toBe("make build");
-    expect(screen.getByDisplayValue("new teardown")).toBeTruthy();
+    expect(setupDefaultField().value).toBe("bun i");
     fireEvent.click(saveScriptsButton());
-
     expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
-      setup: { default: "make build", linux: "new linux" },
-      teardown: { default: "new teardown" },
+      setup: { default: "bun i", linux: "linux only" },
+      teardown: { default: "make clean" },
     });
   });
 
-  it.each(["accepted", "refused"])(
-    "shows only the submitted scripts while a retry overlaps a save that is %s",
-    async (outcome) => {
-      mocks.listAllForHost.mockReturnValue({
-        data: undefined,
-        isSuccess: false,
-        error: new Error("offline"),
-      });
-      mocks.rejectSave.current = outcome === "refused";
-      const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
-      fireEvent.change(setupDefaultField(), {
-        target: { value: "make build" },
-      });
-      const teardown = screen.getByLabelText("Teardown script (Default)");
-      if (!(teardown instanceof HTMLTextAreaElement))
-        throw new Error("missing teardown");
-      fireEvent.click(saveScriptsButton());
-      expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
-        setup: { default: "make build", linux: null },
-        teardown: { default: "" },
-      });
-      answerListing(initialWorktreeScripts);
-      rerender();
-      expect(teardown.value).toBe("");
-      if (outcome === "accepted") {
-        await screen.findByRole("button", { name: "Saved" });
-        expect(teardown.value).toBe("");
-      } else {
-        // A second refresh fails before the write is refused. The query
-        // still holds the successful listing when the editor unlocks.
-        mocks.listAllForHost.mockReturnValue({
-          data: {
-            worktrees: [
-              { worktreePath: "/wt/a", scripts: initialWorktreeScripts },
-            ],
-          },
-          isSuccess: false,
-          error: new Error("offline again"),
-        });
-        rerender();
-        await screen.findByDisplayValue("make clean");
-        expect(screen.queryByRole("alert")).toBeNull();
-        mocks.rejectSave.current = false;
-        fireEvent.click(saveScriptsButton());
-        expect(mocks.setRepoScriptsMutate.mock.calls[1][0]).toMatchObject({
-          setup: { default: "make build", linux: "linux only" },
-          teardown: { default: "make clean" },
-        });
-      }
-    },
-  );
-
-  it("uses the first successful listing after an initial error", () => {
+  it("keeps Branch naming available after a failed first listing and opens the scripts on recovery", () => {
     mocks.listAllForHost.mockReturnValue({
       data: undefined,
       isSuccess: false,
       error: new Error("offline"),
     });
-    const { rerender } = renderDialog(
-      IN_EPIC_CONTEXT,
-      summaryWith({
-        setup: osScript("primary"),
-        teardown: osScript(""),
-        updatedAt: 0,
-      }),
+    const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Couldn't load this worktree's scripts.",
     );
-    expect(setupDefaultField().value).toBe("primary");
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByLabelText("Setup script (Default)")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Close" }).hasAttribute("disabled"),
+    ).toBe(false);
+    enableCustomPrefixAndType("topic");
     answerListing(initialWorktreeScripts);
     rerender();
-    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
-    fireEvent.click(saveScriptsButton());
-    expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
-      setup: { default: "make build", linux: "linux only" },
-      teardown: { default: "make clean" },
-    });
+    expect(setupDefaultField().value).toBe("make setup");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("enables Save only for edits that differ from the refreshed listing", () => {
-    const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
-    answerListing(initialWorktreeScripts);
-    rerender();
-    expect(setupDefaultField().value).toBe("other");
-    expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
-
-    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
-    expect(saveScriptsButton().hasAttribute("disabled")).toBe(false);
-    answerListing({
-      setup: osScript("make build"),
-      teardown: osScript("latest"),
-    });
-    rerender();
-    expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
-  });
-
-  it("stages refreshed source branch commands without replacing an edited Setup", () => {
-    useWorktreeIntentStagingStore
-      .getState()
-      .setIntent(STAGING_KEY, stagedWorktreeIntent(null));
-    mocks.readScriptsAtRef.mockReturnValue({
-      data: { scripts: initialWorktreeScripts },
-      isSuccess: true,
-      isError: false,
-    });
-    const { rerender } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
-    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
-    mocks.readScriptsAtRef.mockReturnValue({
-      data: {
-        scripts: { setup: osScript("new"), teardown: osScript("new teardown") },
-      },
-      isSuccess: true,
-      isError: false,
-    });
-    rerender();
-    expect(screen.getByDisplayValue("new teardown")).toBeTruthy();
-    fireEvent.click(saveScriptsButton());
-    expect(
-      useWorktreeIntentStagingStore.getState().intentByKey[KEY_STRING]
-        ?.entries[0],
-    ).toMatchObject({
-      scripts: {
-        setup: { default: "make build", linux: null },
-        teardown: { default: "new teardown" },
-      },
-    });
-  });
+  it.each(["unlisted", "E_HOST_UNSUPPORTED", "DOWNGRADE_UNSUPPORTED"] as const)(
+    "keeps the checkout fallback for a worktree listing (%s)",
+    (state) => {
+      mocks.listAllForHost.mockReturnValue(
+        state === "unlisted"
+          ? { data: { worktrees: [] }, isSuccess: true, error: null }
+          : {
+              data: undefined,
+              isSuccess: false,
+              error: new HostRpcError({
+                code: state,
+                message: "unavailable",
+                method: "worktree.listAllForHost",
+                requestId: "read",
+                fatalDetails: null,
+              }),
+            },
+      );
+      renderDialog(
+        IN_EPIC_CONTEXT,
+        summaryWith({
+          setup: osScript("primary"),
+          teardown: osScript(""),
+          updatedAt: 0,
+        }),
+      );
+      expect(setupDefaultField().value).toBe("primary");
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
 
   it("opens with cached source scripts after a failed refresh", () => {
     useWorktreeIntentStagingStore
@@ -826,7 +714,7 @@ describe("<WorktreeScriptsDialog />", () => {
       isError: true,
     });
     renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
-    expect(setupDefaultField().value).toBe("other");
+    expect(setupDefaultField().value).toBe("make setup");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -951,7 +839,7 @@ describe("<WorktreeScriptsDialog />", () => {
 
     // summary.scripts is the stale primary-checkout value — it must NOT be
     // seeded when the source-branch read fails.
-    const { rerender } = renderDialog(
+    renderDialog(
       PRE_CREATE_CONTEXT,
       summaryWith({
         setup: osScript("echo primary"),
@@ -962,25 +850,6 @@ describe("<WorktreeScriptsDialog />", () => {
 
     expect(setupDefaultField().value).toBe("");
     expect(screen.getByRole("alert")).toBeTruthy();
-    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
-    expect(saveScriptsButton().hasAttribute("disabled")).toBe(false);
-    mocks.readScriptsAtRef.mockReturnValue({
-      data: { scripts: initialWorktreeScripts },
-      isSuccess: true,
-      isError: false,
-    });
-    rerender();
-    fireEvent.click(saveScriptsButton());
-    expect(
-      useWorktreeIntentStagingStore.getState().intentByKey[KEY_STRING]
-        ?.entries[0],
-    ).toMatchObject({
-      scripts: {
-        setup: { default: "make build", linux: "linux only" },
-        teardown: { default: "make clean" },
-      },
-    });
-    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("prefills from the worktree's own env for an existing worktree", () => {
