@@ -1586,13 +1586,16 @@ export function canvasBootstrap(
   ]);
   const ARROW_OWNERS =
     "textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=combobox],[role=slider],[role=spinbutton],[role=listbox],[role=option],[role=menu],[role=menubar],[role=menuitem],[role=radiogroup],[role=radio],[role=tablist],[role=tab],[role=grid],[role=tree]";
-  const ownsArrows = (
-    target: EventTarget | null,
-  ): target is HTMLElement | SVGElement =>
-    (target instanceof HTMLElement || target instanceof SVGElement) &&
-    ((target instanceof HTMLInputElement &&
-      ARROW_INPUT_TYPES.has(target.type)) ||
-      target.closest(ARROW_OWNERS) !== null);
+  // Reads the event's path, not its target: for a control in a shadow root
+  // that is only the root's host.
+  const ownsArrows = (path: readonly EventTarget[]): boolean =>
+    path.some(
+      (element) =>
+        element instanceof Element &&
+        ((element instanceof HTMLInputElement &&
+          ARROW_INPUT_TYPES.has(element.type)) ||
+          element.matches(ARROW_OWNERS)),
+    );
   // Whether the page used a key, read in the task after dispatch. A handler
   // signals use by cancelling the key (`defaultPrevented`); native controls
   // such as a dialog, popover or search field act without a handler and
@@ -1624,9 +1627,17 @@ export function canvasBootstrap(
     "keydown",
     (event) => {
       if (isRead() || event.code !== "Escape" || !bare(event)) return;
+      // Read now: an event has no path once its dispatch is over.
+      const path = event.composedPath();
       const settle = (): void => {
-        if (fullscreen && mode === "play" && ownsArrows(event.target)) {
-          event.target.blur();
+        const [focused] = path;
+        if (
+          fullscreen &&
+          mode === "play" &&
+          (focused instanceof HTMLElement || focused instanceof SVGElement) &&
+          ownsArrows(path)
+        ) {
+          focused.blur();
           return;
         }
         forwardShortcut(event);
@@ -1656,7 +1667,7 @@ export function canvasBootstrap(
       mode !== "play" ||
       (event.code !== "ArrowLeft" && event.code !== "ArrowRight") ||
       !bare(event) ||
-      ownsArrows(event.target)
+      ownsArrows(event.composedPath())
     )
       return;
     setTimeout(() => {
@@ -1725,17 +1736,16 @@ export function canvasBootstrap(
         : rootOverflow;
     return effective !== "hidden" && effective !== "clip";
   };
-  const scrollableHere = (start: Element | null, dx: number, dy: number) => {
+  const scrollableHere = (
+    path: readonly EventTarget[],
+    dx: number,
+    dy: number,
+  ) => {
     const vertical = Math.abs(dy) >= Math.abs(dx);
     const delta = vertical ? dy : dx;
     if (delta === 0) return false;
-    for (
-      let el: Element | null = start;
-      el !== null;
-      el =
-        el.parentElement ??
-        (el === document.documentElement ? null : document.documentElement)
-    ) {
+    for (const el of path) {
+      if (!(el instanceof Element)) continue;
       const axis = vertical ? ("overflowY" as const) : ("overflowX" as const);
       // The body is the viewport's scroller only while the root propagates
       // its overflow (root computed visible); under a hidden root a
@@ -1777,11 +1787,7 @@ export function canvasBootstrap(
       const dy = sideways ? 0 : event.deltaY;
       const now = Date.now();
       if (wheelTarget === null || now - wheelAt > 250)
-        wheelTarget = scrollableHere(
-          event.target instanceof Element ? event.target : null,
-          dx,
-          dy,
-        )
+        wheelTarget = scrollableHere(event.composedPath(), dx, dy)
           ? "page"
           : "canvas";
       wheelAt = now;
@@ -1797,9 +1803,13 @@ export function canvasBootstrap(
   document.addEventListener("click", (event) => {
     if (config.canvasLinks === "native") return;
     if (mode !== "play" || event.defaultPrevented || event.button !== 0) return;
-    const anchor =
-      event.target instanceof Element ? event.target.closest("a[href]") : null;
-    if (anchor === null) return;
+    const anchor = event
+      .composedPath()
+      .find(
+        (element): element is Element =>
+          element instanceof Element && element.matches("a[href]"),
+      );
+    if (anchor === undefined) return;
     const href = anchor.getAttribute("href") ?? "";
     let url: URL;
     try {
