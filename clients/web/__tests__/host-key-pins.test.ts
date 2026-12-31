@@ -107,6 +107,7 @@ describe("the browser's computer keys", () => {
   });
 
   afterEach(() => {
+    vi.clearAllMocks();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -146,7 +147,8 @@ describe("the browser's computer keys", () => {
     await tab.keys.applyHostKeyPins([before]);
     const host = await signedInHost(tab, [after], async () => undefined);
 
-    await expect(host.verifyHostKey("host-1", "wrong")).resolves.toBe(false);
+    const staticOnly = codeFor(tab, { ...after, pqPublicKey: null });
+    await expect(host.verifyHostKey("host-1", staticOnly)).resolves.toBe(false);
     await expect(tab.keys.applyHostKeyPins([after])).resolves.toEqual([]);
 
     await expect(
@@ -237,42 +239,161 @@ describe("the browser's computer keys", () => {
     return () => blocked.mockRestore();
   }
 
-  it("requires the computer's code when both keys change without a pin database", async () => {
-    blockPinDatabase();
-    const tab = await openTab();
-    const { ensureBrowserKey } =
-      await import("@traycer-clients/shared/auth/web-session/browser-key");
-    await ensureBrowserKey();
-    const rows = [original];
-    const host = await signedInHost(tab, rows, async () => undefined);
-    const list = () => host.listRegisteredHosts("access-token");
-    await expect(list()).resolves.toMatchObject({
-      kind: "ok",
-      response: { hosts: [{ hostId: original.hostId }] },
+  async function deletePinDatabase(): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.deleteDatabase("traycer-host-key-pins");
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
     });
+  }
 
-    rows[0] = changed;
-    const refused = {
-      kind: "ok",
-      response: {
-        hosts: [],
-        blockedHosts: [{ hostId: original.hostId, canVerify: true }],
-      },
-    };
-    await expect(list()).resolves.toMatchObject(refused);
-    const { showHostKeyPinMismatch } = await import("@traycer-clients/gui-app");
-    expect(showHostKeyPinMismatch).toHaveBeenCalledWith(original.hostId);
-    await expect(host.verifyHostKey(original.hostId, "wrong")).resolves.toBe(
-      false,
+  async function savePair(tab: Tab): Promise<void> {
+    await tab.pins.pin(original.hostId, original.publicKey);
+    await tab.pins.pinPq(
+      original.hostId,
+      original.publicKey,
+      pqKeyWire("first"),
     );
-    await expect(list()).resolves.toMatchObject(refused);
+  }
+
+  it.each(["blocked at startup", "deleted after first sight"])(
+    "requires the computer's code when both keys change with the pin database %s",
+    async (loss) => {
+      if (loss === "blocked at startup") blockPinDatabase();
+      const tab = await openTab();
+      if (loss === "deleted after first sight") await savePair(tab);
+      const { ensureBrowserKey } =
+        await import("@traycer-clients/shared/auth/web-session/browser-key");
+      await ensureBrowserKey();
+      const rows = [original];
+      const host = await signedInHost(tab, rows, async () => undefined);
+      const list = () => host.listRegisteredHosts("access-token");
+      await expect(list()).resolves.toMatchObject({
+        kind: "ok",
+        response: { hosts: [{ hostId: original.hostId }] },
+      });
+
+      if (loss === "deleted after first sight") await deletePinDatabase();
+      rows[0] = changed;
+      const refused = {
+        kind: "ok",
+        response: {
+          hosts: [],
+          blockedHosts: [{ hostId: original.hostId, canVerify: true }],
+        },
+      };
+      await expect(list()).resolves.toMatchObject(refused);
+      const { showHostKeyPinMismatch } =
+        await import("@traycer-clients/gui-app");
+      expect(showHostKeyPinMismatch).toHaveBeenCalledWith(original.hostId);
+      expect(host.temporaryHostKeys).toBe(loss === "blocked at startup");
+      await expect(host.verifyHostKey(original.hostId, "wrong")).resolves.toBe(
+        false,
+      );
+      await expect(list()).resolves.toMatchObject(refused);
+      rows[0] = original;
+      await expect(list()).resolves.toMatchObject({
+        kind: "ok",
+        response: { hosts: [{ publicKey: original.publicKey }] },
+      });
+      rows[0] = changed;
+      await expect(
+        host.verifyHostKey(original.hostId, codeFor(tab, changed)),
+      ).resolves.toBe(true);
+      await expect(list()).resolves.toMatchObject({
+        kind: "ok",
+        response: { hosts: [{ hostId: changed.hostId }] },
+      });
+    },
+  );
+
+  it("remembers a saved pair even if another tab sees a different pair first in the new database", async () => {
+    await savePair(await openTab());
+    const live = await openTab();
+    await expect(live.keys.applyHostKeyPins([original])).resolves.toEqual([
+      original,
+    ]);
+    await deletePinDatabase();
+    const fresh = await openTab();
+    await expect(fresh.keys.applyHostKeyPins([changed])).resolves.toEqual([
+      changed,
+    ]);
+
+    await expect(live.keys.applyHostKeyPins([changed])).resolves.toEqual([]);
+    await expect(live.keys.applyHostKeyPins([original])).resolves.toEqual([
+      original,
+    ]);
+    const host = await signedInHost(live, [changed], async () => undefined);
     await expect(
-      host.verifyHostKey(original.hostId, codeFor(tab, changed)),
+      host.verifyHostKey(original.hostId, codeFor(live, changed)),
     ).resolves.toBe(true);
-    await expect(list()).resolves.toMatchObject({
-      kind: "ok",
-      response: { hosts: [{ hostId: changed.hostId }] },
-    });
+    await expect(live.keys.applyHostKeyPins([changed])).resolves.toEqual([
+      changed,
+    ]);
+  });
+
+  it("keeps an approval from another tab after the database is deleted", async () => {
+    const live = await openTab();
+    await savePair(live);
+    const other = await openTab();
+    const host = await signedInHost(other, [changed], async () => undefined);
+    await expect(
+      host.verifyHostKey(original.hostId, codeFor(other, changed)),
+    ).resolves.toBe(true);
+    await expect(live.keys.applyHostKeyPins([changed])).resolves.toEqual([
+      changed,
+    ]);
+    await deletePinDatabase();
+    await expect(live.keys.applyHostKeyPins([original])).resolves.toEqual([]);
+    await expect(live.keys.applyHostKeyPins([changed])).resolves.toEqual([
+      changed,
+    ]);
+  });
+
+  it("keeps both approved keys if storage is cleared before the next listing", async () => {
+    const live = await openTab();
+    await savePair(live);
+    const host = await signedInHost(live, [changed], async () => undefined);
+    await expect(
+      host.verifyHostKey(original.hostId, codeFor(live, changed)),
+    ).resolves.toBe(true);
+    await deletePinDatabase();
+    const fresh = await openTab();
+    const incomplete = { ...changed, pqPublicKey: null };
+    await fresh.keys.applyHostKeyPins([incomplete]);
+    await expect(live.keys.applyHostKeyPins([incomplete])).resolves.toEqual([]);
+    await expect(live.keys.applyHostKeyPins([changed])).resolves.toEqual([
+      changed,
+    ]);
+  });
+
+  it("does not accept a replacement missing the second key even if a fresh tab approved it", async () => {
+    const live = await openTab();
+    await savePair(live);
+    await live.keys.applyHostKeyPins([original]);
+    await deletePinDatabase();
+    const fresh = await openTab();
+    await fresh.keys.applyHostKeyPins([{ ...original, pqPublicKey: null }]);
+    const replacement = { ...changed, pqPublicKey: null };
+    const host = await signedInHost(
+      fresh,
+      [replacement],
+      async () => undefined,
+    );
+    await expect(
+      host.verifyHostKey(original.hostId, codeFor(fresh, replacement)),
+    ).resolves.toBe(true);
+    await expect(live.keys.applyHostKeyPins([replacement])).resolves.toEqual(
+      [],
+    );
+  });
+
+  it("refuses a new second key if the saved one is corrupt", async () => {
+    const saved = await openTab();
+    await saved.pins.pin(original.hostId, original.publicKey);
+    await saved.pins.pinPq(original.hostId, original.publicKey, "");
+    const tab = await openTab();
+    await expect(tab.keys.applyHostKeyPins([original])).resolves.toEqual([]);
   });
 
   it("keeps temporary approvals in the page and uses the saved pin when storage returns", async () => {
@@ -338,13 +459,7 @@ describe("the browser's computer keys", () => {
   });
 
   it("refuses a host if its saved second key becomes unreadable after the static key check", async () => {
-    const first = await openTab();
-    await first.pins.pin(original.hostId, original.publicKey);
-    await first.pins.pinPq(
-      original.hostId,
-      original.publicKey,
-      pqKeyWire("first"),
-    );
+    await savePair(await openTab());
     const { keys } = await openTab();
     const get = IDBObjectStore.prototype.get;
     let reads = 0;

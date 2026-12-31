@@ -49,7 +49,7 @@ interface WebRunnerHostOptions {
   readonly fleetHostIds: InPageRunnerHostOptions["fleetHostIds"];
   /** Whether this build signs in to staging. */
   readonly staging: boolean;
-  readonly hostKeyPins: Pick<HostKeyPins, "approve">;
+  readonly hostKeyPins: Pick<HostKeyPins, "approve" | "temporary">;
   /** `null` for a build with no site of its own for the folder pages. */
   readonly sandboxArtifacts: IRunnerHost["sandboxArtifacts"];
 }
@@ -103,6 +103,7 @@ export class WebRunnerHost extends InPageRunnerHost implements IRunnerHost {
   readonly systemBack = null;
   readonly statusBarTap = null;
   readonly haptics = null;
+  readonly temporaryHostKeys: boolean;
   private readonly visibility: PageVisibility;
   private readonly hostKeyPins: WebRunnerHostOptions["hostKeyPins"];
 
@@ -150,6 +151,7 @@ export class WebRunnerHost extends InPageRunnerHost implements IRunnerHost {
     this.tokenStore.subscribe(() => this.listChecks.clear());
     this.visibility = visibility;
     this.hostKeyPins = options.hostKeyPins;
+    this.temporaryHostKeys = options.hostKeyPins.temporary;
     this.signInUrl = options.signInUrl;
     this.webAppBaseUrl = options.webAppBaseUrl;
     this.relayBaseUrl = options.relayBaseUrl;

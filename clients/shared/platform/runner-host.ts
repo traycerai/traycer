@@ -409,6 +409,8 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * the website against the stored sign-in. Absent where keys are not kept.
    */
   verifyHostKey?(hostId: string, code: string): Promise<boolean>;
+  /** This tab could not open storage for remembered computer keys. */
+  readonly temporaryHostKeys?: boolean;
 
   /**
    * Fetches the signed-in user's account sessions from authn-v3. Desktop shells
