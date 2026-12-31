@@ -22,6 +22,7 @@ interface Attempt {
 export class OpeningStop {
   readonly id = uuidv4();
   owner: (() => ChatSessionState) | null = null;
+  detach: (()=>void)|null=null;
   attempt: Attempt | null = null;
   accepted = false;
   seen = false;
@@ -39,6 +40,10 @@ export class OpeningStop {
   finish(retireFallback: boolean): void {
     if(this.finished) return;
     this.finished=true;
+    this.detach?.();
+    this.detach=null;
+    this.owner=null;
+    this.attempt=null;
     this.settle(retireFallback);
   }
 

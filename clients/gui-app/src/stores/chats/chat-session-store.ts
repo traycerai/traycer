@@ -7176,14 +7176,18 @@ function buildChatSessionStore(
     const openingWires=new Set<string>();
     let acceptedOpening: OpeningStop|null=null;
 
-    function endOpening(stop:OpeningStop,retireFallback:boolean):void {
+    function detachOpening(stop:OpeningStop):void {
        if(get().heldStop?.opening!==stop)return;
        const attempt=stop.attempt;
        rawSet(state=>({
         heldStop:null,
         ...(attempt?.owner===get?{pendingActions:withoutPendingAction(state.pendingActions,attempt.wireId)}:{}),
        }));
+    }
+
+    function endOpening(stop:OpeningStop,retireFallback:boolean):void {
        if(stop.owner===get)stop.finish(retireFallback);
+       else detachOpening(stop);
     }
 
     function flushOpening(stop:OpeningStop,state:ChatSessionState):void {
@@ -19296,7 +19300,11 @@ function buildChatSessionStore(
           if(frame.status==="accepted"){
             opening.accepted=true;
             acceptedOpening=opening;
-          }else opening.finish(false);
+          }else {
+            // Keep the pending action for the regular rejection notice.
+            opening.detach=null;
+            opening.finish(false);
+          }
         }
         if (acknowledgedByCard(frame)) return;
         noteSendAck(
@@ -22153,7 +22161,9 @@ function buildChatSessionStore(
         if(disposed || stop.reserved || stop.finished || stop.target.chatId!==options.chatId || stop.target.epicId!==options.epicId || stop.target.hostId!==options.hostId || stop.target.userId!==options.userId)return;
         const existing=get().heldStop;
         if(existing && existing.opening!==stop)return;
+        if(stop.owner!==get)stop.detach?.();
         stop.owner=get;
+        stop.detach=()=>detachOpening(stop);
         set({heldStop:{opening:stop,messageId:stop.target.messageId,clientActionId:stop.id}});
       },
       stopTurn: () => {
@@ -23518,7 +23528,10 @@ function buildChatSessionStore(
       dispose: () => {
         if (disposed) return;
         const opening=get().heldStop?.opening;
-        if(opening?.owner===get)opening.owner=null;
+        if(opening?.owner===get){
+          opening.owner=null;
+          opening.detach=null;
+        }
         forgetSentPictures(options, null);
         releasedDeliveryRestoreHoldIds.clear();
         if (get().restoringWithdrawnMessageId !== null) {

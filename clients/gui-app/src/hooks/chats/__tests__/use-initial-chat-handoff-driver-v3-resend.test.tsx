@@ -55,7 +55,7 @@ import {
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import {
-  useInitialChatHandoffStore,
+  stopOpening, useInitialChatHandoffStore,
   registerInitialChatHandoff,
   selectInitialChatHandoff,
   selectUnsettledFollowUps,
@@ -2772,6 +2772,29 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
       expect(supply).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("suppresses a fallback across an upload when Stop meets a writable idle chat", async()=>{
+    const file=await deviceFile("opening.csv");
+    const computer=fileComputer({hostId:HOST_ID,files:[file],held:[file]});
+    const uploading=Promise.withResolvers<void>();
+    const upload=Promise.withResolvers<{readonly ok:true}>();
+    computer.put.mockImplementationOnce(()=>{uploading.resolve();return upload.promise;});
+    registerWaitingChatHandoff(textWithFile("first message",file));
+    const handle=actableHandle();
+    mountSending(handle,CHAT_ID,computer.supply);
+    await uploading.promise;
+    act(()=>{
+      const stop=stopOpening({hostId:HOST_ID,userId:USER_ID,epicId:EPIC_ID,chatId:CHAT_ID,messageId:"msg-1",clientActionId:"cai-1"});
+      handle.store.setState({transcriptBaselineEpoch:handle.store.getState().connectionEpoch});
+      handle.store.getState().adoptOpeningStop?.(stop);
+    });
+    await act(async()=>{upload.resolve({ok:true});await upload.promise;});
+    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
+    expect(handle.store.getState().heldStop).toBeNull();
+    expect(handle.store.getState().pendingActions).toEqual({});
+    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+    expect(draftText()).toBe("");
+  });
 
   it("sends the opening once when the same person signs in again during its upload", async () => {
     const signIn = await createRealSignInBinding();

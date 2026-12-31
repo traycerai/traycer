@@ -72,7 +72,7 @@ function OpeningStopWatch({entry,navigate}:{readonly entry:OpeningStopEntry;read
  const failed=same && row.status==="failed";
  useEffect(()=>{if(failed)stop.finish(false);},[failed,stop]);
  if(failed)return null;
- if(committed || landed || (existing && existing.servingHostId===hostId) || (same && row.opening?.committed))
+ if(stop.confirmed || committed || landed || (existing && existing.servingHostId===hostId && existing.userId===userId) || (same && row.opening?.committed))
     return <FollowOpeningStop stop={stop} ready={committed || landed || stop.readyForIdle()}/>;
  if(intent && (!same || row.opening?.intent?.intentId!==intent.intentId))
   return <OpeningIntentStream hostId={hostId} userId={userId} epicId={epicId} actionId={clientActionId} intentId={intent.intentId} navigate={navigate}/>;

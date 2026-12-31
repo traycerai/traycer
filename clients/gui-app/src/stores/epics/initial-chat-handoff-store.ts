@@ -2156,7 +2156,7 @@ export function stopOpening(target:OpeningTarget):OpeningStop {
 export function noteOpeningAnswer(scope: InitialChatHandoffScope,actionId:string,response:CreateEpicResponseV17):void {
  const {openingStops}=useInitialChatHandoffStore.getState();
  const entry=openingStops.find(({stop:{target}})=>target.clientActionId===actionId && target.epicId===scope.epicId && target.hostId===scope.hostId && target.userId===scope.userId);
- if(!entry) return;
+ if(!entry || entry.stop.reserved) return;
  const {intent}=response;
  const {target}=entry.stop;
  if(intent && (intent.epicId!==target.epicId || intent.chatId!==target.chatId || intent.messageId!==target.messageId || (entry.intent && (entry.intent.intentId!==intent.intentId || entry.intent.revision>=intent.revision)))) return;
