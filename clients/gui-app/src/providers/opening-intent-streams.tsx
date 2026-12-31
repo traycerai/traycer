@@ -143,8 +143,7 @@ function FollowOpeningStop({
   const handle = useFollowedChatSessionHandle(epicId, chatId, hostId);
   useEffect(() => {
     if (!servesOpening(handle, stop)) return;
-    if (ready) stop.confirmed = true;
-    handle.store.getState().adoptOpeningStop?.(stop);
+    stop.follow(handle.store.getState(), ready);
   }, [handle, stop, ready]);
   return null;
 }

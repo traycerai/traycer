@@ -37,6 +37,12 @@ export class OpeningStop {
     readonly settle: (retireFallback: boolean) => void,
   ) {}
 
+  follow(session: ChatSessionState, ready: boolean): void {
+    // Keep confirmation across reconnects even after the opening row is consumed.
+    if (ready) this.confirmed = true;
+    session.adoptOpeningStop?.(this);
+  }
+
   finish(retireFallback: boolean): void {
     if (this.finished) return;
     this.finished = true;
