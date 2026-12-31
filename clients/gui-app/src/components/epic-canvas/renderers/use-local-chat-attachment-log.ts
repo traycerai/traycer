@@ -78,36 +78,71 @@ function enqueue(
 
 type HistorySource = "wait-start" | "shown-release" | "sample";
 
-interface PrimaryRecord extends ChatServingKey {
-  viewer: string | null;
-  owner: string | undefined;
+interface PrimaryRecord {
   source: HistorySource;
   proof: "binding" | "verdict";
   send: PrimaryChatSend;
 }
 
-// Keep the generation even when neither proof is available. A delayed release
-// of an older handle must never restore history invalidated by a newer read.
-interface History {
-  generation: number;
+interface History extends ChatServingKey {
+  viewer: string | null;
+  owner: string | undefined;
+  floor: number;
   record: PrimaryRecord | null;
 }
 type HistoryRef = { current: History | null };
 
-function historyFields(
-  record: PrimaryRecord | null,
+function sameScope(
+  held: History,
   { servingKey: key, viewer }: TileHost,
   owner: string | undefined,
 ) {
-  if (
-    !record ||
-    record.viewer !== viewer ||
-    record.owner !== owner ||
-    record.epicId !== key.epicId ||
-    record.chatId !== key.chatId ||
-    record.hostId !== key.hostId
-  )
+  return (
+    held.viewer === viewer &&
+    held.owner === owner &&
+    held.epicId === key.epicId &&
+    held.chatId === key.chatId &&
+    held.hostId === key.hostId
+  );
+}
+
+// Each generation read advances the floor before a log can be filtered.
+// Keep only this mount's current scope. A delayed release can fill its own
+// slot, but cannot replace one created for a newer generation or scope.
+function observeGenerations(
+  history: HistoryRef,
+  host: TileHost,
+  owner: string | undefined,
+  { bound, session }: Pick<Observation, "bound" | "session">,
+) {
+  function generation(handle: ChatSessionStoreHandle | null | undefined) {
+    return handle?.sessionGeneration ?? 0;
+  }
+  const committed = generation(bound);
+  const registry = session === bound ? committed : generation(session);
+  const newest = Math.max(committed, registry);
+  const prior =
+    history.current && sameScope(history.current, host, owner)
+      ? history.current
+      : null;
+  if (newest > (prior?.floor ?? 0)) {
+    history.current = {
+      ...host.servingKey,
+      viewer: host.viewer,
+      owner,
+      floor: newest,
+      record: null,
+    };
+  } else {
+    history.current = prior;
+  }
+  return { committed, registry, prior, slot: history.current };
+}
+
+function historyFields(prior: History | null) {
+  if (!prior?.record || prior.record.send.generation < prior.floor)
     return unknownHistory;
+  const record = prior.record;
   return {
     historySource: record.source,
     historyProof: record.proof,
@@ -148,7 +183,7 @@ function qualifiedRecord(
     ownerStreamVerdict(session.store.getState(), owner) !== "snapshot"
   )
     return null;
-  return { ...key, viewer, owner, source, proof, send: session.primarySend };
+  return { source, proof, send: session.primarySend };
 }
 
 // Read the preceding record before advancing. Only the scalar record and its
@@ -159,27 +194,27 @@ export function primaryHistory(
   owner: string | undefined,
   observation: Observation,
 ) {
-  const prior = history.current;
-  const generation = Math.max(
-    observation.bound?.sessionGeneration ?? 0,
-    observation.session?.sessionGeneration ?? 0,
+  const { committed, registry, prior, slot } = observeGenerations(
+    history,
+    host,
+    owner,
+    observation,
   );
   const record =
-    generation === observation.session?.sessionGeneration
+    slot && slot.floor === registry && !slot.record
       ? qualifiedRecord(host, owner, observation)
       : null;
   function remember() {
-    const held = history.current;
-    if (!generation || (held && held.generation > generation)) return;
-    if (held?.generation === generation && (held.record || !record)) return;
-    history.current = { generation, record };
+    if (slot && record && !slot.record) slot.record = record;
   }
-  const report =
-    prior &&
-    (generation > prior.generation ? record !== null : !observation.session);
+  // A qualified replacement can show the eviction captured just before
+  // this observation. An unproven replacement invalidates it immediately.
+  const report = slot !== prior ? !!record : !observation.session;
   return {
     remember,
-    fields: report ? historyFields(prior.record, host, owner) : unknownHistory,
+    committedGeneration: committed || "unknown",
+    registryGeneration: registry || "unknown",
+    fields: report ? historyFields(prior) : unknownHistory,
   };
 }
 
@@ -210,7 +245,8 @@ function ownerFields(
   }
   return {
     present: !!entry,
-    registryGeneration: session?.sessionGeneration ?? "unknown",
+    committedGeneration: sample.committedGeneration,
+    registryGeneration: sample.registryGeneration,
     status: state?.connectionStatus ?? "unknown",
     demand: entry?.demand ?? "unknown",
     registryBaseline:
@@ -303,9 +339,22 @@ export function useLocalChatAttachmentLog(
       bound: handle,
     }).remember();
   });
-  const capture = useEffectEvent((wait: Wait, finish: boolean) => {
+  const capture = useEffectEvent((wait: Wait | null, finish: boolean) => {
     if (!input || finish !== hasBaseline) return;
+    const directory =
+      input === "baseline" ? undefined : getHostBindingSnapshot()?.directory;
+    const local = directory && directory.getLocalHostId() === key.hostId;
     const capturedAtMs = Date.now();
+    const fields = local
+      ? ownerFields({ host, owner, history }, handle, capturedAtMs)
+      : {
+          committedGeneration:
+            observeGenerations(history, host, owner, {
+              bound: handle,
+              session: undefined,
+            }).committed || "unknown",
+        };
+    if (!wait || (finish && !wait.sampled)) return;
     const elapsedMs = Math.floor(performance.now() - wait.start);
 
     const common = {
@@ -313,19 +362,17 @@ export function useLocalChatAttachmentLog(
       wait: wait.ordinal,
       elapsedMs,
       capturedAtMs,
-      committedGeneration: handle?.sessionGeneration ?? "unknown",
+      committedGeneration: fields.committedGeneration,
     };
     if (input === "baseline") return enqueue(wait, "baseline", common);
     const { shown, ...gates } = input;
-    const directory = getHostBindingSnapshot()?.directory;
-    const machine =
-      directory?.getLocalHostId() === key.hostId
-        ? {
-            ...readChatLease(key.hostId),
-            ...directory.localChatFacts(key.hostId, capturedAtMs),
-            ...ownerFields({ host, owner, history }, handle, capturedAtMs),
-          }
-        : unknownMachine;
+    const machine = local
+      ? {
+          ...readChatLease(key.hostId),
+          ...directory.localChatFacts(key.hostId, capturedAtMs),
+          ...fields,
+        }
+      : unknownMachine;
     wait.sampled = true;
     enqueue(wait, "not attached", {
       ...common,
@@ -341,7 +388,7 @@ export function useLocalChatAttachmentLog(
     if (!eligible) return;
     if (hasBaseline) {
       seen.current = true;
-      if (previous?.sampled) observe(() => capture(previous, true));
+      observe(() => capture(previous, true));
       return;
     }
     const wait = {

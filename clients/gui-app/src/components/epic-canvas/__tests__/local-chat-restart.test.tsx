@@ -463,6 +463,8 @@ describe("open local chat through a host replacement", () => {
     ["legacy", "history-unbound"],
     ["legacy", "history-proven"],
     ["legacy", "history-between"],
+    ["legacy", "history-two-waits"],
+    ["legacy", "history-two-waits-filtered"],
     ["legacy", "evicted"],
     ["mux", "idle"],
     ["legacy", "missing"],
@@ -1232,7 +1234,9 @@ describe("open local chat through a host replacement", () => {
         if (scenario === "history-release")
           return checkShownRelease(lines, required(handle));
         return checkPrimaryHistory(lines, required(handle), scenario, () => {
-          delayOpen = scenario !== "history-proven";
+          delayOpen =
+            scenario !== "history-proven" &&
+            !scenario.startsWith("history-two-waits");
           return render(<WithAppStream />);
         });
       }
@@ -2282,15 +2286,17 @@ async function checkShownRelease(
 }
 
 async function checkPrimaryHistory(
-  { waits }: Lines,
+  { waits, baselines }: Lines,
   first: ChatSessionStoreHandle,
   scenario: string,
   mount: () => { unmount(): void },
 ) {
   const mismatch = scenario === "history-owner";
+  const twice = scenario.startsWith("history-two-waits");
   const hook = renderHook(
     (bound: ChatSessionStoreHandle | null) => {
-      const baseline = mismatch && bound === first;
+      const baseline =
+        (mismatch && bound === first) || (twice && bound !== null);
       return useLocalChatAttachmentLog(
         host,
         mismatch && !baseline ? "different-owner" : owner,
@@ -2351,9 +2357,39 @@ async function checkPrimaryHistory(
   await advanceLegendListTime(0);
   const second = required(registry.readChatOwnerEntry(host.servingKey)).session;
   expect(second.sessionGeneration).toBeGreaterThan(first.sessionGeneration);
+  if (twice) return checkNextWait();
+  async function checkNextWait() {
+    expect(registry.ownerStreamVerdict(second.store.getState(), owner)).toBe(
+      "snapshot",
+    );
+    // The owner commits its baseline while the displayed reader stays on the pool.
+    const filtered = scenario === "history-two-waits-filtered";
+    if (filtered) setAppLogLevel("warn");
+    try {
+      hook.rerender(second);
+      await advanceLegendListTime(100);
+    } finally {
+      if (filtered) setAppLogLevel("debug");
+    }
+    expect(baselines().filter((line) => line.tile === token)).toMatchObject(
+      filtered
+        ? []
+        : [{ wait: 1, committedGeneration: second.sessionGeneration }],
+    );
+    fresh.unmount();
+    evictWarmOwner();
+    expect(second.primarySend?.disposal).toBe("warm-overflow");
+    hook.rerender(null);
+    await advanceLegendListTime(5000);
+    expect(last()).toMatchObject({ wait: 2, present: false });
+    hook.unmount();
+    expect(last()).toMatchObject(unknownHistory);
+    return;
+  }
   const missed = scenario === "history-between";
   if (bound) hook.rerender(second);
-  if (!missed) {
+  if (!missed) await sampleReplacement();
+  async function sampleReplacement() {
     await advanceLegendListTime(5000);
     expect(last()).toMatchObject({
       registryGeneration: second.sessionGeneration,
