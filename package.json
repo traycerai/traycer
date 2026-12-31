@@ -108,10 +108,10 @@
     "yaml": "^2.9.1"
   },
   "engines": {
-    "bun": "1.4.4",
+    "bun": "1.5.0",
     "node": "^24.15.0 || >=26.0.0"
   },
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.5.0",
   "catalog": {
     "@codemirror/lang-markdown": "^6.5.3",
     "@codemirror/language": "^6.13.1",
