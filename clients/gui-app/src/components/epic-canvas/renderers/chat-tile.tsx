@@ -1375,6 +1375,8 @@ function useReturningChatOwner(
   const holdRelay = deferRelay || (fallback && local !== null);
   return {
     keepOwner,
+    viewer,
+    servingKey,
     row,
     route,
     // The same team's local row can still look remote when the deadline
@@ -1466,8 +1468,13 @@ function useChatTileTranscript(
     sessionOwnerUserId,
   } = useChatTileOwnerScope(node, servingKey);
   const [previous, setPrevious] = useState<ChatSessionStoreHandle | null>(null);
-  const { keepOwner, row, route, canAcquire, keepShown, deferRelay } =
-    useReturningChatOwner(servingKey, previous, ownerPoolState, tile.parked);
+  const returning = useReturningChatOwner(
+    servingKey,
+    previous,
+    ownerPoolState,
+    tile.parked,
+  );
+  const { keepOwner, route, canAcquire, keepShown, deferRelay } = returning;
   const routedPoolState = useRoutingHeldWhileComposing(route, tile.composing);
   const { epicId } = servingKey;
   const enabled = useChatAcquisitionEnabled(
@@ -1543,34 +1550,39 @@ function useChatTileTranscript(
   const shownArrival = useShownArrival(tile, opensForDropped, arriving, handle);
   const streamEvidence = useChatTileStreamEvidence(handle, servingKey);
   function attachmentInput() {
+    const attachment = localAttachmentMode(
+      returning,
+      tile.parked,
+      hostRefuses || hostCannotOpen,
+      ownerPoolState === "dropped" || routedPoolState === "dropped",
+    );
+    if (attachment !== "eligible") return attachment;
     const baseline =
       routedPoolState === "legacy"
         ? legacyOwnerBaseline(ownerHandle, ownerRead)
         : ownerVerdict === "snapshot";
-    const endpoint = row?.kind === "local" && !!row.websocketUrl;
-    const attachment = localAttachmentMode(
-      hostId,
-      tile.parked || hostRefuses || hostCannotOpen,
-      baseline,
-      endpoint,
-    );
-    return attachment === "waiting"
-      ? {
-          endpoint,
-          baseline,
-          shown: shown.binding?.servingHostId,
-          routed: routedPoolState,
-          enabled: ownerEnabled,
-          sessionAllowed: ownerSessionAllowed,
-          scope: ownerScope,
-          ownerProbeReady,
-          ownerState: ownerPoolState,
-          deferRelay,
-        }
-      : attachment;
+    if (baseline === true) return "baseline" as const;
+    function tileVerdict() {
+      if (!ownerHandle) return "unbound";
+      if (baseline === "unknown") return "unknown";
+      if (typeof ownerVerdict === "object" || ownerVerdict === "failed")
+        return "failed";
+      return "unproven";
+    }
+    return {
+      tileVerdict: tileVerdict(),
+      shown: shown.binding?.servingHostId,
+      routed: routedPoolState,
+      enabled: ownerEnabled,
+      sessionAllowed: ownerSessionAllowed,
+      scope: ownerScope,
+      ownerProbeReady,
+      ownerState: ownerPoolState,
+      deferRelay,
+    };
   }
   useLocalChatAttachmentLog(
-    servingKey,
+    returning,
     routingOwnerUserId,
     ownerHandle,
     attachmentInput(),

@@ -1879,7 +1879,7 @@ type OwnerStreamVerdict =
   | "failed"
   | FatalErrorDetails;
 
-function ownerStreamVerdict(
+export function ownerStreamVerdict(
   state: ChatSessionState,
   expectedOwnerUserId: string | undefined,
 ): OwnerStreamVerdict {

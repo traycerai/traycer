@@ -2,6 +2,7 @@ import type { SelectionAuthorityClient } from "@traycer-clients/shared/host-sele
 import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
 import { selectionAuthorityLog } from "@/lib/host/authority-log";
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { appLogger } from "@/lib/logger";
 
 /**
@@ -101,9 +102,13 @@ export function readChatLease(hostId: string) {
   const kernel = owned?.kernel;
   const revision = kernel?.appliedLeasesRevision;
   return {
-    appliedRevision:
+    storeLease:
+      useSelectionAuthorityStore
+        .getState()
+        .leases.find((row) => row.hostId === hostId)?.status ?? "missing",
+    kernelRevision:
       revision !== undefined && revision >= 0 ? revision : "unknown",
-    lease: kernel
+    kernelLease: kernel
       ? (kernel.snapshot().leases.find((row) => row.hostId === hostId)
           ?.status ?? "missing")
       : "unknown",

@@ -26,6 +26,7 @@ import {
   parseSelectionAttachRequest,
   parseSelectionAttachSeq,
   parseSelectionEvidenceReport,
+  type HostLeaseSnapshot,
   type SelectionAttachResult,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
@@ -358,24 +359,56 @@ function localLeaseLog(
   engine: SelectionAuthorityEngineImpl,
   outage: DesktopLocalHostOutageSignal,
 ) {
-  let previous = engine.emittedLocalLease;
+  let previous: HostLeaseSnapshot | undefined;
+  let failures = 0;
+  let readySuppressed = 0;
   let until = 0;
   const lease = { lines: 0, suppressed: 0 };
   const clear = { lines: 0, suppressed: 0 };
   let timer: NodeJS.Timeout | undefined;
+  function guard(action: () => void) {
+    try {
+      action();
+    } catch {
+      // The diagnostic sink itself may have failed. Never call it recursively.
+      failures++;
+      if (until === 0) until = Date.now() + 60000;
+      scheduleFlush();
+    }
+  }
+  function scheduleFlush() {
+    timer ??= setTimeout(flush, Math.max(0, until - Date.now()));
+  }
   function flush() {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
-    if (lease.suppressed)
-      log.info("[selection-authority] local lease suppressed", {
-        busy: outage.inExpectedOutage(),
-        suppressed: lease.suppressed,
-      });
-    if (clear.suppressed)
-      log.info("[selection-authority] local mutation cleared suppressed", {
-        busy: outage.inExpectedOutage(),
-        suppressed: clear.suppressed,
-      });
+    // Each summary is best effort, including during disposal.
+    function summary(message: string, counter: typeof lease) {
+      if (!counter.suppressed) return;
+      try {
+        log.info(message, {
+          busy: outage.inExpectedOutage(),
+          suppressed: counter.suppressed,
+          ...(counter === lease ? { readySuppressed } : {}),
+        });
+      } catch {
+        failures++;
+      }
+    }
+    summary("[selection-authority] local lease suppressed", lease);
+    summary("[selection-authority] local mutation cleared suppressed", clear);
+    if (failures) {
+      try {
+        log.info("[selection-authority] local lease log failed", {
+          busy: outage.inExpectedOutage(),
+          failures,
+        });
+      } catch {
+        // Even the failure summary must not escape a timer or disposal.
+      }
+    }
+    failures = 0;
+    readySuppressed = 0;
     lease.lines = clear.lines = 0;
     lease.suppressed = clear.suppressed = 0;
   }
@@ -387,25 +420,32 @@ function localLeaseLog(
     }
     if (++counter.lines > 12) {
       counter.suppressed++;
-      timer ??= setTimeout(flush, until - now);
+      if (counter === lease && previous?.status === "ready") readySuppressed++;
+      scheduleFlush();
       return;
     }
     const rpcCounts = { rpc: 0, legacy: 0, mux: 0, other: 0 };
-    const local = engine.visitLocalSessions((id, kind) => {
-      if (kind !== "local-ws") rpcCounts.other++;
-      else if (id.startsWith("local-ws:")) rpcCounts.rpc++;
-      else if (id.startsWith("local-stream:")) rpcCounts.legacy++;
-      else if (id.startsWith("remote-")) rpcCounts.mux++;
-      else rpcCounts.other++;
-    });
+    const row = counter === clear ? engine.localLeaseAtClear() : previous;
+    const known = row !== undefined && row.hostId === engine.currentLocalId;
+    const local =
+      known &&
+      engine.visitLocalSessions((id, kind) => {
+        if (kind !== "local-ws") rpcCounts.other++;
+        else if (id.startsWith("local-ws:")) rpcCounts.rpc++;
+        else if (id.startsWith("local-stream:")) rpcCounts.legacy++;
+        else if (id.startsWith("remote-")) rpcCounts.mux++;
+        else rpcCounts.other++;
+      });
     const busy = outage.inExpectedOutage();
     const start = Date.parse(outage.mutationStarted ?? "");
     const end = busy ? now : outage.lastClear;
     log.info(message, {
-      emittedRevision: engine.emittedLeasesRevision ?? "unknown",
+      emittedRevision: known
+        ? (engine.emittedLeasesRevision ?? "unknown")
+        : "unknown",
       busy,
-      lease: previous?.status ?? "missing",
-      ready: previous?.status === "ready",
+      lease: known ? row.status : "unknown",
+      ready: known ? row.status === "ready" : "unknown",
       live: local
         ? rpcCounts.rpc + rpcCounts.legacy + rpcCounts.mux + rpcCounts.other
         : "unknown",
@@ -428,18 +468,23 @@ function localLeaseLog(
           : Math.max(0, now - outage.lastClear),
     });
   }
+  guard(() => {
+    previous = engine.emittedLocalLease;
+  });
   outage.afterClear = () =>
-    write("[selection-authority] local mutation cleared", clear);
+    guard(() => write("[selection-authority] local mutation cleared", clear));
   return {
     batch() {
-      const local = engine.emittedLocalLease;
-      if (
-        local === previous ||
-        (local && previous && leaseEquals(local, previous))
-      )
-        return;
-      previous = local;
-      write("[selection-authority] local lease", lease);
+      guard(() => {
+        const local = engine.emittedLocalLease;
+        if (
+          local === previous ||
+          (local && previous && leaseEquals(local, previous))
+        )
+          return;
+        previous = local;
+        write("[selection-authority] local lease", lease);
+      });
     },
     dispose() {
       outage.afterClear = undefined;
@@ -459,18 +504,18 @@ function registerFanOut(
       bridge.fanOut(SelectionAuthorityChannels.event.selectionChanged, event);
     }),
     engine.onLeasesChanged((event) => {
-      diagnostic.batch();
       bridge.fanOut(SelectionAuthorityChannels.event.leasesChanged, event);
+      diagnostic.batch();
     }),
     engine.onReattachRequired((event) => {
       bridge.fanOut(SelectionAuthorityChannels.event.reattachRequired, event);
     }),
   ];
   bridge.disposeFns.push(() => {
-    diagnostic.dispose();
     for (const subscription of subscriptions) {
       subscription.dispose();
     }
+    diagnostic.dispose();
   });
 }
 

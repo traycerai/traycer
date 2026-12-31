@@ -1500,14 +1500,29 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   // Delivery can trail derivation during re-entrant commits. Publish just
   // the local projection with its own batch, without changing the IPC event.
   private publishedLocal: HostLeaseSnapshot | undefined;
-  private publishedLeaseRevision: number | undefined;
+  private deliveredLeases:
+    SelectionRevisioned<readonly HostLeaseSnapshot[]> | undefined;
 
   get emittedLocalLease() {
     return this.publishedLocal;
   }
 
   get emittedLeasesRevision() {
-    return this.publishedLeaseRevision;
+    return this.deliveredLeases?.revision;
+  }
+
+  // Locality can change while the lease vector compares equal. Only use
+  // the latest derivation once that vector has actually been delivered.
+  private derivedLocal: HostLeaseSnapshot | undefined;
+
+  localLeaseAtClear() {
+    return this.deliveredLeases?.change === this.leases
+      ? this.derivedLocal
+      : undefined;
+  }
+
+  get currentLocalId() {
+    return this.fleet.localHostId;
   }
 
   /** Same filters as lease derivation, across all attached windows. No dial. */
@@ -4168,6 +4183,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         },
       });
     }
+    this.derivedLocal = local;
     if (!leasesEqual(leases, this.leases)) {
       this.leases = leases;
       this.eventQueue.push({
@@ -4216,7 +4232,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     if (queued.kind === "leases") {
       this.publishedLocal = queued.local;
-      this.publishedLeaseRevision = queued.event.revision;
+      this.deliveredLeases = queued.event;
       for (const listener of Array.from(this.leaseListeners)) {
         this.deliver(() => listener(queued.event), "leasesChanged");
       }

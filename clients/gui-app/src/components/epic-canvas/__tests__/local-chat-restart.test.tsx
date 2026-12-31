@@ -1,12 +1,9 @@
-/**
- * A task can leave a computer while its open chat still has a durable
- * transport. Observe the outgoing wire separately from both display changes.
- * Fake time zero is the directory notification with a new PID and URL.
- * A residual socket drains after the directory row disappears. Only
- * indeterminate failures precede ensure. The task switches computers
- * while the tile reads the pool. Inspect actual writes on the new endpoint.
- * The replacement chat baseline deliberately trails SUBSCRIBE by 1500 ms.
- */
+import {
+  initLogger,
+  log,
+} from "../../../../../desktop/src/electron-main/app/logger";
+import { readChatLease } from "@/lib/host/renderer-selection-kernel";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   CHAT_ARTIFACT,
   EPIC_ID,
@@ -130,12 +127,13 @@ type Handler = (event: unknown, ...args: unknown[]) => unknown;
 const wire = vi.hoisted(() => ({
   handlers: new Map<string, Handler>(),
   events: null as EventEmitter | null,
+  fleet: null as InMemoryHostFleetSource | null,
   hosts: [] as HostFleetEntry[],
   dropLease: false,
   ensureReady: () => Promise.resolve({ ok: true as const }),
 }));
 vi.mock("../../../../../desktop/node_modules/electron/index.js", () => ({
-  app: { on() {}, off() {}, getVersion: () => "2.0.0" },
+  app: { getPath: () => ".", on() {}, off() {}, getVersion: () => "2.0.0" },
   ipcRenderer: {
     on: (name: string, cb: Handler) => required(wire.events).on(name, cb),
     removeListener: (name: string, cb: Handler) =>
@@ -148,11 +146,16 @@ vi.mock("../../../../../desktop/node_modules/electron/index.js", () => ({
   },
 }));
 vi.mock("../../../../../desktop/src/config", () => ({
+  isDevBuild: false,
   config: { poolBaseUrl: "https://pool.example.com" },
 }));
-vi.mock("../../../../../desktop/src/electron-main/app/logger", () => ({
-  log: console,
-}));
+vi.mock(
+  "../../../../../desktop/src/electron-main/app/desktop-log-level",
+  () => ({
+    readDesktopLogLevelSync: () => "info",
+    applyDesktopLogLevel: () => {},
+  }),
+);
 vi.mock(
   "../../../../../desktop/src/electron-main/ipc/registered-hosts-broadcast",
   () => ({
@@ -194,6 +197,7 @@ vi.mock(
           localHostId: HOST_ID,
           hosts: wire.hosts,
         });
+        wire.fleet = fleet;
         return Object.assign(fleet, {
           refresh: () => fleet.publish(0, HOST_ID, wire.hosts),
           dispose() {},
@@ -261,7 +265,14 @@ async function desktopAuthority(
   if (binding?.type !== "return") throw new Error("No renderer relay");
   const unbind = binding.value;
   bind.mockRestore();
+  // Retain just the bridge's subscription so a lost delivery can be tested
+  // after the kernel advances, without writing to the store.
+  const listen = vi.spyOn(kernel, "onChange");
   const store = mountSelectionAuthorityBridge({ client, kernel });
+  const subscription = listen.mock.results.at(-1);
+  if (subscription?.type !== "return") throw new Error("No store bridge");
+  const storeUpdates = subscription.value;
+  listen.mockRestore();
   onTestFinished(() => {
     relay.sessionLost(other, "fixture-other", "remote-relay");
     relay.sessionLost(POOL_HOST_ID, "fixture-pool", "pool-direct");
@@ -274,6 +285,10 @@ async function desktopAuthority(
   expect(kernel.snapshot().attached).toBe(true);
   return {
     scans,
+    storeUpdates,
+    disposeMain() {
+      for (const dispose of bridge.disposeFns.splice(0)) dispose();
+    },
     snapshot: () => required(bridge.selectionSnapshot)(),
     fleetComputers: () => hosts,
     hasLiveTransport: (id: string) => !!relay.currentSessionIdFor(id),
@@ -340,13 +355,23 @@ function frame(
 }
 
 function scenarioFlags(scenario: string) {
+  const twin = scenario === "twin";
+  const untagged = ["untagged", "delayed"].includes(scenario);
+  const replacing = ["swap", "restart", "pid"].includes(scenario);
   const missing = scenario === "missing",
     booting = scenario === "booting",
-    stalled = ["stalled", "twin", "window", "unmount", "signout"].includes(
-      scenario,
-    );
+    stalled = [
+      "stalled",
+      "twin",
+      "window",
+      "unmount",
+      "signout",
+      "late-signout",
+    ].includes(scenario);
   const idle =
-    missing || booting || ["idle", "mismatch", "flap"].includes(scenario);
+    missing ||
+    booting ||
+    ["idle", "mismatch", "flap", "store", "throw", "scan"].includes(scenario);
   return {
     missing,
     booting,
@@ -356,8 +381,13 @@ function scenarioFlags(scenario: string) {
     eviction:
       idle ||
       scenario === "evicted" ||
-      ["prewarmed", "unanswered"].includes(scenario),
+      ["prewarmed", "unanswered", "mux-swap", "mux-stall"].includes(scenario),
     waiting: idle || stalled,
+    twin,
+    reader: twin ? HOST_ID : POOL_HOST_ID,
+    untagged,
+    replacing,
+    slow: untagged || scenario === "slow" || replacing,
   };
 }
 
@@ -394,9 +424,35 @@ describe("open local chat through a host replacement", () => {
     ["legacy", "early-clear"],
     ["legacy", "cancel"],
     ["legacy", "flap"],
+    ["legacy", "store"],
+    ["legacy", "throw"],
+    ["legacy", "scan"],
+    ["legacy", "identity"],
+    ["legacy", "moved"],
+    ["legacy", "dispose"],
+    ["legacy", "restart"],
+    ["legacy", "pid"],
+    ["legacy", "dropped"],
+    ["legacy", "swap"],
+    ["mux", "mux-swap"],
+    ["mux", "mux-stall"],
+    ["legacy", "warm"],
+    ["legacy", "late-signout"],
   ] as const)("%s, %s", async (lane, scenario) => {
-    const { missing, booting, idle, stalled, concurrent, eviction, waiting } =
-      scenarioFlags(scenario);
+    const {
+      missing,
+      booting,
+      idle,
+      stalled,
+      concurrent,
+      eviction,
+      waiting,
+      twin,
+      reader,
+      untagged,
+      replacing,
+      slow,
+    } = scenarioFlags(scenario);
     let emitMutation!: Parameters<
       DesktopLocalHostOutageSignalOptions["subscribe"]
     >[0];
@@ -422,12 +478,31 @@ describe("open local chat through a host replacement", () => {
           : [];
       });
     const waits = () => messages("not attached");
-    const attached = () => messages("attached");
-    const info = vi.spyOn(console, "info");
+    const ended = () => messages("wait ended");
+    const baselines = () => ended().filter((l) => l.reason === "baseline");
+    // Exercise the production sanitizer and real electron-log pipeline.
+    // Keep file output disabled and collect the console transport in memory.
+    const sink = vi.spyOn(log.transports.console, "writeFn");
+    const fileLevel = log.transports.file.level;
+    const consoleLevel = log.transports.console.level;
+    const pathFn = log.transports.file.resolvePathFn;
+    log.transports.file.level = false;
+    const format = log.transports.console.format;
+    log.transports.console.format = "{text}";
+    const hooks = log.hooks.length;
+    onTestFinished(() => {
+      log.hooks.splice(hooks);
+      log.transports.file.level = fileLevel;
+      log.transports.console.level = consoleLevel;
+      log.transports.file.resolvePathFn = pathFn;
+      log.transports.console.format = format;
+    });
+    initLogger();
     const main = (event: string) =>
-      info.mock.calls.flatMap(([message, fields]) =>
-        message === "[selection-authority] local " + event
-          ? [fields as AppLogFields]
+      sink.mock.calls.flatMap(([{ message }]) =>
+        message.level === "info" &&
+        message.data[0] === "[selection-authority] local " + event
+          ? [message.data[1] as AppLogFields]
           : [],
       );
     const binding = vi.spyOn(registry, "useChatTileSessionBinding");
@@ -449,20 +524,22 @@ describe("open local chat through a host replacement", () => {
       "emittedLocalLease",
       "get",
     );
-    const hosts =
-      scenario === "healthy"
-        ? [
-            fleetHost(other, "remote"),
-            ...Array.from({ length: 30 }, (_, i) =>
-              fleetHost("extra" + i, "remote"),
-            ),
-            fleetHost(HOST_ID, "local"),
-          ]
-        : [fleetHost(HOST_ID, "local"), fleetHost(other, "remote")];
+    onTestFinished(() =>
+      relay.sessionLost("extra1", "remote-sibling", "remote-relay"),
+    );
+    const hosts = ["healthy", "identity", "moved", "dispose"].includes(scenario)
+      ? [
+          fleetHost(other, "remote"),
+          ...Array.from({ length: 30 }, (_, i) =>
+            fleetHost("extra" + i, "remote"),
+          ),
+          fleetHost(HOST_ID, "local"),
+        ]
+      : [fleetHost(HOST_ID, "local"), fleetHost(other, "remote")];
     let losing = false;
     const ensure = Promise.withResolvers<{ ok: true }>();
     const ensureReady = vi.fn(() =>
-      losing || scenario === "healthy"
+      losing || ["healthy", "identity", "moved", "dispose"].includes(scenario)
         ? ensure.promise
         : Promise.resolve({ ok: true } as const),
     );
@@ -496,7 +573,6 @@ describe("open local chat through a host replacement", () => {
       systemHostName: "local",
     };
     const entries = [remoteEntry(other, null)];
-    const twin = scenario === "twin";
     if (twin) entries.push(remoteEntry(HOST_ID, null));
     const directory = new HostDirectoryService({
       runnerHost,
@@ -568,9 +644,8 @@ describe("open local chat through a host replacement", () => {
           MOCK_HOST_DIRECTORY.onChange(listener).dispose,
       });
     let delayOpen = false;
-    const untagged = ["untagged", "delayed"].includes(scenario);
-    const slow = untagged || scenario === "slow";
     let beforePrimaryWrite = true;
+    let closePrimary: (() => void) | undefined;
     const poolOpens: WireOpen[] = [];
     poolComposerActionsTestState.openTransport.mockImplementation((hostId) => {
       if (hostId === HOST_ID) {
@@ -608,6 +683,8 @@ describe("open local chat through a host replacement", () => {
               lane: id === null ? "legacy" : "mux",
               at: Date.now() - start,
             });
+            if (beforePrimaryWrite)
+              closePrimary = () => this.fireClose(1006, "test");
             beforePrimaryWrite = false;
             if (scenario === "window" && !returned && writes.length > 1) return;
             const base = poolWindowedSnapshot({ canAct: true });
@@ -633,7 +710,24 @@ describe("open local chat through a host replacement", () => {
                   ? JSON.stringify(snapshot)
                   : frame(MuxFrameType.STREAM_FRAME, id, snapshot),
               );
-            if (returned && scenario === "unanswered") return;
+            answerSubscription(answer);
+          };
+          const answerSubscription = (answer: () => void) => {
+            if (
+              returned &&
+              (scenario === "unanswered" ||
+                scenario === "mux-stall" ||
+                (scenario === "mux-swap" && writes.length === 1))
+            )
+              return;
+            if (scenario === "restart") {
+              if (writes.length > 1) setTimeout(answer, 50);
+              return;
+            }
+            if (scenario === "swap" && writes.length > 1) {
+              queueMicrotask(answer);
+              return;
+            }
             if (slow) setTimeout(answer, 6100);
             else if (returned) setTimeout(answer, 1500);
             else queueMicrotask(answer);
@@ -714,8 +808,6 @@ describe("open local chat through a host replacement", () => {
       );
       await advanceLegendListTime(0);
       if (lane === "mux") {
-        // Prime discovery. With simultaneous notification demand the chat may
-        // still use the legacy discovery socket in the mux-enabled configuration.
         const discovery = openLocal(false);
         discovery.wsStreamClient.subscribe("epic.subscribe", {
           epicId: "discovery",
@@ -834,18 +926,38 @@ describe("open local chat through a host replacement", () => {
             socket.fireClose(1006, "test");
       });
     }
+    function swapEndpoint() {
+      act(() =>
+        runnerHost.setLocalHost({
+          ...snapshot,
+          pid: ["restart", "pid"].includes(scenario) ? ++pid : pid,
+          websocketUrl:
+            scenario === "pid" ? snapshot.websocketUrl : "ws://127.0.0.1:4/rpc",
+        }),
+      );
+    }
     async function checkFirstOpen() {
       await advanceLegendListTime(5200);
       expect(waits()).toMatchObject([
         {
           elapsedMs: 5000,
-          baseline: false,
+          tileVerdict: "unproven",
+          registryBaseline: false,
           baselineSeenThisMount: false,
           present: true,
           ...(untagged ? { routed: "legacy" } : {}),
         },
       ]);
-      expect(attached()).toEqual([]);
+      expect(baselines()).toEqual([]);
+      if (replacing) {
+        swapEndpoint();
+        await advanceLegendListTime(2000);
+        if (scenario !== "pid") expect(writes).toHaveLength(2);
+        expect(ended()).toMatchObject([
+          { tile: waits()[0]?.tile, reason: "endpoint-changed" },
+        ]);
+        return;
+      }
       if (delayOpen) {
         expect(writes).toHaveLength(0);
         await advanceLegendListTime(1200);
@@ -859,14 +971,16 @@ describe("open local chat through a host replacement", () => {
         snapshotLoaded: false,
       });
       expect(writes).toHaveLength(1);
-      expect(attached()).toEqual([]);
+      expect(baselines()).toEqual([]);
       await advanceLegendListTime(6100);
-      expect(attached()).toMatchObject([
+      expect(baselines()).toMatchObject([
         {
           tile: waits()[0]?.tile,
           lane: "legacy",
           elapsedMs: delayOpen ? 11500 : 6100,
-          baselineSeenThisMount: true,
+          reason: "baseline",
+          generation: waits()[0]?.generation,
+          sendAgoMs: 6100,
         },
       ]);
       // Keep this mount and endpoint. A later disconnect is distinguishable
@@ -876,12 +990,12 @@ describe("open local chat through a host replacement", () => {
       expect(waits()).toMatchObject([
         { baselineSeenThisMount: false },
         {
-          tile: waits()[0]?.tile,
           baselineSeenThisMount: true,
           elapsedMs: 5000,
         },
       ]);
-      expect(attached()).toHaveLength(1);
+      expect(waits()[1]?.tile).not.toBe(waits()[0]?.tile);
+      expect(baselines()).toHaveLength(1);
     }
     if (slow) return checkFirstOpen();
     const controller = getEpicSessionController();
@@ -924,7 +1038,67 @@ describe("open local chat through a host replacement", () => {
     const handle = registry
       .__getChatSessionRegistryForTests()
       .peek(EPIC_ID, CHAT_ARTIFACT.id, HOST_ID);
-    if (scenario === "cancel") return checkCancellations(waits, attached);
+    if (scenario === "cancel") return checkCancellations(waits, ended);
+    if (scenario === "dropped") {
+      // Live ownership overrides a dropped listing until the stream closes.
+      losing = true;
+      act(required(closePrimary));
+      const task = required(__getOpenEpicRegistryForTests().peek(EPIC_ID));
+      act(() =>
+        task.store
+          .getState()
+          .applyChatRecordEvictions([
+            { chatId: CHAT_ARTIFACT.id, evicted: true },
+          ]),
+      );
+      await advanceLegendListTime(5500);
+      expect(observe()).toMatchObject({
+        reader: POOL_HOST_ID,
+        probe: false,
+        lease: "ready",
+      });
+      await advanceLegendListTime(55500);
+      expect(waits()).toEqual([]);
+      expect(ended()).toEqual([]);
+      return;
+    }
+    if (scenario === "identity") {
+      const fleet = required(wire.fleet);
+      const remote = hosts.map((h) =>
+        h.hostId === HOST_ID ? fleetHost(HOST_ID, "remote") : h,
+      );
+      act(() => fleet.publish(0, null, remote));
+      await advanceLegendListTime(0);
+      act(() =>
+        relay.sessionEstablished(
+          "extra1",
+          "remote-sibling",
+          "remote-relay",
+          null,
+        ),
+      );
+      await advanceLegendListTime(0);
+      beginEnsure();
+      clearEnsure();
+      expect(main("mutation cleared").at(-1)).toMatchObject({
+        lease: "unknown",
+        ready: "unknown",
+        emittedRevision: "unknown",
+      });
+      act(() => fleet.publish(0, HOST_ID, hosts));
+      await advanceLegendListTime(0);
+      beginEnsure();
+      await advanceLegendListTime(100);
+      clearEnsure();
+      await advanceLegendListTime(0);
+      expect(observe().lease).toBe("ready");
+      expect(main("mutation cleared").at(-1)).toMatchObject({
+        lease: "ready",
+        ready: true,
+        live: 5,
+      });
+      return;
+    }
     async function checkHealthy() {
       // Keep the local entry last. A change to another lease publishes one
       // local projection without a fleet search or a live-session walk.
@@ -944,6 +1118,36 @@ describe("open local chat through a host replacement", () => {
       expect(authority.scans).toHaveBeenCalledTimes(scans);
       // A live local lease stays ready through the authority's own ensure.
       expect(ensureReady).toHaveBeenCalledTimes(1);
+      if (scenario === "moved") {
+        ensureReady.mockImplementation(() => new Promise(() => {}));
+        ensure.resolve({ ok: true });
+        await advanceLegendListTime(0);
+        const old = authority.snapshot().leases;
+        act(() =>
+          required(wire.fleet).publish(
+            0,
+            "extra2",
+            hosts.map((h) =>
+              fleetHost(h.hostId, h.hostId === "extra2" ? "local" : "remote"),
+            ),
+          ),
+        );
+        await advanceLegendListTime(0);
+        beginEnsure();
+        await advanceLegendListTime(100);
+        clearEnsure();
+        expect(authority.snapshot().leases).toEqual(old);
+        expect(old.find((l) => l.hostId === "extra2")?.status).toBe(
+          "connecting",
+        );
+        expect(main("lease")).toHaveLength(prior);
+        expect(main("mutation cleared").at(-1)).toMatchObject({
+          lease: "connecting",
+          ready: false,
+          live: 0,
+        });
+        return;
+      }
       beginEnsure();
       await advanceLegendListTime(100);
       clearEnsure();
@@ -964,15 +1168,24 @@ describe("open local chat through a host replacement", () => {
       }
       expect(main("mutation cleared")).toHaveLength(12);
       expect(authority.scans).toHaveBeenCalledTimes(scans + 12);
+      if (scenario === "dispose") {
+        vi.spyOn(log, "info").mockImplementationOnce(() => {
+          throw new Error("summary unavailable");
+        });
+        expect(() => authority.disposeMain()).not.toThrow();
+        expect(main("lease log failed")).toMatchObject([{ failures: 1 }]);
+        return;
+      }
       ensure.resolve({ ok: true });
       await advanceLegendListTime(65000);
       expect(main("mutation cleared suppressed")).toMatchObject([
         { busy: false, suppressed: 13 },
       ]);
       expect(waits()).toEqual([]);
-      expect(attached()).toEqual([]);
+      expect(baselines()).toEqual([]);
     }
-    if (scenario === "healthy") return checkHealthy();
+    if (["healthy", "moved", "dispose"].includes(scenario))
+      return checkHealthy();
     losing = true;
     await advanceLegendListTime(5800);
     loseReaders();
@@ -1028,7 +1241,6 @@ describe("open local chat through a host replacement", () => {
     seed.close();
     await step(0);
     expect(directory.getLocalEntry()).toBeNull();
-    const reader = twin ? HOST_ID : POOL_HOST_ID;
     function checkReader() {
       const missingRow = directory.findById(HOST_ID);
       if (twin)
@@ -1098,6 +1310,9 @@ describe("open local chat through a host replacement", () => {
       expect(relay.currentSessionIdFor(HOST_ID)).toBeNull();
     }
     await moveAway();
+    wire.dropLease = scenario === "warm";
+    let atFault: number | string | undefined;
+    let beforeCancel = 0;
     returned = true;
     writes.length = 0;
     start = Date.now();
@@ -1124,10 +1339,16 @@ describe("open local chat through a host replacement", () => {
       await step(0);
 
       for (const at of [
-        300, 600, 1000, 1329, 1330, 2830, 6330, 21330, 61330, 121330,
+        300, 600, 1000, 1329, 1330, 2830, 6330, 21330, 61330, 121330, 126330,
       ]) {
+        if (at < elapsed()) continue;
         await step(at - elapsed());
-        if (at === 600 && ["prewarmed", "unanswered"].includes(scenario)) {
+        if (
+          at === 600 &&
+          ["prewarmed", "unanswered", "mux-swap", "mux-stall"].includes(
+            scenario,
+          )
+        ) {
           const extra = openLocal(false);
           onTestFinished(() => extra.close());
           extra.wsStreamClient.subscribe("epic.subscribe", {
@@ -1135,8 +1356,22 @@ describe("open local chat through a host replacement", () => {
           });
           await step(0);
         }
-        if (at === 2830 && scenario === "mismatch") {
-          wire.dropLease = true;
+        if (
+          at === 2830 &&
+          ["mismatch", "store", "throw", "scan"].includes(scenario)
+        ) {
+          wire.dropLease = scenario === "mismatch";
+          if (scenario === "store") authority.storeUpdates.dispose();
+          if (scenario === "throw")
+            vi.spyOn(log, "info").mockImplementationOnce(() => {
+              atFault = readChatLease(HOST_ID).kernelRevision;
+              throw new Error("sink unavailable");
+            });
+          if (scenario === "scan")
+            authority.scans.mockImplementationOnce(() => {
+              atFault = readChatLease(HOST_ID).kernelRevision;
+              throw new Error("scan unavailable");
+            });
           const sibling = openLocal(false);
           onTestFinished(() => sibling.close());
           sibling.wsStreamClient.subscribe("epic.subscribe", {
@@ -1145,40 +1380,51 @@ describe("open local chat through a host replacement", () => {
           await step(0);
         }
         if (at === 1330) {
-          act(() => emitMutation({ mutation: null }));
-          await step(0);
-          if (scenario === "unmount") mounted.unmount();
-          if (scenario === "signout")
-            act(() => {
-              useAuthStore.setState({
-                status: "signed-out",
-                profile: null,
-                contextMetadata: null,
-              });
-              registry.disposeAllChatSessions();
-            });
-          if (scenario === "flap") {
-            // Keep the first ready lease from reopening the chat and
-            // supplying a permanent second session during this sequence.
-            wire.dropLease = true;
-            for (let n = 0; n < 18; n++) {
-              act(() =>
-                relay.sessionEstablished(
-                  HOST_ID,
-                  "local-stream:flap" + n,
-                  "local-ws",
-                  null,
-                ),
-              );
-              await step(0);
-              act(() =>
-                relay.sessionLost(HOST_ID, "local-stream:flap" + n, "local-ws"),
-              );
-              await step(0);
-            }
-            expect(main("lease")).toHaveLength(12);
-          }
+          await afterClear();
         }
+      }
+    }
+    async function afterClear() {
+      clearEnsure();
+      await step(0);
+      if (scenario === "mux-swap" || scenario === "mux-stall") {
+        await step(65000 - elapsed());
+        swapEndpoint();
+        await step(0);
+        return;
+      }
+      if (scenario === "late-signout") await step(6330 - elapsed());
+      beforeCancel = waits().length;
+      if (scenario === "unmount") mounted.unmount();
+      if (scenario === "signout" || scenario === "late-signout")
+        act(() => {
+          useAuthStore.setState({
+            status: "signed-out",
+            profile: null,
+            contextMetadata: null,
+          });
+          registry.disposeAllChatSessions();
+        });
+      if (scenario === "flap") {
+        // Keep the first ready lease from reopening the chat and
+        // supplying a permanent second session during this sequence.
+        wire.dropLease = true;
+        for (let n = 0; n < 18; n++) {
+          act(() =>
+            relay.sessionEstablished(
+              HOST_ID,
+              "local-stream:flap" + n,
+              "local-ws",
+              null,
+            ),
+          );
+          await step(0);
+          act(() =>
+            relay.sessionLost(HOST_ID, "local-stream:flap" + n, "local-ws"),
+          );
+          await step(0);
+        }
+        expect(main("lease")).toHaveLength(12);
       }
     }
     await returnEndpoint();
@@ -1192,109 +1438,166 @@ describe("open local chat through a host replacement", () => {
       });
       expect(last.tile).toMatch(/^[a-f0-9]{8}$/);
       for (const line of lines) {
-        expect(line.tile).toBe(last.tile);
+        expect(line.tile).toMatch(/^[a-f0-9]{8}$/);
+        expect(JSON.stringify(line)).not.toContain("127.0.0.1");
         expect(JSON.stringify(line)).not.toContain(HOST_ID);
         expect(JSON.stringify(line)).not.toContain(CHAT_ARTIFACT.id);
       }
-      if (["unmount", "signout"].includes(scenario)) {
-        expect(lines.every((line) => Number(line.elapsedMs) < 20000)).toBe(
-          true,
-        );
-        expect(attached()).toEqual([]);
+      if (["unmount", "signout", "late-signout"].includes(scenario)) {
+        expect(lines).toHaveLength(beforeCancel);
+        if (scenario === "late-signout")
+          expect(ended().at(-1)).toMatchObject({
+            tile: last.tile,
+            reason: "signed-out",
+          });
+        expect(baselines()).toEqual([]);
         return;
       }
-      if (scenario === "flap") {
-        expect(main("lease suppressed")).toMatchObject([
-          { busy: false, suppressed: 28 },
-        ]);
-        // The silent-loss transition belongs to the next minute.
-        expect(main("lease").slice(12)).toMatchObject([{ lease: "dead" }]);
-        expect(authority.scans.mock.calls.length).toBe(
-          main("lease").length + main("mutation cleared").length,
-        );
-        return;
-      }
-      function checkDelivery() {
-        const ready = required(main("lease").at(-1));
-        expect(ready).toMatchObject({
-          lease: "ready",
-          ready: true,
-          legacy: 1,
-          busy: false,
-          mutation: "ensure",
-        });
-        expect(Number(ready.emittedRevision)).toBeGreaterThan(
-          Number(last.appliedRevision),
-        );
-        expect(last.lease).not.toBe("ready");
-        expect(writes).toHaveLength(0);
-      }
-      if (scenario === "mismatch") return checkDelivery();
-      function checkIdle() {
-        expect(lines.map((l) => l.elapsedMs)).toEqual(
-          missing || booting
-            ? [5000, 20000, 60000]
-            : [5000, 5000, 20000, 60000],
-        );
-        expect(clear).toMatchObject({ live: 0, ready: false });
+      if (scenario === "warm") {
+        const st = required(local());
+        expect(st.snapshotLoaded).toBe(true);
+        expect(st.transcriptBaselineEpoch).toEqual(st.connectionEpoch);
         expect(last).toMatchObject({
-          present: false,
-          disposal: "warm-overflow",
-          priorGeneration: handle?.sessionGeneration,
-        });
-        expect(last.lease).not.toBe("ready");
-        expect(attached()).toEqual([]);
-        if (missing)
-          expect(last).toMatchObject({
-            row: false,
-            process: "missing",
-            urlPresent: false,
-          });
-        if (booting)
-          expect(last).toMatchObject({
-            row: true,
-            booting: true,
-            twin: "connectable",
-            urlPresent: false,
-          });
-      }
-      if (idle) return checkIdle();
-      function checkUnanswered() {
-        expect(writes).toEqual([{ lane: "mux", at: 1330 }]);
-        expect(lines[1]).toMatchObject({
-          elapsedMs: 5000,
-          lane: "mux",
+          tileVerdict: "unbound",
+          registryBaseline: "unknown",
+          status: "open",
           present: true,
-          sendAgoMs: 3670,
-          priorGeneration: handle?.sessionGeneration,
-          disposal: "warm-overflow",
-          ownerProbeReady: true,
-          ownerState: "ready",
-          deferRelay: false,
+          demand: 0,
         });
-        expect(Number(last.sendAgoMs)).toBeLessThan(60000);
-        expect(attached()).toEqual([]);
         return;
       }
-      if (scenario === "unanswered") return checkUnanswered();
-      function checkStalled() {
-        expect(attached()).toEqual([]);
-        expect(last.generation).toBe(handle?.sessionGeneration);
-        expect(Number(last.sendAgoMs)).toBeGreaterThanOrEqual(60000);
-        if (scenario === "stalled")
-          expect(lines).toContainEqual(
-            expect.objectContaining({ present: true, demand: 0 }),
+      if (scenario === "mux-swap" || scenario === "mux-stall") {
+        expect(writes).toHaveLength(2);
+        expect(ended().at(-1)).toMatchObject({
+          reason: "endpoint-changed",
+          tile: lines[3]?.tile,
+        });
+        expect(baselines()).toEqual([]);
+        if (scenario === "mux-stall") {
+          expect(lines.slice(4).map((l) => l.elapsedMs)).toEqual([
+            5000, 20000, 60000,
+          ]);
+          expect(last.tile).not.toBe(lines[3]?.tile);
+        }
+        return;
+      }
+      checkAuthority();
+      function checkAuthority() {
+        if (scenario === "throw" || scenario === "scan") {
+          expect(atFault).toBe(10);
+          expect(readChatLease(HOST_ID)).toMatchObject({
+            kernelRevision: 10,
+            kernelLease: "ready",
+            storeLease: "ready",
+          });
+          expect(main("lease log failed")).toMatchObject([{ failures: 1 }]);
+          return;
+        }
+        if (scenario === "store") {
+          expect(last).toMatchObject({
+            kernelLease: "ready",
+            kernelRevision: main("lease").at(-1)?.emittedRevision,
+            storeLease: "connecting",
+          });
+          return;
+        }
+        if (scenario === "flap") {
+          expect(main("lease suppressed")).toMatchObject([
+            {
+              busy: false,
+              suppressed: 28,
+              readySuppressed: 14,
+            },
+          ]);
+          // The silent-loss transition belongs to the next minute.
+          expect(main("lease").slice(12)).toMatchObject([{ lease: "dead" }]);
+          expect(authority.scans.mock.calls.length).toBe(
+            main("lease").length + main("mutation cleared").length,
           );
-        if (scenario === "window") expect(writes).toHaveLength(1);
-        return;
+          return;
+        }
+        function checkDelivery() {
+          const ready = required(main("lease").at(-1));
+          expect(ready).toMatchObject({
+            lease: "ready",
+            ready: true,
+            legacy: 1,
+            busy: false,
+            mutation: "ensure",
+          });
+          expect(Number(ready.emittedRevision)).toBeGreaterThan(
+            Number(last.kernelRevision),
+          );
+          expect(last.kernelLease).not.toBe("ready");
+          expect(writes).toHaveLength(0);
+        }
+        if (scenario === "mismatch") return checkDelivery();
+        function checkIdle() {
+          expect(lines.map((l) => l.elapsedMs)).toEqual(
+            missing || booting
+              ? [5000, 20000, 60000]
+              : [5000, 5000, 20000, 60000],
+          );
+          expect(clear).toMatchObject({ live: 0, ready: false });
+          expect(last).toMatchObject({
+            present: false,
+            disposal: "warm-overflow",
+            priorGeneration: handle?.sessionGeneration,
+          });
+          expect(last.kernelLease).not.toBe("ready");
+          expect(baselines()).toEqual([]);
+          if (missing)
+            expect(last).toMatchObject({
+              row: false,
+              process: "missing",
+              urlPresent: false,
+            });
+          if (booting)
+            expect(last).toMatchObject({
+              row: true,
+              booting: true,
+              twin: "connectable",
+              urlPresent: false,
+            });
+        }
+        if (idle) return checkIdle();
+        function checkUnanswered() {
+          expect(writes).toEqual([{ lane: "mux", at: 1330 }]);
+          expect(lines[1]).toMatchObject({
+            elapsedMs: 5000,
+            lane: "mux",
+            present: true,
+            sendAgoMs: 3670,
+            priorGeneration: handle?.sessionGeneration,
+            disposal: "warm-overflow",
+            ownerProbeReady: true,
+            ownerState: "ready",
+            deferRelay: false,
+          });
+          expect(Number(last.sendAgoMs)).toBeLessThan(60000);
+          expect(baselines()).toEqual([]);
+          return;
+        }
+        if (scenario === "unanswered") return checkUnanswered();
+        function checkStalled() {
+          expect(baselines()).toEqual([]);
+          expect(last.generation).toBe(handle?.sessionGeneration);
+          expect(Number(last.sendAgoMs)).toBeGreaterThanOrEqual(60000);
+          if (scenario === "stalled")
+            expect(lines).toContainEqual(
+              expect.objectContaining({ present: true, demand: 0 }),
+            );
+          if (scenario === "window") expect(writes).toHaveLength(1);
+          return;
+        }
+        if (stalled) return checkStalled();
+        expect(writes).toHaveLength(1);
+        // The missing endpoint's wait cannot claim the replacement's fast baseline.
+        expect(baselines()).toEqual([]);
+        // The fixture remounts the tile when the last local reader leaves.
+        // The new mount has never seen the original baseline.
+        expect(last.baselineSeenThisMount).toBe(false);
       }
-      if (stalled) return checkStalled();
-      expect(writes).toHaveLength(1);
-      // The missing endpoint's wait cannot claim the replacement's fast baseline.
-      expect(attached()).toEqual([]);
-      // The fixture remounts the tile when the last local reader leaves.
-      // The new mount has never seen the original baseline.
-      expect(last.baselineSeenThisMount).toBe(false);
     }
     checkResults();
   });
@@ -1302,39 +1605,50 @@ describe("open local chat through a host replacement", () => {
 
 async function checkCancellations(
   waits: () => AppLogFields[],
-  attached: () => AppLogFields[],
+  ended: () => AppLogFields[],
 ) {
   const key = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id, hostId: HOST_ID };
   const initial = {
     parked: false,
     refused: false,
-    endpoint: true,
+    dropped: false,
+    endpoint: "first" as string | null,
     baseline: false,
     owner: "first",
   };
-  for (const change of [
-    { parked: true },
-    { refused: true },
-    { owner: "second" },
-    { endpoint: false },
-  ]) {
+  for (const [reason, change] of [
+    ["parked", { parked: true }],
+    ["refused", { refused: true }],
+    ["dropped", { dropped: true }],
+    ["owner-changed", { owner: "second" }],
+    ["endpoint-lost", { endpoint: null }],
+    ["unmounted", {}],
+  ] as const) {
     const count = waits().length;
+    const ends = ended().length;
     const hook = renderHook(
       (input) => {
+        const host = {
+          servingKey: key,
+          viewer: owner,
+          row: { kind: "local" as const, websocketUrl: input.endpoint },
+        };
         const mode = localAttachmentMode(
-          HOST_ID,
-          input.parked || input.refused,
-          input.baseline,
-          input.endpoint,
+          host,
+          input.parked,
+          input.refused,
+          input.dropped,
         );
+        const settled =
+          mode === "eligible" && input.baseline ? "baseline" : mode;
         useLocalChatAttachmentLog(
-          key,
+          host,
           input.owner,
           null,
-          mode === "waiting"
-            ? {
-                endpoint: input.endpoint,
-                baseline: input.baseline,
+          settled !== "eligible"
+            ? settled
+            : {
+                tileVerdict: "unbound",
                 shown: undefined,
                 routed: "ready",
                 enabled: true,
@@ -1343,24 +1657,26 @@ async function checkCancellations(
                 ownerProbeReady: true,
                 ownerState: "ready",
                 deferRelay: false,
-              }
-            : mode,
+              },
         );
       },
       { initialProps: initial },
     );
     await advanceLegendListTime(5100);
     expect(waits()).toHaveLength(count + 1);
-    if (change.endpoint === false) {
-      hook.rerender({ ...initial, endpoint: false });
+    if (reason === "unmounted") hook.unmount();
+    else if (reason === "endpoint-lost") {
+      hook.rerender({ ...initial, endpoint: null });
       await advanceLegendListTime(1000);
       hook.rerender({ ...initial, baseline: true });
     } else hook.rerender({ ...initial, ...change, baseline: true });
     await advanceLegendListTime(61000);
-    expect(attached()).toEqual([]);
+    expect(ended().slice(ends)).toMatchObject([
+      { reason, tile: waits()[count]?.tile },
+    ]);
     expect(waits()).toHaveLength(count + 1);
-    if (change.endpoint === false) {
-      hook.rerender({ ...initial, endpoint: false });
+    if (reason === "endpoint-lost") {
+      hook.rerender({ ...initial, endpoint: null });
       await advanceLegendListTime(61000);
       hook.rerender(initial);
       await advanceLegendListTime(61000);
@@ -1370,8 +1686,11 @@ async function checkCancellations(
           .map((l) => l.elapsedMs),
       ).toEqual([5000, 20000, 60000, 5000, 20000, 60000]);
       hook.rerender({ ...initial, baseline: true });
-      expect(attached()).toMatchObject([{ elapsedMs: 61000 }]);
+      expect(ended().slice(ends + 1)).toMatchObject([
+        { reason: "endpoint-changed" },
+        { reason: "baseline", elapsedMs: 61000 },
+      ]);
     }
-    hook.unmount();
+    if (reason !== "unmounted") hook.unmount();
   }
 }

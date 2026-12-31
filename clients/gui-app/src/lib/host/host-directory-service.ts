@@ -565,6 +565,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       )
         useHostCredentialStatusStore.getState().clear(local.hostId, null);
       if (snapshot !== null) {
+        this.observedPid = snapshot.pid;
         this.localAvailability = snapshot.availability;
         const previous = processReleasedHosts.currentInstance(snapshot.hostId);
         processReleasedHosts.observeInstance(
@@ -576,6 +577,7 @@ export class HostDirectoryService implements IHostDirectoryService {
           useHostCredentialStatusStore.getState().clear(snapshot.hostId, null);
         }
       } else {
+        this.observedPid = null;
         this.localAvailability = "missing";
       }
       // A shell with no local host has no local ENTRY either, whatever a
@@ -971,6 +973,12 @@ export class HostDirectoryService implements IHostDirectoryService {
       return this.poolEntry;
     }
     return this.currentSnapshot().byId.get(hostId) ?? null;
+  }
+
+  private observedPid: number | null = null;
+
+  get localEndpointPid() {
+    return this.observedPid;
   }
 
   private localAvailability:
