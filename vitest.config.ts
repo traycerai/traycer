@@ -1,9 +1,9 @@
 import { resolve } from "node:path";
 import { defineConfig } from "vitest/config";
 
-// Each package's own config loads the setup that keeps its tests off this
-// computer's real home folder. A run from here would load none of them, and
-// tests delete host identity files under whatever home they find.
+// The CLI setup gives each test file a private home. A plain repository-root
+// run skips that setup, so this config refuses it before collection.
+// Explicit package configs collect tests from their own directories.
 export default defineConfig({
   plugins: [
     {
