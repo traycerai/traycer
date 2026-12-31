@@ -170,6 +170,7 @@ import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { ChatComposerAttachmentsStrip } from "./chat-composer-attachments-strip";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { takeComposerFocusHandover } from "@/lib/composer/composer-focus-handover";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { OpeningChatDraft } from "@/lib/composer/opening-chat-draft";
 import { QUEUE_EDIT_STEER_OFF_NOTE } from "./queue-edit-draft-pill";
 import { QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
@@ -427,6 +428,9 @@ export interface ChatComposerProps {
    */
   readonly queueEditFoldersBlocked?: boolean;
   readonly hasPendingApprovals: boolean;
+  readonly stopsOpening?: boolean;
+  /** The opening box saves follow-ups locally until its first turn stops. */
+  readonly queueWhileStopping?: boolean | undefined;
   readonly stopDisabled: boolean;
   readonly onStopTurn: (() => void) | null;
   /**
@@ -921,6 +925,25 @@ function useFileAdmission(
     uploadAdmission: wait === undefined ? undefined : waitForAdmission,
     admitFiles,
   };
+}
+
+// An opening follow-up goes to local storage and never dispatches a live Send.
+type ComposerTurn = Pick<
+  ChatComposerProps,
+  "queueWhileStopping" | "activeTurnStatus"
+>;
+
+function turnForSubmit(props: ComposerTurn) {
+  return props.queueWhileStopping ? null : props.activeTurnStatus;
+}
+
+// Enter saves to the opening queue. Only a phone needs a Queue button for it.
+function turnControls(props: ComposerTurn, canSubmit: boolean, phone: boolean) {
+  if (!props.queueWhileStopping)
+    return { canSubmit, activeTurnStatus: props.activeTurnStatus };
+  if (phone && canSubmit)
+    return { canSubmit, activeTurnStatus: "running" as const };
+  return { canSubmit: false, activeTurnStatus: props.activeTurnStatus };
 }
 
 function ChatComposerImpl(
@@ -1473,7 +1496,7 @@ function ChatComposerImpl(
     editorRef,
     pickerStore,
     toolbarStore,
-    activeTurnStatus,
+    activeTurnStatus: turnForSubmit(props),
     steerCapable,
     steerEnabled,
     steerByDefault,
@@ -1577,7 +1600,10 @@ function ChatComposerImpl(
   // store-derived `modelResolved` onto the send button, and the submit hook
   // re-checks it at dispatch, so this composer never re-renders when the
   // model catalog resolves.
-  const { canSubmit, maySubmit, sendOffHint } = composerSubmitAvailability({
+  const phone = useIsMobileViewport();
+  const { controls, maySubmit, sendOffHint } = composerSubmitAvailability({
+    queueWhileStopping: props.queueWhileStopping,
+    phone,
     canWaitForStop,
     dispatchBlocked,
     awaitsAccess,
@@ -1843,10 +1869,10 @@ function ChatComposerImpl(
                           store={toolbarStore}
                           onAttachImages={attachImageFiles}
                           onAttachFiles={attachFiles}
-                          canSubmit={canSubmit}
+                          canSubmit={controls.canSubmit}
+                          activeTurnStatus={controls.activeTurnStatus}
                           attachmentPending={holdsSend || handover.busy}
                           onSubmit={handleSubmitFromButton}
-                          activeTurnStatus={activeTurnStatus}
                           stopDisabled={stopDisabled}
                           onStopTurn={onStopTurn}
                           composerDisabledHint={sendOffHint}
@@ -2354,6 +2380,8 @@ function fallbackControlsCanAct(sendDisabled: boolean | undefined): boolean {
 
 function composerSubmitAvailability(
   args: CanSubmitDraftArgs & {
+    readonly queueWhileStopping: boolean | undefined;
+    readonly phone: boolean;
     readonly canWaitForStop: boolean;
     readonly dispatchBlocked: boolean;
     /** An unsent chat's box holds a message no stored row records. */
@@ -2362,7 +2390,10 @@ function composerSubmitAvailability(
     readonly sendBlockedHint: string | null;
   },
 ): {
-  readonly canSubmit: boolean;
+  readonly controls: {
+    readonly canSubmit: boolean;
+    readonly activeTurnStatus: ChatComposerProps["activeTurnStatus"];
+  };
   readonly maySubmit: boolean;
   /** Why Send is off, where it says so. */
   readonly sendOffHint: string | null;
@@ -2373,7 +2404,7 @@ function composerSubmitAvailability(
     args.draftHasFiles ||
     args.unsentSubmittable;
   const canSubmit =
-    (args.activeTurnStatus !== "stopping" || args.canWaitForStop) &&
+    (turnForSubmit(args) !== "stopping" || args.canWaitForStop) &&
     !args.hasPendingApprovals &&
     !args.sendDisabled &&
     !args.workspaceBlocked &&
@@ -2381,7 +2412,7 @@ function composerSubmitAvailability(
     !args.attachmentPreparationPending &&
     holdsDraft;
   return {
-    canSubmit,
+    controls: turnControls(args, canSubmit, args.phone),
     maySubmit: canSubmit && !args.dispatchBlocked,
     // An empty box has nothing to send before the chat may be opened as after
     // it, and its Send looks the same in both.

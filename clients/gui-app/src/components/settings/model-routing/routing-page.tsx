@@ -16,7 +16,7 @@ import { RoutingStepsTab } from "./routing-steps-tab";
 import { RoutingTestPanel } from "./routing-test-panel";
 import { RoutingTiersTab, type RoutingUndo } from "./routing-tiers-tab";
 import type { RoutingSaved, RoutingSaveStatus } from "./routing-save-queue";
-import type { RoutingStore } from "./routing-store";
+import type { RoutingStore, RoutingStoreRead } from "./routing-store";
 import { asGuiHarnessId, type RoutingComputer } from "./use-routing-computer";
 import { useRoutingEditor } from "./use-routing-editor";
 import { useProviderNotice } from "./use-provider-notice";
@@ -100,6 +100,7 @@ function SaveStatus(props: {
 function ReadyRoutingPage(
   props: RoutingPageProps & {
     readonly initial: RoutingSaved;
+    readonly afterFailure: boolean;
     readonly readAt: number;
   },
 ): ReactNode {
@@ -108,6 +109,7 @@ function ReadyRoutingPage(
     store,
     initial,
     props.readAt,
+    props.afterFailure,
   );
   const providerNotice = useProviderNotice(computer.client);
   const readOnly = !store.canEdit;
@@ -128,13 +130,16 @@ function ReadyRoutingPage(
     const timer = window.setTimeout(settle, SAVED_SHOWN_MS);
     return () => window.clearTimeout(timer);
   }, [settle, status]);
+  const failed = store.read.kind === "failed";
   useEffect(() => {
-    // A failed or lost save already put the deleted thing back.
-    if (status.kind === "failed" || status.kind === "conflict")
+    // A failed save put the deleted thing back. A failed read left
+    // no editor on screen for Undo to change.
+    if (failed || status.kind === "failed" || status.kind === "conflict")
       toast.dismiss(undoToastId);
-  }, [status, undoToastId]);
-  // The undo edits this page's draft, so it goes when the page does.
+  }, [failed, status, undoToastId]);
   useEffect(() => () => void toast.dismiss(undoToastId), [undoToastId]);
+
+  if (store.read.kind === "failed") return <ReadFailed read={store.read} />;
 
   const harnessIds = [
     ...new Set(
@@ -315,17 +320,43 @@ function offerUndo(toastId: string, undo: RoutingUndo): void {
  */
 export function RoutingPage(props: RoutingPageProps): ReactNode {
   const read = props.store.read;
+  // Keep the existing draft and selection through a failed refresh, but
+  // never start an editor until the first good read.
+  const [opened, setOpened] = useState<RoutingSaved | null>(
+    read.kind === "ready" ? read.saved : null,
+  );
+  const [afterFailure, setAfterFailure] = useState(false);
   if (read.kind === "loading") return <SettingsPageLoading />;
-  if (read.kind === "failed")
-    return (
-      <div className="p-5">
-        <TeamReadFailed
-          message="Couldn't read these settings."
-          onRetry={read.retry}
-        />
-      </div>
-    );
+  let initial: RoutingSaved;
+  if (read.kind === "failed") {
+    if (!read.keepDraft || opened === null) {
+      if (read.keepDraft && !afterFailure) setAfterFailure(true);
+      return <ReadFailed read={read} />;
+    }
+    initial = opened;
+  } else {
+    initial = read.saved;
+    if (opened === null) setOpened(initial);
+  }
   return (
-    <ReadyRoutingPage {...props} initial={read.saved} readAt={read.readAt} />
+    <ReadyRoutingPage
+      {...props}
+      initial={initial}
+      readAt={read.kind === "ready" ? read.readAt : 0}
+      afterFailure={afterFailure}
+    />
+  );
+}
+
+function ReadFailed(props: {
+  readonly read: Extract<RoutingStoreRead, { kind: "failed" }>;
+}): ReactNode {
+  return (
+    <div className="p-5">
+      <TeamReadFailed
+        message="Couldn't read these settings."
+        onRetry={props.read.retry}
+      />
+    </div>
   );
 }

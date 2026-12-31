@@ -526,7 +526,7 @@ test("Artifacts: a nested artifact sits one level below its parent", async ({
   expect(childBox.x).toBeGreaterThan(planBox.x);
 });
 
-test("Bots: lists a bot with no worker under it, and its filter holds only Show archived", async ({
+test("Bots: lists a bot with no worker under it, and its filter holds worker and archive visibility", async ({
   page,
 }) => {
   await openColumn(page);
@@ -537,7 +537,10 @@ test("Bots: lists a bot with no worker under it, and its filter holds only Show 
   await expect(page.getByText("Release reviewer")).toHaveCount(0);
 
   await page.getByTestId("task-panel-bots-filter").first().click();
-  await expect(page.getByRole("menuitemcheckbox")).toHaveCount(1);
+  await expect(page.getByRole("menuitemcheckbox")).toHaveText([
+    "Show workers",
+    "Show archived",
+  ]);
   await expect(
     page.getByRole("menuitemcheckbox", { name: "Show archived" }),
   ).toBeVisible();

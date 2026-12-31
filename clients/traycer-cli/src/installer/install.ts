@@ -703,6 +703,7 @@ export async function commitHostInstallSource(
       await reconcileHostStageWithAttempt(
         opts.environment,
         opts.verifyMutationCapability,
+        "newest-whole",
       );
     }
     const { record, previous } = await commitInstallFromSource({
@@ -735,6 +736,7 @@ export async function commitHostInstallSource(
       await reconcileHostStageWithAttempt(
         opts.environment,
         opts.verifyMutationCapability,
+        "newest-whole",
       );
     }
 

@@ -125,7 +125,7 @@ function renderMinimap() {
           rendered: makeTranscript(12),
         })}
         transcriptWindow={null}
-        senderFirst={false}
+        teammateChat={false}
         onRailDrawsChange={() => undefined}
         onSelect={vi.fn<(messageId: string) => void>()}
         side="right"

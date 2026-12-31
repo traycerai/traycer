@@ -205,6 +205,8 @@ let roleAnswers: Map<string, string | null>;
 
 const ACCEPTED_AT = Date.UTC(2026, 9, 20, 12);
 const STOPPED_AT = Date.UTC(2026, 9, 21, 12);
+// A dated line leaves the year out only while it is the current one.
+const DATED_LINES_READ_AT = Date.UTC(2026, 9, 22, 12);
 const PERSONAL_BINDING: EnvironmentHostBinding = {
   hostId: "old",
   environment: {
@@ -465,6 +467,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   resetNegotiatedManifests();
   hostBindingMock.current = null;
@@ -1117,6 +1120,8 @@ describe("<HostOverviewSettingsCard />", () => {
   });
 
   it("shows the accepted date in Details after setup is past the move", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DATED_LINES_READ_AT);
     renderCard(
       environmentStatusFixture({
         // Set HERE and nowhere above: the marker that carries this consent is
@@ -1250,6 +1255,8 @@ describe("<HostOverviewSettingsCard />", () => {
   });
 
   it("shows the host name and its detail after every plane stopped using Personal", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DATED_LINES_READ_AT);
     renderCard(
       environmentStatusFixture({
         principal: null,

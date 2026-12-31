@@ -1,6 +1,10 @@
 import { MoveBackdrop } from "@/components/settings/move/move-backdrop";
 import { ClaimJoining } from "@/components/settings/team/claim-placement-row";
 import { useClaimPlacementRead } from "@/hooks/auth/use-team-computers";
+import {
+  reviewedDestination,
+  useOnePlanMoveStore,
+} from "@/stores/settings/one-plan-move-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import {
   useCallback,
@@ -617,6 +621,18 @@ function useStillLocalSelectionState(input: {
   return [stillLocalSelectedId, setStillLocalSelectedId];
 }
 
+function canSelectFallback(row: HostListRowItem, personal: boolean): boolean {
+  if (row.isStillLocal) return false;
+  // Personal can lose the computer before Done closes. Picking another
+  // row here would cancel navigation to the team on dismissal.
+  const { coveredBy } = useOnePlanMoveStore.getState();
+  return !(
+    personal &&
+    coveredBy?.from === "personal" &&
+    reviewedDestination(coveredBy)?.kind === "team"
+  );
+}
+
 function useHostsSelectionAndDetailScope(input: {
   readonly mobileDetailVisible: boolean;
   readonly scope: SettingsHostScope;
@@ -735,7 +751,10 @@ function useHostsSelectionAndDetailScope(input: {
     const currentInCandidates =
       scope.hostId !== null &&
       candidateRows.some((row) => row.hostId === scope.hostId);
-    if (!currentInCandidates && !candidateRows[0].isStillLocal) {
+    if (
+      !currentInCandidates &&
+      canSelectFallback(candidateRows[0], inventory.isPersonalPick)
+    ) {
       const nextId = candidateRows[0].hostId;
       scope.setHostId(nextId);
     }
@@ -743,6 +762,7 @@ function useHostsSelectionAndDetailScope(input: {
     activeStillLocalRow,
     candidateRows,
     inventory.isLocalPick,
+    inventory.isPersonalPick,
     scope,
     presentation.isFiltered,
   ]);

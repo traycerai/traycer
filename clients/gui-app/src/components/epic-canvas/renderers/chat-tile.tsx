@@ -503,6 +503,7 @@ import {
   queueItemsInFlight,
   queuedRowWorktreeIntentAfterEdit,
 } from "@/stores/chats/queue-edit-custody";
+import { queueItemRestartsTurn } from "@/lib/chat/queue-item-predicates";
 import {
   composerStopAction,
   QueuedMessageStagesContext,
@@ -547,11 +548,11 @@ import {
   useAuthStore,
   type AuthProfile,
 } from "@/stores/auth/auth-store";
+import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
 import {
-  useChatOwnerCopyFacts,
-  useTeamEnvironmentOwnership,
-} from "@/hooks/environment/use-team-environment-ownership";
-import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
+  CourierTeamChatContext,
+  CourierTeammateChatContext,
+} from "@/components/courier/courier-thread-context";
 import { useReopenContinuedChatTab } from "@/hooks/chats/use-continued-chat";
 import { useChatOwnerAdmits } from "@/hooks/chats/use-chat-owner-admits";
 import {
@@ -611,6 +612,7 @@ import {
   type ChatServingKey,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { describeCloudChatRefusal } from "@/lib/chats/cloud-chat-refusal";
+import { useRecoveredLocalReader } from "./use-recovered-local-reader";
 import { useHostBinding } from "@/lib/host";
 import {
   ChatTileSessionContext,
@@ -769,6 +771,9 @@ import {
   type OpenChatRows,
 } from "@/providers/open-chat-rows-context";
 import {
+  openingStopFor,
+  stopOpening,
+  localOpeningSeed,
   selectOpeningHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
@@ -1318,20 +1323,45 @@ function useRoutingHeldWhileComposing(
   return routed;
 }
 
+interface ReturnHold {
+  chat: ChatServingKey;
+  continued: boolean;
+}
+
+function heldForChat(hold: ReturnHold | null, chat: ChatServingKey) {
+  return hold?.chat.hostId === chat.hostId &&
+    hold.chat.epicId === chat.epicId &&
+    hold.chat.chatId === chat.chatId
+    ? hold
+    : null;
+}
+
 // The restart announcement may outlive the third confirmed refusal.
 // Only a tile that actually waited can observe the end of this hold.
 function useReturningRoute(
-  hostId: string | null,
-  waiting: boolean,
+  chat: ChatServingKey,
+  waiting: "recovery" | "directory" | null,
   peer: ChatPeerState,
+  { liveOwner, continued }: { liveOwner: boolean; continued: boolean },
 ): ChatPeerState {
-  const [held, setHeld] = useState<string | null>(null);
+  const [held, setHeld] = useState<ReturnHold | null>(null);
+  const current = heldForChat(held, chat);
+  if (waiting) {
+    // Keeping the editor through a directory gap does not start another
+    // recovery. Only a matching authority deadline can reset the marker.
+    if (!current || (current.continued && waiting === "recovery"))
+      setHeld({ chat, continued: false });
+    return peer === "offline" ? "connecting" : peer;
+  }
+  // A refusal can take away the live owner in the very commit that
+  // retires a continued reader. Its expired hold still owes the fallback.
   const ended =
-    hostId !== null && !waiting && held === hostId && peer === "holding";
-  const next = waiting || ended ? hostId : null;
-  if (next !== held) setHeld(next);
-  if (ended) return "offline";
-  return waiting && peer === "offline" ? "connecting" : peer;
+    current && peer === "holding" && (liveOwner || current.continued);
+  if (ended) {
+    if (continued && !current.continued) setHeld({ chat, continued: true });
+  } else if (held) setHeld(null);
+  if (ended && !continued) return "offline";
+  return peer;
 }
 
 function sameChatOwner(
@@ -1386,7 +1416,7 @@ function useReturningChatOwner(
   servingKey: ChatServingKey,
   previous: ChatSessionStoreHandle | null,
   ownerPoolState: ChatPeerState,
-  parked: boolean,
+  { parked, continued }: { parked: boolean; continued: boolean },
 ) {
   const { hostId } = servingKey;
   const viewer = useAuthStore(signedInUserId);
@@ -1404,10 +1434,12 @@ function useReturningChatOwner(
     useOwnerStreamVerdict(ownerSession, viewer, undefined) === "snapshot",
   );
   const binding = editorBinding(recovery, ownerPoolState, listed);
+  const wait = recovery.recovering ? "recovery" : "directory";
   const route = useReturningRoute(
-    liveOwner ? hostId : null,
-    binding.keepOwner,
+    servingKey,
+    binding.keepOwner ? wait : null,
     recovery.fallback ? "offline" : ownerPoolState,
+    { liveOwner, continued },
   );
   return { ...binding, viewer, servingKey, route };
 }
@@ -1494,11 +1526,17 @@ function useChatTileTranscript(
     sessionOwnerUserId,
   } = useChatTileOwnerScope(node, servingKey);
   const [previous, setPrevious] = useState<ChatSessionStoreHandle | null>(null);
+  const recovery = useRecoveredLocalReader(
+    servingKey,
+    node.instanceId,
+    routingOwnerUserId,
+    { parked: tile.parked, dropHeld, peer: ownerPoolState },
+  );
   const returning = useReturningChatOwner(
     servingKey,
     previous,
     ownerPoolState,
-    tile.parked,
+    { parked: tile.parked, continued: recovery.continued },
   );
   const { keepOwner, route, canAcquire, keepShown, deferRelay } = returning;
   const routedPoolState = useRoutingHeldWhileComposing(route, tile.composing);
@@ -1534,6 +1572,18 @@ function useChatTileTranscript(
     ownerProbeReady,
     holdOwnerReturn: tile.composing,
     recordedOnceShown: true,
+  });
+  useLayoutEffect(() => {
+    // A displayed writer can outlive its selected reader.
+    recovery.remember(
+      next?.handle === ownerHandle &&
+        ownerVerdict === "snapshot" &&
+        ownerEnabled &&
+        ownerSessionAllowed &&
+        ownerScope
+        ? next
+        : null,
+    );
   });
   const sandboxRow = useSandboxRow("hostId", hostId, true);
   const returnsToHost = useDroppedChatReturns(ownerPoolState);
@@ -1787,15 +1837,18 @@ function useEditedQueueItem(
 }
 
 /** No later message may overtake the opening or its queued messages. */
-function openingHoldsMessage(
+function openingSendRoute(
+  chat: OpeningChat,
   opening: ChatTileOpening | null,
   state: ChatSessionState,
   editingQueueItemId: string | null,
-): boolean {
-  return (
-    editingQueueItemId === null &&
+): "wait" | "enqueue" | "live" {
+  if (openingStopFor(useInitialChatHandoffStore.getState(), chat))
+    return opening && editingQueueItemId === null ? "enqueue" : "wait";
+  return editingQueueItemId === null &&
     waitsForOpeningSend(opening, state, selectUserMessageIds(state))
-  );
+    ? "enqueue"
+    : "live";
 }
 
 /** Whose chat the session says it is, once its snapshot is loaded. */
@@ -3157,11 +3210,8 @@ function useNoticeChatTitleKind(
   return listedKind === "chat" ? streamedKind : listedKind;
 }
 
-/**
- * Whether the notice speaks even with no computer connected. The message box
- * offers one by itself then, but a teammate's chat has no box.
- */
-function speaksWithNoComputer(copyFacts: {
+/** Whether another person owns the chat: neither the viewer nor a team environment. */
+function isTeammateChat(copyFacts: {
   readonly ownedByViewer: boolean;
   readonly environmentOwned: boolean;
 }): boolean {
@@ -3219,8 +3269,8 @@ function usePoolChatReadOnlyNotice(input: {
       chatKind,
     });
   if (returning) return CHAT_COMPUTER_RETURN;
-  if (appHostId === POOL_HOST_ID && !speaksWithNoComputer(copyFacts))
-    return null;
+  // The message box offers a computer by itself, but a teammate's chat has none.
+  if (appHostId === POOL_HOST_ID && !isTeammateChat(copyFacts)) return null;
   return publishedChatLockReason({
     ...copyFacts,
     ownerName,
@@ -4019,18 +4069,6 @@ function chatTileOwnerUserId(props: ChatTileSessionViewProps): string | null {
   );
 }
 
-/** Whether a team environment owns the chat, by its session's owner where the tile names none. */
-function useIsTeamChat(
-  owner: TileChatOwner,
-  sessionOwnerUserId: string | null,
-): boolean {
-  const ownership = useTeamEnvironmentOwnership(
-    owner.userId ?? sessionOwnerUserId,
-    owner.hostId,
-  );
-  return ownership === "team";
-}
-
 /** The chat this view shows, for a move or a clone from `sourceHostId`. */
 function sessionOfferSource(
   props: ChatTileSessionViewProps,
@@ -4526,7 +4564,11 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const viewHandle = view.handle;
   // The header's thread path is drawn only for the owner the session names.
   const sessionOwnerUserId = useStore(view.drawnSession, sessionSnapshotOwner);
-  const teamChat = useIsTeamChat(tileChatOwner, sessionOwnerUserId);
+  const chatOwner = useChatOwnerCopyFacts(
+    ownerUserId ?? sessionOwnerUserId,
+    tileChatOwner.hostId,
+    view.node.id,
+  );
   const readSessionOwnerUserId = useCallback(
     () => sessionSnapshotOwner(viewHandle.store.getState()),
     [viewHandle],
@@ -5389,7 +5431,10 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                           canSwitchView={courierChat}
                                           historyState={historyState}
                                           oldHistory={oldHistory}
-                                          teamChat={teamChat}
+                                          teamChat={chatOwner.environmentOwned}
+                                          teammateChat={isTeammateChat(
+                                            chatOwner,
+                                          )}
                                           workerSkillChanges={
                                             view.workerSkillChanges
                                           }
@@ -6568,6 +6613,45 @@ function useChatTileSessionViewModel(
   );
   const opening = useChatTileOpening(openingChat, !isCopy);
   const captureOpeningPress = useOpeningPress(openingChat, isActive);
+  const heldOpening = useInitialChatHandoffStore((state) =>
+    openingStopFor(state, openingChat),
+  );
+  const handoffSeed = useInitialChatHandoffStore((state) =>
+    localOpeningSeed(state, openingChat),
+  );
+  // The handoff can be consumed by a preparing delivery before the host
+  // publishes the turn ID. Retain only the address of this tile's first Send.
+  const [firstSeed] = useState(() =>
+    handoffSeed
+      ? {
+          userId: handoffSeed.userId,
+          chatId: handoffSeed.chatId,
+          hostId: handoffSeed.hostId,
+          epicId: handoffSeed.epicId,
+          opensNewTask: handoffSeed.opensNewTask,
+          key: handoffSeed.key,
+          messageId: handoffSeed.messageId,
+          clientActionId: handoffSeed.clientActionId,
+        }
+      : null,
+  );
+  const seed =
+    handoffSeed ??
+    (firstSeed &&
+    firstSeed.hostId === openingChat.hostId &&
+    firstSeed.epicId === openingChat.epicId &&
+    firstSeed.chatId === openingChat.chatId &&
+    firstSeed.userId === openingChat.userId
+      ? firstSeed
+      : null);
+  useLayoutEffect(() => {
+    if (
+      heldOpening &&
+      !isCopy &&
+      (handle.servingHostId ?? openingChat.hostId) === openingChat.hostId
+    )
+      handle.store.getState().adoptOpeningStop(heldOpening);
+  }, [handle, heldOpening, isCopy, openingChat.hostId]);
   // A new task's first message stands for its chat until that is loaded.
   const openingText = opening === null ? props.openingText : null;
   // What the tile draws the chat from. What acts on the chat reads the session
@@ -7252,7 +7336,14 @@ function useChatTileSessionViewModel(
   // `resolvedTurnStatus`'s doc comment for the exact derivation.
   const turnStatus = resolvedTurnStatus(state, activeTurnStatus);
   const composerActiveTurnStatus =
-    turnStatus ?? (drawsOpening ? "running" : null);
+    turnStatus ??
+    (drawsOpening ||
+    (seed &&
+      state.messageDelivery?.messageId === seed.messageId &&
+      (state.messageDelivery.state.phase === "pending" ||
+        state.messageDelivery.state.phase === "preparing"))
+      ? "running"
+      : null);
   const workingRowStatus = resolvedTurnStatus(
     { ...state, queueTurnContinuity: false },
     activeTurnStatus,
@@ -7636,22 +7727,33 @@ function useChatTileSessionViewModel(
     !servedByPool && ownerAnswer === true,
     profile !== null,
   );
+  const stoppingOtherDraft =
+    !!heldOpening?.target.sentDraftId &&
+    !!state.activeTurn &&
+    state.activeTurn.userMessageId !== heldOpening.target.messageId;
   const stopAction = useMemo(
     () =>
       composerStopAction({
         pendingActions: state.pendingActions,
-        heldStop: state.heldStop,
+        heldStop:
+          stoppingOtherDraft && state.heldStop?.opening === heldOpening
+            ? null
+            : state.heldStop,
         lastAcceptedStopId: state.lastAcceptedStopId,
         connectionEpoch: state.connectionEpoch,
       }),
     [
+      stoppingOtherDraft,
+      heldOpening,
       state.pendingActions,
       state.heldStop,
       state.lastAcceptedStopId,
       state.connectionEpoch,
     ],
   );
-  const stopPending = stopAction.pendingId !== undefined;
+  const stopPending =
+    stopAction.pendingId !== undefined ||
+    (heldOpening !== undefined && !stoppingOtherDraft);
   const approvalDecisionPending = Object.values(state.pendingActions).some(
     (action) => action.action === "approvalDecision",
   );
@@ -7659,8 +7761,56 @@ function useChatTileSessionViewModel(
   // The chat can already be writable while the first send is waiting
   // for its bot record. A painted Working row alone has no turn to stop.
   const stopUnavailable = !canAct || connectionAccessVerdict.kind === "pending";
+  const stoppingSeed =
+    seed &&
+    !isCopy &&
+    !servedByPool &&
+    seed.messageId &&
+    seed.clientActionId &&
+    openingChat.userId &&
+    !accessRefusesSend(connectionAccessVerdict) &&
+    state.access?.canAct !== false &&
+    (!state.activeTurn ||
+      (state.activeTurn.userMessageId === seed.messageId && stopUnavailable)) &&
+    (drawsOpening ||
+      (state.messageDelivery?.messageId === seed.messageId &&
+        (state.messageDelivery.state.phase === "pending" ||
+          state.messageDelivery.state.phase === "preparing")));
+  const readOpeningTarget = useCallback(() => {
+    if (
+      !seed?.messageId ||
+      !seed.clientActionId ||
+      !openingChat.userId ||
+      openingChat.userId !== signedInUserId(useAuthStore.getState()) ||
+      handle.userId !== openingChat.userId ||
+      handle.servingHostId !== openingChat.hostId
+    )
+      return null;
+    const live = handle.store.getState();
+    if (
+      !stillOpeningSeed(openingChat, seed.messageId, seed.clientActionId, live)
+    )
+      return null;
+    if (live.activeTurn && live.activeTurn.userMessageId !== seed.messageId)
+      return null;
+    return {
+      ...openingChat,
+      userId: openingChat.userId,
+      ...(seed.opensNewTask ? {} : { sentDraftId: seed.key }),
+      messageId: seed.messageId,
+      clientActionId: seed.clientActionId,
+    };
+  }, [seed, openingChat, handle]);
+  const requestOpeningStop = useCallback(() => {
+    const target = readOpeningTarget();
+    if (!target) return null;
+    const stop = stopOpening(target);
+    handle.store.getState().adoptOpeningStop(stop);
+    return stop.id;
+  }, [handle, readOpeningTarget]);
   const stopInert = drawsOpening && (stopUnavailable || turnStatus === null);
-  const stopDisabled = turnStopBusy || (!drawsOpening && stopUnavailable);
+  const stopDisabled =
+    turnStopBusy || (!stoppingSeed && !drawsOpening && stopUnavailable);
 
   const sessionChatActions = useChatActions(handle);
   const chatActions = useMemo(
@@ -9055,7 +9205,14 @@ function useChatTileSessionViewModel(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
       const liveState = handle.store.getState();
-      if (openingHoldsMessage(opening, liveState, activeEditingQueueItemId)) {
+      const route = openingSendRoute(
+        openingChat,
+        opening,
+        liveState,
+        activeEditingQueueItemId,
+      );
+      if (route === "wait") return false;
+      if (route === "enqueue") {
         return enqueueFollowUp(
           openingChat,
           input,
@@ -9882,6 +10039,7 @@ function useChatTileSessionViewModel(
         connectionEpoch: live.connectionEpoch,
       };
     }, [handle.store]);
+  const liveStop = stopInert ? null : chatActions.stopTurn;
   const lowerTurn = useMemo(
     () => ({
       // The local Stop can precede the host's stopping frame.
@@ -9898,7 +10056,8 @@ function useChatTileSessionViewModel(
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
-      onStopTurn: stopInert ? null : chatActions.stopTurn,
+      openingStop: stoppingSeed ? readOpeningTarget : null,
+      onStopTurn: stoppingSeed ? requestOpeningStop : liveStop,
     }),
     [
       stopPending,
@@ -9913,8 +10072,10 @@ function useChatTileSessionViewModel(
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
-      stopInert,
-      chatActions.stopTurn,
+      stoppingSeed,
+      readOpeningTarget,
+      requestOpeningStop,
+      liveStop,
     ],
   );
 
@@ -9995,8 +10156,10 @@ function useChatTileSessionViewModel(
     CHAT_LOAD_DEADLINE_MS,
   );
   const offerRetry = stalledRead || accessDenial === "unconfirmed";
+  const steerRestartPending = state.queue.items.some(queueItemRestartsTurn);
   const queueStages = useMemo<QueuedMessageStages>(
     () => ({
+      steerRestartPending,
       inFlight: queueItemsInFlight(state.pendingActions),
       stop: stopAction,
       unconfirmedSendActionIds: unconfirmedIds,
@@ -10022,6 +10185,7 @@ function useChatTileSessionViewModel(
       connectionStatus: state.connectionStatus,
     }),
     [
+      steerRestartPending,
       isCopy,
       chatActions.checkSendDelivery,
       connectionAccessVerdict.kind,
@@ -10546,6 +10710,8 @@ export interface ChatSessionMessagesSurfaceProps {
   readonly oldHistory: ChatOldHistory | null;
   /** Whether a team environment owns the chat (`CourierTeamChatContext`). */
   readonly teamChat: boolean;
+  /** Whether another person owns the chat (`CourierTeammateChatContext`). */
+  readonly teammateChat: boolean;
   /** What the chat's workers changed, which `messages` hold. */
   readonly workerSkillChanges: WorkerSkillChangesByTurn;
   /** Whether the chat's message box takes a person's message: the tile's answer. */
@@ -10780,9 +10946,11 @@ export function ChatSessionMessagesSurface(
   const messagesView = (
     <TranscriptFadeTargetContext value={fadeTarget}>
       <CourierTeamChatContext value={props.teamChat}>
-        <div className="contents" inert={use(ChatFirstPaintContext) !== null}>
-          {transcript}
-        </div>
+        <CourierTeammateChatContext value={props.teammateChat}>
+          <div className="contents" inert={use(ChatFirstPaintContext) !== null}>
+            {transcript}
+          </div>
+        </CourierTeammateChatContext>
       </CourierTeamChatContext>
     </TranscriptFadeTargetContext>
   );
@@ -11246,5 +11414,27 @@ function useCachedCollaborators(
         canReadCachedCollaborators(error) ? (data?.collaborators ?? []) : [],
       ),
     [data, error],
+  );
+}
+
+function stillOpeningSeed(
+  chat: OpeningChat,
+  messageId: string,
+  clientActionId: string,
+  live: ChatSessionState,
+): boolean {
+  const current = selectOpeningHandoff(
+    useInitialChatHandoffStore.getState(),
+    chat,
+  );
+  if (current)
+    return (
+      current.messageId === messageId &&
+      current.clientActionId === clientActionId
+    );
+  const delivery = live.messageDelivery;
+  return (
+    delivery?.messageId === messageId &&
+    (delivery.state.phase === "pending" || delivery.state.phase === "preparing")
   );
 }

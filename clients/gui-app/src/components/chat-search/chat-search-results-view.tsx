@@ -499,6 +499,7 @@ export function ChatSearchMessageRow(props: {
     <button
       type="button"
       {...navProps}
+      data-panel-action={`message:${JSON.stringify([hit.messageId, hit.tier])}`}
       // Without arrow navigation (the sidebar), children remain ordinary Tab stops.
       // ponytail: not a true roving composite; use a shared roving controller if a screen-reader pass asks for it.
       tabIndex={navProps.onKeyDown === undefined ? 0 : -1}

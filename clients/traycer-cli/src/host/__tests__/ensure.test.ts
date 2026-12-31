@@ -1327,6 +1327,13 @@ describe("ensureHost", () => {
       );
     });
 
+    it("preserves the installed withdrawn bundle when Desktop requests preserve", async () => {
+      prepareWithdrawnInstalledBundle();
+      await ensureHost(makeOpts({ keepInstalled: "preserve" }));
+      expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
+      expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
+    });
+
     it("keeps a stable bundle off a newer release candidate", async () => {
       prepareWithdrawnInstalledBundle();
       const platformKey = currentHostPlatformKey();

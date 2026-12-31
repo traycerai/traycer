@@ -45,7 +45,10 @@ import { useAuthService } from "@/lib/host";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { useFollowedChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { watchAudioLevel, type AudioLevelWatch } from "@/lib/voice/audio-level";
-import { createCallAnalytics } from "@/lib/voice/call-analytics";
+import {
+  createCallAnalytics,
+  reportClosedCalls,
+} from "@/lib/voice/call-analytics";
 import {
   CALL_AWAY_LIMIT_MS,
   CALL_HELD_CARDS_LINE,
@@ -278,6 +281,7 @@ export function CallController(): ReactNode {
   // call's end.
   const attemptRef = useRef<Attempt | null>(null);
   const [analytics] = useState(createCallAnalytics);
+  useEffect(reportClosedCalls, []);
   const landingChatRef = useRef<LandingCallChat | null>(null);
   const landingReadyTimerRef = useRef<number | null>(null);
   const speechRef = useRef<SpeechScheduler | null>(null);
@@ -1788,13 +1792,16 @@ export function CallController(): ReactNode {
   // what the person reads on return.
   useEffect(() => {
     const subscription = runnerHost.onSystemSuspended((cause) => end(cause));
-    const onPageHide = (): void => end("ended");
+    const onPageHide = (): void => {
+      analytics.leaving();
+      end("ended");
+    };
     window.addEventListener("pagehide", onPageHide);
     return () => {
       subscription.dispose();
       window.removeEventListener("pagehide", onPageHide);
     };
-  }, [end, runnerHost]);
+  }, [analytics, end, runnerHost]);
 
   // A call is minted and billed under one account, and every surface draws it
   // only for the sign-in it was placed under. So a call no longer owned by

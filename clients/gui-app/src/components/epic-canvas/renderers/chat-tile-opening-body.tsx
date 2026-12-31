@@ -240,7 +240,7 @@ export function OpeningTranscript(props: {
                     rows={rows}
                     listStartRef={listStartRef}
                     transcriptWindow={null}
-                    senderFirst={false}
+                    teammateChat={false}
                     inViewRefreshRef={inViewRefreshRef}
                     listRef={listRef}
                     atEndRef={atEndRef}

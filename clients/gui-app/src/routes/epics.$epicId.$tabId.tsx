@@ -24,6 +24,10 @@ export const Route = createFileRoute("/epics/$epicId/$tabId")({
     normalizeEpicFocusSearch(search),
   // The tabs draw this page: see `defaultPendingMs` in `router.tsx`.
   codeSplitGroupings: [],
+  // The router counts time from navigation, even before this synchronous
+  // loader runs. A busy Send can exhaust the deadline while the tab already
+  // shows the chat. Leave loading UI to the tab or the direct-link shell.
+  pendingMs: Infinity,
   component: EpicRoute,
   beforeLoad: ({ context, params, search }) => {
     requireSignedIn(context);
