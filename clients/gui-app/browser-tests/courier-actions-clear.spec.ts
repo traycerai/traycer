@@ -3,6 +3,7 @@ import {
   expectFixtureMessageButtonsPosition,
   fixture,
   nextFrames,
+  wheelsDelivered,
 } from "./support/fixtures.ts";
 import {
   boxOf,
@@ -555,10 +556,32 @@ test.describe("message actions clear of overlays", () => {
         () => getComputedStyle(document.documentElement).fontSize,
       ),
     ).toBe("20px");
+    // Leave follow mode before tabbing. A correction to the end after the
+    // font change can otherwise move the focused trigger out of view.
+    const scroller = page.locator(SCROLLER);
+    await scroller.hover();
+    const height = await scroller.evaluate((node) => {
+      node.addEventListener("scroll", () =>
+        node.removeAttribute("data-list-settled"),
+      );
+      node.addEventListener("legend-list-scroller-settled", () =>
+        node.setAttribute("data-list-settled", ""),
+      );
+      return node.clientHeight;
+    });
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: -height }], 0);
+    await expect(scroller).toHaveAttribute(
+      "data-scroll-mode",
+      "free-scrolling",
+    );
+    await expect(scroller).toHaveAttribute("data-list-settled", "");
+
     const group = groupOf(page, "block:w-long-bot");
     const dots = group.getByRole("button", { name: "Message actions" });
-    await dots.focus();
+    await group.locator("[data-courier-bubble-box]").focus();
+    await tabUntilFocused(page, "Message actions");
     await expect(dots).toBeFocused();
+    await expect(dots).toBeInViewport({ ratio: 1 });
     await page.keyboard.press("Enter");
     await page.getByRole("menuitem", { name: "React" }).focus();
     await page.keyboard.press("ArrowRight");
