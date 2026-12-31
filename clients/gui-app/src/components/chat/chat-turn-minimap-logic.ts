@@ -501,34 +501,30 @@ function deriveChatTurnMinimapItems(
   let count = 0;
   const writers: Array<ChatTurnMinimapWriters[number]> = [];
 
-  // A turn's span ends where the next one starts.
-  const list = (rowIndex: number, endRowIndex: number): void => {
-    // Positional, not an options object: this runs once per turn per window,
-    // and the point of it is to allocate nothing for a turn that held still.
-    const item = rememberedTurnItem(
-      memory,
-      rows[rowIndex],
-      rowIndex,
-      endRowIndex,
-    );
-    if (items === null && previous[count] !== item) {
-      items = previous.slice(0, count);
-    }
-    items?.push(item);
-    count += 1;
-  };
+  // A turn's span ends where the next one starts, or with the rows: the pass
+  // one past the last row closes the last turn.
   let open = -1;
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index];
-    if (row.kind === "hydrated" && isTypedInTraycer(row.model)) {
-      const { senderUserId } = row.model;
-      writers.push({ rowIndex: index, key: row.key, senderUserId });
+  for (let index = 0; index <= rows.length; index += 1) {
+    if (index < rows.length) {
+      const row = rows[index];
+      if (row.kind === "hydrated" && isTypedInTraycer(row.model)) {
+        const { senderUserId } = row.model;
+        writers.push({ rowIndex: index, key: row.key, senderUserId });
+      }
+      if (!isViewerTypedRow(row, teammateChat)) continue;
     }
-    if (!isViewerTypedRow(row, teammateChat)) continue;
-    if (open !== -1) list(open, index - 1);
+    if (open !== -1) {
+      // Positional, not an options object: this runs once per turn per window,
+      // and the point of it is to allocate nothing for a turn that held still.
+      const item = rememberedTurnItem(memory, rows[open], open, index - 1);
+      if (items === null && previous[count] !== item) {
+        items = previous.slice(0, count);
+      }
+      items?.push(item);
+      count += 1;
+    }
     open = index;
   }
-  if (open !== -1) list(open, rows.length - 1);
 
   if (memory.turns.size > count) {
     for (const [key, memo] of memory.turns) {
