@@ -167,7 +167,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     const view = commGraphRowsInView(list);
     if (view === null) return;
     const next = withCommGraphRowsInView(drawn, view);
-    if (!keepReading || next.reading === drawn.reading) {
+    if (!keepReading) {
       setLastDrawn(next);
       return;
     }

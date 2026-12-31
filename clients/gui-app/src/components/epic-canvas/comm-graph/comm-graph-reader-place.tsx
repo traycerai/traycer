@@ -127,9 +127,10 @@ export class CommGraphReaderPlace extends Component<
     if (held === null) return false;
     const { scrollTop } = list;
     if (held.scrollTop === scrollTop) return true;
+    // Only the extents are rounded. Keep the read-back comparison exact.
     const end = Math.max(0, list.scrollHeight - list.clientHeight);
     if (
-      scrollTop === end &&
+      Math.abs(scrollTop - end) <= 1 &&
       (held.scrollTop > end || held.row === list.lastElementChild)
     ) {
       held.scrollTop = scrollTop;
@@ -173,7 +174,7 @@ export class CommGraphReaderPlace extends Component<
       }
     }
     const row = rows.at(reading);
-    if (edge === "top" && row !== undefined && isInView(list, row)) {
+    if (row !== undefined && isInView(list, row)) {
       const offset = edgeInList(list, row, edge);
       return { rows, index: reading, edge, offset };
     }
@@ -197,17 +198,28 @@ export class CommGraphReaderPlace extends Component<
       this.restoreBottom(list);
       if (changed) this.watchThrough(list, this.bottom.row);
     } else {
-      if (this.bottom !== null) this.release();
+      const lostBottom = this.bottom !== null;
+      if (lostBottom) this.release();
       const left = rows.find(
         (candidate, at) => at >= index && list.contains(candidate),
       );
       if (left === undefined && reading === 0) {
         list.scrollTop = 0;
-        return;
+      } else {
+        const row = left ?? commGraphRowsOfList(list).at(reading);
+        if (row === undefined) return;
+        list.scrollTop += edgeInList(list, row, edge) - offset;
       }
-      const row = left ?? commGraphRowsOfList(list).at(reading);
-      if (row === undefined) return;
-      list.scrollTop += edgeInList(list, row, edge) - offset;
+      // A replay step can replace the last row without moving the scrollbar.
+      // Measure its own gap now, since there may be no scroll event.
+      if (
+        lostBottom &&
+        this.props.edge === "bottom" &&
+        list.scrollHeight - list.clientHeight - list.scrollTop <= 1 &&
+        commGraphRowsOfList(list).at(reading) === list.lastElementChild
+      ) {
+        this.holdNewest(list);
+      }
     }
     // Even if the browser held the row still, measuring a preview can move
     // it on the next render. Join that render once. Our own update keeps
