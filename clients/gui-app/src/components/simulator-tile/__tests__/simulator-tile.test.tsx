@@ -100,6 +100,7 @@ const fakes = vi.hoisted(() => ({
     () => new Promise<SimulatorStatusResponse>(() => {}),
   ),
   screenshot: vi.fn(),
+  sendTouch: vi.fn(),
   streamState: null as SimulatorStreamState | null,
   restart: vi.fn(),
   pressButton: vi.fn(),
@@ -241,6 +242,7 @@ vi.mock("@/components/simulator-tile/use-simulator-stream", () => ({
     controller: {
       restart: fakes.restart,
       pressButton: fakes.pressButton,
+      sendTouch: fakes.sendTouch,
       rotate: fakes.rotate,
     },
     state: fakes.streamState,
@@ -771,6 +773,51 @@ describe("SimulatorTile", () => {
     expect(fakes.rotate).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByTestId("simulator-screenshot"));
     expect(fakes.screenshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a simulator drag owned by its first pointer until capture is lost", () => {
+    fakes.sessions = sessions({
+      state: { ...READY_STATE, sessions: [SESSION] },
+    });
+    renderTile();
+    const frame = screen.getByTestId("simulator-frame");
+    vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 100, 200),
+    );
+    const first = {
+      pointerId: 1,
+      pointerType: "touch",
+      isPrimary: true,
+      clientX: 10,
+      clientY: 20,
+    };
+    const second = {
+      pointerId: 2,
+      pointerType: "touch",
+      isPrimary: false,
+      clientX: 80,
+      clientY: 100,
+    };
+    const moved = { ...first, clientX: 30, clientY: 60 };
+    fireEvent.pointerDown(frame, first);
+    fireEvent.pointerDown(frame, second);
+    fireEvent.pointerMove(frame, second);
+    fireEvent.pointerUp(frame, second);
+    fireEvent.lostPointerCapture(frame, second);
+    fireEvent.pointerMove(frame, moved);
+    fireEvent.lostPointerCapture(frame, moved);
+    const next = { ...second, pointerId: 3, isPrimary: true };
+    fireEvent.pointerDown(frame, next);
+    fireEvent.pointerUp(frame, next);
+    fireEvent.lostPointerCapture(frame, next);
+
+    expect(fakes.sendTouch.mock.calls).toEqual([
+      ["begin", { x: 0.1, y: 0.1 }],
+      ["move", { x: 0.3, y: 0.3 }],
+      ["end", { x: 0.3, y: 0.3 }],
+      ["begin", { x: 0.8, y: 0.5 }],
+      ["end", { x: 0.8, y: 0.5 }],
+    ]);
   });
 
   it("ends the session on close when the host answered the open a row click made this tile send", async () => {

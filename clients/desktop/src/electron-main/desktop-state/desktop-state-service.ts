@@ -1800,15 +1800,25 @@ export class DesktopStateService {
           unit.confirmedFailures = 0;
         }
       }
-      unit.current = { value: value, revision: this.nextRevision() };
-      unit.durable = unit.current;
-      unit.dirty = false;
+      unit.current = { value, revision: this.nextRevision() };
       unit.unlinkOwed = false;
       this.dropHeldEdits(unit);
       unit.editSeq += 1;
-      this.settleDurable(unit, unit.editSeq);
-      cancelTimers(unit);
-      await this.retireAfterCommit(unit, marked);
+      if (outcome.kind === "committed") {
+        unit.durable = unit.current;
+        unit.dirty = false;
+        this.settleDurable(unit, unit.editSeq);
+        cancelTimers(unit);
+        await this.retireAfterCommit(unit, marked);
+      } else {
+        // The new bytes are live, but the directory sync is still owed.
+        unit.dirty = true;
+        unit.batch?.cancel();
+        unit.batch = null;
+        this.noteOutcome(unit, unit.route.key, outcome);
+        this.answerOwed(unit, unit.editSeq);
+        this.scheduleRetry(unit, () => this.writeRecord(unit));
+      }
       this.emitRecord(request.requestId, unit);
       return {
         requestId: request.requestId,

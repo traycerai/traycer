@@ -260,7 +260,7 @@ describe("AgentDeleteConfirmDialog", () => {
       said: "On-call gets mentions in #eng.",
     },
   ])("says first what the bot takes back: $said", ({ place, said }) => {
-    setGivenPlaces("bot", "slack", [givenPlace("agent-root", place)]);
+    setGivenPlaces("epic-1", "bot", "slack", [givenPlace("agent-root", place)]);
     render(<AgentDeleteConfirmDialog {...dialogProps()} />);
 
     expect(
@@ -279,7 +279,7 @@ describe("AgentDeleteConfirmDialog", () => {
         level: "everything",
         posts: null,
       });
-      setGivenPlaces("bot", "telegram", [
+      setGivenPlaces("epic-1", "bot", "telegram", [
         { ...given, provider: "telegram", place: { ...given.place, kind } },
       ]);
       render(<AgentDeleteConfirmDialog {...dialogProps()} />);
@@ -292,7 +292,7 @@ describe("AgentDeleteConfirmDialog", () => {
 
   it("includes what the bot gets back from a worker on open", () => {
     addWorkers();
-    setGivenPlaces("bot", "slack", [
+    setGivenPlaces("epic-1", "bot", "slack", [
       givenPlace("nested-chat", {
         name: "#eng",
         level: "mentions",
@@ -431,7 +431,7 @@ describe("AgentDeleteConfirmDialog", () => {
   });
 
   it("says what the bot hears again before it, and where its webhook goes after", async () => {
-    setGivenPlaces("bot", "slack", [
+    setGivenPlaces("epic-1", "bot", "slack", [
       givenPlace("agent-root", {
         name: "#eng",
         level: "mentions",

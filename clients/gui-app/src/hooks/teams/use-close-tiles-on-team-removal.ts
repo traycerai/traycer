@@ -9,7 +9,7 @@ import { subscribeTeamMemberRemovedClose } from "@traycer-clients/shared/host-tr
 
 interface RememberedTeam {
   readonly name: string;
-  readonly hostIds: ReadonlySet<string>;
+  readonly hostIds: Set<string>;
 }
 
 /**
@@ -46,6 +46,16 @@ export function useCloseTilesOnTeamRemoval(): void {
       signedIn &&
       before.viewerUserId === viewerUserId
     ) {
+      // A missing host may have disappeared with membership. Only a known
+      // transfer rules out closing its tiles with the old team.
+      for (const host of registry?.hosts ?? []) {
+        if (host.owner === undefined) continue;
+        for (const [teamId, team] of memory.current.remembered) {
+          if (host.owner.kind !== "team" || host.owner.id !== teamId) {
+            team.hostIds.delete(host.hostId);
+          }
+        }
+      }
       closeRemovedTeams(before.teamIds, teamIds, memory.current);
     }
     if (before !== null && before.viewerUserId !== viewerUserId) {
@@ -121,7 +131,7 @@ function rememberTeams(
   for (const team of teams) {
     if (memory.closedByHost.has(team.teamId)) continue;
     const known = remembered.get(team.teamId);
-    const hostIds = new Set(known?.hostIds ?? []);
+    const hostIds = known?.hostIds ?? new Set<string>();
     let name: string | null = null;
     for (const host of registry?.hosts ?? []) {
       if (host.owner?.kind !== "team" || host.owner.id !== team.teamId) {

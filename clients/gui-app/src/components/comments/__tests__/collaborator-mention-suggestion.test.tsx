@@ -1,6 +1,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -101,6 +102,29 @@ describe("CommentMentionPortal pane routing (HIGH3)", () => {
 });
 
 describe("MentionSuggestionList", () => {
+  it("inserts a suggestion only for the primary mouse button", async () => {
+    const command = vi.fn();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MentionSuggestionList
+          items={[{ userId: "u1", displayName: "Alice", email: "a@x.io" }]}
+          command={command}
+          getReferenceClientRect={null}
+        />
+      </QueryClientProvider>,
+    );
+    const suggestion = await screen.findByRole("option", { name: /Alice/ });
+
+    fireEvent.mouseDown(suggestion, { button: 2 });
+    fireEvent.mouseDown(suggestion, { button: 1 });
+    expect(command).not.toHaveBeenCalled();
+    fireEvent.mouseDown(suggestion, { button: 0 });
+    expect(command).toHaveBeenCalledExactlyOnceWith({
+      id: "u1",
+      label: "Alice",
+    });
+  });
+
   it("renders the empty state instead of crashing when items is empty", async () => {
     // Regression: the scroll-into-view effect indexed itemRefs with a
     // `=== null` guard, but an empty `items` array never populates any

@@ -253,6 +253,7 @@ export function SweepWorktreesDialog(props: SweepWorktreesDialogProps) {
     setSessionOutcomes,
   });
   applyInUseConsentDrop({
+    selectionKey,
     previousInUseByPath,
     rows,
     checkOverrides,
@@ -764,6 +765,7 @@ function applySelectionRetarget(input: {
 }
 
 function applyInUseConsentDrop(input: {
+  readonly selectionKey: string | null;
   readonly previousInUseByPath: ReadonlyMap<string, boolean>;
   readonly rows: ReadonlyArray<EpicSweepWorktreeRow>;
   readonly checkOverrides: ReadonlyMap<string, boolean>;
@@ -772,6 +774,7 @@ function applyInUseConsentDrop(input: {
   readonly setPreviousInUseByPath: (next: ReadonlyMap<string, boolean>) => void;
   readonly setCheckOverrides: (next: ReadonlyMap<string, boolean>) => void;
 }): void {
+  if (input.selectionKey === null) return;
   const inUseTransition = takeInUseFalseToTrueTransition({
     previousInUseByPath: input.previousInUseByPath,
     rows: input.rows,

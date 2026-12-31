@@ -4,6 +4,8 @@ import { SKILL_REVIEW_NODE_TYPE } from "@/lib/composer/skill-review";
 import {
   extractPlainTextFromComposerJSONContent,
   isTransparentToLeadingScan,
+  parseLeadingSlashCommand,
+  slashCommandPlainTextFromAttrs,
 } from "@/lib/composer/tiptap-json-content";
 
 /**
@@ -186,7 +188,16 @@ export function classifyContentRecovery(
   content: JsonContent,
 ): ContentRecoveryReport {
   const counts = new Map<ContentRecoveryLoss, number>();
-  visitSiblings([content], counts, firstConvertibleInlineNode(content));
+  let leading = firstConvertibleInlineNode(content);
+  if (leading?.type === "slashCommand") {
+    const parsed = parseLeadingSlashCommand(recoveryTextFromContent(content));
+    if (
+      parsed?.name !== slashCommandPlainTextFromAttrs(leading.attrs).slice(1)
+    ) {
+      leading = null;
+    }
+  }
+  visitSiblings([content], counts, leading);
   return counts;
 }
 

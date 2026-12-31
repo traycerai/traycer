@@ -120,6 +120,7 @@ describe("browser-tab-display", () => {
         status: "ready",
       }),
     );
+    expect(settledEmpty.url).toBe("https://thecapitalgrille.com/menu");
     expect(settledEmpty.title).toBe("The Capital Grille");
     expect(settledEmpty.hasDocumentTitle).toBe(true);
 

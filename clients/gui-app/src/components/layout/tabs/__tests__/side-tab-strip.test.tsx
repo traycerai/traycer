@@ -2105,6 +2105,30 @@ describe("<SideTabStrip />", () => {
       });
     });
 
+    it("focuses an empty split half without activating it until Enter", async () => {
+      const [alpha, beta] = openEpicTabs(["Alpha", "Beta"]);
+      useTabsStore.getState().createEmptySplit({
+        ref: beta,
+        splitId: "split-empty-focus",
+        populatedSide: "right",
+        focusedSide: "right",
+        leftRatio: 0.5,
+      });
+      useTabsStore.setState({ activeItemId: tabItemId(alpha) });
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/", LEFT_STRIP);
+
+      const alphaTab = screen.getByRole("tab", { name: "Alpha" });
+      alphaTab.focus();
+      fireEvent.keyDown(alphaTab, { key: "ArrowDown" });
+      const emptySide = screen.getByTestId("split-tab-placeholder-left");
+      expect(document.activeElement).toBe(emptySide);
+      expect(useTabsStore.getState().activeItemId).toBe(tabItemId(alpha));
+
+      fireEvent.keyDown(emptySide, { key: "Enter" });
+      expect(useTabsStore.getState().activeItemId).toBe("split-empty-focus");
+    });
+
     it("draws one fixed Settings tile for a split beside an empty side", async () => {
       openHeldSettingsTab();
       useTabsStore.getState().createEmptySplit({
@@ -5526,23 +5550,25 @@ describe("<SideTabStrip />", () => {
       handle: HTMLElement,
       fromWidth: number,
       targetWidth: number,
-    ): void {
+    ): number {
+      const clientX = DRAG_ANCHOR_X + (targetWidth - fromWidth);
       fireEvent(
         handle,
         pointerEvent("pointermove", {
           pointerId: RESIZE_POINTER_ID,
-          clientX: DRAG_ANCHOR_X + (targetWidth - fromWidth),
+          clientX,
           clientY: 10,
           button: 0,
         }),
       );
+      return clientX;
     }
-    function releaseHandle(handle: HTMLElement): void {
+    function releaseHandle(handle: HTMLElement, clientX: number): void {
       fireEvent(
         handle,
         pointerEvent("pointerup", {
           pointerId: RESIZE_POINTER_ID,
-          clientX: 0,
+          clientX,
           clientY: 10,
           button: 0,
         }),
@@ -5566,9 +5592,10 @@ describe("<SideTabStrip />", () => {
       edge: EdgeSide,
       fromWidth: number,
       targetWidth: number,
-    ): void {
-      if (edge === "right") moveTo(handle, targetWidth, fromWidth);
-      else moveTo(handle, fromWidth, targetWidth);
+    ): number {
+      return edge === "right"
+        ? moveTo(handle, targetWidth, fromWidth)
+        : moveTo(handle, fromWidth, targetWidth);
     }
 
     describe("width easing on a crossing (L-165)", () => {
@@ -5594,11 +5621,11 @@ describe("<SideTabStrip />", () => {
           expect(strip.className).toContain(easingClass);
 
           // Crossing back over the snap point, in the same drag, eases too.
-          crossTo(handle, edge, START_WIDTH, OVER_SNAP_WIDTH);
+          const releaseX = crossTo(handle, edge, START_WIDTH, OVER_SNAP_WIDTH);
           expect(strip.getAttribute("data-collapsed")).toBe("false");
           expect(strip.className).toContain(easingClass);
 
-          releaseHandle(handle);
+          releaseHandle(handle, releaseX);
           expect(strip.className).not.toContain(easingClass);
         },
       );
@@ -5635,7 +5662,7 @@ describe("<SideTabStrip />", () => {
       expect(toggleLabel()).toBe("Hide the task list");
 
       downHandle(handle, DRAG_ANCHOR_X);
-      moveTo(handle, START_WIDTH, UNDER_SNAP_WIDTH);
+      const releaseX = moveTo(handle, START_WIDTH, UNDER_SNAP_WIDTH);
 
       expect(strip.getAttribute("data-collapsed")).toBe("true");
       expect(toggleLabel()).toBe("Show the task list");
@@ -5647,7 +5674,7 @@ describe("<SideTabStrip />", () => {
         dragCollapsed: true,
       });
 
-      releaseHandle(handle);
+      releaseHandle(handle, releaseX);
     });
 
     it("returns to the expanded layout once the drag re-crosses back over the snap point", async () => {
@@ -5659,7 +5686,7 @@ describe("<SideTabStrip />", () => {
       moveTo(handle, START_WIDTH, UNDER_SNAP_WIDTH);
       expect(strip.getAttribute("data-collapsed")).toBe("true");
 
-      moveTo(handle, START_WIDTH, OVER_SNAP_WIDTH);
+      const releaseX = moveTo(handle, START_WIDTH, OVER_SNAP_WIDTH);
 
       expect(strip.getAttribute("data-collapsed")).toBe("false");
       expect(toggleLabel()).toBe("Hide the task list");
@@ -5668,7 +5695,7 @@ describe("<SideTabStrip />", () => {
       expect(strip.style.width).toBe(`${OVER_SNAP_WIDTH}px`);
       expect(useSideTabStripStore.getState().dragCollapsed).toBeNull();
 
-      releaseHandle(handle);
+      releaseHandle(handle, releaseX);
       expect(useSideTabStripStore.getState()).toMatchObject({
         collapsed: false,
         widthPx: OVER_SNAP_WIDTH,
@@ -5681,8 +5708,8 @@ describe("<SideTabStrip />", () => {
       const handle = screen.getByTestId("side-tab-strip-resize-handle");
 
       downHandle(handle, DRAG_ANCHOR_X);
-      moveTo(handle, START_WIDTH, UNDER_SNAP_WIDTH);
-      releaseHandle(handle);
+      const releaseX = moveTo(handle, START_WIDTH, UNDER_SNAP_WIDTH);
+      releaseHandle(handle, releaseX);
 
       expect(useSideTabStripStore.getState()).toMatchObject({
         collapsed: true,
@@ -5702,8 +5729,8 @@ describe("<SideTabStrip />", () => {
       const fromWidth = SIDE_STRIP_RAIL_WIDTH_PX;
 
       downHandle(handle, DRAG_ANCHOR_X);
-      moveTo(handle, fromWidth, OVER_SNAP_WIDTH);
-      releaseHandle(handle);
+      const releaseX = moveTo(handle, fromWidth, OVER_SNAP_WIDTH);
+      releaseHandle(handle, releaseX);
 
       expect(useSideTabStripStore.getState()).toMatchObject({
         collapsed: false,
