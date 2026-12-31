@@ -15,7 +15,7 @@ import {
 import type { TaskChatRow } from "../task-bots-model";
 import { threadDisplayRows } from "../thread-display-rows";
 import { orderWorkers } from "../worker-index";
-import { workerOutline, type OutlineLine } from "../worker-outline";
+import { workerOutline } from "../worker-outline";
 
 // In Custom's order. "alpha" and "Alpha twin" differ in name only past the
 // tie; the two tied rows of each field are named in its expectation.
@@ -179,7 +179,7 @@ function workerLines(input: {
     showArchived: true,
     ordering: input.ordering,
   });
-  return lines.map((line: OutlineLine<never>) => {
+  return lines.map((line) => {
     if (line.kind === "worker") return line.worker.chat.id;
     if (line.kind === "more") return `more:${line.count}`;
     return line.kind;
