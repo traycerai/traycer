@@ -9,6 +9,8 @@ import {
   members,
   mountShell,
   reload,
+  SAVED_MAC,
+  savePersonalChoice,
   saveTeamPick,
   showsMac,
 } from "./hosts-moved-computer-fixture";
@@ -38,6 +40,50 @@ import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 describe("Settings after the window's computer moved out of a team", () => {
+  it("follows the computer to its team when another computer remains in Personal", async () => {
+    let generation = 2;
+    const { tree, readPlacement, reviewMove, refresh } = mountShell(
+      () => generation,
+    );
+    savePersonalChoice(SAVED_MAC, [WINDOW_HOST_ID, OTHER_HOST_ID], false);
+    machine.place = { kind: "personal" };
+    members.set(OTHER_TEAM_ID, []);
+    reviewMove("personal_to_team", false);
+    render(tree());
+    await showsMac("in Personal");
+    act(() =>
+      useOnePlanMoveStore.getState().open({
+        hostId: WINDOW_HOST_ID,
+        from: "personal",
+        to: { kind: "team", teamId: TEST_TEAM_B_ID },
+      }),
+    );
+    fireEvent.click(await findSettingsElement("one-plan-move-confirm"));
+    await findSettingsElement("one-plan-move-stale-banner");
+    fireEvent.click(await findSettingsElement("one-plan-move-confirm"));
+    await expectRestarting();
+
+    members.set(PERSONAL_ENV, [OTHER_HOST_ID]);
+    await refresh();
+    machine.place = {
+      kind: "team",
+      environmentId: OTHER_TEAM_ID,
+      label: "Team U",
+    };
+    generation = 3;
+    await finishRestart();
+    await readPlacement();
+    const done = await findSettingsElement("move-progress-dialog-done");
+    const store = useSettingsEnvironmentPickStore;
+    expect(store.getState().pick).toEqual({ kind: "personal" });
+    fireEvent.click(done);
+    expect(store.getState().pick).toEqual({
+      kind: "team",
+      environmentId: OTHER_TEAM_ID,
+    });
+    await showsMac("on the team");
+  });
+
   it.each([
     { route: "personal_to_team", recovery: "reload" },
     { route: "team_to_team", recovery: "ordinary catch-up" },
