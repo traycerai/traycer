@@ -1919,7 +1919,9 @@ function ServerRowActions(props: {
     <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1">
       {props.pending ? <MutedAgentSpinner /> : null}
       {props.signInHint === null ? null : (
-        <span className="text-ui-xs text-muted-foreground">
+        // Takes what the controls leave, so the sentence wraps and the
+        // switch stays in their row.
+        <span className="min-w-24 flex-1 basis-0 text-ui-xs text-muted-foreground">
           {props.signInHint}
         </span>
       )}

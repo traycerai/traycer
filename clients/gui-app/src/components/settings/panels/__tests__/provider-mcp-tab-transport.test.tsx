@@ -155,6 +155,7 @@ const DOCS_SERVER: ProviderMcpServer = {
 
 const AUTH_CAPS: ProviderMcpCapabilities = {
   ...CAPS,
+  authTypes: ["none", "oauth"],
   authActions: ["login"],
   actionScopes: { ...CAPS.actionScopes, auth: ["global"] },
 };
@@ -174,7 +175,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
-  vi.unstubAllGlobals();
   cleanup();
   resetNegotiatedManifests();
   useMcpPendingAuthStore.setState({ entries: {} });
@@ -220,10 +220,9 @@ interface AuthScenarioOptions {
   >;
   readonly streamVersion?:
     | { readonly major: number; readonly minor: number }
-    | null
     | false;
-  readonly directoryEntry?: RemoteHostDirectoryEntry | null;
-  readonly viewerId?: string | null;
+  readonly directoryEntry?: RemoteHostDirectoryEntry;
+  readonly viewerId?: string;
 }
 
 interface MobileHintCase extends AuthScenarioOptions {
@@ -249,15 +248,12 @@ function configureAuthScenarioHost(
   hostMock.activeHostId = hostId;
   hostMock.localHostId = options.localHostId ?? "host-a";
   directoryMock.entries.clear();
-  if (options.directoryEntry !== undefined && options.directoryEntry !== null) {
+  if (options.directoryEntry !== undefined) {
     directoryMock.entries.set(hostId, options.directoryEntry);
   }
   if (options.viewerId !== undefined) {
     useAuthStore.setState({
-      contextMetadata:
-        options.viewerId === null
-          ? null
-          : { userId: options.viewerId, username: "Person" },
+      contextMetadata: { userId: options.viewerId, username: "Person" },
     });
   }
 }
@@ -277,7 +273,7 @@ function configureNegotiatedVersions(
     recordNegotiatedStreamMethodVersions(hostId, new Map());
     return;
   }
-  if (options.streamVersion !== undefined && options.streamVersion !== null) {
+  if (options.streamVersion !== undefined) {
     recordNegotiatedStreamMethodVersions(
       hostId,
       new Map([["providers.mcpRemoteLogin", options.streamVersion]]),
@@ -389,6 +385,12 @@ function renderAuthScenario(options: AuthScenarioOptions) {
   let listReads = 0;
   let serverStatus: ProviderMcpServer["status"] =
     options.serverStatus ?? "needs_auth";
+  const serverNames = [DOCS_SERVER.name];
+  const listServers = (): ProviderMcpServer[] =>
+    serverNames.map((name) => ({
+      ...buildScenarioServer(options, serverStatus),
+      name,
+    }));
   const results = [...(options.awaitResults ?? [])];
   const startResult = options.startResult ?? { kind: "pending" as const };
   const handlers: MockHandlerMap<HostRpcRegistry> = {
@@ -399,7 +401,20 @@ function renderAuthScenario(options: AuthScenarioOptions) {
         native: {
           ok: true as const,
           kind: "mcp" as const,
-          servers: [buildScenarioServer(options, serverStatus)],
+          servers: listServers(),
+        },
+      });
+    },
+    "providers.nativeMutate": ({ mutation }) => {
+      if (mutation.kind !== "mcp" || mutation.mutation.action !== "add") {
+        throw new Error("This computer only takes an added MCP server.");
+      }
+      serverNames.push(mutation.mutation.name);
+      return Promise.resolve({
+        result: {
+          ok: true as const,
+          kind: "mcp" as const,
+          servers: listServers(),
         },
       });
     },
@@ -573,6 +588,7 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
     },
   );
 
+  const outdatedEntry = remoteEntry("host-outdated", null);
   const mobileHintCases: readonly MobileHintCase[] = [
     {
       name: "owned physical host with known remote support",
@@ -746,13 +762,37 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
       serverTransport: { type: "stdio", command: "claude", env: null },
       expected: "Sign-in unavailable",
     },
+    {
+      name: "Codex stdio service on an owned physical host",
+      hostId: "host-codex-stdio",
+      providerId: "codex",
+      directoryEntry: mobileEntry(
+        "host-codex-stdio",
+        { kind: "user", id: "person-a" },
+        false,
+      ),
+      streamVersion: { major: 1, minor: 0 },
+      serverTransport: { type: "stdio", command: "docs-mcp", env: null },
+      expected: "Sign in from Traycer on that computer.",
+    },
+    {
+      name: "owned physical host below the minimum version",
+      hostId: "host-outdated",
+      directoryEntry: {
+        ...outdatedEntry,
+        owner: { kind: "user", id: "person-a" },
+        version: "1.9.0",
+        remoteStatus: { ...outdatedEntry.remoteStatus, appVersion: "1.9.0" },
+      },
+      streamVersion: { major: 1, minor: 0 },
+      expected: "Sign in from Traycer on that computer.",
+    },
   ];
 
   it.each(mobileHintCases)(
     "shows the right mobile hint for $name",
     async (entry) => {
       setMobileApp(true);
-      vi.stubGlobal("innerWidth", 1024);
       const scenario = renderAuthScenario({
         ...entry,
         viewerId: "person-a",
@@ -827,6 +867,15 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
     });
     expect(
       await screen.findByText("Sign in from Traycer on that computer."),
+    ).toBeTruthy();
+
+    act(() => {
+      useAuthStore.setState({
+        contextMetadata: { userId: "person-a", username: "Person" },
+      });
+    });
+    expect(
+      await screen.findByText("Sign in from the Traycer desktop app"),
     ).toBeTruthy();
 
     act(() => {
@@ -963,46 +1012,89 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
     ).toBeTruthy();
   });
 
-  it.each([
-    { width: 1280, label: "desktop" },
-    { width: 390, label: "narrow web" },
-  ] as const)(
-    "keeps the desktop action in a $label-sized browser window",
-    async ({ width }) => {
-      setMobileApp(true);
-      const mobile = renderAuthScenario({
-        directoryEntry: mobileEntry(
-          "host-a",
-          { kind: "user", id: "person-a" },
-          false,
-        ),
-        viewerId: "person-a",
-        streamVersion: { major: 1, minor: 0 },
-      });
-      mobile.render();
-      expect(
-        await screen.findByText("Sign in from the Traycer desktop app"),
-      ).toBeTruthy();
+  it("keeps the Sign in button outside the phone app", async () => {
+    setMobileApp(true);
+    const mobile = renderAuthScenario({
+      directoryEntry: mobileEntry(
+        "host-a",
+        { kind: "user", id: "person-a" },
+        false,
+      ),
+      viewerId: "person-a",
+      streamVersion: { major: 1, minor: 0 },
+    });
+    mobile.render();
+    expect(
+      await screen.findByText("Sign in from the Traycer desktop app"),
+    ).toBeTruthy();
 
-      cleanup();
-      vi.stubGlobal("innerWidth", width);
-      setMobileApp(false);
+    cleanup();
+    setMobileApp(false);
+    const scenario = renderAuthScenario({
+      directoryEntry: mobileEntry(
+        "host-a",
+        { kind: "user", id: "person-a" },
+        false,
+      ),
+      viewerId: "person-a",
+      streamVersion: { major: 1, minor: 0 },
+    });
+    scenario.render();
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(
+      screen.queryByText("Sign in from the Traycer desktop app"),
+    ).toBeNull();
+  });
+
+  // The runner can sign in remotely here, so only the phone check stops it. The
+  // computer's refusal reads like a row hint, so it is read from the row's alert.
+  it.each([
+    {
+      name: "a computer",
+      hostId: "host-self",
+      sandbox: false,
+      reason: "Sign in from Traycer on that computer.",
+    },
+    {
+      name: "a cloud computer",
+      hostId: "cloud-host",
+      sandbox: true,
+      reason: "This sign-in isn't available on cloud computers.",
+    },
+  ])(
+    "refuses sign-in on the phone after adding a service on $name",
+    async (entry) => {
+      setMobileApp(true);
       const scenario = renderAuthScenario({
+        hostId: entry.hostId,
         directoryEntry: mobileEntry(
-          "host-a",
+          entry.hostId,
           { kind: "user", id: "person-a" },
-          false,
+          entry.sandbox,
         ),
         viewerId: "person-a",
         streamVersion: { major: 1, minor: 0 },
+        remoteMcpLoginAvailable: true,
       });
       scenario.render();
-      expect(
-        await screen.findByRole("button", { name: "Sign in" }),
-      ).toBeTruthy();
-      expect(
-        screen.queryByText("Sign in from the Traycer desktop app"),
-      ).toBeNull();
+      await screen.findByText("docs-server");
+
+      fireEvent.click(screen.getByRole("button", { name: "Add MCP server" }));
+      const dialog = within(screen.getByTestId("provider-mcp-add-dialog"));
+      fireEvent.change(dialog.getByLabelText("Name"), {
+        target: { value: "added-server" },
+      });
+      fireEvent.change(dialog.getByLabelText("Server URL"), {
+        target: { value: "https://added.example.test/mcp" },
+      });
+      fireEvent.click(dialog.getByRole("button", { name: "OAuth" }));
+      fireEvent.click(dialog.getByRole("button", { name: "Add server" }));
+
+      const refusal = await screen.findByRole("alert");
+      expect(refusal.textContent).toBe(entry.reason);
+      expect(refusal.closest("li")?.textContent).toContain("added-server");
+      expect(scenario.authCalls).toHaveLength(0);
+      expect(scenario.remoteCalls).toHaveLength(0);
     },
   );
 
