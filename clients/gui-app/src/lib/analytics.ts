@@ -3589,7 +3589,7 @@ export class Analytics {
   }
 
   /**
-   * {@link track}, for something that happened at `at`, before now. The SDK is
+   * {@link trackNow}, for something that happened at `at`, before now. The SDK is
    * not given that date: it would end the current session and start another.
    */
   trackAt<Event extends AnalyticsEvent>(
@@ -3600,7 +3600,9 @@ export class Analytics {
     const safeProperties = sanitizeAnalyticsProperties(event, properties);
     if (safeProperties === null) return false;
     happenedAt = at;
-    this.guarded(() => posthog.capture(event, safeProperties));
+    this.guarded(() =>
+      posthog.capture(event, safeProperties, { send_instantly: true }),
+    );
     happenedAt = null;
     return true;
   }

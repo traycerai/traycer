@@ -416,11 +416,15 @@ describe("analytics", () => {
       const at = new Date(Date.now() - 3_600_000);
 
       analytics.track(AnalyticsEvent.CallStarted, { surface: "chat" });
+      const capture = vi.spyOn(posthog, "capture");
       analytics.trackAt(
         AnalyticsEvent.CallEnded,
         { reason: "app-closed", duration_seconds: 12 },
         at,
       );
+      // Its record is gone, so it does not wait in the SDK's batch queue.
+      expect(capture.mock.lastCall?.[2]).toEqual({ send_instantly: true });
+      capture.mockRestore();
       analytics.track(AnalyticsEvent.CallStarted, { surface: "chat" });
 
       expect(captured.map(({ event }) => event)).toEqual([
