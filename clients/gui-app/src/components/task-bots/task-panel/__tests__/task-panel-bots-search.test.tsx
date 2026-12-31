@@ -668,6 +668,78 @@ describe("TaskPanelBotsTab task search", () => {
     },
   );
 
+  it.each([null, 9] as const)(
+    "keeps loaded pages for a null-host bot with archivedAt=%s across worker toggles",
+    async (archivedAt) => {
+      const user = userEvent.setup();
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      const bot = handle.store.getState().chats.byId[BOT_ID];
+      const first = messageMatch(BOT_ID, "user", "marigold first passage");
+      const second = {
+        ...first.best,
+        messageId: "marigold-second",
+        snippet: { text: "marigold second passage", highlights: [] },
+      };
+      const chatCursors: Array<string | null> = [];
+      panel.searchHandler = (params) => {
+        const chat = params.scope.kind === "chat";
+        if (chat) chatCursors.push(params.messageCursor);
+        return {
+          ...answer([
+            {
+              ...first,
+              matchCount: 2,
+              messages: chat
+                ? [params.messageCursor === null ? first.best : second]
+                : [],
+            },
+          ]),
+          messageNextCursor:
+            chat && params.messageCursor === null ? "marigold-next" : null,
+        };
+      };
+      onTestFinished(() => {
+        useTaskPanelStore.getState().setShowWorkers(tabId, false);
+      });
+      act(() => {
+        handle.store.setState((state) => ({
+          chats: {
+            ...state.chats,
+            byId: {
+              ...state.chats.byId,
+              [BOT_ID]: { ...bot, hostId: null, archivedAt },
+            },
+          },
+        }));
+      });
+      render(<SearchPanel />);
+      await enterQuery(user, "marigold");
+      await user.click(
+        await screen.findByRole("button", { expanded: false, name: /2/ }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Show more matches" }),
+      );
+      const message = { name: /You,.*marigold second passage/ };
+      const secondPage = await screen.findByRole("button", message);
+      act(() => secondPage.focus());
+      expect(document.activeElement).toBe(secondPage);
+
+      act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+      expect(
+        screen.getByRole("button", { expanded: true, name: /2/ }),
+      ).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole("button", message));
+      act(() => useTaskPanelStore.getState().setShowWorkers(tabId, false));
+      expect(
+        screen.getByRole("button", { expanded: true, name: /2/ }),
+      ).toBeTruthy();
+      expect(screen.getByRole("button", message)).toBeTruthy();
+      expect(chatCursors).toEqual([null, "marigold-next"]);
+    },
+  );
+
   it("shows the message line of a bot's own-words hit", async () => {
     const user = userEvent.setup();
     setMessageMatches([messageMatch(BOT_ID, "user", "the matching passage")]);

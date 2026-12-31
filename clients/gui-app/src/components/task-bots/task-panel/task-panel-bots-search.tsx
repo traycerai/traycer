@@ -57,6 +57,7 @@ import {
 } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
+  chatSearchGroupKey,
   chatSearchHitJumpTarget,
   chatSearchOpenTarget,
   chatSearchRoleLabels,
@@ -263,7 +264,7 @@ export function TaskBotsSearchList(props: {
 }
 
 /** A late answer may change the rank, but never the row that has focus. */
-function searchRowKey(result: TaskSearchResult) {
+function searchRowKey(result: TaskSearchResult, sessionHostId: string) {
   const { subject, key } = result;
   if (subject.kind === "teammate-bot" || subject.kind === "teammate-thread")
     return JSON.stringify([
@@ -277,7 +278,11 @@ function searchRowKey(result: TaskSearchResult) {
       result.message?.hostId,
       result.message?.match.ownerUserId,
     ]);
-  return JSON.stringify([key, subject.chat.hostId, subject.chat.userId]);
+  // Workers can promote an archived result out of Other. Its own record
+  // can omit the host that the message search resolved to this session.
+  const { chat } = subject;
+  const host = chat.hostId ?? (chat.ownedByViewer ? sessionHostId : null);
+  return JSON.stringify([key, host, chat.userId]);
 }
 
 // An archived title can change from Other to a named bot or thread while a
@@ -301,7 +306,7 @@ function matchesActivation(
 ) {
   const { record } = pending;
   if (!record || (!workers && !pending.workers))
-    return searchRowKey(candidate) === pending.rowKey;
+    return searchRowKey(candidate, pending.sessionHostId) === pending.rowKey;
   if (candidate.key !== record.id) return false;
   const current = activationRecord(candidate.subject, chats);
   return current?.hostId === record.hostId && current.userId === record.userId;
@@ -630,7 +635,16 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
       ),
     });
     group.results.forEach((result, position) => {
-      const key = searchRowKey(result);
+      const key = searchRowKey(result, sessionHostId);
+      // Keep the original mount boundary when a record gains its host.
+      // The virtual row and its focus still name the same computer.
+      const { subject } = result;
+      const recordHost =
+        subject.kind === "bot" ||
+        subject.kind === "thread" ||
+        subject.kind === "agent"
+          ? subject.chat.hostId
+          : null;
       places.set(key, { label: group.label, heading: false });
       if (opensFromList(result.subject, isSetAside)) focusable.add(key);
       rows.push({
@@ -640,6 +654,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
           RESULT_ESTIMATE + (result.message === null ? 0 : MESSAGE_ESTIMATE),
         content: (
           <SearchResultRow
+            key={recordHost}
             epicId={epicId}
             sessionHostId={sessionHostId}
             rowKey={key}
@@ -1506,10 +1521,12 @@ function ResultMessages(props: {
   const { match, expansionBase, onOpenMessage } = props;
   const expansion = use(ExpandedContext);
   if (!expansion) throw new Error("Missing search expansion state");
+  // A chat can move out of Other with no host on its row. Its matches
+  // still belong to the computer that answered the search.
   const key = JSON.stringify([
-    props.rowKey,
+    chatSearchGroupKey(match),
+    props.peer?.hostId,
     props.peer?.key,
-    match.ownerUserId,
     expansionBase,
   ]);
   const cursors = expansion.pages.get(key);
