@@ -3628,10 +3628,10 @@ export interface IHostManagement {
    * The watched Doctor sheet refuses lifecycle repairs when the exclusive lane
    * is occupied or the host identity changes. Queuing a restart, service
    * registration or version change behind a pinned install could disrupt it or
-   * override the chosen version. `converge-ready` keeps the installed version.
-   * `converge-latest` requests the pinned minimum. The sheet's start and
-   * restart use `restartHostIfIdle`. The down-host console
-   * keeps the queueing path via `runDoctorRepairQueued`.
+   * override the chosen version. converge-ready keeps a viable installation.
+   * converge-latest requests the pinned minimum. The sheet's start and restart
+   * use `restartHostIfIdle`. The down-host console keeps the queueing path via
+   * `runDoctorRepairQueued`.
    */
   readonly runDoctorRepairIfIdle: (input: {
     readonly repair: DoctorRepairIntent;

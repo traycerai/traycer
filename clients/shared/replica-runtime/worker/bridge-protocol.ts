@@ -116,9 +116,9 @@ export interface RuntimeWorkerBootstrap {
    */
   readonly epicId: string;
   /**
-   * The write queue checks currentHostId before sending. A missing host
-   * leaves writes queued. It records attemptedHostByCommandId so retries
-   * know where the previous attempt went.
+   * Each send targets the current host. Writes stay queued while it is missing.
+   * The write queue uses `attemptedHostByCommandId` to credit a late
+   * confirmation to the host that received the attempt.
    *
    * The binding lasts for the session. Cross-host continuation clones the
    * session, so one worker never needs a second host.

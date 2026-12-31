@@ -1091,8 +1091,6 @@ describe("HostClient", () => {
       };
     }
 
-    // Spy on requestWithResponseTimeout to observe the budget. The mock
-    // drops it before recording the call and returning the same pong.
     it("does not join a guarded request to an unguarded request on an old host", async () => {
       const messenger = new MockHostMessenger<typeof registry>({
         registry,
@@ -1162,6 +1160,8 @@ describe("HostClient", () => {
       client.dispose();
     });
 
+    // Spy on requestWithResponseTimeout to observe the budget. The mock
+    // drops it before recording the call and returning the same pong.
     it("routes the policy-declared timeout to requestWithResponseTimeout with the budget intact", async () => {
       const { requester, messenger } = buildTimedClient();
       const timeoutSpy = vi.spyOn(messenger, "requestWithResponseTimeout");

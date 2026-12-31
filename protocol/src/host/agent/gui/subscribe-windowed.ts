@@ -222,10 +222,10 @@ export const chatRecordSchema = lazySchema(() =>
 export type ChatRecord = z.infer<typeof chatRecordSchema>;
 
 /**
- * An accumulated file change with its before/after CONTENTS removed. The
- * snapshot carries these summaries and `chat.readAccumulatedFileChange` fetches
- * contents on demand - a unary call, where a body over 1 MiB riding the BULK
- * lane is safe because nothing orders it against the delta stream.
+ * The snapshot carries `accumulatedFileChangeCount`. The `accumulatedChanges`
+ * stream carries summaries without before or after contents. The unary
+ * `chat.readAccumulatedFileChange` call fetches contents on demand over the
+ * BULK lane, independently of the delta stream.
  */
 export const chatAccumulatedFileChangeSummarySchema = lazySchema(() =>
   z.object({

@@ -228,9 +228,8 @@ export const CHAT_SUBSCRIBE_OPEN_HARNESS_MINOR = 22;
 
 /**
  * A `conversation-message` queues a person's message on the bot's trunk.
- * For this and the following bot queue kinds, the host omits items and
- * their events below each kind's introduction minor. Clients parse the
- * negotiated union without a separate check.
+ * The host filters queue kinds by negotiated minor because the client uses a
+ * shared windowed parser.
  */
 export const CHAT_SUBSCRIBE_CONVERSATION_MESSAGE_MINOR = 25;
 
@@ -260,8 +259,9 @@ export const CHAT_SUBSCRIBE_NOTIFICATION_DIGEST_MINOR = 39;
 
 /**
  * Below this minor the host strips cross-host `agentMessageDelivery` status
- * from both `tool_call` blocks and `tool_call.completed` events. Clients use
- * the negotiated schema.
+ * from both `tool_call` blocks and `tool_call.completed` events. The client's
+ * shared windowed parser can still accept the stamp, so enforce the cutoff on
+ * the host.
  */
 export const CHAT_SUBSCRIBE_AGENT_MESSAGE_DELIVERY_MINOR = 29;
 

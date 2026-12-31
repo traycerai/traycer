@@ -724,7 +724,7 @@ function authenticatedRefusalReason(caught: unknown): string | null {
   if (err.code !== "UNAUTHORIZED" && err.code !== "FORBIDDEN") return null;
   // Include the code for matching host logs. Cap host-supplied text here
   // before `writer.fail` persists it and `host.status.operation.error` sends
-  // it to clients. Later runs and `host doctor` read the durable record.
+  // it to clients. Later runs and `host status` read the durable record.
   // Neither decoder limits message size, so the bound matters regardless of
   // what the GUI displays.
   const detail = err.message.slice(0, REFUSAL_REASON_MAX_CHARS);

@@ -566,7 +566,10 @@ const notificationHooksRemovedEntryArm = lazySchema(() =>
   }),
 );
 
-/** Origin-store entries at `@2.6`. Sandbox notices remain cloud-only. */
+/**
+ * Origin-store entries for list @2.5 and feed @1.7. Sandbox notices remain
+ * cloud-only.
+ */
 export const hostNotificationEntrySchemaV26 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...hostNotificationEntrySchemaV24.options,

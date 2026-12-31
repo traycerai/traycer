@@ -57,7 +57,7 @@ const UNRELATED_EVENT = makeChatEvent({
   metadata: { fromMessageId: "m-1" },
 });
 
-// Transcript rows and Auto client frames share the same minor boundary.
+// The Auto Judge unattended-denial row shares the Auto client-frame floor.
 function smallestMinorWhereAutoPermissionModeIsSupported(): number {
   for (let minor = 0; minor <= 50; minor += 1) {
     if (supportsAutoPermissionMode({ major: 1, minor })) return minor;

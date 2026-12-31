@@ -383,9 +383,10 @@ const HOST_TOKENS_LOCK_POLL_MS = 50;
  * Phased desktop boot.
  *
  * Run pre-ready setup, await admission and Electron readiness, then run the
- * ready and window phases before deferred work. Gate local host boot on
- * sign-in. The CLI registers the service unless Desktop manages the macOS login
- * item. Log phase and duration for each timed step to locate stalls.
+ * ready and window phases before deferred work. Sign-in gates first install and
+ * boot retries. Launch reconciliation can still restart an installed host. The
+ * CLI registers the service unless Desktop manages the macOS login item. Log
+ * phase and duration for each timed step to locate stalls.
  */
 export async function runDesktopStartup(): Promise<void> {
   const testHooks = desktopStartupTestHooks;

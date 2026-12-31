@@ -3339,9 +3339,9 @@ export const providersListV60 = defineRpcContract({
 export const providersListV70 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 7, minor: 0 } as const,
-  // The request uses the live schema. provider-schemas-v70-pins.test.ts
-  // checks it against providersListRequestSchemaV70, so a new live field
-  // would reach this version too.
+  // The request is frozen for 7.0 through 10.15. The pin test in
+  // provider-schemas-v70-pins.test.ts checks the shared schema against
+  // providersListRequestSchemaV70.
   requestSchema: providersListRequestSchema,
   responseSchema: providersListResponseSchemaV70,
 });
@@ -4119,8 +4119,8 @@ export const providersListUpgradeV6ToV7 = defineUpgradePath<
   // Then add the version-manager fields. v6 has no pack identity, version list
   // or next-run simulation. PROVIDER_LIVE_FIELDS_PRE_REGISTRY overwrites
   // managedInstallState with null after spreading each row, so there is no
-  // populated arm to convert. Passing an older arm through would omit its
-  // required nullable version because the bridge chain casts without reparsing.
+  // populated arm to convert. The older arm may omit `version`. The bridge
+  // chain casts without reparsing.
   upgradeResponse: (response) => ({
     providers: upgradeProviderCliStateListToV70Preimage(
       response.providers.map((provider) => ({
