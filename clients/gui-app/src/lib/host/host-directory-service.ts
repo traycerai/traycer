@@ -1527,15 +1527,10 @@ export class HostDirectoryService implements IHostDirectoryService {
     return entries.flatMap((entry) => {
       if (!isRemoteHostDirectoryEntry(entry)) return [entry];
       if (this.observeRegistration(entry) !== "stale") return [entry];
-      // Keep the current row whole. Never graft its keys onto a delayed
-      // answer, restore an absent host or transfer access between owners.
+      // A stale row says nothing about ownership or removal. Keep the
+      // whole row authorized in this scope until a fresh listing omits it.
       const current = sameScope ? this.findById(entry.hostId) : null;
-      return current &&
-        isRemoteHostDirectoryEntry(current) &&
-        current.owner?.kind === entry.owner?.kind &&
-        current.owner?.id === entry.owner?.id
-        ? [current]
-        : [];
+      return current && isRemoteHostDirectoryEntry(current) ? [current] : [];
     });
   }
 
