@@ -113,8 +113,6 @@ export interface DefaultHostReadinessPresentation {
    */
   readonly refreshDirectory: () => void;
   readonly openSettings: () => void;
-  // The window watches for a manual respawn. The health monitor requests
-  // recoverIfDown, a separate operation on the same controller.
   /**
    * The compat probe's last answer, kept for ONE consumer: the pre-filled
    * report's health line (`describeCompatHealth`).

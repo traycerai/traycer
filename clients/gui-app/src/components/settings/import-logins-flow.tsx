@@ -74,7 +74,7 @@ export function ImportLoginsFlow(props: {
   /** Whether the Pick step may list sources yet (a closed dialog may not). */
   readonly enabled: boolean;
   readonly frame: ImportLoginsFrame;
-  /** Queue a reset to Pick before calling this. Null omits Close. */
+  /** The flow resets to Pick before calling this. Null omits Close. */
   readonly onFinished: (() => void) | null;
 }): ReactNode {
   const [step, setStep] = useState<ImportStep>({ kind: "pick" });

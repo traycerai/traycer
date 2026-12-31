@@ -40,11 +40,12 @@ interface TrayBusyState {
 }
 
 /**
- * The renderer handles host tray commands forwarded by Electron main.
- * Keep the logs dialog available alongside Settings. Confirm restarts and
- * try the cooperative claim when available. A forced respawn requires an
- * explicit choice. Preview updates before restarting and delegate busy
- * update results to HostUpdateBusyDialog.
+ * The renderer handles host tray commands forwarded by Electron main. Keep the
+ * logs dialog available alongside Settings. Confirm restarts and try the
+ * cooperative claim when available. A forced respawn requires an explicit
+ * choice. Preview the version before an update, which restarts the host. Prefer
+ * a ready update over activation debt, matching what the banner and menu offer.
+ * Delegate busy update results to HostUpdateBusyDialog.
  *
  * Shells without a tray expose `hostTray: null` and this listener
  * is a no-op.

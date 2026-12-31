@@ -36,14 +36,14 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
  * callers that must not read the ambient host say so by refusing to mount the
  * stream at all rather than by rendering its output hidden.
  *
- * The third guard is the one the underlying hook cannot apply for us: it holds
- * its binding in state and only replaces it in an EFFECT, so for one commit
- * after a pick it still serves the previous host's client while `scope.hostId`
- * has already moved. Handing that pair on would let a caller open a stream over
- * host B's transport and file it under host C's name. Comparing the binding's
- * own `transportKey` against the identity the current target should produce
- * makes the transport and the name one value: mismatched, there is no client
- * yet.
+ * The `transportKey` guard is the one the underlying hook cannot apply for us:
+ * it holds its binding in state and only replaces it in an EFFECT, so for one
+ * commit after a pick it still serves the previous host's client while
+ * `scope.hostId` has already moved. Handing that pair on would let a caller
+ * open a stream over host B's transport and file it under host C's name.
+ * Comparing the binding's own `transportKey` against the identity the current
+ * target should produce makes the transport and the name one value: mismatched,
+ * there is no client yet.
  */
 export function useScopedStreamBinding(
   scope: HostScope,

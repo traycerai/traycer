@@ -97,7 +97,8 @@ export function ContextUsageChip(props: ContextUsageChipProps) {
   const chip = (
     <ContextUsageChipView {...props} ref={ref} contextEditing={editing} />
   );
-  // Keep the menu for the editor ghost even without usage data.
+  // No menu root when the chip draws nothing to point at; the editor ghost
+  // still gets one.
   if (
     !providerReading(props.providerUsage) &&
     !contextUsageChipDraws(props.usage, editing)

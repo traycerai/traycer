@@ -1018,10 +1018,11 @@ export const ChatTimeline = memo(function ChatTimeline({
             initialScrollAtEnd={initialScrollAtEnd || initialParkAtEnd}
             initialScrollIndex={initialScrollIndex ?? undefined}
             contentInsetEndAdjustment={contentInsetEndAdjustment}
-            // The explicit zero still narrows `isWithinMaintainScrollAtEndThreshold`
+            // The explicit zero narrows `isWithinMaintainScrollAtEndThreshold`
             // (used internally by the library's own content-inset compensation)
-            // to `distanceFromEnd <= 0` rather than its 10%-of-viewport default.
-            // The separate `isAtEnd` calculation owns the 1px edge tolerance.
+            // to `distanceFromEnd <= 0` rather than its 10%-of-viewport
+            // default. The separate `isAtEnd` calculation owns the 1px edge
+            // tolerance.
             maintainScrollAtEndThreshold={0}
             // SIZE is always on: it keeps a detached reader pixel-stable when
             // content above the viewport changes HEIGHT - a nested chain-open in

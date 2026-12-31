@@ -1080,25 +1080,7 @@ function QueuedMessageFallbackReason(props: {
   );
 }
 
-/**
- * Float the provenance chip so it does not reserve an extra line and
- * shift the composer when switching from Background to Queue.
- *
- * A float rather than an inline span, and the mirror of the toolbar floating
- * into the same scroll box from the other side: the message is a block
- * (`ComposerContentPreview` renders paragraphs), so an in-flow inline chip
- * before it would still start the text on a second line. Floated, the text
- * wraps around it and a one-line message stays one line.
- *
- * `max-h-[3lh]` is untouched. A queued message is the user's own text and the
- * one thing in the dock they may need to READ before deciding to edit or
- * cancel it, so the answer to "one line or two" is neither: metadata gives up
- * its line, content keeps its three. A received agent message is the
- * exception. It has no Edit action, so it stays on one line until
- * clicked, and the chip is what that one line leads with.
- *
- * Returns the row's provenance badge, or `null` for none.
- */
+/** Returns the row's provenance badge, or `null` for none. */
 function queuedMessageProvenanceBadge(
   item: OpenChatQueuedItem,
   viewerUserId: string | null,
@@ -1128,6 +1110,23 @@ function queuedMessageProvenanceBadge(
   return null;
 }
 
+/**
+ * Float the provenance chip so it does not reserve an extra line and
+ * shift the composer when switching from Background to Queue.
+ *
+ * A float rather than an inline span, and the mirror of the toolbar floating
+ * into the same scroll box from the other side: the message is a block
+ * (`ComposerContentPreview` renders paragraphs), so an in-flow inline chip
+ * before it would still start the text on a second line. Floated, the text
+ * wraps around it and a one-line message stays one line.
+ *
+ * `max-h-[3lh]` is untouched. A queued message is the user's own text and the
+ * one thing in the dock they may need to READ before deciding to edit or
+ * cancel it, so the answer to "one line or two" is neither: metadata gives up
+ * its line, content keeps its three. A received agent message is the
+ * exception. It has no Edit action, so it stays on one line until
+ * clicked, and the chip is what that one line leads with.
+ */
 function QueuedMessageProvenanceChip(props: {
   readonly item: OpenChatQueuedItem;
 }): ReactNode {

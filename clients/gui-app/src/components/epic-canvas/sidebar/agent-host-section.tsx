@@ -601,8 +601,8 @@ function HostActivity(props: {
 }
 
 /**
- * List this task's titles. Estimate sessions in other tasks by subtracting
- * local counts from the host's busy count.
+ * List this task's titles. `HostActivity` estimates sessions in other tasks by
+ * subtracting local counts from the host's busy count.
  */
 function HostActivityLines(props: {
   readonly hostWide: string | null;

@@ -1944,8 +1944,9 @@ function ComposerSurface(props: {
     );
   }
   if (model.interview.pending !== null) {
-    // Disable both Answer and Skip when the chat is read-only. The host
-    // refuses answers in that state, so leave the question pending.
+    // Disable both Answer and Skip when the chat takes no message from this
+    // person. The host refuses answers in that state, so leave the question
+    // pending.
     const explained = !model.access.messageInput;
     const answerable = interviewAnswerable(model.access);
     return (

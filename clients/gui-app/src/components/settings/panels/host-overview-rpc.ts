@@ -467,9 +467,10 @@ export function useHostServiceRegister(
     signalFor: null,
     options: {
       mutationKey: hostMaintenanceMutationKeys.serviceRegister(),
-      // Arm before a response can be lost during restart. An answer that
-      // rules out restart or a change in scope usability releases the latch.
-      // The timer covers an unanswered call with no visible transition.
+      // Arm in onMutate, before a response can be lost during restart, because
+      // settle callbacks die on unmount. An answer that rules out restart or a
+      // change in scope usability releases the latch. The timer covers an
+      // unanswered call with no visible transition.
       onMutate: () => {
         const hostId = client?.getActiveHostId() ?? null;
         if (hostId !== null) {

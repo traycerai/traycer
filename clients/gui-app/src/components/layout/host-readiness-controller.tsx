@@ -822,7 +822,8 @@ export function SurfaceReadinessFallback(props: {
  * Three properties are deliberate and must not be "simplified" away:
  *
  *  - `SurfaceReadinessFallback` and the in-app cover share `fallbackContent`
- *    for local terminal states so both offer the same recovery actions.
+ *    for local terminal states so both offer the same recovery actions. A
+ *    generic spinner here would strand the person.
  *  - `/settings` still bypasses it. The splash's own "Configure shell" button
  *    navigates there, so gating settings on a ready host would make the
  *    escape hatch unreachable from the screen that offers it.

@@ -618,8 +618,8 @@ export function useInterviewCard(args: UseInterviewCardArgs) {
     return false;
   };
 
-  // Cmd/Ctrl+Enter proceeds. Leave plain Enter to textareas and editable
-  // content for newlines and to buttons for native activation.
+  // Cmd/Ctrl+Enter always proceeds. Plain Enter proceeds too, except in a
+  // textarea or editable content (newline) and on a button (native activation).
   const handleEnter = (event: KeyboardEvent): boolean => {
     const modKey = event.metaKey || event.ctrlKey;
     if (

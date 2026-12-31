@@ -374,8 +374,9 @@ export type ChatPreContentKind =
 
 /**
  * The host verdict takes precedence over a dead lease, which in turn outranks
- * the deadline. Refusals during restart are expected, so the refusal
- * threshold triggers early escalation only when the host is up.
+ * the deadline. Refusals are expected while the host is restarting, starting or
+ * unknown, so the refusal threshold triggers early escalation only when the
+ * host is up.
  */
 export function classifyChatPreContent(
   axes: ChatPreContentAxes,

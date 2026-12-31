@@ -49,9 +49,10 @@ interface StatusBarResourceSegmentProps extends ComponentPropsWithoutRef<"button
 }
 
 /**
- * Keep the resource trigger at its natural width while usage scrolls.
- * When bound to a host, ResourceMonitorPopover keeps the stream open
- * for visible metrics even while the popover is closed.
+ * Keep the resource trigger at its natural width while usage scrolls. When
+ * bound to a host, ResourceMonitorPopover keeps the stream open for visible
+ * metrics even while the popover is closed. This segment only triggers; it
+ * never subscribes to `resources.subscribe` itself.
  */
 export function StatusBarResourceSegment(props: StatusBarResourceSegmentProps) {
   const {

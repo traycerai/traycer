@@ -3,6 +3,9 @@ import { HOST_FOREGROUND_RESTART_REASON } from "@/lib/host/host-lifecycle-copy";
 
 /**
  * Shared Overview helpers isolate host differences for testing.
+ */
+
+/**
  * An RPC draft clears the override when empty after trimming. Keep
  * an explicit machine name because Reset may use TRAYCER_HOST_LABEL
  * ahead of the hostname.

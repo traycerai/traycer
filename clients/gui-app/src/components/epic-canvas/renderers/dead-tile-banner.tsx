@@ -18,12 +18,15 @@ import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 
 /**
- * Terminal banners replace the body. A raw PTY lost with an unreachable
- * host is gone, but a listed offline computer can reconnect. An agent and
- * its transcript survive closing the tab, so vary the message by owner.
- *
- * Chat banners leave cached history visible. File and diff previews wait
- * for their bound host, so the tab strip provides the close action.
+ * Terminal banners replace the body. Chat banners leave cached history
+ * visible. File and diff previews wait for their bound host, so the tab
+ * strip provides the close action.
+ */
+
+/**
+ * A raw PTY lost with an unreachable host is gone, but a listed offline
+ * computer can reconnect. An agent and its transcript survive closing the
+ * tab, so vary the message by owner.
  */
 export type DeadTileOwnerKind = "terminal" | "agent";
 
