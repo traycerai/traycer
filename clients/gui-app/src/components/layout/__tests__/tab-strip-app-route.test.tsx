@@ -12,7 +12,15 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { useEpicMigrationState } from "@/lib/epic-selectors";
@@ -24,6 +32,7 @@ import {
 } from "@/components/migration-lesson/use-migration-lesson-window";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { routeTree } from "@/routeTree.gen";
+import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
@@ -409,6 +418,12 @@ async function openMigration(
 }
 
 describe("app route tab-strip navigation", () => {
+  // The task screen's code loads on demand. Have it first, so each case waits
+  // for the screen it draws and not for that load.
+  beforeAll(async () => {
+    await preloadEpicSurface();
+  });
+
   beforeEach(() => {
     window.localStorage.clear();
     pinTestState.mutate.mockClear();
