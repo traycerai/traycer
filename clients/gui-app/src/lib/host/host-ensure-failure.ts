@@ -6,8 +6,10 @@ import type {
 /**
  * Main runs launch and retries, so renderer errors miss those failures.
  * Use main's last ensure failure and show its user-facing message verbatim.
- * A reachable host can still require reopening on Windows. Hide the message
- * during a controller mutation or renderer converge that may succeed.
+ * Main clears it on the next ok ensure or once the host is reachable. A Windows
+ * reopen requirement stays while the host is below the minimum version or the
+ * version a manual update asked for. Hide the message during a controller
+ * mutation or renderer converge that may succeed.
  */
 export function settledEnsureFailure(
   status: HostControllerStatus | undefined,

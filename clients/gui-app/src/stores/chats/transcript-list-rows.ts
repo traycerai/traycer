@@ -373,9 +373,9 @@ interface BackingTierSources {
  * the channel, not the tier: the active-or-pending shortcut is live-only BY
  * CONSTRUCTION (a model the renderer marks Pending, Streaming, or an active
  * assistant turn carrying a non-null `runState` is live whatever the record
- * plumbing says - and precisely because it says
- * nothing about records, it can never place a row in the stale tier, which
- * could suppress an active row without live backing).
+ * plumbing says. Because it says nothing about records, it must never place a
+ * row in the stale tier: that tier suppresses rows, so it could hide an active
+ * one).
  */
 interface BackingChannel {
   readonly servesTiers: readonly BackingTier[];

@@ -60,7 +60,8 @@ const SILENT_PROJECTION: RuntimeProjectionHandlers<never> = {
 /**
  * One construction site for the spawner's options.
  *
- * Add main-to-worker channels here so every fixture gets the same options.
+ * Every option the worker needs from the main thread is filled in here, so a
+ * new channel changes one fixture.
  */
 function spawnOptions<TProjection>(
   required: Pick<

@@ -314,6 +314,8 @@ export const useProviderLoginTerminalsStore =
 // bare-shell recreation this store exists to prevent. The next `record()` in
 // this window writes the in-memory set back out, so the peer's wipe does not
 // even win the disk for long.
+//
+// Covers other windows only, not a client that never saw the write.
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key !== PROVIDER_LOGIN_TERMINALS_PERSIST_KEY) return;

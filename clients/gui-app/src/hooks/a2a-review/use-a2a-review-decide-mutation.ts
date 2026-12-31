@@ -31,11 +31,11 @@ export interface A2aReviewDecideVariables {
 }
 
 /**
- * The queue checks useHostMethodSupport(hostId, "a2aReview.decide"). Up to
- * 100 messages share an environment and optional comment. Each gets its own
- * decision, so even a failed call can partly succeed. Invalidate the
- * original host's queue on settlement unless the response is a refusal,
- * which latches immediately for this opening.
+ * Optional capability: the caller checks useHostMethodSupport(hostId,
+ * "a2aReview.decide") first. Up to 100 messages share an environment and
+ * optional comment. Each gets its own decision, so even a failed call can
+ * partly succeed. Invalidate the original host's queue on settlement unless the
+ * response is a refusal, which latches immediately for this opening.
  * FIFO calls can wait in transport, so check the signal at dispatch.
  */
 export function useA2aReviewDecideMutation(

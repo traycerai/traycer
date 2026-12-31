@@ -98,8 +98,9 @@ export type LandingPlacement =
  * withheld.
  *
  * The subject is `epic.create`'s OWN negotiated line: `@1.1` is the minor from
- * which the create is local-first. Without cloud authorization, refuse
- * if no version is known for this method, including before the handshake.
+ * which the create is local-first. Without cloud authorization, refuse unless a
+ * version of at least `@1.1` is known for this method, so also before the
+ * handshake.
  *
  * Applied AFTER `resolveLandingPlacement` says `ready`, on the same host id
  * that placement named, so the version consulted is the target's own. A

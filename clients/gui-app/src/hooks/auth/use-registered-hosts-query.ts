@@ -87,8 +87,9 @@ export function useRegisteredHosts(): UseQueryResult<RegisteredHostList | null> 
 }
 
 /**
- * Mark a surface that displays host liveness. Read the data through
- * useHostScope or useRegisteredHosts so there is one cache entry.
+ * Mark a surface that displays host liveness. It adds no interval of its own.
+ * Read the data through useHostScope or useRegisteredHosts so there is one
+ * cache entry.
  */
 export function useRegisteredHostsPollLiveness(): void {
   const binding = useHostBinding();

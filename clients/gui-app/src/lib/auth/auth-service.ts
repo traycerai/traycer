@@ -1735,8 +1735,10 @@ export class AuthService
    * Re-validates the bearer through AuthnV3 because the bridge persists only
    * the narrow profile - `RequestContext` minting needs the full
    * `AuthenticatedUser` to keep identity shape consistent with host-minted
-   * contexts. Rejection cannot authorize a session. A network failure can
-   * show an account verified by main as unverified here during recovery.
+   * contexts. A `rejected` or `network-error` result must not sign a live
+   * session out. Two exceptions: the session holds a token main discarded, or,
+   * on a network error, main has verified another account, which then replaces
+   * it and is shown unverified.
    *
    * Generation fence: capture before any await; drop the projection if a local
    * mutation or reconcile moved the live identity while validation was in flight.
@@ -6277,7 +6279,9 @@ export class AuthService
         this.applyProvisionalPostRotateOutcome(revalidated, pending);
         return revalidated;
       }
-      // Authn rejected the newly rotated token.
+      // Authn rejected the newly rotated token. Without the demotion the store
+      // stays signed-in and `cloudBearer()` keeps handing out the refused
+      // token.
       this.setLastError(AUTH_ERROR_SESSION_EXPIRED);
       this.demoteLiveSessionOnTerminalVerdict(pair.token, "session-rejected");
       return { kind: "rejected" };
@@ -8542,6 +8546,9 @@ export class AuthService
   /**
    * Demote the LIVE session on a terminal server verdict, taking the identity
    * from the live profile rather than the credentials file.
+   *
+   * Every live path that reaches a terminal verdict calls this, so none stays
+   * signed-in on a refused credential.
    *
    * `bearerToDemoteOnto` is the credential the plane keeps running on. It is a
    * parameter rather than a re-read of `currentBearer` because the post-rotate

@@ -344,9 +344,9 @@ export interface BuildRuntimeHostMessengerParams<
   readonly credentialRenewal: CredentialRenewal<Registry> | null;
   readonly requestId: RequestIdProvider;
   /**
-   * Call HostClient.invalidateHostScopeUnannounced to retry queries
-   * stranded during dial. Announcing recovery here could reset the
-   * binding that reported it. This may be the host's only session.
+   * Call HostClient.invalidateHostScopeUnannounced to retry queries stranded
+   * during dial. It sends no change event, and this may be the host's only
+   * session.
    */
   readonly onRemoteAvailabilityRecovered: (hostId: string) => void;
   /**

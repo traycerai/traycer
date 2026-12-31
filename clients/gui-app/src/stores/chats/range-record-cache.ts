@@ -63,9 +63,9 @@ export interface PinnedRecords {
 
 /**
  * The exact copy of each record a request declared, by {@link heldRecordKey}.
- * Even over budget or after eviction, pin until answered or forgotten.
- * With no turn filter, declare up to RANGE_RECORD_FALLBACK_MAX records.
- * With a turn filter, use TRANSCRIPT_RANGE_HELD_RECORDS_MAX.
+ * Pinned until its read is answered or forgotten, even when evicted. At most
+ * RANGE_RECORD_FALLBACK_MAX records without a turn filter, else
+ * TRANSCRIPT_RANGE_HELD_RECORDS_MAX.
  */
 export interface RangeDeclaration extends PinnedRecords {
   readonly line: number;

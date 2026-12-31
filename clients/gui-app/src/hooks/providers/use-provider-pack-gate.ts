@@ -69,8 +69,9 @@ const NOT_BLOCKED: ProviderPackGate = {
  * subscriptions. An unfocused split partner renders its body but cannot send,
  * so a live subscription there buys nothing and costs a per-host stream.
  *
- * Tiles on the same host share a query key, so an unfocused tile can read
- * the cache kept warm by a focused tile.
+ * Tiles on the same host share a query key, so an unfocused tile can read the
+ * cache kept warm by a focused tile. A tile with no data fails open, and the
+ * host's `preparing` outcome is the backstop.
  */
 export function useProviderPackGateForClient(
   client: HostClient<HostRpcRegistry> | null,

@@ -1,7 +1,8 @@
 // A route can lead to an indeterminate device that never sends inventory.
-// To avoid starvation the bridge caps concurrent streams and rotates stuck
-// devices to the back under contention, keeping their tombstones. The drain
-// retries refused closes separately because a lone device never rotates.
+// The bridge caps concurrent streams to leave room for visible surfaces, and
+// rotates stuck devices so none starves. A rotated device keeps its tombstones.
+// The drain retries refused closes separately because a lone device never
+// rotates.
 
 /**
  * Allow a cold relay dial and host startup. Each device's first ready

@@ -2457,12 +2457,13 @@ export interface EpicTabTitle {
 }
 
 /**
- * Tile renderers must use this hook for fallback titles. The tab strip
- * can prefer a conversation, browser or terminal title. Here, withheld
- * titles keep `node.name`. Check ownership separately for display and
- * saving. Try the projection, cloud list for a missing chat, then arm
- * title. Fall back to the terminal session, managed command and saved
- * name so readers without live state still have a title.
+ * Render sites with live state read the title through this hook, not the raw
+ * `node.name`. The tab strip writes the resolved title back into `node.name`
+ * for readers without it, such as the drag overlay. The strip can prefer a
+ * conversation, browser or terminal title. Here, withheld titles keep
+ * `node.name`. Check ownership separately for display and saving. Try the
+ * projection, cloud list for a missing chat, then arm title. Fall back to the
+ * terminal session, managed command and saved name.
  *
  * Use the epic session client for cloud titles to share the sidebar's cache
  * and agree while the projection catches up.

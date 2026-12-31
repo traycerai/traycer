@@ -109,8 +109,8 @@ export function requestCloudEntityRead(
     ? selectCloudEntityReadTargets(state, entity, originHostId)
     : [];
   const entryIds = [...due, ...discovered];
-  // Even an empty claim replaces rows and can trigger another read from
-  // the session provider's subscription.
+  // Return without touching the store: even an empty claim replaces rows and
+  // can re-trigger this read.
   if (entryIds.length === 0) {
     scheduleNextAttempt({ originHostId, entity }, deps);
     return;

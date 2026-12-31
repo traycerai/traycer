@@ -28,10 +28,10 @@ import { hostQueryKeys, worktreeMutationKeys } from "@/lib/query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 
 /*
- * Worktree auto-cleanup methods are optional. Callers can check support
- * before mounting the controls or disable reads through the query hooks.
- * The host schedules and performs cleanup. A client fallback would create
- * a second scheduler.
+ * These methods are optional on a host: a caller must check support first, and
+ * mount the controls or enable the reads only when the host has them. The host
+ * schedules and performs cleanup. A client fallback would create a second
+ * scheduler.
  */
 
 /** One history page. Well under the wire ceiling of 100. */

@@ -4729,8 +4729,8 @@ function captureRestoringWithdrawnOrigin(
   );
 }
 
-// Hide the withdrawn opening immediately. Host removal on the windowed line
-// follows a reindex and resnapshot.
+// Callers hide this row once its prompt is back in the composer. The host's own
+// removal comes later, after a reindex and resnapshot on the windowed line.
 export function withdrawnMessageDeliveryId(
   delivery: ChatMessageDeliveryV169 | null,
 ): string | null {

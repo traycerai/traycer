@@ -54,7 +54,7 @@ export function showErrorNoticeToast(
     return;
   }
   // Preserve indentation and newlines when displaying or copying the only
-  // remaining draft.
+  // remaining draft, and the line break in a removed-account notice.
   const message: ReactNode =
     noticeCarriesOnlyCopy(notice) || keepsLineBreaks ? (
       <span className="whitespace-pre-wrap break-words">{text}</span>

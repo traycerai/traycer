@@ -723,13 +723,6 @@ export function createArtifactBodyLeaseBridge(options: {
       );
   }
 
-  /**
-   * First acquires share one request. `resolveAcquire` handles two cases:
-   * (a) Transfer all waiting holders to the entry without yielding. None
-   *     can release before its own acquire resolves.
-   * (b) Clear a failed request before rejecting all holders so the next
-   *     acquire starts fresh.
-   */
   function requestBody(artifactId: string, sourceDocGuid: string | null) {
     const request = () =>
       options.bridge.call(
@@ -743,6 +736,13 @@ export function createArtifactBodyLeaseBridge(options: {
       : barrier.then(request);
   }
 
+  /**
+   * First acquires share one request. Two cases:
+   * (a) Transfer all waiting holders to the entry without yielding. None
+   *     can release before its own acquire resolves.
+   * (b) Clear a failed request before rejecting all holders so the next
+   *     acquire starts fresh.
+   */
   async function resolveAcquire(artifactId: string): Promise<InFlightOutcome> {
     const answer = await requestBody(artifactId, null).catch(
       (error: unknown) => {
