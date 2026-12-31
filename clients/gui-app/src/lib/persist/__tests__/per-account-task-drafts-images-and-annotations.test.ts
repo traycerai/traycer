@@ -683,6 +683,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
         isReady: () => true,
         getJSON: () => typed(""),
         removeImageAttachmentById: vi.fn(),
+        changeAttachments: vi.fn(),
         rewriteImageAttachmentHashById,
       },
     };

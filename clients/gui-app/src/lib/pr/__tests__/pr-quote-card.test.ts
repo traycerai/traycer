@@ -49,13 +49,13 @@ describe("the card of each quote the pull request view builds", () => {
     {
       name: "the pull request",
       quote: buildPrOverviewQuote(CORE),
-      text: "Adds petals.\nAnd a sun.",
+      text: "Adds petals.\n\nAnd a sun.",
       origin: "open · field → main · Grow the field",
     },
     {
       name: "its description",
       quote: buildPrDescriptionQuote(CORE),
-      text: "Adds petals.\nAnd a sun.",
+      text: "Adds petals.\n\nAnd a sun.",
       origin: "description",
     },
     {

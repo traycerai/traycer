@@ -3873,9 +3873,13 @@ function ComputerLandingComposer(
     [mutationsDisabled],
   );
 
-  const replaceContent = useCallback((content: JsonContent) => {
-    editorRef.current?.setContent(content, null);
-  }, []);
+  const replaceContent = useCallback(
+    (content: JsonContent) => {
+      if (mutationsDisabled) return;
+      editorRef.current?.changeAttachments(content);
+    },
+    [mutationsDisabled],
+  );
 
   const notices = (
     <>

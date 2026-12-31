@@ -6,6 +6,7 @@ export function AttachmentGroupCard(props: {
   readonly picture: ReactNode;
   readonly title: string;
   readonly preview: string | null;
+  readonly warning: ReactNode;
   /** What a press does, at the card's end; `null` where the card alone says it. */
   readonly action: string | null;
   readonly opensDialog: boolean;
@@ -32,6 +33,7 @@ export function AttachmentGroupCard(props: {
             {props.preview}
           </span>
         )}
+        {props.warning}
       </span>
       {props.action === null ? null : (
         <span className="shrink-0 text-ui-xs font-medium text-foreground/75">

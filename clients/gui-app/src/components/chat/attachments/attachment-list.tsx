@@ -36,6 +36,8 @@ export function AttachmentList(props: {
   useLayoutEffect(() => {
     if (document.activeElement === document.body) listRef.current?.focus();
   }, [props.title, removed]);
+  // Its Escape closes it, before that of the surface behind.
+  useLayoutEffect(() => listRef.current?.focus({ preventScroll: true }), []);
   const closeOnEscape = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== "Escape") return;
     event.preventDefault();
@@ -53,6 +55,7 @@ export function AttachmentList(props: {
   return (
     <div
       ref={listRef}
+      data-attachment-list=""
       role="group"
       aria-label="Attachments"
       tabIndex={-1}

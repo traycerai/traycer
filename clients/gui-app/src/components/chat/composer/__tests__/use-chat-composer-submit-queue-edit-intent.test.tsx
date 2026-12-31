@@ -107,6 +107,7 @@ function mutableFakeEditor(initial: JsonContent): {
       insertMentionAttachment: () => false,
       beginPathInsertion: () => null,
       removeImageAttachmentById: () => undefined,
+      changeAttachments: () => undefined,
       rewriteImageAttachmentHashById: () => false,
       insertDictatedText: () => undefined,
       insertPlainText: () => undefined,

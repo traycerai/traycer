@@ -100,7 +100,6 @@ export function buildComposerExtensions(
     }),
     ComposerBlockquote,
     ComposerSourcedQuote,
-    AttachedPrQuoteExtension,
     ComposerRuleAsText,
     // Start each composer without other renderers' tokenizers.
     Markdown.configure({ marked: createIsolatedMarked() }),
@@ -120,9 +119,13 @@ export function buildComposerExtensions(
     }),
     createMentionExtension({ pickerStore: args.pickerStore }),
     ChatSlashCommandNode,
+    // A box with no commands takes no attachments, so no card shows a quote.
     ...(args.slashProviderId === null
       ? []
-      : [createSlashSuggestionExtension({ pickerStore: args.pickerStore })]),
+      : [
+          AttachedPrQuoteExtension,
+          createSlashSuggestionExtension({ pickerStore: args.pickerStore }),
+        ]),
     AttachmentGroupNode,
     ImageAttachmentNode,
     FileAttachmentNode,

@@ -282,7 +282,7 @@ describe("BrowserAnnotationCard", () => {
       null,
     );
 
-    expect(screen.getByText(/9 elements, 3 over budget/)).toBeTruthy();
+    expect(screen.getByText(/· 3 over budget$/)).toBeTruthy();
   });
 
   it("shows no staleness hint when the live tab is still on the annotated URL", () => {

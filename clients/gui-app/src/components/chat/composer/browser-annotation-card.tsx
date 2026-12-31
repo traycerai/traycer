@@ -1,15 +1,12 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { X } from "lucide-react";
-import {
-  ANNOTATION_STALENESS_COPY,
-  annotationStalenessHint,
-} from "@traycer/protocol/host/agent/gui/annotation-card-text";
 
 import { AttachmentPicture } from "@/components/chat/attachments/attachment-image-tile";
 import {
   useAnnotationPicture,
   type AnnotationPictureSource,
 } from "@/components/chat/attachments/use-annotation-picture";
+import { useCommentWarnings } from "@/components/chat/attachments/use-comment-warnings";
 import {
   OpenAttachedCommentButton,
   type AttachedCommentTask,
@@ -18,11 +15,7 @@ import { imageStateLabel } from "@/components/chat/image-state-label";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { attachedCommentText } from "@/lib/composer/attached-comments";
-import { useLiveBrowserSession } from "@/lib/browser-view/sessions/use-live-browser-session";
-import {
-  formatAnnotationCounts,
-  type BrowserAnnotationRecord,
-} from "@/lib/browser-view/annotation/browser-annotation-record";
+import { formatAnnotationCounts } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { cn } from "@/lib/utils";
 
 interface AnnotationCardProps extends AnnotationPictureSource {
@@ -42,9 +35,13 @@ interface AnnotationCardProps extends AnnotationPictureSource {
 export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
   const { record, layout, onRemove, opensIn } = props;
   const picture = useAnnotationPicture(props);
-  const staleness = useStalenessCopy(record);
+  const records = useMemo(() => [record], [record]);
+  const { stale, dropped } = useCommentWarnings(records);
   const { text, detail, place } = attachedCommentText(record);
-  const counts = markedCounts(record);
+  const counts = formatAnnotationCounts(record.counts);
+  const about = [stale ?? (layout === "card" ? place : null), dropped]
+    .filter((part) => part !== null)
+    .join(" · ");
   const words = text ?? "No comment";
   const thumbnail = <AttachmentPicture image={picture} alt="" />;
   const body = (
@@ -60,19 +57,19 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
         {words}
       </span>
       {detail === null ? null : (
-        <span className="min-w-0 truncate text-ui-xs text-foreground/75">
+        <span className="line-clamp-2 min-w-0 text-ui-xs text-foreground/75 wrap-anywhere">
           {detail}
         </span>
       )}
-      {staleness === null && layout === "row" ? null : (
+      {about.length === 0 ? null : (
         <span
           data-find-skip=""
           className={cn(
             "min-w-0 truncate text-ui-xs text-foreground/75",
-            staleness !== null && "text-warning-foreground",
+            stale !== null && "text-warning-foreground",
           )}
         >
-          {staleness ?? place}
+          {about}
         </span>
       )}
       {counts.length > 0 ? (
@@ -113,7 +110,7 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
     );
   return (
     <TooltipWrapper
-      label={[words, place, counts, staleness]
+      label={[words, detail, place, counts, dropped, stale]
         .filter((part) => part !== null && part.length > 0)
         .join(" · ")}
       side="top"
@@ -151,30 +148,3 @@ export function BrowserAnnotationCard(props: AnnotationCardProps): ReactNode {
 
 const PICTURE_FRAME =
   "flex h-10 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border/70 bg-foreground/5";
-
-/** What was marked, for the tooltip and a screen reader. */
-function markedCounts(record: BrowserAnnotationRecord): string {
-  const dropped = record.droppedElementCount;
-  return [
-    formatAnnotationCounts(record.counts),
-    dropped > 0 ? `${dropped} over budget` : "",
-  ]
-    .filter((part) => part.length > 0)
-    .join(", ");
-}
-
-/**
- * Resolved across every open coordinator, not the surrounding sessions
- * context: an annotation taken on one host is attached to a chat that may be
- * pinned to another (see `browserSessionAcrossCoordinators`).
- */
-function useStalenessCopy(record: BrowserAnnotationRecord): string | null {
-  const session = useLiveBrowserSession(
-    record.source.kind === "browser" ? record.source.sessionId : "",
-  );
-  const hint = annotationStalenessHint(
-    record,
-    session === null ? null : [session],
-  );
-  return hint === null ? null : ANNOTATION_STALENESS_COPY[hint];
-}

@@ -2626,12 +2626,19 @@ function InlineUserMessageEditor(props: {
     editing.onCancel();
   }, [editing]);
 
-  const removeImageAttachment = useCallback((id: string) => {
-    editorRef.current?.removeImageAttachmentById(id);
-  }, []);
-  const replaceContent = useCallback((content: JsonContent) => {
-    editorRef.current?.setContent(content, null);
-  }, []);
+  const { pending } = editing;
+  const removeImageAttachment = useCallback(
+    (id: string) => {
+      if (!pending) editorRef.current?.removeImageAttachmentById(id);
+    },
+    [pending],
+  );
+  const replaceContent = useCallback(
+    (content: JsonContent) => {
+      if (!pending) editorRef.current?.changeAttachments(content);
+    },
+    [pending],
+  );
 
   const openImagePicker = useCallback(() => {
     const input = imageInputRef.current;

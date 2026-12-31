@@ -23,6 +23,8 @@ export function PrQuoteCard(props: {
   const place = [layout === "card" ? quote.slug : null, quote.origin]
     .filter((part) => part !== null)
     .join(" · ");
+  const { ref: placeRef, isTruncated: isPlaceTruncated } =
+    useIsTextTruncated<HTMLSpanElement>(place);
   return (
     <div
       data-testid="pr-quote-card"
@@ -34,22 +36,37 @@ export function PrQuoteCard(props: {
       )}
     >
       <PrQuotePicture />
-      <div className="flex min-h-10 min-w-0 flex-1 flex-col items-start justify-center">
+      <div
+        className={cn(
+          "flex min-h-10 min-w-0 flex-1 flex-col items-start justify-center",
+          // The message box keeps its controls in view, and its list scrolls.
+          whole &&
+            onRemove !== null &&
+            layout === "card" &&
+            "block max-h-[min(40vh,20rem)] overflow-y-auto overscroll-y-contain",
+        )}
+      >
         <span
           ref={ref}
           className={cn(
-            "min-w-0 max-w-full text-ui-sm font-medium whitespace-pre-line text-foreground wrap-anywhere",
+            "block min-w-0 max-w-full text-ui-sm font-medium whitespace-pre-wrap text-foreground wrap-anywhere",
             !whole && "line-clamp-3",
           )}
         >
           {quote.text}
         </span>
         {place.length === 0 ? null : (
-          <span className="line-clamp-3 min-w-0 max-w-full text-ui-xs text-foreground/75 wrap-anywhere">
+          <span
+            ref={placeRef}
+            className={cn(
+              "block min-w-0 max-w-full text-ui-xs text-foreground/75 wrap-anywhere",
+              !whole && "line-clamp-3",
+            )}
+          >
             {place}
           </span>
         )}
-        {whole || isTruncated ? (
+        {whole || isTruncated || isPlaceTruncated ? (
           <Button
             type="button"
             variant="muted"
@@ -98,6 +115,7 @@ export function PrQuoteGroupCard(props: {
       picture={<PrQuotePicture />}
       title={`${String(props.quotes.length)} quotes from ${from}`}
       preview={props.quotes[0].text}
+      warning={null}
       action={props.action}
       opensDialog={false}
       onOpen={props.onOpen}

@@ -85,6 +85,8 @@ export interface AttachmentStripProps {
 interface Removal extends AttachmentRemoval {
   readonly restoreRecords: () => void;
   readonly releaseBytes: () => void;
+  /** Whether the box has held what this removal left, so Undo was offered. */
+  readonly offered: boolean;
 }
 
 const NO_RECORDS: ReadonlyArray<BrowserAnnotationRecord> = [];
@@ -101,6 +103,31 @@ const NOTHING_CHOSEN: Chosen = {
   taken: NO_RECORDS,
   removedQuotes: new Set(),
 };
+
+/** The last removal, until the box changes and it can no longer be undone. */
+function useRemoval(
+  content: JsonContent,
+  records: ReadonlyArray<BrowserAnnotationRecord>,
+): {
+  readonly removal: Removal | null;
+  readonly undoable: boolean;
+  readonly setRemoval: (removal: Removal | null) => void;
+} {
+  const [removal, setRemoval] = useState<Removal | null>(null);
+  const releaseBytes = removal?.releaseBytes;
+  useEffect(() => releaseBytes, [releaseBytes]);
+  const undoable =
+    removal !== null &&
+    attachmentRemovalStands(
+      removal,
+      content,
+      records.map((record) => record.annotationId),
+    );
+  if (removal !== null && removal.offered !== undoable) {
+    setRemoval(undoable ? { ...removal, offered: true } : null);
+  }
+  return { removal, undoable, setRemoval };
+}
 
 /**
  * What is attached to the message being written, above its text: images,
@@ -121,19 +148,9 @@ export function AttachmentStrip(props: AttachmentStripProps) {
     shownKey: null,
   });
   const [listOpen, setListOpen] = useState(false);
-  const [removal, setRemoval] = useState<Removal | null>(null);
+  const { removal, undoable, setRemoval } = useRemoval(content, records);
   const shelfRef = useRef<HTMLDivElement>(null);
   const tiles = useImageTilesInRow(atoms.length);
-  // The bytes go once this removal can no longer be undone.
-  useEffect(() => removal?.releaseBytes, [removal]);
-
-  const undoable =
-    removal !== null &&
-    attachmentRemovalStands(
-      removal,
-      content,
-      records.map((record) => record.annotationId),
-    );
   const attached = atoms.length + records.length + quotes.length;
   if (attached === 0 && !(listOpen && undoable)) {
     // A sent or cleared box closes its list: the next attachment starts anew.
@@ -172,6 +189,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
       removedQuotes,
       restoreRecords,
       releaseBytes,
+      offered: false,
     });
   }
 
@@ -214,7 +232,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
       <div
         ref={shelfRef}
         data-composer-attachment-strip=""
-        className="min-w-0 flex-1"
+        className="min-w-0 flex-1 basis-full"
       >
         {listOpen ? (
           <AttachmentList

@@ -22,6 +22,43 @@ describe("attached pull request quotes", () => {
     );
   });
 
+  it.each([
+    ["typed", paragraph("/review this")],
+    [
+      "picked",
+      {
+        type: "paragraph",
+        content: [{ type: "slashCommand", attrs: { commandName: "review" } }],
+      },
+    ],
+  ])("go after a %s command, which runs only at the start", (_, command) => {
+    expect(attachPrQuote(doc(command), FIRST)).toEqual(
+      doc(command, FIRST, { type: "paragraph" }),
+    );
+  });
+
+  it("stay in the text when a card could not draw all they hold", () => {
+    const withChip: JsonContent = {
+      type: "blockquote",
+      content: [
+        paragraph("PR acme/garden#1"),
+        { type: "paragraph", content: [{ type: "mention", attrs: {} }] },
+      ],
+    };
+    const code: JsonContent = {
+      type: "blockquote",
+      content: [
+        {
+          type: "codeBlock",
+          content: [{ type: "text", text: "PR acme/garden#1" }],
+        },
+      ],
+    };
+    for (const held of [withChip, code]) {
+      expect(splitAttachedPrQuotes(doc(held, TYPED)).quotes).toEqual([]);
+    }
+  });
+
   it("leave a quote between the person's own lines where it is", () => {
     const { quotes, text } = splitAttachedPrQuotes(
       doc(FIRST, CHAT, TYPED, SECOND),

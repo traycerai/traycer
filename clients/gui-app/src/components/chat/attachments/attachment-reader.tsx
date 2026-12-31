@@ -5,6 +5,7 @@ import {
   useAnnotationPicture,
   type AnnotationPictureSource,
 } from "@/components/chat/attachments/use-annotation-picture";
+import { CommentWarningLine } from "@/components/chat/attachments/comment-warning-line";
 import {
   ExpandedImageBody,
   ExpandedImageDialogContent,
@@ -48,6 +49,7 @@ interface ReaderItem extends ReaderImage {
     readonly detail: string | null;
     readonly place: string;
     readonly placeKey: string;
+    readonly warning: ReactNode;
   } | null;
 }
 
@@ -64,7 +66,13 @@ function commentItems(comments: ReaderComments): ReadonlyArray<ReaderItem> {
         title: words,
         thumbnail: <AnnotationThumbnail {...source} />,
         picture: <ExpandedAnnotation {...source} />,
-        comment: { words, detail, place: place.name, placeKey: place.key },
+        comment: {
+          words,
+          detail,
+          place: place.name,
+          placeKey: place.key,
+          warning: <CommentWarningLine records={[record]} />,
+        },
       };
     }),
   );
@@ -127,7 +135,11 @@ function ReaderAside(props: {
   return (
     <>
       {shown === null ? null : (
-        <div className="max-h-[25vh] overflow-y-auto md:hidden">
+        <div
+          // Each comment is read from its start.
+          key={items[index].key}
+          className="max-h-[25vh] overflow-y-auto md:hidden"
+        >
           <p className="text-ui font-medium wrap-anywhere">{shown.words}</p>
           {shown.detail === null ? null : (
             <p className="text-ui-sm text-muted-foreground wrap-anywhere">
@@ -135,6 +147,7 @@ function ReaderAside(props: {
             </p>
           )}
           <p className="text-ui-xs text-muted-foreground">{shown.place}</p>
+          {shown.warning}
         </div>
       )}
       <nav
@@ -188,10 +201,16 @@ function ReaderAside(props: {
                   {comment.words}
                 </span>
                 {comment.detail === null ? null : (
-                  <span className="truncate text-ui-xs text-muted-foreground">
+                  <span
+                    className={cn(
+                      "text-ui-xs text-muted-foreground",
+                      position === index ? "wrap-anywhere" : "truncate",
+                    )}
+                  >
                     {comment.detail}
                   </span>
                 )}
+                {comment.warning}
               </span>
             </button>
           </div>

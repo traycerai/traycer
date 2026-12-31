@@ -937,14 +937,17 @@ describe("the words around a message, counted and drawn", () => {
       structuredContent: {
         type: "doc",
         content: [
-          ...["Lower the sun", "Name the petal"].map((said) => ({
+          ...["Lower the\nsun", "Name the petal"].map((said) => ({
             type: "blockquote",
-            content: ["PR acme/garden#482", "comment noor", "", said].map(
-              (text) => ({
-                type: "paragraph",
-                content: text.length === 0 ? [] : [{ type: "text", text }],
-              }),
-            ),
+            content: [
+              "PR acme/garden#482",
+              "comment noor",
+              "",
+              ...said.split("\n"),
+            ].map((text) => ({
+              type: "paragraph",
+              content: text.length === 0 ? [] : [{ type: "text", text }],
+            })),
           })),
           { type: "paragraph", content: [{ type: "text", text: "Do these" }] },
         ],
@@ -954,10 +957,14 @@ describe("the words around a message, counted and drawn", () => {
 
     act(() => forceOpen(matchedUnits(message, "petal")[0].owningChain));
 
+    const unitId = chatFindPrQuotesUnitId(message.id);
+    const counted = countedUnits(message).get(unitId) ?? "";
+    // The card keeps the quote's lines, so no match spans two.
+    expect(findTextMatches(counted, "the sun", false)).toHaveLength(0);
     expectUnit(
       message,
-      chatFindPrQuotesUnitId(message.id),
-      "Lower the sun\nacme/garden#482 · comment noor\nName the petal\nacme/garden#482 · comment noor",
+      unitId,
+      "Lower the\nsun\nacme/garden#482 · comment noor\nName the petal\nacme/garden#482 · comment noor",
     );
     expectUnit(message, chatFindMessageContentUnitId(message.id), "Do these");
   });

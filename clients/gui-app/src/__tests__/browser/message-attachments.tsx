@@ -4,6 +4,7 @@ import type {
   BrowserAnnotationRecord,
   Message,
 } from "@traycer/protocol/persistence/epic/schemas";
+import { ReplyQuoteEditCard } from "@/components/courier/courier-reply-edit";
 import { ChatComposerAttachmentsStrip } from "@/components/chat/composer/chat-composer-attachments-strip";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
 import {
@@ -237,20 +238,33 @@ function Box(): ReactNode {
           overlay={null}
           utilityRail={null}
           attachmentsStrip={
-            <ChatComposerAttachmentsStrip
-              content={current}
-              draftAddress={ADDRESS}
-              hostId={null}
-              editingQueueItemId={null}
-              onCancelQueueEdit={null}
-              queueEditNote={null}
-              onRemoveImage={(id) =>
-                editorRef.current?.removeImageAttachmentById(id)
-              }
-              onReplaceContent={(before) =>
-                editorRef.current?.setContent(before, null)
-              }
-            />
+            <>
+              {PARAMS.has("reply") ? (
+                <ReplyQuoteEditCard
+                  quote={{
+                    author: "Garden bot",
+                    lines: ["The hero is ready."],
+                    quoted: null,
+                    rest: { type: "doc" },
+                  }}
+                  chatId={null}
+                />
+              ) : null}
+              <ChatComposerAttachmentsStrip
+                content={current}
+                draftAddress={ADDRESS}
+                hostId={null}
+                editingQueueItemId={null}
+                onCancelQueueEdit={null}
+                queueEditNote={null}
+                onRemoveImage={(id) =>
+                  editorRef.current?.removeImageAttachmentById(id)
+                }
+                onReplaceContent={(before) =>
+                  editorRef.current?.changeAttachments(before)
+                }
+              />
+            </>
           }
           editor={
             <ComposerPromptEditor

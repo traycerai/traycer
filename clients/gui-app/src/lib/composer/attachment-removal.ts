@@ -74,8 +74,15 @@ function sameIds(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
 /** Text runs join where an image stood between them, so text is read run on. */
 function contentBesideImages(node: JsonContent): string {
   if (node.type === "imageAttachment") return "";
-  if (node.type === "text") return node.text ?? "";
-  const children = (node.content ?? []).map(contentBesideImages).join("");
+  let marks = "[]";
+  const children = (node.content ?? [])
+    .map((child) => {
+      if (child.type !== "text") return contentBesideImages(child);
+      const before = marks;
+      marks = JSON.stringify(child.marks ?? []);
+      return `${marks === before ? "" : marks}${JSON.stringify(child.text ?? "").slice(1, -1)}`;
+    })
+    .join("");
   if (node.type === "attachmentGroup") return children;
   return `<${JSON.stringify([node.type, node.attrs ?? {}])}>${children}</>`;
 }

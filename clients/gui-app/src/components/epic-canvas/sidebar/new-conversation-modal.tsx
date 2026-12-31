@@ -880,7 +880,9 @@ function NewConversationModalAttachmentStrip(props: {
             setNewConversationAnnotations(
               props.epicId,
               viewer,
-              annotations.filter((record) => !ids.has(record.annotationId)),
+              readNewConversationAnnotations(props.epicId).filter(
+                (record) => !ids.has(record.annotationId),
+              ),
             );
             return () =>
               setNewConversationAnnotations(props.epicId, viewer, annotations);
@@ -1265,7 +1267,11 @@ function NewConversationModalDialog(props: {
         }}
         showCloseButton={false}
         onEscapeKeyDown={(event) => {
-          if (dismissPickerRef.current?.() === true) {
+          // The open attachment list closes itself on Escape.
+          const inList =
+            event.target instanceof Element &&
+            event.target.closest("[data-attachment-list]") !== null;
+          if (inList || dismissPickerRef.current?.() === true) {
             event.preventDefault();
           }
         }}
@@ -3319,7 +3325,7 @@ function ComputerNewConversationModalBody(
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
   const replaceContent = useCallback((content: JsonContent) => {
-    editorRef.current?.setContent(content, null);
+    editorRef.current?.changeAttachments(content);
   }, []);
   return (
     <ComposerStagedSurfaceKeyProvider

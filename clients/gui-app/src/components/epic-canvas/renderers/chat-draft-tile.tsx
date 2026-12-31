@@ -2972,7 +2972,7 @@ function DraftEditor(props: {
             content={local.content}
             remove={(id) => editorRef.current?.removeImageAttachmentById(id)}
             replaceContent={(content) =>
-              editorRef.current?.setContent(content, null)
+              editorRef.current?.changeAttachments(content)
             }
             saveFailed={saveFailed}
           />

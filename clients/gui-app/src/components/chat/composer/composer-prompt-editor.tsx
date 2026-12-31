@@ -30,7 +30,11 @@ import { skipTrailingNodeMeta } from "@tiptap/extensions/trailing-node";
 import { EditorContent, useEditor, type UseEditorOptions } from "@tiptap/react";
 import { closeHistory } from "@tiptap/pm/history";
 import { EditorState, Selection, type Transaction } from "@tiptap/pm/state";
-import { Fragment, Slice } from "@tiptap/pm/model";
+import {
+  Fragment,
+  Slice,
+  type Node as ProseMirrorNode,
+} from "@tiptap/pm/model";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
@@ -126,6 +130,29 @@ const useComposerEditor: (
   options: UseEditorOptions,
   deps: DependencyList,
 ) => Editor | null = useEditor;
+
+function replaceChangedBlocks(tr: Transaction, next: ProseMirrorNode): void {
+  const { doc } = tr;
+  const shorter = Math.min(doc.childCount, next.childCount);
+  let start = 0;
+  while (start < shorter && doc.child(start).eq(next.child(start))) start += 1;
+  let kept = 0;
+  while (
+    kept < shorter - start &&
+    doc
+      .child(doc.childCount - 1 - kept)
+      .eq(next.child(next.childCount - 1 - kept))
+  ) {
+    kept += 1;
+  }
+  const sizeOf = (node: ProseMirrorNode, from: number, to: number): number =>
+    node.children
+      .slice(from, to)
+      .reduce((size, child) => size + child.nodeSize, 0);
+  const from = sizeOf(doc, 0, start);
+  const to = from + sizeOf(doc, start, doc.childCount - kept);
+  tr.replaceWith(from, to, next.children.slice(start, next.childCount - kept));
+}
 
 function isEditorDomEligible(editor: Editor): boolean {
   return (
@@ -317,6 +344,12 @@ export interface ComposerPromptEditorHandle {
    */
   readonly beginPathInsertion: () => PathInsertionCommit | null;
   readonly removeImageAttachmentById: (id: string) => void;
+  /**
+   * Puts in the document as taking attachments off, or an undo of that, leaves
+   * it. Only the blocks that differ change, so the caret and whatever is still
+   * on its way into the draft stay.
+   */
+  readonly changeAttachments: (content: JsonContent) => void;
   /**
    * Insert one pending file node at the caret. `false` when the editor is gone,
    * so the caller uploads nothing. The node's later life (stored, or removed on
@@ -1300,6 +1333,19 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     [editor],
   );
 
+  const changeAttachments = useCallback(
+    (content: JsonContent) => {
+      if (editor === null || editor.isDestroyed) return;
+      applyComposerAttachmentResult(editor, () =>
+        editor.commands.command(({ tr }) => {
+          replaceChangedBlocks(tr, editor.schema.nodeFromJSON(content));
+          return true;
+        }),
+      );
+    },
+    [editor],
+  );
+
   const insertFileAttachment = useCallback(
     (attrs: ComposerFileAttachmentAttrs): boolean => {
       if (editor === null || editor.isDestroyed) return false;
@@ -1439,6 +1485,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       insertMentionAttachment,
       beginPathInsertion,
       removeImageAttachmentById,
+      changeAttachments,
       insertFileAttachment,
       settleFileAttachment,
       rewriteImageAttachmentHashById,
@@ -1448,6 +1495,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     }),
     [
       beginPathInsertion,
+      changeAttachments,
       clear,
       dismissActiveSuggestion,
       draftGeneration,

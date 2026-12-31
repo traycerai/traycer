@@ -1590,7 +1590,7 @@ function ChatComposerImpl(
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
   const replaceContent = useCallback((content: JsonContent) => {
-    editorRef.current?.setContent(content, null);
+    editorRef.current?.changeAttachments(content);
   }, []);
 
   // Excludes the model-resolution gate: ComposerToolbarRight ANDs the

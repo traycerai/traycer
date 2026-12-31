@@ -6,6 +6,7 @@ import {
   useAnnotationPicture,
   type AnnotationPictureSource,
 } from "@/components/chat/attachments/use-annotation-picture";
+import { CommentWarningLine } from "@/components/chat/attachments/comment-warning-line";
 import { attachedCommentsSummary } from "@/lib/composer/attached-comments";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { cn } from "@/lib/utils";
@@ -27,6 +28,7 @@ export function CommentGroupCard(
       kind="comment"
       title={title}
       preview={preview}
+      warning={<CommentWarningLine records={props.records} />}
       action={props.action}
       opensDialog={props.action === null}
       onOpen={props.onOpen}

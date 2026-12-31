@@ -218,6 +218,16 @@ test("deleting past the start of the text keeps an attached quote", async ({
   }
   await expect(quotes(page)).toHaveCount(1);
   await expect(editor.locator("p.is-empty")).toBeVisible();
+  for (const chord of ["Control", "Shift", "Alt"]) {
+    await page.keyboard.type("cd");
+    await page.keyboard.press("Home");
+    await page.keyboard.press(`${chord}+Backspace`);
+    await expect(editor.locator("p:visible")).toHaveText(["cd"]);
+    await page.keyboard.type("b");
+    await expect(editor.locator("p:visible")).toHaveText(["bcd"]);
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+  }
   expect(
     await editor
       .locator("p.is-empty")
@@ -230,6 +240,34 @@ test("deleting past the start of the text keeps an attached quote", async ({
   await quotes(page).getByRole("button", { name: "Remove quote" }).click();
   await expect(quotes(page)).toHaveCount(0);
   await expect(editor.locator("p:visible")).toHaveText(["ok"]);
+});
+
+test("selecting and replacing all the text keeps an attached quote", async ({
+  page,
+}) => {
+  await openBox(page, "prquotes=1&text=ab");
+  const editor = page.locator("[data-composer-editor]");
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("new");
+  await expect(quotes(page)).toHaveCount(1);
+  await expect(editor.locator("p:visible")).toHaveText(["new"]);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("again");
+  await expect(quotes(page)).toHaveCount(1);
+  await expect(editor.locator("p:visible")).toHaveText(["again"]);
+});
+
+test("a reply's quote takes a row of its own above the attachments", async ({
+  page,
+}) => {
+  await openBox(page, "reply=1&images=2&comments=2&prquotes=1");
+  const reply = await boxOf(page.getByTestId("reply-quote-edit-card"));
+  const card = await boxOf(group(page));
+  expect(card.y).toBeGreaterThanOrEqual(reply.y + reply.height);
+  expect(card.width).toBeGreaterThan(200);
+  await expectNoSidewaysOverflow(page);
 });
 
 test("every kind of attachment is removed at once and brought back", async ({

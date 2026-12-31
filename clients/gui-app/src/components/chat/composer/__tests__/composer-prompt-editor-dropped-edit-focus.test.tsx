@@ -103,6 +103,35 @@ function focusIsInEditor(): boolean {
 }
 
 describe("an edit dropped into a box that was not focused", () => {
+  it("commits pending paths after an attachment was taken off meanwhile", async () => {
+    const handle = await unfocusedEditor();
+    const quote: JsonContent = {
+      type: "blockquote",
+      content: [paragraph("PR acme/garden#1"), paragraph("Fix this")],
+    };
+    act(() =>
+      handle.setContent(
+        { type: "doc", content: [quote, paragraph("typed")] },
+        null,
+      ),
+    );
+    const commit = handle.beginPathInsertion();
+    if (commit === null) throw new Error("Expected a path insertion commit");
+
+    act(() =>
+      handle.changeAttachments({ type: "doc", content: [paragraph("typed")] }),
+    );
+    let committed: boolean | null = null;
+    act(() => {
+      committed = commit([{ text: "src/path.ts", droppedPath: null }]);
+    });
+
+    expect(committed).toBe(true);
+    const words = JSON.stringify(handle.getJSON());
+    expect(words).toContain("src/path.ts");
+    expect(words).not.toContain("Fix this");
+  });
+
   it("does not commit pending paths into a replacement draft", async () => {
     const handle = await unfocusedEditor();
     const commit = handle.beginPathInsertion();
@@ -174,3 +203,7 @@ describe("an edit dropped into a box that was not focused", () => {
     expect(focusedDuringCall).toBe(true);
   });
 });
+
+function paragraph(text: string): JsonContent {
+  return { type: "paragraph", content: [{ type: "text", text }] };
+}

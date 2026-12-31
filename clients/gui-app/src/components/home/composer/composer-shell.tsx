@@ -358,6 +358,12 @@ function shouldCollapseOnShellEscapeCapture(
   ) {
     return false;
   }
+  if (
+    event.target instanceof Element &&
+    event.target.closest("[data-attachment-list]") !== null
+  ) {
+    return false;
+  }
   return !pickerStore.getState().open && !hasOpenFloatingLayer();
 }
 
@@ -559,7 +565,7 @@ function ComposerEditorFrame(props: {
       <div
         data-composer-attachment-rail=""
         className={cn(
-          "peer flex min-w-0 items-start gap-2 pb-2 empty:hidden",
+          "peer flex min-w-0 flex-wrap items-start gap-2 pb-2 empty:hidden",
           focusRow && "pt-2",
         )}
       >

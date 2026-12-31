@@ -45,15 +45,6 @@ export type ExpandedImageState =
     };
 
 /**
- * Which image of a set the viewer shows. `open` is kept apart from `index` so
- * the last image stays on screen while the dialog animates closed.
- */
-export interface ImageSetViewerState {
-  readonly open: boolean;
-  readonly index: number;
-}
-
-/**
  * Where the shown image sits among the images attached together: one sent
  * message's gallery, or one draft's strip. The viewer never leaves that set.
  */

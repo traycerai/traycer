@@ -1162,6 +1162,14 @@ function personMessageSearchUnits(
   );
   return compactUnits([
     sender,
+    replyQuote === null
+      ? null
+      : chatFindUnit({
+          unitId: chatFindReplyQuoteUnitId(message.id),
+          // On two lines, as the strip draws them: no match spans both.
+          text: [replyQuote.author, replyQuote.line].join("\n"),
+          owningChain: [],
+        }),
     chatFindUnit({
       unitId: chatFindAnnotationsUnitId(message.id),
       text: (message.browserAnnotations ?? []).map(annotationText).join("\n"),
@@ -1184,14 +1192,6 @@ function personMessageSearchUnits(
         ),
       ],
     }),
-    replyQuote === null
-      ? null
-      : chatFindUnit({
-          unitId: chatFindReplyQuoteUnitId(message.id),
-          // On two lines, as the strip draws them: no match spans both.
-          text: [replyQuote.author, replyQuote.line].join("\n"),
-          owningChain: [],
-        }),
     chatFindUnit({
       unitId: chatFindMessageContentUnitId(message.id),
       text: personMessageText(message, text, rendering),
@@ -1245,9 +1245,11 @@ function annotationText(record: BrowserAnnotationRecord): string {
 
 /** A quote's card, line by line as it draws them. */
 function prQuoteText({ slug, text, origin }: AttachedPrQuote): string {
-  return [text, [slug, origin].filter((part) => part !== null).join(" · ")]
-    .map(searchableLine)
-    .join("\n");
+  return normalizeSearchableText(
+    [text, [slug, origin].filter((part) => part !== null).join(" · ")].join(
+      "\n",
+    ),
+  );
 }
 
 function personMessageText(
