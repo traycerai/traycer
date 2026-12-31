@@ -1,11 +1,11 @@
 import { useMemo, useSyncExternalStore } from "react";
+import { isHostVersionBelow } from "@traycer/protocol/host/minimum-host-version";
 import { isStrictlyNewerHostVersion } from "@traycer/protocol/host/version-order";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   readHostDirectoryEntry,
   subscribeAnyHostRowChanged,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { getClientAppVersion } from "@/lib/app-version";
 import {
   cloudChatListQueryKey,
   cloudChatViewerIdSnapshot,
@@ -100,18 +100,25 @@ function computerNameAtSentenceStart(hostId: string): string {
 }
 
 /**
+ * The first host release that lists a team's chat as every member's, and the
+ * staging build that first did. Before them a host listed it as its starter's.
+ */
+const TEAM_CHATS_LISTED_VERSION = "2.0.1";
+const TEAM_CHATS_LISTED_STAGING_BUILD = "2.0.1-staging.713";
+
+/**
  * Why the task's list lacks the team's chat `chatId` or its bot for good, or
- * `null` when it may only be late: the computer that serves the task calls a
- * team's chat its starter's alone, as a Traycer from before a team's bot was
- * every member's does. A current one can say so too, until it has read the
- * person's teams, so its version has to be behind this app's as well.
+ * `null` when it may only be late: the computer that serves the task says the
+ * chat is not the person's and runs a Traycer from before a team's bot was
+ * every member's. A newer one can say so too, such as before it has read the
+ * person's teams, and an update would not change that.
  */
 export function olderComputerHidesTeamChat(
   taskId: string,
   chatId: string,
 ): string | null {
   const hostId = getEpicSessionHostId(taskId);
-  if (hostId === null || !behindThisApp(hostId)) return null;
+  if (hostId === null || !predatesSharedTeamChats(hostId)) return null;
   const rows =
     queryClient.getQueryData<CachedCloudChatList>(
       cloudChatListQueryKey({
@@ -132,11 +139,18 @@ export function olderComputerHidesTeamChat(
   return `${computerNameAtSentenceStart(hostId)} runs an older Traycer. Update it in Settings → Hosts to start a thread on this bot.`;
 }
 
-/** By release order, so a build of this app's own release line can be behind. */
-function behindThisApp(hostId: string): boolean {
-  const host = hostAppVersionFromDirectoryEntry(readHostDirectoryEntry(hostId));
-  const app = getClientAppVersion();
-  return host !== null && app !== null && isStrictlyNewerHostVersion(app, host);
+function predatesSharedTeamChats(hostId: string): boolean {
+  const version = hostAppVersionFromDirectoryEntry(
+    readHostDirectoryEntry(hostId),
+  );
+  if (version === null) return false;
+  // A release candidate sorts below the staging builds of its own line, so
+  // only a staging build is placed among them.
+  return (
+    isHostVersionBelow(version, TEAM_CHATS_LISTED_VERSION) ||
+    (version.startsWith(`${TEAM_CHATS_LISTED_VERSION}-staging.`) &&
+      isStrictlyNewerHostVersion(TEAM_CHATS_LISTED_STAGING_BUILD, version))
+  );
 }
 
 /**

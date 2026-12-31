@@ -1,7 +1,8 @@
 import "./start-thread-stubs";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
 import {
   BOT_ID,
   OWNER_ID,
@@ -21,18 +22,6 @@ const NOT_LISTED =
 const PRO_IS_OLDER =
   "Pro runs an older Traycer. Update it in Settings → Hosts to start a thread on this bot.";
 
-/** This app's own version; a case sets it. */
-const world = vi.hoisted(() => ({ appVersion: null as string | null }));
-
-vi.mock("@/lib/app-version", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/app-version")>()),
-  getClientAppVersion: (): string | null => world.appVersion,
-}));
-
-beforeEach(() => {
-  world.appVersion = "2.0.1-staging.715.g355d280";
-});
-
 installStartThreadLifecycle();
 
 function cloudRow(
@@ -40,20 +29,13 @@ function cloudRow(
   overrides: Partial<CloudChatSummaryV14>,
 ): CloudChatSummaryV14 {
   return {
-    identity: { taskId: TASK_ID, chatId, ownerUserId: "env_team" },
-    ownerHostId: "team-sandbox",
-    title: "",
-    createdAt: 1,
-    visibility: "private",
-    isTitleEditedByUser: false,
-    parentChatId: null,
-    isArchived: false,
-    runSettingsSummary: null,
-    metadataUpdatedAt: 1,
-    headSha256: null,
-    publishedAt: null,
-    throughRecordSeq: null,
-    isOwnedByViewer: false,
+    ...cloudRowOwnedBy({
+      taskId: TASK_ID,
+      chatId,
+      ownerUserId: "env_team",
+      isOwnedByViewer: false,
+      ownerHostId: "team-sandbox",
+    }),
     chatKind: "bot",
     ...overrides,
   };
@@ -100,7 +82,7 @@ function refusalOf(app: App, chatId: string): string | null {
 }
 
 describe("a team's bot the task's list lacks", () => {
-  it.each(["2.0.0", "2.0.1-staging.710.g4e3f697"])(
+  it.each(["2.0.0", "2.0.1-staging.712.g4e3f697"])(
     "names the computer to update while it runs %s and calls the bot its starter's",
     async (version) => {
       const app = await boot();
@@ -138,23 +120,14 @@ describe("a team's bot the task's list lacks", () => {
   });
 
   it.each([
-    ["this app's version", "2.0.1-staging.715.g355d280"],
-    ["a newer version", "2.0.1"],
+    ["the first staging build that lists it", "2.0.1-staging.713.g5b5214a"],
+    ["a release candidate that lists it", "2.0.1-rc.1"],
+    ["the first release that lists it", "2.0.1"],
+    ["a local build", "0.0.0-local"],
     ["no version", null],
-  ])(
-    "may only be late on a computer that reports %s",
-    async (_what, version) => {
-      const app = await boot();
-      await serveFromPro(app, version, [cloudRow(BOT_ID, {})]);
-
-      expect(refusalOf(app, BOT_ID)).toBe(NOT_LISTED);
-    },
-  );
-
-  it("may only be late while the app knows no version of its own", async () => {
-    world.appVersion = null;
+  ])("may only be late on %s", async (_what, version) => {
     const app = await boot();
-    await serveFromPro(app, "2.0.0", [cloudRow(BOT_ID, {})]);
+    await serveFromPro(app, version, [cloudRow(BOT_ID, {})]);
 
     expect(refusalOf(app, BOT_ID)).toBe(NOT_LISTED);
   });
