@@ -127,14 +127,30 @@ export function subscribeFamilyEnd(listener: () => void): () => void {
 
 /**
  * Takes the tokens of a sign-in the person ended out of the slot, where a tab
- * that closed or lagged can have left them. Any tab that sees one does it.
+ * that closed or lagged can have left them, or a browser that crashed right after
+ * the sign-out can have brought them back. Any tab that sees one does it.
  */
 export async function emptyEndedSlot(): Promise<void> {
-  if (!isEndedByPerson(storedRecord().session)) return;
+  const record = storedRecord();
+  if (record.session === null) return;
+  if (!isEndedByPerson(record.session)) {
+    const note = await readSlotNote();
+    const seq = seqOf(record);
+    const isLost = note?.family === null && seq !== null && seq < note.seq;
+    if (!isLost) return;
+  }
   emptying ??= withWebSessionRecord(() => Promise.resolve()).finally(() => {
     emptying = null;
   });
   await emptying;
+}
+
+function store(record: WebSessionRecord, seq: number | null): void {
+  localStorage.setItem(
+    WEB_SESSION_KEY,
+    // `undefined` leaves the field out, also one copied from the old record.
+    JSON.stringify({ ...record, seq: seq ?? undefined }),
+  );
 }
 
 /** `""` for a session whose token names no family. */
@@ -167,10 +183,13 @@ async function seesLastWrite(
   for (;;) {
     const record = storedRecord();
     const seq = seqOf(record);
-    if (seq !== null && seq >= note.seq) return true;
+    const isNoted = familyOf(record.session) === note.family;
+    if (seq !== null && (seq > note.seq || (seq === note.seq && isNoted))) {
+      return true;
+    }
     if (record.session === null) return false;
     if (performance.now() - since >= CATCH_UP_MS) {
-      return seq === null || familyOf(record.session) === note.family;
+      return seq === null || isNoted;
     }
     await new Promise((settle) => setTimeout(settle, 10));
   }
@@ -185,8 +204,8 @@ async function seesLastWrite(
  * act on; `isReplaced` says that another sign-in is stored.
  *
  * The holder also takes an ended session out of the slot, unless another sign-in
- * is stored. Rejects, with nothing written, for
- * a newer build's record and in a browser with no Web Locks.
+ * is stored. Rejects, with nothing written, for a newer build's record and in a
+ * browser with no Web Locks.
  */
 export async function withWebSessionRecord<T>(
   action: (
@@ -214,12 +233,9 @@ export async function withWebSessionRecord<T>(
       try {
         const publish = (record: WebSessionRecord): void => {
           const before = storedRecord().session?.user.id ?? null;
-          const next = seq === null ? undefined : seq + 1;
-          localStorage.setItem(
-            WEB_SESSION_KEY,
-            JSON.stringify({ ...record, seq: next }),
-          );
-          seq = next ?? null;
+          const next = seq === null ? null : seq + 1;
+          store(record, next);
+          seq = next;
           wrote = true;
           family = familyOf(record.session);
           if (record.session === null) removeWebAppHint();
@@ -239,7 +255,11 @@ export async function withWebSessionRecord<T>(
         }
         return result;
       } finally {
-        if (wrote && seq !== null) await writeSlotNote({ seq, family });
+        if (wrote && seq !== null) {
+          // A number that is not noted could be given out twice.
+          const isNoted = await writeSlotNote({ seq, family });
+          if (!isNoted) store(storedRecord(), null);
+        }
       }
     });
   } finally {
