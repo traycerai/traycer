@@ -309,6 +309,7 @@ export function TaskPanelVirtualList(props: {
     },
     [regionRef],
   );
+  const recovery = useRef<{ key: string; release: () => void } | null>(null);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const clearFocusedKey = useCallback((key: string): void => {
     setFocusedKey((current) => (current === key ? null : current));
@@ -839,6 +840,26 @@ export function TaskPanelVirtualList(props: {
   const requestScroll = useCallback((next: PanelScroll) => {
     pendingScroll.current = next;
   }, []);
+  // Passive recovery pins the neighbour for focus without revealing it. The
+  // person may have scrolled well away from the control that disappeared.
+  useLayoutEffect(() => {
+    const pending = recovery.current;
+    if (!pending || !region) return;
+    const index = indexByKey.get(pending.key);
+    if (
+      index !== undefined &&
+      !pendingScroll.current &&
+      region.ownerDocument.activeElement === region.ownerDocument.body
+    ) {
+      const row = region.querySelector<HTMLElement>(`[data-index="${index}"]`);
+      if (!row && !pinnedKeys.has(pending.key)) return;
+      row
+        ?.querySelector<HTMLElement>("button:enabled")
+        ?.focus({ preventScroll: true });
+    }
+    recovery.current = null;
+    pending.release();
+  }, [pinnedKeys, region, indexByKey]);
   useLayoutEffect(() => {
     const scroll = pendingScroll.current;
     if (!scroll || !region || !scroller) return;
@@ -906,7 +927,7 @@ export function TaskPanelVirtualList(props: {
           ref={setRegion}
           data-testid={props.testId}
           onFocus={(event) => {
-            supersedeWidthAnchor();
+            if (!recovery.current) supersedeWidthAnchor();
             const row = event.target.closest<HTMLElement>("[data-row-key]");
             if (row !== null && event.currentTarget.contains(row))
               setFocusedKey(row.dataset.rowKey ?? null);
@@ -933,12 +954,10 @@ export function TaskPanelVirtualList(props: {
               canFocusRow={canFocusRow}
               restore={(anchor, focus) => {
                 if (anchor) widthAnchor.current ??= anchor;
-                if (focus)
-                  pendingScroll.current ??= {
-                    keys: [focus],
-                    focus: true,
-                    arrow: null,
-                  };
+                if (focus && !pendingScroll.current) {
+                  recovery.current?.release();
+                  recovery.current = { key: focus, release: pins.pin(focus) };
+                }
               }}
             />
           ) : null}

@@ -738,7 +738,10 @@ useAgentActivityStore.setState((state) => {
 });
 
 SESSION.store.setState({
-  chatRecordListAuthoritative: INVENTORY === null || INVENTORY === "empty",
+  chatRecordListAuthoritative:
+    new URLSearchParams(window.location.search).get("pendingDiscovery") !==
+      "1" &&
+    (INVENTORY === null || INVENTORY === "empty"),
   chatRecordListFailed: INVENTORY === "failed",
   snapshotLoaded: true,
   tree: TREE,

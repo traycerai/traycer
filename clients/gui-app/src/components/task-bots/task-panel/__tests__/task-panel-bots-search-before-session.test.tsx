@@ -1,4 +1,5 @@
 import {
+  AGENT_ID,
   BOT_ID,
   EPIC_ID,
   HOST_ID,
@@ -32,6 +33,12 @@ import {
   requestPanelChatReveal,
   useSidebarNodeRevealStore,
 } from "@/stores/epics/sidebar-node-reveal-store";
+import { chatsAheadOf } from "@/stores/epics/open-epic/chats-ahead";
+import {
+  chatRowAhead,
+  listedChatRecord,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { TaskAttentionScope } from "../task-attention-scope";
 import { TaskBotsSearchDraftScope } from "../task-bots-search-draft-scope";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
@@ -228,6 +235,50 @@ describe("Bots search in a new task whose session is not open yet", () => {
 
     expect(searchInput().value).toBe("");
   });
+});
+
+it("searches a worker delta only when the task has its bot, even if the list drew it early", async () => {
+  const user = userEvent.setup();
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (!handle) throw new Error("The task is not open");
+  const { chats } = handle.store.getState();
+  const bot = chatRowAhead(
+    listedChatRecord({
+      chatId: BOT_ID,
+      title: "Early helper",
+      parentChatId: null,
+      ownerUserId: OWNER_ID,
+      originHostId: HOST_ID,
+      docResident: false,
+    }),
+    {},
+  );
+  const ahead = chatsAheadOf([bot], true, OWNER_ID);
+  if (!ahead) throw new Error("Expected the owner's chats");
+  handle.store.setState({
+    aloneInTask: true,
+    chatsAhead: [ahead],
+    chatRecordListAuthoritative: false,
+    chats: { allIds: [AGENT_ID], byId: { [AGENT_ID]: chats.byId[AGENT_ID] } },
+  });
+  useTaskPanelStore.getState().setShowWorkers(tabId, true);
+  render(<Column epicId={EPIC_ID} session="open" panel="bots" />);
+  await user.type(searchInput(), "Omega");
+  expect(
+    await screen.findByTestId("task-panel-bots-search-empty"),
+  ).toBeTruthy();
+  act(() =>
+    handle.store.setState({
+      chats,
+      chatsAhead: null,
+      chatRecordListAuthoritative: true,
+    }),
+  );
+  expect(
+    await screen.findByRole("button", {
+      name: /Worker of Needle helper:\s*Omega runner/,
+    }),
+  ).toBeTruthy();
 });
 
 describe("A new task's column when its session opens", () => {
