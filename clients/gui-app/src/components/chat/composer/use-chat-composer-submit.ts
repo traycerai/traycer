@@ -1,3 +1,4 @@
+import { occupyChatDraft } from "@/stores/chats/pending-queue-moves";
 import {
   use,
   useCallback,
@@ -702,11 +703,12 @@ export function useChatComposerSubmit(
       const editor = editorRef.current;
       const accepted = submit(input);
       // Main holds desktop drafts through delivery and compares their identities.
-      if (accepted === false || input.draftDeliveries !== undefined) return;
+      if (accepted === false) return;
       const clear = (created: boolean) => {
         const current = readComposerDraftSnapshot(storedDraft);
         if (
           created &&
+          input.draftDeliveries === undefined &&
           !writePressEnded(press) &&
           editor === editorRef.current &&
           current.draftId === submitted.draftId &&
@@ -714,10 +716,16 @@ export function useChatComposerSubmit(
         )
           clearAcceptedDraft(false);
       };
-      if (accepted === true) clear(true);
-      else void accepted.then(clear);
+      if (accepted === true) {
+        clear(true);
+        return;
+      }
+      // Ending the pencil can remount this composer before creation finishes.
+      // A Move must wait for this question's own clear (or refusal).
+      const release = occupyChatDraft(draftAddress);
+      void accepted.then(clear).finally(release);
     },
-    [clearAcceptedDraft, editorRef, storedDraft],
+    [clearAcceptedDraft, draftAddress, editorRef, storedDraft],
   );
 
   const handover = useDraftHandover(

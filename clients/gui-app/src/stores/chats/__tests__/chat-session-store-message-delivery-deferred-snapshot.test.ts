@@ -11,7 +11,10 @@ import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { ChatMessageDeliveryV142 } from "@traycer/protocol/host/agent/gui/message-delivery";
-import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  ChatQueuedPromptItem,
+  ChatRunSettings,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   ChatLoadRangeRequest,
   ChatTranscriptDerived,
@@ -24,6 +27,12 @@ import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-
 import { isTailHydrated } from "@/stores/chats/transcript-window";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { moveToComposer } from "@/components/epic-canvas/renderers/queue-move-to-composer";
+import {
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
 /**
  * `messageDelivery`'s deferred-windowed-snapshot supersession, on the exact
@@ -435,6 +444,109 @@ describe("chat-session-store messageDelivery: deferred-windowed-snapshot superse
       harness.handle.dispose();
     }
   });
+});
+
+it("settles a confirmed Move from the admitted owner queue before tail hydration", () => {
+  const harness = createWindowedHarness();
+  const address: ChatDraftAddress = { epicId: EPIC_ID, chatId: CHAT_ID };
+  const row: ChatQueuedPromptItem = {
+    kind: "prompt",
+    queueItemId: "queue-move",
+    messageId: "message-move",
+    message: { kind: "user", content: CONTENT, browserAnnotations: [] },
+    sender: { type: "user", userId: OWNER_ID },
+    settings: SETTINGS,
+    accountContext: { type: "PERSONAL" },
+    sentFromHostId: null,
+    delivery: "same_turn",
+    status: "pending",
+    targetTurnId: null,
+    steerRequest: null,
+    fallbackReason: null,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const withQueue = (
+    frame: Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0],
+    items: ReadonlyArray<ChatQueuedPromptItem>,
+  ): Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0] => ({
+    ...frame,
+    snapshot: {
+      ...frame.snapshot,
+      queue: { status: "idle", items: [...items] },
+    },
+  });
+
+  try {
+    const callbacks = harness.callbacks();
+    callbacks.onConnectionStatus("open", null, null, null);
+    const initial = deferredWindowedSnapshot(null);
+    callbacks.onWindowedSnapshot({
+      ...withQueue(initial, [row]),
+      snapshot: {
+        ...withQueue(initial, [row]).snapshot,
+        transcriptEpoch: 3,
+        rowCount: 0,
+        tail: { fromOrdinal: 0, messages: [], events: [] },
+      },
+    });
+    expect(
+      isTailHydrated(harness.handle.store.getState().transcriptWindow),
+    ).toBe(true);
+    useComposerDraftStore.getState().replaceDraft(address, CONTENT, null);
+    const actionId = harness.handle.store.getState().queueCancel({
+      queueItemId: row.queueItemId,
+      move: moveToComposer(address, CONTENT),
+    });
+    if (actionId === null) throw new Error("expected a queue cancel action");
+
+    callbacks.onConnectionStatus("closed", null, null, null);
+    callbacks.onConnectionStatus("open", null, null, null);
+    const stale = deferredWindowedSnapshot(null);
+    callbacks.onWindowedSnapshot({
+      ...withQueue(stale, []),
+      snapshot: {
+        ...withQueue(stale, []).snapshot,
+        transcriptEpoch: 2,
+        indexRevision: 1,
+        rowCount: 0,
+        tail: { fromOrdinal: 0, messages: [], events: [] },
+      },
+    });
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.content,
+    ).toEqual(CONTENT);
+
+    callbacks.onWindowedSnapshot(withQueue(deferredWindowedSnapshot(null), []));
+    expect(
+      isTailHydrated(harness.handle.store.getState().transcriptWindow),
+    ).toBe(false);
+    const delivered =
+      useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.content;
+    expect(delivered).toEqual({
+      type: "doc",
+      content: [
+        ...(CONTENT.content ?? []),
+        { type: "paragraph" },
+        ...(CONTENT.content ?? []),
+      ],
+    });
+
+    callbacks.onQueueChanged({
+      kind: "queueChanged",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      queue: { status: "idle", items: [row] },
+    });
+    completeTail(harness);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.content,
+    ).toEqual(delivered);
+  } finally {
+    harness.handle.dispose();
+    useComposerDraftStore.setState({ drafts: {} });
+  }
 });
 
 it("keeps Focused credits when a range supplies the missing tail", () => {
