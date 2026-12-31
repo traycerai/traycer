@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
@@ -392,9 +393,39 @@ interface StopButtonProps {
 
 function StopButton(props: StopButtonProps) {
   const { activeTurnStatus, disabled, onPress, touchSlop } = props;
-  const label = activeTurnStatus === "stopping" ? "Stopping" : "Stop";
   const press = usePressGuard("stop", !disabled, () => onPress?.());
   if (!onPress && activeTurnStatus !== "stopping") return null;
+  return (
+    <StopTurnButton
+      stopping={activeTurnStatus === "stopping"}
+      disabled={disabled}
+      touchSlop={touchSlop}
+      press={press}
+    />
+  );
+}
+
+/**
+ * The round Stop, as the message box draws it, also for a notice that stands
+ * in the box's place. Who draws it decides when it shows, when it is off and
+ * what a press does.
+ */
+export function StopTurnButton(props: {
+  readonly stopping: boolean;
+  readonly disabled: boolean;
+  /** Widen the hit area to 44px - only where the row leaves room for it. */
+  readonly touchSlop: boolean;
+  readonly press: Pick<
+    ComponentProps<"button">,
+    | "onPointerDown"
+    | "onPointerCancel"
+    | "onKeyDown"
+    | "onKeyUp"
+    | "onBlur"
+    | "onClick"
+  >;
+}): ReactNode {
+  const { stopping, disabled, touchSlop, press } = props;
   return (
     <TooltipWrapper
       label="Stop assistant turn"
@@ -408,7 +439,7 @@ function StopButton(props: StopButtonProps) {
           size="icon"
           {...press}
           disabled={disabled}
-          aria-label={label}
+          aria-label={stopping ? "Stopping" : "Stop"}
           data-stop-turn=""
           data-testid="chat-stop-button"
           className={cn(
