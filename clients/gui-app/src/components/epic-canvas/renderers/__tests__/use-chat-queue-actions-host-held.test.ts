@@ -6,7 +6,16 @@
  * `restoreQueuedEditDraft` (reachable via `cancelQueueEditMode`) is the other
  * half: it must clear that claim when the queue-edit is abandoned.
  */
-import { act, renderHook } from "@testing-library/react";
+import { createElement } from "react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import type { Editor } from "@tiptap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -44,6 +53,12 @@ import "@/lib/drafts/draft-mirror-coordinator";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  ComposerPromptEditor,
+  type ComposerPromptEditorHandle,
+} from "@/components/chat/composer/composer-prompt-editor";
+import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 
 const NODE_ID = "chat-queue-1";
 const IMAGE_HASH = "a".repeat(64);
@@ -164,7 +179,7 @@ function baseInput(
 ): ChatQueueActionsInput {
   return {
     chatActions: fakeChatActions({}),
-    handle: createHandle(),
+    handle: overrides.handle ?? createHandle(),
     nodeId: NODE_ID,
     tileInstanceId: `${NODE_ID}-instance`,
     replaceDraftContent: () => undefined,
@@ -238,6 +253,190 @@ describe("editQueuedItem seeds host-held custody", () => {
     result.current.cancelQueueEditMode();
 
     expect(hostHeldImageHashes(NODE_ID, null).size).toBe(0);
+  });
+});
+
+describe("Move identity follows real composer transactions", () => {
+  async function mountQueueEditor(initialDraft: JsonContent) {
+    const address = epic1Chat(NODE_ID);
+    const handleRef: { current: ComposerPromptEditorHandle | null } = {
+      current: null,
+    };
+    const cancel = vi.fn(() => "cancel-request");
+    const handle = createHandle();
+    const pickerStore = createComposerPickerStore();
+    useComposerDraftStore.getState().replaceDraft(address, initialDraft, null);
+    const { result } = renderHook(() =>
+      useChatQueueActions(
+        baseInput({
+          handle,
+          chatActions: fakeChatActions({ queueCancel: cancel }),
+          replaceDraftContent: (target, content, selection) => {
+            useComposerDraftStore
+              .getState()
+              .replaceDraft(target, content, selection);
+            handleRef.current?.syncContent(content, selection);
+          },
+        }),
+      ),
+    );
+    render(
+      createElement(ComposerPromptEditor, {
+        ref: (editorHandle: ComposerPromptEditorHandle | null) => {
+          handleRef.current = editorHandle;
+        },
+        initialContent: initialDraft,
+        initialSelection: null,
+        pickerStore,
+        placeholder: "Message",
+        editorClassName: undefined,
+        isActive: false,
+        disabled: false,
+        slashProviderId: "claude",
+        hasPastedImageBytes: null,
+        ingestPastedComposerImages: null,
+        stabilizeImageAttachmentCaret: false,
+        onDocumentChange: (content, selection) => {
+          useComposerDraftStore
+            .getState()
+            .setSnapshot(address, content, selection);
+        },
+        onSelectionChange: () => undefined,
+        onSubmit: () => undefined,
+        onPaste: () => undefined,
+        onDragOver: () => undefined,
+        onDrop: () => undefined,
+        onKeyDown: undefined,
+        onFocus: () => undefined,
+        onBlur: () => undefined,
+        onEditorReady: null,
+      }),
+    );
+    await waitFor(() => expect(handleRef.current?.isReady()).toBe(true));
+    if (handleRef.current === null)
+      throw new Error("expected the composer to be mounted");
+    return {
+      handle: handleRef.current,
+      actions: result.current,
+      cancel,
+      editable: screen.getByTestId("composer-editor"),
+    };
+  }
+
+  function moveItemWithText(
+    queueItemId: string,
+    messageId: string,
+    text: string,
+  ): ChatQueuedPromptItem {
+    return {
+      ...queuedPromptItem("same_turn", {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      }),
+      queueItemId,
+      messageId,
+    };
+  }
+
+  function paragraphPosition(
+    editor: Editor,
+    text: string,
+  ): { readonly start: number; readonly nodeSize: number } {
+    let start = 0;
+    for (let index = 0; index < editor.state.doc.childCount; index += 1) {
+      const node = editor.state.doc.child(index);
+      if (node.textContent === text) return { start, nodeSize: node.nodeSize };
+      start += node.nodeSize;
+    }
+    throw new Error(`expected paragraph ${text}`);
+  }
+
+  function documentWithLines(...lines: string[]): JsonContent {
+    return {
+      type: "doc",
+      content: lines.map((text) =>
+        text.length === 0
+          ? { type: "paragraph" }
+          : { type: "paragraph", content: [{ type: "text", text }] },
+      ),
+    };
+  }
+
+  async function moveAThenB() {
+    const mounted = await mountQueueEditor(documentWithLines("draft"));
+    act(() => {
+      mounted.actions.editQueuedItem(
+        moveItemWithText("queue-A", "message-A", "A"),
+      );
+      mounted.actions.editQueuedItem(
+        moveItemWithText("queue-B", "message-B", "B"),
+      );
+    });
+    return mounted;
+  }
+
+  it("keeps Move A after Shift+Enter splits the blank separator above it", async () => {
+    const { handle, actions, cancel, editable } = await moveAThenB();
+    const editor = editorOf(editable);
+    expect(handle.getJSON()).toEqual(
+      documentWithLines("B", "", "A", "", "draft"),
+    );
+
+    act(() => {
+      editor.commands.setTextSelection(4);
+      editable.focus();
+      fireEvent.keyDown(editable, { key: "Enter", shiftKey: true });
+    });
+    const afterSplit = handle.getJSON();
+    expect(afterSplit).toEqual(
+      documentWithLines("B", "", "", "A", "", "draft"),
+    );
+
+    act(() =>
+      actions.editQueuedItem(moveItemWithText("queue-A", "message-A", "A")),
+    );
+
+    expect(cancel).toHaveBeenCalledTimes(3);
+    expect(handle.getJSON()).toEqual(afterSplit);
+  });
+
+  it("keeps Move A after a pasted paragraph is inserted above its block", async () => {
+    const { handle, actions, cancel, editable } = await moveAThenB();
+    const editor = editorOf(editable);
+    const a = paragraphPosition(editor, "A");
+    act(() => {
+      editor.commands.setTextSelection(a.start + 1);
+      editor.view.pasteHTML("<p>pasted line</p><p></p>");
+    });
+    const afterPaste = handle.getJSON();
+    expect(afterPaste).toEqual(
+      documentWithLines("B", "", "pasted line", "A", "", "draft"),
+    );
+
+    act(() =>
+      actions.editQueuedItem(moveItemWithText("queue-A", "message-A", "A")),
+    );
+
+    expect(cancel).toHaveBeenCalledTimes(3);
+    expect(handle.getJSON()).toEqual(afterPaste);
+  });
+
+  it("keeps Move A after deleting the line immediately above it", async () => {
+    const { handle, actions, cancel, editable } = await moveAThenB();
+    const editor = editorOf(editable);
+    const b = paragraphPosition(editor, "B");
+    act(() => {
+      editor.commands.deleteRange({ from: b.start, to: b.start + b.nodeSize });
+    });
+    const afterDelete = handle.getJSON();
+    expect(afterDelete).toEqual(documentWithLines("", "A", "", "draft"));
+
+    act(() =>
+      actions.editQueuedItem(moveItemWithText("queue-A", "message-A", "A")),
+    );
+
+    expect(cancel).toHaveBeenCalledTimes(3);
+    expect(handle.getJSON()).toEqual(afterDelete);
   });
 });
 

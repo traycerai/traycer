@@ -1,3 +1,4 @@
+import { mapComposerBlocks } from "@/lib/composer/composer-block-mapping";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   useCallback,
@@ -414,12 +415,16 @@ function useMovedBlocks(address: ChatDraftAddress) {
           return;
         }
         const content = document.content ?? [];
-        blocks.current = blocks.current.filter(({ start, content: moved }) =>
-          sameDraftHostContent(moved, {
+        blocks.current = blocks.current.flatMap((move) => {
+          const count = move.content.content?.length ?? 0;
+          const start = mapComposerBlocks(document, move.start, count);
+          if (start === null) return [];
+          const unchanged = sameDraftHostContent(move.content, {
             type: "doc",
-            content: content.slice(start, start + (moved.content?.length ?? 0)),
-          }),
-        );
+            content: content.slice(start, start + count),
+          });
+          return unchanged ? [{ ...move, start }] : [];
+        });
         if (blocks.current.length === 0) clear();
       });
     },
