@@ -15,6 +15,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   selectInitialChatHandoff,
+  stopOpening,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
@@ -31,6 +32,7 @@ import {
 } from "@/stores/home/pending-task";
 import {
   SENDING_HOST_ID as HOST_ID,
+  CREATE_REQUEST,
   SENDING_USER_ID,
   sendingAttempt,
   sendingBeginInput as beginInput,
@@ -42,28 +44,6 @@ import {
   installTabSyncCoordinator,
 } from "@/lib/tab-sync/tab-sync-coordinator";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
-import type { SendableEpicCreate } from "@/lib/composer/message-files";
-
-const CREATE_REQUEST: SendableEpicCreate = {
-  epic: {
-    id: "epic-lost",
-    title: "Epic",
-    initialUserPrompt: "hello",
-    ticketCount: 0,
-    specCount: 0,
-    storyCount: 0,
-    reviewCount: 0,
-    status: "active",
-    createdAt: 1,
-    updatedAt: 1,
-    createdBy: "user-1",
-    version: "1",
-  },
-  repoIdentifiers: [],
-  workspaces: [],
-  owner: null,
-  chat: null,
-};
 
 let draftId = "";
 let restored: JsonContent[][] = [];
@@ -154,6 +134,66 @@ describe("PendingTask's reserved task", () => {
     ]);
     expect(pending.view.getState()?.failed).toBe(true);
   });
+
+  it.each(["fresh IDs", "failed save", "unknown"] as const)(
+    "retires the issued Stop only on confirmed absence during edited Retry (%s)",
+    async (scenario) => {
+      const original = text("original");
+      const first = beginInput(original);
+      expect(pending.begin(first)).toBe(true);
+      const ids = reservedIds();
+      const sent = {
+        ...sendingAttempt(draftId, original),
+        createStarted: true,
+      };
+      pending.attach(sent, HOST_ID);
+      pending.request(sent, CREATE_REQUEST, first.launch, () =>
+        Promise.resolve(scenario === "unknown" ? "unknown" : "absent"),
+      );
+      const old = stopOpening({
+        ...ids,
+        hostId: HOST_ID,
+        userId: SENDING_USER_ID,
+      });
+      pending.finish(sent);
+      expect(
+        useInitialChatHandoffStore
+          .getState()
+          .openingStops.map((entry) => entry.stop),
+      ).toEqual([old]);
+      const fresh = scenario === "fresh IDs";
+      const content = fresh ? text("edited") : original;
+      const input = beginInput(content);
+      expect(
+        pending.begin({
+          ...input,
+          saveHandoff: (target) => {
+            if (scenario === "failed save" && target.chatId !== ids.chatId)
+              return false;
+            return input.saveHandoff(target);
+          },
+        }),
+      ).toBe(true);
+      const nextIds = reservedIds();
+      expect(nextIds.chatId === ids.chatId).toBe(!fresh);
+      const retry = sendingAttempt(draftId, content);
+      pending.attach(retry, HOST_ID);
+      const next = fresh
+        ? stopOpening({ ...nextIds, hostId: HOST_ID, userId: SENDING_USER_ID })
+        : null;
+      await expect(
+        pending.reconcile(retry, {
+          ...input.launch,
+          settings: { ...input.launch.settings, model: "another-model" },
+        }),
+      ).resolves.toBe(fresh);
+      const held = useInitialChatHandoffStore
+        .getState()
+        .openingStops.map((entry) => entry.stop.id);
+      if (scenario === "unknown") expect(held).toEqual([old.id]);
+      else expect(held).toEqual(next ? [next.id] : []);
+    },
+  );
 
   it("reuses its ids for an unchanged Retry after an upload failure, which made no create", () => {
     const content = text("hello");

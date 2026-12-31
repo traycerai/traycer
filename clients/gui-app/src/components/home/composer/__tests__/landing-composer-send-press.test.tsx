@@ -1,3 +1,4 @@
+import * as viewport from "@/hooks/ui/use-mobile-viewport";
 import {
   host,
   TYPED,
@@ -49,6 +50,31 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       editor.destroy();
     }
   }
+
+  it("keeps the original phone Send deadline through an account wait", async ({
+    signal,
+  }) => {
+    const phone = vi
+      .spyOn(viewport, "useIsMobileViewport")
+      .mockReturnValue(true);
+    onTestFinished(() => phone.mockRestore());
+    const { redraw, answerProviders } = await handOffDraft(signal, "codex");
+    const begin = vi.fn((_input: LandingTaskBeginArgs) => true);
+    host.realBeginTask = begin;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const pressTime = Date.now();
+    pressSend();
+    vi.setSystemTime(pressTime + 200);
+    answerProviders("company");
+    host.companyModels = "luna";
+    redraw();
+    vi.useRealTimers();
+    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
+    expect(begin.mock.calls[0]?.[0].stopDeadline).toBe(pressTime + 500);
+  });
 
   describe.for(["click", "Enter"] as const)("%s after handoff", (press) => {
     it.for(["providers first", "models first"] as const)(

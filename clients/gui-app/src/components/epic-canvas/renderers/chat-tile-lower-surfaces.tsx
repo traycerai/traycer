@@ -1,3 +1,5 @@
+import type { OpeningTarget } from "@/stores/chats/opening-stop";
+import { OpeningStopContext } from "@/components/chat/opening-stop-context";
 import { ChatComputerMoving } from "@/hooks/epic/use-task-computer-move";
 import { OlderComputerNotice } from "./older-computer-notice";
 import {
@@ -148,7 +150,7 @@ import { useAgentStop } from "@/hooks/agent/use-stop-agent-mutation";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { StopChildrenDialog } from "@/components/chat/chat-stop-children-dialog";
-import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { ConfirmTurnStop } from "@/components/chat/confirm-turn-stop";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecycle";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
@@ -443,6 +445,7 @@ function chatSendDisabledHint(
 }
 
 export interface ChatLowerTurnState {
+  readonly openingStop?: (() => OpeningTarget | null) | null;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   /** Host-projected same-turn steering capability of the running turn's harness. */
   readonly steerCapable: boolean;
@@ -750,11 +753,43 @@ const ChatLowerInteractionSurfacesBody = memo(
       activeAgentsRef.current = activeAgents;
     }, [activeAgents]);
 
+    const openingGate = useContext(OpeningStopContext);
+    const early = props.turn.openingStop;
+    useLayoutEffect(() => {
+      if (!openingGate) return;
+      const ref = openingGate.offerChildren;
+      ref.current = (messageId) => {
+        const agents = activeAgentsRef.current;
+        if (agents.length === 0) return false;
+        const target = turnGetStopConfirmationTarget();
+        if (
+          !target.turnId ||
+          turnGetActiveTurnForSteer()?.userMessageId !== messageId
+        )
+          return false;
+        setStopConfirmation({
+          kind: "children",
+          agentsAtOpen: agents,
+          target,
+          readTarget: turnGetStopConfirmationTarget,
+        });
+        return true;
+      };
+      return () => {
+        ref.current = null;
+      };
+    }, [openingGate, turnGetStopConfirmationTarget, turnGetActiveTurnForSteer]);
+
     // Intercept the composer Stop button: when this chat has active
     // sub-agents, raise the cascade prompt instead of stopping only its turn.
     // The button ignores the return value, so `null` here is just "handled".
     const requestStopTurn = useCallback((): string | null => {
       if (turnOnStopTurn === null) return null;
+      if (early && phoneLayout && openingGate) {
+        const target = early();
+        if (target) openingGate.confirm(target);
+        return null;
+      }
       const agentsAtOpen = activeAgentsRef.current;
       if (agentsAtOpen.length > 0 || phoneLayout) {
         // The lifecycle revision distinguishes separate activations even when
@@ -768,7 +803,13 @@ const ChatLowerInteractionSurfacesBody = memo(
         return null;
       }
       return turnOnStopTurn();
-    }, [phoneLayout, turnGetStopConfirmationTarget, turnOnStopTurn]);
+    }, [
+      early,
+      openingGate,
+      phoneLayout,
+      turnGetStopConfirmationTarget,
+      turnOnStopTurn,
+    ]);
 
     const turnWithCascade = useMemo(
       () => ({
@@ -1186,17 +1227,11 @@ const ChatLowerInteractionSurfacesBody = memo(
                 turnOnStopTurn?.();
               }}
             />
-            <ConfirmDestructiveDialog
+            <ConfirmTurnStop
               open={stopKind === "turn"}
               onOpenChange={(open) => {
                 if (!open) setStopConfirmation(null);
               }}
-              title="Stop this turn?"
-              description="The agent will stop working on its current response."
-              cascadeSummary={null}
-              actionLabel="Stop"
-              blockedReason={null}
-              isPending={false}
               onConfirm={() => {
                 setStopConfirmation(null);
                 if (stopConfirmation === null || !isConfirmedTurnCurrent())

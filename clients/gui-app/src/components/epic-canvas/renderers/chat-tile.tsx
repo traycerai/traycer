@@ -759,6 +759,8 @@ import {
   type OpenChatRows,
 } from "@/providers/open-chat-rows-context";
 import {
+  openingStopFor,
+  stopOpening,
   selectOpeningHandoff,
   useInitialChatHandoffStore,
   type InitialChatHandoffScope,
@@ -1687,15 +1689,18 @@ function useEditedQueueItem(
 }
 
 /** No later message may overtake the opening or its queued messages. */
-function openingHoldsMessage(
+function openingSendRoute(
+  chat: OpeningChat,
   opening: ChatTileOpening | null,
   state: ChatSessionState,
   editingQueueItemId: string | null,
-): boolean {
-  return (
-    editingQueueItemId === null &&
+): "wait" | "enqueue" | "live" {
+  if (openingStopFor(useInitialChatHandoffStore.getState(), chat))
+    return opening && editingQueueItemId === null ? "enqueue" : "wait";
+  return editingQueueItemId === null &&
     waitsForOpeningSend(opening, state, selectUserMessageIds(state))
-  );
+    ? "enqueue"
+    : "live";
 }
 
 /** Whose chat the session says it is, once its snapshot is loaded. */
@@ -6468,6 +6473,44 @@ function useChatTileSessionViewModel(
   );
   const opening = useChatTileOpening(openingChat, !isCopy);
   const captureOpeningPress = useOpeningPress(openingChat, isActive);
+  const heldOpening = useInitialChatHandoffStore((state) =>
+    openingStopFor(state, openingChat),
+  );
+  const handoffSeed = useInitialChatHandoffStore((state) =>
+    selectOpeningHandoff(state, openingChat),
+  );
+  // The handoff can be consumed by a preparing delivery before the host
+  // publishes the turn ID. Retain only the address of this tile's first Send.
+  const [firstSeed] = useState(() =>
+    handoffSeed?.opensNewTask
+      ? {
+          userId: handoffSeed.userId,
+          chatId: handoffSeed.chatId,
+          hostId: handoffSeed.hostId,
+          epicId: handoffSeed.epicId,
+          opensNewTask: true,
+          messageId: handoffSeed.messageId,
+          clientActionId: handoffSeed.clientActionId,
+        }
+      : null,
+  );
+  const seed =
+    handoffSeed ??
+    (firstSeed &&
+    firstSeed.hostId === openingChat.hostId &&
+    firstSeed.epicId === openingChat.epicId &&
+    firstSeed.chatId === openingChat.chatId &&
+    firstSeed.userId === openingChat.userId
+      ? firstSeed
+      : null);
+  useLayoutEffect(() => {
+    if (
+      heldOpening &&
+      !isCopy &&
+      (handle.servingHostId ?? openingChat.hostId) === openingChat.hostId
+    )
+      handle.store.getState().adoptOpeningStop?.(heldOpening);
+  }, [handle, heldOpening, isCopy, openingChat.hostId]);
   // A new task's first message stands for its chat until that is loaded.
   const openingText = opening === null ? props.openingText : null;
   // What the tile draws the chat from. What acts on the chat reads the session
@@ -7152,7 +7195,14 @@ function useChatTileSessionViewModel(
   // `resolvedTurnStatus`'s doc comment for the exact derivation.
   const turnStatus = resolvedTurnStatus(state, activeTurnStatus);
   const composerActiveTurnStatus =
-    turnStatus ?? (drawsOpening ? "running" : null);
+    turnStatus ??
+    (drawsOpening ||
+    (seed?.opensNewTask &&
+      state.messageDelivery?.messageId === seed.messageId &&
+      (state.messageDelivery.state.phase === "pending" ||
+        state.messageDelivery.state.phase === "preparing"))
+      ? "running"
+      : null);
   const workingRowStatus = resolvedTurnStatus(
     { ...state, queueTurnContinuity: false },
     activeTurnStatus,
@@ -7551,7 +7601,8 @@ function useChatTileSessionViewModel(
       state.connectionEpoch,
     ],
   );
-  const stopPending = stopAction.pendingId !== undefined;
+  const stopPending =
+    stopAction.pendingId !== undefined || heldOpening !== undefined;
   const approvalDecisionPending = Object.values(state.pendingActions).some(
     (action) => action.action === "approvalDecision",
   );
@@ -7559,8 +7610,57 @@ function useChatTileSessionViewModel(
   // The chat can already be writable while the first send is waiting
   // for its bot record. A painted Working row alone has no turn to stop.
   const stopUnavailable = !canAct || connectionAccessVerdict.kind === "pending";
+  const stoppingSeed =
+    seed?.opensNewTask &&
+    !isCopy &&
+    !servedByPool &&
+    seed.messageId &&
+    seed.clientActionId &&
+    openingChat.userId &&
+    !accessRefusesSend(connectionAccessVerdict) &&
+    state.access?.canAct !== false &&
+    (!state.activeTurn ||
+      (state.activeTurn.userMessageId === seed.messageId && stopUnavailable)) &&
+    (drawsOpening ||
+      (state.messageDelivery?.messageId === seed.messageId &&
+        (state.messageDelivery.state.phase === "pending" ||
+          state.messageDelivery.state.phase === "preparing")));
+  const readOpeningTarget = useCallback(() => {
+    if (!seed?.messageId || !seed.clientActionId || !openingChat.userId)
+      return null;
+    const current = selectOpeningHandoff(
+      useInitialChatHandoffStore.getState(),
+      openingChat,
+    );
+    const live = handle.store.getState();
+    if (
+      current
+        ? current.messageId !== seed.messageId ||
+          current.clientActionId !== seed.clientActionId
+        : live.messageDelivery?.messageId !== seed.messageId ||
+          (live.messageDelivery.state.phase !== "pending" &&
+            live.messageDelivery.state.phase !== "preparing")
+    )
+      return null;
+    if (live.activeTurn && live.activeTurn.userMessageId !== seed.messageId)
+      return null;
+    return {
+      ...openingChat,
+      userId: openingChat.userId,
+      messageId: seed.messageId,
+      clientActionId: seed.clientActionId,
+    };
+  }, [seed, openingChat, handle]);
+  const requestOpeningStop = useCallback(() => {
+    const target = readOpeningTarget();
+    if (!target) return null;
+    const stop = stopOpening(target);
+    handle.store.getState().adoptOpeningStop?.(stop);
+    return stop.id;
+  }, [handle, readOpeningTarget]);
   const stopInert = drawsOpening && (stopUnavailable || turnStatus === null);
-  const stopDisabled = turnStopBusy || (!drawsOpening && stopUnavailable);
+  const stopDisabled =
+    turnStopBusy || (!stoppingSeed && !drawsOpening && stopUnavailable);
 
   const sessionChatActions = useChatActions(handle);
   const chatActions = useMemo(
@@ -8867,7 +8967,14 @@ function useChatTileSessionViewModel(
     (input: ChatComposerSubmitInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
       const liveState = handle.store.getState();
-      if (openingHoldsMessage(opening, liveState, activeEditingQueueItemId)) {
+      const route = openingSendRoute(
+        openingChat,
+        opening,
+        liveState,
+        activeEditingQueueItemId,
+      );
+      if (route === "wait") return false;
+      if (route === "enqueue") {
         return enqueueFollowUp(
           openingChat,
           input,
@@ -9761,6 +9868,7 @@ function useChatTileSessionViewModel(
         connectionEpoch: live.connectionEpoch,
       };
     }, [handle.store]);
+  const liveStop = stopInert ? null : chatActions.stopTurn;
   const lowerTurn = useMemo(
     () => ({
       // The local Stop can precede the host's stopping frame.
@@ -9777,7 +9885,8 @@ function useChatTileSessionViewModel(
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
-      onStopTurn: stopInert ? null : chatActions.stopTurn,
+      openingStop: stoppingSeed ? readOpeningTarget : null,
+      onStopTurn: stoppingSeed ? requestOpeningStop : liveStop,
     }),
     [
       stopPending,
@@ -9792,8 +9901,10 @@ function useChatTileSessionViewModel(
       getActiveTurnForSteer,
       getStopConfirmationTarget,
       stopDisabled,
-      stopInert,
-      chatActions.stopTurn,
+      stoppingSeed,
+      readOpeningTarget,
+      requestOpeningStop,
+      liveStop,
     ],
   );
 

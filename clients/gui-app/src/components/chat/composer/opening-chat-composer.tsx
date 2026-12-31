@@ -190,7 +190,8 @@ export type OpeningComposerPreLive = Pick<
   | "sendDisabledNotice"
   | "activeTurnStatus"
   | "stopDisabled"
->;
+> &
+  Partial<Pick<ChatComposerProps, "onStopTurn">>;
 
 /**
  * The dock a new task's chat record owns from before its task opens: the

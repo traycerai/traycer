@@ -55,6 +55,7 @@ import {
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import {
+  stopOpening,
   useInitialChatHandoffStore,
   registerInitialChatHandoff,
   selectInitialChatHandoff,
@@ -381,6 +382,13 @@ function findImageAttrs(
 }
 
 function registerWaitingChatHandoff(content: JsonContent): void {
+  registerWaitingHandoff(content, false);
+}
+
+function registerWaitingHandoff(
+  content: JsonContent,
+  opensNewTask: boolean,
+): void {
   const store = useInitialChatHandoffStore.getState();
   store.register({
     ...SCOPE,
@@ -389,7 +397,7 @@ function registerWaitingChatHandoff(content: JsonContent): void {
     settings: SETTINGS,
     worktreeIntent: null,
     placement: null,
-    opensNewTask: false,
+    opensNewTask,
     messageId: "msg-1",
     clientActionId: "cai-1",
     createdAt: 1,
@@ -2340,77 +2348,126 @@ describe("an opening whose create answer was lost", () => {
       expect(selectFollowUps()).toEqual(row.followUps);
     });
 
-    it("resolves the first unsettled image after a refused queue compaction and reconnect", async ({
-      onTestFinished,
-    }) => {
-      registerLostAnswerHandoff(true);
-      const first = textDoc("plain queued");
-      expect(await queueFromComposer(first)).toBe(true);
-      const hash = await putAndEnd(startImageWrite(), pngBytes());
-      expect(await queueFromComposer(byHashImageDoc(hash))).toBe(true);
-      const queued = selectFollowUps();
-      const key = recordMapStorageKey(
-        persistKey(STORE_KEYS.initialChatHandoff),
-        Object.keys(useInitialChatHandoffStore.getState().handoffs)[0],
-      );
-      const refused = Promise.withResolvers<void>();
-      const write = localStorage.setItem.bind(localStorage);
-      const writeSession = sessionStorage.setItem.bind(sessionStorage);
-      const spy = vi
-        .spyOn(Storage.prototype, "setItem")
-        .mockImplementation(function (this: Storage, target, value) {
-          if (
-            this === localStorage &&
-            target === key &&
-            value.includes(`"followUps":${JSON.stringify(queued.slice(1))}`)
-          ) {
-            spy.mockRestore();
-            refused.resolve();
-            throw new DOMException("quota", "QuotaExceededError");
-          }
-          (this === sessionStorage ? writeSession : write)(target, value);
-        });
-      onTestFinished(() => spy.mockRestore());
-      const handle = buildHandle(false, CHAT_ID);
-      handles.push(handle);
-      markSnapshotLoadedAndActable(handle, false);
-      handle.store.setState({ messageDelivery: openingDelivery(1, STARTED) });
-      const sent = Promise.withResolvers<void>();
-      onTestFinished(
-        handle.store.subscribe(({ pendingUserMessages }) => {
-          if (pendingUserMessages.length >= 2) sent.resolve();
-        }),
-      );
-      mountReceiptDrivers(handle, USER_ID);
-      await refused.promise;
-      act(() => handle.store.setState({ accessVerdictEpoch: null }));
-      act(() =>
+    it.for(["reconnect", "Stop"] as const)(
+      "keeps only the unsent image after a refused queue compaction and %s",
+      async (outcome, { onTestFinished }) => {
+        registerLostAnswerHandoff(true);
+        const first = textDoc("plain queued");
+        expect(await queueFromComposer(first)).toBe(true);
+        const hash = await putAndEnd(startImageWrite(), pngBytes());
+        expect(await queueFromComposer(byHashImageDoc(hash))).toBe(true);
+        const queued = selectFollowUps();
+        const key = recordMapStorageKey(
+          persistKey(STORE_KEYS.initialChatHandoff),
+          Object.keys(useInitialChatHandoffStore.getState().handoffs)[0],
+        );
+        const refused = Promise.withResolvers<void>();
+        const write = localStorage.setItem.bind(localStorage);
+        const writeSession = sessionStorage.setItem.bind(sessionStorage);
+        const spy = vi
+          .spyOn(Storage.prototype, "setItem")
+          .mockImplementation(function (this: Storage, target, value) {
+            if (
+              this === localStorage &&
+              target === key &&
+              value.includes(`"followUps":${JSON.stringify(queued.slice(1))}`)
+            ) {
+              spy.mockRestore();
+              refused.resolve();
+              throw new DOMException("quota", "QuotaExceededError");
+            }
+            (this === sessionStorage ? writeSession : write)(target, value);
+          });
+        onTestFinished(() => spy.mockRestore());
+        const handle = buildHandle(false, CHAT_ID);
+        handles.push(handle);
+        markSnapshotLoadedAndActable(handle, false);
         handle.store.setState({
-          accessVerdictEpoch: handle.store.getState().connectionEpoch,
-        }),
-      );
-      await sent.promise;
-      await locks.idle();
-      const messages = handle.store.getState().pendingUserMessages;
-      expect(
-        messages.map(({ clientActionId, messageId }) => [
-          clientActionId,
-          messageId,
-        ]),
-      ).toEqual(
-        queued.map(({ clientActionId, messageId }) => [
-          clientActionId,
-          messageId,
-        ]),
-      );
-      expect(messages[0].content).toEqual(first);
-      expect(
-        extractPlainTextFromComposerJSONContent(messages[1].content),
-      ).toContain("hello");
-      expect(findImageAttrs(messages[1].content)?.b64content).toEqual(
-        expect.any(String),
-      );
-    });
+          messageDelivery: openingDelivery(
+            1,
+            outcome === "Stop" ? { phase: "preparing" } : STARTED,
+          ),
+        });
+        const sent = Promise.withResolvers<void>();
+        onTestFinished(
+          handle.store.subscribe(({ pendingUserMessages }) => {
+            if (pendingUserMessages.length >= 2) sent.resolve();
+          }),
+        );
+        mountReceiptDrivers(handle, USER_ID);
+        await refused.promise;
+        if (outcome === "Stop") {
+          const stop = stopOpening({
+            ...OPENING_CHAT,
+            messageId: "msg-1",
+            clientActionId: "cai-1",
+          });
+          onTestFinished(() => stop.finish(false));
+          act(() =>
+            useComposerDraftStore
+              .getState()
+              .replaceDraft(ADDRESS, textDoc("newer typing"), null),
+          );
+          await act(() => locks.idle());
+          expect(
+            handle.store
+              .getState()
+              .pendingUserMessages.map((row) => row.messageId),
+          ).toEqual([queued[0].messageId]);
+          const withdrawn = openingDelivery(2, {
+            phase: "withdrawn",
+            code: "MESSAGE_START_INTERRUPTED",
+            reason: "Stopped",
+            missingHashes: [],
+            restore: { content: textDoc("first message") },
+            restoreClaimed: false,
+          });
+          act(() => {
+            handle.store.setState({ messageDelivery: withdrawn });
+            stop.finish(false);
+          });
+          await act(() => locks.idle());
+          const restored = draftText();
+          expect(restored).toContain("first message");
+          expect(restored).not.toContain("plain queued");
+          expect(restored).toContain("newer typing");
+          expect(restored.match(/hello/g)).toHaveLength(1);
+          act(() =>
+            handle.store.setState({ messageDelivery: { ...withdrawn } }),
+          );
+          await act(() => locks.idle());
+          expect(draftText()).toEqual(restored);
+          return;
+        }
+        act(() => handle.store.setState({ accessVerdictEpoch: null }));
+        act(() =>
+          handle.store.setState({
+            accessVerdictEpoch: handle.store.getState().connectionEpoch,
+          }),
+        );
+        await sent.promise;
+        await locks.idle();
+        const messages = handle.store.getState().pendingUserMessages;
+        expect(
+          messages.map(({ clientActionId, messageId }) => [
+            clientActionId,
+            messageId,
+          ]),
+        ).toEqual(
+          queued.map(({ clientActionId, messageId }) => [
+            clientActionId,
+            messageId,
+          ]),
+        );
+        expect(messages[0].content).toEqual(first);
+        expect(
+          extractPlainTextFromComposerJSONContent(messages[1].content),
+        ).toContain("hello");
+        expect(findImageAttrs(messages[1].content)?.b64content).toEqual(
+          expect.any(String),
+        );
+      },
+    );
 
     it("releases the ordered follow-ups once, with their original IDs and rich content, only on a fresh verdict, as the owner, once started", async ({
       onTestFinished,
@@ -2772,6 +2829,48 @@ describe("initial-chat-handoff driver: the files of a message it sends itself", 
       expect(supply).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("suppresses a fallback across an upload when Stop meets a writable idle chat", async () => {
+    const file = await deviceFile("opening.csv");
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [file],
+    });
+    const uploading = Promise.withResolvers<void>();
+    const upload = Promise.withResolvers<{ readonly ok: true }>();
+    computer.put.mockImplementationOnce(() => {
+      uploading.resolve();
+      return upload.promise;
+    });
+    registerWaitingHandoff(textWithFile("first message", file), true);
+    const handle = actableHandle();
+    mountSending(handle, CHAT_ID, computer.supply);
+    await uploading.promise;
+    act(() => {
+      const stop = stopOpening({
+        hostId: HOST_ID,
+        userId: USER_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        messageId: "msg-1",
+        clientActionId: "cai-1",
+      });
+      handle.store.setState({
+        transcriptBaselineEpoch: handle.store.getState().connectionEpoch,
+      });
+      handle.store.getState().adoptOpeningStop?.(stop);
+    });
+    await act(async () => {
+      upload.resolve({ ok: true });
+      await upload.promise;
+    });
+    expect(useInitialChatHandoffStore.getState().openingStops).toHaveLength(0);
+    expect(handle.store.getState().heldStop).toBeNull();
+    expect(handle.store.getState().pendingActions).toEqual({});
+    expect(handle.store.getState().pendingUserMessages).toHaveLength(0);
+    expect(draftText()).toBe("");
+  });
 
   it("sends the opening once when the same person signs in again during its upload", async () => {
     const signIn = await createRealSignInBinding();

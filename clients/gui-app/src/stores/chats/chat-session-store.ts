@@ -1,4 +1,9 @@
 import {
+  composerTurnStatus,
+  resolvedHostTurnStatus,
+} from "./chat-run-activity";
+import type { OpeningStop } from "./opening-stop";
+import {
   appendedFacts,
   approvalsForTurn,
   emptyEventFacts,
@@ -2027,7 +2032,9 @@ export interface ChatSessionState extends ChatEventFacts {
   readonly pendingTurn?: PendingTurn | null;
   readonly turnObservedAt?: number;
   readonly queueTurnContinuity?: boolean;
+  readonly adoptOpeningStop?: (stop: OpeningStop) => void;
   readonly heldStop?: {
+    readonly opening?: OpeningStop;
     readonly messageId: string;
     readonly clientActionId: string;
     /** One cancellation attempt; the Stop still owns this message until it settles. */
@@ -6382,7 +6389,16 @@ function buildChatSessionStore(
         if (input.transportIsCurrent?.() !== false) return true;
         // The scheduler drops the frame unsent. Settle the expired account
         // write outside its queue scan so a subscriber cannot end the stream.
-        queueMicrotask(() => settleWithdrawnAction(input, clientActionId));
+        queueMicrotask(() => {
+          if (
+            input.frame.kind === "stop" &&
+            input.transportIsCurrent &&
+            pendingActionForId(input.get().pendingActions, clientActionId) !==
+              pending
+          )
+            return;
+          settleWithdrawnAction(input, clientActionId);
+        });
         return false;
       }),
       pending.withdrawal?.signal,
@@ -6715,6 +6731,7 @@ function buildChatSessionStore(
     readonly get: SendActionInput["get"];
     readonly clientActionId: string;
     readonly source: "stopButton" | "backgroundSession";
+    readonly currentOpening?: () => boolean;
     readonly turnId: string | null;
   }): string | null =>
     sendAction({
@@ -6729,6 +6746,12 @@ function buildChatSessionStore(
         turnId: input.turnId,
         ...(input.source === "stopButton" ? { fromStopButton: true } : {}),
       },
+      ...(input.currentOpening
+        ? {
+            requiresConnectionGrant: true,
+            transportIsCurrent: input.currentOpening,
+          }
+        : {}),
       pending: basicPending(input.clientActionId, "stop"),
       pendingUserMessage: null,
     });
@@ -7164,9 +7187,174 @@ function buildChatSessionStore(
       flushHeldStop();
     };
 
+    const openingWires = new Set<string>();
+    let acceptedOpening: OpeningStop | null = null;
+
+    function detachOpening(stop: OpeningStop): void {
+      if (get().heldStop?.opening !== stop) return;
+      const attempt = stop.attempt;
+      rawSet((state) => ({
+        heldStop: null,
+        ...(attempt?.owner === get
+          ? {
+              pendingActions: withoutPendingAction(
+                state.pendingActions,
+                attempt.wireId,
+              ),
+            }
+          : {}),
+      }));
+    }
+
+    function endOpening(stop: OpeningStop, retireFallback: boolean): void {
+      if (stop.owner === get) stop.finish(retireFallback);
+      else detachOpening(stop);
+    }
+
+    function openingAccess(
+      state: ChatSessionState,
+    ): "ready" | "wait" | "closed" {
+      if (state.fatalClose) {
+        return state.fatalClose.code === "EPIC_ACCESS_DENIED" &&
+          !state.snapshotLoaded &&
+          options.taskRefusesAccess?.() === false
+          ? "wait"
+          : "closed";
+      }
+      const verdict = connectionChatAccessVerdict(state);
+      if (
+        accessRefusesSend(verdict) ||
+        (verdict.kind === "allowed" && state.access?.canAct === false)
+      )
+        return "closed";
+      return state.snapshotLoaded &&
+        state.connectionStatus === "open" &&
+        state.transcriptBaselineEpoch === state.connectionEpoch &&
+        state.transcriptBaselineEpoch >= 0 &&
+        verdict.kind === "allowed"
+        ? "ready"
+        : "wait";
+    }
+
+    // Only an authoritative end can retire a previously observed first turn.
+    // Until then the host can still be activating the seed without a turn ID.
+    function waitingForOpeningTurn(
+      stop: OpeningStop,
+      state: ChatSessionState,
+    ): boolean {
+      const id = stop.target.messageId;
+      if (!stop.seen) {
+        const delivery = state.messageDelivery;
+        if (delivery?.messageId === id) {
+          if (
+            delivery.state.phase === "pending" ||
+            delivery.state.phase === "preparing"
+          )
+            return true;
+        } else if (!state.activeTurn && !stop.confirmed && !stop.readyForIdle())
+          return true;
+        if (
+          state.queue.status !== "paused" &&
+          state.queue.items.some(
+            (row) => row.kind === "prompt" && row.messageId === id,
+          )
+        )
+          return true;
+      }
+      return (
+        !state.activeTurn &&
+        resolvedHostTurnStatus(state, composerTurnStatus(state.runStatus)) !==
+          null
+      );
+    }
+
+    function flushOpening(stop: OpeningStop, state: ChatSessionState): void {
+      if (stop.finished || stop.owner !== get) return endOpening(stop, false);
+      const access = openingAccess(state);
+      if (access === "closed") return endOpening(stop, false);
+      if (access === "wait") return;
+      const id = stop.target.messageId;
+      if (withdrawnMessageDeliveryId(state.messageDelivery) === id)
+        return endOpening(stop, false);
+      const active = state.activeTurn;
+      if (active?.userMessageId !== id) {
+        if (!waitingForOpeningTurn(stop, state)) endOpening(stop, true);
+        return;
+      }
+      stop.seen = true;
+      if (active.status === "stopping") return;
+      if (active.status !== "starting" && active.status !== "running")
+        return endOpening(stop, true);
+      if (
+        active.turnId &&
+        canSendAction(get) &&
+        state.accessVerdictEpoch === state.connectionEpoch
+      )
+        sendOpeningStop(stop, active.turnId);
+    }
+
+    function sendOpeningStop(stop: OpeningStop, turnId: string): void {
+      const id = stop.target.messageId;
+      const attempt = stop.reserve(get, turnId);
+      if (!attempt) return;
+      const currentOpening = () => {
+        const live = get();
+        const turn = live.activeTurn;
+        return (
+          !stop.finished &&
+          stop.owner === get &&
+          stop.attempt === attempt &&
+          live.heldStop?.opening === stop &&
+          live.connectionEpoch === attempt.epoch &&
+          live.transcriptBaselineEpoch === attempt.epoch &&
+          live.snapshotLoaded &&
+          live.accessVerdictEpoch === attempt.epoch &&
+          canSendAction(get) &&
+          connectionChatAccessVerdict(live).kind === "allowed" &&
+          turn?.userMessageId === id &&
+          turn.turnId === attempt.turnId &&
+          (turn.status === "starting" || turn.status === "running")
+        );
+      };
+      openingWires.add(attempt.wireId);
+      let sent: string | null = null;
+      try {
+        sent = sendTurnStopFrame({
+          source: "stopButton",
+          set,
+          get,
+          clientActionId: attempt.wireId,
+          turnId: attempt.turnId,
+          currentOpening,
+        });
+      } catch {
+        // A lost write remains uncertain. A new baseline may retry its wire ID.
+        return;
+      } finally {
+        if (sent === null && stop.attempt === attempt) {
+          rawSet((live) => ({
+            pendingActions: withoutPendingAction(
+              live.pendingActions,
+              attempt.wireId,
+            ),
+          }));
+        }
+      }
+    }
+
     function flushHeldStop(): void {
       const state = get();
+      if (
+        acceptedOpening &&
+        state.activeTurn?.userMessageId &&
+        state.activeTurn.userMessageId !== acceptedOpening.target.messageId
+      ) {
+        if (state.lastAcceptedStopId === acceptedOpening.id)
+          rawSet({ lastAcceptedStopId: null });
+        acceptedOpening = null;
+      }
       const held = state.heldStop;
+      if (held?.opening) return flushOpening(held.opening, state);
       if (
         !held ||
         !canSendAction(get) ||
@@ -16125,8 +16313,48 @@ function buildChatSessionStore(
       }
     }
 
-    /** Whether the ack was a card controller's, which reports it itself. */
-    function acknowledgedByCard(frame: ChatActionAckFrame): boolean {
+    function acceptedStopId(wireId: string): string {
+      return acceptedOpening?.attempt?.wireId === wireId
+        ? acceptedOpening.id
+        : wireId;
+    }
+
+    /** Retired attempts and turn changes are local to this press. Normal
+     * acceptance and genuine refusal continue through the shared ack path. */
+    function acknowledgeOpening(frame: ChatActionAckFrame): boolean {
+      const opening = get().heldStop?.opening;
+      if (openingWires.has(frame.clientActionId)) {
+        const attempt = opening?.currentAttempt(get, frame.clientActionId);
+        const race =
+          frame.status === "rejected" &&
+          (frame.code === "TURN_MISMATCH" || frame.code === "NO_ACTIVE_TURN");
+        if (race) suppressNoticeAfterDispatch(frame.clientActionId);
+        if (!opening || !attempt) return true;
+        if (race) {
+          opening.refused.add(attempt.turnId);
+          opening.attempt = null;
+          set((live) => ({
+            pendingActions: withoutPendingAction(
+              live.pendingActions,
+              frame.clientActionId,
+            ),
+          }));
+          return true;
+        }
+        if (frame.status === "accepted") {
+          opening.accepted = true;
+          acceptedOpening = opening;
+        } else {
+          // Keep the pending action for the regular rejection notice.
+          opening.detach = null;
+          opening.finish(false);
+        }
+      }
+      return false;
+    }
+
+    function acknowledgedSeparately(frame: ChatActionAckFrame): boolean {
+      if (frame.action === "stop" && acknowledgeOpening(frame)) return true;
       if (frame.action === "dismissWaitingTrigger") {
         waitingTriggers.acknowledge(
           frame.clientActionId,
@@ -19193,7 +19421,7 @@ function buildChatSessionStore(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
-        if (acknowledgedByCard(frame)) return;
+        if (acknowledgedSeparately(frame)) return;
         noteSendAck(
           pendingActionForId(get().pendingActions, frame.clientActionId),
           frame,
@@ -19410,7 +19638,9 @@ function buildChatSessionStore(
               unconfirmedSendActionIds: nextUnconfirmedSends,
               pendingActions: nextPending,
               ...(pending.action === "stop"
-                ? { lastAcceptedStopId: pending.clientActionId }
+                ? {
+                    lastAcceptedStopId: acceptedStopId(pending.clientActionId),
+                  }
                 : {}),
               acceptedActions: addAcceptedAction(
                 state.acceptedActions,
@@ -22044,6 +22274,30 @@ function buildChatSessionStore(
           pendingUserMessage: null,
         });
       },
+      adoptOpeningStop: (stop) => {
+        if (
+          disposed ||
+          stop.reserved ||
+          stop.finished ||
+          stop.target.chatId !== options.chatId ||
+          stop.target.epicId !== options.epicId ||
+          stop.target.hostId !== options.hostId ||
+          stop.target.userId !== options.userId
+        )
+          return;
+        const existing = get().heldStop;
+        if (existing && existing.opening !== stop) return;
+        if (stop.owner !== get) stop.detach?.();
+        stop.owner = get;
+        stop.detach = () => detachOpening(stop);
+        set({
+          heldStop: {
+            opening: stop,
+            messageId: stop.target.messageId,
+            clientActionId: stop.id,
+          },
+        });
+      },
       stopTurn: () => {
         const clientActionId = uuidv4();
         const state = get();
@@ -23405,6 +23659,11 @@ function buildChatSessionStore(
       },
       dispose: () => {
         if (disposed) return;
+        const opening = get().heldStop?.opening;
+        if (opening?.owner === get) {
+          opening.owner = null;
+          opening.detach = null;
+        }
         forgetSentPictures(options, null);
         releasedDeliveryRestoreHoldIds.clear();
         if (get().restoringWithdrawnMessageId !== null) {

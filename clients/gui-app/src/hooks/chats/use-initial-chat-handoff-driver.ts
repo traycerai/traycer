@@ -52,6 +52,7 @@ import {
   taskFollowUpBlocks,
   selectInitialChatHandoff,
   selectSentDraftQueue,
+  openingStopFor,
   selectSettledFollowUpIds,
   selectUnsettledFollowUps,
   trackChatView,
@@ -235,8 +236,14 @@ export function useInitialChatHandoffDriver(
     watchEdits ? useWorktreeIntentStagingStore.subscribe : noEditSubscription,
     () => watchEdits && isQueueEditOpen(),
   );
+  const stopping = useInitialChatHandoffStore(
+    (state) =>
+      openingStopFor(state, { ...scope, chatId: nodeId }) !== undefined,
+  );
   const messageOut = ownMessageIsOut(handoff, chatSnapshot, openingSettled);
-  const seed = seededMessage(handoff, firstUnsettled, messageOut);
+  const seed = stopping
+    ? null
+    : seededMessage(handoff, firstUnsettled, messageOut);
   const preparedActionId = seed?.clientActionId ?? null;
   const supplySeedFiles = useSeedFilesSupply(
     supplyFiles,
@@ -282,6 +289,7 @@ export function useInitialChatHandoffDriver(
       deliveryMessageId: delivery?.messageId ?? null,
       openingSettled,
     });
+    if (stopping && (step.kind === "send" || step.kind === "consume")) return;
     if (step.kind !== "consume") {
       failedPersistRef.current = null;
     }
@@ -313,6 +321,7 @@ export function useInitialChatHandoffDriver(
     canAct,
     connectionStatus,
     delivery,
+    stopping,
     draftTarget,
     editing,
     failedSendRestoration,
@@ -731,6 +740,8 @@ function settleFollowUps(
       handoff
   )
     return false;
+  if (openingStopFor(useInitialChatHandoffStore.getState(), handoff))
+    return false;
   const phase = matchingDeliveryPhase(state, handoff);
   if (handoff.opening !== undefined)
     return deliverFollowUps(input, owner, items, handoff);
@@ -812,6 +823,15 @@ function giveBackFollowUps(
   return true;
 }
 
+function followUpPolicy(
+  item: TaskFollowUp,
+  steerSupported: boolean,
+): ChatQueueDeliveryPolicy {
+  return item.deliveryPolicy === "after_safe_point" && steerSupported
+    ? "after_safe_point"
+    : "after_turn";
+}
+
 /**
  * Sends the follow-ups in order. One that cannot go out puts it and the rest
  * back in the composer; while that composer cannot take them, the unsent
@@ -834,10 +854,7 @@ function deliverFollowUps(
       connectionChatAccessVerdict(live).kind !== "allowed"
     )
       return keepUnsentFollowUps(input, handoff, unsent, index > 0);
-    const deliveryPolicy: ChatQueueDeliveryPolicy =
-      item.deliveryPolicy === "after_safe_point" && live.steerProtocolSupported
-        ? "after_safe_point"
-        : "after_turn";
+    const deliveryPolicy = followUpPolicy(item, live.steerProtocolSupported);
     const prepared = followUpSend(item, index, input);
     if (prepared === null)
       return keepUnsentFollowUps(input, handoff, unsent, index > 0);
@@ -847,6 +864,8 @@ function deliverFollowUps(
       showMessageFilesRefusal(prepared.refusal, "message");
       return true;
     }
+    if (openingStopFor(useInitialChatHandoffStore.getState(), handoff))
+      return keepUnsentFollowUps(input, handoff, unsent, index > 0);
     const sent = live.sendSeededUserMessage({
       ...(item.desktopDraft === true ? { draftDeliveries: [] } : {}),
       messageId: item.messageId,
@@ -892,6 +911,19 @@ function keepUnsentFollowUps(
   return false;
 }
 
+// File preparation may finish after Stop or after a new handoff took its place.
+function maySendSeed(
+  input: ApplyInitialChatHandoffStepInput,
+  row: InitialChatHandoff,
+): boolean {
+  const state = useInitialChatHandoffStore.getState();
+  return (
+    !openingStopFor(state, row) &&
+    !isOpeningPendingConsume(state, row) &&
+    selectInitialChatHandoff(state, input.scope) === row
+  );
+}
+
 /**
  * A handoff finishes for the account that registered it, once that account
  * signs back in or the app reloads, and never goes out under another
@@ -904,60 +936,9 @@ function applyInitialChatHandoffStep(
   switch (input.step.kind) {
     case "noop":
       return;
-    case "send": {
-      if (input.handoff === null) return;
-      const owner = input.handoff.userId;
-      if (owner === null || !sendsAsQueueOwner(input.sender, owner)) return;
-      if (
-        input.handoff.messageId === null ||
-        input.handoff.clientActionId === null
-      ) {
-        return;
-      }
-      // Its images are still being resolved, or its files supplied. Holding is
-      // the whole point of the `null`: the transition fires again when that
-      // settles.
-      const { seededSend } = input;
-      if (seededSend === null) return;
-      const live = input.readState();
-      if (
-        live.connectionStatus !== "open" ||
-        connectionChatAccessVerdict(live).kind !== "allowed"
-      )
-        return;
-      const sender: UserMessageSender = { type: "user", userId: owner };
-      if (seededSend.kind === "stopped") {
-        returnStoppedOpening(live, input, input.handoff, {
-          sender,
-          refusal: seededSend.refusal,
-        });
-        return;
-      }
-      // Reuse the handoff's pre-minted ids so this send reconciles the
-      // optimistic seed in place (and matches the host turn-overlap
-      // idempotency gate) rather than rendering a second user message.
-      const sent = live.sendSeededUserMessage({
-        draftDeliveries: input.handoff.draftDeliveries,
-        messageId: input.handoff.messageId,
-        clientActionId: input.handoff.clientActionId,
-        content: seededSend.content,
-        browserAnnotations: input.handoff.browserAnnotations,
-        accountContext: input.handoff.accountContext,
-        sender,
-        settings: input.handoff.settings,
-        worktreeIntent: input.handoff.worktreeIntent,
-      });
-      if (sent === null) return;
-      useInitialChatHandoffStore
-        .getState()
-        .markSending(
-          input.scope,
-          input.nodeId,
-          sent.clientActionId,
-          sent.messageId,
-        );
+    case "send":
+      sendOpeningSeed(input);
       return;
-    }
     case "consume":
       consumeOpening(input, input.step.clientActionId);
       return;
@@ -976,6 +957,61 @@ function applyInitialChatHandoffStep(
       restoreRefusedComposerDraft(input, input.step);
       return;
   }
+}
+
+function sendOpeningSeed(input: ApplyInitialChatHandoffStepInput): void {
+  if (input.handoff === null) return;
+  const owner = input.handoff.userId;
+  if (owner === null || !sendsAsQueueOwner(input.sender, owner)) return;
+  if (
+    input.handoff.messageId === null ||
+    input.handoff.clientActionId === null
+  ) {
+    return;
+  }
+  // Its images are still being resolved, or its files supplied. Holding is
+  // the whole point of the `null`: the transition fires again when that
+  // settles.
+  const { seededSend } = input;
+  if (seededSend === null) return;
+  const live = input.readState();
+  if (
+    live.connectionStatus !== "open" ||
+    connectionChatAccessVerdict(live).kind !== "allowed"
+  )
+    return;
+  const sender: UserMessageSender = { type: "user", userId: owner };
+  if (seededSend.kind === "stopped") {
+    returnStoppedOpening(live, input, input.handoff, {
+      sender,
+      refusal: seededSend.refusal,
+    });
+    return;
+  }
+  // Reuse the handoff's pre-minted ids so this send reconciles the
+  // optimistic seed in place (and matches the host turn-overlap
+  // idempotency gate) rather than rendering a second user message.
+  if (!maySendSeed(input, input.handoff)) return;
+  const sent = live.sendSeededUserMessage({
+    draftDeliveries: input.handoff.draftDeliveries,
+    messageId: input.handoff.messageId,
+    clientActionId: input.handoff.clientActionId,
+    content: seededSend.content,
+    browserAnnotations: input.handoff.browserAnnotations,
+    accountContext: input.handoff.accountContext,
+    sender,
+    settings: input.handoff.settings,
+    worktreeIntent: input.handoff.worktreeIntent,
+  });
+  if (sent === null) return;
+  useInitialChatHandoffStore
+    .getState()
+    .markSending(
+      input.scope,
+      input.nodeId,
+      sent.clientActionId,
+      sent.messageId,
+    );
 }
 
 /** Ends an opening that was stopped for its files as a refused send ends. */
@@ -1183,6 +1219,7 @@ function consumeOpening(
     selectInitialChatHandoff(store, input.scope) !== handoff
   )
     return;
+  if (openingStopFor(store, handoff)) return;
   if (handoff.opening !== undefined && !openingTakesFollowUps(input, handoff))
     return;
   const followUps = handoff.followUps?.length ? handoff.followUps : null;
