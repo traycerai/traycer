@@ -2128,13 +2128,12 @@ describe("equal-ranked same-id worker records in the projected chat slice", () =
           uncheckedChatIds: [],
         }).agents;
         expect.soft(chats.allIds).toEqual(["worker", "parent"]);
-        expect.soft(agents).toHaveLength(1);
         expect
           .soft(agents)
           .toEqual([
             { id: "worker", title: last.title, hostId: last.originHostId },
           ]);
-        expect(chats.byId.worker.hostId).toBe(last.originHostId);
+        expect(chats.byId.worker.userId).toBe(last.ownerUserId);
 
         store.getState().applyChatRecordDeltas([
           {
@@ -2157,6 +2156,59 @@ describe("equal-ranked same-id worker records in the projected chat slice", () =
       }
     },
   );
+
+  it("reveals the last retained environment worker after removing the personal one", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      const store = handle.store;
+      const envAWorker = workerRecord("env_team_a", "host-a", "Environment A");
+      const envBWorker = workerRecord("env_team_b", "host-b", "Environment B");
+      store.getState().applyChatRecords(
+        [
+          envAWorker,
+          personalWorker,
+          currentListRecord({
+            chatId: "parent",
+            chatKind: "bot",
+            title: "Parent",
+          }),
+          envBWorker,
+        ],
+        null,
+      );
+      expect(store.getState().chats.allIds).toEqual(["worker", "parent"]);
+      expect(store.getState().chats.byId.worker).toMatchObject({
+        hostId: "host-personal",
+        userId: "user-b",
+      });
+
+      store.getState().applyChatRecordDeltas([
+        {
+          kind: "remove",
+          epicId: "epic-test",
+          chatId: "worker",
+          ownerUserId: personalWorker.ownerUserId,
+          originHostId: personalWorker.originHostId,
+          ownerEpoch: 0,
+          reason: "deleted",
+        },
+      ]);
+
+      const { chats } = store.getState();
+      expect.soft(chats.allIds).toEqual(["worker", "parent"]);
+      expect(chats.byId.worker.userId).toBe(envBWorker.ownerUserId);
+      expect(
+        botGroup({
+          botId: "parent",
+          chats: taskChatRows(chats, {}),
+          uncheckedChatIds: [],
+        }).agents,
+      ).toEqual([{ id: "worker", title: "Environment B", hostId: "host-b" }]);
+    } finally {
+      handle.dispose();
+    }
+  });
 });
 
 describe("an account switch on a table that has only seen deltas", () => {
