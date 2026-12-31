@@ -705,6 +705,10 @@ async function discardContents(
     for (const suffix of ["", "-wal", "-shm", "-journal"])
       repairedKeys.add(`${receipt.storeKey}${suffix}`);
   }
+  // The walk skips evidence. The trailing slash includes owned-temps
+  // itself among the parents checked before using its records.
+  const nonceParent = `${evidenceRelative}/owned-temps/`;
+  await assertPlainParents(root, nonceParent, "destination");
   // Read before the digest proof below, so the pinned inventory is deleted
   // last only while it is still the file that proof read.
   const inventoryBefore = await statBig(contentInventoryPath(root, journal.id));
@@ -851,6 +855,7 @@ async function discardContents(
   if (retained.length > 0) return retained;
 
   // The evidence folder last: it is the account of what may be deleted.
+  await assertPlainParents(root, nonceParent, "destination");
   let evidenceNames: string[] = [];
   try {
     evidenceNames = await readdir(evidenceDir);
