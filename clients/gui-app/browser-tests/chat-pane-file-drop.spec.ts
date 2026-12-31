@@ -184,7 +184,7 @@ test("a file dropped on the transcript becomes an attachment in that chat's comp
 
   await expect(
     page.locator(
-      "[data-chat-pane] [data-composer-attachment-strip] [data-composer-image-strip-badge]",
+      "[data-chat-pane] [data-composer-attachment-strip] [data-attachment-image-badge]",
     ),
   ).toHaveCount(1);
   await expect(overlayOf(page)).toHaveCount(0);
@@ -260,7 +260,5 @@ test("a neighbouring pane keeps its own drop and the chat composer receives noth
   await expect(neighbour).toHaveAttribute("data-drops", "1");
   await nextFrames(page, 3);
   await expect(overlayOf(page)).toHaveCount(0);
-  await expect(page.locator("[data-composer-image-strip-badge]")).toHaveCount(
-    0,
-  );
+  await expect(page.locator("[data-attachment-image-badge]")).toHaveCount(0);
 });

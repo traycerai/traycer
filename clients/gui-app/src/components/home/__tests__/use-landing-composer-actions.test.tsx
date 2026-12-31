@@ -1941,6 +1941,8 @@ describe("useLandingComposerActions", () => {
           <LandingComposerAttachmentStrip
             content={jsonContentForHashImage(hash, "preview")}
             onRemoveImage={() => undefined}
+            locked={false}
+            onReplaceContent={() => undefined}
             hostId={TEST_HOST_ID}
           />
         </TabSurfaceActivityProvider>,
@@ -1987,6 +1989,8 @@ describe("useLandingComposerActions", () => {
           <LandingComposerAttachmentStrip
             content={jsonContentForHashImage(hash, "preview")}
             onRemoveImage={() => undefined}
+            locked={false}
+            onReplaceContent={() => undefined}
             hostId={TEST_HOST_ID}
           />
         </TabSurfaceActivityProvider>,

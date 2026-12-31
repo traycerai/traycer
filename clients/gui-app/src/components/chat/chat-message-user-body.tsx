@@ -88,6 +88,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { sentPrQuotes } from "@/lib/composer/attached-pr-quotes";
 import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import type { ChatNameJump } from "@/components/epic-canvas/dnd/dnd";
@@ -175,6 +176,7 @@ import { moveChatTimelineScroller } from "@/components/chat/chat-timeline-follow
 import {
   chatFindA2AReceivedBodyUnitId,
   chatFindAnnotationsUnitId,
+  chatFindPrQuotesUnitId,
   chatFindMessageContentUnitId,
   chatFindMessageSenderUnitId,
   chatFindOmittedFilesUnitId,
@@ -230,7 +232,6 @@ import {
   UserMessageBubble,
 } from "./chat-user-message-content";
 import { UserMessageAttachmentGallery } from "./user-message-attachment-gallery";
-import { BrowserReferenceChips } from "./browser-reference-chips";
 import { ComposerArea } from "@/components/home/composer/composer-shell";
 import { useTimestampsShown } from "./use-timestamp-drawn";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
@@ -317,6 +318,8 @@ export function UserMessageBody({
         <UserMessageAttachmentGallery
           attachments={message.attachments}
           browserAnnotations={message.browserAnnotations}
+          annotationsFindUnitId={null}
+          prQuotes={null}
           align="end"
         />
         <div className="w-full rounded-lg border border-border/40 bg-muted/20 px-4 py-3 text-ui leading-7 text-muted-foreground">
@@ -362,6 +365,8 @@ export function UserMessageBody({
         <UserMessageAttachmentGallery
           attachments={message.attachments}
           browserAnnotations={message.browserAnnotations}
+          annotationsFindUnitId={null}
+          prQuotes={null}
           align="end"
         />
         <SlackMessageDisplayView
@@ -393,6 +398,8 @@ export function UserMessageBody({
         <UserMessageAttachmentGallery
           attachments={message.attachments}
           browserAnnotations={message.browserAnnotations}
+          annotationsFindUnitId={null}
+          prQuotes={null}
           align="end"
         />
         <AgentMessageDisplayView
@@ -1632,11 +1639,10 @@ function UserMessageDisplayView({
       : content;
   }, [message, batch]);
   const replyQuote = useCourierReplyQuote(displayContent);
+  const written = replyQuote?.rest ?? displayContent;
+  const { quotes, text } = useMemo(() => sentPrQuotes(written), [written]);
   const body = (
-    <UserMessageDisplayBody
-      message={message}
-      displayContent={replyQuote?.rest ?? displayContent}
-    />
+    <UserMessageDisplayBody message={message} displayContent={text} />
   );
 
   const confirmingDelete = actions?.confirmingDelete === true;
@@ -1699,17 +1705,18 @@ function UserMessageDisplayView({
             status={status}
             waitingQueueItemId={message.waitingForTurn?.queueItemId ?? null}
           >
+            <UserMessageReplyQuote quote={replyQuote} message={message} />
             <UserMessageAttachmentGallery
               messageId={message.id}
               attachments={message.attachments}
               browserAnnotations={message.browserAnnotations}
+              annotationsFindUnitId={chatFindAnnotationsUnitId(message.id)}
+              prQuotes={{
+                quotes,
+                findUnitId: chatFindPrQuotesUnitId(message.id),
+              }}
               align="start"
             />
-            <BrowserReferenceChips
-              findUnitId={chatFindAnnotationsUnitId(message.id)}
-              annotations={message.browserAnnotations ?? []}
-            />
-            <UserMessageReplyQuote quote={replyQuote} message={message} />
             <div
               ref={contentRef}
               data-chat-find-unit={findUnitId}
@@ -2626,6 +2633,9 @@ function InlineUserMessageEditor(props: {
   const removeImageAttachment = useCallback((id: string) => {
     editorRef.current?.removeImageAttachmentById(id);
   }, []);
+  const replaceContent = useCallback((content: JsonContent) => {
+    editorRef.current?.changeAttachments(content);
+  }, []);
 
   const openImagePicker = useCallback(() => {
     const input = imageInputRef.current;
@@ -2774,6 +2784,8 @@ function InlineUserMessageEditor(props: {
           onCancelQueueEdit={null}
           queueEditNote={null}
           onRemoveImage={removeImageAttachment}
+          onReplaceContent={replaceContent}
+          locked={editing.pending}
         />
         {editor}
       </>
@@ -2781,9 +2793,11 @@ function InlineUserMessageEditor(props: {
     [
       editing.currentChatId,
       editing.currentContent,
+      editing.pending,
       editor,
       quote,
       removeImageAttachment,
+      replaceContent,
     ],
   );
   const toolbar = useMemo(
