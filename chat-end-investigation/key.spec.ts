@@ -2,10 +2,10 @@ import { test } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 import { settle, transcriptMounted } from "./support/chat-scroll-oracle";
 const scroll = '[data-testid="chat-messages-scroll"]';
-async function open(page) {
+async function open(page, turns) {
   await page.setViewportSize({ width: 900, height: 700 });
   await page.goto(
-    fixture("chat-scroll-model") + "?line=windowed&dock=none&turns=40",
+    fixture("chat-scroll-model") + "?line=windowed&dock=none&turns=" + turns,
   );
   await page.waitForFunction(
     () =>
@@ -106,13 +106,11 @@ async function instrument(page) {
         x.style.paddingBottom =
           parseFloat(getComputedStyle(x).paddingBottom) + d + "px";
       else x.style.height = x.offsetHeight + d + "px";
+      if (d < 0) x.style.boxSizing = "border-box";
       if (d < 0) x.style.overflow = "hidden";
       sizes.push([key, before, x.offsetHeight, x.isConnected]);
       if (force)
-        ref.setItemSize(key, {
-          width: x.offsetWidth,
-          height: (s.sizes.get(key) ?? x.offsetHeight - d) + d,
-        });
+        ref.setItemSize(key, { width: x.offsetWidth, height: x.offsetHeight });
       snap("resize" + d);
     };
     const choose = (below = false) => {
@@ -203,9 +201,24 @@ test.beforeEach(async ({ page, baseURL }) => {
 });
 
 const label = "key";
-const cases = ["control", "resize", "pad", "unpad", "pill", "hide", "regrow"];
+const cases = [
+  "control",
+  "resize",
+  "held",
+  "race",
+  "captured",
+  "pad",
+  "unpad",
+  "pill",
+  "hide",
+  "regrow",
+];
 for (const kind of cases)
-  for (let i = 0; i < (["control", "resize"].includes(kind) ? 50 : 5); i++)
+  for (
+    let i = 0;
+    i < (["control", "resize", "held", "race"].includes(kind) ? 50 : 5);
+    i++
+  )
     test(kind + " " + i, async ({ page }, testInfo) => {
       test.setTimeout(24000);
       await page.addInitScript(() => {
@@ -249,12 +262,35 @@ for (const kind of cases)
           await route.fulfill({ contentType: "text/javascript", body });
         },
       );
-      await open(page);
+      await open(page, ["held", "race", "captured"].includes(kind) ? 152 : 40);
       const info = await instrument(page);
       let after;
       try {
         await page.evaluate(() => window.b.p.appendTurn());
         await nextFrames(page, 6);
+        if (["held", "race", "captured"].includes(kind)) {
+          const ord = await page.evaluate(() => {
+            const p = window.b.p,
+              state = p.windowState(),
+              tail = state.skeletonLength - 1;
+            const ord =
+              state.spans.find(
+                (span) => span.fromOrdinal <= tail && tail < span.toOrdinal,
+              ).fromOrdinal - 1;
+            p.holdRanges();
+            p.holdOrdinal(ord);
+            return ord;
+          });
+          await page.waitForFunction(
+            (wanted) =>
+              window.b.p.frameLog().some((line) => {
+                const m = /loadRange \S+ \[(\d+),(\d+)\]/.exec(line);
+                return m && Number(m[1]) <= wanted && wanted <= Number(m[2]);
+              }),
+            ord,
+            { timeout: 4000 },
+          );
+        }
         after = await page.evaluate(
           ({ kind, i }) => {
             const {
@@ -273,6 +309,23 @@ for (const kind of cases)
             const a = choose();
             start();
             window.decisions = [];
+            if (kind === "race" || kind === "captured") {
+              p.releaseRanges();
+              snap("release");
+              const change = () => {
+                pair(30, kind === "captured");
+                if (kind === "captured") s.triggerCalculateItemsInView();
+                snap("change");
+              };
+              if (kind === "captured")
+                n.addEventListener("wheel", change, {
+                  once: true,
+                  capture: true,
+                  passive: true,
+                });
+              else setTimeout(change, 5 + (i % 50));
+              return a;
+            }
             if (kind === "hide") {
               pair(90);
               p.hide("collapse");
@@ -338,13 +391,15 @@ for (const kind of cases)
           },
           { kind, i },
         );
-        if (kind !== "hide" && kind !== "regrow") {
+        if (kind === "race" || kind === "captured")
+          await page.mouse.wheel(0, -20);
+        else if (kind !== "hide" && kind !== "regrow") {
           await page.mouse.wheel(0, -510);
           await page
             .locator("[data-chat-scroll-pill]")
             .waitFor({ state: "visible", timeout: 2500 });
           await nextFrames(page, 3);
-          if (kind === "control" || kind === "resize")
+          if (kind === "control" || kind === "resize" || kind === "held")
             await page.keyboard.press("End");
           else
             await page.evaluate(() => {
