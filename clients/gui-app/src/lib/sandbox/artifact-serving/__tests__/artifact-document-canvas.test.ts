@@ -1525,6 +1525,36 @@ describe("the canvas bootstrap in a running page", () => {
         expect(shortcutPosts(page)).toHaveLength(1);
       });
 
+      it("lets go of a web component's text field first when the board is fullscreen", () => {
+        const page = playing();
+        page.deliver({
+          jsonrpc: "2.0",
+          method: "ui/notifications/host-context-changed",
+          params: { displayMode: "fullscreen" },
+        });
+        const field = inShadowRoot(page, `<input>`);
+        if (!(field instanceof page.window.HTMLElement)) {
+          throw new Error("the field is no HTML element");
+        }
+        field.focus();
+        const root = field.getRootNode();
+        if (!(root instanceof page.window.ShadowRoot)) {
+          throw new Error("the field is in no shadow root");
+        }
+        expect(root.activeElement).toBe(field);
+
+        pressAndSettle(page, field, {
+          code: "Escape",
+          key: "Escape",
+          composed: true,
+        });
+        expect(root.activeElement).toBeNull();
+        expect(shortcutPosts(page)).toEqual([]);
+
+        pressSettled(page);
+        expect(shortcutPosts(page)).toHaveLength(1);
+      });
+
       it("tells the app nothing of an Escape the page cancelled", () => {
         const page = playing();
         page.window.document.body.addEventListener("keydown", (event) => {
