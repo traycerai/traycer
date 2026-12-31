@@ -439,6 +439,34 @@ test("keyboard Show 50 more focuses the first added worker", async ({
   await expect(page.getByRole("button", { name: "Show 1 more" })).toBeVisible();
 });
 
+test("a pointer click on Show 50 more focuses the first added worker", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?many=101");
+  await setShowWorkers(page, true);
+  await page
+    .getByRole("button", { name: "Show workers of Many workers" })
+    .click();
+
+  const more = page.getByRole("button", { name: "Show 50 more" });
+  await expect(more).toBeVisible();
+  await more.scrollIntoViewIfNeeded();
+  await more.click();
+
+  const added = workerRowOf(page, "wp-many-worker-50");
+  await expect(added).toBeVisible();
+  await expect(added).toBeInViewport();
+  await expect(added).toBeFocused();
+  await expect(added).toHaveAccessibleName("Many worker 50");
+  const disclosure = page.getByRole("button", {
+    name: "Show workers of Many worker 50",
+  });
+  await expect(disclosure).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(disclosure).toBeFocused();
+});
+
 test("Enter focuses the newly added worker's disclosure when its open control is disabled", async ({
   page,
 }) => {

@@ -3125,7 +3125,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     if (!descriptionId)
       throw new Error("closed bot arrow has no status summary");
     expect(document.getElementById(descriptionId)?.textContent).toBe(
-      "1 failed, 1 waiting, 1 working",
+      "1 failed, 1 needs you, 1 working",
     );
     expect(drawnByTestId(row, "bot-failed-ping")).toHaveLength(1);
     const marks = within(row).getByTestId("bot-state-marks");
@@ -3141,7 +3141,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     if (!updatedDescriptionId)
       throw new Error("closed bot arrow lost its status summary");
     expect(document.getElementById(updatedDescriptionId)?.textContent).toBe(
-      "1 waiting, 1 working",
+      "1 needs you, 1 working",
     );
     expect(drawnByTestId(botRow("botA"), "bot-needs-you-label")).toHaveLength(
       1,
@@ -3207,46 +3207,71 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     expect(updatedArrow.getAttribute("aria-describedby")).toBeNull();
   });
 
-  it("shows a closed worker arrow's failure tooltip on desktop focus", async () => {
-    botsListState.tooltipsSuppressed = false;
-    botsListState.unreadFailures = new Set(["failed-child"]);
-    mountBotsList([bot("botA", 900), worker("failed-child", "botA", 800)]);
-    act(() =>
-      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
-    );
+  it.each([
+    {
+      failedIds: ["failed-child"],
+      askingIds: [],
+      description: "1 failed",
+    },
+    {
+      failedIds: [],
+      askingIds: ["asking-one"],
+      description: "1 needs you",
+    },
+    {
+      failedIds: [],
+      askingIds: ["asking-one", "asking-two"],
+      description: "2 need you",
+    },
+  ])(
+    "announces $description on a focused closed worker arrow",
+    async ({ failedIds, askingIds, description }) => {
+      botsListState.tooltipsSuppressed = false;
+      botsListState.unreadFailures = new Set(failedIds);
+      mountBotsList([
+        bot("botA", 900),
+        ...[...failedIds, ...askingIds].map((id, index) =>
+          worker(id, "botA", 800 - index),
+        ),
+      ]);
+      act(() => askApprovalOf(askingIds));
+      act(() =>
+        useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+      );
 
-    const user = userEvent.setup();
-    const titleButton = botRow("botA").querySelector<HTMLElement>(
-      '[data-slot="task-panel-bot-open"]',
-    );
-    if (!titleButton) throw new Error("bot title button is missing");
-    const openArrow = screen.getByRole("button", {
-      name: "Hide workers of Bot botA",
-    });
-    await user.click(openArrow);
-    focusAndConfirm(titleButton);
-    await user.tab();
-    await waitFor(() => {
-      expect(screen.getByRole("tooltip").textContent).toBe("1 failed");
-    });
-    const arrow = screen.getByRole("button", {
-      name: "Show workers of Bot botA",
-      description: exactDescription("1 failed"),
-    });
-    expect(document.activeElement).toBe(arrow);
+      const user = userEvent.setup();
+      const openArrow = screen.getByRole("button", {
+        name: "Hide workers of Bot botA",
+      });
+      await user.click(openArrow);
+      const titleButton = botRow("botA").querySelector<HTMLElement>(
+        '[data-slot="task-panel-bot-open"]',
+      );
+      if (!titleButton) throw new Error("bot title button is missing");
+      focusAndConfirm(titleButton);
+      await user.tab();
+      await waitFor(() => {
+        expect(screen.getByRole("tooltip").textContent).toBe(description);
+      });
+      const arrow = screen.getByRole("button", {
+        name: "Show workers of Bot botA",
+        description: exactDescription(description),
+      });
+      expect(document.activeElement).toBe(arrow);
 
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
-    const arrowAfterEscape = screen.getByRole("button", {
-      name: "Show workers of Bot botA",
-      description: exactDescription("1 failed"),
-    });
-    expect(document.activeElement).toBe(arrowAfterEscape);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+      const arrowAfterEscape = screen.getByRole("button", {
+        name: "Show workers of Bot botA",
+        description: exactDescription(description),
+      });
+      expect(document.activeElement).toBe(arrowAfterEscape);
 
-    await user.keyboard("{Enter}");
-    expect(arrowAfterEscape.getAttribute("aria-expanded")).toBe("true");
-    expect(arrowAfterEscape.getAttribute("aria-describedby")).toBeNull();
-  });
+      await user.keyboard("{Enter}");
+      expect(arrowAfterEscape.getAttribute("aria-expanded")).toBe("true");
+      expect(arrowAfterEscape.getAttribute("aria-describedby")).toBeNull();
+    },
+  );
 
   it("shows a separate summary mark on a closed worker row", () => {
     botsListState.unreadFailures = new Set(["worker-failure"]);
@@ -3308,7 +3333,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     const descriptionId = arrow.getAttribute("aria-describedby");
     if (!descriptionId) throw new Error("nested summary is missing");
     expect(document.getElementById(descriptionId)?.textContent).toBe(
-      "1 failed, 1 waiting, 1 working",
+      "1 failed, 1 needs you, 1 working",
     );
     expect(drawn(line, '[aria-label="Failed"]')).toHaveLength(1);
     expect(drawn(line, '[aria-label="Needs you"]')).toHaveLength(0);

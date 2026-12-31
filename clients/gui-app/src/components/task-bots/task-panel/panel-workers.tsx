@@ -307,7 +307,8 @@ function description(counts: WorkerCounts | undefined) {
   if (!counts) return undefined;
   return [
     counts.failed && `${counts.failed} failed`,
-    counts.asking && `${counts.asking} waiting`,
+    counts.asking &&
+      `${counts.asking} ${counts.asking === 1 ? "needs" : "need"} you`,
     counts.working && `${counts.working} working`,
   ]
     .filter(Boolean)
@@ -441,15 +442,13 @@ export function MoreWorkers(props: {
       type="button"
       data-slot="panel-workers-more"
       className="flex min-h-7 w-full items-center rounded-md px-2 text-ui-xs text-muted-foreground hover:bg-foreground/6"
-      onClick={(event) => {
-        if (event.detail === 0) {
-          const keys = props.added().map((id) => `worker:${id}`);
-          request({
-            keys: [...keys, `worker-more:${props.parentId}`],
-            focus: true,
-            arrow: props.parentKey,
-          });
-        }
+      onClick={() => {
+        const keys = props.added().map((id) => `worker:${id}`);
+        request({
+          keys: [...keys, `worker-more:${props.parentId}`],
+          focus: true,
+          arrow: props.parentKey,
+        });
         setWorkerPage(tabId, props.botId, props.parentId, props.page);
       }}
     >
