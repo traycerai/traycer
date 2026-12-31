@@ -120,7 +120,7 @@ import { OlderComputerNotice } from "@/components/epic-canvas/renderers/older-co
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { isEditableRole } from "@/lib/epic-permissions";
-import { useEpicPermissionRole, useEpicShown } from "@/lib/epic-selectors";
+import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { useSampledNow } from "@/lib/relative-time";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { sessionDrawsOpening } from "@/components/epic-canvas/renderers/chat-tile-opening";
@@ -145,10 +145,12 @@ import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   useTaskPanelStore,
-  useTaskBotsFilters,
+  useTaskThreadFilter,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
+import { showsTask } from "@/stores/epics/open-epic/task-reload";
+import { useShallow } from "zustand/react/shallow";
 import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { OpenChatRowsContext } from "@/providers/open-chat-rows-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -215,6 +217,7 @@ import {
   BotListStatusContext,
   BotsAheadContext,
   useBotListPresentation,
+  TaskRailBotsContext,
   TaskBotsSearchDraftContext,
   TaskBotsSearchingContext,
 } from "./task-rail-context";
@@ -329,13 +332,22 @@ export function WaitingBots(props: {
   );
 }
 
+/** The standalone list needs its own visibility listener only while drawn. */
+function useBotsListShown(listVisible: boolean): boolean {
+  const rail = use(TaskRailBotsContext);
+  return useMaybeEpicStoreWhen(
+    showsTask,
+    rail?.shown ?? false,
+    rail === null && listVisible,
+  );
+}
+
 function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
-  const { query, setQuery, activePanel } = useBotsPanelSearch(
+  const { query, setQuery, activePanel, showWorkers } = useBotsPanelSearch(
     props.epicId,
     props.tabId,
   );
   const searching = query.trim().length > 0;
-  const taskShown = useEpicShown();
   useReportSearching(searching);
   const bots = use(BotsAheadContext) ?? props.bots;
   const drafts = useDraftTaskBots(props.epicId, props.tabId, bots);
@@ -353,7 +365,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
     rowCount: total,
     hasContent: searching || archived.length > 0,
   });
-  const { threadFilter, showWorkers } = useTaskBotsFilters(props.tabId);
+  const taskShown = useBotsListShown(!searching && !pending);
   const rows = searching ? (
     <OpenChatRowsContext value={null}>
       <TaskBotsSearchList
@@ -367,7 +379,6 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   ) : (
     <TaskBotsList
       taskShown={taskShown}
-      threadFilter={threadFilter}
       {...props}
       bots={bots}
       drafts={drafts}
@@ -455,15 +466,18 @@ function useBotsPanelSearch(epicId: string, panelTabId: string) {
     if (reveal !== null) setQuery("");
   }
   // So does a control that opens the list itself (`clearSearch`).
-  const searchClears = useTaskPanelStore(
-    (state) => state.searchClearsByTabId[panelTabId] ?? 0,
+  const { searchClears, showWorkers } = useTaskPanelStore(
+    useShallow((state) => ({
+      searchClears: state.searchClearsByTabId[panelTabId] ?? 0,
+      showWorkers: state.showWorkersByTabId[panelTabId] ?? false,
+    })),
   );
   const [seenClears, setSeenClears] = useState(searchClears);
   if (searchClears !== seenClears) {
     setSeenClears(searchClears);
     setQuery("");
   }
-  return { query, setQuery, activePanel };
+  return { query, setQuery, activePanel, showWorkers };
 }
 
 /** Reports whether search results replace the list in the column header. */
@@ -481,7 +495,6 @@ function useReportSearching(searching: boolean): void {
 function TaskBotsList(
   props: TaskPanelBotsTabProps & {
     readonly taskShown: boolean;
-    readonly threadFilter: TaskThreadFilter;
     readonly drafts: ReadonlyArray<DraftTaskBot>;
     readonly revealActive: boolean;
     readonly archived: ReadonlyArray<ArchivedTaskBot>;
@@ -502,7 +515,7 @@ function TaskBotsList(
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
   const viewerId = useThreadReadStore((state) => state.viewerId);
-  const { threadFilter } = props;
+  const threadFilter = useTaskThreadFilter(tabId);
   const workers = use(PanelWorkersContext);
   const complete = use(BotListStatusContext) === "complete";
   // While one of the list's bots is dragged, the list stays as the drag found
@@ -2368,6 +2381,7 @@ function TaskThreadRow(props: {
   const stateId = useId();
   const reasonId = stateId + "-reason";
   const details = stateId + "-details";
+  const providerId = stateId + "-provider";
   const mobileTarget = use(MobileTileOpenTargetContext);
   const { thread } = props;
   const preview = use(AttentionPreviewContext);
@@ -2382,7 +2396,9 @@ function TaskThreadRow(props: {
   const pressOpensMenu = useRowPressOpensMenu();
   const swapsWithMenu = !pressOpensMenu && !inDrawer;
   const menuRoom = threadRowMenuRoom(pressOpensMenu, inDrawer);
-  const externalMark = <ThreadProviderMark chat={thread.chat} />;
+  const externalMark = (
+    <ThreadProviderMark chat={thread.chat} descriptionId={providerId} />
+  );
   const marks = (
     <ThreadRowStateMarks
       fold={props.fold}
@@ -2473,8 +2489,8 @@ function TaskThreadRow(props: {
           aria-label={props.unread ? `${title}, unread` : title}
           aria-describedby={
             reason
-              ? `${reasonId} ${details} ${stateId}`
-              : `${details} ${stateId}`
+              ? `${providerId} ${reasonId} ${details} ${stateId}`
+              : `${providerId} ${details} ${stateId}`
           }
           ref={dragRef}
           onPointerDown={onPointerDown}
@@ -2718,6 +2734,7 @@ function ArchivedThreadRow(props: {
 }): ReactNode {
   const { thread } = props;
   const title = useThreadDisplayTitle(thread);
+  const watchId = useId();
   const Press = props.fold ? ThreadWithArrow : "button";
   const mobileTarget = use(MobileTileOpenTargetContext);
   const inFront = useChatInFrontOnCanvas([
@@ -2776,7 +2793,8 @@ function ArchivedThreadRow(props: {
       className={threadElbowClass(props.first)}
     >
       <Press
-        aria-label={props.fold ? title : undefined}
+        aria-label={title}
+        aria-describedby={watchId}
         type="button"
         data-testid="task-panel-archived-thread-row"
         data-chat-id={thread.id}
@@ -2801,12 +2819,14 @@ function ArchivedThreadRow(props: {
         ) : (
           <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
         )}
-        <NotificationWatch
-          surface="indicator"
-          epicId={props.epicId}
-          chatId={thread.id}
-          hostId={thread.hostId}
-        />
+        <span id={watchId} className="contents">
+          <NotificationWatch
+            surface="indicator"
+            epicId={props.epicId}
+            chatId={thread.id}
+            hostId={thread.hostId}
+          />
+        </span>
         {props.fold ? (
           <HiddenWorkerMark
             fold={props.fold}
@@ -3101,7 +3121,13 @@ function ChatPowersLine(props: {
   );
 }
 
-function ThreadProviderMark({ chat }: { chat: TaskChatRow }) {
+function ThreadProviderMark({
+  chat,
+  descriptionId,
+}: {
+  chat: TaskChatRow;
+  descriptionId: string;
+}) {
   const external = useEpicStore((state) =>
     chat.hostId !== null &&
     Object.hasOwn(state.chats.byId, chat.id) &&
@@ -3112,5 +3138,7 @@ function ThreadProviderMark({ chat }: { chat: TaskChatRow }) {
   );
   const listensIn = useListensIn(chat.id);
   const service = external?.provider ?? listensIn;
-  return service === null ? null : <ExternalProviderMark provider={service} />;
+  return service === null ? null : (
+    <ExternalProviderMark provider={service} descriptionId={descriptionId} />
+  );
 }

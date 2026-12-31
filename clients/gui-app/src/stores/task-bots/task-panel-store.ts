@@ -95,6 +95,12 @@ export const useTaskPanelStore = create<TaskPanelState>()((set, get) => ({
   },
 }));
 
+export function useTaskThreadFilter(tabId: string): TaskThreadFilter {
+  return useTaskPanelStore(
+    (state) => state.threadFilterByTabId[tabId] ?? DEFAULT_THREAD_FILTER,
+  );
+}
+
 export function useTaskBotsFilters(tabId: string) {
   return useTaskPanelStore(
     useShallow((state) => ({

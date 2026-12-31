@@ -9,7 +9,15 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { setCloudChats } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -18,12 +26,25 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makeSelectActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
 import {
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import { makeSnapshotTextDiffTile } from "@/lib/chat/snapshot-diff-tile";
+import {
+  HostClient,
+  type HostRequester,
+} from "@traycer-clients/shared/host-client/host-client";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
+import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import {
   setGivenPlaces,
@@ -82,11 +103,16 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) =>
  * task: it draws bots, eligible threads and opt-in workers, plus archived
  * records when requested.
  */
-vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) =>
-  (
-    await import("@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks")
-  ).hostClientForHostIdMock(importOriginal),
-);
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-host-client-for-host-id")
+    >();
+  return {
+    ...actual,
+    useHostClientForHostId: () => watchRequester,
+  };
+});
 vi.mock(
   "@/hooks/epic/use-task-hosts-view",
   async () =>
@@ -122,6 +148,7 @@ const tileNavigation = vi.hoisted(() => ({
   openTile: vi.fn<(intent: unknown) => void>(),
 }));
 const workerBodyRenders = vi.hoisted(() => vi.fn<(chatId: string) => void>());
+let watchRequester: HostRequester<HostRpcRegistry> | null = null;
 vi.mock("../../bots-depth/bots-depth-worker-row", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -1184,31 +1211,60 @@ describe("the Bots panel lists bots, threads and workers", () => {
     ).toBeTruthy();
   });
 
-  it("marks an external thread row in Bots with its provider", () => {
-    botsListState.starters = { "th-ext": OWNER };
-    mountBotsList([
-      bot("botA", 900),
-      chatProjection("th-ext", {
-        title: "Thread th-ext",
-        userId: OWNER,
-        hostId: HOST,
-        chatKind: "thread",
-        threadOf: "botA",
-        parentId: "botA",
-        updatedAt: 800,
-        createdAt: 1,
-        external: {
-          provider: "slack",
-          conversationId: "C1",
-          title: "Release channel",
-          url: null,
-        },
-      }),
-    ]);
-
-    const row = screen.getByTestId("task-panel-thread-row");
-    expect(within(row).getByRole("img", { name: "Slack" })).toBeTruthy();
-  });
+  it.each([false, true] as const)(
+    "announces an unread Slack thread before and after expansion with Show workers %s",
+    async (showWorkers) => {
+      botsListState.starters = { "th-ext": OWNER };
+      botsListState.unreadReplies = new Set(["th-ext"]);
+      mountBotsList([
+        bot("botA", 900),
+        chatProjection("th-ext", {
+          title: "Thread th-ext",
+          userId: OWNER,
+          hostId: HOST,
+          chatKind: "thread",
+          threadOf: "botA",
+          parentId: "botA",
+          updatedAt: 800,
+          createdAt: 1,
+          external: {
+            provider: "slack",
+            conversationId: "C1",
+            title: "Release channel",
+            url: null,
+          },
+        }),
+        worker("slack-worker", "th-ext", 700),
+      ]);
+      act(() =>
+        useTaskPanelStore
+          .getState()
+          .setShowWorkers(botsListState.tabId, showWorkers),
+      );
+      const name = "Release channel, unread";
+      const announcedThread = () =>
+        screen.getByRole("button", {
+          name,
+          description: exactDescription("Slack"),
+        });
+      focusAndConfirm(announcedThread());
+      expect(screen.getByRole("img", { name: "Slack" })).not.toBeNull();
+      const arrow = screen.queryByRole("button", {
+        name: "Show workers of Release channel",
+      });
+      expect(arrow !== null).toBe(showWorkers);
+      if (showWorkers && arrow !== null) {
+        await userEvent.setup().click(arrow);
+        focusAndConfirm(announcedThread());
+        expect(screen.getByRole("img", { name: "Slack" })).not.toBeNull();
+        expect(
+          screen.queryByRole("button", {
+            name: "Hide workers of Release channel",
+          }),
+        ).not.toBeNull();
+      }
+    },
+  );
 
   it("marks a thread that listens, once when it also came from that service", () => {
     botsListState.starters = { "th-ext": OWNER, "th-given": OWNER };
@@ -1252,6 +1308,132 @@ describe("the Bots panel lists bots, threads and workers", () => {
       ),
     ).toEqual([1, 1]);
   });
+
+  it.each([false, true] as const)(
+    "announces the provider on a listening thread before and after expansion with Show workers %s",
+    async (showWorkers) => {
+      botsListState.starters = { "th-listening": OWNER };
+      setGivenPlaces(EPIC_ID, "botA", "slack", [
+        givenPlace("th-listening", {
+          name: "#engineering",
+          level: "mentions",
+          posts: null,
+        }),
+      ]);
+      mountBotsList([
+        bot("botA", 900),
+        thread("th-listening", "botA", 800),
+        worker("listener-worker", "th-listening", 700),
+      ]);
+      act(() =>
+        useTaskPanelStore
+          .getState()
+          .setShowWorkers(botsListState.tabId, showWorkers),
+      );
+      const announcedThread = () =>
+        screen.getByRole("button", {
+          name: "Thread th-listening",
+          description: exactDescription("Slack"),
+        });
+      focusAndConfirm(announcedThread());
+      expect(screen.getByRole("img", { name: "Slack" })).not.toBeNull();
+      const arrow = screen.queryByRole("button", {
+        name: "Show workers of Thread th-listening",
+      });
+      expect(arrow !== null).toBe(showWorkers);
+      if (showWorkers && arrow !== null) {
+        await userEvent.setup().click(arrow);
+        focusAndConfirm(announcedThread());
+        expect(screen.getByRole("img", { name: "Slack" })).not.toBeNull();
+        expect(
+          screen.queryByRole("button", {
+            name: "Hide workers of Thread th-listening",
+          }),
+        ).not.toBeNull();
+      }
+    },
+  );
+
+  it.each([false, true] as const)(
+    "announces muted archived-thread notifications before and after expansion with Show workers %s",
+    async (showWorkers) => {
+      const mutedThread = archived(thread("muted-thread", "botA", 800));
+      const mounted = mountBotsList([
+        bot("botA", 900),
+        mutedThread,
+        worker("muted-thread-worker", "muted-thread", 700),
+      ]);
+      setShowArchived(true);
+      act(() =>
+        useTaskPanelStore
+          .getState()
+          .setShowWorkers(botsListState.tabId, showWorkers),
+      );
+      let requestId = 0;
+      const watchedChatIds: Array<string | null> = [];
+      const hostClient = new HostClient<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        schedulingPolicy: hostRpcSchedulingPolicy,
+        invalidator: createHostQueryInvalidator(mounted.queryClient),
+        findHostById: (hostId) => (hostId === HOST ? mockLocalHostEntry : null),
+        messenger: new MockHostMessenger<HostRpcRegistry>({
+          registry: hostRpcRegistry,
+          requestId: () => `muted-worker-${++requestId}`,
+          handlers: {
+            "host.notifications.watch": (request) => {
+              watchedChatIds.push(request.chatId);
+              return Promise.resolve({
+                mode: request.chatId === "muted-thread" ? "mute" : "automatic",
+              });
+            },
+          },
+        }),
+      });
+      hostClient.setRequestContext(
+        createRequestContextFixture({
+          origin: "renderer",
+          bearerToken: "muted-thread-test",
+        }),
+      );
+      watchRequester = hostClient.createRequester(mockLocalHostEntry);
+      onTestFinished(() => {
+        watchRequester = null;
+        hostClient.dispose();
+      });
+      mounted.view.rerender(
+        <HostRuntimeTestProvider>
+          {mounted.panelTree("visible")}
+        </HostRuntimeTestProvider>,
+      );
+
+      await screen.findByRole("img", { name: "Notifications muted" });
+      expect(watchedChatIds).toContain("muted-thread");
+      const announcedThread = () =>
+        screen.getByRole("button", {
+          name: "Thread muted-thread",
+          description: exactDescription("Notifications muted"),
+        });
+      focusAndConfirm(announcedThread());
+      const arrow = screen.queryByRole("button", {
+        name: "Show workers of Thread muted-thread",
+      });
+      expect(arrow !== null).toBe(showWorkers);
+      if (showWorkers) {
+        if (arrow === null)
+          throw new Error("thread worker disclosure is missing");
+        await userEvent.setup().click(arrow);
+        focusAndConfirm(announcedThread());
+        expect(
+          screen.queryByRole("button", {
+            name: "Hide workers of Thread muted-thread",
+          }),
+        ).not.toBeNull();
+        expect(
+          screen.getByRole("img", { name: "Notifications muted" }),
+        ).not.toBeNull();
+      }
+    },
+  );
 
   it("omits a thread whose parent bot has a different known owner under All threads, while keeping one on another host and a legacy null-authority thread", () => {
     mountBotsList([
@@ -1741,12 +1923,15 @@ describe("the Bots filter menu", () => {
       typeof taskPanelVirtualList.TaskPanelVirtualList
     >[0]["rows"][] = [];
     const RealList = taskPanelVirtualList.TaskPanelVirtualList;
-    vi.spyOn(taskPanelVirtualList, "TaskPanelVirtualList").mockImplementation(
-      (props) => {
+    const rowsSpy = vi
+      .spyOn(taskPanelVirtualList, "TaskPanelVirtualList")
+      .mockImplementation((props) => {
         observedRows.push(props.rows);
         return <RealList {...props} />;
-      },
-    );
+      });
+    onTestFinished(() => {
+      rowsSpy.mockRestore();
+    });
     const cloudThread = cloudRow({
       chatId: "cloud-sibling-thread",
       kind: "thread",
@@ -1784,9 +1969,6 @@ describe("the Bots filter menu", () => {
     const appendedCloudThread = screen.getByTestId(
       "task-panel-teammate-thread-row",
     );
-    const siblingRenders = workerBodyRenders.mock.calls.filter(
-      ([chatId]) => chatId === "sibling-worker",
-    ).length;
     const initialRows = observedRows.at(-1);
     if (!initialRows) throw new Error("virtual list rows were not observed");
     const botBVirtualRow = initialRows.find((row) => row.nodeId === "botB");
@@ -1798,6 +1980,7 @@ describe("the Bots filter menu", () => {
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("task list is not warm");
     const current = handle.store.getState().chats.byId["renamed-worker"];
+    workerBodyRenders.mockClear();
 
     act(() => {
       handle.store.setState((state) => ({
@@ -1836,18 +2019,11 @@ describe("the Bots filter menu", () => {
     expect(
       updatedRows.find((row) => row.key.includes("cloud-sibling-thread")),
     ).toBe(cloudVirtualRow);
-    expect(updatedRows.find((row) => row.nodeId === "botB")?.content).toBe(
-      botBVirtualRow.content,
-    );
     expect(
-      updatedRows.find((row) => row.key.includes("cloud-sibling-thread"))
-        ?.content,
-    ).toBe(cloudVirtualRow.content);
-    expect(
-      workerBodyRenders.mock.calls.filter(
-        ([chatId]) => chatId === "sibling-worker",
+      workerBodyRenders.mock.calls.every(
+        ([chatId]) => chatId === "renamed-worker",
       ),
-    ).toHaveLength(siblingRenders);
+    ).toBe(true);
   });
 
   it("keeps a mounted 50-row worker page open as a 51st archived worker arrives", async () => {
@@ -1863,7 +2039,10 @@ describe("the Bots filter menu", () => {
     expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(50);
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("task list is not warm");
-    const late = archived(worker("page-50", "page-bot", 750));
+    const late = {
+      ...archived(worker("page-50", "page-bot", 750)),
+      createdAt: 750,
+    };
     act(() => {
       handle.store.setState((state) => ({
         chats: {
@@ -1888,6 +2067,52 @@ describe("the Bots filter menu", () => {
     expect(workerIds()).not.toContain("page-50");
     setShowArchived(true);
     expect(workerIds()).toContain("page-50");
+  });
+
+  it("keeps a mounted live worker page open when its 51st row arrives", async () => {
+    mountBotsList([
+      bot("live-page-bot", 900),
+      ...Array.from({ length: 50 }, (_, at) => ({
+        ...worker(
+          `live-${String(at).padStart(2, "0")}`,
+          "live-page-bot",
+          800 - at,
+        ),
+        createdAt: 800 - at,
+      })),
+    ]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(50);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("task list is not warm");
+    const late = { ...worker("live-50", "live-page-bot", 750), createdAt: 750 };
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          allIds: [...state.chats.allIds, late.id],
+          byId: { ...state.chats.byId, [late.id]: late },
+        },
+      }));
+    });
+    const ids = () =>
+      screen
+        .getAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id"));
+    expect(ids()).toHaveLength(50);
+    expect(screen.getByRole("button", { name: "Show 1 more" })).toBeTruthy();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Show 1 more" }));
+    expect(ids()).toEqual([
+      ...Array.from(
+        { length: 50 },
+        (_, at) => `live-${String(at).padStart(2, "0")}`,
+      ),
+      "live-50",
+    ]);
   });
 
   it("draws a new worker under a working thread without redrawing its sibling", async () => {
@@ -1965,6 +2190,7 @@ describe("the Bots filter menu", () => {
     ]);
     const tabId = botsListState.tabId;
     act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+    const selectActive = makeSelectActiveTileRef(tabId);
     const store = useEpicCanvasStore.getState();
     const directTile = {
       ...makeOpenableNodeRef({
@@ -1998,6 +2224,9 @@ describe("the Bots filter menu", () => {
 
     const user = userEvent.setup();
     act(() => store.setActiveTilePane(tabId, botsPane.id));
+    expect(selectActive(useEpicCanvasStore.getState())?.instanceId).toBe(
+      directTile.instanceId,
+    );
     const firstPageAndHeldWorker = [
       ...Array.from(
         { length: 50 },
@@ -2063,72 +2292,128 @@ describe("the Bots filter menu", () => {
     ).toBe("true");
   });
 
-  it("drops the held 75th extra after it returns within page 100", async () => {
-    mountBotsList([
-      bot("page-bot", 900),
-      ...Array.from({ length: 101 }, (_, at) => ({
-        ...worker(
-          `page-worker-${String(at + 1).padStart(2, "0")}`,
-          "page-bot",
-          800 - at,
-        ),
-        createdAt: 800 - at,
-      })),
-      thread("page-thread", "page-bot", 650),
-    ]);
-    const tabId = botsListState.tabId;
-    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
-    await userEvent
-      .setup()
-      .click(
-        screen.getByRole("button", { name: "Show workers of Bot page-bot" }),
+  it.each([false, true] as const)(
+    "retains a held worker across its own diff and clears it on departure with search %s",
+    async (searching) => {
+      mountBotsList([
+        bot("page-bot", 900),
+        ...Array.from({ length: 101 }, (_, at) => ({
+          ...worker(
+            `page-worker-${String(at + 1).padStart(2, "0")}`,
+            "page-bot",
+            800 - at,
+          ),
+          createdAt: 800 - at,
+        })),
+        thread("page-thread", "page-bot", 650),
+      ]);
+      const tabId = botsListState.tabId;
+      act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+      const selectActive = makeSelectActiveTileRef(tabId);
+      await userEvent
+        .setup()
+        .click(
+          screen.getByRole("button", { name: "Show workers of Bot page-bot" }),
+        );
+      const store = useEpicCanvasStore.getState();
+      const heldTile = {
+        ...makeOpenableNodeRef({
+          id: "page-worker-75",
+          instanceId: "page-worker-75-original",
+          type: "chat",
+          name: "Worker page-worker-75",
+          hostId: HOST,
+        }),
+        ownerUserId: OWNER,
+      };
+      const otherTile = {
+        ...makeOpenableNodeRef({
+          id: "page-thread",
+          instanceId: "page-thread-tile",
+          type: "chat",
+          name: "Thread page-thread",
+          hostId: HOST,
+        }),
+        ownerUserId: OWNER,
+      };
+      act(() => {
+        store.openBotsPaneTileInTab(tabId, heldTile);
+        store.openSidePaneTileInTab(tabId, otherTile);
+      });
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      if (!canvas) throw new Error("task canvas is missing after split");
+      const botsPane = findPaneByRole(canvas.root, "bots");
+      const threadsPane = findPaneByRole(canvas.root, "threads");
+      if (!botsPane || !threadsPane) throw new Error("task panes are missing");
+      const user = userEvent.setup();
+      act(() => store.setActiveTilePane(tabId, botsPane.id));
+      expect(selectActive(useEpicCanvasStore.getState())?.instanceId).toBe(
+        heldTile.instanceId,
       );
-    const store = useEpicCanvasStore.getState();
-    const heldTile = {
-      ...makeOpenableNodeRef({
-        id: "page-worker-75",
-        instanceId: "page-worker-75-tile",
-        type: "chat",
-        name: "Worker page-worker-75",
-        hostId: HOST,
-      }),
-      ownerUserId: OWNER,
-    };
-    const otherTile = {
-      ...makeOpenableNodeRef({
-        id: "page-thread",
-        instanceId: "page-thread-tile",
-        type: "chat",
-        name: "Thread page-thread",
-        hostId: HOST,
-      }),
-      ownerUserId: OWNER,
-    };
-    act(() => {
-      store.openBotsPaneTileInTab(tabId, heldTile);
-      store.openSidePaneTileInTab(tabId, otherTile);
-    });
-    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-    if (!canvas) throw new Error("task canvas is missing after split");
-    const botsPane = findPaneByRole(canvas.root, "bots");
-    const threadsPane = findPaneByRole(canvas.root, "threads");
-    if (!botsPane || !threadsPane) throw new Error("task panes are missing");
-    const user = userEvent.setup();
-    act(() => store.setActiveTilePane(tabId, botsPane.id));
-    const heldRows = screen.getAllByTestId("task-panel-worker-row");
-    expect(heldRows).toHaveLength(51);
-    expect(heldRows.at(-1)?.getAttribute("data-chat-id")).toBe(
-      "page-worker-75",
-    );
-    await user.click(screen.getByRole("button", { name: "Show 50 more" }));
-    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(101);
+      const heldRows = screen.getAllByTestId("task-panel-worker-row");
+      expect(heldRows).toHaveLength(51);
+      expect(heldRows.at(-1)?.getAttribute("data-chat-id")).toBe(
+        "page-worker-75",
+      );
+      await user.click(screen.getByRole("button", { name: "Show 50 more" }));
+      expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(101);
 
-    act(() => store.setActiveTilePane(tabId, threadsPane.id));
-    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(100);
-    act(() => store.setActiveTilePane(tabId, botsPane.id));
-    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(100);
-    expect(screen.getByRole("button", { name: "Show 1 more" })).toBeTruthy();
-  });
+      const currentRows = () => screen.getAllByTestId("task-panel-worker-row");
+      const searchBar = screen.getByTestId("task-panel-bots-search-bar");
+      const search = searchBar.querySelector("input");
+      if (search === null) throw new Error("Bots search input is missing");
+      if (searching) {
+        await user.type(search, "page-worker-75");
+        expect(screen.queryByTestId("task-panel-worker-row")).toBeNull();
+      }
+
+      const sameWorkerDiff = makeSnapshotTextDiffTile({
+        hostId: HOST,
+        chatId: "page-worker-75",
+        textId: "page-worker-75-edit",
+        filePath: "notes.md",
+        beforeContent: "before",
+        afterContent: "after",
+        title: "Worker page-worker-75 edit",
+      });
+      act(() => store.openBotsPaneTileInTab(tabId, sameWorkerDiff));
+      expect(selectActive(useEpicCanvasStore.getState())?.instanceId).toBe(
+        sameWorkerDiff.instanceId,
+      );
+      if (searching) {
+        expect(screen.queryByTestId("task-panel-worker-row")).toBeNull();
+      } else {
+        expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(
+          101,
+        );
+      }
+      act(() => store.openBotsPaneTileInTab(tabId, heldTile));
+      expect(selectActive(useEpicCanvasStore.getState())?.instanceId).toBe(
+        heldTile.instanceId,
+      );
+      if (searching) {
+        expect(screen.queryByTestId("task-panel-worker-row")).toBeNull();
+        await user.clear(search);
+      }
+      expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(101);
+
+      if (searching) {
+        await user.type(search, "page-thread");
+        expect(screen.queryByTestId("task-panel-worker-row")).toBeNull();
+      }
+      act(() => store.setActiveTilePane(tabId, threadsPane.id));
+      if (searching)
+        expect(screen.queryByTestId("task-panel-worker-row")).toBeNull();
+      else expect(currentRows()).toHaveLength(100);
+      act(() => store.setActiveTilePane(tabId, botsPane.id));
+      if (searching) {
+        expect(screen.queryByTestId("task-panel-worker-row")).toBeNull();
+        await user.clear(search);
+      }
+      expect(currentRows()).toHaveLength(100);
+      expect(screen.getByRole("button", { name: "Show 1 more" })).toBeTruthy();
+    },
+  );
 
   it("keeps nested held paths past both first pages scoped to each duplicated view tab", () => {
     const nestedRows = [
@@ -2606,6 +2891,15 @@ function workerRowContainer(id: string): HTMLElement {
   return container;
 }
 
+function exactDescription(expected: string): (actual: string) => boolean {
+  return (actual) => actual.trim() === expected;
+}
+
+function focusAndConfirm(button: HTMLElement): void {
+  act(() => button.focus());
+  expect(document.activeElement).toBe(button);
+}
+
 describe("a reveal in the Bots panel", () => {
   function localRow(id: string): PanelRowRef {
     return {
@@ -2670,7 +2964,7 @@ describe("a reveal in the Bots panel", () => {
 describe("a bot's row reads what happens under it, with Show archived off and on", () => {
   it.each([false, true] as const)(
     "announces an unread restricted thread and its worker disclosure with Show workers %s",
-    (showWorkers) => {
+    async (showWorkers) => {
       botsListState.unreadReplies = new Set(["th1"]);
       mountBotsList([
         bot("botA", 900),
@@ -2705,23 +2999,36 @@ describe("a bot's row reads what happens under it, with Show archived off and on
           .setShowWorkers(botsListState.tabId, showWorkers);
       });
 
-      screen.getByRole("button", {
-        name: "Thread th1, unread",
-        description: /Couldn't be checked/,
-      });
+      const threadName = "Thread th1, unread";
+      const announcedThread = () =>
+        screen.getByRole("button", {
+          name: threadName,
+          description: exactDescription("Couldn't be checked"),
+        });
+      focusAndConfirm(announcedThread());
       const arrow = screen.queryByRole("button", {
         name: "Show workers of Thread th1",
       });
       if (showWorkers) {
-        expect(arrow).not.toBeNull();
+        if (arrow === null)
+          throw new Error("thread worker disclosure is missing");
+        await userEvent.setup().click(arrow);
+        focusAndConfirm(announcedThread());
+        expect(
+          screen.queryByRole("button", {
+            name: "Hide workers of Thread th1",
+          }),
+        ).not.toBeNull();
       } else {
         expect(arrow).toBeNull();
       }
-      expect(screen.queryByTestId("task-panel-worker-row")).toBeNull();
+      expect(screen.queryByTestId("task-panel-worker-row") !== null).toBe(
+        showWorkers,
+      );
     },
   );
 
-  it("announces a panel worker's own status separately from its disclosure", () => {
+  it("announces a panel worker's own status separately from its disclosure before and after expansion", async () => {
     mountBotsList([
       bot("botA", 900),
       worker("w3", "botA", 800),
@@ -2731,19 +3038,28 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     act(() =>
       useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
     );
-    screen.getByRole("button", {
-      name: "Worker w3",
-      description: /Working/,
-    });
+    const announcedWorker = () =>
+      screen.getByRole("button", {
+        name: "Worker w3",
+        description: exactDescription("Working"),
+      });
+    focusAndConfirm(announcedWorker());
     const arrow = screen.queryByRole("button", {
       name: "Show workers of Worker w3",
     });
-    expect(arrow).not.toBeNull();
+    if (arrow === null) throw new Error("worker disclosure is missing");
+    await userEvent.setup().click(arrow);
+    focusAndConfirm(announcedWorker());
+    expect(
+      screen.queryByRole("button", {
+        name: "Hide workers of Worker w3",
+      }),
+    ).not.toBeNull();
   });
 
   it.each([false, true] as const)(
     "describes a full working thread with Show workers %s",
-    (showWorkers) => {
+    async (showWorkers) => {
       mountBotsList([
         bot("botA", 900),
         thread("th1", "botA", 800),
@@ -2755,10 +3071,30 @@ describe("a bot's row reads what happens under it, with Show archived off and on
           .getState()
           .setShowWorkers(botsListState.tabId, showWorkers),
       );
-      screen.getByRole("button", {
-        name: "Thread th1",
-        description: /Working/,
+      focusAndConfirm(
+        screen.getByRole("button", {
+          name: "Thread th1",
+          description: exactDescription("Working"),
+        }),
+      );
+      const arrow = screen.queryByRole("button", {
+        name: "Show workers of Thread th1",
       });
+      expect(arrow !== null).toBe(showWorkers);
+      if (showWorkers && arrow !== null) {
+        await userEvent.setup().click(arrow);
+        focusAndConfirm(
+          screen.getByRole("button", {
+            name: "Thread th1",
+            description: exactDescription("Working"),
+          }),
+        );
+        expect(
+          screen.queryByRole("button", {
+            name: "Hide workers of Thread th1",
+          }),
+        ).not.toBeNull();
+      }
     },
   );
 

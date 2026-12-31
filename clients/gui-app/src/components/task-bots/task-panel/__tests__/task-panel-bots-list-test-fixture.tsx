@@ -296,6 +296,7 @@ type PanelState = "visible" | "suspended" | "unmounted";
 
 export interface MountedPanel {
   readonly view: RenderResult;
+  readonly queryClient: QueryClient;
   readonly panelTree: (state: PanelState) => ReactElement;
 }
 
@@ -433,7 +434,7 @@ function mountPanel(handle: OpenEpicStoreHandle): MountedPanel {
     </QueryClientProvider>
   );
   const view = render(panelTree("visible"));
-  return { view, panelTree };
+  return { view, queryClient, panelTree };
 }
 
 /** The chat ids of the bots the list draws, in order. */

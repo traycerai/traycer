@@ -439,6 +439,38 @@ test("keyboard Show 50 more focuses the first added worker", async ({
   await expect(page.getByRole("button", { name: "Show 1 more" })).toBeVisible();
 });
 
+test("Enter focuses the newly added worker's disclosure when its open control is disabled", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?many=101&lockedworker=1");
+  await setShowWorkers(page, true);
+  await page
+    .getByRole("button", { name: "Show workers of Many workers" })
+    .click();
+
+  const more = page.getByRole("button", { name: "Show 50 more" });
+  await more.scrollIntoViewIfNeeded();
+  await more.focus();
+  await page.keyboard.press("Enter");
+
+  const inertWorker = workerRowOf(page, "wp-many-worker-50");
+  const arrow = page.getByRole("button", {
+    name: "Show workers of Many worker 50",
+  });
+  const followingWorker = workerRowOf(page, "wp-many-worker-49");
+  const previousWorker = workerRowOf(page, "wp-many-worker-51");
+  await expect(inertWorker).toBeDisabled();
+  await expect(arrow).toBeFocused();
+
+  await page.keyboard.press("Tab");
+  await expect(followingWorker).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(arrow).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(previousWorker).toBeFocused();
+});
+
 test("Tab and Shift+Tab cross the virtual boundary through an arrow-only worker", async ({
   page,
 }) => {

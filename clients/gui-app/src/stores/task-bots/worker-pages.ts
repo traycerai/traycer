@@ -1,3 +1,7 @@
+import {
+  sameChatIdentity,
+  tileChatIdentity,
+} from "@/components/task-bots/chat-authority";
 import { create } from "zustand";
 import type { EpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeSelectActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
@@ -172,7 +176,14 @@ export function syncWorkerPages(
       state.canvasByTabId[tabId] !== before.canvasByTabId[tabId]
     ) {
       const active = makeSelectActiveTileRef(tabId);
-      if (active(state)?.instanceId !== active(before)?.instanceId)
+      // A chat and its file diff can hold the same worker while the list
+      // is unmounted for search.
+      const from = active(before);
+      const to = active(state);
+      if (from === to) continue;
+      const previous = from && tileChatIdentity(from);
+      const current = to && tileChatIdentity(to);
+      if (!previous || !current || !sameChatIdentity(previous, current))
         releaseWorkerExtras(tabId, null);
     }
   }
