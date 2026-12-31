@@ -8,7 +8,8 @@
  * counts which are cumulative. A correction issue consumes the indicated
  * automatic GET. Invalid row checks apply where the envelope still parses.
  * A first-listener step arms the next publication. A pause starts a write
- * without awaiting it. Settle releases it and observes completion.
+ * without awaiting it. The strict check can hold an unchanged row even
+ * without a rename. Settle releases the pause and observes completion.
  * N and M refer to X. Display never grants use.
  */
 type Row = {
@@ -31,9 +32,11 @@ type Decision =
 type Check = {
   x?: Decision;
   y?: Decision;
+  yRevision?: string;
   n?: string | null;
   m?: string | null;
   diskN?: string | null;
+  diskK?: "K1" | "K2" | null;
   accepted?: Row;
   displayX?: string | null;
   complete?: boolean;
@@ -72,7 +75,7 @@ type Step = (
       op: "answer";
       request: string;
       rows: readonly Row[];
-      pause?: "sync" | "before-rename";
+      pause?: "sync" | "strict-check" | "before-rename";
     }
   | { op: "fail"; request: string; cause: "network" | "timeout" }
   | { op: "settle"; request: string }
@@ -271,11 +274,16 @@ export const hostRegistrationOrderingCases: readonly Scenario[] = [
     steps: [
       seed,
       { op: "issue", caller: "A", request: "old" },
-      { op: "answer", request: "old", rows: [x7], pause: "before-rename" },
+      { op: "answer", request: "old", rows: [x7], pause: "strict-check" },
       issueA,
       issueB,
-      { ...first15, pause: "before-rename" },
-      { ...first15, request: "b", pause: "before-rename" },
+      { ...first15, pause: "before-rename", expect: { n: "7", m: "15" } },
+      {
+        ...first15,
+        request: "b",
+        pause: "before-rename",
+        expect: { n: "7", m: "15" },
+      },
       {
         op: "settle",
         request: "old",
@@ -410,7 +418,7 @@ export const hostRegistrationOrderingCases: readonly Scenario[] = [
           info: 0,
         },
       },
-      seed,
+      { ...seed, expect: { ...seed.expect, diskN: "7", diskK: "K1" } },
       {
         op: "read",
         caller: "A",
@@ -728,6 +736,7 @@ export const hostRegistrationOrderingCases: readonly Scenario[] = [
     const check: Check = {
       x: "withheld",
       y,
+      ...(y === "present" ? { yRevision: "11" } : {}),
       displayX: "10",
       complete: false,
       localUnchanged: true,
