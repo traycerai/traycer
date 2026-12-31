@@ -348,6 +348,6 @@ describe("the number a sign-in is stored with", () => {
     expect(sent.map((one) => one.has("dpop"))).toEqual([true]);
 
     await tab.store.delete(undefined);
-    expect(stored()).toEqual({ v: 1, session: null });
+    expect(stored()).toMatchObject({ v: 1, session: null });
   });
 });

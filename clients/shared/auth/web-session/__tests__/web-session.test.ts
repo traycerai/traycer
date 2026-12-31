@@ -2,7 +2,15 @@
 // token store. Only the network (`fetch`), Web Locks and the browser globals are
 // doubled. One "tab" is one fresh module graph over the same storage.
 import { IDBFactory } from "fake-indexeddb";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { unsignedJwt } from "../../../test-fixtures/unsigned-jwt";
 import type { WebSessionRecord } from "../record";
 import {
@@ -12,6 +20,9 @@ import {
   reload,
   storageEvent,
   installTabs,
+  slowDatabase,
+  type HeldDatabase,
+  type SlowDatabase,
   Tab,
 } from "./web-page";
 
@@ -62,8 +73,11 @@ function seed(value: unknown): void {
   local.setItem(KEY, JSON.stringify(value));
 }
 
+/** The stored record without the number of the write that stored it. */
 function stored() {
-  return JSON.parse(local.getItem(KEY) ?? "null");
+  const record = JSON.parse(local.getItem(KEY) ?? "null");
+  if (record !== null) delete record.seq;
+  return record;
 }
 
 async function openTab() {
@@ -78,6 +92,7 @@ async function openTab() {
 
 beforeEach(() => {
   installWebPage();
+  vi.stubGlobal("indexedDB", new IDBFactory());
   sent.length = 0;
 });
 
@@ -393,7 +408,8 @@ describe("a sign-out the person asked for", () => {
 
     const signOut = store.delete(FIRST);
     signingIn.resolve();
-    await Promise.all([signIn, signOut]);
+    await signIn;
+    expect(await signOut).toBe("kept");
 
     expect(stored()).toEqual(newer);
     expect((await store.get())?.user.id).toBe("user-2");
@@ -403,7 +419,10 @@ describe("a sign-out the person asked for", () => {
     const { store } = await openTab();
     local.setItem(`${ENDED}family-broken`, "not a number");
     for (let n = 1; n <= 10; n += 1) {
-      seed(record(family(`family-${n}`, 1), "user-1"));
+      await store.signIn(
+        { token: family(`family-${n}`, 1), refreshToken: "refresh" },
+        USER,
+      );
       await store.delete(undefined);
     }
 
@@ -456,10 +475,39 @@ describe("tabs that do not see each other's writes at once", () => {
     };
   }
 
+  let database: SlowDatabase;
+
   beforeEach(() => {
-    vi.stubGlobal("indexedDB", new IDBFactory());
+    database = slowDatabase();
+    vi.stubGlobal("indexedDB", database.factory);
     installTabs();
   });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Sets the computer's clock. Timers go on. */
+  function clockAt(time: string): void {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(`2026-01-01T${time}Z`);
+  }
+
+  /** From the next record `tab` stores, the database is slow. */
+  function slowAfterNextStore(tab: Tab) {
+    const held = Promise.withResolvers<HeldDatabase>();
+    tab.refuse = (key) => {
+      if (key !== KEY) return;
+      tab.refuse = () => undefined;
+      held.resolve(database.hold());
+    };
+    return held.promise;
+  }
+
+  async function note() {
+    const { readSlotNote } = await import("../browser-key");
+    return readSlotNote();
+  }
 
   it("signs out when the storage is full", async () => {
     const one = await newTab();
@@ -554,29 +602,20 @@ describe("tabs that do not see each other's writes at once", () => {
     expect((await other.get())?.token).toBe(NEW);
   });
 
-  it("reports a sign-in that replaces the old one while it waits as kept", async () => {
-    const one = await newTab();
-    await one.signIn(OLD, "user-1");
-    const other = await newTab();
-    const signIn = other.signIn(NEW, "user-1");
-
-    expect(await one.signOut()).toMatchObject({
-      kind: "kept",
-      credentials: { token: NEW },
-    });
-    await signIn;
-    expect((await one.get())?.token).toBe(NEW);
-  });
-
   it("writes nothing over a new sign-in that it does not come to see", async () => {
     serve(renewed);
+    clockAt("12:10:00");
     const one = await newTab();
     await one.signIn(OLD, "user-1");
     const renewing = await newTab();
     const other = await newTab();
     one.tab.fallBehind();
     renewing.tab.fallBehind();
+    // The clock was fast, and is set right between the sign-ins and while the
+    // tabs wait: nothing may go by it.
+    clockAt("12:00:00");
     await other.signIn(NEW, "user-2");
+    setTimeout(() => clockAt("11:00:00"), 100);
 
     expect(await one.signOut()).toEqual({ kind: "kept", credentials: null });
     expect((await renewing.renew()).outcome).toBe("deleted");
@@ -585,22 +624,106 @@ describe("tabs that do not see each other's writes at once", () => {
     expect(stored().session.token).toBe(NEW);
   });
 
-  it("goes on with a sign-in stored by a build that keeps no note", async () => {
+  it("keeps a new sign-in when the note of an earlier sign-out lands late", async () => {
+    serve(offline);
+    const one = await newTab();
+    await one.signIn(OLD, "user-1");
+    const behind = await newTab();
+    const other = await newTab();
+    behind.tab.fallBehind();
+    const slow = slowAfterNextStore(one.tab);
+    // Gives its note up after a second, and lets go of the lock.
+    await one.signOut();
+    const held = await slow;
+    held.resume();
+    await other.signIn(NEW, "user-2");
+    held.release();
+    // Starts after the late write, so that is done by now.
+    await other.get();
+    await other.tab.run(note);
+
+    await behind.renew();
+
+    expect(stored().session.token).toBe(NEW);
+    expect((await other.get())?.token).toBe(NEW);
+  });
+
+  it("goes on with a sign-in whose tab closed before it was noted", async () => {
+    clockAt("12:00:00");
+    serve(renewed);
     const one = await newTab();
     await one.signIn(NEW, "user-2");
-    const later = record(OLD, "user-1");
-    if (later.session === null) throw new Error("the record has a session");
-    seed({
-      ...later,
-      session: {
-        ...later.session,
-        savedAt: new Date(Date.now() + 1_000).toISOString(),
-      },
-    });
+    const { withWebSessionRecord } = await one.tab.run(() => import("../slot"));
+    await one.tab.run(() =>
+      withWebSessionRecord(async (_held, publish) =>
+        publish({ v: 1, session: null }),
+      ),
+    );
+    const slow = slowAfterNextStore(one.tab);
+    await one.signIn(OLD, "user-1");
+    (await slow).resume();
+    const other = await newTab();
+
+    expect((await other.renew()).outcome).toBe("applied");
+    expect((await other.signOut()).kind).toBe("deleted");
+    expect(stored()).toEqual(signedOut);
+  });
+
+  it("renews and signs out a sign-in stored by a build without numbers", async () => {
     serve(renewed);
+    const one = await newTab();
+    await one.signIn(NEW, "user-2");
+    // Its time is older than everything here, and must not matter.
+    seed(record(OLD, "user-1"));
 
     expect((await one.renew()).outcome).toBe("applied");
     expect(stored().session.token).toBe(OLD_RENEWED);
+    seed(record(OLD, "user-1"));
+    expect((await one.signOut()).kind).toBe("deleted");
+    expect(stored()).toEqual(signedOut);
+  });
+
+  it("goes on with the older pair of a sign-in that a crash brought back", async () => {
+    serve(renewed);
+    const one = await newTab();
+    await one.signIn(OLD, "user-1");
+    const flushed = local.getItem(KEY) ?? "";
+    await one.renew();
+    local.setItem(KEY, flushed);
+    const restarted = await newTab();
+
+    expect((await restarted.renew()).outcome).toBe("applied");
+    expect((await restarted.signOut()).kind).toBe("deleted");
+  });
+
+  it("does not spend a pair that another tab has just renewed", async () => {
+    serve(renewed);
+    const one = await newTab();
+    await one.signIn(OLD, "user-1");
+    const next = await newTab();
+    next.tab.fallBehind();
+    // Nobody waits for the lock meanwhile.
+    await one.renew();
+
+    const renewal = next.renew();
+    setTimeout(() => next.tab.catchUp(), 100);
+
+    expect((await renewal).outcome).toBe("superseded");
+    expect(sent).toHaveLength(1);
+  });
+
+  it("does not hold the lock while a sign-in waits for the key", async () => {
+    const one = await newTab();
+    await one.signIn(OLD, "user-1");
+    const other = await newTab();
+    const held = database.hold();
+    const signIn = one.signIn(NEW, "user-2");
+    held.resume();
+
+    expect((await other.signOut()).kind).toBe("deleted");
+    held.release();
+    await signIn;
+    expect(stored().session.token).toBe(NEW);
   });
 
   it("stops a renewal of its own tab", async () => {

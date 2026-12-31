@@ -1,6 +1,7 @@
 // The browser globals the stored sign-in needs, for a node test: storage, a
 // window that hears `storage` events, and Web Locks.
 import { AsyncLocalStorage } from "node:async_hooks";
+import { IDBFactory } from "fake-indexeddb";
 import { vi } from "vitest";
 
 class MemoryStorage {
@@ -104,6 +105,76 @@ export class Tab {
 }
 
 const runningTab = new AsyncLocalStorage<Tab>();
+
+export interface HeldDatabase {
+  /** Lets later opens through; the held ones stay. */
+  readonly resume: () => void;
+  readonly release: () => void;
+}
+
+export interface SlowDatabase {
+  readonly factory: { open(name: string, version: number): unknown };
+  /** Holds every open from now on. */
+  hold(): HeldDatabase;
+}
+
+/**
+ * A database whose `open` can be made slow. While it is held, an open starts
+ * only on `release`, as one does that waits behind another tab's.
+ */
+export function slowDatabase(): SlowDatabase {
+  const real = new IDBFactory();
+  let gate: Promise<void> | null = null;
+  return {
+    factory: {
+      open(name: string, version: number) {
+        if (gate === null) return real.open(name, version);
+        const waiting: {
+          result: IDBDatabase | null;
+          error: DOMException | null;
+          onupgradeneeded: (() => void) | null;
+          onsuccess: (() => void) | null;
+          onerror: (() => void) | null;
+        } = {
+          result: null,
+          error: null,
+          onupgradeneeded: null,
+          onsuccess: null,
+          onerror: null,
+        };
+        void gate.then(() => {
+          const open = real.open(name, version);
+          open.onupgradeneeded = () => {
+            waiting.result = open.result;
+            waiting.onupgradeneeded?.();
+          };
+          open.onsuccess = () => {
+            waiting.result = open.result;
+            waiting.onsuccess?.();
+          };
+          open.onerror = () => {
+            waiting.error = open.error;
+            waiting.onerror?.();
+          };
+        });
+        return waiting;
+      },
+    },
+    hold() {
+      const held = Promise.withResolvers<void>();
+      gate = held.promise;
+      return {
+        resume: () => {
+          gate = null;
+        },
+        release: () => {
+          gate = null;
+          held.resolve();
+        },
+      };
+    },
+  };
+}
 
 /** After `installWebPage`: gives each `Tab` its own storage view and window. */
 export function installTabs(): void {
