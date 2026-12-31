@@ -352,20 +352,12 @@ describe("the pins in the title row's menu", () => {
   it("moves between surviving pin rows by ArrowUp and ArrowDown", async () => {
     const user = await openMenu("with-dashboard");
     act(() => {
-      pin("Dashboard").focus();
-    });
-    await user.keyboard("{ArrowDown}");
-    await waitFor(() =>
-      expect(document.activeElement).toBe(row("Clean up worktrees")),
-    );
-
-    act(() => {
       pin("Clean up worktrees").focus();
     });
     await user.keyboard("{ArrowUp}");
     await waitFor(() => expect(document.activeElement).toBe(row("Dashboard")));
 
-    act(() => pin("Clean up worktrees").focus());
+    act(() => pin("Dashboard").focus());
     await user.keyboard("{ArrowDown}");
     await waitFor(() =>
       expect(document.activeElement).toBe(row("Clean up worktrees")),

@@ -199,6 +199,7 @@ function setup(
     options: {
       showArchived: boolean;
       ownWords: ChatSearchMessageMatch[];
+      showWorkers?: boolean;
     },
   ) =>
     taskSearchResults(
@@ -213,6 +214,7 @@ function setup(
         teammates,
         threadsOfOwnBots: threadsOfOwnBots ?? new Map(),
         showArchived: options.showArchived,
+        showWorkers: options.showWorkers ?? false,
       }),
       {
         query,
@@ -226,7 +228,7 @@ function setup(
 }
 
 describe("taskSearchResults", () => {
-  it("matches bot and thread titles by the panel's displayed title, and no worker's", () => {
+  it("finds workers by title only while Show workers is on", () => {
     const chats = [
       bot("bot", { title: "Build helper" }),
       thread("thread", "bot", { title: "Code review" }),
@@ -256,9 +258,62 @@ describe("taskSearchResults", () => {
       inBots: [],
       other: [],
     });
+    const workerResult = search("runner", {
+      ...titlesOnly(false),
+      showWorkers: true,
+    }).inBots[0];
+    expect(workerResult.subject.kind).toBe("agent");
+    if (workerResult.subject.kind !== "agent")
+      throw new Error("expected worker subject");
+    expect(workerResult.subject.chat.id).toBe("agent");
+    expect(workerResult.subject.bot.id).toBe("bot");
+    expect(workerResult.subject.listedWorker).toBe(true);
+    expect(
+      search("matching", {
+        ...titlesOnly(false),
+        showWorkers: true,
+        ownWords: messages("user", "agent"),
+      }).inBots,
+    ).toEqual([]);
     expect(
       search("new thread", titlesOnly(false)).inBots.map(({ key }) => key),
     ).toEqual(["fresh"]);
+  });
+
+  it("keeps the archived worker chain out until search shows archived chats", () => {
+    const search = setup(
+      [
+        bot("bot", { title: "Helper" }),
+        chat("A", {
+          chatKind: "agent",
+          parentId: "bot",
+          title: "First worker",
+        }),
+        chat("B", {
+          chatKind: "agent",
+          parentId: "A",
+          title: "Archived branch",
+          archivedAt: 10,
+        }),
+        chat("C", {
+          chatKind: "agent",
+          parentId: "B",
+          title: "Nested after archive",
+        }),
+      ],
+      [],
+      null,
+    );
+    const ids = (query: string, showArchived: boolean) =>
+      search(query, {
+        ...titlesOnly(showArchived),
+        showWorkers: true,
+      }).inBots.map(({ key }) => key);
+
+    expect(ids("archived branch", false)).toEqual([]);
+    expect(ids("nested after archive", false)).toEqual([]);
+    expect(ids("archived branch", true)).toEqual(["B"]);
+    expect(ids("nested after archive", true)).toEqual(["C"]);
   });
 
   it("finds a nested chat whose kind nobody stated, which has no row to open it from", () => {
