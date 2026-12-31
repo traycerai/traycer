@@ -113,7 +113,7 @@ export function buildDefaultRemoteFetcher(
         if (!current()) throw new SupersededAuthEraError();
         if (runnerHost.fleetHoldsListing(response))
           return { kind: "published" };
-        // A failed credential reread or filtered response needs reconciliation.
+        // An unadopted read whose credential reread failed still reconciles.
         return {
           kind: "hosts",
           entries: response.hosts.map((item) =>
@@ -209,10 +209,10 @@ export function createAuthBoundHostDirectory(
     startNative: native
       ? (directory) => {
           let active = true;
-          const publish = () => {
+          const stage = (): (() => void) | null => {
             const current = auth.currentNativeListing();
-            if (!active || !current) return;
-            directory.publishNativeListing(
+            if (!active || !current) return null;
+            return directory.stageNativeListing(
               auth.currentAuthEra(),
               current.read,
               current.response.hosts,
@@ -220,13 +220,15 @@ export function createAuthBoundHostDirectory(
           };
           let stop: (() => void) | undefined;
           // Take the old account seed before a replay can replace it on disk.
-          void seedRememberedHosts(auth, runnerHost, directory).then(() => {
-            if (!active) return;
-            stop = native.subscribe(publish);
-            publish();
-          });
+          const ready = seedRememberedHosts(auth, runnerHost, directory).then(
+            () => {
+              if (!active) return;
+              stop = native.subscribe(stage);
+            },
+          );
           return {
-            pendingRead: () => auth.pendingNativeRead,
+            ready,
+            pendingRead: (era) => auth.pendingNativeRead(era),
             dispose() {
               active = false;
               stop?.();

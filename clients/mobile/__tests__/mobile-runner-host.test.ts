@@ -1,3 +1,4 @@
+import { appLogger } from "@/lib/logger";
 import { buildHostScopeOptions } from "@/components/settings/host-scope/host-scope-model";
 import { setMobileApp } from "@/lib/mobile-app";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
@@ -82,6 +83,7 @@ import {
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
 import { deleteConfigurationMcpServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
+  acceptHostPqKeyForDial,
   applyHostPqKeySignal,
   clearHostKeyPinStore,
   heldHostPqKey,
@@ -5925,6 +5927,20 @@ describe("MobileRunnerHost", () => {
       return { host, auth, directory, registry, refreshes };
     }
 
+    /**
+     * Scripts the host-list reads alone. An identity check can still be
+     * retrying from an earlier sign-in, and must not take a scripted list.
+     */
+    function stubHostReads(reads: typeof fetch): void {
+      vi.stubGlobal(
+        "fetch",
+        (input: RequestInfo | URL, init: RequestInit | undefined) =>
+          String(input).includes("/api/v3/hosts")
+            ? reads(input, init)
+            : Promise.resolve(userRecordResponse("user-1")),
+      );
+    }
+
     async function listedHostIds(
       directory: HostDirectoryService,
     ): Promise<string[]> {
@@ -5962,8 +5978,7 @@ describe("MobileRunnerHost", () => {
         const late = Promise.withResolvers<Response>();
         const second = Promise.withResolvers<void>();
         const pending = Promise.withResolvers<Response>();
-        vi.stubGlobal(
-          "fetch",
+        stubHostReads(
           vi
             .fn<typeof fetch>()
             .mockResolvedValueOnce(Response.json({ hosts: rows }))
@@ -6429,6 +6444,304 @@ describe("MobileRunnerHost", () => {
           }
         },
       );
+
+      function resetOpenPhones(): void {
+        for (const { auth, directory } of opened.splice(0)) {
+          directory.dispose();
+          auth.dispose();
+        }
+        useAuthStore.getState().setSignedOut();
+        clearHostKeyPinStore();
+        window.localStorage.removeItem(rememberedHostsKey("user-1"));
+      }
+
+      it("clears the previous account's computer on sign-out while an older read is still held", async () => {
+        const { auth, directory, fleet, pending, deliver } = await overlap([y]);
+        pending.resolve(Response.json({ hosts: [x] }));
+        await fleet;
+        expect(directory.findById("x") !== null).toBe(true);
+        expect(await auth.signOut()).toBe(true);
+        expect(auth.currentAuthEra().identity).toBeNull();
+        await directory.refreshForEra(auth.currentAuthEra(), undefined);
+        expect.soft(directory.findById("x") !== null).toBe(false);
+        expect.soft(directory.getCardinality()).toBe("unknown");
+        await deliver([y]);
+        expect.soft(directory.findById("x") !== null).toBe(false);
+        expect.soft(directory.findById("y") !== null).toBe(false);
+
+        resetOpenPhones();
+        const settled = await overlap([y]);
+        settled.pending.resolve(Response.json({ hosts: [x] }));
+        await settled.fleet;
+        await settled.deliver([y]);
+        expect(await settled.auth.signOut()).toBe(true);
+        await settled.directory.refreshForEra(
+          settled.auth.currentAuthEra(),
+          undefined,
+        );
+        expect(settled.directory.findById("x") !== null).toBe(false);
+      });
+
+      it("stages selection, directory, saved rows and discovery state before either side notifies", async () => {
+        const { host, directory, fleet, pending, deliver } = await overlap([y]);
+        const kernel = new SelectionEvidenceKernel({
+          client: host.selectionAuthority,
+          now: Date.now,
+          log: silentAuthorityLog,
+        });
+        let firstKernel: {
+          readonly inDirectory: boolean;
+          readonly oldGone: boolean;
+          readonly savedId: string | null;
+          readonly concluded: boolean;
+          readonly failed: boolean;
+        } | null = null;
+        let firstDirectory: {
+          readonly effectiveHostId: string | null;
+          readonly fleetIds: readonly string[];
+          readonly savedId: string | null;
+          readonly concluded: boolean;
+          readonly failed: boolean;
+        } | null = null;
+        try {
+          await kernel.start();
+          const offKernel = kernel.onChange((snapshot) => {
+            if (firstKernel === null && snapshot.effectiveHostId === "x") {
+              firstKernel = {
+                inDirectory: directory.findById("x") !== null,
+                oldGone: directory.findById("y") === null,
+                savedId: readRememberedHosts("user-1")?.[0]?.hostId ?? null,
+                concluded: directory.hasConcludedDiscovery(),
+                failed: directory.hasFailedDiscovery(),
+              };
+            }
+          });
+          const offDirectory = directory.onChange(() => {
+            if (firstDirectory === null && directory.findById("x") !== null) {
+              firstDirectory = {
+                effectiveHostId: kernel.snapshot().effectiveHostId,
+                fleetIds: host.selectionFleet
+                  .snapshot()
+                  .hosts.map((row) => row.hostId),
+                savedId: readRememberedHosts("user-1")?.[0]?.hostId ?? null,
+                concluded: directory.hasConcludedDiscovery(),
+                failed: directory.hasFailedDiscovery(),
+              };
+            }
+          });
+          pending.resolve(Response.json({ hosts: [x] }));
+          await fleet;
+          await deliver([y]);
+          offKernel.dispose();
+          offDirectory.dispose();
+        } finally {
+          kernel.dispose();
+        }
+        expect.soft(firstKernel).toEqual({
+          inDirectory: true,
+          oldGone: true,
+          savedId: "x",
+          concluded: true,
+          failed: false,
+        });
+        expect.soft(firstDirectory).toEqual({
+          effectiveHostId: "x",
+          fleetIds: ["x"],
+          savedId: "x",
+          concluded: true,
+          failed: false,
+        });
+
+        resetOpenPhones();
+        const cold = await signedInPhone("fail");
+        rememberHosts("user-1", [x]);
+        const held = Promise.withResolvers<Response>();
+        stubHostReads(
+          vi
+            .fn<typeof fetch>()
+            .mockResolvedValueOnce(Response.json({ hosts: [unkeyed, y] }))
+            .mockReturnValueOnce(held.promise)
+            .mockImplementation(
+              async () => new Response(null, { status: 503 }),
+            ),
+        );
+        await cold.host.refreshHostFleet();
+        const coldKernel = new SelectionEvidenceKernel({
+          client: cold.host.selectionAuthority,
+          now: Date.now,
+          log: silentAuthorityLog,
+        });
+        let attachKernel: {
+          readonly yInDirectory: boolean;
+          readonly xGone: boolean;
+          readonly savedId: string | null;
+          readonly concluded: boolean;
+        } | null = null;
+        let attachDirectory: {
+          readonly effectiveHostId: string | null;
+          readonly savedId: string | null;
+        } | null = null;
+        try {
+          await coldKernel.start();
+          expect(coldKernel.snapshot().effectiveHostId).toBe("x");
+          const offKernel = coldKernel.onChange((snapshot) => {
+            if (attachKernel === null && snapshot.effectiveHostId === "y") {
+              attachKernel = {
+                yInDirectory: cold.directory.findById("y") !== null,
+                xGone: cold.directory.findById("x") === null,
+                savedId: readRememberedHosts("user-1")?.[0]?.hostId ?? null,
+                concluded: cold.directory.hasConcludedDiscovery(),
+              };
+            }
+          });
+          const offDirectory = cold.directory.onChange(() => {
+            if (
+              attachDirectory === null &&
+              cold.directory.hasConcludedDiscovery()
+            ) {
+              attachDirectory = {
+                effectiveHostId: coldKernel.snapshot().effectiveHostId,
+                savedId: readRememberedHosts("user-1")?.[0]?.hostId ?? null,
+              };
+            }
+          });
+          await cold.directory.startSeeded();
+          await vi.waitFor(() =>
+            expect(cold.directory.hasConcludedDiscovery()).toBe(true),
+          );
+          const settled = cold.directory.refresh();
+          held.resolve(Response.json({ hosts: [x, y] }));
+          await settled;
+          offKernel.dispose();
+          offDirectory.dispose();
+        } finally {
+          coldKernel.dispose();
+        }
+        expect.soft(attachKernel).toEqual({
+          yInDirectory: true,
+          xGone: true,
+          savedId: "y",
+          concluded: true,
+        });
+        expect.soft(attachDirectory).toEqual({
+          effectiveHostId: "y",
+          savedId: "y",
+        });
+      });
+
+      it("completes an already-published native read without recommitting or refetching when a dial learns K", async () => {
+        for (const phase of ["adopting", "published"] as const) {
+          resetOpenPhones();
+          const { host, auth, directory } = await signedInPhone("ok");
+          await directory.start();
+          const transport = vi
+            .fn<typeof fetch>()
+            .mockResolvedValueOnce(Response.json({ hosts: [unkeyed, y] }))
+            .mockImplementation(
+              async () => new Response(null, { status: 503 }),
+            );
+          stubHostReads(transport);
+          const stored = await host.tokenStore.get();
+          const reread = Promise.withResolvers<StoredCredentials | null>();
+          const get = vi
+            .spyOn(host.tokenStore, "get")
+            .mockResolvedValueOnce(stored)
+            .mockReturnValueOnce(reread.promise);
+          const commits: string[] = [];
+          const log = vi
+            .spyOn(appLogger, "debug")
+            .mockImplementation((message, meta) => {
+              if (
+                message === "[host-directory] refresh complete" &&
+                meta &&
+                "outcome" in meta
+              ) {
+                commits.push(String(meta.outcome));
+              }
+            });
+          let accepted = false;
+          let first: HostDirectoryEntry | null = null;
+          const onChanged = directory.onChange(() => {
+            if (first !== null || directory.findById("y") === null) return;
+            first = directory.findById("y");
+            if (phase === "published") {
+              queueMicrotask(() => {
+                accepted = acceptHostPqKeyForDial(
+                  "x",
+                  x.publicKey,
+                  x.pqPublicKey,
+                );
+              });
+            }
+          });
+          const joined = auth.fetchRegisteredHosts(
+            auth.currentAuthEra(),
+            "registry-query:user-action",
+          );
+          const listing = directory.refresh();
+          await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+          if (phase === "adopting") {
+            accepted = acceptHostPqKeyForDial("x", x.publicKey, x.pqPublicKey);
+          }
+          reread.resolve(stored);
+          const [, delivered] = await Promise.all([listing, joined]);
+          log.mockRestore();
+          get.mockRestore();
+          onChanged.dispose();
+          expect(accepted).toBe(true);
+          expect(heldHostPqKey("x", x.publicKey) === x.pqPublicKey).toBe(true);
+          expect(delivered !== null && host.fleetHoldsListing(delivered)).toBe(
+            false,
+          );
+          expect.soft(transport).toHaveBeenCalledTimes(1);
+          expect.soft(commits).toEqual(["hosts-in-fleet"]);
+          expect
+            .soft(first !== null && first === directory.findById("y"))
+            .toBe(true);
+          const liveX = directory.findById("x");
+          expect.soft(liveX !== null).toBe(phase === "published");
+          if (phase === "published") {
+            expect
+              .soft(
+                liveX !== null &&
+                  isRemoteHostDirectoryEntry(liveX) &&
+                  liveX.pqPublicKey === x.pqPublicKey,
+              )
+              .toBe(true);
+          }
+          expect
+            .soft(
+              host.selectionFleet
+                .snapshot()
+                .hosts.some((row) => row.hostId === "x"),
+            )
+            .toBe(phase === "published");
+        }
+
+        resetOpenPhones();
+        const unadopted = await signedInPhone("fail");
+        const stored = await unadopted.host.tokenStore.get();
+        const transport = vi
+          .fn<typeof fetch>()
+          .mockImplementation(async () => Response.json({ hosts: [x] }));
+        stubHostReads(transport);
+        const get = vi
+          .spyOn(unadopted.host.tokenStore, "get")
+          .mockResolvedValueOnce(stored)
+          .mockRejectedValueOnce(new Error("storage busy"))
+          .mockResolvedValue(stored);
+        await unadopted.directory.start();
+        get.mockRestore();
+        expect(transport).toHaveBeenCalledTimes(2);
+        expect(unadopted.directory.hasConcludedDiscovery()).toBe(true);
+        expect(unadopted.directory.hasFailedDiscovery()).toBe(false);
+        expect(unadopted.directory.findById("x") !== null).toBe(true);
+        expect(
+          unadopted.host.selectionFleet
+            .snapshot()
+            .hosts.some((row) => row.hostId === "x"),
+        ).toBe(true);
+      });
     });
 
     it("concludes on a listing the fleet adopted, though a second read of the registry would fail", async () => {

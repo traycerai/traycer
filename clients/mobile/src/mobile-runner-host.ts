@@ -665,7 +665,7 @@ export class MobileRunnerHost implements IRunnerHost {
   });
   private fleetReadFailedGeneration: number | null = null;
   readonly nativeHostListings: NativeHostListings | undefined;
-  private readonly listingListeners = new Set<() => void>();
+  private readonly listingListeners = new Set<() => (() => void) | null>();
   private latestListing: {
     readonly read: number;
     readonly generation: number;
@@ -726,10 +726,12 @@ export class MobileRunnerHost implements IRunnerHost {
             response: admittedListing(latest.response),
           };
         },
-        subscribe: (listener) => {
+        subscribe: (stage) => {
+          this.listingListeners.add(stage);
+          const release = stage();
           this.recheckSeededRoutes();
-          this.listingListeners.add(listener);
-          return () => this.listingListeners.delete(listener);
+          release?.();
+          return () => this.listingListeners.delete(stage);
         },
       };
     }
@@ -934,7 +936,11 @@ export class MobileRunnerHost implements IRunnerHost {
   // any now-unusable route without claiming a new observation of membership.
   private recheckSeededRoutes(): void {
     const latest = this.latestListing;
-    if (!latest) return;
+    if (
+      !latest ||
+      latest.generation !== this.selectionIdentity.current().generation
+    )
+      return;
     const listing = admittedListing(latest.response);
     if (listing === latest.response) return;
     const current = this.selectionFleet.snapshot();
@@ -957,11 +963,18 @@ export class MobileRunnerHost implements IRunnerHost {
   ): void {
     if (read < this.newestPublishedFleetRead) return;
     const { response } = result;
-    if (response) this.latestListing = { read, generation, response };
+    const releases: Array<() => void> = [];
+    if (response) {
+      this.latestListing = { read, generation, response };
+      for (const stage of this.listingListeners) {
+        const release = stage();
+        if (release !== null) releases.push(release);
+      }
+    }
     this.publishRoutes(read, generation, result);
     // Equal routes can hide changed keys, labels, or the first confirmed empty list.
     if (response && this.latestListing?.response === response) {
-      for (const listener of this.listingListeners) listener();
+      for (const release of releases) release();
     }
   }
 

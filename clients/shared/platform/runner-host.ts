@@ -1709,7 +1709,7 @@ export interface NativeHostListings {
     identity: string,
     bearer: string,
   ): { readonly read: number; readonly response: HostListResponse } | null;
-  subscribe(listener: () => void): () => void;
+  subscribe(stage: () => (() => void) | null): () => void;
 }
 
 /**

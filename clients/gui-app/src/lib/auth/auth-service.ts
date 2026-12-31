@@ -1222,7 +1222,7 @@ export class AuthService
     readonly bearer: string;
     readonly era: AuthEra;
     readonly request: Promise<RegisteredHostList | null>;
-    readonly started: number;
+    readonly started: number | undefined;
   } | null = null;
   private currentProfile: AuthProfile | null = null;
   // The last confirmed owner survives a temporary withdrawal of the live
@@ -4753,9 +4753,24 @@ export class AuthService
     throw new Error("Couldn't reach Traycer to load your subscription.");
   }
 
-  /** The request just issued or joined, even when the fleet has advanced since. */
-  get pendingNativeRead(): number | undefined {
-    return this.registeredHostsInFlight?.started;
+  /** The native request dispatched or joined for this current era and bearer. */
+  pendingNativeRead(era: AuthEra): number | undefined {
+    if (!this.runnerHost.nativeHostListings || this.disposed) return undefined;
+    const bearer = this.cloudBearer();
+    const live = this.currentAuthEra();
+    const inFlight = this.registeredHostsInFlight;
+    if (
+      bearer === null ||
+      live.identity !== era.identity ||
+      live.credentialGeneration !== era.credentialGeneration ||
+      inFlight === null ||
+      inFlight.bearer !== bearer ||
+      inFlight.era.identity !== era.identity ||
+      inFlight.era.credentialGeneration !== era.credentialGeneration
+    ) {
+      return undefined;
+    }
+    return inFlight.started;
   }
 
   currentNativeListing() {
@@ -4770,9 +4785,13 @@ export class AuthService
   private deliveredListing(
     response: RegisteredHostList | null,
     era: AuthEra,
-    started: number,
+    started: number | undefined,
   ): RegisteredHostList | null {
-    if (!this.runnerHost.nativeHostListings || response === null)
+    if (
+      !this.runnerHost.nativeHostListings ||
+      started === undefined ||
+      response === null
+    )
       return response;
     const live = this.currentAuthEra();
     if (
@@ -4901,18 +4920,36 @@ export class AuthService
         inFlight.started,
       );
     }
+    const dispatched = this.dispatchRegisteredHosts(bearer, era, trigger);
+    this.registeredHostsInFlight = dispatched;
+    try {
+      return this.deliveredListing(
+        await dispatched.request,
+        era,
+        dispatched.started,
+      );
+    } finally {
+      this.releaseRegisteredHostsSlot(dispatched.request);
+    }
+  }
+
+  private dispatchRegisteredHosts(
+    bearer: string,
+    era: AuthEra,
+    trigger: DirectoryRead | void,
+  ) {
+    const before = this.runnerHost.nativeHostListings?.started();
     const request = this.performFetchRegisteredHosts(
       bearer,
       era,
       trigger ?? "registry-directory:reconcile",
     );
-    const started = this.runnerHost.nativeHostListings?.started() ?? 0;
-    this.registeredHostsInFlight = { bearer, era, request, started };
-    try {
-      return this.deliveredListing(await request, era, started);
-    } finally {
-      this.releaseRegisteredHostsSlot(request);
-    }
+    const after = this.runnerHost.nativeHostListings?.started();
+    const started =
+      before !== undefined && after !== undefined && after > before
+        ? before + 1
+        : undefined;
+    return { bearer, era, request, started };
   }
 
   /**
