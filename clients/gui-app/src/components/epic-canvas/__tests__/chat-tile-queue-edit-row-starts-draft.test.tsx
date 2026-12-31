@@ -1,5 +1,5 @@
 import "./chat-tile-queue-edit-stubs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
@@ -26,6 +26,15 @@ import {
   waitForChatTileLoaded,
 } from "./chat-tile-queue-edit-harness";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import * as toolbarStoreHook from "@/components/home/hooks/use-composer-toolbar-store";
+import type {
+  HarnessOption,
+  ModelOption,
+} from "@/components/home/data/landing-options";
+import type {
+  ComposerToolbarCatalog,
+  ComposerToolbarStore,
+} from "@/stores/composer/composer-toolbar-store";
 import {
   CHAT_ADDRESS,
   composerText,
@@ -161,6 +170,142 @@ describe("chat-tile: a queued message leaves the queue while its edit is open", 
 
     expect(editingPillQueueItemId()).toBe(QUEUE_ITEM_ID);
     expect(toastTitles()).toEqual(["Finish editing the queued message first."]);
+  });
+
+  it("refuses a switch while a provider choice awaits its catalog, then allows one during a plain refresh", async () => {
+    const captured: { current: ComposerToolbarStore | null } = {
+      current: null,
+    };
+    const originalUseComposerToolbarStore =
+      toolbarStoreHook.useComposerToolbarStore;
+    const spy = vi
+      .spyOn(toolbarStoreHook, "useComposerToolbarStore")
+      .mockImplementation((...args) => {
+        const store = originalUseComposerToolbarStore(...args);
+        captured.current = store;
+        return store;
+      });
+    try {
+      await renderTwoRows();
+      await beginFirstRowEdit();
+      const toolbarStore = captured.current;
+      if (toolbarStore === null)
+        throw new Error("expected the tile's toolbar store");
+      const store = toolbarStore.getState();
+      const harness = (id: "claude" | "codex"): HarnessOption => ({
+        id,
+        label: id === "claude" ? "Claude" : "Codex",
+        enabled: true,
+        available: true,
+        error: null,
+        modes: ["gui", "tui"],
+        requiresApiKey: false,
+        supportedPermissionModes: ["supervised", "full_access"],
+        nativeAutoJudge: false,
+        availabilityPending: false,
+      });
+      const model = (
+        harnessId: "claude" | "codex",
+        slug: string,
+      ): ModelOption => ({
+        harnessId,
+        slug,
+        label: slug,
+        description: null,
+        contextWindow: null,
+        maxOutputTokens: null,
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: [
+          { id: "medium", label: "Medium", description: null },
+        ],
+        defaultServiceTier: null,
+        supportedServiceTiers: [],
+        metadata: {},
+      });
+      const claudeModel = model("claude", "claude-sonnet");
+      const codexModel = model("codex", "gpt-5.5");
+      const knownCatalog: ComposerToolbarCatalog = {
+        ...store.catalog,
+        harnesses: [harness("claude"), harness("codex")],
+        modelsHarnessId: "claude",
+        modelsProfileId: null,
+        models: [claudeModel, codexModel],
+        modelsLoaded: true,
+        modelsFailed: false,
+        keepsUnavailablePick: false,
+      };
+      act(() => {
+        store.setCatalog(knownCatalog);
+      });
+      const loadingCodexCatalog: ComposerToolbarCatalog = {
+        ...knownCatalog,
+        modelsHarnessId: "codex",
+        models: [],
+        modelsLoaded: false,
+      };
+      act(() => {
+        store.setCatalog(loadingCodexCatalog);
+        store.applyComposerSelection({
+          selection: { harnessId: "codex", modelSlug: "", profileId: null },
+          reasoning: store.values.reasoning,
+          serviceTier: store.values.serviceTier,
+        });
+      });
+      expect(toolbarStore.getState().pendingSettingsEmit).toBe(true);
+
+      fireEvent.click(
+        screen.getAllByRole("button", { name: "Edit queued message" })[1],
+      );
+      expect(editingPillQueueItemId()).toBe(QUEUE_ITEM_ID);
+      expect(composerText()).toContain("edited queue item");
+      expect(toolbarStore.getState().pendingSettingsEmit).toBe(true);
+      expect(toolbarStore.getState().values.selection.harnessId).toBe("codex");
+      expect(toastTitles()).toEqual([
+        "Finish editing the queued message first.",
+      ]);
+
+      act(() => {
+        toolbarStore.getState().setCatalog({
+          ...loadingCodexCatalog,
+          models: [codexModel],
+          modelsLoaded: true,
+        });
+      });
+      expect(toolbarStore.getState().pendingSettingsEmit).toBe(false);
+      expect(editingPillQueueItemId()).toBe(QUEUE_ITEM_ID);
+      expect(composerText()).toContain("edited queue item");
+
+      act(() => {
+        toolbarStore.getState().setCatalog(knownCatalog);
+        toolbarStore.getState().applyComposerSelection({
+          selection: {
+            harnessId: "claude",
+            modelSlug: claudeModel.slug,
+            profileId: null,
+          },
+          reasoning: store.values.reasoning,
+          serviceTier: store.values.serviceTier,
+        });
+      });
+      expect(toolbarStore.getState().pendingSettingsEmit).toBe(false);
+      act(() => {
+        toolbarStore.getState().setCatalog({
+          ...knownCatalog,
+          modelsLoaded: false,
+        });
+      });
+      expect(toolbarStore.getState().pendingSettingsEmit).toBe(false);
+
+      fireEvent.click(
+        screen.getAllByRole("button", { name: "Edit queued message" })[1],
+      );
+      await waitFor(() => expect(editingPillQueueItemId()).toBe("queue-other"));
+      expect(toastTitles()).toEqual([
+        "Finish editing the queued message first.",
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("allows a fresh switch after Cancel ends a refused edit", async () => {

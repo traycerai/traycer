@@ -1518,6 +1518,7 @@ function ChatComposerImpl(
     changedOrPending: () => {
       const editor = editorRef.current;
       return (
+        toolbarStore.getState().pendingSettingsEmit ||
         pastePending ||
         imageJobs?.pending === true ||
         annotationPreparationPending ||
