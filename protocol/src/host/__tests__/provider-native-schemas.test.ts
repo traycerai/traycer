@@ -22,7 +22,6 @@ import {
   providersListRequestSchemaBeforeV70,
   providersListResponseSchema,
   providersListResponseSchemaV92,
-  providersListResponseSchemaV70Preimage,
   providersListResponseSchemaV10,
   providersListResponseSchemaV20,
   providersListResponseSchemaV30,
@@ -288,9 +287,6 @@ describe("providers.list@7.0 upgrade/downgrade bridges", () => {
       providers: [baseState("amp")],
     });
     const upgraded = providersListUpgradeV6ToV7.upgradeResponse(v60);
-    // The v7-era default plus `modelProviders: null` on top. Two fills, in one
-    // hop: this bridge absorbed the v7 -> v8 hop's when that unreleased major
-    // collapsed into v7.0, and the composition has to survive the merge.
     expect(upgraded.providers[0]?.nativeCapabilities).toEqual({
       ...DEFAULT_PROVIDER_NATIVE_CAPABILITIES_V70_PREIMAGE,
       modelProviders: null,
@@ -301,12 +297,7 @@ describe("providers.list@7.0 upgrade/downgrade bridges", () => {
     expect(() => providersListResponseSchema.parse(upgraded)).not.toThrow();
   });
 
-  // `native` rides v7.0 ALONE. It was authored against the live request object
-  // while v6.0 was unreleased, so it silently grew the already-shipped
-  // v4.0/v5.0/v6.0 request lines too - and `host-v1.1.10` then froze those
-  // three lines WITHOUT it, because the commit that added it missed the
-  // release cherry-pick. These three tests pin where the carrier is allowed to
-  // exist, so the same drift cannot come back through a "helpful" fill.
+  // Released v4–v6 requests lack native. Keep the field off those lines.
   it("keeps native off every released request line below v7.0", () => {
     expect(
       providersListRequestSchemaBeforeV70.parse({
@@ -1049,9 +1040,6 @@ describe("B1: mutation@2.0 is amp-inclusive (host-v1.1.5 oracle)", () => {
   it.skipIf(!tagReachable)(
     "regenerate-and-compare: checked-in fixture equals live generator output",
     async () => {
-      // Catches ANY hand-edit to the checked-in fixture (not just
-      // enum/provenance fields): re-run the full generator against
-      // host-v1.1.5 and deep-equal.
       const regenerated = await buildHostV115MutationV20Fixtures(traycerRoot);
       // Strip `as const` readonly by JSON round-trip for stable deep equality.
       expect(JSON.parse(JSON.stringify(fixtures))).toEqual(
@@ -1160,7 +1148,6 @@ describe("B1: mutation@2.0 is amp-inclusive (host-v1.1.5 oracle)", () => {
   });
 
   it("list@2.0 remains pre-amp (providerIdSchemaV20 freeze from tag)", () => {
-    // amp is in the mutation enum (tag latest) but not list@2.0's frozen set
     expect(fixtures.listV20ProviderIds).not.toContain("amp");
     expect(providerCliStateSchemaV20.safeParse(baseState("amp")).success).toBe(
       false,
@@ -1196,15 +1183,8 @@ describe("B1: mutation@2.0 is amp-inclusive (host-v1.1.5 oracle)", () => {
 });
 
 describe("registry method-name fold", () => {
-  // This used to assert the native surface added NO method names at all,
-  // because a new name was once handshake-fatal against a released peer, so
-  // every native payload folded onto an existing carrier. The optional
-  // capability channel lifted that constraint, and folding turned out to be
-  // the more dangerous option - it grew four ALREADY-RELEASED wire shapes.
-  //
-  // The invariant that replaces it: a native method may exist, but only off
-  // the released floor and only with a degrade story, which is exactly what
-  // keeps it non-fatal for a peer that lacks it.
+  // Native methods must stay off the released floor and declare a fallback
+  // so a peer without them can still complete the handshake.
   it("keeps every native method off the released floor with a degrade story", () => {
     const nativeMethods = [
       "providers.mcpAuth",

@@ -169,10 +169,7 @@ describe("fetch helpers without AbortSignal.timeout", () => {
   it.each(SITES)(
     "$name sends its request under a timeout signal",
     async (site) => {
-      const settled = site.run().then(
-        () => "resolved",
-        () => "rejected",
-      );
+      const settled = site.run().catch(() => undefined);
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       await settled;
 

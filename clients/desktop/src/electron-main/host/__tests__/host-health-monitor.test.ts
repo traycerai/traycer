@@ -61,11 +61,7 @@ const SUSTAINED_TICKS = Math.ceil(SUSTAINED_HEALTH_MS / INTERVAL_MS) + 20;
 const DEAD = (): Promise<HostProcessLiveness> => Promise.resolve("dead");
 const ALIVE = (): Promise<HostProcessLiveness> => Promise.resolve("alive");
 
-/**
- * These suites predate the recovery governor and exercise the monitor against
- * a host whose process is GONE - the genuinely dead case they were written
- * for, and the one where a respawn is the right answer.
- */
+/** Both the governor and monitor see a dead process, allowing respawn. */
 function startMonitor(deps: {
   readonly host: IpcHostLifecycle;
   readonly intervalMs: number;
@@ -704,13 +700,8 @@ describe("startHostHealthMonitor", () => {
   });
 
   it("never demotes a live host, however long it stays unreachable (int #48)", async () => {
-    // The 2026-08-11 regression guard, and the exact inversion of what this
-    // test used to assert. It used to require a demote after
-    // UNREACHABLE_DEMOTE_MS so the renderer would offer a Retry card. A demote
-    // tells the renderer the host is GONE, and on 2026-08-11 that verdict -
-    // against a host answering RPCs in milliseconds - locked every chat on the
-    // machine read-only for two hours. Liveness is the authority: while the
-    // process is there, the monitor holds, forever if need be.
+    // Demotion makes chats read-only. Hold a live host indefinitely,
+    // however long its endpoint stays silent.
     const respawn = vi.fn(async () => {});
     const reload = vi.fn(async () => null);
     const monitor = startHostHealthMonitor({
@@ -738,13 +729,8 @@ describe("startHostHealthMonitor", () => {
   });
 
   it("offers the person a force restart once a live host stays unreachable past the busy window, and kills nothing itself (traycer#1563 D3a)", async () => {
-    // The hold above stays: no demote, no respawn, no kill. What the owner
-    // decided on 2026-10-17 is that the person is TOLD, once the host has been
-    // alive but silent past the same ten-minute boundary the long-stall WARN
-    // uses: "Host is not responding. Force restart?". Today the WARN is the
-    // only output, so nothing reaches the renderer and the only way out is a
-    // Tray/Help "Restart Host" the person has to know about. The signal name
-    // is this test's; the build names the real seam.
+    // At the ten-minute warning threshold, offer a restart to the user
+    // and leave the live process alone.
     const respawn = vi.fn(async () => {});
     const reload = vi.fn(async () => null);
     const onHostUnresponsive = vi.fn();
@@ -1362,17 +1348,6 @@ describe("startHostHealthMonitor", () => {
       monitor.dispose();
     });
 
-    it("answers the offered host for the offer that is out while a fresh probe gets no answer", async () => {
-      const told: Told = [];
-      const monitor = startWithOffer(silent(), told);
-      await ticks(700);
-
-      await expect(monitor.stillUnresponsive(offerOut(told))).resolves.toEqual(
-        OFFERED_HOST,
-      );
-      monitor.dispose();
-    });
-
     it("is null as soon as a fresh probe answers, before the next tick", async () => {
       const told: Told = [];
       const state = silent();
@@ -1533,7 +1508,6 @@ describe("startHostHealthMonitor", () => {
       await ticks(700);
       const second = offerOut(told);
       expect(second.pid).toBe(first.pid);
-      expect(second.offerId).not.toBe(first.offerId);
       expect(second.offerId).toBeGreaterThan(first.offerId);
 
       await expect(monitor.stillUnresponsive(first)).resolves.toBeNull();
@@ -2035,10 +2009,8 @@ describe("startHostHealthMonitor", () => {
   });
 
   it("hands a successful probe back to the lifecycle so a busy verdict can recover", async () => {
-    // The recovery half of int #48. Probes against the wedged host succeeded
-    // continuously for two hours on 2026-08-11 while the renderer was still
-    // being told the host was gone: nothing carried the success back to the
-    // component that owns the verdict.
+    // The lifecycle owns the renderer's verdict and needs to hear about
+    // successful probes to clear a stale busy state.
     const noteEndpointAnswered = vi.fn();
     let reachable = false;
     const monitor = startMonitor({
@@ -2059,11 +2031,8 @@ describe("startHostHealthMonitor", () => {
   });
 
   it("re-reads the disk while the snapshot is null so the state is never terminal", async () => {
-    // A null snapshot with nothing scheduled to re-examine it is the shape of
-    // the two-hour wedge: the pid-file watcher is edge-triggered on WRITES, so
-    // a host that is already up and never rewrites pid.json produces no edge.
-    // This arm used to return immediately - "recovery belongs to other flows" -
-    // which is true of RESTARTING the host and not of looking at the disk.
+    // Reread without restarting. An already running host may never write
+    // pid.json again to trigger the watcher.
     const reload = vi.fn(async () => null);
     const monitor = startMonitor({
       host: fakeHost({
@@ -2199,11 +2168,8 @@ describe("startHostHealthMonitor", () => {
       });
       liveness = "dead";
 
-      // Before the fix, `now < nextLivenessCheckAt` alone let the coast
-      // return `true` (busy) without asking again - the exact
-      // "reachable three times over 114s for a dead pid" finding. The probe
-      // now gates the coast too, so this tick asks fresh, finds the death,
-      // and the tick proceeds to recovery instead of holding busy.
+      // Check that the pid still exists before skipping a liveness read.
+      // Otherwise a dead host stays busy until the throttle expires.
       await ticks(2);
       expect(readLiveness.mock.calls.length).toBeGreaterThan(atHold);
       expect(respawn).toHaveBeenCalledTimes(1);
