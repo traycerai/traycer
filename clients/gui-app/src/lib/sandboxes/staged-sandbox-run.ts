@@ -1,4 +1,3 @@
-import { watchSendWakeRow, type ReadyAnswer } from "./send-wake-row";
 import { invalidateListAfterMutation, noteListJoin } from "@/lib/list-reads";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
@@ -1792,70 +1791,6 @@ function watchForReturn({ started, deps }: SandboxSettlement) {
         dialableHostEndpoint(deps.directory.findById(hostId)) !== null));
 }
 
-/** One timed single per new Send, regardless of how many rounds, retries
- * or mounted observations follow it. Rings share the same closing time. */
-function createReadyListener({
-  started,
-  deps,
-  surfaceKey,
-  clientRequestId,
-}: SandboxSettlement) {
-  const { hostId, sandboxId, missingRowAfter } = started;
-  if (!started.newSend || missingRowAfter === null) return null;
-  const generation = deps.auth.getAccountGeneration();
-  let until: number | null = null;
-  return (
-    row: SandboxSummary | null | undefined,
-    expires: number,
-    accept: (result: ReadyAnswer) => void,
-  ) => {
-    if (
-      !row ||
-      row.hostId !== hostId ||
-      row.id !== sandboxId ||
-      row.state !== "creating" ||
-      row.wakeOperationId ||
-      row.frozen ||
-      row.capacityWait ||
-      row.rateLimit
-    )
-      return;
-    const now = performance.now();
-    if (until !== null && now >= until) return;
-    const timed =
-      until === null &&
-      row.phase !== null &&
-      ["proving", "attaching", "proxy-reachable"].includes(row.phase);
-    if (timed) until = now + 10_000;
-    return watchSendWakeRow(
-      {
-        client: deps.queryClient,
-        auth: deps.auth,
-        userId: deps.userId,
-        sandboxId,
-        hostId,
-        boundary: missingRowAfter,
-        operationId: null,
-        transition: row.lastTransitionAt,
-        current: () => {
-          const stage = readStagedSandbox(surfaceKey);
-          return (
-            stillCurrent(surfaceKey, clientRequestId) &&
-            deps.auth.getAccountGeneration() === generation &&
-            deps.now() < expires &&
-            stage?.createdHostId === hostId &&
-            stage.createdSandboxId === sandboxId &&
-            !stage.wakeOperationId
-          );
-        },
-        deadline: Math.min(now + POLL_INTERVAL_MS, until ?? Infinity),
-        accept,
-      },
-      timed ? "timed" : "create",
-    );
-  };
-}
-
 /**
  * A directory refresh or a mounted reader can see progress between polls.
  * Use it only to bring forward the next round. The run still needs its own
@@ -1864,10 +1799,9 @@ function createReadyListener({
 async function waitForProgress(
   { started, deps }: SandboxSettlement,
   poll: Promise<void>,
-  listen: (accept: (result: ReadyAnswer) => void) => (() => void) | undefined,
-): Promise<RowTrigger | ReadyAnswer> {
+): Promise<RowTrigger> {
   const { hostId, sandboxId } = started;
-  const progress = Promise.withResolvers<RowTrigger | ReadyAnswer>();
+  const progress = Promise.withResolvers<RowTrigger>();
   const unregister = setup.subscribeHostRegistration(hostId, () => {
     if (dialableHostEndpoint(deps.directory.findById(hostId)) !== null)
       progress.resolve("registration");
@@ -1890,11 +1824,9 @@ async function waitForProgress(
     )
       progress.resolve("status");
   });
-  const drop = listen(progress.resolve);
   try {
     return (await Promise.race([poll, progress.promise])) ?? "sleep";
   } finally {
-    drop?.();
     unregister();
     stopSetup();
     stopSettings();
@@ -1911,8 +1843,7 @@ async function settle(
   budget: RunBudget,
 ): Promise<void> {
   const { surfaceKey, clientRequestId, deps } = input;
-  const ready = createReadyListener(input);
-  let trigger: RowTrigger | ReadyAnswer = "initial";
+  let trigger: RowTrigger = "initial";
   const savedWake = readStagedSandbox(surfaceKey)?.wakeOperationId;
   const renew = deps.auth.supportsCapacityWait?.()
     ? sandboxWakeRenewal()
@@ -1935,9 +1866,7 @@ async function settle(
     if (settled === "finished") return;
     trigger = returned(settled)
       ? "registration"
-      : await waitForProgress(input, pause(settled), (accept) =>
-          ready?.(row, from + budget.ms, accept),
-        );
+      : await waitForProgress(input, pause(settled));
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {
@@ -2161,7 +2090,7 @@ function handOffReadySandbox(
  */
 async function readRow(
   input: SandboxSettlement,
-  trigger: RowTrigger | ReadyAnswer,
+  trigger: RowTrigger,
 ): Promise<SandboxSummary | null | undefined> {
   const { started, deps, surfaceKey } = input;
   const before = readStagedSandbox(surfaceKey);
@@ -2172,12 +2101,9 @@ async function readRow(
     sandboxId,
     true,
   );
-  const answer =
-    typeof trigger !== "string"
-      ? trigger.answer
-      : await deps.queryClient
-          .fetchQuery({ ...options, staleTime: 0 })
-          .catch(() => undefined);
+  const answer = await deps.queryClient
+    .fetchQuery({ ...options, staleTime: 0 })
+    .catch(() => undefined);
   if (answer === undefined || answer === null) return undefined;
   const selected = selectNewestSandboxRowAnswer(
     sandboxId,
@@ -2192,11 +2118,7 @@ async function readRow(
   if (
     row?.hostId === started.hostId &&
     setup.needsSetup(row) &&
-    started.newSend?.awake(
-      row,
-      typeof trigger === "string" ? trigger : trigger.trigger,
-      selected.kind,
-    )
+    started.newSend?.awake(row, trigger, selected.kind)
   ) {
     deps.directory.refreshAfterJoinedMiss(
       () =>

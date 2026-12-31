@@ -16,7 +16,6 @@ import {
   useQuery,
   useQueryClient,
   type FetchQueryOptions,
-  type Query,
   type QueryClient,
   type QueryKey,
   type UseQueryOptions,
@@ -232,25 +231,10 @@ export async function recordSandboxRowAnswer(
   if (!isCurrentAccount()) return;
   const current = sandboxRowAnswerUpdate(client, queryKey, row);
   if (current === null) return;
-  mergeListedRow(client, queryKey, current, row);
-  recordSandboxWakes([row]);
-  recordListedSandboxState(row);
-}
-
-function mergeListedRow(
-  client: QueryClient,
-  queryKey: readonly unknown[],
-  current: {
-    previous: SandboxListResponse;
-    query: Query<SandboxListResponse | null>;
-  },
-  row: SandboxSummary,
-) {
-  const rows = current.previous.sandboxes;
   const next: SandboxListResponse = {
-    sandboxes: rows.some((item) => item.id === row.id)
-      ? rows.map((item) => (item.id === row.id ? row : item))
-      : [...rows, row],
+    sandboxes: current.previous.sandboxes.map((item) =>
+      item.id === row.id ? row : item,
+    ),
   };
   const provenance = listReadStarts.get(current.previous);
   if (provenance !== undefined) listReadStarts.set(next, provenance);
@@ -263,34 +247,8 @@ function mergeListedRow(
       updatedAt: current.query.state.dataUpdatedAt,
     });
   }
-}
-
-/** The listener has checked freshness and both queries are idle. Do not
- * cancel a list, mark it newly read or manufacture a partial list. */
-export function publishReadySandboxRow(
-  client: QueryClient,
-  key: readonly unknown[],
-  listKey: readonly unknown[],
-  answer: {
-    readonly row: SandboxSummary;
-    readonly sequence: number;
-    readonly sentAt: number;
-    readonly kind: "row";
-  },
-) {
-  const { row, sequence } = answer;
-  const query = client
-    .getQueryCache()
-    .find<SandboxListResponse | null>({ queryKey: listKey, exact: true });
-  const previous = query?.state.data;
-  if (query && previous)
-    mergeListedRow(client, listKey, { previous, query }, row);
-  setup.recordSetupRowRead(row, sequence);
-  releaseAnsweredDestroyCoveredByRow(row, sequence);
-  recordListedDestroys([row]);
   recordSandboxWakes([row]);
   recordListedSandboxState(row);
-  client.setQueryData(key, answer);
 }
 
 function observeSandboxList(

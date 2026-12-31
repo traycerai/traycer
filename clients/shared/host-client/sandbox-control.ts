@@ -1615,14 +1615,6 @@ export interface EnsureSandboxAwakeDeps {
     waitForCapacity: boolean,
     signal: AbortSignal,
   ) => Promise<WakeReply>;
-  /** Optional ready signal only during a poll pause with a known operation.
-   * No answer means the original sleep and read run to completion. */
-  readonly listenForAwake?: (
-    operationId: string,
-    transition: number,
-    current: () => boolean,
-    awake: () => void,
-  ) => () => void;
   /** A fresh list read. `null` when the row is gone, `undefined` if the read failed. */
   readonly readFacts: () => Promise<SandboxDialFacts | null | undefined>;
   readonly sleep: (ms: number) => Promise<void>;
@@ -1846,27 +1838,7 @@ export async function ensureSandboxAwake(
     }
     observeActive(initial);
     while (!wait.signal.aborted && wait.requestMs() > 0) {
-      const pause = deps.sleep(deps.pollIntervalMs);
-      if (operationId !== undefined && deps.listenForAwake) {
-        const ready = Promise.withResolvers<true>();
-        const stop = deps.listenForAwake(
-          operationId,
-          latestTransition,
-          () => !wait.signal.aborted && wait.requestMs() > 0,
-          () => ready.resolve(true),
-        );
-        try {
-          if (
-            await untilAborted(
-              Promise.race([pause, ready.promise]),
-              wait.signal,
-            )
-          )
-            return { kind: "awake" };
-        } finally {
-          stop();
-        }
-      } else await untilAborted(pause, wait.signal);
+      await untilAborted(deps.sleep(deps.pollIntervalMs), wait.signal);
       if (wait.signal.aborted) break;
       const facts = await readWakeFacts(deps, wait);
       if (wait.signal.aborted || wait.requestMs() <= 0) break;

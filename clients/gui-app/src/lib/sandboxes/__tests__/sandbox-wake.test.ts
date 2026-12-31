@@ -1,3 +1,5 @@
+import { ringCloudRecoveryHolds } from "@/hooks/host/use-cloud-recovery-ring";
+import * as remote from "@traycer-clients/shared/host-transport/remote/index";
 import {
   afterEach,
   beforeEach,
@@ -76,15 +78,7 @@ vi.mock("@/lib/query-client", async () => {
   };
 });
 
-import * as remote from "@traycer-clients/shared/host-transport/remote/index";
-import {
-  ringCloudRecoveryHolds,
-  ringHoldsFor,
-} from "@/hooks/host/use-cloud-recovery-ring";
-import {
-  sandboxRowQueryOptions,
-  sandboxListQueryOptions,
-} from "@/hooks/sandboxes/use-sandbox-list-query";
+import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { queryClient } from "@/lib/query-client";
 import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
@@ -1199,211 +1193,8 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
     return live;
   }
 
-  it.each([
-    "same",
-    "elsewhere",
-    "burst",
-    "silent",
-    "disconnected",
-    "joined send",
-  ])(
-    "uses the host's recovery ring during a Send wake (%s)",
-    async (source) => {
-      signInForWakeTerms();
-      const binding = createFakeSandboxBinding();
-      mocks.binding = binding;
-      const waking: SandboxSummary = {
-        ...resting,
-        state: "resuming",
-        wakeOperationId: OPERATION_B,
-      };
-      scriptRows(binding, [waking, awakeB]);
-      vi.spyOn(remote, "hasReadyRemoteSession").mockImplementation(
-        (id) => source !== "disconnected" && id === HOST_ID,
-      );
-      const start = Date.now();
-      const times: number[] = [];
-      binding.auth.getSandbox.mockImplementation((id) => {
-        expect(id).toBe(resting.id);
-        times.push(Date.now() - start);
-        return Promise.resolve({
-          kind: "ok",
-          sandbox: { ...awakeB, guestConfigured: true, phase: "ready" },
-        });
-      });
-      const first = startSandboxWake(
-        queryClient,
-        liveBinding(),
-        HOST_ID,
-        source === "joined send" ? null : "send",
-      );
-      const joined =
-        source === "joined send"
-          ? startSandboxWake(queryClient, liveBinding(), HOST_ID, "send")
-          : null;
-      await vi.advanceTimersByTimeAsync(100);
-      const ring = () =>
-        ringCloudRecoveryHolds(
-          queryClient,
-          source === "elsewhere" ? "other" : HOST_ID,
-        );
-      if (source !== "silent") ring();
-      if (source === "burst") {
-        ring();
-        ring();
-      }
-      await vi.advanceTimersByTimeAsync(1899);
-      const heard =
-        source === "same" || source === "burst" || source === "joined send";
-      expect(times).toEqual(heard ? [100] : []);
-      expect(binding.auth.listSandboxes).toHaveBeenCalledOnce();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(await first).toEqual({ kind: "awake" });
-      if (joined) expect(await joined).toEqual({ kind: "awake" });
-      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(heard ? 1 : 2);
-      expect(binding.auth.runSandboxVerb).not.toHaveBeenCalled();
-      expect(ringHoldsFor(queryClient).getSnapshot()).toEqual([]);
-      ring();
-      expect(times).toEqual(heard ? [100] : []);
-    },
-  );
-
-  it.each(["failed", "unsupported"])(
-    "keeps the timed read when the ring's single is %s",
-    async (reason) => {
-      signInForWakeTerms();
-      const binding = createFakeSandboxBinding();
-      mocks.binding = binding;
-      const waking: SandboxSummary = {
-        ...resting,
-        state: "starting",
-        wakeOperationId: OPERATION_B,
-      };
-      scriptRows(binding, [waking, awakeB]);
-      vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
-      if (reason === "unsupported")
-        Object.defineProperty(binding.auth, "getSandbox", {
-          value: undefined,
-          configurable: true,
-        });
-      else binding.auth.getSandbox.mockRejectedValue(new Error("offline"));
-      const wake = startSandboxWake(
-        queryClient,
-        liveBinding(),
-        HOST_ID,
-        "send",
-      );
-      await vi.advanceTimersByTimeAsync(100);
-      ringCloudRecoveryHolds(queryClient, HOST_ID);
-      await vi.advanceTimersByTimeAsync(1899);
-      if (reason === "failed")
-        expect(binding.auth.getSandbox).toHaveBeenCalledOnce();
-      expect(binding.auth.listSandboxes).toHaveBeenCalledOnce();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(await wake).toEqual({ kind: "awake" });
-      expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
-    },
-  );
-
-  it.each(["another host", "newer list", "joined other host"])(
-    "ignores the ring answer for %s",
-    async (source) => {
-      signInForWakeTerms();
-      const binding = createFakeSandboxBinding();
-      mocks.binding = binding;
-      const waking: SandboxSummary = {
-        ...resting,
-        state: "resuming",
-        wakeOperationId: OPERATION_B,
-      };
-      scriptRows(binding, [
-        waking,
-        { ...awakeB, wakeOperationId: OPERATION_A },
-      ]);
-      vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
-      const pending = deferred<void>();
-      binding.auth.getSandbox.mockImplementation(async () => {
-        await pending.promise;
-        return {
-          kind: "ok",
-          sandbox: {
-            ...awakeB,
-            hostId: source !== "newer list" ? "another" : HOST_ID,
-            phase: "ready",
-            guestConfigured: true,
-          },
-        };
-      });
-      const wake = startSandboxWake(
-        queryClient,
-        liveBinding(),
-        HOST_ID,
-        "send",
-      );
-      await vi.advanceTimersByTimeAsync(100);
-      ringCloudRecoveryHolds(queryClient, HOST_ID);
-      const joined =
-        source === "joined other host"
-          ? queryClient.fetchQuery(
-              sandboxRowQueryOptions(
-                liveBinding().auth,
-                WAKE_TERMS_VIEWER,
-                resting.id,
-                true,
-              ),
-            )
-          : null;
-      await vi.advanceTimersByTimeAsync(100);
-      expect(binding.auth.getSandbox).toHaveBeenCalledOnce();
-      if (source === "newer list") {
-        await queryClient.fetchQuery({
-          ...sandboxListQueryOptions(
-            liveBinding().auth,
-            WAKE_TERMS_VIEWER,
-            true,
-          ),
-          staleTime: 0,
-        });
-      }
-      pending.resolve();
-      await vi.advanceTimersByTimeAsync(1800);
-      expect(await wake).toEqual({
-        kind: "failed",
-        detail: "another operation replaced the sandbox wake",
-      });
-      const key = sandboxRowQueryOptions(
-        liveBinding().auth,
-        WAKE_TERMS_VIEWER,
-        resting.id,
-        true,
-      ).queryKey;
-      if (joined) expect((await joined)?.row?.hostId).toBe("another");
-      else expect(queryClient.getQueryData(key)).toBeUndefined();
-    },
-  );
-
-  it("leaves an unconfirmed operation to the wake list", async () => {
-    signInForWakeTerms();
-    const binding = createFakeSandboxBinding();
-    mocks.binding = binding;
-    const waking: SandboxSummary = { ...resting, state: "resuming" };
-    scriptRows(binding, [waking, awakeB]);
-    vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
-    binding.auth.getSandbox.mockResolvedValue({
-      kind: "ok",
-      sandbox: { ...awakeB, guestConfigured: true, phase: "ready" },
-    });
-    const wake = startSandboxWake(queryClient, liveBinding(), HOST_ID, "send");
-    await vi.advanceTimersByTimeAsync(100);
-    ringCloudRecoveryHolds(queryClient, HOST_ID);
-    await vi.advanceTimersByTimeAsync(1900);
-    expect(await wake).toEqual({ kind: "awake" });
-    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
-    expect(binding.auth.getSandbox).not.toHaveBeenCalled();
-  });
-
   it.each([1, 6])(
-    "ordinary list read stays on time after %s not-yet-awake ring answers",
+    "ordinary list read stays on time after %s rings before the first poll",
     async (rings) => {
       signInForWakeTerms();
       const binding = createFakeSandboxBinding();
@@ -1435,97 +1226,20 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
       void wake.then(() => {
         done = Date.now() - start;
       });
-      await vi.advanceTimersByTimeAsync(1900);
-      for (let n = 0; n < rings; n += 1) {
+      for (const at of rings === 1
+        ? [1900]
+        : [300, 600, 900, 1200, 1500, 1900]) {
+        await vi.advanceTimersByTimeAsync(start + at - Date.now());
+        expect(done).toBeNull();
         ringCloudRecoveryHolds(queryClient, HOST_ID);
-        await vi.advanceTimersByTimeAsync(n === rings - 1 ? 1 : 1900);
       }
-      await vi.advanceTimersByTimeAsync(20000);
-      await wake;
-      expect(lists).toEqual([0, 2000]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(binding.auth.getSandbox).not.toHaveBeenCalled();
       expect(done).toBe(2000);
+      expect(lists).toEqual([0, 2000]);
     },
   );
 
-  it("a wake ended by a ring answer leaves the list cache awake", async () => {
-    signInForWakeTerms();
-    const binding = createFakeSandboxBinding();
-    mocks.binding = binding;
-    const waking: SandboxSummary = {
-      ...resting,
-      state: "resuming",
-      wakeOperationId: OPERATION_B,
-    };
-    scriptRows(binding, [waking, awakeB]);
-    vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
-    binding.auth.getSandbox.mockImplementation(() =>
-      Promise.resolve({
-        kind: "ok",
-        sandbox: { ...awakeB, phase: "ready", guestConfigured: true },
-      }),
-    );
-    await queryClient.prefetchQuery(
-      sandboxListQueryOptions(liveBinding().auth, WAKE_TERMS_VIEWER, true),
-    );
-    binding.auth.listSandboxes.mockClear();
-    scriptRows(binding, [waking, awakeB]);
-    const wake = startSandboxWake(queryClient, liveBinding(), HOST_ID, "send");
-    await vi.advanceTimersByTimeAsync(100);
-    ringCloudRecoveryHolds(queryClient, HOST_ID);
-    await vi.advanceTimersByTimeAsync(10);
-    expect(await wake).toEqual({ kind: "awake" });
-    const key = sandboxListQueryOptions(
-      liveBinding().auth,
-      WAKE_TERMS_VIEWER,
-      true,
-    ).queryKey;
-    expect
-      .soft(queryClient.getQueryData(key)?.sandboxes[0]?.state)
-      .toBe("awake");
-    await vi.advanceTimersByTimeAsync(30000);
-    const cached = queryClient.getQueryData(
-      sandboxListQueryOptions(liveBinding().auth, WAKE_TERMS_VIEWER, true)
-        .queryKey,
-    );
-    expect(cached?.sandboxes[0]?.state).toBe("awake");
-  });
-
-  it("a ring answer carrying a failure does not end the wake early", async () => {
-    signInForWakeTerms();
-    const binding = createFakeSandboxBinding();
-    mocks.binding = binding;
-    const waking: SandboxSummary = {
-      ...resting,
-      state: "resuming",
-      wakeOperationId: OPERATION_B,
-    };
-    scriptRows(binding, [waking, waking]);
-    vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
-    binding.auth.getSandbox.mockImplementation(() =>
-      Promise.resolve({
-        kind: "ok",
-        sandbox: {
-          ...waking,
-          state: "failed",
-          lastTransitionAt: waking.lastTransitionAt + 1,
-        },
-      }),
-    );
-    let done: unknown = null;
-    const wake = startSandboxWake(queryClient, liveBinding(), HOST_ID, "send");
-    void wake.then((outcome) => {
-      done = outcome;
-    });
-    await vi.advanceTimersByTimeAsync(100);
-    ringCloudRecoveryHolds(queryClient, HOST_ID);
-    await vi.advanceTimersByTimeAsync(10);
-    expect(done).toBeNull();
-    scriptRows(binding, [awakeB]);
-    await vi.advanceTimersByTimeAsync(1890);
-    expect(await wake).toEqual({ kind: "awake" });
-  });
-
-  // Captured on main 7ed9d566de with the same clock and transport script.
   it("preserves the ordinary wake trace through an unread list and retry", async () => {
     signInForWakeTerms();
     const binding = createFakeSandboxBinding();
@@ -1558,6 +1272,7 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
       ringCloudRecoveryHolds(queryClient, HOST_ID);
     }
     await vi.advanceTimersByTimeAsync(5000);
+    expect(binding.auth.getSandbox).not.toHaveBeenCalled();
     expect(trace).toMatchInlineSnapshot(`
       [
         "list 0",
@@ -1567,48 +1282,6 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
         "awake 6000",
       ]
     `);
-  });
-
-  it("leaves an in-flight single alone and observes a replacement only at the ordinary poll", async () => {
-    signInForWakeTerms();
-    const binding = createFakeSandboxBinding();
-    mocks.binding = binding;
-    const waking: SandboxSummary = {
-      ...resting,
-      state: "resuming",
-      wakeOperationId: OPERATION_A,
-    };
-    scriptRows(binding, [waking, awakeB]);
-    vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
-    const held = deferred<void>();
-    binding.auth.getSandbox
-      .mockImplementationOnce(async () => {
-        await held.promise;
-        return { kind: "ok", sandbox: waking };
-      })
-      .mockResolvedValue({ kind: "ok", sandbox: awakeB });
-    const wake = startSandboxWake(queryClient, liveBinding(), HOST_ID, "send");
-    await vi.advanceTimersByTimeAsync(100);
-    const earlier = queryClient.fetchQuery(
-      sandboxRowQueryOptions(
-        liveBinding().auth,
-        WAKE_TERMS_VIEWER,
-        resting.id,
-        true,
-      ),
-    );
-    ringCloudRecoveryHolds(queryClient, HOST_ID);
-    await vi.advanceTimersByTimeAsync(100);
-    expect(binding.auth.getSandbox).toHaveBeenCalledOnce();
-    held.resolve();
-    await earlier;
-    await vi.advanceTimersByTimeAsync(1800);
-    expect(binding.auth.getSandbox).toHaveBeenCalledOnce();
-    expect(binding.auth.listSandboxes).toHaveBeenCalledTimes(2);
-    expect(await wake).toEqual({
-      kind: "failed",
-      detail: "another operation replaced the sandbox wake",
-    });
   });
 
   it("observes the wake now listed when Retry follows a wake that ended replaced while its request is held", async () => {

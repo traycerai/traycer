@@ -1,7 +1,4 @@
 import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useWaitingRowDoorbell } from "@/hooks/host/use-send-interest";
-import { ringHoldsFor } from "@/hooks/host/use-cloud-recovery-ring";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
@@ -194,37 +191,6 @@ it("releases the stream even if the create never settles", async () => {
   vi.advanceTimersByTime(30_000);
   expect(socket.sessions[0]?.closed).toBe(true);
   expect(close).toHaveBeenCalledOnce();
-});
-
-it("holds only the waiting host's doorbell and never dials to listen", () => {
-  const client = new QueryClient();
-  const held = ringHoldsFor(client).getSnapshot;
-  fixture.ready = false;
-  const caller = renderHook(
-    (id: string) => useWaitingRowDoorbell(id, "owner"),
-    {
-      initialProps: "first",
-      wrapper: ({ children }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    },
-  );
-  expect(held()).toEqual([]);
-  fixture.ready = true;
-  notify();
-  expect(held()).toEqual(["first"]);
-  caller.rerender("second");
-  expect(held()).toEqual(["second"]);
-  fixture.ready = false;
-  notify();
-  expect(held()).toEqual([]);
-  fixture.ready = true;
-  notify();
-  expect(held()).toEqual(["second"]);
-  useAuthStore.setState({ status: "signed-out" });
-  expect(held()).toEqual([]);
-  caller.unmount();
-  client.clear();
 });
 
 it.each([

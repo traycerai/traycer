@@ -58,7 +58,6 @@ import {
   sandboxListReadBoundary,
   sandboxListReadSequence,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { watchSendWakeRow } from "@/lib/sandboxes/send-wake-row";
 import { requestSandboxWake } from "@/lib/sandboxes/sandbox-wake-request";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { formatCreditsRequired } from "@/lib/sandboxes/sandbox-pricing";
@@ -109,7 +108,6 @@ const wakesInFlight = new Map<
   string,
   {
     readonly answer: Promise<SandboxWakeOutcome>;
-    readonly sendJoined: () => void;
     readonly current: () => boolean;
     readonly automaticTileOpen: boolean;
   }
@@ -224,7 +222,6 @@ interface WakeListObservation {
    * a failed or rejected read resolves to `false`.
    */
   lastRead: Promise<boolean>;
-  readonly send: PromiseWithResolvers<void>;
 }
 
 function rowListsCapacityWait(row: SandboxSummary | null | undefined): boolean {
@@ -262,36 +259,7 @@ async function wakeSandboxHost(
   const unsubscribe = useAuthStore.subscribe(() => {
     if (!origin.current()) controller.abort();
   });
-  if (origin.gesture === "send") observed.send.resolve();
   return ensureSandboxAwake({
-    listenForAwake: (operationId, transition, current, awake) => {
-      const deadline = performance.now() + WAKE_POLL_INTERVAL_MS;
-      let closed = false;
-      let release: (() => void) | undefined;
-      void observed.send.promise.then(() => {
-        if (closed || !origin.userId || !origin.current() || !current()) return;
-        release = watchSendWakeRow(
-          {
-            client: origin.client,
-            auth,
-            userId: origin.userId,
-            sandboxId: initial.id,
-            hostId,
-            operationId,
-            transition,
-            deadline,
-            boundary: sandboxListReadBoundary(),
-            current: () => origin.current() && current(),
-            accept: awake,
-          },
-          "wake",
-        );
-      });
-      return () => {
-        closed = true;
-        release?.();
-      };
-    },
     supportsCapacityWait,
     onCapacityWait: (sandboxId, operationId) => {
       if (!origin.current()) return;
@@ -406,7 +374,6 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
     running?.current() &&
     (origin.automaticTileOpen || !running.automaticTileOpen)
   ) {
-    if (gesture === "send") running.sendJoined();
     const joined = await joinWake(running, current);
     if (joined.kind === "joined") return joined.run;
     return runSharedWake({
@@ -414,9 +381,7 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
       afterTermsRefusal: call.afterTermsRefusal || joined.afterTermsRefusal,
     });
   }
-  const send = Promise.withResolvers<void>();
   const observed: WakeListObservation = {
-    send,
     lastRead: Promise.resolve(false),
   };
   const answer = wakeSandboxHost(
@@ -427,7 +392,6 @@ async function runSharedWake(call: SharedWakeCall): Promise<SandboxWakeRun> {
   );
   const flight = {
     answer,
-    sendJoined: send.resolve,
     current,
     automaticTileOpen: origin.automaticTileOpen,
   };

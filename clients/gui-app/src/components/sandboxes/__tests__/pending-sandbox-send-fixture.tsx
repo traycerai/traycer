@@ -476,6 +476,10 @@ const mocks = vi.hoisted(() => ({
   retrySupported: true,
   legacySupported: false,
   legacyMutate: vi.fn(),
+  readSettings:
+    vi.fn<
+      () => Promise<typeof LEGACY_APPLIED_STATUS | typeof READY_SETTINGS_STATUS>
+    >(),
   stagedReceipt: undefined as typeof LEGACY_APPLIED_STATUS | undefined,
   settingsStatus: undefined as
     | typeof LEGACY_APPLIED_STATUS
@@ -731,8 +735,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
   resolveNamedHostClient: () => ({
-    request: () =>
-      Promise.resolve(mocks.stagedReceipt ?? READY_SETTINGS_STATUS),
+    request: mocks.readSettings,
   }),
 }));
 
@@ -1108,6 +1111,8 @@ const hostBinding = vi.hoisted(() => {
       readSandboxSetupBuildLog: mocks.readSetupLog,
     },
     directory: {
+      snapshot: () => mocks.directoryRows,
+      awaitsFirstListing: () => false,
       refresh: () => Promise.resolve(),
       refreshAfterJoinedMiss: () => undefined,
       findById: (hostId: string) => mocks.findById(hostId),
@@ -2281,6 +2286,11 @@ beforeEach(() => {
   mocks.settingsReady = true;
   mocks.settingsUnsupported = false;
   mocks.stagedReceipt = undefined;
+  mocks.readSettings
+    .mockReset()
+    .mockImplementation(() =>
+      Promise.resolve(mocks.stagedReceipt ?? READY_SETTINGS_STATUS),
+    );
   mocks.afterSettingsRender = null;
   useSetupAfter.setState(new Map(), true);
   mocks.verbState = { isPending: false, error: null };

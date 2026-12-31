@@ -1,8 +1,6 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { holdConnectedDoorbell } from "@/lib/host/connected-doorbell";
 import { useEffect, useRef } from "react";
 import { useSignInLifetimeWhile } from "@/hooks/auth/use-verified-session";
-import { authLifetime, signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
+import { signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
 import { useHostBinding } from "@/lib/host";
 import { waitingSends, type SendObservation } from "@/lib/host/send-interest";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -40,36 +38,4 @@ export function useSendInterest(input: {
   useEffect(() => {
     observe.current?.(observation);
   }, [observation, binding, hostId, userId, sendId, signIn]);
-}
-
-/** A pending row read may listen on an established session, never start a dial of its own. */
-export function useWaitingRowDoorbell(
-  hostId: string | null,
-  userId: string | null,
-): void {
-  const binding = useHostBinding();
-  const client = useQueryClient();
-  useEffect(() => {
-    if (
-      !binding ||
-      !hostId ||
-      !userId ||
-      binding.auth.chosenSignIn().userId !== userId
-    )
-      return;
-    let release: (() => void) | null = null;
-    const drop = () => {
-      release?.();
-      release = null;
-    };
-    const lifetime = authLifetime(binding.auth, drop);
-    if (lifetime.ended) return;
-    // The runner watches from before its first read, including rings
-    // from a doorbell that another holder already has open.
-    release = holdConnectedDoorbell(client, hostId, () => {});
-    return () => {
-      lifetime.dispose();
-      drop();
-    };
-  }, [binding, client, hostId, userId]);
 }
