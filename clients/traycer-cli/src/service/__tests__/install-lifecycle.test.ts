@@ -36,7 +36,7 @@ vi.mock("../home-binding", async (importOriginal) => {
     ...actual,
     OS_HOME_PROBE: {
       ...actual.OS_HOME_PROBE,
-      accountHome: () => os.homedir(),
+      accountHome: () => os.homedir(), // home-use homedir fixture service account probe
     },
   };
 });

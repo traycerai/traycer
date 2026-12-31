@@ -1387,8 +1387,8 @@ async function prepareTask(): Promise<void> {
   };
   const launcherPath = windowsHiddenHostLauncherPath(label);
   const fixtureVariables = [
-    ["HOME", root],
-    ["USERPROFILE", root],
+    ["HOME", root], // home-use HOME launcher Windows restoration task
+    ["USERPROFILE", root], // home-use USERPROFILE launcher Windows restoration task
     ["DEV_DESKTOP_SLOT", slot],
     ["TEMP", scratch],
     ["TMP", scratch],

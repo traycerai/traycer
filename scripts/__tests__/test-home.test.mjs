@@ -6,88 +6,159 @@ import { expect, it } from "vitest";
 import { GIT_OUTPUT_MAX_BUFFER_BYTES } from "../git-output-limit.cjs";
 
 const root = resolve(import.meta.dirname, "../..");
-const home = /^(?:HOME|USERPROFILE)$/u;
+const helpers = new Set([
+  "scripts/test-home.ts",
+  "scripts/vitest-private-home.ts",
+  "clients/shared/test-fixtures/private-home.ts",
+  "clients/desktop/src/electron-main/__tests__/sandbox-home.ts",
+]);
 
-function hasHomeKey({ name }) {
-  if (!name) return false;
-  if (ts.isComputedPropertyName(name)) {
+function isOsMockProperty(node) {
+  const property = node.parent;
+  if (!ts.isPropertyAssignment(property) || property.name !== node)
+    return false;
+  for (let parent = property.parent; parent; parent = parent.parent) {
+    if (!ts.isArrowFunction(parent) && !ts.isFunctionExpression(parent))
+      continue;
+    const call = parent.parent;
+    if (!ts.isCallExpression(call) || call.arguments[1] !== parent) continue;
+    const module = call.arguments[0];
     return (
-      ts.isStringLiteralLike(name.expression) && home.test(name.expression.text)
+      ts.isStringLiteralLike(module) &&
+      /^(node:)?os$/u.test(module.text) &&
+      /^(?:vi(?:test)?\.(?:mock|doMock)|mock\.module)$/u.test(
+        call.expression.getText(),
+      )
     );
   }
-  return (
-    (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) &&
-    home.test(name.text)
-  );
+  return false;
 }
 
-function assignsHome(node) {
-  if (
-    ts.isCallExpression(node) &&
-    ts.isPropertyAccessExpression(node.expression)
-  ) {
-    const [key, ...sources] = node.arguments;
-    if (node.expression.getText() === "Object.assign") {
-      return (
-        key?.getText() === "process.env" &&
-        sources.some(
-          (source) =>
-            ts.isObjectLiteralExpression(source) &&
-            source.properties.some(hasHomeKey),
-        )
-      );
+// Only a trailing comment on the token's own line can account for it.
+// Collect actual comments so snippets inside string fixtures have no effect.
+function allowances(source) {
+  const comments = new Map();
+  const { text } = source;
+  function add(start, end) {
+    const comment = text.slice(start, end);
+    if (/^\/\/\s*home-use\b/u.test(comment)) {
+      const { line } = source.getLineAndCharacterOfPosition(start);
+      comments.set(line, comment);
     }
-    return (
-      node.expression.name.text === "stubEnv" &&
-      key !== undefined &&
-      ts.isStringLiteralLike(key) &&
-      home.test(key.text)
-    );
   }
-  if (
-    !ts.isBinaryExpression(node) ||
-    !ts.isAssignmentOperator(node.operatorToken.kind)
-  )
-    return false;
-  const target = node.left;
-  if (ts.isPropertyAccessExpression(target)) {
-    return (
-      target.expression.getText() === "process.env" &&
-      home.test(target.name.text)
-    );
+  function visit(node) {
+    if (ts.isToken(node)) {
+      ts.forEachLeadingCommentRange(text, node.pos, add);
+      ts.forEachTrailingCommentRange(text, node.end, add);
+    } else {
+      node.getChildren(source).forEach(visit);
+    }
   }
-  return (
-    ts.isElementAccessExpression(target) &&
-    target.expression.getText() === "process.env" &&
-    ts.isStringLiteralLike(target.argumentExpression) &&
-    home.test(target.argumentExpression.text)
-  );
+  if (text.includes("home-use")) visit(source);
+  return comments;
+}
+
+function violations(file, text) {
+  if (helpers.has(file)) return [];
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const comments = allowances(source);
+  const tokens = [];
+  const api = new Set();
+  function visit(node) {
+    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
+      if (/^(process|env|stubEnv)$/u.test(node.text)) api.add(node.text);
+      if (/^(HOME|USERPROFILE|homedir)$/u.test(node.text)) tokens.push(node);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+
+  // File-wide API presence covers keys under casts, spreads and parentheses.
+  const environment =
+    api.has("stubEnv") || (api.has("process") && api.has("env"));
+  const lookup = "homedir"; // home-use homedir fixture scanner token name
+  const problems = [];
+  for (const token of tokens) {
+    if (token.text === lookup ? isOsMockProperty(token) : !environment)
+      continue;
+    const { line, character } = source.getLineAndCharacterOfPosition(
+      token.getStart(),
+    );
+    const comment = comments.get(line);
+    const allowance = comment?.match(
+      /^\/\/ home-use (HOME|USERPROFILE|homedir) (child|launcher|fixture|read) \S.*$/u,
+    );
+    if (allowance?.[1] === token.text) {
+      comments.delete(line);
+    } else {
+      problems.push(`${file}:${line + 1}:${character + 1} ${token.text}`);
+    }
+  }
+  for (const line of comments.keys())
+    problems.push(`${file}:${line + 1} unused home-use`);
+  return problems;
 }
 
 it.each([
-  ["process.env, { HOME: home, USERPROFILE: home }", true],
-  ['process.env, other, { "USERPROFILE": home }', true],
-  ['process.env, { ["HOME"]: home }', true],
-  ["process.env, { HOME }", true],
-  ["childEnv, { HOME: home }", false],
-  ["process.env, { [key]: home, OTHER: HOME }", false],
-])("checks literal home writes in Object.assign(%s)", (args, expected) => {
-  const source = ts.createSourceFile(
-    "fixture.ts",
-    `Object.assign(${args})`,
-    ts.ScriptTarget.Latest,
-    true,
-  );
-  expect(assignsHome(source.statements[0].expression)).toBe(expected);
+  ["Object.assign(process.env, { HOME: home, USERPROFILE: home })", 2],
+  ['Object.assign(process.env, other, { "USERPROFILE": home })', 1],
+  ['Object.assign(process.env, { ["HOME"]: home })', 1],
+  ["Object.assign(process.env, { HOME })", 1],
+  [
+    "useHome(home); Object.assign(process.env, { HOME: home, USERPROFILE: home } as const)",
+    2,
+  ],
+  ["process.env = { HOME: home, USERPROFILE: home }", 2],
+  ["process.env = (({ HOME: home } satisfies Options)!)", 1],
+  [String.raw`process["env"]["\x48OME"] = home`, 1],
+  [String.raw`process.env.\u0048OME`, 1],
+  [String.raw`vi["stubEnv"]("\x55SERPROFILE", home)`, 1],
+  ['Object.defineProperty(process, "env", { value: { HOME: home } })', 1],
+  ['Object.defineProperty(process.env, "HOME", { value: home })', 1],
+  [
+    'vi.mock("node:os", () => ({ homedir: () => original.homedir() })); os.homedir()',
+    2,
+  ],
+  [
+    'vi.mock("node:os", () => ({ homedir: () => home })); process.env.HOME = home',
+    1,
+  ],
+  ["// homedir and HOME\nprocess.env.XDG_CONFIG_HOME = home", 0],
+  ["Object.assign(childEnv, { HOME: home })", 0],
+  ["Object.assign(process.env, { [key]: home })", 0],
+])("checks individual tokens in %s", (text, count) => {
+  expect(violations("fixture.ts", text)).toHaveLength(count);
 });
 
-it("changes the test home only through scripts/test-home.ts", () => {
+it("requires a reason on exactly one occurrence, even beside a helper call", () => {
+  const reason = "// home-use HOME read caller path";
+  expect(
+    violations(
+      "fixture.ts",
+      `useHome(dir); const path = process.env.HOME; ${reason}`,
+    ),
+  ).toEqual([]);
+  expect(
+    violations(
+      "fixture.ts",
+      `process.env.HOME; process.env.HOME = dir; ${reason}`,
+    ),
+  ).not.toEqual([]);
+  expect(violations("fixture.ts", reason)).not.toEqual([]);
+  expect(violations("fixture.ts", `process.env.OTHER; ${reason}`)).not.toEqual(
+    [],
+  );
+  expect(
+    violations("fixture.ts", "process.env.HOME; // home-use HOME read"),
+  ).not.toEqual([]);
+});
+
+it("accounts for each home token in test sources", () => {
   const files = execFileSync(
     "git",
     [
-      "grep",
-      "-lzE",
-      "HOME|USERPROFILE",
+      "ls-files",
+      "-z",
       "--",
       "*.test.*",
       "*.spec.*",
@@ -95,28 +166,18 @@ it("changes the test home only through scripts/test-home.ts", () => {
       "*/test-fixtures/*",
       "*/vitest*.ts",
       "clients/traycer-cli/scripts/windows-restoration-proof/*",
+      ...helpers,
+      // Playwright's review desk writes proposal screenshots outside the test runner.
+      ":(exclude)clients/gui-app/browser-tests/a2a-review-desk-layout.spec.ts",
     ],
     { cwd: root, encoding: "utf8", maxBuffer: GIT_OUTPUT_MAX_BUFFER_BYTES },
   ).split("\0");
-  const violations = [];
+  const problems = [];
   for (const file of files) {
     if (!/\.[cm]?[jt]sx?$/u.test(file)) continue;
-    const text = readFileSync(resolve(root, file), "utf8");
-    if (!/process\.env|stubEnv/u.test(text)) continue;
-    const source = ts.createSourceFile(
-      file,
-      text,
-      ts.ScriptTarget.Latest,
-      true,
+    problems.push(
+      ...violations(file, readFileSync(resolve(root, file), "utf8")),
     );
-    function visit(node) {
-      if (assignsHome(node)) {
-        const { line } = source.getLineAndCharacterOfPosition(node.getStart());
-        violations.push(`${file}:${line + 1}`);
-      }
-      ts.forEachChild(node, visit);
-    }
-    visit(source);
   }
-  expect(violations).toEqual([]);
-}, 30_000);
+  expect(problems).toEqual([]);
+}, 120_000);

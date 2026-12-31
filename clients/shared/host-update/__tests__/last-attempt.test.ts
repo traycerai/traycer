@@ -1,6 +1,6 @@
 import { stubHome } from "../../../../scripts/test-home";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir fixture path for redaction
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -95,7 +95,7 @@ describe("writeHostUpdateLastAttempt", () => {
   it.each([
     [
       "this account's home",
-      `EACCES: open '${join(homedir(), ".traycer", "lock")}'`,
+      `EACCES: open '${join(homedir(), ".traycer", "lock")}'`, // home-use homedir fixture path for redaction
       `EACCES: open '${join("~", ".traycer", "lock")}'`,
     ],
     [

@@ -54,8 +54,8 @@ function gitEnv(): NodeJS.ProcessEnv {
   for (const [name, value] of Object.entries(process.env)) {
     if (!/^GIT_/iu.test(name)) env[name] = value;
   }
-  env.HOME = home;
-  env.USERPROFILE = home;
+  env.HOME = home; // home-use HOME child worktree Git configuration
+  env.USERPROFILE = home; // home-use USERPROFILE child worktree Git configuration
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.GIT_CONFIG_GLOBAL = join(home, "gitconfig");
   env.GIT_TERMINAL_PROMPT = "0";

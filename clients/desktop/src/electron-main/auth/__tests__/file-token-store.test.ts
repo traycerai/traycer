@@ -22,7 +22,7 @@ import {
 } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir read Electron data directory fixture
 import { basename, dirname, join } from "node:path";
 import {
   clearTimeout as clearRealTimeout,
@@ -236,7 +236,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 vi.mock("electron", () => ({
   app: {
-    getPath: (): string => join(homedir(), "desktop-userdata"),
+    getPath: (): string => join(homedir(), "desktop-userdata"), // home-use homedir read Electron data directory fixture
   },
 }));
 

@@ -809,7 +809,11 @@ async function spawnAttemptLockHolder(home: string): Promise<{
   `;
   const child = spawn("bun", ["-e", source], {
     cwd: process.cwd(),
-    env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH },
+    env: {
+      HOME: home, // home-use HOME child host start subprocess
+      USERPROFILE: home, // home-use USERPROFILE child host start subprocess
+      PATH: process.env.PATH,
+    },
     stdio: ["pipe", "pipe", "inherit"],
   });
   attemptLockWorkers.push(child);

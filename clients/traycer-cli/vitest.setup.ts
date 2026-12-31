@@ -1,6 +1,6 @@
 import { useHome } from "../../scripts/test-home";
 import { mkdtempSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir read worker isolation checks
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach } from "vitest";
 
@@ -21,11 +21,12 @@ import { afterAll, afterEach, beforeEach } from "vitest";
 const originalHomeKey = Symbol.for("traycer.vitest.originalHome");
 const previousHome: unknown = Reflect.get(process, originalHomeKey);
 const originalHome =
-  typeof previousHome === "string" ? previousHome : homedir();
+  typeof previousHome === "string" ? previousHome : homedir(); // home-use homedir read initial worker home
 Reflect.set(process, originalHomeKey, originalHome);
 const testHome = mkdtempSync(join(tmpdir(), "traycer-cli-test-home-"));
 useHome(testHome);
-if (homedir() !== testHome || homedir() === originalHome) {
+const redirectedHome = homedir(); // home-use homedir read verify file sandbox
+if (redirectedHome !== testHome || redirectedHome === originalHome) {
   throw new Error(
     "vitest.setup: os.homedir() does not resolve to this file's temp home - refusing to run a suite against the developer's home",
   );
@@ -34,7 +35,8 @@ if (homedir() !== testHome || homedir() === originalHome) {
 afterEach(() => {
   // A test that restores a HOME it captured before this file ran would put
   // the rest of the file back on the developer's home.
-  if (homedir() === originalHome) {
+  const currentHome = homedir(); // home-use homedir read detect leaked restoration
+  if (currentHome === originalHome) {
     throw new Error(
       "vitest.setup: a test put os.homedir() back on the developer's home",
     );

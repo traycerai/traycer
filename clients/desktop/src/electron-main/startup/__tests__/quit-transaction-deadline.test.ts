@@ -15,7 +15,7 @@ import type { StopHostOutcome } from "../../host/host-controller-types";
 
 vi.mock("electron", () => ({
   app: {
-    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")),
+    getPath: vi.fn(() => join(process.env.HOME ?? "/tmp", "userData")), // home-use HOME read Electron user data path
     isPackaged: false,
     getAppPath: vi.fn(() => "/tmp"),
     getVersion: vi.fn(() => "9.9.9"),

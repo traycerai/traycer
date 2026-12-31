@@ -1,7 +1,7 @@
 import { stubHome } from "../../../../../scripts/test-home";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir fixture service account probe
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -88,7 +88,7 @@ vi.mock("../home-binding", async (importOriginal) => {
       get platform() {
         return mocks.platform;
       },
-      processHome: homedir,
+      processHome: homedir, // home-use homedir fixture service account probe
       accountHome: () => mocks.accountHome,
     },
   };

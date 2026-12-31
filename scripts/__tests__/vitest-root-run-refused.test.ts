@@ -58,8 +58,8 @@ it("keeps the caller home empty when unconfigured threads run a home-writing sui
       {
         cwd: resolve(repoRoot, "clients/traycer-cli"),
         env: {
-          HOME: home,
-          USERPROFILE: home,
+          HOME: home, // home-use HOME child threaded logger probe
+          USERPROFILE: home, // home-use USERPROFILE child threaded logger probe
           TMPDIR: scratch,
           TEMP: scratch,
           TMP: scratch,

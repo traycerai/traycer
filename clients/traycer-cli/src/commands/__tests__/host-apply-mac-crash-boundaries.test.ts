@@ -96,7 +96,11 @@ function spawnWorker(
     "bun",
     ["run", WORKER, boundary, gatePath, resultPath, platformMode],
     {
-      env: { ...process.env, HOME: home, USERPROFILE: home },
+      env: {
+        ...process.env,
+        HOME: home, // home-use HOME child install crash worker
+        USERPROFILE: home, // home-use USERPROFILE child install crash worker
+      },
       stdio: ["ignore", "ignore", "pipe"],
     },
   );

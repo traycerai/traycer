@@ -45,7 +45,7 @@ describe("createCliLogger with an unusable data location record", () => {
 
 it("writes only in the private home when the default os export is spied on", () => {
   const home = mkdtempSync(join(tmpdir(), "cli-logger-spy-"));
-  const spy = vi.spyOn(os, "homedir").mockReturnValue(home);
+  const spy = vi.spyOn(os, "homedir").mockReturnValue(home); // home-use homedir fixture simulate a misleading OS lookup
   let restoreHome: (() => void) | undefined;
   try {
     restoreHome = useHome(home);

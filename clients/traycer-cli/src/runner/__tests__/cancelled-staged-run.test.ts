@@ -76,7 +76,11 @@ describe("a staged team install cancelled by a signal", () => {
     async () => {
       const home = await mkdtemp(join(tmpdir(), "cancelled-staged-home-"));
       onTestFinished(() => rm(home, { recursive: true, force: true }));
-      const env = { ...process.env, HOME: home, USERPROFILE: home };
+      const env = {
+        ...process.env,
+        HOME: home, // home-use HOME child signal cancellation worker
+        USERPROFILE: home, // home-use USERPROFILE child signal cancellation worker
+      };
       const child = spawn(process.execPath, [workerBundle], {
         env,
         stdio: ["ignore", "pipe", "pipe"],

@@ -923,8 +923,8 @@ function runVitest(
       cwd: repoRoot,
       env: {
         PATH: "/usr/bin:/bin",
-        HOME: callerHome,
-        USERPROFILE: callerHome,
+        HOME: callerHome, // home-use HOME child Vitest guard probe
+        USERPROFILE: callerHome, // home-use USERPROFILE child Vitest guard probe
         TMPDIR: scratch,
         TMP: scratch,
         TEMP: scratch,
@@ -961,8 +961,8 @@ function runGuardedEnvironmentProbe(home: string): EnvironmentProbeResult {
       cwd: repoRoot,
       env: {
         PATH: process.env.PATH ?? "",
-        HOME: home,
-        USERPROFILE: home,
+        HOME: home, // home-use HOME child environment filter probe
+        USERPROFILE: home, // home-use USERPROFILE child environment filter probe
         TMPDIR: home,
         TMP: home,
         TEMP: home,
@@ -1138,8 +1138,8 @@ describe("test worker environment guard", () => {
             cwd: repoRoot,
             env: {
               PATH: process.env.PATH ?? "",
-              HOME: home,
-              USERPROFILE: home,
+              HOME: home, // home-use HOME child environment filter probe
+              USERPROFILE: home, // home-use USERPROFILE child environment filter probe
               TMPDIR: home,
               TMP: home,
               TEMP: home,

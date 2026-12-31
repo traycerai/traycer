@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
-import os, { homedir, tmpdir } from "node:os";
+import os, { homedir, tmpdir } from "node:os"; // home-use homedir read verify desktop sandbox
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { sandboxHome } from "./sandbox-home";
 
 // Pins the contract of vitest.setup.ts + sandboxHome(): the suite's notion
@@ -23,7 +23,7 @@ describe("home sandbox (vitest.setup.ts + sandboxHome)", () => {
     // The setup file must have redirected home before this file loaded, so
     // even a suite that never touches HOME (or writes through electron-log)
     // resolves a sandbox, never the real user home.
-    expect(homedir()).toContain("traycer-desktop-tests-home-");
+    expect(homedir()).toContain("traycer-desktop-tests-home-"); // home-use homedir read verify desktop sandbox
   });
 
   it("homedir() follows a mid-test sandboxHome() redirect on every runtime", () => {
@@ -33,7 +33,7 @@ describe("home sandbox (vitest.setup.ts + sandboxHome)", () => {
     const dir = mkdtempSync(join(tmpdir(), "home-sandbox-contract-"));
     try {
       restoreHome = sandboxHome(dir);
-      expect(homedir()).toBe(dir);
+      expect(homedir()).toBe(dir); // home-use homedir read verify desktop sandbox
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -43,15 +43,14 @@ describe("home sandbox (vitest.setup.ts + sandboxHome)", () => {
     // Simulates the escape: a runtime whose homedir() ignores the env
     // redirect (Bun without the setup re-point). The tripwire must refuse
     // to hand control to a test body that would write home-relative paths.
-    const patched = os.homedir;
-    (os as { homedir: () => string }).homedir = () =>
-      "/definitely/not/the/sandbox";
+    const spy = vi.spyOn(os, "homedir"); // home-use homedir fixture simulate an ignored redirect
+    spy.mockReturnValue("/definitely/not/the/sandbox");
     try {
       expect(() => sandboxHome("/tmp/some-sandbox")).toThrowError(
         /refusing to run a suite that writes home-relative paths/,
       );
     } finally {
-      (os as { homedir: () => string }).homedir = patched;
+      spy.mockRestore();
     }
   });
 

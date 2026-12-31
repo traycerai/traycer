@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { homedir } from "node:os";
+import { homedir } from "node:os"; // home-use homedir fixture private executable path
 import {
   afterEach,
   beforeAll,
@@ -103,7 +103,7 @@ vi.mock("../../service/home-binding", async (importOriginal) => {
   const os = await import("node:os");
   return {
     ...actual,
-    OS_HOME_PROBE: { ...actual.OS_HOME_PROBE, accountHome: () => os.homedir() },
+    OS_HOME_PROBE: { ...actual.OS_HOME_PROBE, accountHome: () => os.homedir() }, // home-use homedir fixture service account path
   };
 });
 
@@ -231,7 +231,8 @@ const BOOKKEEPING = [
 
 function homeFiles(): Record<string, string> {
   const files: Record<string, string> = {};
-  const entries = readdirSync(homedir(), {
+  const home = homedir(); // home-use homedir read snapshot of private home
+  const entries = readdirSync(home, {
     recursive: true,
     withFileTypes: true,
   });
@@ -297,7 +298,7 @@ beforeEach(async () => {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1234,
-    executablePath: join(homedir(), "traycer-host"),
+    executablePath: join(homedir(), "traycer-host"), // home-use homedir fixture private executable path
   });
   // Without one the doctor's Windows ACL probe has nothing to read.
   mkdirSync(dirname(credentialsPath), { recursive: true });
@@ -415,7 +416,7 @@ describe.each([
     // are not an empty recorder.
     it("install registers the job", async () => {
       usePlatform(platform);
-      const cli = join(homedir(), "traycer");
+      const cli = join(homedir(), "traycer"); // home-use homedir fixture private executable path
       writeFileSync(cli, "", { mode: 0o755 });
       setWindowsTaskUserSidReaderForTests(() => "S-1-5-21-1-2-3-1001");
       // No host answers the fake's `/Run`; the install would wait out the
@@ -454,7 +455,7 @@ describe.each([
 it("host doctor adds exactly two version reads with another CLI ahead of the slot", async () => {
   usePlatform("darwin");
   const slot = wellKnownCliBinaryPath("production");
-  const other = join(homedir(), "elsewhere/traycer");
+  const other = join(homedir(), "elsewhere/traycer"); // home-use homedir fixture private executable path
   for (const cli of [slot, other]) {
     mkdirSync(dirname(cli), { recursive: true });
     writeFileSync(cli, "", { mode: 0o755 });

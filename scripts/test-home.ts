@@ -1,7 +1,8 @@
-// Every checked-in test that sets a home or writes through the data root uses
-// this helper to verify the home redirect. The source scan covers direct and
-// bracket-literal assignments to process.env and literal uses of stubEnv and
-// Object.assign, excluding dynamic keys, aliases and deliberate bypasses.
+// The test scan checks each homedir token and each HOME or USERPROFILE token
+// in files with stubEnv or both process and env. It accepts only the helper
+// and its shims, homedir properties in OS mock factories and local reasons
+// for individual uses. Runtime-built keys and aliases are out of scope.
+import { syncBuiltinESMExports } from "node:module";
 import { homedir } from "node:os";
 
 function captureHome(): () => void {
@@ -43,4 +44,16 @@ export function stubHome(
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
   verifyHome(home, restore);
+}
+
+// Desktop dependencies use both require("os") and named ESM imports. Both
+// must see the same redirect on runtimes that cache the startup home.
+export function useDesktopHome(home: string): void {
+  const os = process.getBuiltinModule("os");
+  (os as { homedir: () => string }).homedir = () =>
+    (process.platform === "win32"
+      ? process.env.USERPROFILE
+      : process.env.HOME) ?? home;
+  syncBuiltinESMExports();
+  useHome(home);
 }

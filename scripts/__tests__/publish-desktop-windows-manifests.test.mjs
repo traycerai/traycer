@@ -324,8 +324,8 @@ ${step.run}
     {
       env: {
         PATH: process.env.PATH,
-        HOME: staging,
-        USERPROFILE: staging,
+        HOME: staging, // home-use HOME child manifest publishing script
+        USERPROFILE: staging, // home-use USERPROFILE child manifest publishing script
         GITHUB_PATH: githubPath,
         POWERSHELL_TELEMETRY_OPTOUT: "1",
         POWERSHELL_UPDATECHECK: "Off",
