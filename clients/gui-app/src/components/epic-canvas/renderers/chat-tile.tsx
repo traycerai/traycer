@@ -10380,8 +10380,9 @@ function useAwaitingTranscript(props: ChatSessionMessagesSurfaceProps) {
   const moving = use(ChatComputerMoving);
   const outcome = useTaskOutcome();
   return (
-    (moving && outcome?.returningFromRefusal) ||
-    (props.waitingForTranscript && !props.fatalClose)
+    moving &&
+    (outcome?.returningFromRefusal ||
+      (props.waitingForTranscript && !props.fatalClose))
   );
 }
 
