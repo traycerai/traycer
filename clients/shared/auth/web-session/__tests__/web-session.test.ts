@@ -32,7 +32,8 @@ function json(status: number, body: unknown): Response {
 
 const rotatedPair = (): Response =>
   json(200, { token: "token-2", refreshToken: "refresh-2" });
-const refused = (): Response => json(401, {});
+const refused = (): Response =>
+  json(401, { statusCode: 401, error: "Unauthorized" });
 const offline = (): Response => {
   throw new TypeError("offline");
 };
@@ -160,7 +161,11 @@ describe("refresh across tabs", () => {
 
 describe("rotate outcomes", () => {
   it.each([
-    ["a 401", refused],
+    ["the sign-in server's own 401", refused],
+    [
+      "the sign-in server's own 400",
+      () => json(400, { statusCode: 400, error: "Bad request" }),
+    ],
     [
       "the sign-in server's own 403",
       () => json(403, { statusCode: 403, error: "Forbidden" }),
@@ -175,14 +180,34 @@ describe("rotate outcomes", () => {
     expect(stored()).toEqual({ v: 1, session: null });
   });
 
-  it("keeps the pair on a 404 that is not the sign-in server's", async () => {
+  it.each([
+    ["an empty 404", () => new Response("", { status: 404 })],
+    [
+      "a gateway's 400 page",
+      () => new Response("<p>Bad request</p>", { status: 400 }),
+    ],
+    ["a bare 401", () => json(401, {})],
+    [
+      "a framework 401",
+      () =>
+        json(401, { statusCode: 401, error: "Unauthorized", message: "Proxy" }),
+    ],
+    [
+      "a mismatched status",
+      () => json(400, { statusCode: 401, error: "Unauthorized" }),
+    ],
+  ])("keeps the pair and retries after %s", async (_label, answer) => {
     seed(record("token-1", "user-1"));
-    serve(() => new Response("", { status: 404 }));
+    serve(answer);
 
     const result = await (await openTab()).store.rotate(EXPECTED);
 
     expect(result.outcome).toBe("refresh-network");
     expect(stored().session.token).toBe("token-1");
+    serve(rotatedPair);
+    await (await openTab()).store.rotate(EXPECTED);
+    expect(stored().session.token).toBe("token-2");
+    expect(sent[1].rotationCode).toBe(sent[0].rotationCode);
   });
 
   it("keeps the pair and the code when the new pair cannot be read", async () => {

@@ -1574,14 +1574,14 @@ export class AuthService
     this.wakeDisposers.push(
       onWakeReconnect(() => {
         this.refreshScheduler.notifyResumed();
-        this.nudgeSessionRecoveryOnWake();
+        this.retrySessionRecovery("wake:network-returned");
         this.nudgeProvisionalValidationOnWake();
       }),
     );
     try {
       const resume = this.runnerHost.onSystemResumed(() => {
         this.refreshScheduler.notifyResumed();
-        this.nudgeSessionRecoveryOnWake();
+        this.retrySessionRecovery("wake:network-returned");
         this.nudgeProvisionalValidationOnWake();
       });
       this.wakeDisposers.push(() => resume.dispose());
@@ -3081,7 +3081,7 @@ export class AuthService
   }
 
   /**
-   * Network-returned nudge for a session holding the local plane.
+   * Try again on request or when the network comes back.
    *
    * `online` / OS-resume is the precise event the recovery loop spends its
    * whole life polling FOR, so hearing it directly is strictly better than
@@ -3096,7 +3096,7 @@ export class AuthService
    * is the refresh scheduler's job (above), and a signed-out one has nothing
    * to recover.
    */
-  private nudgeSessionRecoveryOnWake(): void {
+  retrySessionRecovery(trigger: "wake:network-returned" | "manual"): void {
     if (this.disposed) {
       return;
     }
@@ -3119,7 +3119,7 @@ export class AuthService
     }
     // Re-arm from the FLOOR: the accumulated backoff describes how long authn
     // was unreachable, which is exactly the history this event invalidates.
-    this.replaceScheduledSessionRecovery("wake:network-returned");
+    this.replaceScheduledSessionRecovery(trigger);
   }
 
   /** Disarm the loop and reset the backoff - the session state is settled. */
@@ -8833,7 +8833,7 @@ export class AuthService
     // live-path intake that reaches a refresh-rejected / account-rejected
     // verdict demotes through this method. The stored-session paths set the
     // latch beside their own `applyUnverifiedSession`; without it here, the
-    // next `online` or resume event passed `nudgeSessionRecoveryOnWake`'s
+    // next `online` or resume event passed `retrySessionRecovery`'s
     // guard and re-spent the credential authn had just refused - and, with
     // the access token still inside its TTL after a PROACTIVE rejection,
     // that recovery could promote the session back to `signed-in` and restart

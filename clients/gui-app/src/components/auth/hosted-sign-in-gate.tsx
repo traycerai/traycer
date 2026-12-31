@@ -10,6 +10,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useAuthSignInMutation } from "@/hooks/auth/use-auth-sign-in-mutation";
 import { goToSignIn } from "@/lib/auth/hosted-sign-in";
+import { useAuthService } from "@/lib/host";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -51,6 +52,10 @@ function GoingToSignIn(): ReactNode {
 }
 
 function WaitingForTraycer(): ReactNode {
+  const auth = useAuthService();
+  const unreachable = useAuthStore(
+    (state) => state.cloudVerdictLoss === "unreachable",
+  );
   const signIn = useAuthSignInMutation();
   const deadEnd = useSyncExternalStore(subscribeWebSession, deadEndMessage);
   if (deadEnd !== null) {
@@ -63,14 +68,30 @@ function WaitingForTraycer(): ReactNode {
   return (
     <div className="flex flex-col items-center gap-4 text-center">
       <p role="status" className="text-ui-sm text-balance">
-        Can&apos;t reach Traycer. Trying again.
+        {unreachable
+          ? "Can't reach Traycer. Trying again."
+          : "Sign in again to continue."}
       </p>
+      {unreachable ? (
+        <Button
+          type="button"
+          disabled={signIn.isPending}
+          onClick={() => auth.retrySessionRecovery("manual")}
+        >
+          Try again
+        </Button>
+      ) : null}
       <Button
         type="button"
         variant="outline"
         disabled={signIn.isPending}
         onClick={() => {
-          signIn.mutate();
+          if (
+            window.confirm(
+              "Sign in again? This signs you out of Traycer in this browser and clears your open tabs and reading positions.",
+            )
+          )
+            signIn.mutate();
         }}
       >
         Sign in again

@@ -11,7 +11,7 @@ export const AUTH_FETCH_TIMEOUT_MS = 10_000;
  * What a refresh rejection was about, read off the wire because it cannot be
  * recovered downstream. What each one costs the person is the caller's policy.
  *
- *   - `credential` — 400/401. A verdict about the token.
+ *   - `credential` — 400/401. On web only authn's own body ends the session.
  *   - `account`    — 403/404 answered by authn itself (its error envelope on
  *                    the body). A verdict about the account. The same status
  *                    from anything else at the URL is an outage and reads as
@@ -137,9 +137,13 @@ async function isAuthnRefusal(
   } catch {
     return false;
   }
+  return isRefusalBody(payload, response.status);
+}
+
+function isRefusalBody(payload: unknown, status: number): boolean {
   return (
     isRecord(payload) &&
-    payload.statusCode === response.status &&
+    payload.statusCode === status &&
     typeof payload.error === "string" &&
     !("message" in payload)
   );
@@ -165,13 +169,13 @@ async function isAuthnRefusal(
  * Two readers of one wire field disagreeing about the unknown case is the same
  * defect class as two surfaces disagreeing about entitlement.
  *
- * Unreadable bodies also give a null scope. A rejection is already terminal for
- * this credential; being unable to parse its body must not upgrade the
- * classification, and it must never throw into the refresh path.
+ * An unreadable body gives a null scope on installed clients. On the website
+ * it gives no verdict at all, since a refusal would sign out every tab.
  */
 async function readRefreshRejection(
   response: Response,
   signal: AbortSignal,
+  clientKind: AuthRefreshRequest["clientKind"],
 ): Promise<AuthTokenRefreshResult> {
   let payload: unknown;
   try {
@@ -179,6 +183,9 @@ async function readRefreshRejection(
   } catch {
     payload = null;
   }
+  // A gateway's answer must not end the shared sign-in in every browser tab.
+  if (clientKind === "web" && !isRefusalBody(payload, response.status))
+    return { kind: "network-error" };
   const body = isRecord(payload) ? payload : null;
   const revoked =
     body?.revocation_scope === "user_epoch" ||
@@ -231,9 +238,9 @@ async function refreshAuthTokenOnceViaHttp(
     return { kind: "network-error" };
   }
 
-  // 400/401 is a dead or malformed token. 403/404 is about the account only on
-  // authn's own answer (`isAuthnRefusal`): a 404 also answers when nothing at
-  // the URL is authn. Every other non-2xx is `network-error`.
+  // 400/401 rejects the pair (on web only with the server's error body).
+  // 403/404 is about the account only on authn's own answer. A missing
+  // deployment can also return 404. Every other non-2xx is `network-error`.
   if (response.status === 403 || response.status === 404) {
     return (await isAuthnRefusal(response, signal))
       ? { kind: "rejected", rejection: { kind: "account" } }
@@ -241,7 +248,7 @@ async function refreshAuthTokenOnceViaHttp(
   }
 
   if (response.status === 400 || response.status === 401) {
-    return readRefreshRejection(response, signal);
+    return readRefreshRejection(response, signal, clientKind);
   }
 
   // Redirects (including opaque redirects with status zero) and a concurrent

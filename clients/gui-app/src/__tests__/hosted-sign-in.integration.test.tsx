@@ -149,7 +149,9 @@ const reachable: Authn = (url) =>
   );
 
 const refusing: Authn = () =>
-  Promise.resolve(new Response(null, { status: 401 }));
+  Promise.resolve(
+    Response.json({ statusCode: 401, error: "Unauthorized" }, { status: 401 }),
+  );
 
 function fillSlot(token: string | null, v: number): void {
   localStorage.setItem(
@@ -349,6 +351,10 @@ describe("a signed-out person on the website", () => {
 });
 
 describe("a stored sign-in that cannot be checked", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("waits on the address, opens it when authn answers, and leaves on a sign-out elsewhere", async () => {
     authn = unreachable;
     fillSlot("token-1", 1);
@@ -369,7 +375,33 @@ describe("a stored sign-in that cannot be checked", () => {
     await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), SLOW);
   }, 45_000);
 
-  it("is emptied by 'Sign in again' before the page leaves", async () => {
+  it("keeps the sign-in when cancelled and retries on the same task", async () => {
+    bridges = <AuthProbe />;
+    onTestFinished(() => {
+      bridges = null;
+    });
+    authn = unreachable;
+    fillSlot("token-1", 1);
+    const store = new WebTokenStore(AUTHN);
+    const deletion = vi.spyOn(store, "delete");
+    const router = open(store);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Sign in again" }, SLOW),
+    );
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("open tabs"));
+    const retry = vi.spyOn(mountedAuth(), "retrySessionRecovery");
+    authn = reachable;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledWith("manual");
+    await screen.findByTestId("opened", undefined, SLOW);
+    expect(router.state.location.pathname).toBe("/task/a/b");
+    expect(deletion).not.toHaveBeenCalled();
+    expect(left).not.toHaveBeenCalled();
+  }, 45_000);
+
+  it("is emptied only after confirming 'Sign in again'", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
     authn = unreachable;
     fillSlot("token-1", 1);
     open(new WebTokenStore(AUTHN));
@@ -433,6 +465,7 @@ describe("a stored sign-in that cannot be checked", () => {
         url.endsWith("/auth/refresh") ? answered : unreachable(url);
       const caughtUp = readsTrailTheWriteOf("token-2");
       const saving = start(new WebTokenStore(AUTHN));
+      vi.spyOn(window, "confirm").mockReturnValue(true);
       fireEvent.click(button);
       await vi.waitFor(() => expect(deletion).toHaveBeenCalled(), SLOW);
       answer(
