@@ -491,6 +491,7 @@ export function WorkerArrow({
             if (fold.held) return;
             if (!fold.open)
               request({
+                origin: e.currentTarget,
                 keys: [`worker:${fold.first}`],
                 focus: false,
                 arrow: null,
@@ -569,9 +570,10 @@ export function MoreWorkers(props: {
       type="button"
       data-slot="panel-workers-more"
       className="flex min-h-7 w-full items-center rounded-md px-2 text-ui-xs text-muted-foreground hover:bg-foreground/6"
-      onClick={() => {
+      onClick={(e) => {
         const keys = props.added().map((id) => `worker:${id}`);
         request({
+          origin: e.currentTarget,
           keys: [...keys, `worker-more:${props.parentId}`],
           focus: true,
           arrow: props.parentKey,

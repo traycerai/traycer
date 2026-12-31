@@ -4,6 +4,7 @@ import {
   WorkerInventoryContext,
   type WorkerInventory,
   PanelWorkersContext,
+  ShowWorkersContext,
   type PanelWorkers,
 } from "./panel-worker-context";
 import {
@@ -249,6 +250,7 @@ import { useThreadDisplayTitle } from "./use-thread-display-title";
 import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
 import {
   PanelListReaderContext,
+  usePanelCanOpen,
   usePanelRowPowers,
   usePanelSetAside,
 } from "./use-panel-set-aside";
@@ -1195,7 +1197,8 @@ function pushArchivedThreads(
       nodeId: null,
       estimate: 29,
       content: (
-        <div
+        <ThreadRowPlace
+          line={{ depth: 1, startsAtParent: index === 0, rails: [] }}
           className={cn(
             "ms-5.5 me-1.5",
             index > 0 && "pt-px",
@@ -1211,7 +1214,7 @@ function pushArchivedThreads(
             thread={thread}
             first={index === 0}
           />
-        </div>
+        </ThreadRowPlace>
       ),
     });
   });
@@ -1860,6 +1863,7 @@ function ArchivedBotRow(props: {
   readonly sessionHostId: string;
   readonly bot: ArchivedTaskBot;
 }): ReactNode {
+  const canOpen = usePanelCanOpen("title");
   const { epicId, sessionHostId, bot } = props;
   const mobileTarget = use(MobileTileOpenTargetContext);
   const opens = usePanelRowPowers(bot.chat) !== "set-aside";
@@ -1923,6 +1927,7 @@ function ArchivedBotRow(props: {
                   props.fold ? "min-w-0 truncate" : "wrap-anywhere",
                 )}
                 onClick={() => {
+                  if (!canOpen(bot.chat, undefined)) return;
                   openBotTab(epicId, bot.chat, sessionHostId, mobileTarget);
                 }}
               >
@@ -2138,6 +2143,7 @@ function TaskBotRow(props: {
   readonly filled: boolean;
   readonly revealed: boolean;
 }): ReactNode {
+  const canOpen = usePanelCanOpen("title");
   const preview = use(AttentionPreviewContext);
   const nameTone = botNameToneClass(props.unread);
   const { epicId, bot, revealed } = props;
@@ -2298,6 +2304,10 @@ function TaskBotRow(props: {
                         cursorClass,
                       )}
                       onClick={() => {
+                        if (
+                          !canOpen(bot.chat, bot.opening ? epicId : undefined)
+                        )
+                          return;
                         if (!preview(bot.chat.id))
                           openBotTab(
                             epicId,
@@ -2372,6 +2382,7 @@ function BotRowControl(props: {
       className={
         setAside || drawn !== null ? BOT_CONTROL_PLACE_CLASS : "contents"
       }
+      data-panel-action={setAside ? "report" : undefined}
       onPointerDown={stopRowDrag}
       onTouchStart={stopRowDrag}
     >
@@ -2489,7 +2500,7 @@ function threadToneClass(unread: boolean): string {
 }
 
 /** Keep the native open and drag target behind the title, separate from its disclosure. */
-function ThreadWithArrow({
+function ThreadPress({
   children,
   className,
   ...press
@@ -2521,7 +2532,9 @@ function TaskThreadRow(props: {
   /** Whether another row of its bot is the selected one, so it is not lit. */
   readonly outranked: boolean;
 }): ReactNode {
-  const Press = props.fold ? ThreadWithArrow : "button";
+  const canOpen = usePanelCanOpen("title");
+  const workers = use(ShowWorkersContext);
+  const Press = workers ? ThreadPress : "button";
   const stateId = useId();
   const reasonId = stateId + "-reason";
   const details = stateId + "-details";
@@ -2600,6 +2613,7 @@ function TaskThreadRow(props: {
         {marks}
         <span
           className="contents"
+          data-panel-action="report"
           onPointerDown={stopRowDrag}
           onTouchStart={stopRowDrag}
         >
@@ -2649,13 +2663,14 @@ function TaskThreadRow(props: {
             THREAD_ROW_BODY_CLASS,
             menuRoom,
             "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
-            !props.fold && SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
+            !workers && SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
             threadToneClass(props.unread),
             inFront && !props.outranked && "bg-foreground/6",
             cursorClass,
             isDragging && "opacity-60",
           )}
           onClick={() => {
+            if (!canOpen(thread.chat, undefined)) return;
             if (!preview(thread.chat.id))
               openThread(props.epicId, thread.chat.id, mobileTarget);
           }}
@@ -2875,10 +2890,12 @@ function ArchivedThreadRow(props: {
   readonly thread: TaskChatRow;
   readonly first: boolean;
 }): ReactNode {
+  const canOpen = usePanelCanOpen("title");
   const { thread } = props;
   const title = useThreadDisplayTitle(thread);
   const watchId = useId();
-  const Press = props.fold ? ThreadWithArrow : "button";
+  const workers = use(ShowWorkersContext);
+  const Press = workers ? ThreadPress : "button";
   const mobileTarget = use(MobileTileOpenTargetContext);
   const inFront = useChatInFrontOnCanvas([
     taskChatIdentity(thread, props.sessionHostId),
@@ -2917,12 +2934,14 @@ function ArchivedThreadRow(props: {
             working={false}
           />
         ) : null}
-        <ReportIssueAction
-          context={setAsideReportContext("thread")}
-          presentation="icon"
-          variant="muted"
-          className={undefined}
-        />
+        <span className="contents" data-panel-action="report">
+          <ReportIssueAction
+            context={setAsideReportContext("thread")}
+            presentation="icon"
+            variant="muted"
+            className={undefined}
+          />
+        </span>
       </div>
     );
   }
@@ -2948,6 +2967,7 @@ function ArchivedThreadRow(props: {
           inFront && "bg-foreground/6",
         )}
         onClick={() => {
+          if (!canOpen(thread, undefined)) return;
           openThread(props.epicId, thread.id, mobileTarget);
         }}
       >

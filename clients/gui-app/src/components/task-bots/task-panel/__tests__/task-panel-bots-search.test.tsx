@@ -544,7 +544,7 @@ describe("TaskPanelBotsTab task search", () => {
           ...answer([
             {
               ...match,
-              matchCount: 2,
+              matchCount: params.query === "orchid passage" ? 3 : 2,
               messages: chat ? [next ? second : match.best] : [],
             },
           ]),
@@ -579,7 +579,7 @@ describe("TaskPanelBotsTab task search", () => {
 
       await user.type(input, "passage");
       await answeredQuery("orchid passage");
-      await screen.findByRole("button", { expanded: false, name: /2/ });
+      await screen.findByRole("button", { expanded: false, name: /3/ });
       expect(screen.queryByText("second orchid passage")).toBeNull();
       fireEvent.change(input, { target: { value: "orchid" } });
       await screen.findByRole("button", { expanded: false, name: /2/ });
@@ -606,6 +606,67 @@ describe("TaskPanelBotsTab task search", () => {
     await answered(1);
     expect(requests.every(({ tiers }) => tiers !== null)).toBe(true);
   });
+
+  it.each([false, true] as const)(
+    "keeps message expansion through archive regrouping only with workers enabled (workers=%s)",
+    async (showWorkers) => {
+      const user = userEvent.setup();
+      const match = messageMatch(BOT_ID, "user", "orchid passage");
+      const second = {
+        ...match.best,
+        messageId: "archive-regroup-second",
+        snippet: { text: "orchid follow-up", highlights: [] },
+      };
+      panel.searchHandler = (params) => ({
+        ...answer([
+          {
+            ...match,
+            matchCount: 2,
+            messages: params.scope.kind === "chat" ? [match.best, second] : [],
+          },
+        ]),
+      });
+      onTestFinished(() => {
+        useTaskPanelStore.getState().setShowWorkers(tabId, false);
+      });
+      act(() =>
+        useTaskPanelStore.getState().setShowWorkers(tabId, showWorkers),
+      );
+      render(<SearchPanel />);
+      const input = searchInput();
+      await user.type(input, "orchid");
+      await user.click(
+        await screen.findByRole("button", { expanded: false, name: /2/ }),
+      );
+      expect(await screen.findByText("orchid follow-up")).toBeTruthy();
+
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      const bot = handle.store.getState().chats.byId[BOT_ID];
+      expect(bot.hostId).toBe(HOST_ID);
+      expect(bot.userId).toBe(OWNER_ID);
+      act(() => {
+        handle.store.setState((state) => ({
+          chats: {
+            ...state.chats,
+            byId: { ...state.chats.byId, [BOT_ID]: { ...bot, archivedAt: 9 } },
+          },
+        }));
+      });
+
+      const other = await screen.findByRole("region", {
+        name: "Other bots and threads in this task",
+      });
+      if (showWorkers) await within(other).findByText("orchid follow-up");
+      else expect(within(other).queryByText("orchid follow-up")).toBeNull();
+      expect(
+        within(other).getByRole("button", {
+          expanded: showWorkers,
+          name: /2/,
+        }),
+      ).toBeTruthy();
+    },
+  );
 
   it("shows the message line of a bot's own-words hit", async () => {
     const user = userEvent.setup();
@@ -1505,6 +1566,11 @@ describe("TaskPanelBotsTab task search", () => {
       await screen.findByRole("button", { name: "Show more matches" }),
     );
     await screen.findByText("Saffron follow-up");
+    const focusedMessage = await screen.findByRole("button", {
+      name: /You,.*Saffron follow-up/,
+    });
+    act(() => focusedMessage.focus());
+    expect(document.activeElement).toBe(focusedMessage);
     const indexedWorkers = indexSpy.mock.calls.length;
     const indexedSearches = searchIndexSpy.mock.calls.length;
 
@@ -1529,6 +1595,15 @@ describe("TaskPanelBotsTab task search", () => {
       within(otherResults).getByRole("button", { expanded: true, name: /2/ }),
     ).toBeTruthy();
     await within(otherResults).findByText("Saffron follow-up");
+    const returnedMessage = await within(otherResults).findByRole("button", {
+      name: /You,.*Saffron follow-up/,
+    });
+    expect(document.activeElement).toBe(returnedMessage);
+    await user.keyboard("{Enter}");
+    expect(postedJumpForChat(archivedThread.id, HOST_ID)?.target).toEqual({
+      kind: "message",
+      messageId: "second-message",
+    });
     act(() => {
       __setHostAgentActivityStateForTests(
         HOST_ID,

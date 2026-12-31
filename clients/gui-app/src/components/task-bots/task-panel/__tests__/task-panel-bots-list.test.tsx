@@ -1,3 +1,8 @@
+import { use, useState } from "react";
+import {
+  PanelScrollContext,
+  ShowWorkersContext,
+} from "../panel-worker-context";
 import { moveRow } from "@/lib/chats/__tests__/moving-row-fixture";
 import {
   act,
@@ -272,6 +277,15 @@ function chatIdsDrawn(): string[] {
       element.getAttribute("data-sidebar-node-id") ??
       element.getAttribute("data-chat-id") ??
       "",
+  );
+}
+
+function drawnKeys() {
+  return Array.from(
+    screen
+      .getByTestId("task-panel-bots")
+      .querySelectorAll<HTMLElement>("[data-row-key]"),
+    (row) => row.dataset.rowKey,
   );
 }
 
@@ -1650,6 +1664,252 @@ describe("the Bots panel lists bots, threads and workers", () => {
     expect(threadPlace(child).style.getPropertyValue("--thread-indent")).toBe(
       "calc(var(--spacing) * 6.75)",
     );
+  });
+
+  it("hands focus from an ineligible thread arrow to its title with unchanged rows", async () => {
+    botsListState.unreadFailures = new Set(["focus-descendant"]);
+    const mounted = mountBotsList([
+      bot("focus-bot", 900),
+      thread("focus-thread", "focus-bot", 800),
+      archived(worker("archived-starter", "focus-thread", 700)),
+      worker("focus-descendant", "archived-starter", 600),
+    ]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    const user = userEvent.setup();
+    const hide = screen.queryByRole("button", {
+      name: "Hide workers of Thread focus-thread",
+    });
+    if (hide !== null) await user.click(hide);
+    const arrow = screen.getByRole("button", {
+      name: "Show workers of Thread focus-thread",
+    });
+    const title = screen.getByRole("button", { name: "Thread focus-thread" });
+    const keysBefore = drawnKeys();
+    act(() => arrow.focus());
+    expect(document.activeElement).toBe(arrow);
+
+    botsListState.unreadFailures = new Set();
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+
+    expect(drawnKeys()).toEqual(keysBefore);
+    expect(
+      screen.queryByRole("button", {
+        name: "Show workers of Thread focus-thread",
+      }),
+    ).toBeNull();
+    expect(document.activeElement).toBe(title);
+  });
+
+  it.each([
+    {
+      kind: "live bot",
+      title: "Bot root",
+      rootArchived: false,
+      parent: "root",
+    },
+    {
+      kind: "archived bot",
+      title: "Bot root",
+      rootArchived: true,
+      parent: "root",
+    },
+    {
+      kind: "live thread",
+      title: "Thread live",
+      rootArchived: false,
+      parent: "live",
+    },
+    {
+      kind: "archived thread under a live bot",
+      title: "Thread old",
+      rootArchived: false,
+      parent: "old",
+    },
+    {
+      kind: "archived thread under an archived bot",
+      title: "Thread old",
+      rootArchived: true,
+      parent: "old",
+    },
+    {
+      kind: "worker",
+      title: "Worker middle",
+      rootArchived: false,
+      parent: "middle",
+    },
+    {
+      kind: "kept starter",
+      title: "Thread old",
+      rootArchived: true,
+      parent: "old",
+    },
+  ])(
+    "keeps the mounted $kind title when the first worker arrives and leaves",
+    ({ kind, title, parent, rootArchived }) => {
+      const root = bot("root", 900);
+      const chats = [
+        rootArchived ? archived(root) : root,
+        archived(thread("old", "root", 800)),
+      ];
+      if (parent === "live") chats.push(thread("live", "root", 780));
+      if (parent === "middle") chats.push(worker("middle", "root", 760));
+      mountBotsList(chats);
+      setShowArchived(true);
+      act(() =>
+        useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+      );
+      const original = screen.getByRole("button", { name: title });
+      act(() => original.focus());
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error("task list is not warm");
+      const before = handle.store.getState().chats;
+      const arrived = worker("arrival", parent, 700);
+      const assertTitle = () => {
+        expect(screen.getByRole("button", { name: title })).toBe(original);
+        expect(document.activeElement).toBe(original);
+      };
+      act(() => {
+        handle.store.setState({
+          chats: {
+            ...before,
+            allIds: [...before.allIds, arrived.id],
+            byId: { ...before.byId, [arrived.id]: arrived },
+          },
+        });
+      });
+      expect(
+        screen.getAllByRole("button", { name: /workers of /i }),
+      ).toHaveLength(parent === "middle" ? 2 : 1);
+      assertTitle();
+      if (kind === "kept starter") {
+        setWorking(["arrival"]);
+        setShowArchived(false);
+        assertTitle();
+        setShowArchived(true);
+        setWorking([]);
+        assertTitle();
+      }
+      act(() => handle.store.setState({ chats: before }));
+      expect(
+        screen.queryAllByRole("button", { name: /workers of /i }),
+      ).toHaveLength(parent === "middle" ? 1 : 0);
+      assertTitle();
+    },
+  );
+
+  it("returns to the parent title when paging loses every target before mount", async () => {
+    function More({ remove }: { remove: () => void }) {
+      const request = use(PanelScrollContext);
+      return (
+        <button
+          type="button"
+          onClick={(event) => {
+            request({
+              origin: event.currentTarget,
+              keys: ["worker:added", "worker-more:parent"],
+              arrow: "bot:parent",
+              focus: true,
+            });
+            remove();
+          }}
+        >
+          Show 50 more
+        </button>
+      );
+    }
+
+    function List() {
+      const [children, setChildren] = useState(true);
+      const rows: taskPanelVirtualList.PanelVirtualRow[] = [
+        {
+          key: "bot:parent",
+          estimate: 48,
+          nodeId: null,
+          content: (
+            <>
+              <button type="button">Parent</button>
+              {children ? (
+                <button type="button" data-worker-arrow="">
+                  Hide workers
+                </button>
+              ) : null}
+            </>
+          ),
+        },
+      ];
+      if (children)
+        rows.push({
+          key: "worker-more:parent",
+          estimate: 29,
+          nodeId: null,
+          content: <More remove={() => setChildren(false)} />,
+        });
+      return (
+        <ShowWorkersContext value>
+          <div>
+            <taskPanelVirtualList.TaskPanelVirtualList
+              rows={rows}
+              testId="task-panel-bots"
+              canFocusRow={() => true}
+              revealActive={false}
+              arrange={null}
+              regionRef={null}
+            />
+          </div>
+        </ShowWorkersContext>
+      );
+    }
+
+    render(<List />);
+    const title = screen.getByRole("button", { name: "Parent" });
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Show 50 more" }));
+    expect(screen.queryByRole("button", { name: "Hide workers" })).toBeNull();
+    expect(document.activeElement).toBe(title);
+  });
+
+  it("hands focus to a surviving worker disclosure when its title becomes disabled", async () => {
+    mountBotsList([
+      bot("moving-bot", 900),
+      worker("moving-worker", "moving-bot", 800),
+      worker("moving-child", "moving-worker", 700),
+    ]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    const user = userEvent.setup();
+    const title = screen.getByRole("button", { name: "Worker moving-worker" });
+    const arrow = screen.getByRole("button", {
+      name: /workers of Worker moving-worker/,
+    });
+    await user.click(title);
+    expect(document.activeElement).toBe(title);
+
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("task list is not warm");
+    const chat = handle.store.getState().chats.byId["moving-worker"];
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            "moving-worker": { ...chat, pendingMove: true },
+          },
+        },
+      }));
+    });
+
+    expect(title.hasAttribute("disabled")).toBe(true);
+    expect(
+      screen.getByRole("button", {
+        name: /workers of Worker moving-worker/,
+      }),
+    ).toBe(arrow);
+    expect(document.activeElement).toBe(arrow);
   });
 
   it("lists a thread with an empty title as New thread, with or without an anchor message", () => {

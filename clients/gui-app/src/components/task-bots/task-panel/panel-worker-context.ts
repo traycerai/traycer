@@ -33,6 +33,7 @@ export interface WorkerBlock extends WorkerProjection {
 }
 
 export interface PanelScroll {
+  readonly origin: HTMLButtonElement;
   readonly keys: readonly string[];
   readonly focus: boolean;
   readonly arrow: string | null;

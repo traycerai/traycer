@@ -324,12 +324,46 @@ interface QueuedPress {
   readonly messageRequestKey: string | null;
 }
 
-// The section is a presentation choice, not the owner of an expanded chat.
+// Worker activity can move a result between sections without closing its pages.
 type ExpandedMatches = ReadonlyMap<string, readonly string[]>;
 const ExpandedContext = createContext<{
   pages: ExpandedMatches;
+  workers: boolean;
+  unmount: (key: string) => void;
   change: (key: string, cursors: readonly string[] | null) => void;
 } | null>(null);
+
+function useExpandedMatches(request: string) {
+  const workers = use(ShowWorkersContext);
+  const [state, setState] = useState<{
+    request: string;
+    workers: boolean;
+    pages: ExpandedMatches;
+  }>(() => ({ request, workers, pages: new Map() }));
+  if (state.request !== request)
+    setState({ request, workers, pages: new Map() });
+  else if (state.workers !== workers) setState({ ...state, workers });
+
+  // A continuously disabled list has the normal mounted lifetime. Check both
+  // sides of the transition so toggling workers never closes the result.
+  const unmount = useCallback((key: string) => {
+    setState((previous) => {
+      if (previous.workers || !previous.pages.has(key)) return previous;
+      const pages = new Map(previous.pages);
+      pages.delete(key);
+      return { ...previous, pages };
+    });
+  }, []);
+  const change = (key: string, cursors: readonly string[] | null) => {
+    setState((previous) => {
+      const pages = new Map(previous.pages);
+      if (cursors === null) pages.delete(key);
+      else pages.set(key, cursors);
+      return { ...previous, pages };
+    });
+  };
+  return { pages: state.pages, workers, unmount, change };
+}
 
 const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   readonly epicId: string;
@@ -369,21 +403,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
     ? null
     : props.pendingActivation;
   const { inBots, other } = search.results;
-  const request = normalizedMessageQuery(props.rawQuery);
-  const [expansion, setExpansion] = useState<{
-    request: string;
-    pages: ExpandedMatches;
-  }>(() => ({ request, pages: new Map() }));
-  if (expansion.request !== request)
-    setExpansion({ request, pages: new Map() });
-  const change = (key: string, cursors: readonly string[] | null) => {
-    setExpansion((previous) => {
-      const pages = new Map(previous.pages);
-      if (cursors === null) pages.delete(key);
-      else pages.set(key, cursors);
-      return { request, pages };
-    });
-  };
+  const expansion = useExpandedMatches(normalizedMessageQuery(props.rawQuery));
   const { messages } = search;
   const openHit = useOpenTaskChatSearchHit(sessionHostId);
   const mobileTarget = use(MobileTileOpenTargetContext);
@@ -771,7 +791,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
               normalizedMessageQuery(query).length < 2),
         )}
       </p>
-      <ExpandedContext value={{ pages: expansion.pages, change }}>
+      <ExpandedContext value={expansion}>
         <TaskPanelVirtualList
           rows={rows}
           testId="task-panel-bots-search-results"
@@ -1494,6 +1514,10 @@ function ResultMessages(props: {
   ]);
   const cursors = expansion.pages.get(key);
   const expanded = cursors !== undefined;
+  const { workers, unmount } = expansion;
+  useLayoutEffect(() => {
+    if (!workers && expanded) return () => unmount(key);
+  }, [expanded, key, unmount, workers]);
   // Its open matches and the pages loaded into them outlast a scroll away.
   useVirtualRowPin(props.rowKey, expanded);
   const expandable =
@@ -1542,6 +1566,7 @@ function ResultMessages(props: {
       {expandable ? (
         <button
           type="button"
+          data-panel-action="toggle-matches"
           aria-expanded={expanded}
           className="mx-1 mb-0.5 flex min-h-6 items-center gap-1 self-start rounded-sm px-1.5 text-ui-xs text-muted-foreground tabular-nums outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
           onClick={() => {
@@ -1570,6 +1595,7 @@ function BestMessageLine(props: {
       type="button"
       disabled={onOpen === null}
       aria-label={`${role.full}: ${hit.snippet.text}`}
+      data-panel-action={`message:${JSON.stringify([hit.messageId, hit.tier])}`}
       data-testid="task-panel-bots-search-message"
       className="flex w-full min-w-0 items-baseline gap-2 rounded-sm px-2 py-1.5 text-start text-ui-xs outline-none enabled:hover:bg-foreground/6 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring pointer-coarse:min-h-11 pointer-coarse:items-center"
       onClick={() => {

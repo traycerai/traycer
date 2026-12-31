@@ -10,11 +10,20 @@ import {
 import {
   useChatSearchMessageRows,
   type ChatSearchBaseRequest,
+  type ChatSearchExpansionStatus,
   type ChatSearchReadScope,
 } from "@/hooks/chats/use-chat-search-query";
 import { collapseIdenticalSnippets } from "@/lib/chat-search/chat-search-results";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { ChatSearchMessageHit } from "@traycer/protocol/host/chat-search/schemas";
+
+function loadingMessages(status: ChatSearchExpansionStatus) {
+  return (
+    status.kind === "loading" ||
+    (status.kind === "ready" && status.loadingMore) ||
+    undefined
+  );
+}
 
 interface ExpansionPages {
   readonly cursors: readonly string[];
@@ -83,6 +92,7 @@ export function ChatSearchExpandedRows(
         />
       ))}
       <div
+        data-messages-pending={loadingMessages(status)}
         inert={!expanded}
         data-expanded={expanded}
         className="grid grid-rows-[0fr] transition-[grid-template-rows] duration-180 ease-[cubic-bezier(0.23,1,0.32,1)] data-[expanded=true]:grid-rows-[1fr] motion-reduce:transition-none data-[expanded=true]:starting:grid-rows-[0fr]"
@@ -150,6 +160,7 @@ export function ChatSearchExpandedRows(
                     tabIndex={childTabIndex}
                     disabled={!expanded}
                     className={CONTINUATION_CLASS}
+                    data-panel-action="retry-messages"
                     onClick={status.loadMoreError.retry}
                   >
                     Retry
@@ -161,6 +172,7 @@ export function ChatSearchExpandedRows(
                   type="button"
                   {...navProps}
                   tabIndex={childTabIndex}
+                  data-panel-action="more-messages"
                   disabled={!expanded || status.loadingMore}
                   className={CONTINUATION_CLASS}
                   onClick={() => {
