@@ -29,7 +29,7 @@ import { HOST_REGISTRATION_INCLUDE } from "@traycer/protocol/framework/host-regi
 import { applyHostKeyPins, applyHostKeyPinsDeferred } from "./host-key-pin";
 import {
   DirectoryIssue,
-  type DirectoryRead,
+  type DirectoryRead as OrderedDirectoryRead,
   type DirectoryResult,
 } from "./ordered-directory";
 import { isSandboxFrozenInEffect } from "./sandbox-control";
@@ -133,7 +133,7 @@ export async function fetchRegisteredHostsViaHttpWithSignal(
 
 const ORDERED_INCLUDE = HOSTS_INCLUDE + "," + HOST_REGISTRATION_INCLUDE;
 
-export interface OrderedHostRead extends DirectoryRead {
+export interface OrderedHostRead extends OrderedDirectoryRead {
   readonly budgetMs?: number;
   /** The base belongs to this caller, authority generation, credential and include set. */
   readonly check?: HostRegistryCheck;
