@@ -19,7 +19,7 @@ const SHARING_REFRESH_TIMEOUT_MS = 10_000;
 
 export function SharingPanel(props: {
   readonly epicId: string;
-  /** The tab whose sidebar holds the panel; `null` in the phone's drawer. */
+  /** The tab whose sidebar column holds the panel; `null` outside a column. */
   readonly sidebarTabId: string | null;
 }) {
   const controller = useEpicSharingPanelController(

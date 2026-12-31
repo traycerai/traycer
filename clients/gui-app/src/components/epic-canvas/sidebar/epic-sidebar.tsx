@@ -119,6 +119,7 @@ import {
 } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { artifactFolderKeysIn } from "@/components/epic-canvas/sidebar/artifact-tree-rows";
 import { SharingPanel } from "@/components/epic-canvas/panels/epic-sharing/panel";
+import { useTaskPanelDrawerClose } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import {
   useNewTaskHandoff,
   useTaskAwaitingFirstSession,
@@ -1954,7 +1955,14 @@ function fileTreePanelBody(input: {
 }
 
 function SharingPanelBody(props: LeftPanelBodyProps) {
-  return <SharingPanel epicId={props.epicId} sidebarTabId={props.tabId} />;
+  // The phone's drawer shows this body whatever the tab's column does.
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  return (
+    <SharingPanel
+      epicId={props.epicId}
+      sidebarTabId={inDrawer ? null : props.tabId}
+    />
+  );
 }
 
 // The active tile's display title: an artifact's under its kind; a chat falls

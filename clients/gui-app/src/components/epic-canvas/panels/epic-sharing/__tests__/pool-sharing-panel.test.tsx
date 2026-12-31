@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import { cloneElement, type ReactElement } from "react";
 import {
   act,
   fireEvent,
@@ -26,7 +26,10 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { createHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { EpicLeftPanelSlots } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
+import { TaskPanelSection } from "@/components/task-bots/task-panel/task-panel-sections";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { epicCollaboratorsQueryKey } from "@/hooks/epics/epic-collaborators-query-key";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -64,7 +67,7 @@ const VIEWER_ID = "synthetic-pool-sharing-viewer";
 const OTHER_ID = "synthetic-pool-sharing-other";
 const TEAM_ID = "synthetic-pool-sharing-team";
 const REMAINING_OWNER_ID = "synthetic-sharing-remaining-owner";
-const SIDEBAR_TAB_ID = "synthetic-pool-sharing-tab";
+const TAB_ID = "synthetic-pool-sharing-tab";
 
 it.each(["role", "grant", "revoke"] as const)(
   "keeps a %s result after its independent old pool read arrives first",
@@ -879,6 +882,20 @@ it("presents a marked TASK_READ_UNAVAILABLE as unknown and reconciles only pool 
   }
 });
 
+const SHARING_PANEL = <SharingPanel epicId={EPIC_ID} sidebarTabId={null} />;
+
+const DESKTOP_SIDEBAR_PANEL = (
+  <EpicLeftPanelSlots epicId={EPIC_ID} panelId="sharing">
+    {(panel) => <panel.Body epicId={EPIC_ID} tabId={TAB_ID} />}
+  </EpicLeftPanelSlots>
+);
+
+const PHONE_DRAWER_PANEL = (
+  <TaskPanelDrawerContext value={() => undefined}>
+    <TaskPanelSection epicId={EPIC_ID} tabId={TAB_ID} panelId="sharing" />
+  </TaskPanelDrawerContext>
+);
+
 interface PoolSharingInviteHarness {
   readonly view: RenderResult;
   readonly renderPanel: (paneVisible: boolean) => ReactElement;
@@ -891,7 +908,7 @@ async function mountInviteSharingPanel(
     | GrantEpicAccessResponse
     | Promise<GrantEpicAccessResponse>,
   roleUpdateHandler: () => ListEpicCollaboratorsResponse,
-  sidebarTabId: string | null,
+  panel: ReactElement,
 ): Promise<PoolSharingInviteHarness> {
   vi.mocked(toast).mockClear();
   vi.mocked(toast.error).mockClear();
@@ -969,7 +986,8 @@ async function mountInviteSharingPanel(
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <PaneVisibilityContext.Provider value={paneVisible}>
-            <SharingPanel epicId={EPIC_ID} sidebarTabId={sidebarTabId} />
+            {/* A new element, so that a rerender draws the panel again. */}
+            {cloneElement(panel)}
           </PaneVisibilityContext.Provider>
         </TooltipProvider>
       </QueryClientProvider>
@@ -1001,7 +1019,7 @@ function refuseRoleUpdate(): never {
 
 function setSidebarCollapsed(collapsed: boolean): void {
   act(() => {
-    useLeftPanelStore.getState().setMainCollapsed(SIDEBAR_TAB_ID, collapsed);
+    useLeftPanelStore.getState().setMainCollapsed(TAB_ID, collapsed);
   });
 }
 
@@ -1023,7 +1041,7 @@ it("shows the missed-email error, raises no Invited success toast, and keeps the
       missedInviteIndices: [0],
     }),
     refuseRoleUpdate,
-    null,
+    SHARING_PANEL,
   );
   try {
     queueAndSendInvites(["person@example.com"]);
@@ -1072,7 +1090,7 @@ it("drops a found invite with Invited 1 person while keeping the missed invite q
       missedInviteIndices: [1],
     }),
     refuseRoleUpdate,
-    null,
+    SHARING_PANEL,
   );
   try {
     queueAndSendInvites(["found@example.com", "missing@example.com"]);
@@ -1116,7 +1134,7 @@ it("says nothing about an invite batch to an account that signed in before its g
       return heldGrant.promise;
     },
     updateRoles,
-    null,
+    SHARING_PANEL,
   );
   try {
     queueAndSendInvites([
@@ -1161,7 +1179,7 @@ it("says nothing about an invite batch whose grant answers while a sign-in is un
       return heldGrant.promise;
     },
     refuseRoleUpdate,
-    null,
+    SHARING_PANEL,
   );
   try {
     queueAndSendInvites(["found@example.com", "person@example.com"]);
@@ -1193,7 +1211,7 @@ it("raises the missed-invite notice in a sidebar expanded again before the answe
       return heldGrant.promise;
     },
     refuseRoleUpdate,
-    SIDEBAR_TAB_ID,
+    DESKTOP_SIDEBAR_PANEL,
   );
   try {
     queueAndSendInvites(["person@example.com"]);
@@ -1227,7 +1245,7 @@ it("raises the missed-invite notice in the phone's drawer when sidebars start co
       missedInviteIndices: [0],
     }),
     refuseRoleUpdate,
-    null,
+    PHONE_DRAWER_PANEL,
   );
   try {
     act(() => {
@@ -1263,7 +1281,7 @@ it("says Invited 1 person but raises no missed-invite notice while the sidebar s
       return heldGrant.promise;
     },
     refuseRoleUpdate,
-    SIDEBAR_TAB_ID,
+    DESKTOP_SIDEBAR_PANEL,
   );
   try {
     queueAndSendInvites(["found@example.com", "person@example.com"]);
@@ -1299,7 +1317,7 @@ it("keeps an invite error notice across a same-account re-render and dismisses i
       missedInviteIndices: [0],
     }),
     refuseRoleUpdate,
-    null,
+    SHARING_PANEL,
   );
   try {
     queueAndSendInvites(["person@example.com"]);
