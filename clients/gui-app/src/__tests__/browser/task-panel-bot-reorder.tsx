@@ -43,6 +43,8 @@ import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-trans
 import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -108,6 +110,8 @@ interface TaskPanelBotReorderProbe {
   readonly setOutcome: (outcome: "saved" | "hold") => void;
   readonly finish: () => void;
   readonly setTwoLists: (visible: boolean) => void;
+  readonly setShowWorkers: (show: boolean) => void;
+  readonly setVirtualWorkers: (count: number) => void;
   readonly setEditsContext: (enabled: boolean) => void;
   readonly bumpUnrelated: () => void;
   readonly startRenderMeasure: () => void;
@@ -284,12 +288,19 @@ const CHATS = [
     ...bot.threads.map((thread) => thread.chat),
   ]),
 ].map(projection);
-SESSION.store.setState({
-  chats: {
-    allIds: CHATS.map((chat) => chat.id),
-    byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
-  },
-});
+const VIRTUAL_WORKERS = Array.from({ length: 101 }, (_unused, index) => {
+  const workerNumber = 100 - index;
+  return {
+    ...taskChat(
+      `bot-reorder-worker-${String(workerNumber).padStart(3, "0")}`,
+      `Worker ${workerNumber}`,
+      NOW - (index + 1) * 1_000,
+      BOT_B,
+    ),
+    threadOf: null,
+    chatKind: "agent" as const,
+  };
+}).map(projection);
 
 function makeMeta(): EarlyMetaEpic {
   return {
@@ -532,6 +543,10 @@ function buildProbe(
       if (heldSave !== null) finishSave(heldSave);
     },
     setTwoLists,
+    setShowWorkers: (show) =>
+      useTaskPanelStore.getState().setShowWorkers(VIEW_TAB_ID, show),
+    setVirtualWorkers: (count) =>
+      seedSession([...CHATS, ...VIRTUAL_WORKERS.slice(0, count)]),
     setEditsContext: (enabled) => {
       // Removing the provider remounts the sensors. Start both measurements
       // with fresh sensors even when the provider was already present.
@@ -558,7 +573,8 @@ function buildProbe(
       heldSave = null;
       setTwoLists(false);
       setBots(() => OWN_BOTS);
-      seedSession();
+      useTaskPanelStore.getState().setShowWorkers(VIEW_TAB_ID, false);
+      seedSession(CHATS);
       setEditsContext(true);
       setUnrelated(() => 0);
       measuringListRenders = false;
@@ -687,44 +703,48 @@ function FixtureApp(): ReactNode {
     };
   }, []);
   const panelOne = (
-    <TeammateTaskBotsContext value={TEAMMATES}>
-      <Profiler id="list-1" onRender={() => recordListRender("list-1")}>
-        <TaskPanelBotsTab
-          epicId={EPIC_ID}
-          tabId={VIEW_TAB_ID}
-          sessionHostId={HOST_ID}
-          bots={bots}
-          frontBotId={null}
-        />
-      </Profiler>
-    </TeammateTaskBotsContext>
+    <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
+      <TeammateTaskBotsContext value={TEAMMATES}>
+        <Profiler id="list-1" onRender={() => recordListRender("list-1")}>
+          <TaskPanelBotsTab
+            epicId={EPIC_ID}
+            tabId={VIEW_TAB_ID}
+            sessionHostId={HOST_ID}
+            bots={bots}
+            frontBotId={null}
+          />
+        </Profiler>
+      </TeammateTaskBotsContext>
+    </EpicViewTabContext.Provider>
   );
   const panelTwo = (
-    <TeammateTaskBotsContext value={TEAMMATES}>
-      <Profiler id="list-2" onRender={() => recordListRender("list-2")}>
-        <TaskPanelBotsTab
-          epicId={EPIC_ID}
-          tabId={VIEW_TAB_ID}
-          sessionHostId={HOST_ID}
-          bots={bots}
-          frontBotId={null}
-        />
-      </Profiler>
-    </TeammateTaskBotsContext>
+    <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
+      <TeammateTaskBotsContext value={TEAMMATES}>
+        <Profiler id="list-2" onRender={() => recordListRender("list-2")}>
+          <TaskPanelBotsTab
+            epicId={EPIC_ID}
+            tabId={VIEW_TAB_ID}
+            sessionHostId={HOST_ID}
+            bots={bots}
+            frontBotId={null}
+          />
+        </Profiler>
+      </TeammateTaskBotsContext>
+    </EpicViewTabContext.Provider>
   );
   const panel = (
     <RootDndProvider key={epoch}>
       <div className="flex h-safe-dvh gap-6 overflow-hidden bg-canvas p-4 text-canvas-foreground">
         <section
           aria-label="Bots area"
-          className="w-full max-w-96 shrink-0 overflow-hidden"
+          className="h-full min-h-0 w-full max-w-96 shrink-0 overflow-y-auto"
         >
           {panelOne}
         </section>
         {twoLists ? (
           <section
             aria-label="Second Bots area"
-            className="w-full max-w-96 shrink-0 overflow-hidden"
+            className="h-full min-h-0 w-full max-w-96 shrink-0 overflow-y-auto"
           >
             {panelTwo}
           </section>
@@ -767,8 +787,7 @@ function FixtureApp(): ReactNode {
   );
 }
 
-function seedSession(): void {
-  const chats = CHATS;
+function seedSession(chats: ReadonlyArray<ChatProjection>): void {
   SESSION.store.setState({
     chats: {
       allIds: chats.map((chat) => chat.id),
@@ -776,6 +795,6 @@ function seedSession(): void {
     },
   });
 }
-seedSession();
+seedSession(CHATS);
 
 mountFixturePage(() => <FixtureApp />);

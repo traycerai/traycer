@@ -4,7 +4,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // The Bots panel in the desktop column (1280 wide) and in the phone's drawer
 // (390 wide), both dark: bots and the threads each person started under them,
-// and no worker row, though workers (one of them failed) are in the task.
+// and, after the optional filter is picked, workers under its own bots.
 // jsdom lays nothing out, so the claims here are boxes: rows never overlap,
 // the filter menu holds its one item inside the screen, and the scroller
 // reaches the Archived group.
@@ -76,6 +76,21 @@ function rowOf(page: Page, chatId: string): Locator {
   return page.locator(`[data-sidebar-node-id="${chatId}"]`);
 }
 
+function workerRowOf(page: Page, chatId: string): Locator {
+  return page.locator(
+    `[data-testid="task-panel-worker-row"][data-chat-id="${chatId}"]`,
+  );
+}
+
+async function setShowWorkers(page: Page, on: boolean): Promise<void> {
+  const filter = page.getByTestId("task-panel-bots-filter").first();
+  await filter.click();
+  const item = page.getByRole("menuitemcheckbox", { name: "Show workers" });
+  if ((await item.getAttribute("aria-checked")) !== String(on))
+    await item.click();
+  if (await page.getByRole("menu").count()) await page.keyboard.press("Escape");
+}
+
 interface Box {
   readonly x: number;
   readonly y: number;
@@ -99,6 +114,7 @@ function scrollerOf(page: Page): Locator {
 
 /** No worker of the task is drawn anywhere in the Bots panel. */
 async function expectNoWorkerRow(page: Page): Promise<void> {
+  await expect(page.getByTestId("task-panel-worker-row")).toHaveCount(0);
   for (const id of WORKERS) {
     await expect(rowOf(page, id), id).toHaveCount(0);
   }
@@ -152,7 +168,7 @@ for (const form of [
       });
     });
 
-    test("opens a filter menu whose ticks are the waiting status and Show archived, inside the screen", async ({
+    test("opens a filter menu whose ticks are the waiting status, Show workers and Show archived, inside the screen", async ({
       page,
     }, testInfo) => {
       await open(page, form.query);
@@ -162,6 +178,7 @@ for (const form of [
       await expect(menu).toBeVisible();
       await expect(page.getByRole("menuitemcheckbox")).toHaveText([
         "Failed · 1",
+        "Show workers",
         "Show archived",
       ]);
       const box = await boxOf(menu);
@@ -232,6 +249,37 @@ for (const form of [
       ).toBeChecked();
     });
 
+    test("shows workers under their own bot and thread, and arrows do not hide threads or open chats", async ({
+      page,
+    }) => {
+      await open(page, form.query);
+      await setShowWorkers(page, true);
+
+      await expect(workerRowOf(page, "wp-reviewer")).toBeVisible();
+      await expect(workerRowOf(page, "wp-migration")).toBeVisible();
+      await expect(workerRowOf(page, "wp-deps")).toBeVisible();
+      await expect(rowOf(page, "wp-thread")).toBeVisible();
+      await expect(workerRowOf(page, "wp-rehearsal")).toHaveCount(0);
+
+      await page
+        .getByRole("button", {
+          name: "Show workers of Rollout timing question",
+        })
+        .click();
+      await expect(workerRowOf(page, "wp-rehearsal")).toBeVisible();
+
+      await page
+        .getByRole("button", { name: "Hide workers of Release helper" })
+        .click();
+      await expect(workerRowOf(page, "wp-reviewer")).toHaveCount(0);
+      await expect(rowOf(page, "wp-thread")).toBeVisible();
+      expect(
+        await page.evaluate(
+          () => window.__botsPanelProbe?.openedChatIds() ?? [],
+        ),
+      ).toEqual([]);
+    });
+
     test("scrolls to the Archived group's last row", async ({
       page,
     }, testInfo) => {
@@ -273,6 +321,326 @@ for (const form of [
     });
   });
 }
+
+test("a bot with 51 workers starts closed, pages 50 plus one, and resets its page on close", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?many=51");
+  await setShowWorkers(page, true);
+
+  await expect(workerRowOf(page, "wp-many-worker-00")).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Show workers of Many workers" })
+    .click();
+  await expect(workerRowOf(page, "wp-many-worker-50")).toBeVisible();
+  const scroller = scrollerOf(page);
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(workerRowOf(page, "wp-many-worker-01")).toBeVisible();
+  const more = page.getByRole("button", { name: "Show 1 more" });
+  await expect(more).toBeVisible();
+  await more.click();
+  await expect(workerRowOf(page, "wp-many-worker-00")).toBeVisible();
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(page.getByRole("button", { name: "Show 1 more" })).toHaveCount(
+    0,
+  );
+
+  await scroller.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  const hide = page.getByRole("button", {
+    name: "Hide workers of Many workers",
+  });
+  await expect(hide).toBeVisible();
+  await hide.click();
+  await expect(workerRowOf(page, "wp-many-worker-00")).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Show workers of Many workers" })
+    .click();
+  await expect(workerRowOf(page, "wp-many-worker-50")).toBeVisible();
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(workerRowOf(page, "wp-many-worker-01")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Show 1 more" })).toBeVisible();
+});
+
+test("keyboard Show 50 more focuses the first added worker", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?many=101");
+  await setShowWorkers(page, true);
+  await page
+    .getByRole("button", { name: "Show workers of Many workers" })
+    .click();
+
+  const more = page.getByRole("button", { name: "Show 50 more" });
+  await expect(more).toBeVisible();
+  await more.scrollIntoViewIfNeeded();
+  await more.focus();
+  await page.keyboard.press("Enter");
+
+  const added = workerRowOf(page, "wp-many-worker-50");
+  await expect(added).toBeVisible();
+  await expect(added).toBeInViewport();
+  await expect(added).toBeFocused();
+  await expect(added).toHaveAccessibleName("Many worker 50");
+  await expect(page.getByRole("button", { name: "Show 1 more" })).toBeVisible();
+});
+
+test("Tab and Shift+Tab cross a locked worker row through its only arrow", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?many=101&lockedworker=1");
+  await setShowWorkers(page, true);
+  await page
+    .getByRole("button", { name: "Show workers of Many workers" })
+    .click();
+
+  const more = page.getByRole("button", { name: "Show 50 more" });
+  await more.scrollIntoViewIfNeeded();
+  await more.focus();
+  await page.keyboard.press("Enter");
+
+  const inertWorker = workerRowOf(page, "wp-many-worker-50");
+  const arrow = page.getByRole("button", {
+    name: "Show workers of Many worker 50",
+  });
+  const followingWorker = workerRowOf(page, "wp-many-worker-49");
+  const previousWorker = workerRowOf(page, "wp-many-worker-51");
+  await expect(inertWorker).toBeDisabled();
+  await expect(arrow).toBeFocused();
+
+  await page.keyboard.press("Tab");
+  await expect(followingWorker).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(arrow).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(previousWorker).toBeFocused();
+});
+
+test("Show more skips an inert first worker for the next enabled row", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?many=101&lockedworker=first");
+  await setShowWorkers(page, true);
+  await page
+    .getByRole("button", { name: "Show workers of Many workers" })
+    .click();
+  const more = page.getByRole("button", { name: "Show 50 more" });
+  await more.scrollIntoViewIfNeeded();
+  await more.focus();
+  await page.keyboard.press("Enter");
+
+  await expect(workerRowOf(page, "wp-many-worker-50")).toBeDisabled();
+  await expect(workerRowOf(page, "wp-many-worker-49")).toBeFocused();
+});
+
+test("all-inert added pages keep Show more focused until the last page falls back", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?many=101&lockedworker=all");
+  await setShowWorkers(page, true);
+  await page
+    .getByRole("button", { name: "Show workers of Many workers" })
+    .click();
+  const scroller = scrollerOf(page);
+  const more = page.getByRole("button", { name: "Show 50 more" });
+  await more.scrollIntoViewIfNeeded();
+  await more.focus();
+  await page.keyboard.press("Enter");
+
+  const nextPage = page.getByRole("button", { name: "Show 1 more" });
+  await expect(nextPage).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("button", { name: "Hide workers of Many workers" }),
+  ).toBeFocused();
+  await expect(nextPage).toHaveCount(0);
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(workerRowOf(page, "wp-many-worker-00")).toBeDisabled();
+  await expect(page.getByRole("button", { name: /Show \d+ more/ })).toHaveCount(
+    0,
+  );
+});
+
+test("opening a worker arrow reveals its offscreen child without opening a chat", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?many=101");
+  await setShowWorkers(page, true);
+  await page
+    .getByRole("button", { name: "Show workers of Many workers" })
+    .click();
+  const more = page.getByRole("button", { name: "Show 50 more" });
+  await more.scrollIntoViewIfNeeded();
+  await more.click();
+
+  const parent = workerRowOf(page, "wp-many-worker-50");
+  const scroller = scrollerOf(page);
+  await expect(workerRowOf(page, "wp-many-worker-child")).toHaveCount(0);
+  const parentBox = await parent.boundingBox();
+  const scrollerBox = await scroller.boundingBox();
+  if (parentBox === null || scrollerBox === null) {
+    throw new Error("first added worker or Bots scroller has no layout");
+  }
+  await parent.scrollIntoViewIfNeeded();
+  const parentContentTop = await parent.evaluate((element) => {
+    const list = element.closest<HTMLElement>(
+      "[data-testid='task-panel-bots']",
+    );
+    const scrollport = list?.closest<HTMLElement>(".overflow-y-auto");
+    if (scrollport === null || scrollport === undefined) {
+      throw new Error("Bots list has no scrollport");
+    }
+    return (
+      element.getBoundingClientRect().top -
+      scrollport.getBoundingClientRect().top +
+      scrollport.scrollTop
+    );
+  });
+  await scroller.evaluate((element, top) => {
+    const parent = document.querySelector<HTMLElement>(
+      '[data-testid="task-panel-worker-row"][data-chat-id="wp-many-worker-50"]',
+    );
+    if (parent === null) throw new Error("the first added worker is missing");
+    element.scrollTop = top - element.clientHeight + parent.offsetHeight;
+  }, parentContentTop);
+  await expect(parent).toBeInViewport();
+  const parentAtBottom = await parent.boundingBox();
+  const parentScrollport = await scroller.boundingBox();
+  if (parentAtBottom === null || parentScrollport === null) {
+    throw new Error("the positioned worker or Bots scroller has no layout");
+  }
+  expect(parentAtBottom.y + parentAtBottom.height).toBeCloseTo(
+    parentScrollport.y + parentScrollport.height,
+    0,
+  );
+  const visibleRoomBelowParent =
+    parentScrollport.y +
+    parentScrollport.height -
+    (parentAtBottom.y + parentAtBottom.height);
+  expect(visibleRoomBelowParent).toBeLessThan(parentAtBottom.height);
+  const openedBefore = await page.evaluate(() =>
+    window.__botsPanelProbe?.openedChatIds(),
+  );
+  await page
+    .getByRole("button", { name: "Show workers of Many worker 50" })
+    .click();
+  const child = workerRowOf(page, "wp-many-worker-child");
+  await expect(child).toBeInViewport({ ratio: 1 });
+  const beforeClose = await scroller.evaluate((element) => element.scrollTop);
+  await page
+    .getByRole("button", { name: "Hide workers of Many worker 50" })
+    .click();
+  await expect(child).toHaveCount(0);
+  await expect
+    .poll(() => scroller.evaluate((element) => element.scrollTop))
+    .toBe(beforeClose);
+  expect(
+    await page.evaluate(() => window.__botsPanelProbe?.openedChatIds()),
+  ).toEqual(openedBefore);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByTestId("drag-overlay-marker")).toHaveCount(0);
+});
+
+test("short and long worker arrows open only their nested rows", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "");
+  await setShowWorkers(page, true);
+  const openedBefore = await page.evaluate(() =>
+    window.__botsPanelProbe?.openedChatIds(),
+  );
+
+  await page
+    .getByRole("button", { name: "Show workers of Release reviewer" })
+    .click();
+  await expect(workerRowOf(page, "wp-changelog")).toBeVisible();
+  await page
+    .getByRole("button", { name: "Show workers of Changelog checker" })
+    .click();
+  const links = workerRowOf(page, "wp-links");
+  await expect(links).toBeVisible();
+  await page
+    .getByRole("button", {
+      name: "Show workers of Link validator for every page the release notes mention",
+    })
+    .click();
+  await expect(workerRowOf(page, "wp-anchor-check")).toBeVisible();
+
+  expect(
+    await page.evaluate(() => window.__botsPanelProbe?.openedChatIds()),
+  ).toEqual(openedBefore);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByTestId("drag-overlay-marker")).toHaveCount(0);
+});
+
+test("locked and archived worker arrows reveal children without opening or dragging", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?lockedworker=1");
+  await setShowWorkers(page, true);
+  await setArchive(page, "all");
+  const openedBefore = await page.evaluate(() =>
+    window.__botsPanelProbe?.openedChatIds(),
+  );
+
+  const locked = workerRowOf(page, "wp-reviewer");
+  await expect(locked).toBeDisabled();
+  await page
+    .getByRole("button", { name: "Show workers of Release reviewer" })
+    .click();
+  await expect(workerRowOf(page, "wp-changelog")).toBeVisible();
+  await page
+    .getByRole("button", { name: "Show workers of Issue labeler" })
+    .click();
+  await expect(workerRowOf(page, "wp-triage-b")).toBeVisible();
+
+  expect(
+    await page.evaluate(() => window.__botsPanelProbe?.openedChatIds()),
+  ).toEqual(openedBefore);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByTestId("drag-overlay-marker")).toHaveCount(0);
+});
+
+test("a worker name starts a real drag with the worker marker", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?depth=1");
+  await setShowWorkers(page, true);
+  const worker = workerRowOf(page, "wp-reviewer");
+  const box = await worker.boundingBox();
+  if (box === null) throw new Error("worker row has no layout");
+
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    box.x + box.width / 2 + 28,
+    box.y + box.height / 2 + 12,
+    {
+      steps: 4,
+    },
+  );
+  await expect(page.getByTestId("drag-overlay-marker")).toBeVisible();
+  await page.mouse.up();
+  await expect(page.getByTestId("drag-overlay-marker")).toHaveCount(0);
+});
 
 test.describe("a reveal in the phone drawer, 390", () => {
   test.use({ viewport: { width: 390, height: 844 }, colorScheme: "dark" });
@@ -539,11 +907,55 @@ test.describe("coarse pointer touch targets", () => {
     for (const option of [
       page.getByRole("menuitemradio", { name: "My threads" }),
       page.getByRole("menuitemradio", { name: "All threads" }),
+      page.getByRole("menuitemcheckbox", { name: "Show workers" }),
       page.getByRole("menuitemcheckbox", { name: "Show archived" }),
     ]) {
       const optionBox = await boxOf(option);
       expect(optionBox.height).toBeGreaterThanOrEqual(44);
     }
+  });
+
+  test("keeps a worker row, its arrow and Show more at least 44px tall without overlap", async ({
+    page,
+  }) => {
+    await open(page, "?drawer=1&many=101");
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "15px";
+    });
+    await nextFrames(page, 2);
+    await setShowWorkers(page, true);
+    await page
+      .getByRole("button", { name: "Show workers of Many workers" })
+      .click();
+
+    const firstWorker = workerRowOf(page, "wp-many-worker-100");
+    const firstWorkerBox = await boxOf(firstWorker);
+    expect(firstWorkerBox.height).toBeGreaterThanOrEqual(44);
+    const firstMore = page.getByRole("button", { name: "Show 50 more" });
+    await firstMore.scrollIntoViewIfNeeded();
+    await firstMore.click();
+
+    const workerWithChild = workerRowOf(page, "wp-many-worker-50");
+    const arrow = page.getByRole("button", {
+      name: "Show workers of Many worker 50",
+    });
+    await expect(arrow).toBeVisible();
+    const more = page.getByRole("button", { name: "Show 1 more" });
+    const workerWithChildBox = await boxOf(workerWithChild);
+    const arrowBox = await boxOf(arrow);
+    expect(workerWithChildBox.height).toBeGreaterThanOrEqual(44);
+    await scrollerOf(page).evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    const lastWorker = workerRowOf(page, "wp-many-worker-01");
+    await expect(lastWorker).toBeVisible();
+    expect(arrowBox.height).toBeGreaterThanOrEqual(44);
+    const moreBox = await boxOf(more);
+    expect(moreBox.height).toBeGreaterThanOrEqual(44);
+    const workerBox = await boxOf(lastWorker);
+    expect(moreBox.y).toBeGreaterThanOrEqual(
+      workerBox.y + workerBox.height - 0.5,
+    );
   });
 });
 
@@ -590,4 +1002,140 @@ test.describe("desktop nested thread origins", () => {
       expect(yBox.x).toBeCloseTo(rootThreadBox.x, 1);
     });
   }
+
+  test("the worker elbow joins a thread row and its continuing rail", async ({
+    page,
+  }) => {
+    await open(page, "");
+    await setShowWorkers(page, true);
+    const thread = rowOf(page, "wp-thread");
+    await expect(thread).toBeVisible();
+
+    await page
+      .getByRole("button", { name: "Show workers of Rollout timing question" })
+      .click();
+    const rehearsal = workerRowOf(page, "wp-rehearsal");
+    await expect(rehearsal).toBeVisible();
+    await rehearsal.scrollIntoViewIfNeeded();
+    const continuingRail = rehearsal
+      .locator('xpath=ancestor::div[contains(@class,"ms-5.5")][1]')
+      .locator(':scope > span[aria-hidden="true"][class*="border-s"]');
+    await expect(continuingRail).toHaveCount(1);
+    const continuingRailBox = await boxOf(continuingRail);
+    const threadBox = await boxOf(thread);
+    const rehearsalBox = await boxOf(rehearsal);
+    expect(continuingRailBox.y).toBeLessThan(threadBox.y + threadBox.height);
+    expect(continuingRailBox.y + continuingRailBox.height).toBeGreaterThan(
+      rehearsalBox.y,
+    );
+    expect(rehearsalBox.y).toBeGreaterThanOrEqual(
+      threadBox.y + threadBox.height - 0.5,
+    );
+    expect(rehearsalBox.x).toBeGreaterThan(threadBox.x);
+    const railGeometry = await rehearsal.evaluate((element) => {
+      const wrapper = element.parentElement?.parentElement;
+      if (!(wrapper instanceof HTMLElement))
+        throw new Error("worker row has no elbow wrapper");
+      const before = getComputedStyle(wrapper, "::before");
+      const wrapperBox = wrapper.getBoundingClientRect();
+      const borderBox = {
+        left: wrapperBox.left + Number.parseFloat(before.left),
+        top: wrapperBox.top + Number.parseFloat(before.top),
+        width: Number.parseFloat(before.width),
+        height: Number.parseFloat(before.height),
+      };
+      return {
+        right: borderBox.left + borderBox.width,
+        top: borderBox.top,
+        bottom: borderBox.top + borderBox.height,
+        wrapperLeft: wrapperBox.left,
+        rowTop: element.getBoundingClientRect().top,
+        borderLeftWidth: Number.parseFloat(before.borderLeftWidth),
+        borderBottomWidth: Number.parseFloat(before.borderBottomWidth),
+        borderLeftStyle: before.borderLeftStyle,
+      };
+    });
+    expect(railGeometry.borderLeftWidth).toBeGreaterThan(0);
+    expect(railGeometry.borderBottomWidth).toBeGreaterThan(0);
+    expect(railGeometry.borderLeftStyle).toBe("solid");
+    const elbowGap = railGeometry.wrapperLeft - railGeometry.right;
+    expect(elbowGap).toBeGreaterThanOrEqual(0);
+    expect(elbowGap).toBeLessThanOrEqual(4);
+    expect(railGeometry.bottom).toBeGreaterThan(railGeometry.rowTop);
+    expect(railGeometry.top).toBeLessThanOrEqual(
+      threadBox.y + threadBox.height,
+    );
+  });
+
+  test("the deepest worker title has room beside its arrow", async ({
+    page,
+  }) => {
+    await open(page, "");
+    await setShowWorkers(page, true);
+    await page
+      .getByRole("button", { name: "Show workers of Release reviewer" })
+      .click();
+    await page
+      .getByRole("button", { name: "Show workers of Changelog checker" })
+      .click();
+    await page
+      .getByRole("button", {
+        name: "Show workers of Link validator for every page the release notes mention",
+      })
+      .click();
+
+    const deepest = workerRowOf(page, "wp-links");
+    await expect(deepest).toBeVisible();
+    await deepest.scrollIntoViewIfNeeded();
+    const title = deepest.getByText(
+      "Link validator for every page the release notes mention",
+      { exact: true },
+    );
+    const arrow = page.getByRole("button", {
+      name: "Hide workers of Link validator for every page the release notes mention",
+    });
+    await expect(workerRowOf(page, "wp-anchor-check")).toBeVisible();
+    await expect(title).toBeVisible();
+    await expect(arrow).toBeVisible();
+    const titleBox = await boxOf(title);
+    const arrowBox = await boxOf(arrow);
+    expect(titleBox.width).toBeGreaterThan(40);
+    expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(arrowBox.x);
+  });
+
+  test("the phone drawer caps nested worker indentation at two levels", async ({
+    page,
+  }) => {
+    await open(page, "?drawer=1");
+    await setShowWorkers(page, true);
+    await page
+      .getByRole("button", { name: "Show workers of Release reviewer" })
+      .click();
+    const changelog = workerRowOf(page, "wp-changelog");
+    await expect(changelog).toBeVisible();
+    await changelog.scrollIntoViewIfNeeded();
+    await page
+      .getByRole("button", { name: "Show workers of Changelog checker" })
+      .click();
+
+    const links = workerRowOf(page, "wp-links");
+    await expect(links).toBeVisible();
+    await links.scrollIntoViewIfNeeded();
+    const changelogBox = await boxOf(changelog);
+    const linksBox = await boxOf(links);
+    expect(linksBox.x).toBeCloseTo(changelogBox.x, 0);
+
+    const title = links.getByText(
+      "Link validator for every page the release notes mention",
+      { exact: true },
+    );
+    const arrow = page.getByRole("button", {
+      name: "Show workers of Link validator for every page the release notes mention",
+    });
+    await expect(title).toBeVisible();
+    await expect(arrow).toBeVisible();
+    const titleBox = await boxOf(title);
+    const arrowBox = await boxOf(arrow);
+    expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(arrowBox.x);
+  });
 });

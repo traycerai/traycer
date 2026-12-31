@@ -47,6 +47,8 @@ interface PanelProbe {
   readonly setOutcome: (outcome: "saved" | "hold") => void;
   readonly finish: () => void;
   readonly setTwoLists: (visible: boolean) => void;
+  readonly setShowWorkers: (show: boolean) => void;
+  readonly setVirtualWorkers: (count: number) => void;
   readonly setPendingMove: (chatId: string, pendingMove: boolean) => void;
   readonly setEditsContext: (enabled: boolean) => void;
   readonly bumpUnrelated: () => void;
@@ -111,6 +113,16 @@ function grandchildThreadRow(page: Page): Locator {
 
 function teammateRow(page: Page): Locator {
   return list(page).first().getByTestId("task-panel-teammate-bot-row");
+}
+
+function workerRow(page: Page, chatId: string): Locator {
+  return list(page)
+    .first()
+    .locator(`[data-testid="task-panel-worker-row"][data-chat-id="${chatId}"]`);
+}
+
+function botsScrollport(page: Page): Locator {
+  return list(page).first().locator("..");
 }
 
 function list(page: Page): Locator {
@@ -270,6 +282,53 @@ test("reorders an own bot through the gap and announces its place", async () => 
     `Moved ${BOT_B_NAME} to 1 of 4`,
   );
   await picture(page, info, "drag-4-saved");
+});
+
+test("refuses a bot drop on a worker and orders it after the worker block", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await page.evaluate(() => {
+    window.__taskPanelBotReorderProbe?.setVirtualWorkers(3);
+    window.__taskPanelBotReorderProbe?.setShowWorkers(false);
+    window.__taskPanelBotReorderProbe?.setShowWorkers(true);
+  });
+  const hideWorkers = page.getByRole("button", {
+    name: "Hide workers of Bravo builder",
+  });
+  if (await hideWorkers.count()) await hideWorkers.click();
+  const showWorkers = page.getByRole("button", {
+    name: "Show workers of Bravo builder",
+  });
+  await expect(showWorkers).toBeVisible();
+  await showWorkers.click();
+  const firstWorker = workerRow(page, "bot-reorder-worker-100");
+  await expect(firstWorker).toBeVisible();
+  await startDrag(page, botRow(page, BOT_A), "Alpha builder");
+  const workerTarget = await centreOf(firstWorker);
+  await page.mouse.move(workerTarget.x, workerTarget.y, { steps: 10 });
+  await expect(
+    list(page).getByTestId("task-panel-bot-order-drop-line"),
+  ).toHaveCount(0);
+  await page.mouse.up();
+  expect(await saves(page)).toEqual([]);
+
+  await startDrag(page, botRow(page, BOT_A), "Alpha builder");
+  const target = await pointAtBottom(botRow(page, BOT_B));
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(line(page, BOT_C)).toBeVisible();
+  await expectLineEdge(page, BOT_C, "top");
+  await page.mouse.up();
+  await expect.poll(() => saves(page)).toHaveLength(1);
+  const saved = (await saves(page))[0];
+  expect(saved.entries.indexOf(`me:${BOT_B}`)).toBeLessThan(
+    saved.entries.indexOf(`me:${BOT_A}`),
+  );
+  await expect
+    .poll(() => orderRowIds(page))
+    .toEqual([BOT_B, BOT_A, BOT_C, TEAM_BOT]);
+  await page
+    .getByRole("button", { name: "Hide workers of Bravo builder" })
+    .click();
 });
 
 test("drops on a depth-three thread and replays the saved bot block order", async () => {
@@ -623,6 +682,61 @@ test("an own bot dropped on the message box mentions it without saving", async (
       page.evaluate(() => window.__taskPanelBotReorderProbe?.mentions() ?? []),
     )
     .toEqual([BOT_B]);
+  expect(await saves(page)).toEqual([]);
+});
+
+test("a worker stays pinned across virtual scrolling before its message-box drop", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await page.evaluate(() => {
+    window.__taskPanelBotReorderProbe?.setVirtualWorkers(101);
+    window.__taskPanelBotReorderProbe?.setShowWorkers(false);
+    window.__taskPanelBotReorderProbe?.setShowWorkers(true);
+  });
+  const hideWorkers = page.getByRole("button", {
+    name: "Hide workers of Bravo builder",
+  });
+  if (await hideWorkers.count()) await hideWorkers.click();
+  await page
+    .getByRole("button", { name: "Show workers of Bravo builder" })
+    .click();
+  const scrollport = botsScrollport(page);
+  await scrollport.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  const firstMore = page.getByRole("button", { name: "Show 50 more" });
+  await firstMore.scrollIntoViewIfNeeded();
+  await firstMore.click();
+
+  const sourceId = "bot-reorder-worker-050";
+  const source = workerRow(page, sourceId);
+  await source.scrollIntoViewIfNeeded();
+  await expect(source).toBeInViewport();
+  await startDrag(page, source, "Worker 50");
+  await page.evaluate(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+  });
+  await scrollport.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(workerRow(page, "bot-reorder-worker-049")).toHaveCount(0);
+  await expect(workerRow(page, "bot-reorder-worker-051")).toHaveCount(0);
+  await expect(source).toHaveCount(1);
+
+  const messageBox = page.getByTestId("message-box-here-field");
+  await messageBox.scrollIntoViewIfNeeded();
+  await expect(messageBox).toBeInViewport();
+  const target = await centreOf(messageBox);
+  await page.mouse.move(target.x, target.y, { steps: 10 });
+  await expect(messageBox).toBeInViewport();
+  await expect(page.getByText("Drop to attach")).toBeVisible();
+  await page.mouse.up();
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__taskPanelBotReorderProbe?.mentions() ?? []),
+    )
+    .toEqual([sourceId]);
   expect(await saves(page)).toEqual([]);
 });
 
