@@ -16,9 +16,9 @@ import {
   isSettledBot,
 } from "@/lib/bots-in-tasks/classify-task-chat";
 import {
-  inBotsOrdering,
+  inBotsOrderingByStart,
   type BotsOrdering,
-  type OrderingKeys,
+  type StartedOrderingKeys,
 } from "@/lib/bots-in-tasks/bots-ordering";
 import { displayTitle } from "@/lib/display-title";
 import type { SortMode } from "@/lib/epic-sort";
@@ -258,14 +258,17 @@ export function workerChildren(
   return { ids, total: showArchived ? ids.length : listed };
 }
 
-/** A worker as a sort reads it: its time label shows when it was archived. */
-function workerOrderingKeys(worker: PanelWorker | undefined): OrderingKeys {
-  if (!worker) return { title: "", createdAt: 0, updatedAt: 0 };
+function workerOrderingKeys(
+  id: string,
+  worker: PanelWorker | undefined,
+): StartedOrderingKeys {
+  if (!worker) return { id, title: "", createdAt: 0, updatedAt: 0 };
   const { chat } = worker;
   return {
+    id,
     title: displayTitle(chat.title, "agent"),
     createdAt: chat.createdAt,
-    updatedAt: chat.archivedAt ?? chat.updatedAt,
+    updatedAt: chat.updatedAt,
   };
 }
 
@@ -274,7 +277,6 @@ const sortedRuns = new WeakMap<
   readonly string[],
   {
     readonly index: WorkerIndex;
-    readonly states: WorkerStates;
     readonly ordering: SortMode;
     readonly listed: number;
     readonly ids: readonly string[];
@@ -282,9 +284,9 @@ const sortedRuns = new WeakMap<
 >();
 
 /**
- * `run.custom` sorted, keeping what a sort does not move: its first
- * `run.listed` stay first, and among those the ones drawn as archived come
- * after the ones drawn live. Ties keep Custom's order.
+ * `run.custom` sorted, keeping the split that paging relies on: its first
+ * `run.listed` stay first, sorted among themselves, and the rest follow,
+ * sorted among themselves.
  */
 function sortedSiblings(
   order: WorkerOrder,
@@ -292,36 +294,27 @@ function sortedSiblings(
   ordering: SortMode,
 ): readonly string[] {
   const { custom, listed } = run;
-  const { index, states } = order;
+  const { index } = order;
+  // Any edit of a chat gives a new index, so a run sorted for this one read
+  // the titles and times it still holds.
   const kept = sortedRuns.get(custom);
   if (
     kept?.index === index &&
-    kept.states === states &&
     kept.ordering === ordering &&
     kept.listed === listed
   )
     return kept.ids;
-  const dimmed = (id: string) => {
-    const worker = index.workers.get(id);
-    return (
-      worker !== undefined &&
-      worker.archived &&
-      workerUrgency(worker, states) === undefined
-    );
-  };
   const sorted = (ids: readonly string[]) =>
-    inBotsOrdering(
+    inBotsOrderingByStart(
       ids,
-      (id) => workerOrderingKeys(index.workers.get(id)),
+      (id) => workerOrderingKeys(id, index.workers.get(id)),
       ordering,
     );
-  const head = custom.slice(0, listed);
   const ids = [
-    ...sorted(head.filter((id) => !dimmed(id))),
-    ...sorted(head.filter(dimmed)),
+    ...sorted(custom.slice(0, listed)),
     ...sorted(custom.slice(listed)),
   ];
-  sortedRuns.set(custom, { index, states, ordering, listed, ids });
+  sortedRuns.set(custom, { index, ordering, listed, ids });
   return ids;
 }
 

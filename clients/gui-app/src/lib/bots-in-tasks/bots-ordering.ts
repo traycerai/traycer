@@ -32,8 +32,8 @@ export interface OrderingKeys {
 
 /**
  * `rows` under `ordering`. Rows the field ties keep the order they came in,
- * which is Custom's, so the order is total and the same on every draw. Custom
- * returns `rows` itself.
+ * which for bots is Custom's, so the order is total and the same on every
+ * draw. Custom returns `rows` itself.
  */
 export function inBotsOrdering<T>(
   rows: ReadonlyArray<T>,
@@ -49,6 +49,39 @@ export function inBotsOrdering<T>(
         sign * compareByField(left.keys, right.keys, ordering.field),
     )
     .map(({ row }) => row);
+}
+
+/** What a sort reads of a thread or worker: its keys, and its chat's id. */
+export interface StartedOrderingKeys extends OrderingKeys {
+  readonly id: string;
+}
+
+/**
+ * Threads or workers under `ordering`. Rows the field ties go newest started
+ * first, then by id, whichever way the sort runs and whatever state they are
+ * in. Custom returns `rows` itself.
+ */
+export function inBotsOrderingByStart<T>(
+  rows: ReadonlyArray<T>,
+  keysOf: (row: T) => StartedOrderingKeys,
+  ordering: BotsOrdering,
+): ReadonlyArray<T> {
+  if (ordering === null || rows.length < 2) return rows;
+  const sign = ordering.direction === SORT_DIRECTION.Asc ? 1 : -1;
+  return rows
+    .map((row) => ({ row, keys: keysOf(row) }))
+    .sort(
+      (left, right) =>
+        sign * compareByField(left.keys, right.keys, ordering.field) ||
+        right.keys.createdAt - left.keys.createdAt ||
+        compareIds(left.keys.id, right.keys.id),
+    )
+    .map(({ row }) => row);
+}
+
+function compareIds(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
 }
 
 /**

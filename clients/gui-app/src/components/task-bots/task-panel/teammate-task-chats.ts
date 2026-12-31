@@ -4,7 +4,7 @@ import type {
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { isUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import {
-  inBotsOrdering,
+  inBotsOrderingByStart,
   type BotsOrdering,
 } from "@/lib/bots-in-tasks/bots-ordering";
 import {
@@ -259,9 +259,10 @@ export function teammateThreadRows(
     ordering === null
       ? null
       : (siblings) =>
-          inBotsOrdering(
+          inBotsOrderingByStart(
             siblings,
             ({ row }) => ({
+              id: row.identity.chatId,
               title: displayTitle(row.title ?? "", "thread"),
               createdAt: row.createdAt,
               updatedAt: cloudChatLastActiveAt(row),

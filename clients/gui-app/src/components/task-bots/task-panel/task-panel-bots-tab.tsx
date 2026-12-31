@@ -140,8 +140,9 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   inBotsOrdering,
+  inBotsOrderingByStart,
   type BotsOrdering,
-  type OrderingKeys,
+  type StartedOrderingKeys,
 } from "@/lib/bots-in-tasks/bots-ordering";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
@@ -1292,8 +1293,9 @@ interface LiveBotInput extends RowPlace {
 function chatOrderingKeys(
   chat: TaskChatRow,
   kind: "bot" | "thread",
-): OrderingKeys {
+): StartedOrderingKeys {
   return {
+    id: chat.id,
     title: displayTitle(chat.title, kind),
     createdAt: chat.createdAt,
     updatedAt: chat.updatedAt,
@@ -1305,7 +1307,7 @@ function archivedThreadsInOrder(
   threads: ReadonlyArray<TaskChatRow>,
   ordering: BotsOrdering,
 ): ReadonlyArray<TaskChatRow> {
-  return inBotsOrdering(
+  return inBotsOrderingByStart(
     threads,
     (chat) => chatOrderingKeys(chat, "thread"),
     ordering,
@@ -1394,7 +1396,7 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
     ordering === null
       ? null
       : (siblings) =>
-          inBotsOrdering(
+          inBotsOrderingByStart(
             siblings,
             (thread) => chatOrderingKeys(thread.chat, "thread"),
             ordering,
