@@ -49,7 +49,7 @@ function row(updatePolicy: "auto" | "manual"): HostListItem {
   };
 }
 
-function response(hosts: readonly HostListItem[]): Response {
+function response(hosts: readonly unknown[]): Response {
   return new Response(JSON.stringify({ hosts }), {
     status: 200,
     headers: { "content-type": "application/json" },
@@ -86,16 +86,18 @@ afterEach(() => {
 
 describe("automatic update permission", () => {
   it("reads team computers from the real registry URL and grants the matching machine", async () => {
+    let include: string | null = null;
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
-      expect(String(input)).toContain(
-        "include=sandboxState%2Cowner%2CpqKey%2Cmachine",
+      include = new URL(String(input)).searchParams.get("include");
+      return response(
+        include?.split(",").includes("owner") ? [row("auto")] : [],
       );
-      return response([row("auto")]);
     });
     vi.stubGlobal("fetch", fetchMock);
     const permission = automaticUpdatePermission(auth(), baseUrl, layout);
     await expect(permission("generation-1")).resolves.toBe(true);
     expect(fetchMock).toHaveBeenCalledOnce();
+    expect(include).toBe("sandboxState,owner,pqKey");
   });
 
   it("requires the local computer's manual policy even when another row is automatic", async () => {
@@ -161,25 +163,172 @@ describe("automatic update permission", () => {
     await expect(pending).resolves.toBe(false);
   });
 
-  it("refuses a decision while a Settings policy write is in flight", async () => {
-    let finish: (() => void) | undefined;
-    const write = duringHostPolicyWrite(
+  it("allows local opt-in when a remote policy write starts before the read", async () => {
+    let finishRemote: (() => void) | undefined;
+    const remoteWrite = duringHostPolicyWrite(
+      "remote-host",
       () =>
         new Promise<void>((resolve) => {
-          finish = resolve;
+          finishRemote = resolve;
         }),
     );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response([row("auto")])),
+    );
     try {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () => response([row("auto")])),
-      );
+      await expect(
+        automaticUpdatePermission(auth(), baseUrl, layout)(null),
+      ).resolves.toBe(true);
+    } finally {
+      finishRemote?.();
+      await remoteWrite;
+    }
+  });
+
+  it("allows the local opt-in while a remote policy write remains pending", async () => {
+    let release: ((value: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            release = resolve;
+          }),
+      ),
+    );
+    const read = automaticUpdatePermission(auth(), baseUrl, layout)(null);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    let finishRemote: (() => void) | undefined;
+    const remoteWrite = duringHostPolicyWrite(
+      "remote-host",
+      () =>
+        new Promise<void>((resolve) => {
+          finishRemote = resolve;
+        }),
+    );
+    release?.(response([row("auto")]));
+    try {
+      await expect(read).resolves.toBe(true);
+    } finally {
+      finishRemote?.();
+      await remoteWrite;
+    }
+  });
+
+  it("refuses permission when a matching local write is already pending", async () => {
+    let finishLocal: (() => void) | undefined;
+    const localWrite = duringHostPolicyWrite(
+      "local-host",
+      () =>
+        new Promise<void>((resolve) => {
+          finishLocal = resolve;
+        }),
+    );
+    const fetchMock = vi.fn(async () => response([row("auto")]));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
       await expect(
         automaticUpdatePermission(auth(), baseUrl, layout)(null),
       ).resolves.toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
     } finally {
-      finish?.();
-      await write;
+      finishLocal?.();
+      await localWrite;
     }
+  });
+
+  it("denies a local write that overlaps a pending registry read, then permits after re-enable", async () => {
+    let release: ((value: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            release = resolve;
+          }),
+      ),
+    );
+    const permission = automaticUpdatePermission(auth(), baseUrl, layout);
+    const read = permission(null);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    let finishLocal: (() => void) | undefined;
+    const localWrite = duringHostPolicyWrite(
+      "local-host",
+      () =>
+        new Promise<void>((resolve) => {
+          finishLocal = resolve;
+        }),
+    );
+    finishLocal?.();
+    await localWrite;
+    release?.(response([row("auto")]));
+    await expect(read).resolves.toBe(false);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response([row("auto")])),
+    );
+    await expect(permission(null)).resolves.toBe(true);
+  });
+
+  it("does not start a registry read without a verified session", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetchMock);
+    const signedOut: VerifiedDesktopAuthSessionSnapshot = {
+      verified: false,
+      status: "signed-out",
+      token: null,
+      profile: null,
+      credentialVersion: 0,
+    };
+    const noSession = { get: () => signedOut };
+    await expect(
+      automaticUpdatePermission(noSession, baseUrl, layout)(null),
+    ).resolves.toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["missing", []],
+    ["duplicate", [row("auto"), row("auto")]],
+    ["sandbox", [{ ...row("auto"), kind: "sandbox" }]],
+    ["unknown policy", [{ ...row("auto"), updatePolicy: "unknown" }]],
+  ] as const)("fails closed for %s registry rows", async (_label, hosts) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response(hosts)),
+    );
+    await expect(
+      automaticUpdatePermission(auth(), baseUrl, layout)(null),
+    ).resolves.toBe(false);
+  });
+
+  it("rejects a row whose host key pin check fails", async () => {
+    state.pinCurrent = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => response([row("auto")])),
+    );
+    await expect(
+      automaticUpdatePermission(auth(), baseUrl, layout)(null),
+    ).resolves.toBe(false);
+  });
+
+  it("discards a registry reply when the local host id changes during the read", async () => {
+    let release: ((value: Response) => void) | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            release = resolve;
+          }),
+      ),
+    );
+    const pending = automaticUpdatePermission(auth(), baseUrl, layout)(null);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    state.hostId = "replacement-host";
+    release?.(response([row("auto")]));
+    await expect(pending).resolves.toBe(false);
   });
 });

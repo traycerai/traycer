@@ -16,6 +16,13 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DataRootResolution } from "@traycer/protocol/config/data-root";
 import type { BundledHostDescriptor } from "../bundled-descriptor";
+import {
+  ensureHost,
+  type EnsureHostOptions,
+  type HostEnsureResult,
+} from "../../host/ensure";
+import { noopLogger } from "../../logger";
+import type { RuntimeContext } from "../../runner/runtime";
 
 type Environment = "dev" | "production";
 
@@ -267,6 +274,9 @@ vi.mock("../../service", async (importOriginal) => {
     serviceManagerMayRespawn: (
       ...callArgs: Parameters<typeof actual.serviceManagerMayRespawn>
     ) => mocks.serviceManagerMayRespawnMock(...callArgs),
+    createServiceController: () => ({
+      status: async () => ({ state: "not-installed" }),
+    }),
   };
 });
 // Nothing in this file resets this - set once, module scope, and every
@@ -2881,6 +2891,49 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     return asideDir;
   }
 
+  function runtime(): RuntimeContext {
+    return {
+      json: false,
+      quiet: false,
+      noProgress: false,
+      noBootstrap: false,
+      nonInteractive: false,
+      environment: ENV,
+      logger: noopLogger,
+    };
+  }
+
+  function ensureOpts(fromPath: string): EnsureHostOptions {
+    return {
+      runtime: runtime(),
+      versionRequest: null,
+      fromPath,
+      enableLinger: false,
+      allowSelfInvocation: true,
+      noServiceRegister: true,
+      force: false,
+      acceptStoreFormatLoss: false,
+      yankLookup: null,
+      keepInstalled: "preserve",
+      onProgress: null,
+      adoption: undefined,
+      lifecycleOrigin: "desktop",
+      beforeMutate: null,
+      beforeLifecycleMutation: null,
+    };
+  }
+
+  async function ensureFromNewerBuild(): Promise<HostEnsureResult> {
+    const source = freshStagedSource("2.0.0");
+    const previousVersion = config.version;
+    config.version = "2.0.0";
+    try {
+      return await ensureHost(ensureOpts(source.stagingDir));
+    } finally {
+      config.version = previousVersion;
+    }
+  }
+
   function freshStagedSource(version: string): StagedHostInstallSource {
     const stagingDir = join(sandboxRoot, `fresh-staged-${version}`);
     writeLocalHostSource(stagingDir, version);
@@ -3008,6 +3061,50 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
           name.startsWith("install.old-"),
         ),
       ).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "real ensure preserves a recoverable prior install instead of replacing it with a newer source",
+    async () => {
+      const aside = seedRecoverableAside("1.0.0");
+      const result = await ensureFromNewerBuild();
+
+      expect(result.version).toBe("1.0.0");
+      expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+      expect(
+        readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8"),
+      ).toBe("binary-1.0.0");
+      expect(existsSync(aside)).toBe(false);
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each(["damaged", "unreadable"] as const)(
+    "real ensure refuses a %s aside instead of treating it as an empty first install",
+    async (kind) => {
+      const aside =
+        kind === "damaged"
+          ? seedRecoverableAside("1.0.0")
+          : seedUnreadableAside();
+      if (kind === "damaged")
+        writeFileSync(join(aside, "install.json"), "{broken");
+      await expect(ensureFromNewerBuild()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+      });
+      expect(existsSync(installDirFor(ENV))).toBe(false);
+      expect(existsSync(aside)).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "real ensure bootstraps a genuinely empty preserve-mode install",
+    async () => {
+      const result = await ensureFromNewerBuild();
+
+      expect(result.version).toBe("2.0.0");
+      expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
     },
   );
 

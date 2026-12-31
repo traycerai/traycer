@@ -1545,7 +1545,7 @@ export function registerAuthIpc(
       assertString(hostId, "updateHostVersionPolicy.hostId");
       // Run in main so renderer-origin CORS does not block authn-v3's
       // `PATCH /api/v3/hosts/:hostId` (Remote Host Support §13, T16).
-      return duringHostPolicyWrite(() =>
+      return duringHostPolicyWrite(hostId, () =>
         updateHostVersionPolicyViaHttp(
           bridge.options.authnBaseUrl,
           bearerToken,

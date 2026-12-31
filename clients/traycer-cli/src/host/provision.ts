@@ -13,6 +13,9 @@ import {
   readHostInstallRecord,
   type HostInstallRecord,
 } from "../manifest/host-install";
+import { installDirectoryIsEmpty } from "./swap-quiescence";
+import { restoreInstallFromAside } from "../installer/restore-install";
+import { hostInstallDir, hostInstallRecordPath } from "../store/paths";
 import { readInstalledFloorOperands } from "./installed-store-formats";
 import type { Environment } from "../runner/environment";
 import type { ProgressInfo } from "../runner/output";
@@ -888,7 +891,14 @@ async function provisionInSegment(
     // Recheck an apparent gap under the execution lock before staging.
     const current = fast.installed
       ? fast
-      : await readProvisionState(controller, label, opts);
+      : opts.satisfaction.kind === "viability" &&
+          opts.satisfaction.preserveWithdrawn
+        ? await withCliAttemptMutation(capability, contenderOptions, () =>
+            readLockedProvisionState(controller, label, opts, () =>
+              requireCliUpdateMutationCapability(capability, contenderOptions),
+            ),
+          )
+        : await readProvisionState(controller, label, opts);
     if (
       !fast.installed &&
       !opts.force &&
@@ -1088,7 +1098,13 @@ async function provisionUnderLock(
         // Re-read inside the lock so a caller that lost the race observes the
         // now-provisioned state and short-circuits instead of redundantly
         // downloading.
-        const state = await readProvisionState(controller, label, opts);
+        const state = await readLockedProvisionState(
+          controller,
+          label,
+          opts,
+          () =>
+            requireCliUpdateMutationCapability(capability, contenderOptions),
+        );
         opts.runtime.logger.debug("Host provisioning locked state read", {
           environment: opts.runtime.environment,
           installed: state.installed,
@@ -1999,6 +2015,49 @@ async function attestedGenerationFromCurrentRecord(
   const record = await readHostInstallRecord(environment);
   if (record === null) return null;
   return encodeInstallGeneration(record);
+}
+
+// Under both locks, before staging and again at the install decision.
+// An interrupted swap can leave only install.old-*. Waiting for the
+// installer's own recovery would admit a replacement over those bytes.
+async function readLockedProvisionState(
+  controller: ServiceController,
+  label: ServiceLabel,
+  opts: ProvisionHostOptions,
+  verify: () => Promise<void>,
+): Promise<ProvisionState> {
+  const state = await readProvisionState(controller, label, opts);
+  if (
+    state.installed ||
+    opts.satisfaction.kind !== "viability" ||
+    !opts.satisfaction.preserveWithdrawn
+  )
+    return state;
+
+  const environment = opts.runtime.environment;
+  const recovery = await restoreInstallFromAside(environment, verify);
+  if (
+    recovery.kind === "intact" ||
+    (recovery.kind === "restored" && !recovery.unreadAside)
+  ) {
+    const recovered = await readProvisionState(controller, label, opts);
+    if (recovered.installed) return recovered;
+  }
+  if (recovery.kind === "no-aside") {
+    // A known version can still be repaired with that exact version.
+    if (
+      state.version !== null ||
+      (await installDirectoryIsEmpty(hostInstallDir(environment)))
+    )
+      return state;
+  }
+  const path = hostInstallRecordPath(environment);
+  throw cliError({
+    code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+    message: `host install record ${path} is invalid; refusing to overwrite`,
+    details: { path },
+    exitCode: 1,
+  });
 }
 
 async function readProvisionState(

@@ -35,6 +35,8 @@ import {
   resolveBundledCliPath,
 } from "../cli/cli-discovery";
 import {
+  resolveBundledTraycerCliInvocation,
+  type TraycerCliInvocation,
   runBundledTraycerCliJson,
   spawnDetachedBundledTraycerCliJson,
   streamBundledTraycerCliJson,
@@ -1442,6 +1444,8 @@ function decodeVerificationReport(value: unknown): DesktopVerificationOutcome {
   }
 }
 
+type LaunchApply = { readonly installed: DesktopHostInstallRecord | null };
+
 // The CLI may already have written the apply or activation diagnostic.
 type StagedApplyCommandOutcome =
   | ApplyStagedOutcome
@@ -1463,6 +1467,9 @@ export class HostController {
 
   private mutationTail: Promise<void> = Promise.resolve();
   private mutationStatus: MutationLaneStatus | null = null;
+  // Keep exclusive ownership while checking a launch, without telling
+  // subscribers or a status poll that an update is being applied.
+  private checkingLaunchPermission = false;
   // Bumped on every mutation start AND end. `streamBundled` captures it at
   // spawn so a CLI child's progress events publish only while the mutation
   // that spawned it is still the active one - `mutationStatus` itself is
@@ -1904,7 +1911,7 @@ export class HostController {
     const status: HostControllerStatus = {
       localAttempt: localAttempt.value,
       download: this.downloadStatus,
-      mutation: this.mutationStatus,
+      mutation: this.checkingLaunchPermission ? null : this.mutationStatus,
       installedVersion,
       latestVersion: this.latestVersionCache,
       stagedVersion: staged?.version ?? null,
@@ -2099,7 +2106,7 @@ export class HostController {
         readonly errorCode: string | null;
       }
   > {
-    return this.enqueueLaneJob(kind, coalesceKey, fn);
+    return this.enqueueLaneJob(kind, coalesceKey, false, fn);
   }
 
   /**
@@ -2123,7 +2130,7 @@ export class HostController {
   private enqueueHostStart<
     R extends MutationOutcome<unknown> | AbandonedByGuard,
   >(
-    kind: HostStartMutationKind,
+    intent: HostStartMutationKind | "launch-apply",
     coalesceKey: string,
     overTerminalRun: "defer" | "body-decides",
     fn: () => Promise<R>,
@@ -2136,12 +2143,14 @@ export class HostController {
         readonly errorCode: string | null;
       }
   > {
+    const kind = intent === "launch-apply" ? "apply" : intent;
     if (this.automaticIntentsSuspended) {
       return Promise.resolve(this.hostStartSuspendedOutcome(kind));
     }
     return this.enqueueLaneJob<R | HostStartSuspended>(
       kind,
       coalesceKey,
+      intent === "launch-apply",
       async () => {
         if (this.automaticIntentsSuspended) {
           return this.hostStartSuspendedOutcome(kind);
@@ -2165,6 +2174,7 @@ export class HostController {
   >(
     kind: MutationKind,
     coalesceKey: string,
+    checkLaunchPermission: boolean,
     fn: () => Promise<R>,
   ): Promise<
     | R
@@ -2200,7 +2210,8 @@ export class HostController {
           progress: null,
           startedAt: new Date().toISOString(),
         };
-        this.publishMutationStatus();
+        this.checkingLaunchPermission = checkLaunchPermission;
+        if (!checkLaunchPermission) this.publishMutationStatus();
         const jobStartedMs = performance.now();
         log.info("[host-controller] job started", {
           kind,
@@ -2223,7 +2234,8 @@ export class HostController {
           });
           this.mutationEpoch += 1;
           this.mutationStatus = null;
-          this.publishMutationStatus();
+          if (!this.checkingLaunchPermission) this.publishMutationStatus();
+          this.checkingLaunchPermission = false;
           this.inFlightMutations.delete(coalesceKey);
           if (this.stageLatestPending) {
             this.stageLatestPending = false;
@@ -2385,7 +2397,14 @@ export class HostController {
 
   // ---- Shared CLI invocation helpers --------------------------------------
 
-  private async streamBundled<T>(args: readonly string[]): Promise<T> {
+  private streamBundled<T>(args: readonly string[]): Promise<T> {
+    return this.streamResolved<T>(args, null);
+  }
+
+  private async streamResolved<T>(
+    args: readonly string[],
+    invocation: TraycerCliInvocation | null,
+  ): Promise<T> {
     // Progress ownership is captured at spawn. Not every caller is inside
     // the mutation lane: `applyPendingLoginItemRevisionIfIdle` (driven by
     // the pending-revision monitor, deliberately not enqueued) reaches the
@@ -2402,6 +2421,7 @@ export class HostController {
       // `withDesktopLifecycleOrigin`): every lane call reaches the CLI here or
       // through `runBundled` below.
       args: withDesktopLifecycleOrigin(args),
+      invocation,
       env:
         args[1] === "activation-handoff" ||
         (args[1] === "service" &&
@@ -2437,10 +2457,32 @@ export class HostController {
   private async streamBundledWithPrivateOption(
     args: readonly string[],
     option: readonly [flag: string, ...values: string[]] | null,
+    launch: LaunchApply | null,
   ): Promise<unknown> {
-    if (option === null) return this.streamBundled<unknown>(args);
+    const dispatch = async (command: readonly string[]) => {
+      if (launch === null) return this.streamBundled<unknown>(command);
+      // Discovery may wait on disk. Sample permission afterwards, including
+      // on a compatibility retry. No further discovery before spawn.
+      const invocation = await resolveBundledTraycerCliInvocation();
+      const generation =
+        launch.installed === null
+          ? null
+          : attestedInstallGenerationFromDisk(launch.installed);
+      if (!(await this.mayUpdateAutomatically(generation))) {
+        return {
+          outcome: "no-op",
+          installedVersion: launch.installed?.version ?? null,
+        };
+      }
+      if (this.checkingLaunchPermission) {
+        this.checkingLaunchPermission = false;
+        this.publishMutationStatus();
+      }
+      return this.streamResolved<unknown>(command, invocation);
+    };
+    if (option === null) return dispatch(args);
     try {
-      return await this.streamBundled<unknown>([...args, ...option]);
+      return await dispatch([...args, ...option]);
     } catch (err) {
       if (
         err instanceof TraycerCliError &&
@@ -2448,7 +2490,7 @@ export class HostController {
         err.details.commanderCode === "commander.unknownOption" &&
         err.message.includes(option[0])
       ) {
-        return this.streamBundled<unknown>(args);
+        return dispatch(args);
       }
       throw err;
     }
@@ -2821,6 +2863,7 @@ export class HostController {
         args.allowParkedRegistration === true
           ? ["--desktop-register-over-park"]
           : null,
+        null,
       );
     } catch (err) {
       if (
@@ -4957,14 +5000,21 @@ export class HostController {
     );
   }
 
-  private async ensureVersionArgs(
+  private async streamEnsure(
     policy: ConvergeReadyVersionPolicy | "background",
-  ): Promise<string[]> {
-    if (policy === "pinned-minimum") return [];
+    force: boolean,
+    extras: readonly string[],
+  ): Promise<unknown> {
+    const invocation =
+      policy === "background"
+        ? await resolveBundledTraycerCliInvocation()
+        : null;
+    const args = ["host", "ensure", ...(force ? ["--force"] : [])];
+    if (policy !== "pinned-minimum") args.push("--keep-installed");
     if (policy === "background" && !(await this.mayUpdateAutomatically(null))) {
-      return ["--keep-installed", "--desktop-preserve-installed"];
+      args.push("--desktop-preserve-installed");
     }
-    return ["--keep-installed"];
+    return this.streamResolved([...args, ...extras], invocation);
   }
 
   private async convergeReadyCliOwned(
@@ -4977,16 +5027,13 @@ export class HostController {
     // `--keep-installed` and `--bundled` coexist: `--bundled` is only the
     // first-install source, so a viable install is kept and the archive is
     // used only when nothing is installed.
-    const args = [
-      "host",
-      "ensure",
-      ...(force ? ["--force"] : []),
-      ...(await this.ensureVersionArgs(policy)),
-      ...(bundledHostArchive !== null ? ["--bundled", bundledHostArchive] : []),
-    ];
     let raw: unknown;
     try {
-      raw = await this.streamBundled<unknown>(args);
+      raw = await this.streamEnsure(
+        policy,
+        force,
+        bundledHostArchive !== null ? ["--bundled", bundledHostArchive] : [],
+      );
     } catch (err) {
       await this.reloadAfterServiceCycleFailure();
       return carriedTarget === null
@@ -5268,13 +5315,7 @@ export class HostController {
     let raw: unknown;
     const ensureStartedMs = performance.now();
     try {
-      raw = await this.streamBundled<unknown>([
-        "host",
-        "ensure",
-        ...(force ? ["--force"] : []),
-        ...(await this.ensureVersionArgs(policy)),
-        "--no-service-register",
-      ]);
+      raw = await this.streamEnsure(policy, force, ["--no-service-register"]);
     } catch (err) {
       return { kind: "refused", outcome: this.classifyEnsureLikeError(err) };
     }
@@ -6082,47 +6123,52 @@ export class HostController {
 
           const outcome = await this.enqueueHostStart<
             MutationOutcome<ApplyStagedOk>
-          >("apply", `apply:${trigger}:${force}`, "defer", async () => {
-            if (trigger === "launch" && (await isHostRemovedByUser())) {
-              return {
-                kind: "deferred",
-                message: HOST_REMOVED_BY_USER_MESSAGE,
-              };
-            }
-            // A launch apply the CLI already parked for this stage - a
-            // disabled task, or another user's - is not asked again - no
-            // spawn - until the latch stops holding (a new stage, a
-            // registration from this app, or its time bound). The update-ready
-            // row shows why from the same latch. A person's Update now is not
-            // a launch apply and never reads it.
-            const parked =
-              trigger === "launch"
-                ? standingHostUpdateParkLatch(
-                    await readHostUpdateParkLatch(this.layout, null),
-                    eligibleStage.fingerprint,
-                    Date.now(),
-                  )
-                : null;
-            if (parked !== null) {
-              log.debug(
-                "[host-controller] launch apply skipped: the CLI parked it for this stage",
-                { reason: parked.reason },
+          >(
+            trigger === "launch" ? "launch-apply" : "apply",
+            `apply:${trigger}:${force}`,
+            "defer",
+            async () => {
+              if (trigger === "launch" && (await isHostRemovedByUser())) {
+                return {
+                  kind: "deferred",
+                  message: HOST_REMOVED_BY_USER_MESSAGE,
+                };
+              }
+              // A launch apply the CLI already parked for this stage - a
+              // disabled task, or another user's - is not asked again - no
+              // spawn - until the latch stops holding (a new stage, a
+              // registration from this app, or its time bound). The update-ready
+              // row shows why from the same latch. A person's Update now is not
+              // a launch apply and never reads it.
+              const parked =
+                trigger === "launch"
+                  ? standingHostUpdateParkLatch(
+                      await readHostUpdateParkLatch(this.layout, null),
+                      eligibleStage.fingerprint,
+                      Date.now(),
+                    )
+                  : null;
+              if (parked !== null) {
+                log.debug(
+                  "[host-controller] launch apply skipped: the CLI parked it for this stage",
+                  { reason: parked.reason },
+                );
+                return {
+                  kind: "deferred",
+                  message: parkedUpdateNotice(parked.reason).message,
+                };
+              }
+              // An implicit LAUNCH apply respects the hold under the CLI lock
+              // (the desktop preflight in `runLaunchHostConvergeReconcile` can be
+              // stale against a terminal downgrade that raced the staging
+              // window). A `manual` "Update now" is explicit and always applies.
+              return this.applyEligibleStage(
+                force,
+                eligibleStage,
+                trigger === "launch" ? { installed } : null,
               );
-              return {
-                kind: "deferred",
-                message: parkedUpdateNotice(parked.reason).message,
-              };
-            }
-            // An implicit LAUNCH apply respects the hold under the CLI lock
-            // (the desktop preflight in `runLaunchHostConvergeReconcile` can be
-            // stale against a terminal downgrade that raced the staging
-            // window). A `manual` "Update now" is explicit and always applies.
-            return this.applyEligibleStage(
-              force,
-              eligibleStage,
-              trigger === "launch" ? { installed } : null,
-            );
-          });
+            },
+          );
           if (outcome.kind !== "stage-fingerprint-mismatch") return outcome;
         }
         return {
@@ -6137,7 +6183,7 @@ export class HostController {
   private async applyEligibleStage(
     force: boolean,
     stage: { readonly version: string; readonly fingerprint: string },
-    launch: { readonly installed: DesktopHostInstallRecord | null } | null,
+    launch: LaunchApply | null,
   ): Promise<ApplyStagedOutcome> {
     const respectHold = launch !== null;
     let outcome: StagedApplyCommandOutcome;
@@ -6146,22 +6192,9 @@ export class HostController {
       const prePid = mac
         ? null
         : ((await readRunningHostIdentity(this.layout))?.pid ?? null);
-      // Inside the queue, after preflight, on every fingerprint attempt.
-      // Use the existing no-op path so a stopped host can still start and
-      // already committed Mac bytes can finish activating.
-      if (
-        launch !== null &&
-        !(await this.mayUpdateAutomatically(
-          launch.installed === null
-            ? null
-            : attestedInstallGenerationFromDisk(launch.installed),
-        ))
-      ) {
-        return this.noOpApplyOutcome(launch.installed?.version ?? "");
-      }
       outcome = mac
-        ? await this.applyStagedPackagedMac(force, stage, respectHold)
-        : await this.applyStagedCliOwned(force, stage, respectHold, prePid);
+        ? await this.applyStagedPackagedMac(force, stage, launch)
+        : await this.applyStagedCliOwned(force, stage, launch, prePid);
     } catch (err) {
       // The lane turns this into `failed` only after it has left here.
       await this.concludeLastAttempt(
@@ -6273,9 +6306,10 @@ export class HostController {
   private async applyStagedCliOwned(
     force: boolean,
     stage: { readonly version: string; readonly fingerprint: string },
-    respectHold: boolean,
+    launch: LaunchApply | null,
     prePid: number | null,
   ): Promise<StagedApplyCommandOutcome> {
+    const respectHold = launch !== null;
     const expectedStageFingerprint = stage.fingerprint;
     let raw: unknown;
     try {
@@ -6289,6 +6323,7 @@ export class HostController {
           ...(respectHold ? ["--respect-hold"] : []),
         ],
         ["--desktop-staged-target", stage.version],
+        launch,
       );
     } catch (err) {
       // The apply's refusal over a service this account cannot start again
@@ -6430,8 +6465,9 @@ export class HostController {
   private async applyStagedPackagedMac(
     force: boolean,
     stage: { readonly version: string; readonly fingerprint: string },
-    respectHold: boolean,
+    launch: LaunchApply | null,
   ): Promise<StagedApplyCommandOutcome> {
+    const respectHold = launch !== null;
     const expectedStageFingerprint = stage.fingerprint;
     let raw: unknown;
     try {
@@ -6445,6 +6481,7 @@ export class HostController {
           ...(respectHold ? ["--respect-hold"] : []),
         ],
         ["--desktop-staged-target", stage.version],
+        launch,
       );
     } catch (err) {
       return this.failedStagedApplyCommand(err, stage.version, respectHold);

@@ -603,9 +603,11 @@ export async function streamTraycerCliJson<T>(
  * invocation resolution differs.
  */
 export async function streamBundledTraycerCliJson<T>(
-  opts: StreamTraycerCliOptions,
+  opts: StreamTraycerCliOptions & {
+    readonly invocation?: TraycerCliInvocation | null;
+  },
 ): Promise<StreamTraycerCliResult<T>> {
-  const inv = await resolveBundledTraycerCliInvocation();
+  const inv = opts.invocation ?? (await resolveBundledTraycerCliInvocation());
   return streamTraycerCliJsonWithInvocation(inv, opts);
 }
 

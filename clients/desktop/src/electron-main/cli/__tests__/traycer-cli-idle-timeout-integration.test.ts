@@ -114,7 +114,7 @@ describe("streamed Desktop park replacement permission exchange", () => {
     const script = String.raw`#!/usr/bin/env node
 const enabled = process.argv.includes("--desktop-check-replacement");
 if (!enabled) {
-  process.stdout.write(JSON.stringify({ type: "result", status: "ok", data: { answers: "missing-flag" } }) + "\n");
+  process.stdout.write(JSON.stringify({ type: "result", status: "ok", data: { answers: "missing-flag", argv: process.argv.slice(2) } }) + "\n");
 } else {
   let answers = "";
   process.stdin.setEncoding("utf8");
@@ -123,7 +123,7 @@ if (!enabled) {
     if (answers.length === 1) {
       process.stdout.write(JSON.stringify({ type: "progress", stage: "desktop-check-replacement", percent: null, bytes: null, totalBytes: null, message: "generation-B" }) + "\n");
     } else {
-      process.stdout.write(JSON.stringify({ type: "result", status: "ok", data: { answers } }) + "\n");
+      process.stdout.write(JSON.stringify({ type: "result", status: "ok", data: { answers, argv: process.argv.slice(2) } }) + "\n");
       process.exit(0);
     }
   });
@@ -134,7 +134,10 @@ if (!enabled) {
     writeFileSync(path, script, "utf8");
     chmodSync(path, 0o755);
     const checked: string[] = [];
-    const result = await streamBundledTraycerCliJson<{ answers: string }>({
+    const result = await streamBundledTraycerCliJson<{
+      answers: string;
+      argv: string[];
+    }>({
       args: ["host", "download", "--automatic"],
       authorizeParkReplacement: async (generation) => {
         checked.push(generation);
@@ -147,6 +150,13 @@ if (!enabled) {
     });
     expect(checked).toEqual(["generation-A", "generation-B"]);
     expect(result.data.answers).toBe("10");
+    expect(result.data.argv).toEqual([
+      "host",
+      "download",
+      "--automatic",
+      "--json",
+      "--desktop-check-replacement",
+    ]);
   }, 30_000);
 });
 

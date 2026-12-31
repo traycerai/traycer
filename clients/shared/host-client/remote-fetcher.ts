@@ -95,12 +95,12 @@ export type HostListFetchResult =
  */
 const HOSTS_INCLUDE = "sandboxState,owner,pqKey";
 
-function hostsApiUrl(authnBaseUrl: string, include: string): string {
+function hostsApiUrl(authnBaseUrl: string): string {
   const url = new URL(
     "api/v3/hosts",
     authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`,
   );
-  url.searchParams.set("include", include);
+  url.searchParams.set("include", HOSTS_INCLUDE);
   return url.toString();
 }
 
@@ -204,7 +204,6 @@ export async function fetchRegisteredHostsUnpinned(
           abort.signal,
           attribution,
           attempt,
-          HOSTS_INCLUDE,
         );
         if (response.ok) {
           const answer = await readListCheckResponse(response);
@@ -271,7 +270,6 @@ export async function fetchRegisteredHostsUnpinned(
         bearerToken,
         abort.signal,
         retryListRead(label),
-        HOSTS_INCLUDE,
       );
     }
     return candidate
@@ -292,7 +290,6 @@ export async function fetchRegisteredHostsUnpinnedWithSignal(
   bearerToken: string,
   signal: AbortSignal | null,
   read: ListRead | void,
-  machines: "include-machines" | void,
 ): Promise<HostListFetchResult> {
   // Compose the deadline without relying on AbortSignal.timeout on iOS.
   const abort = composeRequestAbort(signal, HOST_LIST_FETCH_TIMEOUT_MS);
@@ -302,10 +299,6 @@ export async function fetchRegisteredHostsUnpinnedWithSignal(
       bearerToken,
       abort.signal,
       read ?? "shared-client:user-action",
-      // Only a reader that understands team computers requests them.
-      machines === "include-machines"
-        ? HOSTS_INCLUDE + ",machine"
-        : HOSTS_INCLUDE,
     );
   } finally {
     abort.clear();
@@ -318,12 +311,11 @@ function sendRegistryRequest(
   signal: AbortSignal,
   read: ListRead,
   attempt: ListCheckAttempt,
-  include: string,
 ): Promise<Response> {
   const conditional = attempt.kind === "conditional";
   const url = conditional
     ? new URL(attempt.path.slice(1), service).href
-    : hostsApiUrl(service, include);
+    : hostsApiUrl(service);
   const header = listVolume.header(read, true);
   return listVolume.dispatch(header, () =>
     fetch(url, {
@@ -353,7 +345,6 @@ async function fetchRegisteredHostsWithSignal(
   bearerToken: string,
   signal: AbortSignal,
   read: ListRead,
-  include: string,
 ): Promise<HostListFetchResult> {
   let response: Response;
   try {
@@ -363,7 +354,6 @@ async function fetchRegisteredHostsWithSignal(
       signal,
       read,
       { kind: "ordinary", recovery: false },
-      include,
     );
   } catch {
     // A thrown `fetch` — transport failure or the per-attempt timeout — is

@@ -8,20 +8,23 @@ import {
   readDesktopHostInstallRecord,
 } from "./host-state";
 
-// A Settings write from any window invalidates overlapping decisions. A
-// later decision always reads the registry again, even after a failed save.
-let revision = 0;
-let pendingWrites = 0;
+// Remember only writes overlapping each lookup, including saves that
+// finish while the local identity or the registry is still being read.
+type PolicyWrite = { readonly hostId: string };
+const pendingWrites = new Set<PolicyWrite>();
+const activeReads = new Set<Set<PolicyWrite>>();
 
 export async function duringHostPolicyWrite<T>(
+  hostId: string,
   write: () => Promise<T>,
 ): Promise<T> {
-  revision++;
-  pendingWrites++;
+  const request = { hostId };
+  pendingWrites.add(request);
+  for (const overlaps of activeReads) overlaps.add(request);
   try {
     return await write();
   } finally {
-    pendingWrites--;
+    pendingWrites.delete(request);
   }
 }
 
@@ -50,26 +53,23 @@ export function automaticUpdatePermission(
   async function allowed(
     expected: string | null,
     signal: AbortSignal,
+    overlaps: ReadonlySet<PolicyWrite>,
   ): Promise<boolean> {
     const session = auth.get();
-    if (!session.verified || session.token === null || pendingWrites !== 0)
-      return false;
-    const start = revision;
-    const current = () =>
-      !signal.aborted && auth.get() === session && revision === start;
+    if (!session.verified || session.token === null) return false;
     const before = await local();
-    if (
-      !current() ||
-      before === null ||
-      (expected !== null && before.generation !== expected)
-    )
+    if (before === null) return false;
+    const current = () =>
+      !signal.aborted &&
+      auth.get() === session &&
+      ![...overlaps].some((write) => write.hostId === before.id);
+    if (!current() || (expected !== null && before.generation !== expected))
       return false;
     const result = await fetchRegisteredHostsUnpinnedWithSignal(
       authnBaseUrl,
       session.token,
       signal,
       "desktop-fleet:reconcile",
-      "include-machines",
     );
     if (!current() || result.kind !== "ok") return false;
     const rows = result.response.hosts.filter(
@@ -98,10 +98,12 @@ export function automaticUpdatePermission(
     // Bound the entire decision, including local reads. A late answer has
     // no authority and cannot prevent startup on the installed bytes.
     const controller = new AbortController();
+    const overlaps = new Set(pendingWrites);
+    activeReads.add(overlaps);
     const deadline = setTimeout(() => controller.abort(), 3000);
     try {
       return await Promise.race([
-        allowed(expected, controller.signal),
+        allowed(expected, controller.signal, overlaps),
         new Promise<false>((resolve) =>
           controller.signal.addEventListener("abort", () => resolve(false), {
             once: true,
@@ -111,6 +113,7 @@ export function automaticUpdatePermission(
     } catch {
       return false;
     } finally {
+      activeReads.delete(overlaps);
       clearTimeout(deadline);
     }
   };

@@ -115,6 +115,10 @@ vi.mock("electron-log", () => ({
 }));
 
 vi.mock("../../cli/traycer-cli", () => ({
+  resolveBundledTraycerCliInvocation: vi.fn(async () => ({
+    command: "fixture",
+    args: [],
+  })),
   runBundledTraycerCliJson: vi.fn(async () => ({})),
   streamBundledTraycerCliJson: vi.fn(async () => ({ data: {} })),
   TraycerCliError: class extends Error {
@@ -549,6 +553,7 @@ vi.mock("../update-mutation", async () => {
 });
 
 import {
+  resolveBundledTraycerCliInvocation,
   runBundledTraycerCliJson,
   streamBundledTraycerCliJson,
   TraycerCliError,
@@ -556,6 +561,7 @@ import {
   type StreamTraycerCliResult,
 } from "../../cli/traycer-cli";
 import { prereleaseUpdatesEnabled } from "../../app/update-preferences";
+import { duringHostPolicyWrite } from "../automatic-update-policy";
 import {
   canRefreshHostLoginItem,
   hasUnappliedPendingLoginItemRevision,
@@ -6048,10 +6054,14 @@ describe("yank/apply ordering", () => {
 
   it("a queued launch apply drops permission before dispatch behind a restart", async () => {
     let allowed = true;
+    let permissionChecks = 0;
     const controller = newControllerWithLifecycle(
       fakeHostLifecycle(),
       async () => true,
-      async () => allowed,
+      async () => {
+        permissionChecks++;
+        return allowed;
+      },
     );
     writeInstallRecord("production", {
       version: "1.7.0",
@@ -6060,6 +6070,8 @@ describe("yank/apply ordering", () => {
     writePidMetadata("production", { version: "1.7.0", pid: process.pid });
     writeStagedRecord("production", "1.8.0", "1.8.0");
     const restartGate = deferred<void>();
+    const preflightDone = deferred<void>();
+    const preflightReturn = deferred<void>();
     let applyCalls = 0;
     vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
       availableSnapshotFixture("1.8.0", ["1.8.0"]),
@@ -6073,6 +6085,14 @@ describe("yank/apply ordering", () => {
       return { data: {} };
     });
 
+    const runPreflight = controller.stageLatest.bind(controller);
+    vi.spyOn(controller, "stageLatest").mockImplementation(async () => {
+      await runPreflight();
+      preflightDone.resolve(undefined);
+      await preflightReturn.promise;
+    });
+    const launchApply = controller.applyStaged("launch", false);
+    await preflightDone.promise;
     const restart = controller.respawn({ kind: "background" }, "force");
     await vi.waitFor(() =>
       expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
@@ -6081,10 +6101,19 @@ describe("yank/apply ordering", () => {
         }),
       ),
     );
-    const launchApply = controller.applyStaged("launch", false);
-    allowed = false;
+    preflightReturn.resolve(undefined);
+    await vi.waitFor(() =>
+      expect(controller["inFlightMutations"].has("apply:launch:false")).toBe(
+        true,
+      ),
+    );
+    expect(permissionChecks).toBe(0);
+    await duringHostPolicyWrite("local-host", async () => {
+      allowed = false;
+    });
     restartGate.resolve(undefined);
     await Promise.all([restart, launchApply]);
+    expect(permissionChecks).toBe(1);
     expect(applyCalls).toBe(0);
   });
 
@@ -9363,6 +9392,132 @@ describe("platform matrix", () => {
   // identity themselves — the queued one because its wait is unbounded, the
   // watched one because an await between its lane test and its submit would
   // reopen the window the test exists to close.
+
+  it("does not dispatch launch apply when a save turns permission off during invocation resolution", async () => {
+    let allowed = true;
+    const controller = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      async () => allowed,
+    );
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.8.0", ["1.8.0"]),
+    );
+    const invocation = deferred<{ command: string; args: string[] }>();
+    vi.mocked(resolveBundledTraycerCliInvocation).mockReturnValueOnce(
+      invocation.promise,
+    );
+    const observed: Array<string | null> = [];
+    controller.onMutationStatus((status) =>
+      observed.push(status?.kind ?? null),
+    );
+    const apply = controller.applyStaged("launch", false);
+    await vi.waitFor(() =>
+      expect(resolveBundledTraycerCliInvocation).toHaveBeenCalled(),
+    );
+    await duringHostPolicyWrite("local-host", async () => {
+      allowed = false;
+    });
+    invocation.resolve({ command: "fixture", args: [] });
+    await apply;
+    expect(streamBundledTraycerCliJson).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining(["host", "apply"]),
+      }),
+    );
+    expect((await controller.getStatus()).mutation).toBeNull();
+    expect(observed).not.toContain("apply");
+  });
+
+  it("keeps apply status private while permission is pending and publishes before a granted spawn", async () => {
+    let decide: ((value: boolean) => void) | undefined;
+    const controller = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      () =>
+        new Promise<boolean>((resolve) => {
+          decide = resolve;
+        }),
+    );
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    writePidMetadata("production", { version: "1.7.0", pid: process.pid });
+    writeStagedRecord("production", "1.8.0", "1.8.0");
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.8.0", ["1.8.0"]),
+    );
+    const observed: Array<string | null> = [];
+    controller.onMutationStatus((status) =>
+      observed.push(status?.kind ?? null),
+    );
+    vi.mocked(resolveBundledTraycerCliInvocation).mockResolvedValue({
+      command: "fixture",
+      args: [],
+    });
+    let spawnSawPublishedApply = false;
+    let spawnUsedResolvedInvocation = false;
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args.includes("apply")) {
+        spawnSawPublishedApply = observed.includes("apply");
+        spawnUsedResolvedInvocation = opts.invocation?.command === "fixture";
+      }
+      return { data: {} };
+    });
+    const pending = controller.applyStaged("launch", false);
+    await vi.waitFor(() => expect(decide).toBeDefined());
+    expect((await controller.getStatus()).mutation).toBeNull();
+    expect(observed).not.toContain("apply");
+    decide?.(true);
+    await pending;
+    expect(spawnSawPublishedApply).toBe(true);
+    expect(spawnUsedResolvedInvocation).toBe(true);
+  });
+
+  it("background ensure uses preserve-installed when a save turns permission off during invocation resolution", async () => {
+    let allowed = true;
+    const controller = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      async () => allowed,
+    );
+    writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    vi.mocked(runBundledTraycerCliJson).mockResolvedValue(
+      availableSnapshotFixture("1.8.0", ["1.8.0"]),
+    );
+    const invocation = deferred<{ command: string; args: string[] }>();
+    vi.mocked(resolveBundledTraycerCliInvocation).mockReturnValueOnce(
+      invocation.promise,
+    );
+    const ensure = controller.convergeReady(
+      false,
+      { kind: "background" },
+      "keep-installed",
+    );
+    await vi.waitFor(() =>
+      expect(resolveBundledTraycerCliInvocation).toHaveBeenCalled(),
+    );
+    await duringHostPolicyWrite("local-host", async () => {
+      allowed = false;
+    });
+    invocation.resolve({ command: "fixture", args: [] });
+    await ensure;
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining(["--desktop-preserve-installed"]),
+      }),
+    );
+  });
 
   it("background converge preserves installed bytes when automatic updates are off, while Doctor keeps explicit keep-installed", async () => {
     writeInstallRecord("production", {
