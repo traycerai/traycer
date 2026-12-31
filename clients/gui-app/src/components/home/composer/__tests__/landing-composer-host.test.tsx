@@ -842,9 +842,10 @@ describe("mounted landing editor host body updates", () => {
         });
 
       const listing = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<void>();
       computer.beforeListReply = () => {
         listing.resolve();
-        return new Promise<void>((resolve) => setTimeout(resolve, 100));
+        return reply.promise;
       };
       bindLandingAdoptionHost(host);
       const after = mirrorComputer(
@@ -860,6 +861,7 @@ describe("mounted landing editor host body updates", () => {
       );
       await act(async () => {
         draftRuntimeRegistry.flush(id);
+        reply.resolve();
         await after.listed;
         await after.session.flush([id]);
         await after.session.flush(null);
