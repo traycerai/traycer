@@ -3128,6 +3128,24 @@ describe("RemoteSession relink on an own-leg loss", () => {
     });
   });
 
+  function holdSeal() {
+    const gate = deferred<void>();
+    const entered = deferred<void>();
+    vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementationOnce(
+      async function (this: NoiseChannel, frame: Uint8Array) {
+        const sealed = await this.encrypt(frame);
+        entered.resolve();
+        await gate.promise;
+        return sealed;
+      },
+    );
+    return {
+      entered: entered.promise,
+      release: () => gate.resolve(),
+      fail: () => gate.reject(new Error("seal failed")),
+    };
+  }
+
   describe("withdrawal before the peer counts a send", () => {
     const send = { kind: "send", hasBinaryPayload: false, messageId: "first" };
     const allow = {
@@ -3370,6 +3388,240 @@ describe("RemoteSession relink on an own-leg loss", () => {
         });
       },
     );
+
+    for (const revoke of [true, false]) {
+      it.each(["release", "fail"] as const)(
+        "interrupted first chat seal %s (revoke=" + revoke + ")",
+        async (outcome) => {
+          let allowed = true;
+          const fixture = await readyFixture({
+            ...LIVE,
+            permit: ({ kind }) => kind !== "continuation" || allowed,
+          });
+          const { relay, session } = fixture;
+          const { stream } = await chat(fixture, "a");
+          const handed = vi.fn();
+          const signal = onHostHandoff(new AbortController().signal, handed);
+          awaitHostHandoff(signal);
+          const seal = holdSeal();
+          stream.sendClientFrame(withHostWithdrawal({ ...send }, signal), null);
+          await seal.entered;
+          expect(handed).not.toHaveBeenCalled();
+          allowed = !revoke;
+          relay.dropLeg(1006, "net");
+          seal[outcome]();
+          await settleNoise();
+          await advanceUntil(
+            () =>
+              (relay.resumes.length === 1 || relay.handshakes === 2) &&
+              session.isReady(),
+            30_000,
+          );
+          await relay.host().queue;
+          await settleNoise();
+          expect({
+            messages: relay.applicationFrames.map((frame) => frame.json),
+            handoffs: handed.mock.calls.length,
+          }).toEqual({
+            messages: revoke ? [] : [send],
+            handoffs: revoke ? 0 : 1,
+          });
+          expect(relay.resumes).toHaveLength(revoke ? 0 : 1);
+          expect(relay.handshakes).toBe(revoke ? 2 : 1);
+        },
+      );
+    }
+
+    it.each([false, true])(
+      "retires a throwing handoff even if sessionLost throws (%s)",
+      async (throwing) => {
+        let denied = false;
+        const fixture = await readyFixture({
+          ...LIVE,
+          permit: ({ kind }) => kind !== "continuation" || !denied,
+        });
+        const { session, relay, spies } = fixture;
+        const { stream } = await chat(fixture, "a");
+        relay.holdUnary = true;
+        const pending = track(callStatus(session));
+        await until(() => relay.pendingRequests.length === 1);
+        const waits = observeBackoff(fixture.stream);
+        if (throwing)
+          spies.sessionLost.mockImplementationOnce(() => {
+            throw new Error("loss observer");
+          });
+        const signal = onHostHandoff(new AbortController().signal, () => {
+          denied = true;
+          relay.dropLeg(1006, "net");
+          throw new Error("handoff listener");
+        });
+        awaitHostHandoff(signal);
+        stream.sendClientFrame(withHostWithdrawal({ ...send }, signal), null);
+        await settleNoise();
+        await advanceUntil(
+          () => relay.resumes.length > 0 || relay.handshakes > 1,
+          30_000,
+        );
+        await relay.host().queue;
+        await settleNoise();
+        expect(relay.applicationFrames).toEqual([]);
+        await until(() => session.isReady());
+        expect(pending.error).toBeInstanceOf(HostTransportFailureError);
+        expect(mayHaveReachedHost(pending.error)).toBe(true);
+        expect(spies.sessionLost).toHaveBeenCalledOnce();
+        expect(relay.resumes).toEqual([]);
+        expect(relay.handshakes).toBe(2);
+        expect(relay.legs).toHaveLength(2);
+        expect(waits).not.toHaveBeenCalled();
+      },
+    );
+
+    it("keeps the first chat seal behind the counted prefix and ahead of queued starts through another loss", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, session } = fixture;
+      const { stream } = await chat(fixture, "a");
+      const prefix = { ...send, messageId: "prefix" };
+      const next = { ...send, messageId: "next" };
+      const handoffs: string[] = [];
+      const dispatch = (frame: typeof send) => {
+        const signal = onHostHandoff(new AbortController().signal, () =>
+          handoffs.push(frame.messageId),
+        );
+        stream.sendClientFrame(withHostWithdrawal({ ...frame }, signal), null);
+      };
+      relay.host().hostAway = true;
+      dispatch(prefix);
+      await settleNoise();
+      relay.host().hostAway = false;
+      const encrypt = NoiseChannel.prototype.encrypt;
+      const appends = vi.spyOn(ResumeLedger.prototype, "append");
+      const seal = holdSeal();
+      dispatch(send);
+      await seal.entered;
+      const appendedWhileHeld = appends.mock.calls.length;
+      dispatch(next);
+      const call = track(callStatus(session));
+      const extra = session.subscribe(STREAM_METHOD, { cursor: null });
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => relay.legs.length === 2, 30000);
+      expect(handoffs).toEqual(["prefix"]);
+      expect(relay.currentLeg().binarySends).toBe(0);
+      seal.release();
+      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
+        async function (this: NoiseChannel, bytes) {
+          if (
+            relay.legs.length === 2 &&
+            bytes[1] === MuxFrameType.STREAM_FRAME &&
+            decodeMuxFrame(bytes).seq === 2
+          ) {
+            await relay.host().queue;
+            relay.dropLeg(1006, "lost after prefix");
+          }
+          return encrypt.call(this, bytes);
+        },
+      );
+      await untilResumed(fixture, 2);
+      await until(() => call.settled && relay.subscribedStreams.length === 3);
+      expect(
+        relay.applicationFrames.map(({ seq, json }) => [seq, json]),
+      ).toEqual([
+        [1, prefix],
+        [2, send],
+        [3, next],
+      ]);
+      expect(handoffs).toEqual(["prefix", "first", "next"]);
+      expect(
+        relay.clientFrames
+          .filter(({ leg }) => leg === 2)
+          .map(({ type }) => type),
+      ).toEqual([
+        MuxFrameType.RESUME,
+        MuxFrameType.STREAM_FRAME,
+        MuxFrameType.STREAM_FRAME,
+        MuxFrameType.REQUEST,
+        MuxFrameType.SUBSCRIBE,
+      ]);
+      expect(call.value).toEqual({ ready: true });
+      expect(extra.hasSentOpenRequest()).toBe(true);
+      expect(appendedWhileHeld).toBe(0);
+    });
+
+    it("retains withdrawal during permission across a lost substitute seal and closes at the next seq", async () => {
+      const controller = new AbortController();
+      const fixture = await readyFixture({
+        ...LIVE,
+        permit: ({ kind }) => {
+          if (kind === "continuation") controller.abort();
+          return true;
+        },
+      });
+      const { relay } = fixture;
+      const { stream, id } = await chat(fixture, "a");
+      const received = vi.spyOn(relay.host().ledger, "receive");
+      const handed = vi.fn();
+      const signal = onHostHandoff(controller.signal, handed);
+      const encrypt = NoiseChannel.prototype.encrypt;
+      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementation(
+        async function (this: NoiseChannel, bytes) {
+          if (bytes[1] === MuxFrameType.CREDIT && relay.legs.length === 1) {
+            stream.close();
+            relay.dropLeg(1006, "substitute seal");
+          }
+          return encrypt.call(this, bytes);
+        },
+      );
+      stream.sendClientFrame(withHostWithdrawal({ ...send }, signal), null);
+      await settleNoise();
+      expect(relay.applicationFrames).toEqual([]);
+      await untilResumed(fixture, 1);
+      expect(
+        received.mock.calls
+          .map(([bytes]) => decodeMuxFrame(bytes))
+          .filter((frame) => frame.streamId === id)
+          .map(({ type, seq }) => [type, seq]),
+      ).toEqual([
+        [MuxFrameType.CREDIT, 1],
+        [MuxFrameType.CLOSE, 2],
+      ]);
+      expect(relay.applicationFrames.map((f) => f.json)).toEqual([
+        { credits: 0 },
+      ]);
+      expect(handed).not.toHaveBeenCalled();
+    });
+
+    it("finishes a bulk chat at the final credit after a lost first seal", async () => {
+      const enqueue = vi.spyOn(PriorityScheduler.prototype, "enqueue");
+      const fixture = await readyFixture(LIVE);
+      const { relay, stream } = fixture;
+      const scheduler = enqueue.mock.contexts[0];
+      if (!(scheduler instanceof PriorityScheduler))
+        throw new Error("Expected the active writer");
+      const frame = { ...send, content: "x".repeat(1024 * 1024) };
+      const chunks = Math.ceil(
+        encodeMuxMessageBody(frame, null).length / BULK_CHUNK_SIZE_BYTES,
+      );
+      scheduler.adoptNegotiatedCreditWindow(1);
+      const seal = holdSeal();
+      const handed = vi.fn();
+      stream.sendClientFrame(
+        withHostWithdrawal(
+          frame,
+          onHostHandoff(new AbortController().signal, handed),
+        ),
+        null,
+      );
+      await seal.entered;
+      expect(scheduler.availableCredits()).toBe(0);
+      relay.dropLeg(1006, "net");
+      seal.fail();
+      await untilResumed(fixture, 1);
+      expect(scheduler.availableCredits()).toBe(0);
+      scheduler.grantCredits(chunks - 1);
+      await advanceUntil(() => relay.applicationFrames.length === 1, 5000);
+      expect(relay.applicationFrames[0].json).toEqual(frame);
+      expect(handed).toHaveBeenCalledOnce();
+      expect(scheduler.availableCredits()).toBe(0);
+    });
 
     it.each([
       { loss: "none", revoke: true },
@@ -3801,24 +4053,6 @@ describe("RemoteSession relink on an own-leg loss", () => {
   });
 
   describe("pulled starts", () => {
-    function holdSeal() {
-      const gate = deferred<void>();
-      const entered = deferred<void>();
-      vi.spyOn(NoiseChannel.prototype, "encrypt").mockImplementationOnce(
-        async function (this: NoiseChannel, frame: Uint8Array) {
-          const sealed = await this.encrypt(frame);
-          entered.resolve();
-          await gate.promise;
-          return sealed;
-        },
-      );
-      return {
-        entered: entered.promise,
-        release: () => gate.resolve(),
-        fail: () => gate.reject(new Error("seal failed")),
-      };
-    }
-
     function request(session: Session, handoff: () => void) {
       const original = onHostHandoff(new AbortController().signal, handoff);
       const signal = carryHostDispatch(new AbortController().signal, original);
@@ -3827,6 +4061,47 @@ describe("RemoteSession relink on an own-leg loss", () => {
 
     for (const kind of ["request", "subscribe"] as const) {
       for (const outcome of ["release", "fail"] as const) {
+        it(
+          "withholds an interrupted " +
+            kind +
+            " on seal " +
+            outcome +
+            " before resume",
+          async () => {
+            let allowed = true;
+            const fixture = await readyFixture({
+              ...LIVE,
+              permit: (operation) => operation.kind !== kind || allowed,
+            });
+            const { session, relay } = fixture;
+            const seal = holdSeal();
+            const handed = vi.fn();
+            const call = kind === "request" ? request(session, handed) : null;
+            const stream =
+              kind === "subscribe"
+                ? session.subscribe(STREAM_METHOD, { cursor: null })
+                : null;
+            await seal.entered;
+            allowed = false;
+            relay.dropLeg(1006, "net");
+            seal[outcome]();
+            await settleNoise();
+            // Permission returns before recovery. The veto at settlement must stick.
+            allowed = true;
+            await untilResumed(fixture, 1);
+            expect(
+              relay.clientFrames.slice(2).map((frame) => frame.type),
+            ).toEqual([MuxFrameType.RESUME]);
+            if (call) {
+              expect(call.error).toBeInstanceOf(RetryableTransportError);
+              expect(mayHaveReachedHost(call.error)).toBe(false);
+              expect(handed).not.toHaveBeenCalled();
+            } else {
+              expect(stream?.hasSentOpenRequest()).toBe(false);
+            }
+          },
+        );
+
         it.each([
           "before attachment",
           "after attachment",
