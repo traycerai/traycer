@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
 import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import { displayTitle } from "@/lib/display-title";
 import { SORT_FIELD } from "@/lib/epic-sort";
@@ -49,17 +49,16 @@ export function useThreadDisplayTitle(thread: TaskChatRow): string {
 /**
  * The linked titles of the list's threads while it is sorted by name, so the
  * sort reads the name each row shows ({@link sortedThreadTitle}). Empty under
- * any other ordering, which reads no title.
+ * any other ordering, which reads no title, and while the task's session is
+ * not open: no chat is held then, so no thread has a linked title.
  */
 export function useLinkedThreadTitles(
   bots: ReadonlyArray<TaskBotSummary>,
   archived: ReadonlyArray<ArchivedTaskBot>,
   ordering: BotsOrdering,
 ): LinkedThreadTitles {
-  const byName = ordering?.field === SORT_FIELD.Name;
-  return useEpicStore(
+  return useMaybeEpicStoreWhen(
     useShallow((state) => {
-      if (!byName) return NO_LINKED_TITLES;
       const titles: Record<string, string> = {};
       const read = (thread: TaskChatRow) => {
         const linked = linkedThreadTitle(state, thread);
@@ -72,6 +71,8 @@ export function useLinkedThreadTitles(
       for (const bot of archived) bot.threads.forEach(read);
       return titles;
     }),
+    NO_LINKED_TITLES,
+    ordering?.field === SORT_FIELD.Name,
   );
 }
 
