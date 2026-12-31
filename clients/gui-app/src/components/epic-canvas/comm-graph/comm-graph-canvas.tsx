@@ -30,7 +30,11 @@ import "@xyflow/react/dist/style.css";
 import { useStableItems } from "@/hooks/ui/use-stable-items";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useResolvedTheme } from "@/providers/use-resolved-theme";
-import { useEpicAgentActivityTiers } from "@/lib/epic-selectors";
+import {
+  liveEpicTitleFromHandle,
+  useEpicAgentActivityTiers,
+} from "@/lib/epic-selectors";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type {
   CommGraphEvent,
   CommGraphHostState,
@@ -556,7 +560,12 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
           getNodes: () =>
             findRuntime.getNodes().map((node) => ({
               id: node.id,
-              name: node.data.name,
+              name:
+                node.data.variant === "peer-task"
+                  ? (liveEpicTitleFromHandle(
+                      getOpenEpicRegistry().peek(node.data.peerEpicId),
+                    ) ?? node.data.name)
+                  : node.data.name,
             })),
           showMatches: (nodeIds, requestId) => {
             setSearchHighlight({ nodeIds, requestId });

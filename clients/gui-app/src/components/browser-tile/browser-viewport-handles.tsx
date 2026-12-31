@@ -67,6 +67,7 @@ type ResizeHandle = (typeof HANDLES)[number];
 type ResizeSize = { readonly width: number; readonly height: number };
 
 interface ResizeDrag {
+  readonly pointerId: number;
   readonly x: number;
   readonly y: number;
   readonly width: number;
@@ -84,16 +85,29 @@ export function BrowserViewportHandles({
   readonly controller: BrowserViewportController | null;
   readonly scrollRef: RefObject<HTMLDivElement | null>;
 }) {
-  if (controller === null || !controller.expanded || controller.disabled)
+  if (
+    controller === null ||
+    !controller.expanded ||
+    controller.disabled ||
+    controller.size === null
+  )
     return null;
-  return <ViewportHandles controller={controller} scrollRef={scrollRef} />;
+  return (
+    <ViewportHandles
+      controller={controller}
+      dimensions={controller.size}
+      scrollRef={scrollRef}
+    />
+  );
 }
 
 function ViewportHandles({
   controller,
+  dimensions,
   scrollRef,
 }: {
   readonly controller: BrowserViewportController;
+  readonly dimensions: ResizeSize;
   readonly scrollRef: RefObject<HTMLDivElement | null>;
 }) {
   const drag = useRef<ResizeDrag | null>(null);
@@ -114,15 +128,19 @@ function ViewportHandles({
   const resize = useAnimationFrameThrottle((current: ResizeDrag) => {
     if (drag.current === current) applyPending(current);
   });
-  const dimensions = controller.size;
-  if (dimensions === null) return null;
   const start = (
     event: PointerEvent<HTMLElement>,
     handle: ResizeHandle,
   ): void => {
     const scroll = scrollRef.current;
     const frame = event.currentTarget.parentElement;
-    if (event.button !== 0 || scroll === null || frame === null) return;
+    if (
+      drag.current !== null ||
+      event.button !== 0 ||
+      scroll === null ||
+      frame === null
+    )
+      return;
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.focus();
@@ -152,6 +170,7 @@ function ViewportHandles({
       availableHeight: scroll.clientHeight - 48,
     };
     drag.current = {
+      pointerId: event.pointerId,
       x: event.clientX,
       y: event.clientY,
       ...dimensions,
@@ -163,7 +182,7 @@ function ViewportHandles({
   };
   const move = (event: PointerEvent<HTMLElement>): void => {
     const initial = drag.current;
-    if (initial === null) return;
+    if (initial === null || initial.pointerId !== event.pointerId) return;
     // The frame preserves the opposite edge and its scroll position. Each
     // painted pixel therefore maps to the same CSS distance across overflow.
     const widthDelta =
@@ -187,6 +206,9 @@ function ViewportHandles({
       axis,
     );
     resize(initial);
+  };
+  const cancel = (event: PointerEvent<HTMLElement>): void => {
+    if (drag.current?.pointerId === event.pointerId) drag.current = null;
   };
   const keyDown = (
     event: KeyboardEvent<HTMLElement>,
@@ -243,17 +265,15 @@ function ViewportHandles({
             )}
             onPointerDown={(event) => start(event, handle)}
             onPointerMove={move}
-            onPointerUp={() => {
+            onPointerUp={(event) => {
               const current = drag.current;
+              if (current === null || current.pointerId !== event.pointerId)
+                return;
               drag.current = null;
-              if (current !== null) applyPending(current);
+              applyPending(current);
             }}
-            onPointerCancel={() => {
-              drag.current = null;
-            }}
-            onLostPointerCapture={() => {
-              drag.current = null;
-            }}
+            onPointerCancel={cancel}
+            onLostPointerCapture={cancel}
             onKeyDown={(event) => keyDown(event, handle)}
             onBlur={endKeyboardResize}
           >

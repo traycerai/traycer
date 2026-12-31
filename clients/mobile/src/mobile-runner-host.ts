@@ -2342,7 +2342,12 @@ function buildSecureStorage(): ISecureStorage {
       return SecureStoragePlugin.get({ key })
         .then((result) => result.value)
         .catch((error: unknown) => {
-          if (isMissingStorageItem(error)) return null;
+          // Android 0.15 evicts an entry it cannot decrypt and reports it
+          // missing. iOS reports errSecDecode for unreadable data. Leave
+          // transient failures (including a locked keychain) retryable.
+          if (isMissingStorageItem(error) || isUnreadableStorageItem(error)) {
+            return null;
+          }
           throw error;
         });
     },
@@ -2357,6 +2362,16 @@ function buildSecureStorage(): ISecureStorage {
       });
     },
   };
+}
+
+function isUnreadableStorageItem(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  // A malformed Android preference can fail Base64 decoding before
+  // decryption. Neither case calls for deleting anything from JS.
+  return (
+    error.message === "bad base-64" ||
+    ("code" in error && error.code === "-26275")
+  );
 }
 
 function isMissingStorageItem(error: unknown): boolean {

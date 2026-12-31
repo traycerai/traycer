@@ -1,3 +1,4 @@
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import {
   CancelledError,
@@ -332,16 +333,19 @@ function newestClaim(
   }>,
 ): HostClaimFacts | null {
   let newest: (HostClaimFacts & { readonly at: number }) | null = null;
+  let quiet = false;
   for (const { teamName, result } of answers) {
     if (result?.kind !== "ok") continue;
     for (const claim of result.claims) {
       if (claim.hostId !== hostId) continue;
       const at = Date.parse(claim.claimedAt);
-      if (newest === null || at > newest.at)
+      if (newest === null || at > newest.at) {
         newest = { claimantName: claim.claimantName, teamName, at };
+        quiet = claim.own === true;
+      }
     }
   }
-  return newest === null
+  return newest === null || quiet
     ? null
     : { claimantName: newest.claimantName, teamName: newest.teamName };
 }
@@ -462,7 +466,9 @@ export function useHostClaim(
     return unsubscribe;
   }, [auth, claimedState, queryClient, reads, teams, userId]);
 
-  if (claimedState === null || reads === null) return null;
+  const moving = useMovingHost(hostId);
+  if (moving || claimedState === null || reads === null || userId === null)
+    return null;
   // Today's cover until every team's read under this state has settled.
   const settled = teams.every(
     (team) =>

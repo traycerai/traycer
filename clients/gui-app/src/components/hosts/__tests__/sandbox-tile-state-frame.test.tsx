@@ -282,7 +282,7 @@ function renderFrame(inFlight: ReactNode) {
   const tree = (): ReactNode => (
     <QueryClientProvider client={queryClient}>
       {inFlight}
-      <SandboxTileStateFrame chat={null}>
+      <SandboxTileStateFrame staysOpen={false}>
         <textarea data-testid="tile-body" />
       </SandboxTileStateFrame>
     </QueryClientProvider>
@@ -302,7 +302,7 @@ function renderClosedFrame(withWake: boolean) {
   const tree = (): ReactNode => (
     <QueryClientProvider client={queryClient}>
       {withWake ? wakeInFlight() : null}
-      <SandboxTileStateFrame chat={null}>
+      <SandboxTileStateFrame staysOpen={false}>
         <p data-testid="tile-closed-message">
           This sandbox is permanently closed.
         </p>
@@ -323,7 +323,7 @@ function renderChatFrame() {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <SandboxTileStateFrame chat={{ epicId: "epic-1", chatId: "chat-1" }}>
+      <SandboxTileStateFrame staysOpen>
         <textarea data-testid="tile-body" />
       </SandboxTileStateFrame>
     </QueryClientProvider>,
@@ -448,12 +448,10 @@ describe("<SandboxTileStateFrame />", () => {
         state: "suspended",
       });
       const probe = sandboxReplyProbe(mocks.binding.auth.listSandboxes, [row]);
-      const chat =
-        kind === "runtime chat" ? { epicId: "epic-1", chatId: "chat-1" } : null;
       render(
         <QueryClientProvider client={new QueryClient()}>
           {probe.measure(
-            <SandboxTileStateFrame chat={chat}>
+            <SandboxTileStateFrame staysOpen={kind === "runtime chat"}>
               <textarea data-testid="tile-body" />
             </SandboxTileStateFrame>,
           )}
@@ -1160,7 +1158,7 @@ describe("<SandboxTileStateFrame />", () => {
       render(
         <QueryClientProvider client={client}>
           {probe.measure(
-            <SandboxTileStateFrame chat={null}>
+            <SandboxTileStateFrame staysOpen={false}>
               <textarea data-testid="tile-body" />
             </SandboxTileStateFrame>,
           )}
@@ -1478,7 +1476,7 @@ describe("<SandboxTileStateFrame /> on a row that advertises capacity waiting", 
     render(
       <QueryClientProvider client={queryClient}>
         <OpenedTileWake />
-        <SandboxTileStateFrame chat={null}>
+        <SandboxTileStateFrame staysOpen={false}>
           <textarea data-testid="tile-body" />
         </SandboxTileStateFrame>
       </QueryClientProvider>,
@@ -1639,7 +1637,7 @@ describe("<SandboxTileStateFrame /> over a page drawn natively", () => {
     const queryClient = new QueryClient();
     const tree = (paneId: string): ReactNode => (
       <QueryClientProvider client={queryClient}>
-        <SandboxTileStateFrame chat={null}>
+        <SandboxTileStateFrame staysOpen={false}>
           <NativePageTile paneId={paneId} />
         </SandboxTileStateFrame>
       </QueryClientProvider>

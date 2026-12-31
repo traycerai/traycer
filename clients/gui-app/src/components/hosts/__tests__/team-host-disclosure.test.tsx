@@ -697,14 +697,12 @@ function renderFrame(): void {
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <SandboxTileStateFrame chat={null}>
+      <SandboxTileStateFrame staysOpen={false}>
         <textarea data-testid="tile-body" />
       </SandboxTileStateFrame>
     </QueryClientProvider>,
   );
 }
-
-const CHAT_TILE = { epicId: "epic-1", chatId: "chat-1" };
 
 function sandboxDirectoryEntry(input: {
   readonly state: HostSandboxState;
@@ -725,7 +723,7 @@ function renderChatTile(): void {
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <SandboxTileStateFrame chat={CHAT_TILE}>
+      <SandboxTileStateFrame staysOpen>
         <textarea data-testid="tile-body" />
       </SandboxTileStateFrame>
     </QueryClientProvider>,

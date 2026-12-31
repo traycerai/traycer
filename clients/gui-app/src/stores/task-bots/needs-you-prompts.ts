@@ -1,6 +1,7 @@
 import { weakMapMemoize } from "reselect";
 import { shallow } from "zustand/shallow";
 import { useSyncExternalStore } from "react";
+import { approvalAwaitingJudge } from "@/components/epic-canvas/renderers/chat-approval-visibility";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { reconcileStoreSubscriptions } from "@/lib/registries/reconcile-store-subscriptions";
 import type {
@@ -72,7 +73,9 @@ function isLiveSession(state: ChatSessionState): boolean {
 
 function pendingReasonOf(state: ChatSessionState): NeedsYouReason | null {
   if (
-    state.pendingApprovals.length > 0 ||
+    state.pendingApprovals.some(
+      (approval) => !approvalAwaitingJudge(approval),
+    ) ||
     state.pendingFileEditApprovals.length > 0
   ) {
     return "approval";

@@ -163,5 +163,8 @@
     "typescript": "catalog:",
     "vite": "catalog:",
     "vitest": "catalog:"
+  },
+  "nx": {
+    "name": "traycer-clients-gui-app"
   }
 }

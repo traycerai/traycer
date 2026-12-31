@@ -24,7 +24,6 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import type { HarnessModelSelection } from "@/components/home/data/landing-options";
 import {
-  profileCommitId,
   profileDropdownShown,
   resolvedProfileRow,
   type RemovedProviderProfile,
@@ -353,11 +352,7 @@ export function judgeBilledAccount(
 ): ProviderProfile | null {
   const profiles = providerForHarness(providers, selection.harnessId)?.profiles;
   if (profiles === undefined || profiles.length < 2) return null;
-  return (
-    profiles.find(
-      (profile) => profileCommitId(profile) === selection.profileId,
-    ) ?? null
-  );
+  return resolvedProfileRow(profiles, NO_REMOVED_PROFILES, selection.profileId);
 }
 
 /**

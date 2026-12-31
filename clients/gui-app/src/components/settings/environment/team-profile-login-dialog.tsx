@@ -17,17 +17,17 @@ import type {
   ProviderLoginTargetRefusal,
 } from "@traycer/protocol/host/provider-schemas";
 import {
-  AddProviderProfileDialog,
   AddProfileWaitingStep,
+  PendingAddProviderProfileDialog,
   type ProviderTargetLoginControls,
 } from "@/components/settings/panels/add-provider-profile-dialog";
-import { profileSignInTitle } from "@/components/providers/profile-sync-copy";
 import { ProfileSignInDialog } from "@/components/settings/panels/profile-edit-dialog-presentation";
 import {
   providerProfileLoginProgress,
   providerLoginDestinationSupported,
   resultWithoutRow,
   useProviderDestinationLoginFlow,
+  type ProviderProfileLoginFlowState,
   type ProviderTargetLoginResult,
 } from "@/components/settings/panels/use-provider-profile-login-flow";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
@@ -49,18 +49,15 @@ import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useOpenLink } from "@/lib/links/open-link";
 import { Button } from "@/components/ui/button";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import {
   canManageTeamProviderAccounts,
   useConfigurationSource,
 } from "./configuration-source";
-import { useTeamProviderSignInRead } from "./team-provider-records";
+import {
+  useTeamProviderRecords,
+  useTeamProviderSignInRead,
+  type TeamProviderRecordsRead,
+} from "./team-provider-records";
 import { usePickedTeamLabel } from "./team-pick-label";
 import { teamSignInRefusalText } from "./team-profile-login-copy";
 import { TeamProfileLoginResult } from "./team-profile-login-result";
@@ -108,6 +105,7 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
   const canRead = canManage && !tooOld;
   const records = useTeamProviderSignInRead(props.environmentId, canRead);
   const readingRecords = canRead && records.isPending;
+  const shownRecords = useTeamProviderRecords();
   const refusalReason = teamLoginRefusal({
     tooOld,
     canManage,
@@ -124,31 +122,22 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
   );
   const teamName = usePickedTeamLabel(props.environmentId);
   if (teamName === null) return null;
-  const refusal =
-    refusalReason === null
-      ? null
-      : teamSignInRefusalText(refusalReason, teamName);
-  if (
-    state === undefined ||
-    !readyToSignIn({ computerNeeded, refusal, readingRecords })
-  )
-    return (
-      <TeamLoginNotReadyDialog
-        profile={props.profile}
-        teamName={teamName}
-        computerNeeded={computerNeeded}
-        refusal={refusal}
-        readingRecords={readingRecords}
-        catalogPending={catalog.isPending}
-        clientAvailable={client !== null}
-        onClose={props.onClose}
-      />
-    );
+  const checking =
+    readingRecords ||
+    (refusalReason === null && client !== null && catalog.isPending);
+  const { blocked, readyState } = teamSignInReadiness({
+    computerNeeded,
+    checking,
+    refusalReason,
+    state,
+    teamName,
+  });
   if (props.profile !== null)
     return (
       <TeamProfileReauthDialog
         {...props}
-        state={state}
+        state={readyState}
+        blocked={blocked}
         profile={props.profile}
         teamName={teamName}
         client={client}
@@ -157,11 +146,12 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
     );
   return (
     <TeamAddLoginContext.Provider value={{ ...props, teamName }}>
-      <AddProviderProfileDialog
-        state={{
-          ...state,
-          profiles: teamProfilesOf(records.data, props.providerId),
-        }}
+      <PendingAddProviderProfileDialog
+        providerId={props.providerId}
+        profiles={teamProfilesOf(shownRecords, props.providerId)}
+        state={state ?? null}
+        checking={blocked === null && readyState === null}
+        blocked={blocked}
         client={client}
         isLocalHost={isLocalHost}
         open
@@ -186,7 +176,7 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
 
 /** What a new profile sits beside: the team's, not those of the computer it signs in on. */
 function teamProfilesOf(
-  records: EnvironmentProfileRecords | null | undefined,
+  records: TeamProviderRecordsRead | null,
   providerId: ProviderId,
 ): ProviderProfile[] {
   const listed = records?.providers.find(
@@ -198,84 +188,36 @@ function teamProfilesOf(
   }));
 }
 
-/** Whether the dialog can offer a sign-in, rather than say why not. */
-function readyToSignIn(input: {
+/** `blocked` says why the sign-in cannot go on; both are null while that is being checked. */
+function teamSignInReadiness(input: {
   readonly computerNeeded: boolean;
-  readonly refusal: string | null;
-  readonly readingRecords: boolean;
-}): boolean {
-  return (
-    !input.computerNeeded && input.refusal === null && !input.readingRecords
-  );
-}
-
-function TeamLoginNotReadyDialog(props: {
-  readonly profile: ProviderProfile | null;
+  readonly checking: boolean;
+  readonly refusalReason: ProviderLoginTargetRefusal | null;
+  readonly state: ProviderCliState | undefined;
   readonly teamName: string;
-  readonly computerNeeded: boolean;
-  readonly refusal: string | null;
-  readonly readingRecords: boolean;
-  readonly catalogPending: boolean;
-  readonly clientAvailable: boolean;
-  readonly onClose: () => void;
-}): ReactNode {
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) props.onClose();
-      }}
-    >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>
-            {props.profile === null
-              ? "Add a profile"
-              : profileSignInTitle(props.profile)}
-          </DialogTitle>
-        </DialogHeader>
-        <TeamLoginNotReadyBody {...props} />
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function TeamLoginNotReadyBody(props: {
-  readonly teamName: string;
-  readonly computerNeeded: boolean;
-  readonly refusal: string | null;
-  readonly readingRecords: boolean;
-  readonly catalogPending: boolean;
-  readonly clientAvailable: boolean;
-  readonly onClose: () => void;
-}): ReactNode {
-  if (props.computerNeeded) {
-    return (
-      <>
-        <ComputerNeededState testId="team-sign-in-computer-needed" />
-        <Button type="button" onClick={props.onClose}>
-          Done
-        </Button>
-      </>
-    );
-  }
-  if (
-    props.readingRecords ||
-    (props.catalogPending && props.clientAvailable && props.refusal === null)
-  ) {
-    return <MutedAgentSpinner />;
-  }
-  return (
-    <>
-      <p>
-        {props.refusal ??
-          `This computer can't sign in for ${props.teamName}. Use another computer.`}
+}): {
+  readonly blocked: ReactNode | null;
+  readonly readyState: ProviderCliState | null;
+} {
+  const { refusalReason, state, teamName } = input;
+  if (input.computerNeeded)
+    return {
+      blocked: <ComputerNeededState testId="team-sign-in-computer-needed" />,
+      readyState: null,
+    };
+  if (input.checking) return { blocked: null, readyState: null };
+  if (refusalReason === null && state !== undefined)
+    return { blocked: null, readyState: state };
+  return {
+    blocked: (
+      <p role="status" className="text-ui-sm">
+        {refusalReason === null
+          ? `This computer can't sign in for ${teamName}. Use another computer.`
+          : teamSignInRefusalText(refusalReason, teamName)}
       </p>
-      <Button type="button" onClick={props.onClose}>
-        Done
-      </Button>
-    </>
-  );
+    ),
+    readyState: null,
+  };
 }
 
 function teamLoginRefusal(input: {
@@ -316,9 +258,34 @@ function teamComputerTooOld(input: {
   );
 }
 
+/** An end that leaves only a sentence to read. */
+function teamReauthEndMessage(
+  state: ProviderProfileLoginFlowState,
+): ReactNode | null {
+  const sentence =
+    state.kind === "failed" ? state.message : resultWithoutRow(state);
+  return sentence === null ? null : <p role="status">{sentence}</p>;
+}
+
+/**
+ * Whether closing has nothing left to cancel. That includes a computer that
+ * has the sign-in and has not named its profile yet: closing leaves it there.
+ */
+function teamReauthSettled(state: ProviderProfileLoginFlowState): boolean {
+  return (
+    state.kind === "target-refused" ||
+    state.kind === "target-outcome" ||
+    state.kind === "failed" ||
+    state.kind === "completed" ||
+    resultWithoutRow(state) !== null
+  );
+}
+
 function TeamProfileReauthDialog(
   props: TeamLoginProps & {
-    readonly state: ProviderCliState;
+    /** Null until the sign-in may start. */
+    readonly state: ProviderCliState | null;
+    readonly blocked: ReactNode | null;
     readonly client: HostClient<HostRpcRegistry> | null;
     readonly isLocalHost: boolean;
     readonly profile: ProviderProfile;
@@ -326,6 +293,8 @@ function TeamProfileReauthDialog(
   },
 ): ReactNode {
   const client = props.client;
+  const ready = props.state !== null;
+  const loginCapability = props.state?.loginCapability ?? null;
   const startLoginHostId = useRequesterHostId(client);
   const openLink = useOpenLink();
   const startLogin = useProvidersStartLoginForClient(client, undefined);
@@ -354,7 +323,8 @@ function TeamProfileReauthDialog(
       mode: "reauth",
       providerId: props.providerId,
       existingProfileId: null,
-      loginCapability: props.state.loginCapability,
+      loginCapability,
+      startHeld: !ready,
       startLogin,
       awaitLogin,
       cancelLogin,
@@ -378,23 +348,17 @@ function TeamProfileReauthDialog(
   );
   const started = useRef(false);
   useEffect(() => {
-    if (!started.current) {
+    if (ready && !started.current) {
       started.current = true;
       flow.start({ label: null, shareSkillsAndPlugins: false });
     }
-  }, [flow]);
+  }, [flow, ready]);
   const completed = flow.state.kind === "completed";
-  // The computer has the sign-in and has not named its profile yet: closing
-  // leaves it there, it does not cancel it.
-  const pendingSentence = resultWithoutRow(flow.state);
-  const settled =
-    flow.state.kind === "target-refused" ||
-    flow.state.kind === "target-outcome" ||
-    flow.state.kind === "failed" ||
-    pendingSentence !== null ||
-    completed;
+  const settled = teamReauthSettled(flow.state);
+  // Nothing has started yet, so there is nothing to cancel.
+  const unstarted = flow.state.kind === "start" && !ready;
   const close = (): void => {
-    if (!settled) flow.cancel();
+    if (!settled && !unstarted) flow.cancel();
     props.onClose();
   };
   const closeOnCompleted = useRef(false);
@@ -403,8 +367,18 @@ function TeamProfileReauthDialog(
     closeOnCompleted.current = true;
     props.onClose();
   });
+  const endMessage = props.blocked ?? teamReauthEndMessage(flow.state);
   let body: ReactNode;
-  if (
+  if (endMessage !== null) {
+    body = (
+      <>
+        {endMessage}
+        <Button type="button" onClick={close}>
+          Done
+        </Button>
+      </>
+    );
+  } else if (
     flow.state.kind === "target-refused" ||
     flow.state.kind === "target-outcome"
   ) {
@@ -416,31 +390,13 @@ function TeamProfileReauthDialog(
         entryProfile={props.profile}
       />
     );
-  } else if (pendingSentence !== null) {
-    body = (
-      <>
-        <p role="status">{pendingSentence}</p>
-        <Button type="button" onClick={close}>
-          Done
-        </Button>
-      </>
-    );
-  } else if (flow.state.kind === "failed") {
-    body = (
-      <>
-        <p role="status">{flow.state.message}</p>
-        <Button type="button" onClick={close}>
-          Done
-        </Button>
-      </>
-    );
   } else {
     body = (
       <AddProfileWaitingStep
         {...providerProfileLoginProgress(flow.state)}
-        loginCapability={props.state.loginCapability}
+        loginCapability={loginCapability}
         isLocalHost={props.isLocalHost}
-        queuePending={flow.startPending}
+        queuePending={flow.startPending || flow.state.kind === "start"}
         startingCopy={flow.startingCopy}
         cancelPending={flow.cancelPending}
         cancelDisabled={flow.commitPending}
@@ -455,7 +411,7 @@ function TeamProfileReauthDialog(
   return (
     <ProfileSignInDialog
       profile={props.profile}
-      settled={settled}
+      settled={settled || unstarted || props.blocked !== null}
       onClose={close}
     >
       {props.eligibility}

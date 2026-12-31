@@ -71,8 +71,9 @@ vi.mock("@/hooks/host/use-host-capability-probe", () => ({
     void args;
   },
 }));
+const viewer = vi.hoisted((): { current: string } => ({ current: "viewer-a" }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
-  useCloudChatViewerId: () => "viewer-a",
+  useCloudChatViewerId: () => viewer.current,
 }));
 
 const support = vi.hoisted((): { get: boolean | null; set: boolean } => ({
@@ -89,9 +90,14 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
 // ---- queries --------------------------------------------------------------
 
 const policy = vi.hoisted(
-  (): { current: AutoPolicyGetResponse | undefined; readError: boolean } => ({
+  (): {
+    current: AutoPolicyGetResponse | undefined;
+    readError: boolean;
+    isEnabled: boolean;
+  } => ({
     current: undefined,
     readError: false,
+    isEnabled: true,
   }),
 );
 const refetchMock = vi.hoisted(() =>
@@ -105,6 +111,7 @@ vi.mock("@/hooks/auto-mode/use-auto-policy-query", () => ({
   useAutoPolicyQuery: () => ({
     data: policy.current,
     isError: policy.readError,
+    isEnabled: policy.isEnabled,
     refetch: refetchMock,
   }),
 }));
@@ -223,6 +230,8 @@ async function settledSave(): Promise<HTMLButtonElement> {
 }
 
 beforeEach(() => {
+  viewer.current = "viewer-a";
+  policy.isEnabled = true;
   support.get = true;
   support.set = true;
   policy.current = record({});
@@ -785,6 +794,25 @@ describe("RulesTab", () => {
   });
 
   describe("while saving or checking", () => {
+    it("waits for the viewer before reading and blocks Save when the viewer goes away", async () => {
+      viewer.current = "";
+      policy.isEnabled = false;
+      const view = render(tab({}));
+      expect(refetchMock).not.toHaveBeenCalled();
+      expect(button("auto-policy-save").disabled).toBe(true);
+
+      viewer.current = "viewer-a";
+      policy.isEnabled = true;
+      view.rerender(tab({}));
+      await waitFor(() => expect(refetchMock).toHaveBeenCalledTimes(1));
+
+      viewer.current = "";
+      policy.isEnabled = false;
+      view.rerender(tab({}));
+      expect(refetchMock).toHaveBeenCalledTimes(1);
+      expect(button("auto-policy-save").disabled).toBe(true);
+    });
+
     it("shows the spinner and disables the fields while a save is in flight", () => {
       setPolicyState.isPending = true;
       render(tab({}));

@@ -122,10 +122,7 @@ vi.mock(
               type="button"
               onClick={() => {
                 const file = { name: "src/index.ts", contents: "X" };
-                props.editAdapter.editorOptions.onChange?.(file, undefined, {
-                  changes: [],
-                  file,
-                });
+                props.editAdapter.editorOptions.onChange?.({ file: file });
               }}
             >
               Type without blur

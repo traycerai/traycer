@@ -1,3 +1,4 @@
+import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -213,6 +214,7 @@ function renderHost(): void {
           new QueryClient({ defaultOptions: { queries: { retry: false } } })
         }
       >
+        <OnePlanMoveDialog />
         <EnvironmentSheetsHost />
       </QueryClientProvider>
     </RunnerHostProvider>,

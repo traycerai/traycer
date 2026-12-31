@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { installPromptReader } from "./support/painted-prompt.ts";
 import { installFrameReader } from "./support/painted-frames.ts";
 import { pasteHeldPicture } from "./support/held-picture.ts";
 import { chooseQueueSize } from "./support/message-queue.ts";
@@ -84,6 +85,7 @@ for (const scenario of [
       ).toHaveCount(initial - Number(live));
       expect(await sent()).toHaveLength(Number(live));
       await installFrameReader(page);
+      await installPromptReader(page);
       await page.evaluate(
         ({ labels, initialCount }) => {
           let count = initialCount;
@@ -113,9 +115,11 @@ for (const scenario of [
                     node.textContent.includes(label) && node.checkVisibility(),
                 );
                 if (matches.length + waiting.length !== 1) return "lost";
+                const row = waiting[0] ?? matches[0];
+                if (window.__paintedPrompt(row) !== label) return "lost";
                 return waiting.length === 1
                   ? "queue"
-                  : matches[0].getBoundingClientRect().top;
+                  : row.getBoundingClientRect().top;
               }),
             );
           });

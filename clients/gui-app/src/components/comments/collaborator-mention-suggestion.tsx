@@ -232,6 +232,7 @@ function MentionSuggestionListContent({
               )}
               onMouseEnter={() => setSelectedIndex(index)}
               onMouseDown={(event) => {
+                if (event.button !== 0) return;
                 event.preventDefault();
                 command({ id: item.userId, label: name });
               }}

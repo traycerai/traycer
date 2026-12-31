@@ -8,20 +8,16 @@ import {
  * One-shot sticky-modifier latch for the mobile terminal key bar
  * (Termux-style: tap Ctrl, it lights up, the NEXT key gets the modifier).
  *
- * Module singleton rather than component state because the latch must combine
- * with characters typed on the phone's soft keyboard, which surface inside the
- * xterm engine's `onData` path (`terminal-tile-xterm.tsx`) - outside the bar's
- * React tree. A singleton is sufficient: the mobile view shows exactly one
- * terminal, and only the bar ever sets a latch, so desktop input always takes
- * the empty-latch fast path.
+ * The bar and the attached xterm input handler share one latch per tile.
  */
 
 type TerminalKeyBarModifierKey = "ctrl" | "alt" | "shift";
 
-let latched: TerminalKeyBarModifiers = NO_TERMINAL_KEY_BAR_MODIFIERS;
+const latches = new Map<string, TerminalKeyBarModifiers>();
 const listeners = new Set<() => void>();
 
-function setLatched(next: TerminalKeyBarModifiers): void {
+function setLatched(instanceId: string, next: TerminalKeyBarModifiers): void {
+  const latched = getTerminalKeyBarModifiers(instanceId);
   if (
     next.ctrl === latched.ctrl &&
     next.alt === latched.alt &&
@@ -29,13 +25,16 @@ function setLatched(next: TerminalKeyBarModifiers): void {
   ) {
     return;
   }
-  latched = next;
+  if (next.ctrl || next.alt || next.shift) latches.set(instanceId, next);
+  else latches.delete(instanceId);
   for (const listener of listeners) listener();
 }
 
 /** Snapshot for `useSyncExternalStore`; referentially stable between changes. */
-export function getTerminalKeyBarModifiers(): TerminalKeyBarModifiers {
-  return latched;
+export function getTerminalKeyBarModifiers(
+  instanceId: string,
+): TerminalKeyBarModifiers {
+  return latches.get(instanceId) ?? NO_TERMINAL_KEY_BAR_MODIFIERS;
 }
 
 export function subscribeTerminalKeyBarModifiers(
@@ -48,15 +47,19 @@ export function subscribeTerminalKeyBarModifiers(
 }
 
 export function toggleTerminalKeyBarModifier(
+  instanceId: string,
   key: TerminalKeyBarModifierKey,
 ): void {
-  setLatched({ ...latched, [key]: !latched[key] });
+  const latched = getTerminalKeyBarModifiers(instanceId);
+  setLatched(instanceId, { ...latched, [key]: !latched[key] });
 }
 
 /** Returns the active latch and clears it - the "one-shot" in one-shot latch. */
-export function consumeTerminalKeyBarModifiers(): TerminalKeyBarModifiers {
-  const consumed = latched;
-  setLatched(NO_TERMINAL_KEY_BAR_MODIFIERS);
+export function consumeTerminalKeyBarModifiers(
+  instanceId: string,
+): TerminalKeyBarModifiers {
+  const consumed = getTerminalKeyBarModifiers(instanceId);
+  setLatched(instanceId, NO_TERMINAL_KEY_BAR_MODIFIERS);
   return consumed;
 }
 
@@ -78,15 +81,19 @@ export function consumeTerminalKeyBarModifiers(): TerminalKeyBarModifiers {
  * injecting via `term.input`, so by the time that injection re-enters
  * `onData` the latch is already empty.
  */
-export function applyTerminalKeyBarLatchToTypedInput(data: string): string {
+export function applyTerminalKeyBarLatchToTypedInput(
+  data: string,
+  instanceId: string,
+): string {
+  const latched = getTerminalKeyBarModifiers(instanceId);
   if (!latched.ctrl && !latched.alt && !latched.shift) return data;
   if (data.length !== 1) return data;
-  const modifiers = consumeTerminalKeyBarModifiers();
+  const modifiers = consumeTerminalKeyBarModifiers(instanceId);
   const transformed = applyModifiersToTypedCharacter(data, modifiers);
   return transformed ?? data;
 }
 
 export function resetTerminalKeyBarLatchForTests(): void {
-  latched = NO_TERMINAL_KEY_BAR_MODIFIERS;
+  latches.clear();
   listeners.clear();
 }

@@ -541,22 +541,24 @@ describe("image preview interactions", () => {
   );
 
   it("disables zoom controls at the minimum and maximum boundaries", () => {
-    state.stageRect = { width: 320, height: 240 };
+    // Fit at 30% so one proportional step reaches the 25% floor.
+    state.stageRect = { width: 256, height: 208 };
     renderPreview(false);
 
     const zoomOut = screen.getByRole("button", { name: "Zoom out" });
     const zoomIn = screen.getByRole("button", { name: "Zoom in" });
 
+    expect(zoomOut.hasAttribute("disabled")).toBe(false);
     fireEvent.click(zoomOut);
     expect(zoomOut.hasAttribute("disabled")).toBe(true);
 
-    for (let index = 0; index < 50; index += 1) {
+    for (let index = 0; index < 18; index += 1) {
       fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
     }
     expect(zoomIn.hasAttribute("disabled")).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Actual size" }));
-    for (let index = 0; index < 50; index += 1) {
+    for (let index = 0; index < 7; index += 1) {
       fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
     }
     expect(zoomOut.hasAttribute("disabled")).toBe(true);
@@ -880,8 +882,10 @@ describe("linked image diff transforms", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
 
-    expect(oldInstance.zoomInCalls).toContainEqual([0.2, 0]);
-    expect(newInstance.zoomInCalls).toContainEqual([0.2, 0]);
+    for (const side of [oldInstance, newInstance]) {
+      expect(side.currentTransform.scale).toBeCloseTo(2.14, 2);
+      expect(side.zoomInCalls).toEqual([[expect.any(Number), 0]]);
+    }
     expect(oldInstance.setTransformCalls).toHaveLength(0);
     expect(newInstance.setTransformCalls).toHaveLength(0);
   });

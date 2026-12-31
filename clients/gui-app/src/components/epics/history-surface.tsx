@@ -1,14 +1,23 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useMatch, useRouterState } from "@tanstack/react-router";
 import { EpicsListPanel } from "@/components/epics/epics-list-panel";
 import { KEYBOARD_FOCUS_OWNER_PROPS } from "@/hooks/ui/use-keyboard-focus-layout";
 import { parseHistorySearch } from "@/lib/history-search";
 import { historyStamp, isStaleHistory } from "@/lib/history-search-admission";
+import {
+  boundAccountPreferences,
+  subscribeAccountPreferences,
+} from "@/lib/persist/preference-storage";
 
 /** Route-independent History body retained by the top-level surface host. */
 export function HistorySurface() {
+  // A retained list can outlive its account without a route change.
+  const owner = useSyncExternalStore(
+    subscribeAccountPreferences,
+    () => boundAccountPreferences()?.accountId ?? null,
+  );
   const stale = useRouterState({
-    select: ({ location }) => isStaleHistory(location, undefined),
+    select: ({ location }) => isStaleHistory(location, owner),
   });
   const route = useMatch({
     from: "/epics/",
@@ -30,8 +39,7 @@ export function HistorySurface() {
     setLast({ route, state: historyStamp() });
   }
 
-  const history =
-    route ?? (isStaleHistory(last, undefined) ? null : last.route);
+  const history = route ?? (isStaleHistory(last, owner) ? null : last.route);
   const routeSearch = history?.routeSearch ?? parseHistorySearch({});
 
   return (

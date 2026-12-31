@@ -399,9 +399,10 @@ function classifyInstallProgress(
 ): HostBatchUpdateState {
   const fallback: HostBatchUpdateState =
     item.state.kind === "queued-resume" ? { kind: "updating" } : item.state;
-  // Policy writes and already-running installs may refer to another attempt.
+  // The fleet view can still describe a previous attempt.
   if (
     isSandbox ||
+    item.state.kind === "updating" ||
     item.state.kind === "already-updating" ||
     item.state.kind === "queued-checkin"
   ) {

@@ -1,3 +1,8 @@
+import {
+  awaitsPlacement,
+  placementDrain,
+  useAwaitsPlacement,
+} from "@/lib/query/placement-read";
 import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import type { LandingCallSubmission } from "@/stores/voice/voice-session-store";
 import {
@@ -27,7 +32,7 @@ import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
+import { type Query, useQueryClient } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import {
@@ -1174,6 +1179,24 @@ function createIssueCheck(
     return stop === null;
   };
 }
+
+// A press can arrive from the last render before the owner reset. Follow
+// the replacement fetch even when the previous retryer already fulfilled.
+function pendingOwnerRead(
+  query: Query<HostOwnership>,
+): Promise<unknown> | undefined {
+  const retiring = placementDrain(query);
+  if (retiring) return retiring.then(() => pendingOwnerRead(query));
+  if (awaitsPlacement(query))
+    return query.fetch(undefined, { cancelRefetch: false });
+  if (
+    query.state.status === "pending" &&
+    query.state.fetchStatus === "fetching"
+  )
+    return query.promise;
+  return undefined;
+}
+
 /**
  * Composes host mutations + store writes + navigation behind two stable
  * callbacks. Identities change only when the underlying mutation handles,
@@ -1257,6 +1280,7 @@ export function useLandingComposerActions(
       const readOwner = (): LandingOwnerTeam | null => {
         if (query.state.error instanceof SupersededAuthEraError)
           throw query.state.error;
+        if (awaitsPlacement(query)) throw new SupersededAuthEraError();
         const owner = query.state.data?.owner ?? null;
         if (owner?.kind !== "team") return null;
         return {
@@ -1269,12 +1293,9 @@ export function useLandingComposerActions(
         };
       };
       // A submit may hold a null owner from the render before this read settled.
-      if (
-        query.state.status === "pending" &&
-        query.state.fetchStatus === "fetching" &&
-        query.promise !== undefined
-      ) {
-        return query.promise
+      const pending = pendingOwnerRead(query);
+      if (pending) {
+        return pending
           .catch((error: unknown) => {
             if (error instanceof SupersededAuthEraError) throw error;
           })
@@ -1307,17 +1328,15 @@ export function useLandingComposerActions(
       const query = localOwnerQuery(hostId);
       if (query === undefined) return directoryHostOwner(hostId);
       const read = (): IntroHostOwner => {
+        if (awaitsPlacement(query)) return UNKNOWN_HOST_OWNER;
         const owner = query.state.data?.owner;
         return query.state.status === "success" && owner !== undefined
           ? owner
           : UNKNOWN_HOST_OWNER;
       };
-      if (
-        query.state.status === "pending" &&
-        query.state.fetchStatus === "fetching" &&
-        query.promise !== undefined
-      ) {
-        return query.promise.then(read, () => UNKNOWN_HOST_OWNER);
+      const pending = pendingOwnerRead(query);
+      if (pending) {
+        return pending.then(read, () => UNKNOWN_HOST_OWNER);
       }
       return read();
     },
@@ -1549,6 +1568,7 @@ export function useLandingComposerActions(
         }
         return createEpicMutateAsync({
           ...request,
+          restoreBindingSeed: seedBindings,
           ...(pending?.intentOpening ? { openingIntent: true as const } : {}),
           ...(input.deadline === null ? {} : { deadline: input.deadline }),
           ...(input.deadlineOwnsOutcome
@@ -1592,12 +1612,6 @@ export function useLandingComposerActions(
             }
             return response;
           }
-          // Re-assert the seed after success to overwrite a racing first fetch
-          // that returned `[]` before the host's warm-slot create seed landed
-          // (no flicker). `useEpicCreateForClient`'s invalidation then
-          // reconciles to the host's truth, including later removals, so the
-          // chip can't get stuck showing removed folders.
-          seedBindings();
           // UNHELD ONLY. A held entry has to survive its own response: the hold
           // was established at submit and `onSuccess` armed its timer before
           // this arm runs, so an unconditional delete here would leave nothing
@@ -4122,6 +4136,12 @@ export function useLandingComposerActions(
     [queryClient],
   );
 
+  const awaitingOwner = useAwaitsPlacement(
+    localHostId === null ? undefined : localOwnerQuery(localHostId),
+  );
+  const ownerReadPending =
+    (awaitingOwner && !localOwnership.isError) ||
+    (localOwnership.fetchStatus === "fetching" && localOwnership.isPending);
   return useMemo(
     () => ({
       resolveOwnerForCreate,
@@ -4139,8 +4159,7 @@ export function useLandingComposerActions(
         preparing !== null ||
         supplyingAttemptId !== null,
       retryingActionId: preparing?.retryActionId ?? null,
-      ownerReadPending:
-        localOwnership.isPending && localOwnership.fetchStatus === "fetching",
+      ownerReadPending,
     }),
     [
       admitIntroDraft,
@@ -4149,8 +4168,7 @@ export function useLandingComposerActions(
       preparing,
       supplyingAttemptId,
       createEpic.isPending,
-      localOwnership.fetchStatus,
-      localOwnership.isPending,
+      ownerReadPending,
       resolveOwnerForCreate,
       placementAdmitsTask,
       startTaskOnStagedSandbox,

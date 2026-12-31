@@ -18,7 +18,10 @@ import {
   removePaneFromTree,
 } from "@/stores/epics/canvas/tile-tree";
 import type { TilePane } from "@/stores/epics/canvas/tile-tree";
-import type { EpicCanvasState } from "@/stores/epics/canvas/types";
+import {
+  isBrowserSessionTileRef,
+  type EpicCanvasState,
+} from "@/stores/epics/canvas/types";
 import {
   tilePlacementForCategory,
   type BrowserTilePlacement,
@@ -520,6 +523,7 @@ export function resolveTileOpen(input: {
     tabId,
     mode,
     singleTileViewport,
-    landsOnCanvas: intent.landsOnCanvas === true,
+    landsOnCanvas:
+      intent.landsOnCanvas === true || !isBrowserSessionTileRef(intent.node),
   });
 }

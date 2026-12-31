@@ -1750,9 +1750,9 @@ function setViewportWidth(width: number): void {
 describe("<SessionImportWizard /> on a phone", () => {
   afterEach(() => setViewportWidth(DESKTOP_VIEWPORT_WIDTH));
 
-  function renderPhoneTour(): void {
-    setViewportWidth(393);
-    render(
+  function renderTour(width: number): RenderResult {
+    setViewportWidth(width);
+    const view = render(
       <TestWizard
         surface="onboarding"
         onImportStarted={vi.fn()}
@@ -1770,10 +1770,69 @@ describe("<SessionImportWizard /> on a phone", () => {
         }),
       );
     });
+    return view;
   }
 
+  it("keeps a retained desktop query visible after switching to the phone toolbar", () => {
+    const view = renderTour(DESKTOP_VIEWPORT_WIDTH);
+    fireEvent.change(screen.getByTestId("session-import-search"), {
+      target: { value: "One" },
+    });
+
+    setViewportWidth(393);
+    view.rerender(
+      <TestWizard
+        surface="onboarding"
+        onImportStarted={vi.fn()}
+        secondaryAction={null}
+      />,
+    );
+    expect(
+      screen
+        .getByTestId("session-import-search-toggle")
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+
+    expect(
+      screen.getByTestId("session-import-search").getAttribute("value"),
+    ).toBe("One");
+    expect(screen.getByText("One")).toBeTruthy();
+    expect(screen.queryByText("Two")).toBeNull();
+  });
+
+  it("keeps a refocused phone search open while replacing the filter", () => {
+    renderTour(393);
+    fireEvent.click(screen.getByTestId("session-import-search-toggle"));
+    const search = screen.getByTestId("session-import-search");
+    fireEvent.change(search, { target: { value: "One" } });
+    act(() => search.blur());
+    act(() => search.focus());
+    fireEvent.change(search, { target: { value: "" } });
+
+    expect(document.activeElement).toBe(search);
+    fireEvent.change(search, { target: { value: "Two" } });
+    expect(screen.getByText("Two")).toBeTruthy();
+    expect(screen.queryByText("One")).toBeNull();
+  });
+
+  it("keeps a nonempty phone filter visible after Escape until its query is cleared", () => {
+    renderTour(393);
+    const toggle = screen.getByTestId("session-import-search-toggle");
+    fireEvent.click(toggle);
+    const search = screen.getByTestId("session-import-search");
+    fireEvent.change(search, { target: { value: "One" } });
+
+    fireEvent.keyDown(search, { key: "Escape" });
+
+    expect(screen.getByTestId("session-import-search")).toBeTruthy();
+    expect(screen.getByText("One")).toBeTruthy();
+    expect(screen.queryByText("Two")).toBeNull();
+    fireEvent.change(search, { target: { value: "" } });
+    expect(screen.queryByTestId("session-import-search")).toBeNull();
+  });
+
   it("collapses the toolbar into one bar: a filter control, a search that expands, and no loose scope chips", () => {
-    renderPhoneTour();
+    renderTour(393);
 
     // One bar. The four controls the pointer toolbar spreads over five rows are
     // behind the filter sheet, so none of them is on the act.
@@ -1809,7 +1868,7 @@ describe("<SessionImportWizard /> on a phone", () => {
   });
 
   it("marks the filter control once any filter differs from its default", () => {
-    renderPhoneTour();
+    renderTour(393);
 
     expect(screen.queryByTestId("session-import-filters-dot")).toBeNull();
 
