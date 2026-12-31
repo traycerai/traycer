@@ -77,7 +77,8 @@ import {
   type PaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import { MessageBotButton } from "./message-bot-button";
-import { WorkerRoleMenu } from "@/components/chat-role-change/worker-role-menu";
+import { WorkerRoleButtons } from "@/components/chat-role-change/worker-role-buttons";
+import { StopTurnButton } from "@/components/home/composer/composer-send-button";
 import {
   ChatReadOnlyReasonContext,
   type ChatReadOnlyReason,
@@ -2305,52 +2306,25 @@ function AgentChatNotice(props: {
 }): ReactNode {
   const { turn, model } = props;
   const chat = noticeChatOf(model);
-  const status = turn?.activeTurnStatus ?? null;
   const migrationReason = useContext(ChatReadOnlyReasonContext);
-  const chatKind = useTileChatTitleKind();
-  const notice =
-    migrationReason === "task-moving" ? (
-      <TaskMovingNotice epicId={chat.epicId} />
-    ) : (
-      readOnlyChatNotice(migrationReason, chatKind)
-    );
   let reserve: ComposerSurfaceModel | "empty" | null = null;
   if (props.workspace !== null) {
     if (model.access.reserveComposer) reserve = model;
     else if (migrationReason === "updating") reserve = "empty";
   }
-  const olderHostId = olderNoticeHostId(migrationReason);
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
       <ComposerPlaceholder reserve={reserve}>
-        <ReadOnlyComposerNotice
-          notice={notice}
-          actions={
-            <>
-              {turn === null || status === null ? null : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={turn.stopDisabled || turn.onStopTurn === null}
-                  onClick={() => {
-                    turn.onStopTurn?.();
-                  }}
-                  data-testid="chat-stop-button"
-                >
-                  {status === "stopping" ? "Stopping" : "Stop"}
-                </Button>
-              )}
-              <AgentChatReasonActions
-                migrationReason={migrationReason}
-                chatKind={chatKind}
-                chat={chat}
-                olderHostId={olderHostId}
-                onRetryAccess={model.access.onRetryAccess}
-              />
-            </>
-          }
-        />
+        {migrationReason === null ? (
+          <WorkerNotice turn={turn} chat={chat} />
+        ) : (
+          <ReasonNotice
+            migrationReason={migrationReason}
+            turn={turn}
+            chat={chat}
+            onRetryAccess={model.access.onRetryAccess}
+          />
+        )}
         {props.workspace === null ? null : (
           <ComposerReadonlyWorkspaceModeRow workspaceSlot={props.workspace} />
         )}
@@ -2359,28 +2333,100 @@ function AgentChatNotice(props: {
   );
 }
 
+/**
+ * A worker's notice. Under its sentence: what the person can make of the
+ * worker at the left, Message <bot> and Stop at the right. With nothing to
+ * press, the sentence stands alone.
+ */
+function WorkerNotice(props: {
+  readonly turn: ChatLowerTurnState | null;
+  readonly chat: NoticeChat;
+}): ReactNode {
+  const { turn, chat } = props;
+  const status = turn?.activeTurnStatus ?? null;
+  return (
+    <ReadOnlyComposerNotice
+      notice={AGENT_CHAT_NOTICE}
+      actions={
+        <div className="flex basis-full flex-wrap items-center gap-2 not-has-[button]:hidden">
+          <WorkerRoleButtons chatId={chat.chatId} />
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2 empty:hidden">
+            <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
+            {turn === null || status === null ? null : (
+              <StopTurnButton
+                stopping={status === "stopping"}
+                disabled={turn.stopDisabled || turn.onStopTurn === null}
+                touchSlop={false}
+                press={{
+                  onClick: () => {
+                    turn.onStopTurn?.();
+                  },
+                }}
+              />
+            )}
+          </div>
+        </div>
+      }
+    />
+  );
+}
+
+/** The notice of a chat closed for a reason other than being a worker. */
+function ReasonNotice(props: {
+  readonly migrationReason: ChatReadOnlyReason;
+  readonly turn: ChatLowerTurnState | null;
+  readonly chat: NoticeChat;
+  readonly onRetryAccess: (() => void) | undefined;
+}): ReactNode {
+  const { migrationReason, turn, chat, onRetryAccess } = props;
+  const status = turn?.activeTurnStatus ?? null;
+  const chatKind = useTileChatTitleKind();
+  return (
+    <ReadOnlyComposerNotice
+      notice={
+        migrationReason === "task-moving" ? (
+          <TaskMovingNotice epicId={chat.epicId} />
+        ) : (
+          readOnlyChatNotice(migrationReason, chatKind)
+        )
+      }
+      actions={
+        <>
+          {turn === null || status === null ? null : (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={turn.stopDisabled || turn.onStopTurn === null}
+              onClick={() => {
+                turn.onStopTurn?.();
+              }}
+              data-testid="chat-stop-button"
+            >
+              {status === "stopping" ? "Stopping" : "Stop"}
+            </Button>
+          )}
+          <AgentChatReasonActions
+            migrationReason={migrationReason}
+            chatKind={chatKind}
+            chat={chat}
+            olderHostId={olderNoticeHostId(migrationReason)}
+            onRetryAccess={onRetryAccess}
+          />
+        </>
+      }
+    />
+  );
+}
+
 function AgentChatReasonActions(props: {
-  readonly migrationReason: ChatReadOnlyReason | null;
+  readonly migrationReason: ChatReadOnlyReason;
   readonly chatKind: ChatTitleKind;
   readonly chat: NoticeChat;
   readonly olderHostId: string | null;
   readonly onRetryAccess: (() => void) | undefined;
 }): ReactNode {
   const { migrationReason, chatKind, chat, olderHostId, onRetryAccess } = props;
-  if (migrationReason === null) {
-    return (
-      <>
-        <OlderComputerClone chat={chat} hostId={null} />
-        {/* On a phone, or in a bar narrower than 36rem (a split pane), the
-            sentence keeps the bar's width and these take a line of their own
-            under it, at the right. */}
-        <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:basis-full @max-[36rem]/read-only-notice:basis-full">
-          <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
-          <WorkerRoleMenu chatId={chat.chatId} />
-        </div>
-      </>
-    );
-  }
   if (typeof migrationReason !== "string") {
     return (
       <>
@@ -2492,10 +2538,9 @@ function OlderComputerClone(props: {
 
 /** What stands in place of the message box, for `reason`. */
 function readOnlyChatNotice(
-  reason: ChatReadOnlyReason | null,
+  reason: ChatReadOnlyReason,
   chatKind: ChatTitleKind,
 ): ReactNode {
-  if (reason === null) return AGENT_CHAT_NOTICE;
   if (reason === "unchecked" || reason === "unchecked-elsewhere")
     return chatPowersNotice("unchecked", chatKind);
   if (reason === "updating" || reason === "set-aside")
@@ -2687,8 +2732,8 @@ function ViewerComposerSurface(props: {
           actions={
             model.access.readOnlyNotice?.startsWith(CHAT_COMPUTER_RETURN) ===
             true ? null : (
-              // Two buttons go under the sentence in a narrow bar, as a
-              // worker's do. One stays beside it.
+              // Two buttons go under the sentence in a narrow bar. One stays
+              // beside it.
               <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:has-[button+button]:basis-full @max-[36rem]/read-only-notice:has-[button+button]:basis-full">
                 {model.access.noticeOffersMove === true &&
                 model.access.readOnlyNotice !== null ? (
@@ -3426,7 +3471,7 @@ function ReadOnlyComposerNotice(props: {
       // On touch its 24px Stop, Try again and Clone get a finger-sized hit
       // area.
       data-mobile-shell-touch-scope=""
-      // A container, so the worker's Message bot can take a row of its own in
+      // A container, so a viewer's two buttons can take a row of their own in
       // a narrow bar whatever the window's width.
       className="@container/read-only-notice flex flex-wrap items-start gap-2 rounded-md border border-canvas-border/70 bg-canvas px-3 py-2 text-ui-sm text-muted-foreground"
     >
