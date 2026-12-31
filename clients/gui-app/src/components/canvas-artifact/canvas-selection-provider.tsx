@@ -31,7 +31,7 @@ import {
   CanvasCommentsControl,
 } from "./canvas-comments";
 import { useHtmlCommentedSurface } from "./canvas-commented-surface";
-import { commentedElementCapture } from "./commented-element-now";
+import { commentedElementGuard } from "./commented-element-now";
 import { commentedOnPage, useCommentedInPage } from "./commented-in-page";
 import { CanvasCommentedSpotProvider } from "./canvas-commented-spot-provider";
 import { CanvasNoteOutline } from "./canvas-outlines";
@@ -744,7 +744,8 @@ export function CanvasSelectionProvider(
           }}
           sendToChat={{
             scope,
-            captureOf: (draft) => commentedElementCapture(registry, draft),
+            frameFor: (path) => registry.get(path).frame,
+            guardOf: (draft) => commentedElementGuard(registry, draft),
             authorityFor: (path) =>
               canvasSourceAuthority(registry.get(path).source),
           }}

@@ -12,21 +12,23 @@ import type { CanvasAnnotationScope } from "@/components/canvas-artifact/canvas-
 import {
   canvasSelectionAnnotationRecord,
   captureAndAttachCanvasAnnotation,
-  type CanvasAnnotationCapture,
 } from "@/components/canvas-artifact/canvas-annotation-send";
+import type { PhotographGuard } from "@/components/canvas-artifact/canvas-annotation-attach";
+import { canvasSelectionCaptureRect } from "@/components/canvas-artifact/canvas-selection-geometry";
 import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import { useCanvasAnnotationNewChat } from "@/components/canvas-artifact/use-canvas-annotation-new-chat";
 import { useArtifactObjectTextQuery } from "@/hooks/files/use-artifact-object-text-query";
 import { canvasMutationKeys } from "@/lib/query-keys/canvas-mutation-keys";
+import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 
 /** What the draft box needs from the surface to send its element to a chat. */
 export interface AnchoredDraftSendToChatSurface {
   readonly scope: CanvasAnnotationScope;
-  /** How the draft's element is photographed, where it is by then. */
-  readonly captureOf: (
-    draft: AnchoredCommentDraft,
-  ) => Omit<CanvasAnnotationCapture, "awaitPickerClosed">;
+  /** The mounted frame the selection's board is showing in, if any. */
+  readonly frameFor: (boardPath: string) => HTMLIFrameElement | null;
+  /** Holds back a photograph that would not be of the draft's element. */
+  readonly guardOf: (draft: AnchoredCommentDraft) => PhotographGuard;
   /** What the board is read under now (`canvasSourceAuthority`). */
   readonly authorityFor: (boardPath: string) => number | null;
 }
@@ -65,7 +67,7 @@ export function AnchoredDraftSendToChatSlot(
 }
 
 function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
-  const { scope } = props.surface;
+  const { scope, frameFor } = props.surface;
   // An artifact is on every computer serving the task, so any bot can read it.
   const recipients = useSendToRecipients({
     epicId: scope.epicId,
@@ -101,11 +103,19 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
         },
         commentDraftText(props.readDraft()),
       );
-      const photograph = props.surface.captureOf(props.draft);
+      const guard = props.surface.guardOf(props.draft);
       wasLeft.current = false;
       const capture = {
-        ...photograph,
-        isStillOnShow: () => !wasLeft.current && photograph.isStillOnShow(),
+        captureRect: (): CanvasBox | null => {
+          const frame = frameFor(props.selection.boardPath);
+          return frame === null
+            ? null
+            : canvasSelectionCaptureRect(frame, props.selection.element.box);
+        },
+        guard: {
+          ...guard,
+          stillAllows: () => !wasLeft.current && guard.stillAllows(),
+        },
         awaitPickerClosed: menuClosed.awaitClosed,
       };
       if (chatId === null) {

@@ -15,6 +15,7 @@ import {
   canvasAnnotationElement,
   canvasWindowCaptureBridge,
   captureCanvasRegionWithoutChrome,
+  type PhotographGuard,
 } from "./canvas-annotation-attach";
 import type { CanvasSelection } from "./canvas-selection-store";
 
@@ -67,15 +68,9 @@ export function canvasSelectionAnnotationRecord(
 
 /** How a send photographs its element: where, and when the picker is gone. */
 export interface CanvasAnnotationCapture {
-  /**
-   * Measured right before the capture, since the board can move while the picker
-   * closes. `null` for a send that is known to have nothing to photograph.
-   */
-  readonly captureRect:
-    | (() => CanvasBox | null | Promise<CanvasBox | null>)
-    | null;
-  /** Asked with the photograph taken, which something newer can have got into. */
-  readonly isStillOnShow: () => boolean;
+  /** Measured right before the capture, since the board can move while the picker closes. */
+  readonly captureRect: () => CanvasBox | null;
+  readonly guard: PhotographGuard | null;
   /** Resolves once the caller's picker has left the screen. */
   readonly awaitPickerClosed: () => Promise<void>;
 }
@@ -90,13 +85,16 @@ export async function captureCanvasAnnotationCrop(
   capture: CanvasAnnotationCapture,
 ): Promise<ImageBytes | null> {
   const bridge = canvasWindowCaptureBridge();
-  const { captureRect } = capture;
-  if (bridge === null || captureRect === null) return null;
+  // Whether there is anything on screen to photograph is decided now; the
+  // rectangle itself is measured again right before the capture.
+  if (bridge === null || capture.captureRect() === null) return null;
   await capture.awaitPickerClosed();
-  const crop = await captureCanvasRegionWithoutChrome(bridge, captureRect);
-  return crop === null || !capture.isStillOnShow()
-    ? null
-    : new Uint8Array(crop);
+  const crop = await captureCanvasRegionWithoutChrome(
+    bridge,
+    capture.captureRect,
+    capture.guard,
+  );
+  return crop === null ? null : new Uint8Array(crop);
 }
 
 /**

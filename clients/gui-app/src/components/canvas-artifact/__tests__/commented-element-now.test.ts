@@ -1,6 +1,6 @@
 // The one read of a commented element's place that its picture is taken by:
 // what a page says is used only while the window still shows the page asked,
-// and a picture is taken only of an element that is where it was picked.
+// and a photograph is allowed only of an element that is where it was picked.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "@/components/comments/__tests__/comment-submit-test-support";
 import { pendingDraft } from "@/lib/comments/__tests__/pending-comment-test-support";
@@ -8,7 +8,7 @@ import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
 import {
-  commentedElementCapture,
+  commentedElementGuard,
   commentedElementNow,
   type CommentedElementNow,
 } from "../commented-element-now";
@@ -29,9 +29,6 @@ afterEach(() => {
   disposeBridges();
 });
 
-/** The frame's own size, and where on screen it is. */
-const PAGE = { width: 640, height: 420 };
-const ON_SCREEN = new DOMRect(100, 50, PAGE.width, PAGE.height);
 /** The element's box as `textSelection` picked it. */
 const PICKED = textSelection(null, {}).element.box;
 /** The revision `textSelection` picks on. */
@@ -77,15 +74,10 @@ function mountedBoard(): Board {
   const registry = registryServing(bridge, PICKED_ON);
   const frame = document.createElement("iframe");
   let isVisible = true;
-  // What jsdom does not lay out, or does not have.
-  Object.defineProperties(frame, {
-    clientWidth: { value: PAGE.width },
-    clientHeight: { value: PAGE.height },
-    getBoundingClientRect: { value: () => ON_SCREEN },
-    checkVisibility: {
-      value: (options: CheckVisibilityOptions | undefined) =>
-        isVisible || options?.checkVisibilityCSS !== true,
-    },
+  // What jsdom does not have.
+  Object.defineProperty(frame, "checkVisibility", {
+    value: (options: CheckVisibilityOptions | undefined) =>
+      isVisible || options?.checkVisibilityCSS !== true,
   });
   // Where the pages of one board are, a page it replaced included.
   document.createElement("div").append(frame);
@@ -155,12 +147,12 @@ async function readOf(board: Board): Promise<CommentedElementNow> {
 }
 
 describe("where a commented element is, asked of its page", () => {
-  it("is the frame and the box, in its place, when nothing changes", async () => {
+  it("is in its place, and the page on show, when nothing changes", async () => {
     const board = mountedBoard();
 
     const { isOnShow, ...read } = await readOf(board);
 
-    expect(read).toEqual({ frame: board.frame, box: PICKED, isInPlace: true });
+    expect(read).toEqual({ isInPlace: true });
     expect(isOnShow()).toBe(true);
     expect(board.asked()).toBe(1);
   });
@@ -266,24 +258,44 @@ describe("whether a commented element is where it was picked", () => {
 
     board.answer(box);
 
-    await expect(read).resolves.toMatchObject({ box, isInPlace });
+    await expect(read).resolves.toMatchObject({ isInPlace });
   });
+});
 
-  it.each<readonly [string, CanvasBox, CanvasBox | null]>([
-    [
-      "takes the element in its place, with 20px around",
-      now({}),
-      { x: 120, y: 130, width: 240, height: 64 },
-    ],
-    ["takes no picture of one that moved", now({ y: PICKED.y + 1 }), null],
-  ])("the capture %s", async (_, box, rect) => {
+describe("the guard of a commented element's photograph", () => {
+  it.each<readonly [string, CanvasBox, boolean]>([
+    ["allows one of the element in its place", now({}), true],
+    ["allows none of one that moved", now({ y: PICKED.y + 1 }), false],
+  ])("%s", async (_, box, isAllowed) => {
     const board = mountedBoard();
-    const capture = commentedElementCapture(board.registry, draftOn("t"));
-    if (capture.captureRect === null) throw new Error("it takes no picture");
-    const read = capture.captureRect();
+    const allowed = commentedElementGuard(
+      board.registry,
+      draftOn("t"),
+    ).allows();
 
     board.answer(box);
 
-    await expect(Promise.resolve(read)).resolves.toEqual(rect);
+    await expect(allowed).resolves.toBe(isAllowed);
+  });
+
+  it("does not still allow one that it was never asked about", () => {
+    const board = mountedBoard();
+
+    const guard = commentedElementGuard(board.registry, draftOn("t"));
+
+    expect(guard.stillAllows()).toBe(false);
+  });
+
+  it("still allows only while the window shows the page it asked", async () => {
+    const board = mountedBoard();
+    const guard = commentedElementGuard(board.registry, draftOn("t"));
+    const allowed = guard.allows();
+    board.answer(PICKED);
+    await allowed;
+    expect(guard.stillAllows()).toBe(true);
+
+    board.conceal();
+
+    expect(guard.stillAllows()).toBe(false);
   });
 });

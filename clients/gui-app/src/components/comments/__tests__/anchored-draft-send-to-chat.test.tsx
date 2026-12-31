@@ -54,6 +54,7 @@ import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import type { AnchoredDraftSendToChatSurface } from "@/components/comments/anchored-draft-send-to-chat";
 import { CanvasSelectionAction } from "@/components/canvas-artifact/canvas-annotation-action";
+import type { PhotographGuard } from "@/components/canvas-artifact/canvas-annotation-attach";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import {
@@ -154,11 +155,31 @@ const SCOPE = {
   hostId: "host-1",
   viewTabId: "tab-1",
 };
+const NOTHING_IN_THE_WAY: PhotographGuard = {
+  allows: () => Promise.resolve(true),
+  stillAllows: () => true,
+};
+/** A surface whose board is not on screen, so nothing is photographed. */
 const SURFACE = {
   scope: SCOPE,
-  captureOf: () => ({ captureRect: null, isStillOnShow: () => true }),
+  frameFor: () => null,
+  guardOf: () => NOTHING_IN_THE_WAY,
   authorityFor: () => null,
 };
+
+/** A board's frame that shows all of its page, that far across the window. */
+function shownFrame(left: number): HTMLIFrameElement {
+  const frame = document.createElement("iframe");
+  // What jsdom does not lay out.
+  Object.defineProperties(frame, {
+    clientWidth: { value: 640 },
+    clientHeight: { value: 420 },
+    getBoundingClientRect: { value: () => new DOMRect(left, 50, 640, 420) },
+  });
+  document.body.append(frame);
+  onTestFinished(() => frame.remove());
+  return frame;
+}
 const onClosed = vi.fn<() => void>();
 const hostClientDisposers: Array<() => void> = [];
 
@@ -775,20 +796,23 @@ describe("the comment draft box's Send to", () => {
       return style;
     });
     const asked: { listUp: boolean; outlineHidden: boolean }[] = [];
-    outside.captureBridge = { captureRegion: vi.fn() };
+    const captureRegion = vi.fn();
+    outside.captureBridge = { captureRegion };
+    const frame = shownFrame(100);
     storeDraft({});
     renderPopover(
       {
         ...SURFACE,
-        captureOf: () => ({
-          captureRect: () => {
+        frameFor: () => frame,
+        guardOf: () => ({
+          ...NOTHING_IN_THE_WAY,
+          allows: () => {
             asked.push({
               listUp: screen.queryByRole("menu") !== null,
               outlineHidden: useCanvasSelectionStore.getState().capturing,
             });
-            return Promise.resolve(null);
+            return Promise.resolve(false);
           },
-          isStillOnShow: () => true,
         }),
       },
       null,
@@ -824,6 +848,47 @@ describe("the comment draft box's Send to", () => {
     await frames();
 
     expect(asked).toEqual([{ listUp: false, outlineHidden: true }]);
+    expect(captureRegion).not.toHaveBeenCalled();
+  });
+
+  // The rectangle is read at the press, right before the photograph, and again
+  // once the page has answered.
+  it.each<readonly [string, ReadonlyArray<"here" | "across" | null>, number]>([
+    ["does not show right before the photograph", ["here", null], 0],
+    ["moves while its page answers", ["here", "here", "across"], 1],
+    ["leaves its pane while its page answers", ["here", "here", null], 1],
+  ])("takes no photograph when its board %s", async (_, looks, pageAsks) => {
+    const captureRegion = vi.fn();
+    outside.captureBridge = { captureRegion };
+    const boards = { here: shownFrame(100), across: shownFrame(140) };
+    const frameFor = vi.fn<() => HTMLIFrameElement | null>();
+    for (const look of looks)
+      frameFor.mockReturnValueOnce(look === null ? null : boards[look]);
+    const allows = vi.fn(() => Promise.resolve(true));
+    storeDraft({});
+    renderPopover(
+      {
+        ...SURFACE,
+        frameFor,
+        guardOf: () => ({ ...NOTHING_IN_THE_WAY, allows }),
+      },
+      null,
+    );
+
+    fireEvent.click(sendButton());
+
+    await waitFor(() => expect(attach).toHaveBeenCalledOnce());
+    expect({
+      picture: attach.mock.calls[0][0].crop,
+      looks: frameFor.mock.calls.length,
+      pageAsks: allows.mock.calls.length,
+      photographs: captureRegion.mock.calls.length,
+    }).toEqual({
+      picture: null,
+      looks: looks.length,
+      pageAsks,
+      photographs: 0,
+    });
   });
 
   /** The box in a tab of a pane, each in front or not. */
@@ -841,18 +906,10 @@ describe("the comment draft box's Send to", () => {
     const photograph = createDeferred<ArrayBuffer>();
     const captureRegion = vi.fn(() => photograph.promise);
     outside.captureBridge = { captureRegion };
+    const frame = shownFrame(100);
     storeDraft({});
     warmSendToTask(EPIC_ID, [CHAT_ONE]);
-    const tree = popoverTree(
-      {
-        ...SURFACE,
-        captureOf: () => ({
-          captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
-          isStillOnShow: () => true,
-        }),
-      },
-      null,
-    );
+    const tree = popoverTree({ ...SURFACE, frameFor: () => frame }, null);
     const view = render(inItsTab(tree, true, true));
     return {
       captureRegion,

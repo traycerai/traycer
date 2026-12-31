@@ -1,9 +1,7 @@
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
-import type { CanvasAnnotationCapture } from "./canvas-annotation-send";
+import type { PhotographGuard } from "./canvas-annotation-attach";
 import { frameLocator } from "./canvas-element-locator";
 import type { CanvasFrameRegistry } from "./canvas-frame-registry";
-import { canvasSelectionCaptureRect } from "./canvas-selection-geometry";
 import { sameCanvasBox } from "./canvas-selection-refresh";
 import { commentedOnPage } from "./commented-in-page";
 
@@ -11,8 +9,6 @@ import { commentedOnPage } from "./commented-in-page";
 const ANSWER_TIMEOUT_MS = 500;
 
 export interface CommentedElementNow {
-  readonly frame: HTMLIFrameElement;
-  readonly box: CanvasBox;
   /** Whether it is where it was picked, in its own page's pixels. */
   readonly isInPlace: boolean;
   /** Whether the page that said so is still the one that the window shows. */
@@ -63,26 +59,24 @@ export async function commentedElementNow(
     }),
   ]);
   if (box === null || !isOnShow()) return null;
-  return { frame, box, isInPlace: sameCanvasBox(box, element.box), isOnShow };
+  return { isInPlace: sameCanvasBox(box, element.box), isOnShow };
 }
 
 /**
- * How the element that a comment is on is photographed. Only where it was
+ * Allows a photograph of the element that a comment is on only where it was
  * picked: elsewhere its box does not tell whether anything of it is painted in
  * what the window shows.
  */
-export function commentedElementCapture(
+export function commentedElementGuard(
   registry: CanvasFrameRegistry,
   draft: AnchoredCommentDraft,
-): Omit<CanvasAnnotationCapture, "awaitPickerClosed"> {
+): PhotographGuard {
   let now: CommentedElementNow | null = null;
   return {
-    captureRect: async () => {
+    allows: async () => {
       now = await commentedElementNow(registry, draft);
-      return now?.isInPlace === true
-        ? canvasSelectionCaptureRect(now.frame, now.box)
-        : null;
+      return now?.isInPlace === true;
     },
-    isStillOnShow: () => now?.isOnShow() === true,
+    stillAllows: () => now?.isOnShow() === true,
   };
 }

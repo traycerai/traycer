@@ -17,6 +17,7 @@ import {
   type DraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { sameCanvasBox } from "./canvas-selection-refresh";
 import {
   useCanvasSelectionStore,
   type CanvasSelection,
@@ -88,6 +89,14 @@ export interface WindowCaptureBridge {
   captureRegion(rect: WindowCaptureRect): Promise<ArrayBuffer | null>;
 }
 
+/** What can take a picture away, and never adds one. */
+export interface PhotographGuard {
+  /** Asked right before the photograph. */
+  readonly allows: () => Promise<boolean>;
+  /** Asked with the photograph taken, which something newer can have got into. */
+  readonly stillAllows: () => boolean;
+}
+
 /**
  * Two frames: one for React to commit the hidden chrome, one for the
  * compositor to present it. A hidden window paints no frames at all, so the
@@ -127,19 +136,28 @@ export function nextPresentedFrame(): Promise<void> {
  */
 export async function captureCanvasRegionWithoutChrome(
   bridge: WindowCaptureBridge,
-  captureRect: () => CanvasBox | null | Promise<CanvasBox | null>,
+  captureRect: () => CanvasBox | null,
+  guard: PhotographGuard | null,
 ): Promise<ArrayBuffer | null> {
   useCanvasSelectionStore.getState().setCapturing(true);
   try {
     await nextPresentedFrame();
-    const rect = await captureRect();
+    const rect = captureRect();
     if (rect === null) return null;
+    if (guard !== null) {
+      const isAllowed = await guard.allows();
+      // The board can move meanwhile, and this is of what was here or of nothing.
+      const rectNow = captureRect();
+      if (!isAllowed || rectNow === null || !sameCanvasBox(rect, rectNow))
+        return null;
+    }
     // The rectangle ends at the pane, and what is past it can be another
     // person's: not even a part of a pixel of that may be in the picture.
     const crop = await bridge.captureRegion({ ...rect, edges: "inside" });
     if (crop === null)
       throw new Error("The selected region could not be captured. Try again.");
-    return crop.byteLength === 0 ? null : crop;
+    if (crop.byteLength === 0 || guard?.stillAllows() === false) return null;
+    return crop;
   } finally {
     useCanvasSelectionStore.getState().setCapturing(false);
   }

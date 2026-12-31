@@ -573,7 +573,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-a-capture", "Stale capture A", null),
       captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
-      isStillOnShow: () => true,
+      guard: null,
       awaitPickerClosed: () => pickerGate.promise,
     });
 
@@ -629,7 +629,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-signed-out", "No owner", null),
       captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
-      isStillOnShow: () => true,
+      guard: null,
       awaitPickerClosed: () => Promise.resolve(),
     });
     expect(signedOutCapture).toBeNull();
@@ -648,7 +648,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-a-ok", "Same-account A", null),
       captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
-      isStillOnShow: () => true,
+      guard: null,
       awaitPickerClosed: () => Promise.resolve(),
     });
     expect(attachedA).not.toBeNull();

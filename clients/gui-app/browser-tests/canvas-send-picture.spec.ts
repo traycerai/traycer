@@ -26,9 +26,10 @@ import {
 // Browser regression: Send to, from the comment box on a canvas or an HTML
 // page, photographs the commented element only where it was picked, as its page
 // says when the photograph is due. Elsewhere, or gone, the card still goes,
-// without a picture: a box does not tell what of it is painted. Layout decides
-// all of it: where a board is after a pan or its page after a scroll, and the
-// pixels photographed.
+// without a picture: a box does not tell what of it is painted. Nor does one go
+// that was out of its pane at the press, or whose rectangle changed while the
+// page answered. Layout decides all of it: where a board is after a pan or its
+// page after a scroll, and the pixels photographed.
 
 test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 
@@ -50,8 +51,11 @@ const COMMENT = "This looks like a profile.";
 const ELEMENT = "section, rect";
 /** Who asks a board's page where the commented element is, while a box is open. */
 const ASKERS = 1;
-/** And how many ask an HTML page where its elements are meanwhile. */
-const PAGE_ASKERS = 2;
+/**
+ * How many answers of where an element is a framed page owes the app while a box
+ * is open and none reaches it.
+ */
+const ANSWERS_OWED = 2;
 /** The colours of the scrolling page's element, and of the block below it. */
 const ELEMENT_COLOUR = [0, 170, 119] as const;
 const NEIGHBOUR_COLOUR = [136, 85, 34] as const;
@@ -320,6 +324,46 @@ async function panBy(page: Page, right: number, down: number): Promise<void> {
     })
     .toBeLessThan(1);
 }
+
+/**
+ * Pans the canvas by wheel events of the app's own page, all at once, at a
+ * moment the test runner is too slow to meet: now, or as the Send to list leaves
+ * the screen, before anything that waits for that goes on. For the second, call
+ * with the list open.
+ */
+const panAtOnce = (
+  page: Page,
+  by: { readonly right: number; readonly down: number },
+  when: "now" | "as the list leaves",
+): Promise<void> =>
+  page.evaluate(
+    ({ right, down, step, asListLeaves }) => {
+      const events = Math.ceil(
+        Math.max(Math.abs(right), Math.abs(down)) / step,
+      );
+      const pan = (): void => {
+        for (let event = 0; event < events; event += 1)
+          document.querySelector(".react-flow__pane")?.dispatchEvent(
+            new WheelEvent("wheel", {
+              deltaX: -right / events,
+              deltaY: -down / events,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+      };
+      if (!asListLeaves) {
+        pan();
+        return;
+      }
+      new MutationObserver((_, observer) => {
+        if (document.querySelector('[role="menu"]') !== null) return;
+        observer.disconnect();
+        pan();
+      }).observe(document.body, { childList: true, subtree: true });
+    },
+    { ...by, step: PAN_STEP, asListLeaves: when === "as the list leaves" },
+  );
 
 interface HeldWindow extends Window {
   /** The app's questions of a place, while a test holds them back. */
@@ -767,13 +811,13 @@ const switchTab = (page: Page): Promise<void> =>
   });
 
 interface AnswerWindow extends Window {
-  /** What framed pages have answered, while a test holds it from the app. */
+  /** Where framed pages have said elements are, while a test holds it. */
   __answers?: MessageEvent<unknown>[] | null;
 }
 
 /**
- * Lets a test hold back what framed pages answer. Before `open`: it has to hear
- * before the app does.
+ * Lets a test hold back what framed pages answer of where an element is. Before
+ * `open`: it has to hear before the app does.
  */
 async function canHoldAnswers(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -781,8 +825,8 @@ async function canHoldAnswers(page: Page): Promise<void> {
     const app: AnswerWindow = window;
     window.addEventListener(
       "message",
-      (event: MessageEvent<{ readonly result?: unknown } | null>) => {
-        if (!app.__answers || event.data?.result === undefined) return;
+      (event: MessageEvent<{ readonly result?: { box?: unknown } } | null>) => {
+        if (!app.__answers || event.data?.result?.box === undefined) return;
         app.__answers.push(event);
         event.stopImmediatePropagation();
       },
@@ -1062,14 +1106,14 @@ test("an HTML tab that goes behind before the app hears where the element is giv
   await commentOnPageElement(page);
   await holdAnswers(page);
   // Each of those who ask is owed an answer, so the next one is the send's.
-  await expect.poll(() => answersHeld(page)).toBe(PAGE_ASKERS);
+  await expect.poll(() => answersHeld(page)).toBe(ANSWERS_OWED);
 
   await send(page);
 
   // Soon enough that the send has not given up on its answer.
   await expect
     .poll(() => answersHeld(page), { intervals: [10] })
-    .toBeGreaterThan(PAGE_ASKERS);
+    .toBeGreaterThan(ANSWERS_OWED);
   await switchTab(page);
   await hearAnswers(page);
   await expectSentWithoutPicture(page, "index.html");
@@ -1091,15 +1135,20 @@ test("an HTML tab that goes behind while the photograph is out leaves the card w
   });
 });
 
-test("a hollow shape of which the pane shows only the inside is sent without a picture", async ({
-  page,
-}) => {
+/** Writes about the hollow shape, pressing on its outline. */
+async function commentOnHollowShape(page: Page): Promise<void> {
   await openShowing(page, "?hollow", "first");
   // Nothing inside its outline answers a press.
   await writeAbout(page, canvasComments(page), async () => {
     const { element, scale } = await elementNow(page, "first");
     await page.mouse.click(element.x, element.y + 100 * scale);
   });
+}
+
+test("a hollow shape of which the pane shows only the inside is sent without a picture", async ({
+  page,
+}) => {
+  await commentOnHollowShape(page);
   const picked = await boxOf(commentBox(page));
   // The board's page now shows nothing but the inside of the shape.
   await boardPage(page).evaluate(() => scrollTo(200, 500));
@@ -1141,5 +1190,88 @@ test("an element made transparent in its place is photographed as it was picked"
       width: element.width + 40 * scale,
       height: element.height + 40 * scale,
     }),
+  );
+});
+
+/**
+ * Pans the canvas until the element is wholly past the pane's right edge, and
+ * waits for the box to have followed. Answers with how far that was.
+ */
+async function panOutOfPane(page: Page): Promise<number> {
+  const pane = await boxOf(page.locator("[data-fixture-pane]"));
+  const { element } = await elementNow(page, "first");
+  const away = pane.x + pane.width - element.x + 10;
+  await panBy(page, away, 0);
+  await expect
+    .poll(async () => (await lineSays(commentBox(page))).notice)
+    .toBe("Out of view");
+  return away;
+}
+
+test("an element out of its pane at the press is sent without a picture, though it is back by the time the list has left", async ({
+  page,
+}) => {
+  await commentOnScrollingBoard(page);
+  const before = (await elementNow(page, "first")).element;
+  const away = await panOutOfPane(page);
+  await openSendToList(page);
+  await panAtOnce(page, { right: -away, down: 0 }, "as the list leaves");
+
+  await pickHelper(page);
+
+  await expectSentWithoutPicture(page, "boards/first.html");
+  expect((await elementNow(page, "first")).element.x).toBeCloseTo(before.x, 0);
+});
+
+test("a hollow shape out of its pane at the press, its inside panned back as the list leaves, is sent without a picture", async ({
+  page,
+}) => {
+  await commentOnHollowShape(page);
+  const pane = await boxOf(page.locator("[data-fixture-pane]"));
+  const { element, scale } = await elementNow(page, "first");
+  const away = await panOutOfPane(page);
+  await openSendToList(page);
+  // The pane's corner comes to 40px of the page inside the shape's corner,
+  // where the board shows none of its outline.
+  const inside = 40 * scale;
+  await panAtOnce(
+    page,
+    {
+      right: pane.x - inside - (element.x + away),
+      down: pane.y - inside - element.y,
+    },
+    "as the list leaves",
+  );
+
+  await pickHelper(page);
+
+  await expectSentWithoutPicture(page, "boards/first.html");
+  const after = (await elementNow(page, "first")).element;
+  expect(after.x).toBeCloseTo(pane.x - inside, 0);
+  expect(after.y).toBeCloseTo(pane.y - inside, 0);
+});
+
+test("an element in its place on a canvas that pans before the app hears from its page is sent without a picture", async ({
+  page,
+}) => {
+  await canHoldAnswers(page);
+  await commentOnScrollingBoard(page);
+  const before = (await elementNow(page, "first")).element;
+  await holdAnswers(page);
+  await expect.poll(() => answersHeld(page)).toBe(ANSWERS_OWED);
+
+  await send(page);
+
+  // Soon enough that the send has not given up on its answer.
+  await expect
+    .poll(() => answersHeld(page), { intervals: [10] })
+    .toBeGreaterThan(ANSWERS_OWED);
+  await panAtOnce(page, { right: 80, down: 40 }, "now");
+  await waitForRepaint(page);
+  await hearAnswers(page);
+  await expectSentWithoutPicture(page, "boards/first.html");
+  expect((await elementNow(page, "first")).element.x).toBeCloseTo(
+    before.x + 80,
+    0,
   );
 });
