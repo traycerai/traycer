@@ -270,6 +270,8 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+// Only same-origin clients can message this worker, and every page on this
+// origin belongs to the same artifact, even across mounts.
 self.addEventListener("message", (event) => {
   const message = readArtifactPagesMessage(event.data);
   if (message?.kind !== "port" || event.ports.length !== 1) return;
