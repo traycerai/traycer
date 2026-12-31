@@ -337,14 +337,15 @@ function SandboxPersonalCostSummary(props: {
   return costs.isError ? "Couldn't be read" : COST_NOT_KNOWN;
 }
 
+/** Only its summary says who pays for a sandbox of a person's own. */
 function headerOwnership(
-  teamOwned: boolean,
-  ownerKind: HostScopeSandbox["ownerKind"],
+  { summary, teamOwned, ownerKind }: HostScopeSandbox,
   listed: SandboxPageConfiguration | null,
 ): SandboxHeaderOwnership {
   if (teamOwned || ownerKind === "team" || listed?.kind === "team") {
     return "team";
   }
+  if (summary === null) return "unknown";
   if (ownerKind === "user" || listed?.kind === "personal") return "personal";
   return "unknown";
 }
@@ -357,7 +358,7 @@ function SandboxCreditsNotice(props: {
   readonly sandbox: HostScopeSandbox;
   readonly teamName: string | null;
 }): ReactNode {
-  const { summary, state, frozen, teamOwned, ownerKind } = props.sandbox;
+  const { summary, state, frozen } = props.sandbox;
   const configurations = useSandboxConfigurations();
   const payerLost = useSandboxPayerLost();
   if (summary !== null) {
@@ -372,7 +373,7 @@ function SandboxCreditsNotice(props: {
     summary === null ? null : sandboxCreditsOf(summary, configurations);
   const credits = sandboxHeaderCreditsLine(
     summary,
-    headerOwnership(teamOwned, ownerKind, listed),
+    headerOwnership(props.sandbox, listed),
     props.teamName ?? (listed?.kind === "team" ? listed.teamName : null),
     configurations.complete,
   );
