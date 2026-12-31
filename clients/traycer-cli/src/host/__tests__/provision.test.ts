@@ -14,6 +14,12 @@ import {
   withWindowsEnsureUntilMutate,
 } from "../windows-host-stop-handoff";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // Finding 1 (ticket-2 review round 1): a lock-free fast read can predict
 // "no install needed" (register/start only) and skip staging; if the
 // locked re-read then discovers install IS needed (a genuinely concurrent

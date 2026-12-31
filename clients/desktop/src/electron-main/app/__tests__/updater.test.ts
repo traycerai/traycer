@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../../scripts/test-home";
 import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -2268,7 +2269,7 @@ describe("Linux deb/rpm silent-install gating", () => {
         "XDG_CONFIG_HOME",
         type === "deb" ? "/tmp/custom config" : undefined,
       );
-      vi.stubEnv("HOME", "/tmp/custom home");
+      stubHome("/tmp/custom home", vi);
       const { updater, autoUpdater, app, execFileSync, spawn, file } =
         await readyPackage(type, true);
       updater.installDownloadedUpdate();

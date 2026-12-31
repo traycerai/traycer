@@ -8,6 +8,12 @@ import {
 } from "../sentry-repeat-gate";
 import { config } from "../../config";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // The runner used to report EVERY thrown command error to Sentry, before
 // `toCliError` had classified it. Three expected outcomes - an expired token,
 // a missing `TRAYCER_EPIC_ID` and the host-busy restart refusal - produced

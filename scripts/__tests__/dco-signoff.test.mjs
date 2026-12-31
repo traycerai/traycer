@@ -92,7 +92,7 @@ beforeEach(() => {
   mkdirSync(home);
   gitEnv = {
     PATH: process.env.PATH,
-    HOME: home,
+    HOME: home, // home-use HOME child sign-off Git configuration
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_SYSTEM: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",

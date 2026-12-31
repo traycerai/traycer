@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // CLI audit CLI-012: `host start`'s foreground console must give an
 // interactive user terminal feedback BEFORE the command does anything that
 // can block (probe authority, incumbent check, target resolution, spawn) -

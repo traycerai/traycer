@@ -1,9 +1,13 @@
+import { usePrivateHome } from "../vitest-private-home";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createVitest, type Vitest } from "vitest/node";
 import { ownedTransformTemp, vitestRunTemp } from "../vitest-run-temp";
+
+// A nested Vitest instance stores its API token in the user data directory.
+usePrivateHome();
 
 const platformOverride = vi.hoisted<{ value: NodeJS.Platform | undefined }>(
   () => ({ value: undefined }),

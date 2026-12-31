@@ -10,6 +10,12 @@ import {
   readUpdateAttemptRecord,
 } from "@traycer-clients/shared/host-update";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // This file drives `verifyHostUpdateAttempt`/`reportFor` (host/update-verify.ts)
 // indirectly through the REAL `runLocalAttemptExecutorSegment` machinery -
 // same shape as `update-executor.test.ts`, which this file borrows its

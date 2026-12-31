@@ -30,6 +30,12 @@ import {
 } from "../../spawn-edge";
 import { serviceLabelFor } from "../../label";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // R5 §47: a read AFTER the install edge must never ask `whoami` again - the
 // SID this account runs as cannot change mid-install, and re-asking it (or
 // the account-name resolver it feeds) runs the read past the create budget on
