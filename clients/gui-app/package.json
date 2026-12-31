@@ -132,6 +132,7 @@
     "zustand": "catalog:"
   },
   "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "2.2.0",
     "@playwright/test": "catalog:",
     "@rolldown/plugin-babel": "catalog:",
     "@tailwindcss/vite": "catalog:",
