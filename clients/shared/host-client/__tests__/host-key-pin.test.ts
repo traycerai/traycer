@@ -431,6 +431,44 @@ describe("host post-quantum identity key pin", () => {
     expect(mismatches).toEqual([]);
   });
 
+  it("withholds a registration when the installed pin store has no ordered writer", async () => {
+    const { store, pins } = memoryStore({}, {});
+    const mismatches = install(store);
+    const info = vi.fn();
+    const row = {
+      ...item("missing-adapter", staticKeyHex("missing-adapter"), null),
+      owner: { kind: "user", id: "user-a" },
+      registrationRevision: "0",
+    };
+    vi.stubGlobal("fetch", async () => Response.json({ hosts: [row] }));
+    const result = await fetchRegisteredHostsViaHttp(
+      "https://authn.example.test",
+      "bearer",
+      {
+        authority: {
+          signal: new AbortController().signal,
+          userId: "user-a",
+          canAccess: () => true,
+        },
+        current: () => true,
+        info,
+      },
+    );
+    if (!("lookup" in result)) throw new Error("expected a withheld row");
+    expect(result.lookup("missing-adapter")).toMatchObject({
+      kind: "withheld",
+      reason: "unavailable",
+    });
+    expect(
+      memoryRegistrations.get(
+        hostRegistryUrl("https://authn.example.test"),
+        "missing-adapter",
+      ),
+    ).toBeNull();
+    expect(pins).toEqual({});
+    expect(mismatches).toEqual([]);
+    expect(info).not.toHaveBeenCalled();
+  });
   it("accepts the directory’s newer K and requires K even across a change of S", async () => {
     const owner = { kind: "user", id: "user-a" } as const;
     const authority = {
