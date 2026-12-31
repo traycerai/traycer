@@ -1,3 +1,4 @@
+import type { EpicAgentActivity } from "@/lib/agent-activity";
 import { threadListedUnderBot, threadWritten } from "../chat-authority";
 import { compareNewestStarted } from "../chat-rows";
 import {
@@ -15,12 +16,14 @@ export interface PanelWorker {
   readonly bot: TaskChatRow;
   readonly root: TaskChatRow;
   readonly parentId: string;
+  /** Structural archive boundary. A qualifying worker below it still draws live. */
   readonly archived: boolean;
 }
 
 export interface WorkerIndex {
   readonly workers: ReadonlyMap<string, PanelWorker>;
   readonly children: ReadonlyMap<string, readonly string[]>;
+  readonly slots: ReadonlyMap<string, number>;
   readonly liveCount: ReadonlyMap<string, number>;
   readonly byFailureKey: ReadonlyMap<string, PanelWorker>;
   readonly blocks: ReadonlyMap<string, readonly TaskChatRow[]>;
@@ -134,16 +137,18 @@ export function indexWorkers(
       workers.set(chat.id, worker);
       append(groups, parent.id, worker);
       append(blocks, bot.id, chat);
-      if (!archived) {
+      if (!archived)
         liveCount.set(parent.id, (liveCount.get(parent.id) ?? 0) + 1);
-        if (chat.hostId !== null)
-          byFailureKey.set(chatFailureKey(chat.hostId, chat.id), worker);
-      }
+      if (chat.archivedAt === null && chat.hostId !== null)
+        byFailureKey.set(chatFailureKey(chat.hostId, chat.id), worker);
       queue.push(chat);
     }
   }
   const children = siblingOrder(groups, previous);
-  return { workers, children, blocks, byFailureKey, liveCount };
+  const slots = new Map(
+    Array.from(children.keys(), (id, i) => [id, i] as const),
+  );
+  return { workers, children, blocks, byFailureKey, liveCount, slots };
 }
 
 function siblingOrder(
@@ -158,7 +163,11 @@ function siblingOrder(
       prior?.length === list.length &&
       list.every((worker) => {
         const old = previous?.workers.get(worker.chat.id);
-        return old?.parentId === parent && compareWorkers(old, worker) === 0;
+        return (
+          old?.parentId === parent &&
+          compareWorkers(old, worker) === 0 &&
+          old.chat.createdAt === worker.chat.createdAt
+        );
       })
     ) {
       children.set(parent, prior);
@@ -172,179 +181,353 @@ function siblingOrder(
   return children;
 }
 
-export type WorkerPriority = "failed" | "asking";
-export interface WorkerOrder {
-  readonly base: WorkerIndex["children"];
-  readonly own: ReadonlyMap<string, WorkerPriority>;
-  readonly priority: ReadonlyMap<string, WorkerPriority>;
-  readonly changed: ReadonlyMap<string, readonly string[]>;
-}
-
-// A worker carries the highest urgency in its branch even while expanded.
-// Only its own state contributes to the counts on its ancestors.
-function branchPriorities(
-  index: WorkerIndex,
-  own: ReadonlyMap<string, WorkerPriority>,
-) {
-  const priority = new Map<string, WorkerPriority>();
-  for (const [id, state] of own) {
-    let worker = index.workers.get(id);
-    while (worker) {
-      const known = priority.get(worker.chat.id);
-      if (known === "failed" || known === state) break;
-      priority.set(worker.chat.id, state);
-      worker = index.workers.get(worker.parentId);
-    }
-  }
-  return priority;
-}
-
-function urgentParents(
-  index: WorkerIndex,
-  priority: ReadonlyMap<string, WorkerPriority>,
-  previous: WorkerOrder | null,
-) {
-  const dirty = new Set<string>();
-  const urgent = new Set<string>();
-  for (const [id, state] of priority) {
-    const worker = index.workers.get(id);
-    if (!worker) continue;
-    urgent.add(worker.parentId);
-    if (previous?.priority.get(id) !== state) dirty.add(worker.parentId);
-  }
-  if (previous) {
-    for (const id of previous.priority.keys()) {
-      if (priority.has(id)) continue;
-      const worker = index.workers.get(id);
-      if (worker) dirty.add(worker.parentId);
-    }
-  }
-  return { dirty, urgent };
-}
-
-/** Only parents with urgent workers differ from the structural order. */
-export function orderWorkers(
-  index: WorkerIndex,
-  failures: ReadonlyMap<string, boolean>,
-  needs: ReadonlyMap<string, unknown>,
-  previous: WorkerOrder | null,
-): WorkerOrder {
-  const own = workerPriorities(index, failures, needs);
-  if (
-    previous?.base === index.children &&
-    own.size === previous.own.size &&
-    Array.from(own).every(([id, state]) => previous.own.get(id) === state)
-  )
-    return previous;
-  const priority = branchPriorities(index, own);
-  const { dirty, urgent } = urgentParents(index, priority, previous);
-  const base = index.children;
-  const changed = new Map<string, readonly string[]>();
-  const ranks = { failed: 0, asking: 1, normal: 2 };
-  const rank = (id: string) => ranks[priority.get(id) ?? "normal"];
-  for (const id of urgent) {
-    const list = base.get(id);
-    if (!list) continue;
-    const prior = previous?.changed.get(id);
-    if (prior && previous?.base.get(id) === list && !dirty.has(id))
-      changed.set(id, prior);
-    else
-      changed.set(
-        id,
-        list.toSorted((a, b) => rank(a) - rank(b)),
-      );
-  }
-  return { base, own, priority, changed };
-}
-
+type Urgency = "failed" | "asking" | "working";
 export interface WorkerCounts {
   failed: number;
   asking: number;
   working: number;
 }
 
-type Urgency = WorkerPriority | "working";
-export interface WorkerSummary {
-  readonly states: ReadonlyMap<string, Urgency>;
-  readonly counts: ReadonlyMap<string, WorkerCounts>;
+interface Branch {
+  counts: WorkerCounts | undefined;
+  ordered: readonly string[] | undefined;
+  listed: number;
 }
 
-/** Workers are indexed parents first, so a deep chain can be counted in one reverse pass. */
-function initialCounts(
+// The same index can serve multiple panels. Copy only the path to a changed
+// branch, even when an unrelated deep chain has counts at every row.
+interface BranchPage {
+  readonly pages?: readonly (BranchPage | undefined)[];
+  readonly entries?: readonly (Branch | undefined)[];
+}
+
+function readBranch(
+  page: BranchPage | undefined,
+  slot: number,
+): Branch | undefined {
+  while (slot >= 32 && page) {
+    page = page.pages?.[slot % 32];
+    slot = Math.floor(slot / 32);
+  }
+  return page?.entries?.[slot];
+}
+
+function writeBranch(
+  page: BranchPage,
+  slot: number,
+  value: Branch,
+): BranchPage {
+  if (slot < 32) {
+    const entries = page.entries?.slice() ?? [];
+    entries[slot] = value;
+    return { ...page, entries };
+  }
+  const pages = page.pages?.slice() ?? [];
+  const i = slot % 32;
+  pages[i] = writeBranch(pages[i] ?? {}, Math.floor(slot / 32), value);
+  return { ...page, pages };
+}
+
+export interface WorkerOrder {
+  readonly index: WorkerIndex;
+  readonly states: ReadonlyMap<string, Urgency>;
+  readonly branches: BranchPage;
+  readonly dirtyBots: ReadonlySet<string>;
+}
+
+function branchAt(order: WorkerOrder, id: string) {
+  const slot = order.index.slots.get(id);
+  return slot === undefined ? undefined : readBranch(order.branches, slot);
+}
+
+export function workerCounts(order: WorkerOrder, id: string) {
+  return branchAt(order, id)?.counts;
+}
+
+export function workerChildren(
+  order: WorkerOrder,
+  id: string,
+  showArchived: boolean,
+) {
+  const branch = branchAt(order, id);
+  const ids = branch?.ordered ?? order.index.children.get(id);
+  if (!ids) return null;
+  const total = showArchived
+    ? ids.length
+    : (branch?.listed ?? order.index.liveCount.get(id) ?? 0);
+  return { ids, total };
+}
+
+export function workerListed(order: WorkerOrder, worker: PanelWorker) {
+  return (
+    !worker.archived ||
+    order.states.has(worker.chat.id) ||
+    !!workerCounts(order, worker.chat.id)
+  );
+}
+
+function ownState(
+  worker: PanelWorker,
+  signals: WorkerSignals,
+): Urgency | undefined {
+  const { chat } = worker;
+  if (chat.archivedAt !== null) return undefined;
+  if (
+    chat.hostId !== null &&
+    signals.failures.get(chatFailureKey(chat.hostId, chat.id))
+  )
+    return "failed";
+  if (signals.needs.has(chat.id)) return "asking";
+  if (
+    signals.activity.turn.has(chat.id) ||
+    signals.activity.working.has(chat.id)
+  )
+    return "working";
+  return undefined;
+}
+
+interface WorkerSignals {
+  readonly needs: ReadonlyMap<string, unknown>;
+  readonly failures: ReadonlyMap<string, boolean>;
+  readonly activity: EpicAgentActivity;
+}
+
+function workerStates(index: WorkerIndex, signals: WorkerSignals) {
+  const ids = new Set([
+    ...signals.activity.working,
+    ...signals.activity.turn,
+    ...signals.needs.keys(),
+  ]);
+  for (const [key, failed] of signals.failures) {
+    const worker = failed && index.byFailureKey.get(key);
+    if (worker) ids.add(worker.chat.id);
+  }
+  const states = new Map<string, Urgency>();
+  for (const id of ids) {
+    const worker = index.workers.get(id);
+    const state = worker && ownState(worker, signals);
+    if (state) states.set(id, state);
+  }
+  return states;
+}
+
+function rank(own: Urgency | undefined, counts: WorkerCounts | undefined) {
+  if (own === "failed" || counts?.failed) return 0;
+  if (own === "asking" || counts?.asking) return 1;
+  return 2;
+}
+
+function emptyCounts(): WorkerCounts {
+  return { failed: 0, asking: 0, working: 0 };
+}
+
+// Count a worker once, at its own priority. Descendant priority only affects order.
+function changedCounts(
   index: WorkerIndex,
   states: ReadonlyMap<string, Urgency>,
+  before: WorkerOrder | null,
 ) {
   const counts = new Map<string, WorkerCounts>();
-  if (!states.size) return counts;
-  for (const { chat, parentId } of Array.from(
-    index.workers.values(),
-  ).reverse()) {
-    const own = states.get(chat.id);
-    const nested = counts.get(chat.id);
-    if (!own && !nested) continue;
-    const count = counts.get(parentId) ?? { failed: 0, asking: 0, working: 0 };
-    if (own) count[own]++;
-    if (nested) {
-      count.failed += nested.failed;
-      count.asking += nested.asking;
-      count.working += nested.working;
+  const touched = new Set<string>();
+  if (!before) {
+    if (states.size) {
+      for (const [id, worker] of Array.from(index.workers).reverse()) {
+        const own = states.get(id);
+        const nested = counts.get(id);
+        if (!own && !nested) continue;
+        touched.add(id);
+        const parent = counts.get(worker.parentId) ?? emptyCounts();
+        if (own) parent[own]++;
+        if (nested) {
+          parent.failed += nested.failed;
+          parent.asking += nested.asking;
+          parent.working += nested.working;
+        }
+        counts.set(worker.parentId, parent);
+      }
     }
-    counts.set(parentId, count);
+    return { counts, touched };
   }
-  return counts;
-}
-
-/** Carry only changes up to their root. Most recorded workers are idle. */
-export function workerSummary(
-  index: WorkerIndex,
-  order: WorkerOrder,
-  turn: ReadonlySet<string>,
-  previous: WorkerSummary | null,
-): WorkerSummary {
-  const states = new Map<string, Urgency>(order.own);
-  for (const id of turn) {
-    if (!states.has(id) && index.workers.get(id)?.archived === false)
-      states.set(id, "working");
-  }
-  if (!previous) return { states, counts: initialCounts(index, states) };
-  const counts = new Map(previous.counts);
-  for (const id of new Set([...states.keys(), ...previous.states.keys()])) {
-    const before = previous.states.get(id);
-    const after = states.get(id);
-    if (before === after) continue;
+  for (const id of new Set([...states.keys(), ...before.states.keys()])) {
+    const prior = before.states.get(id);
+    const next = states.get(id);
+    if (prior === next) continue;
     let worker = index.workers.get(id);
     while (worker) {
-      const count = {
-        ...(counts.get(worker.parentId) ?? {
-          failed: 0,
-          asking: 0,
-          working: 0,
-        }),
+      touched.add(worker.chat.id);
+      const parent = worker.parentId;
+      const count = counts.get(parent) ?? {
+        ...(workerCounts(before, parent) ?? emptyCounts()),
       };
-      if (before) count[before]--;
-      if (after) count[after]++;
-      if (!count.failed && !count.asking && !count.working)
-        counts.delete(worker.parentId);
-      else counts.set(worker.parentId, count);
-      worker = index.workers.get(worker.parentId);
+      if (prior) count[prior]--;
+      if (next) count[next]++;
+      counts.set(parent, count);
+      worker = index.workers.get(parent);
     }
   }
-  return { states, counts };
+  return { counts, touched };
 }
 
-function workerPriorities(
-  index: WorkerIndex,
-  failures: ReadonlyMap<string, boolean>,
-  needs: ReadonlyMap<string, unknown>,
+function nonempty(counts: WorkerCounts | undefined) {
+  return counts && (counts.failed || counts.asking || counts.working)
+    ? counts
+    : undefined;
+}
+
+function siblingGroup(
+  worker: PanelWorker,
+  state: Urgency | undefined,
+  nested: WorkerCounts | undefined,
 ) {
-  const priority = new Map<string, WorkerPriority>();
-  for (const id of needs.keys()) {
-    if (index.workers.get(id)?.archived === false) priority.set(id, "asking");
+  return worker.archived && !state && !nested ? 3 : rank(state, nested);
+}
+
+function sortBranch(
+  index: WorkerIndex,
+  id: string,
+  group: (worker: PanelWorker) => number,
+) {
+  const siblings = index.children.get(id) ?? [];
+  const rows: { chat: TaskChatRow; category: number }[] = [];
+  let listed = 0;
+  for (const key of siblings) {
+    const worker = index.workers.get(key);
+    if (!worker) continue;
+    const category = group(worker);
+    if (category < 3) listed++;
+    rows.push({ chat: worker.chat, category });
   }
-  for (const [key, failed] of failures) {
-    if (!failed) continue;
-    const worker = index.byFailureKey.get(key);
-    if (worker) priority.set(worker.chat.id, "failed");
+  const ordered = rows
+    .sort(
+      (a, b) =>
+        a.category - b.category ||
+        (a.category === 3 ? 0 : compareNewestStarted(a.chat, b.chat)),
+    )
+    .map((row) => row.chat.id);
+  return { ordered, listed };
+}
+
+function orderBranch(
+  index: WorkerIndex,
+  id: string,
+  group: (worker: PanelWorker) => number,
+  previous: WorkerOrder | null,
+) {
+  const siblings = index.children.get(id);
+  if (previous && siblings && previous.index.children.get(id) === siblings) {
+    const old = branchAt(previous, id);
+    if (
+      old?.ordered &&
+      siblings.every((key) => {
+        const worker = index.workers.get(key);
+        return (
+          worker &&
+          group(worker) ===
+            siblingGroup(
+              worker,
+              previous.states.get(key),
+              workerCounts(previous, key),
+            )
+        );
+      })
+    )
+      return { ordered: old.ordered, listed: old.listed };
   }
-  return priority;
+  return sortBranch(index, id, group);
+}
+
+function affectedBranches(
+  index: WorkerIndex,
+  states: ReadonlyMap<string, Urgency>,
+  changes: {
+    touched: ReadonlySet<string>;
+    group: (worker: PanelWorker) => number;
+  },
+  before: WorkerOrder | null,
+) {
+  const { touched, group } = changes;
+  const dirtyBots = new Set<string>();
+  const dirtyParents = new Set<string>();
+  for (const id of touched) {
+    const worker = index.workers.get(id);
+    if (!worker) continue;
+    const prior = before?.states.get(id);
+    const priorGroup = siblingGroup(
+      worker,
+      prior,
+      before ? workerCounts(before, id) : undefined,
+    );
+    if (priorGroup !== group(worker)) {
+      dirtyParents.add(worker.parentId);
+      dirtyBots.add(worker.bot.id);
+    } else if (worker.archived && (prior !== undefined) !== states.has(id))
+      dirtyBots.add(worker.bot.id);
+  }
+  return { dirtyBots, dirtyParents };
+}
+
+export function orderWorkers(
+  index: WorkerIndex,
+  signals: WorkerSignals,
+  previous: WorkerOrder | null,
+): WorkerOrder {
+  const before = previous?.index === index ? previous : null;
+  const states = workerStates(index, signals);
+  const { counts, touched } = changedCounts(index, states, before);
+  if (before && !touched.size) return before;
+  const nested = (id: string) => {
+    if (counts.has(id)) return nonempty(counts.get(id));
+    return before ? workerCounts(before, id) : undefined;
+  };
+  const group = (worker: PanelWorker) =>
+    siblingGroup(worker, states.get(worker.chat.id), nested(worker.chat.id));
+  const { dirtyBots, dirtyParents } = affectedBranches(
+    index,
+    states,
+    { touched, group },
+    before,
+  );
+  if (!before && previous) {
+    for (const [id, state] of previous.states) {
+      const current = index.workers.get(id);
+      if (current && state !== states.get(id)) dirtyBots.add(current.bot.id);
+    }
+  }
+  const branches = updateBranches(
+    index,
+    { counts, dirtyParents, group },
+    before,
+    previous,
+  );
+  return { index, states, branches, dirtyBots };
+}
+
+function updateBranches(
+  index: WorkerIndex,
+  changes: {
+    counts: ReadonlyMap<string, WorkerCounts>;
+    dirtyParents: ReadonlySet<string>;
+    group: (worker: PanelWorker) => number;
+  },
+  before: WorkerOrder | null,
+  previous: WorkerOrder | null,
+) {
+  const { counts, dirtyParents, group } = changes;
+  let branches: BranchPage = before?.branches ?? {};
+  for (const [id, count] of counts) {
+    const slot = index.slots.get(id);
+    if (slot === undefined) continue;
+    const old = before && readBranch(before.branches, slot);
+    const sorted = dirtyParents.has(id)
+      ? orderBranch(index, id, group, previous)
+      : {
+          ordered: old?.ordered,
+          listed: old?.listed ?? index.liveCount.get(id) ?? 0,
+        };
+    branches = writeBranch(branches, slot, {
+      counts: nonempty(count),
+      ...sorted,
+    });
+  }
+  return branches;
 }

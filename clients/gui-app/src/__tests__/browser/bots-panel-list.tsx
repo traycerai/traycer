@@ -88,6 +88,10 @@ import {
  * agent-activity store is seeded as a host's state frame leaves it.
  * `window.__botsPanelProbe` sets the task's archive view and which workers
  * have an unread failure.
+ * `?archivedPath=1` makes the existing Release reviewer archived and leaves
+ * its worker path idle so the probe can add and clear a real unread failure.
+ * Add `liveParent=1` to leave only that path under its live bot, or
+ * `promotion=1` with `many=101` to add a child under worker 00.
  *
  * `?pending=` picks what waits on the person: `none`; `all`, two unread
  * replies, a worker's failure and a bot's approval; or `hidden`, an unread
@@ -180,12 +184,17 @@ const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   }),
 };
 
-const NEEDS_YOU_CHAT = "wp-anchor-check";
-
 const PENDING = new URLSearchParams(window.location.search).get("pending");
+const ARCHIVED_PATH =
+  new URLSearchParams(window.location.search).get("archivedPath") === "1";
+const LIVE_PARENT_ARROW =
+  new URLSearchParams(window.location.search).get("liveParent") === "1";
+const NEEDS_YOU_CHAT = "wp-anchor-check";
 const MANY_WORKER_COUNT = Number(
   new URLSearchParams(window.location.search).get("many") ?? 0,
 );
+const PROMOTION =
+  new URLSearchParams(window.location.search).get("promotion") === "1";
 const LOCKED_WORKER = new URLSearchParams(window.location.search).get(
   "lockedworker",
 );
@@ -225,7 +234,7 @@ function unreadChatIds(): ReadonlySet<string> {
 
 function indicatorAnswer() {
   const flags = (chatId: string) => ({
-    pendingApproval: chatId === NEEDS_YOU_CHAT,
+    pendingApproval: !ARCHIVED_PATH && chatId === NEEDS_YOU_CHAT,
     pendingInterview: false,
     pendingFork: false,
     unreadFailure: failedChatIds.has(chatId),
@@ -398,6 +407,7 @@ const BASE_CHATS = [
     kind: "agent",
     parentId: "wp-release-bot",
     age: 2000,
+    archived: ARCHIVED_PATH,
     pendingMove: LOCKED_WORKER !== null,
   }),
   chat({
@@ -430,7 +440,19 @@ const BASE_CHATS = [
     kind: "agent",
     parentId: "wp-release-bot",
     age: 6000,
+    archived: LIVE_PARENT_ARROW,
   }),
+  ...(ARCHIVED_PATH && !LIVE_PARENT_ARROW
+    ? Array.from({ length: 8 }, (_, index) =>
+        chat({
+          id: `wp-anchor-filler-${String(index)}`,
+          title: `Anchor filler ${String(index)}`,
+          kind: "agent",
+          parentId: "wp-release-bot",
+          age: 5000 - index * 100,
+        }),
+      )
+    : []),
   chat({
     id: "wp-deps",
     harness: "claude",
@@ -438,6 +460,7 @@ const BASE_CHATS = [
     kind: "agent",
     parentId: "wp-release-bot",
     age: 7000,
+    archived: LIVE_PARENT_ARROW,
   }),
   chat({
     id: "wp-thread",
@@ -645,6 +668,17 @@ const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
                     (VIRTUAL_BOUNDARY && index !== 100),
                 }),
               ),
+              ...(MANY_WORKER_COUNT === 101 && PROMOTION
+                ? [
+                    chat({
+                      id: "wp-many-worker-00-child",
+                      title: "Many worker zero child",
+                      kind: "agent",
+                      parentId: "wp-many-worker-00",
+                      age: 40_000,
+                    }),
+                  ]
+                : []),
               ...(MANY_WORKER_COUNT === 101 &&
               LOCKED_WORKER !== "first" &&
               LOCKED_WORKER !== "all"
@@ -674,12 +708,11 @@ const ARTIFACTS_SLICE: ArtifactsSlice = {
 };
 const TREE = projectTreeSlice(ARTIFACTS_SLICE, CHATS_SLICE);
 
-const WORKING = new Set([
-  "wp-changelog",
-  "wp-deps",
-  "wp-api-ref",
-  "wp-screens",
-]);
+const WORKING = new Set(
+  ARCHIVED_PATH
+    ? ["wp-deps", "wp-api-ref", "wp-screens"]
+    : ["wp-changelog", "wp-deps", "wp-api-ref", "wp-screens"],
+);
 
 useAgentActivityStore.setState((state) => {
   const next = new Map(state.byHost);

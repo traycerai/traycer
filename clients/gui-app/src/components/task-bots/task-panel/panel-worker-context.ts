@@ -1,9 +1,12 @@
+import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
+import type { EpicAgentActivity } from "@/lib/agent-activity";
 import { createContext } from "react";
-import type { WorkerIndex } from "./worker-index";
+import type { WorkerIndex, WorkerOrder } from "./worker-index";
 import type { WorkerProjection } from "./worker-outline";
 
 export interface PanelWorkers {
   readonly index: WorkerIndex;
+  readonly order: WorkerOrder;
   readonly blocks: ReadonlyMap<string, WorkerBlock>;
   readonly ready: boolean;
 }
@@ -22,3 +25,11 @@ export interface PanelScroll {
 export const PanelScrollContext = createContext<(request: PanelScroll) => void>(
   () => undefined,
 );
+
+export interface WorkerStatus {
+  readonly needs: ReadonlyMap<string, NeedsYouReason>;
+  readonly activity: EpicAgentActivity;
+  readonly failures: ReadonlyMap<string, boolean>;
+  readonly order: WorkerOrder;
+}
+export const WorkerStatusContext = createContext<WorkerStatus | null>(null);

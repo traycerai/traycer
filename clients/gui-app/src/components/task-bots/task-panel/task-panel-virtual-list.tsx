@@ -1,10 +1,16 @@
-import { PanelScrollContext, type PanelScroll } from "./panel-worker-context";
+import {
+  PanelScrollContext,
+  WorkerStatusContext,
+  type PanelScroll,
+} from "./panel-worker-context";
+import type { WorkerOrder } from "./worker-index";
 import type { WorkerFold } from "./worker-outline";
 import type { TaskChatRow } from "./task-bots-model";
 import { Button } from "@/components/ui/button";
 import { AttentionContext } from "./task-attention";
 import type { AttentionItem } from "./task-attention";
 import {
+  Component,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -294,6 +300,7 @@ export function TaskPanelVirtualList(props: {
 }): ReactNode {
   "use no memo";
   const { rows, canFocusRow, regionRef } = props;
+  const workers = use(WorkerStatusContext);
   const [region, setRegionState] = useState<HTMLDivElement | null>(null);
   const setRegion = useCallback(
     (element: HTMLDivElement | null) => {
@@ -917,6 +924,24 @@ export function TaskPanelVirtualList(props: {
           >
             <span data-panel-font-probe="" className="block h-[1rem] w-0" />
           </span>
+          {workers ? (
+            <WorkerListPosition
+              order={workers.order}
+              region={region}
+              indexes={indexByKey}
+              rows={rows}
+              canFocusRow={canFocusRow}
+              restore={(anchor, focus) => {
+                if (anchor) widthAnchor.current ??= anchor;
+                if (focus)
+                  pendingScroll.current ??= {
+                    keys: [focus],
+                    focus: true,
+                    arrow: null,
+                  };
+              }}
+            />
+          ) : null}
           {edges.top}
           {props.arrange === null
             ? mounted.map((row) => row.node)
@@ -926,6 +951,112 @@ export function TaskPanelVirtualList(props: {
       </VirtualRowPinContext.Provider>
     </PanelScrollContext>
   );
+}
+
+interface PositionProps {
+  order: WorkerOrder;
+  region: HTMLElement | null;
+  indexes: ReadonlyMap<string, number>;
+  rows: readonly PanelVirtualRow[];
+  canFocusRow: (key: string) => boolean;
+  restore: (anchor: WidthAnchor | null, focus: string | null) => void;
+}
+
+interface Position {
+  index: number;
+  anchor: WidthAnchor | null;
+  focused: HTMLElement | null;
+}
+
+function survivingAnchor(
+  scroller: HTMLElement,
+  region: HTMLElement,
+  indexes: ReadonlyMap<string, number>,
+): WidthAnchor | null {
+  if (!scroller.scrollTop) return null;
+  const view = scroller.getBoundingClientRect();
+  const top =
+    scroller
+      .querySelector('[data-testid="task-panel-bots-search-bar"]')
+      ?.getBoundingClientRect().bottom ?? view.top;
+  for (const row of region.querySelectorAll<HTMLElement>("[data-row-key]")) {
+    const key = row.dataset.rowKey;
+    if (!key || !indexes.has(key)) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom > top && rect.top < view.bottom)
+      return {
+        key,
+        offset: view.top + scroller.clientTop - rect.top,
+        atEnd: false,
+      };
+  }
+  return null;
+}
+
+function nearbyControl(old: PositionProps, next: PositionProps, at: number) {
+  for (let step = 0; step < old.rows.length; step++) {
+    for (const position of [at + step, at - step]) {
+      const key = old.rows[position]?.key;
+      if (key && next.indexes.has(key) && next.canFocusRow(key)) return key;
+    }
+  }
+  return null;
+}
+
+// Capture the old DOM before React removes a focused control or changes
+// the scroll range. The virtualizer restores the surviving key after layout.
+class WorkerListPosition extends Component<
+  PositionProps,
+  unknown,
+  Position | null
+> {
+  override getSnapshotBeforeUpdate(old: PositionProps): Position | null {
+    const { region, indexes, order } = this.props;
+    const scroller = region?.parentElement;
+    if (!region || !scroller || order === old.order || indexes === old.indexes)
+      return null;
+    const active = region.ownerDocument.activeElement;
+    return {
+      index:
+        old.indexes.get(
+          active?.closest<HTMLElement>("[data-row-key]")?.dataset.rowKey ?? "",
+        ) ?? 0,
+      anchor: survivingAnchor(scroller, region, indexes),
+      focused:
+        active instanceof HTMLElement && region.contains(active)
+          ? active
+          : null,
+    };
+  }
+  override componentDidUpdate(
+    old: PositionProps,
+    _: unknown,
+    snapshot: Position | null,
+  ) {
+    if (!snapshot) return;
+    const { focused, anchor } = snapshot;
+    const { region, restore } = this.props;
+    if (
+      !region ||
+      !focused ||
+      focused.isConnected ||
+      region.ownerDocument.activeElement !== region.ownerDocument.body
+    ) {
+      restore(anchor, null);
+      return;
+    }
+    const key = nearbyControl(old, this.props, snapshot.index);
+    restore(anchor, key);
+    if (!key)
+      region.parentElement
+        ?.querySelector<HTMLInputElement>(
+          '[data-testid="task-panel-bots-search-bar"] input',
+        )
+        ?.focus({ preventScroll: true });
+  }
+  override render() {
+    return null;
+  }
 }
 
 function VirtualPanelItem(props: {

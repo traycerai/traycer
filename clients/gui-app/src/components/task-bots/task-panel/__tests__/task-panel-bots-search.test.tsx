@@ -74,6 +74,7 @@ import { useOpenTaskBots } from "../use-task-bots";
 import type { TaskBotState } from "../task-bots-model";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import * as workerIndexModule from "../worker-index";
+import * as taskSearchModelModule from "../task-bots-search-model";
 import {
   CHAT_ARCHIVE_VISIBILITY,
   useLeftPanelStore,
@@ -1049,6 +1050,178 @@ describe("TaskPanelBotsTab task search", () => {
     });
     expect(resultNamed(/^Worker of Needle helper:\s*Quasar C$/)).toBeTruthy();
     expect(indexSpy).toHaveBeenCalledTimes(indexed);
+  });
+
+  it("searches background workers through an archived path and drops inactive or archived leaves", async () => {
+    const user = userEvent.setup();
+    const indexSpy = vi.spyOn(workerIndexModule, "indexWorkers");
+    const searchIndexSpy = vi.spyOn(taskSearchModelModule, "taskSearchIndex");
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const { chats } = handle.store.getState();
+    const nested = (
+      id: string,
+      title: string,
+      parentId: string,
+      archivedAt: number | null,
+    ) =>
+      chatProjection(id, {
+        title,
+        userId: OWNER_ID,
+        hostId: HOST_ID,
+        parentId,
+        chatKind: "agent",
+        archivedAt,
+      });
+    const archivedStarter = nested(
+      "archived-starter",
+      "Quartz context",
+      BOT_ID,
+      9,
+    );
+    const background = nested(
+      "background-leaf",
+      "Quartz background",
+      archivedStarter.id,
+      null,
+    );
+    const inactive = nested(
+      "inactive-leaf",
+      "Quartz inactive",
+      archivedStarter.id,
+      null,
+    );
+    const archivedLeaf = nested(
+      "archived-leaf",
+      "Quartz archived",
+      archivedStarter.id,
+      10,
+    );
+    onTestFinished(() => {
+      indexSpy.mockRestore();
+      searchIndexSpy.mockRestore();
+      useTaskPanelStore.getState().setShowWorkers(tabId, false);
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
+      __resetAgentActivityStoreForTests();
+    });
+    act(() => {
+      handle.store.setState({
+        chats: {
+          byId: {
+            ...chats.byId,
+            [archivedStarter.id]: archivedStarter,
+            [background.id]: background,
+            [inactive.id]: inactive,
+            [archivedLeaf.id]: archivedLeaf,
+          },
+          allIds: [
+            ...chats.allIds,
+            archivedStarter.id,
+            background.id,
+            inactive.id,
+            archivedLeaf.id,
+          ],
+        },
+      });
+      useTaskPanelStore.getState().setShowWorkers(tabId, true);
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
+      __setHostAgentActivityStateForTests(
+        HOST_ID,
+        {
+          [EPIC_ID]: {
+            working: [background.id, archivedLeaf.id],
+            turn: [],
+            awaitingReplies: [],
+          },
+        },
+        "local",
+        null,
+      );
+    });
+
+    render(<SearchPanel />);
+    await user.type(searchInput(), "Quartz");
+    expect(
+      await screen.findByRole("button", {
+        name: /^Worker of Needle helper:\s*Quartz background$/,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: /^Worker of Needle helper:\s*Quartz context$/,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", {
+        name: /Quartz inactive|Quartz archived/,
+      }),
+    ).toBeNull();
+    const indexed = indexSpy.mock.calls.length;
+    const searchIndexed = searchIndexSpy.mock.calls.length;
+
+    act(() => {
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
+    });
+    expect(
+      screen.getByRole("button", {
+        name: /^Worker of Needle helper:\s*Quartz background$/,
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: /^Worker of Needle helper:\s*Quartz archived$/,
+      }),
+    ).toBeTruthy();
+    expect(indexSpy).toHaveBeenCalledTimes(indexed);
+    expect(searchIndexSpy).toHaveBeenCalledTimes(searchIndexed);
+
+    act(() => {
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
+    });
+    expect(
+      screen.queryByRole("button", {
+        name: /Quartz archived/,
+      }),
+    ).toBeNull();
+    expect(indexSpy).toHaveBeenCalledTimes(indexed);
+    expect(searchIndexSpy).toHaveBeenCalledTimes(searchIndexed);
+
+    act(() => {
+      __setHostAgentActivityStateForTests(
+        HOST_ID,
+        {
+          [EPIC_ID]: {
+            working: [],
+            turn: [],
+            awaitingReplies: [],
+          },
+        },
+        "local",
+        null,
+      );
+    });
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("button", {
+          name: /Quartz background/,
+        }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", {
+          name: /Quartz context/,
+        }),
+      ).toBeNull();
+    });
+    expect(indexSpy).toHaveBeenCalledTimes(indexed);
+    expect(searchIndexSpy).toHaveBeenCalledTimes(searchIndexed);
   });
 
   it("finds no worker and no unknown chat by a message", async () => {

@@ -1026,6 +1026,397 @@ describe("the Bots panel lists bots, threads and workers", () => {
     ).toBeNull();
   });
 
+  it("keeps a worker under hand-archived ancestors only while its signal qualifies", async () => {
+    const mounted = mountBotsList([
+      bot("chain-bot", 900),
+      archived(worker("chain-A", "chain-bot", 800)),
+      archived(worker("chain-B", "chain-A", 700)),
+      worker("chain-C", "chain-B", 600),
+      worker("chain-D", "chain-C", 500),
+      worker("idle-sibling", "chain-C", 400),
+    ]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    const rowIds = () =>
+      screen
+        .queryAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id"));
+    expect(rowIds()).toHaveLength(0);
+
+    const closedCount = (id: string) => {
+      const arrow = within(workerRowContainer(id)).getByRole("button", {
+        name: `Show workers of Worker ${id}`,
+      });
+      const descriptionId = arrow.getAttribute("aria-describedby");
+      if (!descriptionId)
+        throw new Error(`${id} disclosure has no descendant count`);
+      return document.getElementById(descriptionId)?.textContent;
+    };
+    const user = userEvent.setup();
+    setBackground(["chain-D"]);
+    expect(rowIds()).toEqual(["chain-A"]);
+    expect(closedCount("chain-A")).toBe("1 working");
+    await user.click(
+      within(workerRowContainer("chain-A")).getByRole("button", {
+        name: "Show workers of Worker chain-A",
+      }),
+    );
+    expect(rowIds()).toEqual(["chain-A", "chain-B"]);
+    expect(closedCount("chain-B")).toBe("1 working");
+    await user.click(
+      within(workerRowContainer("chain-B")).getByRole("button", {
+        name: "Show workers of Worker chain-B",
+      }),
+    );
+    expect(rowIds()).toEqual(["chain-A", "chain-B", "chain-C"]);
+    expect(closedCount("chain-C")).toBe("1 working");
+    await user.click(
+      within(workerRowContainer("chain-C")).getByRole("button", {
+        name: "Show workers of Worker chain-C",
+      }),
+    );
+    expect(rowIds()).toEqual(["chain-A", "chain-B", "chain-C", "chain-D"]);
+    expect(
+      within(workerRowContainer("chain-D")).getByRole("img", {
+        name: "Waiting",
+      }),
+    ).not.toBeNull();
+    expect(
+      within(workerRowContainer("chain-B")).getByText("Archived", {
+        exact: true,
+      }),
+    ).not.toBeNull();
+    expect(screen.queryByText("Worker idle-sibling")).toBeNull();
+
+    for (const id of ["chain-C", "chain-B", "chain-A"]) {
+      await user.click(
+        within(workerRowContainer(id)).getByRole("button", {
+          name: `Hide workers of Worker ${id}`,
+        }),
+      );
+    }
+    setBackground([]);
+    expect(rowIds()).toHaveLength(0);
+
+    botsListState.unreadFailures = new Set(["chain-D"]);
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    expect(rowIds()).toEqual(["chain-A"]);
+    expect(closedCount("chain-A")).toBe("1 failed");
+    expect(
+      within(workerRowContainer("chain-A")).getByText("Archived", {
+        exact: true,
+      }),
+    ).not.toBeNull();
+
+    botsListState.unreadFailures = new Set();
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    expect(rowIds()).toHaveLength(0);
+  });
+
+  it("starts closed when a bot first has 50 ordinary workers and one retained worker", async () => {
+    mountBotsList([
+      bot("threshold-bot", 900),
+      ...Array.from({ length: 50 }, (_, at) => ({
+        ...worker(
+          `ordinary-${String(at + 1).padStart(2, "0")}`,
+          "threshold-bot",
+          800 - at,
+        ),
+        createdAt: 800 - at,
+      })),
+      archived({ ...worker("retained", "threshold-bot", 100), createdAt: 1 }),
+      worker("retained-child", "retained", 50),
+    ]);
+    setBackground(["retained-child"]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    const user = userEvent.setup();
+    const botArrow = screen.getByRole("button", {
+      name: "Show workers of Bot threshold-bot",
+    });
+    expect(botArrow.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryAllByTestId("task-panel-worker-row")).toHaveLength(0);
+
+    await user.click(botArrow);
+    const directIds = () =>
+      screen
+        .getAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id") ?? "")
+        .filter((id) => id.startsWith("ordinary-") || id === "retained");
+    expect(directIds()).toEqual(
+      Array.from(
+        { length: 50 },
+        (_, at) => `ordinary-${String(at + 1).padStart(2, "0")}`,
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "Show 1 more" }));
+    expect(directIds()).toHaveLength(51);
+    expect(directIds().at(-1)).toBe("retained");
+  });
+
+  it("keeps an already-open 50-worker page open when a retained 51st arrives", async () => {
+    mountBotsList([
+      bot("arrival-bot", 900),
+      ...Array.from({ length: 50 }, (_, at) => ({
+        ...worker(
+          `arrival-${String(at + 1).padStart(2, "0")}`,
+          "arrival-bot",
+          800 - at,
+        ),
+        createdAt: 800 - at,
+      })),
+      archived({
+        ...worker("arrival-retained", "arrival-bot", 100),
+        createdAt: 1,
+      }),
+      worker("arrival-leaf", "arrival-retained", 50),
+    ]);
+    const tabId = botsListState.tabId;
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+    expect(
+      screen.getByRole("button", {
+        name: "Hide workers of Bot arrival-bot",
+      }),
+    ).not.toBeNull();
+    const directIds = () =>
+      screen
+        .getAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id") ?? "")
+        .filter((id) => id.startsWith("arrival-") && id !== "arrival-leaf");
+    expect(directIds()).toEqual(
+      Array.from(
+        { length: 50 },
+        (_, at) => `arrival-${String(at + 1).padStart(2, "0")}`,
+      ),
+    );
+
+    setBackground(["arrival-leaf"]);
+    expect(
+      screen.getByRole("button", {
+        name: "Hide workers of Bot arrival-bot",
+      }),
+    ).not.toBeNull();
+    expect(directIds()).toHaveLength(50);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Show 1 more" }));
+    expect(directIds()).toHaveLength(51);
+    expect(directIds().at(-1)).toBe("arrival-retained");
+  });
+
+  it("applies a hand archive record update to idle and failed descendant paths", async () => {
+    const mounted = mountBotsList([
+      bot("manual-bot", 900),
+      worker("manual-parent", "manual-bot", 800),
+      { ...worker("manual-idle", "manual-parent", 700), createdAt: 700 },
+      { ...worker("manual-failed", "manual-parent", 600), createdAt: 600 },
+    ]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", {
+        name: "Show workers of Worker manual-parent",
+      }),
+    );
+    const rowIds = () =>
+      screen
+        .queryAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id"));
+    expect(rowIds()).toEqual(["manual-parent", "manual-idle", "manual-failed"]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("Expected a mounted task");
+    const updateArchivedAt = (archivedAt: number | null) => {
+      const current = handle.store.getState().chats.byId["manual-parent"];
+      const updated = { ...current, archivedAt };
+      act(() => {
+        handle.store.setState((state) => ({
+          chats: {
+            ...state.chats,
+            byId: { ...state.chats.byId, [updated.id]: updated },
+          },
+        }));
+      });
+    };
+    updateArchivedAt(Date.now());
+    expect(rowIds()).toEqual([]);
+
+    updateArchivedAt(null);
+    botsListState.unreadFailures = new Set(["manual-failed"]);
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    expect(rowIds()).toEqual(["manual-parent", "manual-failed", "manual-idle"]);
+    updateArchivedAt(Date.now());
+    expect(rowIds()).toEqual(["manual-parent", "manual-failed"]);
+    botsListState.unreadFailures = new Set();
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    expect(rowIds()).toEqual([]);
+  });
+
+  it.each([false, true] as const)(
+    "retains only a qualifying held worker under an archived ancestor through search and a same-worker diff (%s)",
+    async (searching) => {
+      const pageWorkers = Array.from({ length: 101 }, (_, at) => {
+        const number = at + 1;
+        const id = `held-worker-${String(number).padStart(2, "0")}`;
+        return {
+          ...worker(id, "held-ancestor", 800 - at),
+          createdAt: 1000 - at,
+        };
+      });
+      const workerIds = pageWorkers.map(({ id }) => id);
+      mountBotsList([
+        bot("held-bot", 1200),
+        archived(worker("held-ancestor", "held-bot", 1100)),
+        ...pageWorkers,
+      ]);
+      const tabId = botsListState.tabId;
+      act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+      setWorking(workerIds);
+      const store = useEpicCanvasStore.getState();
+      const heldTile = {
+        ...makeOpenableNodeRef({
+          id: "held-worker-75",
+          instanceId: "held-worker-75-chat",
+          type: "chat",
+          name: "Worker held-worker-75",
+          hostId: HOST,
+        }),
+        ownerUserId: OWNER,
+      };
+      const otherTile = {
+        ...makeOpenableNodeRef({
+          id: "held-worker-01",
+          instanceId: "held-worker-01-chat",
+          type: "chat",
+          name: "Worker held-worker-01",
+          hostId: HOST,
+        }),
+        ownerUserId: OWNER,
+      };
+      const sameWorkerDiff = makeSnapshotTextDiffTile({
+        hostId: HOST,
+        chatId: "held-worker-75",
+        textId: "held-worker-75-edit",
+        filePath: "notes.md",
+        beforeContent: "before",
+        afterContent: "after",
+        title: "Worker held-worker-75 edit",
+      });
+      const selectActive = makeSelectActiveTileRef(tabId);
+      const visibleWorkers = () =>
+        screen
+          .queryAllByTestId("task-panel-worker-row")
+          .map((row) => row.getAttribute("data-chat-id"))
+          .filter((id) => id?.startsWith("held-worker-"));
+      const targetResult = () =>
+        screen.queryByRole("button", {
+          name: /^Worker of Bot held-bot:\s*Worker held-worker-75$/,
+        });
+
+      await userEvent.setup().click(
+        screen.getByRole("button", {
+          name: "Show workers of Worker held-ancestor",
+        }),
+      );
+      act(() => store.openBotsPaneTileInTab(tabId, heldTile));
+      expect(selectActive(useEpicCanvasStore.getState())?.instanceId).toBe(
+        heldTile.instanceId,
+      );
+      expect(visibleWorkers()).toHaveLength(51);
+      expect(visibleWorkers().at(-1)).toBe("held-worker-75");
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "Show 50 more" }));
+      expect(visibleWorkers()).toHaveLength(101);
+
+      const search = screen
+        .getByTestId("task-panel-bots-search-bar")
+        .querySelector("input");
+      if (search === null) throw new Error("Bots search input is missing");
+      if (searching) {
+        await user.type(search, "held-worker-75");
+        expect(
+          await screen.findByRole("button", {
+            name: /^Worker of Bot held-bot:\s*Worker held-worker-75$/,
+          }),
+        ).not.toBeNull();
+      }
+
+      const otherWorkers = workerIds.filter((id) => id !== "held-worker-75");
+      setWorking(otherWorkers);
+      if (searching) {
+        await waitFor(() => expect(targetResult()).toBeNull());
+      } else {
+        expect(visibleWorkers()).toHaveLength(100);
+        expect(visibleWorkers()).not.toContain("held-worker-75");
+        expect(
+          screen
+            .getByRole("button", {
+              name: "Hide workers of Worker held-ancestor",
+            })
+            .getAttribute("aria-disabled"),
+        ).not.toBe("true");
+      }
+
+      act(() => store.openBotsPaneTileInTab(tabId, sameWorkerDiff));
+      expect(selectActive(useEpicCanvasStore.getState())?.instanceId).toBe(
+        sameWorkerDiff.instanceId,
+      );
+      if (searching) {
+        await waitFor(() => expect(targetResult()).toBeNull());
+        await user.clear(search);
+        expect(visibleWorkers()).toHaveLength(100);
+        expect(visibleWorkers()).not.toContain("held-worker-75");
+        expect(
+          screen
+            .getByRole("button", {
+              name: "Hide workers of Worker held-ancestor",
+            })
+            .getAttribute("aria-disabled"),
+        ).not.toBe("true");
+        await user.type(search, "held-worker-75");
+        await waitFor(() => expect(targetResult()).toBeNull());
+      } else {
+        expect(visibleWorkers()).not.toContain("held-worker-75");
+      }
+      setWorking(workerIds);
+      if (searching) {
+        expect(
+          await screen.findByRole("button", {
+            name: /^Worker of Bot held-bot:\s*Worker held-worker-75$/,
+          }),
+        ).not.toBeNull();
+        await user.clear(search);
+      }
+      expect(visibleWorkers()).toHaveLength(101);
+      expect(visibleWorkers()).toContain("held-worker-75");
+
+      if (searching) {
+        await user.type(search, "held-worker-75");
+        expect(
+          await screen.findByRole("button", {
+            name: /^Worker of Bot held-bot:\s*Worker held-worker-75$/,
+          }),
+        ).not.toBeNull();
+      }
+      act(() => store.openBotsPaneTileInTab(tabId, otherTile));
+      expect(selectActive(useEpicCanvasStore.getState())?.instanceId).toBe(
+        otherTile.instanceId,
+      );
+      if (searching) await user.clear(search);
+      expect(visibleWorkers()).toHaveLength(100);
+      expect(visibleWorkers()).toContain("held-worker-75");
+      act(() => store.openBotsPaneTileInTab(tabId, heldTile));
+      expect(selectActive(useEpicCanvasStore.getState())?.instanceId).toBe(
+        heldTile.instanceId,
+      );
+      expect(visibleWorkers()).toHaveLength(100);
+      expect(visibleWorkers()).toContain("held-worker-75");
+    },
+  );
+
   it("nests a thread the person started under its bot and not one another person started", () => {
     botsListState.starters = { "th-mine": OWNER, "th-theirs": "teammate-1" };
     mountBotsList([

@@ -1,4 +1,8 @@
-import type { WorkerIndex } from "./worker-index";
+import {
+  workerListed,
+  type WorkerIndex,
+  type WorkerOrder,
+} from "./worker-index";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import { chatSearchMatcher } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
@@ -107,17 +111,15 @@ export interface TaskSearchIndex {
   readonly incomplete: boolean;
   readonly subjects: ReadonlyMap<string, TaskSearchSubject>;
   /** The listed chats whose title matches `query`, best first. */
-  readonly matchTitles: (query: string) => ReadonlyArray<{
+  readonly matchTitles: (
+    query: string,
+    visibility: TitleVisibility,
+  ) => ReadonlyArray<{
     readonly key: string;
     readonly subject: TaskSearchSubject;
   }>;
 }
 
-/**
- * Titles are read from what the panel lists: chats that are not archived
- * unless `showArchived`, threads someone has written in, and teammates' bots
- * and threads.
- */
 function identityKey(
   epicId: string,
   hostId: string,
@@ -175,18 +177,22 @@ interface SearchIndexInput {
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly teammates: ReadonlyArray<TeammateTaskBot>;
   readonly threadsOfOwnBots: ThreadsOfOwnBots;
-  readonly showArchived: boolean;
   readonly workers: WorkerIndex | null;
+}
+
+interface TitleVisibility {
+  readonly showArchived: boolean;
+  readonly workerOrder: WorkerOrder | null;
 }
 
 function searchTitles(input: SearchIndexInput) {
   const { workers } = input;
   const subjects = taskSearchSubjects(input, workers);
-  return { subjects, candidates: titleCandidates(input, subjects, workers) };
+  return { subjects, ...titleCandidates(input, subjects, workers) };
 }
 
 export function taskSearchIndex(input: SearchIndexInput): TaskSearchIndex {
-  const { subjects, candidates } = searchTitles(input);
+  const { subjects, candidates, archived } = searchTitles(input);
   const keys = new Map<string, string>();
   const hosts = new Map<string, string[]>();
   const excluded = new Set<string>();
@@ -237,9 +243,11 @@ export function taskSearchIndex(input: SearchIndexInput): TaskSearchIndex {
     unlisted.add(key);
     add(key, ownerHostId, identity.ownerUserId, identity.chatId);
   }
-  const match = chatSearchMatcher(
+  const rankTitles = chatSearchMatcher(
     [...candidates].map(([id, subject]) => ({ id, title: titleOf(subject) })),
   );
+  // Signals can change eligibility while the query and ranked matches stay put.
+  let last: { query: string; rows: readonly { id: string }[] } | null = null;
   return {
     subjects,
     keys,
@@ -247,8 +255,20 @@ export function taskSearchIndex(input: SearchIndexInput): TaskSearchIndex {
     excluded,
     unlisted,
     incomplete,
-    matchTitles: (query) => {
-      return match(query).flatMap((row) => {
+    matchTitles: (query, { workerOrder, showArchived }) => {
+      if (last?.query !== query) last = { query, rows: rankTitles(query) };
+      return last.rows.flatMap((row) => {
+        if (!showArchived && archived.has(row.id)) {
+          const worker = input.workers?.workers.get(row.id);
+          if (
+            !workerOrder ||
+            !worker ||
+            worker.root.archivedAt !== null ||
+            worker.bot.archivedAt !== null ||
+            !workerListed(workerOrder, worker)
+          )
+            return [];
+        }
         const subject = candidates.get(row.id);
         return subject === undefined ? [] : [{ key: row.id, subject }];
       });
@@ -267,7 +287,7 @@ export function taskSearchIndex(input: SearchIndexInput): TaskSearchIndex {
  */
 export function taskSearchResults(
   index: TaskSearchIndex,
-  input: {
+  input: TitleVisibility & {
     readonly query: string;
     /** Matches in what the bots view draws: the person's words and the bot's replies. */
     readonly ownWords: ReadonlyArray<TaskSearchMessageHit>;
@@ -277,7 +297,9 @@ export function taskSearchResults(
   // The matcher answers a blank query with every row; a blank query matches
   // no title here.
   const titleMatches =
-    input.query.trim().length === 0 ? [] : index.matchTitles(input.query);
+    input.query.trim().length === 0
+      ? []
+      : index.matchTitles(input.query, input);
   const hits = new Map<string, TaskSearchMessageHit>();
   const missing = new Set<string>();
   for (const hit of input.ownWords) {
@@ -378,6 +400,17 @@ function searchedInOwnWords(subject: TaskSearchSubject): boolean {
   }
 }
 
+function archivedTitle(chat: TaskChatRow, workers: WorkerIndex | null) {
+  const worker = workers?.workers.get(chat.id);
+  return (
+    chat.archivedAt !== null ||
+    (worker &&
+      (worker.archived ||
+        worker.root.archivedAt !== null ||
+        worker.bot.archivedAt !== null))
+  );
+}
+
 /**
  * The rows the title search reads, by the key their result takes: the
  * person's own chats the panel lists, and their teammates' bots and threads.
@@ -387,16 +420,21 @@ function titleCandidates(
     readonly chats: ReadonlyArray<TaskChatRow>;
     readonly teammates: ReadonlyArray<TeammateTaskBot>;
     readonly threadsOfOwnBots: ThreadsOfOwnBots;
-    readonly showArchived: boolean;
   },
   subjects: ReadonlyMap<string, TaskSearchSubject>,
   workers: WorkerIndex | null,
-): ReadonlyMap<string, TaskSearchSubject> {
+) {
+  const archived = new Set<string>();
   const candidates = new Map<string, TaskSearchSubject>();
   for (const chat of input.chats) {
     const subject = subjects.get(chat.id);
-    if (!subject || !visibleTitle(subject, chat, input.showArchived, workers))
+    if (
+      !subject ||
+      chat.pendingMove ||
+      (subject.kind === "thread" && !threadWritten(chat))
+    )
       continue;
+    if (archivedTitle(chat, workers)) archived.add(chat.id);
     candidates.set(chat.id, subject);
   }
   const recorded = new Map(input.chats.map((chat) => [chat.id, chat]));
@@ -425,7 +463,7 @@ function titleCandidates(
       });
     }
   }
-  return candidates;
+  return { candidates, archived };
 }
 
 /** The title a result is matched by: the name its row shows. */
@@ -526,23 +564,4 @@ function subjectOf(
     unstatedNested: role === "agent" && chat.chatKind === null,
     titleKind: role === null ? "chat" : TITLE_KIND_OF_ROLE[role],
   };
-}
-
-function visibleTitle(
-  subject: TaskSearchSubject,
-  chat: TaskChatRow,
-  showArchived: boolean,
-  workers: WorkerIndex | null,
-) {
-  if (chat.pendingMove) return false;
-  if (subject.kind === "thread" && !threadWritten(chat)) return false;
-  if (showArchived) return true;
-  if (chat.archivedAt !== null) return false;
-  const worker = workers?.workers.get(chat.id);
-  return (
-    !worker ||
-    (!worker.archived &&
-      worker.root.archivedAt === null &&
-      worker.bot.archivedAt === null)
-  );
 }

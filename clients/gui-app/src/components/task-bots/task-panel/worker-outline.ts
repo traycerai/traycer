@@ -5,7 +5,12 @@ import {
   type WorkerStart,
 } from "@/stores/task-bots/worker-pages";
 import type { ThreadLine } from "./thread-display-rows";
-import type { PanelWorker, WorkerIndex, WorkerOrder } from "./worker-index";
+import {
+  workerChildren,
+  type PanelWorker,
+  type WorkerIndex,
+  type WorkerOrder,
+} from "./worker-index";
 
 export interface WorkerProjection {
   readonly index: WorkerIndex;
@@ -18,11 +23,9 @@ export interface WorkerProjection {
 export function heldWorkers(
   index: WorkerIndex,
   front: PanelWorker | undefined,
-  showArchived: boolean,
 ) {
   const held = new Map<string, PanelWorker>();
   let worker = front;
-  if (worker?.archived && !showArchived) return held;
   while (worker) {
     held.set(worker.parentId, worker);
     worker = index.workers.get(worker.parentId);
@@ -60,9 +63,9 @@ function branch<T>(
 ): Entry<T>[] {
   const { botId, folds } = group;
   const { index, order, pages, held, showArchived } = input;
-  const ordered = order.changed.get(id) ?? index.children.get(id);
-  if (!ordered) return [];
-  const total = showArchived ? ordered.length : (index.liveCount.get(id) ?? 0);
+  const children = workerChildren(order, id, showArchived);
+  if (!children) return [];
+  const { ids: ordered, total } = children;
   if (!total) return [];
   const initial = id === botId && total <= WORKER_STEP;
   const stored = pages.get(id) ?? {

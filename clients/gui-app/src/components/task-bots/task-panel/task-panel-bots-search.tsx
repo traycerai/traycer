@@ -332,7 +332,6 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const search = useTaskBotsSearch({
-    showWorkers: props.showWorkers,
     epicId,
     sessionHostId,
     query,

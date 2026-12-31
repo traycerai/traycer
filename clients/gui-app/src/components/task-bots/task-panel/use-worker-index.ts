@@ -12,23 +12,8 @@ interface IndexedRows {
 export function useWorkerIndex(
   chats: readonly TaskChatRow[],
   census: TaskChatCensus,
-  enabled: true,
-): WorkerIndex;
-export function useWorkerIndex(
-  chats: readonly TaskChatRow[],
-  census: TaskChatCensus,
-  enabled: boolean,
-): WorkerIndex | null;
-export function useWorkerIndex(
-  chats: readonly TaskChatRow[],
-  census: TaskChatCensus,
-  enabled: boolean,
-): WorkerIndex | null {
+): WorkerIndex {
   const [previous, setPrevious] = useState<IndexedRows | null>(null);
-  if (!enabled) {
-    if (previous) setPrevious(null);
-    return null;
-  }
   if (previous?.chats === chats && previous.census === census)
     return previous.index;
   const index = indexWorkers(chats, census, previous?.index ?? null);

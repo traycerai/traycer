@@ -415,6 +415,147 @@ test("a bot with 51 workers starts closed, pages 50 plus one, and resets its pag
   await expect(page.getByRole("button", { name: "Show 1 more" })).toBeVisible();
 });
 
+test("a failed worker path entering and leaving above a visible anchor preserves its position", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 360 });
+  await open(page, "?archivedPath=1");
+  await setShowWorkers(page, true);
+
+  const anchor = workerRowOf(page, "wp-migration");
+  await anchor.scrollIntoViewIfNeeded();
+  const scroller = scrollerOf(page);
+  await scroller.evaluate((element) => {
+    const row = document.querySelector(
+      '[data-testid="task-panel-worker-row"][data-chat-id="wp-migration"]',
+    );
+    if (row !== null) {
+      element.scrollTop +=
+        row.getBoundingClientRect().top -
+        element.getBoundingClientRect().top -
+        8;
+    }
+  });
+  await nextFrames(page, 4);
+  const before = await boxOf(anchor);
+  const scrollRange = await scroller.evaluate((element) => ({
+    scrollHeight: element.scrollHeight,
+    clientHeight: element.clientHeight,
+    top: element.getBoundingClientRect().top,
+  }));
+  expect(scrollRange.scrollHeight).toBeGreaterThan(scrollRange.clientHeight);
+  expect(before.y).toBeCloseTo(scrollRange.top + 8, 0);
+
+  await expect(workerRowOf(page, "wp-reviewer")).toHaveCount(0);
+  await page.evaluate(() => window.__botsPanelProbe?.failed(["wp-links"]));
+  await expect(workerRowOf(page, "wp-reviewer")).toBeVisible();
+  await expect(workerRowOf(page, "wp-changelog")).toHaveCount(0);
+  await nextFrames(page, 4);
+  await expect
+    .poll(async () => (await anchor.boundingBox())?.y)
+    .toBeCloseTo(before.y, 0);
+
+  await page.evaluate(() => window.__botsPanelProbe?.failed([]));
+  await expect(workerRowOf(page, "wp-reviewer")).toHaveCount(0);
+  await nextFrames(page, 4);
+  await expect
+    .poll(async () => (await anchor.boundingBox())?.y)
+    .toBeCloseTo(before.y, 0);
+});
+
+test("focus moves to the next surviving worker when its focused archived path leaves", async ({
+  page,
+}) => {
+  await open(page, "?archivedPath=1");
+  await setShowWorkers(page, true);
+  await expect(
+    page.getByTestId("task-panel-bots-filter").first(),
+  ).toBeFocused();
+  await expect(workerRowOf(page, "wp-reviewer")).toHaveCount(0);
+  await page.evaluate(() => window.__botsPanelProbe?.failed(["wp-links"]));
+  const reviewerArrow = page.getByRole("button", {
+    name: "Show workers of Release reviewer",
+  });
+  await expect(reviewerArrow).toBeVisible();
+  await reviewerArrow.focus();
+  await expect(reviewerArrow).toBeFocused();
+
+  await page.evaluate(() => window.__botsPanelProbe?.failed([]));
+  await expect(workerRowOf(page, "wp-reviewer")).toHaveCount(0);
+  await expect(workerRowOf(page, "wp-deps")).toBeFocused();
+});
+
+test("losing a live bot's only worker arrow restores focus to its same-row control", async ({
+  page,
+}) => {
+  await open(page, "?archivedPath=1&liveParent=1");
+  await setShowWorkers(page, true);
+  await expect(
+    page.getByTestId("task-panel-bots-filter").first(),
+  ).toBeFocused();
+  await expect(workerRowOf(page, "wp-reviewer")).toHaveCount(0);
+  await page.evaluate(() => window.__botsPanelProbe?.failed(["wp-links"]));
+  const botArrow = page.getByRole("button", {
+    name: /^(Show|Hide) workers of Release helper$/,
+  });
+  await expect(botArrow).toBeVisible();
+  await botArrow.focus();
+  await expect(botArrow).toBeFocused();
+  await page.evaluate(() => window.__botsPanelProbe?.failed([]));
+  await expect(workerRowOf(page, "wp-reviewer")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", {
+      name: /^(Show|Hide) workers of Release helper$/,
+    }),
+  ).toHaveCount(0);
+  await expect(
+    rowOf(page, RELEASE_BOT).getByRole("button").first(),
+  ).toBeFocused();
+});
+
+test("Show more focuses worker 51 after a failed descendant promotes worker 00 across the page boundary", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?many=101&promotion=1");
+  await setShowWorkers(page, true);
+  await page
+    .getByRole("button", { name: "Show workers of Many workers" })
+    .click();
+
+  await expect(workerRowOf(page, "wp-many-worker-00")).toHaveCount(0);
+  const scroller = scrollerOf(page);
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  const more = page.getByRole("button", { name: "Show 50 more" });
+  await more.scrollIntoViewIfNeeded();
+  const displaced = workerRowOf(page, "wp-many-worker-51");
+  await expect(displaced).toBeVisible();
+  await expect(displaced).toBeInViewport();
+  await page.evaluate(() =>
+    window.__botsPanelProbe?.failed(["wp-many-worker-00-child"]),
+  );
+  await scroller.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await nextFrames(page, 4);
+  const promoted = workerRowOf(page, "wp-many-worker-00");
+  await expect(promoted).toBeVisible();
+  await promoted.scrollIntoViewIfNeeded();
+  await expect(displaced).toHaveCount(0);
+
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(more).toBeVisible();
+  await expect(displaced).toHaveCount(0);
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(displaced).toBeVisible();
+  await expect(displaced).toBeFocused();
+});
+
 test("keyboard Show 50 more focuses the first added worker", async ({
   page,
 }) => {

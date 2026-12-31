@@ -14,7 +14,7 @@ import {
   taskSearchResults,
   type TaskSearchMessageHit,
 } from "./task-bots-search-model";
-import { useWorkerIndex } from "./use-worker-index";
+import { WorkerStatusContext } from "./panel-worker-context";
 import { useOpenTaskChatRows, useOpenTaskCensus } from "./use-task-bots";
 import {
   TaskSearchCloudChatsContext,
@@ -46,6 +46,22 @@ function interleave(answers: ReadonlyMap<string, SourceAnswer>) {
   }
 }
 
+function useTitleBots(bots: readonly TaskBotSummary[]) {
+  // A bot's activity summary can change while its title and role are identical.
+  const [prior, setPrior] = useState(bots);
+  const titleBots =
+    prior.length === bots.length &&
+    bots.every(
+      (bot, i) =>
+        bot.chat === prior[i].chat &&
+        bot.ordinaryTeamChat === prior[i].ordinaryTeamChat,
+    )
+      ? prior
+      : bots;
+  if (titleBots !== prior) setPrior(titleBots);
+  return titleBots;
+}
+
 /** Title matches are local. Each recorded computer owns its answer and paging. */
 export function useTaskBotsSearch(input: {
   readonly epicId: string;
@@ -54,36 +70,28 @@ export function useTaskBotsSearch(input: {
   readonly rawQuery: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly showArchived: boolean;
-  readonly showWorkers: boolean;
 }) {
-  const {
-    epicId,
-    sessionHostId,
-    query,
-    rawQuery,
-    bots,
-    showArchived,
-    showWorkers,
-  } = input;
+  const { epicId, sessionHostId, query, rawQuery, bots, showArchived } = input;
   const cache = useQueryClient();
   const viewer = useAuthStore(signedInUserId) ?? "";
   const chats = useOpenTaskChatRows();
   const census = useOpenTaskCensus();
-  const workers = useWorkerIndex(chats, census, showWorkers);
+  const workerOrder = use(WorkerStatusContext)?.order ?? null;
+  const workers = workerOrder?.index ?? null;
   const cloudChats = use(TaskSearchCloudChatsContext);
   const teammates = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   const discovery = use(BotListStatusContext);
+  const titleBots = useTitleBots(bots);
   const index = useMemo(
     () =>
       taskSearchIndex({
         chats,
         census,
-        bots,
+        bots: titleBots,
         teammates,
         cloudChats,
         threadsOfOwnBots,
-        showArchived,
         workers,
         viewer,
         epicId,
@@ -92,11 +100,10 @@ export function useTaskBotsSearch(input: {
     [
       chats,
       census,
-      bots,
+      titleBots,
       teammates,
       cloudChats,
       threadsOfOwnBots,
-      showArchived,
       workers,
       viewer,
       epicId,
@@ -136,6 +143,8 @@ export function useTaskBotsSearch(input: {
     : [];
   const answers = ready ? entries : new Map<string, SourceAnswer>();
   const results = taskSearchResults(index, {
+    workerOrder,
+    showArchived,
     query,
     ownWords: interleave(answers),
   });

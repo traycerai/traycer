@@ -407,9 +407,8 @@ export function useMeetThreads(bots: ReadonlyArray<TaskBotSummary>): void {
 /**
  * The classic per-chat failure of each of a task's chats that is not
  * archived, each read under its own host; a chat with no host is not read.
- * Keyed by `chatFailureKey`. Every reader of a task's bots reads the failure
- * of a chat that is not archived alone: a bot, a thread and a worker each
- * leave an archived chat out with what is under it.
+ * Keyed by `chatFailureKey`. Only the chat's own archive state excludes
+ * it here. A worker's failure can keep its archived starter visible.
  */
 export function useTaskChatFailures(
   taskId: string,

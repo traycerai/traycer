@@ -1,6 +1,8 @@
+import { workerListed } from "./worker-index";
 import { PanelWorkersContext, type PanelWorkers } from "./panel-worker-context";
 import {
   PanelWorkerProvider,
+  WorkerStatusProvider,
   WorkerArrow,
   HiddenWorkerMark,
   MoreWorkers,
@@ -387,7 +389,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
       revealActive={activePanel === "bots"}
     />
   );
-  const list =
+  const content =
     showWorkers && !searching ? (
       <PanelWorkerProvider
         epicId={props.epicId}
@@ -400,6 +402,11 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
     ) : (
       rows
     );
+  const list = showWorkers ? (
+    <WorkerStatusProvider epicId={props.epicId}>{content}</WorkerStatusProvider>
+  ) : (
+    content
+  );
   return (
     <>
       <TaskBotsSearchField
@@ -647,7 +654,12 @@ function TaskBotsList(
     const listed = new Set(bots.rows.map((row) => row.nodeId));
     const alreadyPlaced = (id: string) => {
       const worker = workers?.index.workers.get(id);
-      return worker && !worker.archived && listed.has(worker.root.id);
+      return (
+        worker &&
+        workers &&
+        workerListed(workers.order, worker) &&
+        listed.has(worker.root.id)
+      );
     };
     return Array.from(chats.values()).filter(
       (item) =>
@@ -1434,7 +1446,9 @@ function appendOutline(block: OutlineBlock) {
       return;
     }
     if (line.kind === "worker") {
-      const { chat, archived } = line.worker;
+      const { chat } = line.worker;
+      const archived =
+        line.worker.archived && !projection.order.states.has(chat.id);
       const rowKey = `worker:${chat.id}`;
       parents.set(chat.id, rowKey);
       const arrow = folds.get(chat.id);

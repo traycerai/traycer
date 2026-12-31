@@ -4,7 +4,8 @@ import {
   thread as taskThread,
   worker as taskWorker,
 } from "@/components/task-bots/task-panel/__tests__/task-chat-row-fixture";
-import { orderWorkers } from "../worker-index";
+import { orderWorkers, workerCounts } from "../worker-index";
+import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import { workerIndexForTest } from "./worker-index-test-helper";
 import {
   heldWorkers,
@@ -62,7 +63,15 @@ function projection(
 ): WorkerProjection {
   return {
     index: rows,
-    order: orderWorkers(rows, new Map(), new Map(), null),
+    order: orderWorkers(
+      rows,
+      {
+        failures: new Map(),
+        needs: new Map(),
+        activity: { working: new Set(), turn: new Set() },
+      },
+      null,
+    ),
     pages: new Map([
       ["bot", { open: true, limit: 50, extra: null }],
       ["thread", { open: true, limit: 50, extra: null }],
@@ -70,6 +79,18 @@ function projection(
     held: new Map(),
     showArchived,
   };
+}
+
+function emptyOrder(index: WorkerIndex) {
+  return orderWorkers(
+    index,
+    {
+      failures: new Map(),
+      needs: new Map(),
+      activity: { working: new Set(), turn: new Set() },
+    },
+    null,
+  );
 }
 
 function lineIds<T>(lines: readonly OutlineLine<T>[]) {
@@ -153,6 +174,95 @@ describe("workerOutline", () => {
     expect(
       lineIds(workerOutline("bot", threads, projection(index, false)).lines),
     ).toEqual(["thread:thread", "worker:thread-worker", "worker:bot-worker"]);
+  });
+
+  it("keeps a failed leaf and its archived starter path in the outline with archive hidden", () => {
+    const index = indexWorkers(
+      [
+        bot(),
+        worker("archived-starter", "bot", 2, 9),
+        worker("failed-leaf", "archived-starter", 3, null),
+      ],
+      [],
+    );
+    const order = orderWorkers(
+      index,
+      {
+        failures: new Map([[chatFailureKey(HOST, "failed-leaf"), true]]),
+        needs: new Map(),
+        activity: { working: new Set(), turn: new Set() },
+      },
+      null,
+    );
+    const result = workerOutline("bot", [], {
+      ...projection(index, false),
+      order,
+      pages: new Map([
+        ["bot", { open: true, limit: 50, extra: null }],
+        ["archived-starter", { open: true, limit: 50, extra: null }],
+      ]),
+    });
+
+    expect(lineIds(result.lines)).toEqual([
+      "worker:archived-starter",
+      "worker:failed-leaf",
+    ]);
+  });
+
+  it("places a failed descendant's kept sibling among live siblings ahead of an interleaved archived sibling", () => {
+    const index = indexWorkers(
+      [
+        bot(),
+        worker("older-live", "bot", 2, null),
+        worker("quiet-archived", "bot", 3, 20),
+        worker("kept-archived", "bot", 4, 10),
+        worker("failed-descendant", "kept-archived", 5, null),
+      ],
+      [],
+    );
+    const order = orderWorkers(
+      index,
+      {
+        failures: new Map([[chatFailureKey(HOST, "failed-descendant"), true]]),
+        needs: new Map(),
+        activity: { working: new Set(), turn: new Set() },
+      },
+      null,
+    );
+    const result = workerOutline("bot", [], {
+      ...projection(index, false),
+      order,
+      pages: new Map([
+        ["bot", { open: true, limit: 50, extra: null }],
+        ["kept-archived", { open: true, limit: 50, extra: null }],
+      ]),
+    });
+
+    expect(lineIds(result.lines)).toEqual([
+      "worker:kept-archived",
+      "worker:failed-descendant",
+      "worker:older-live",
+    ]);
+    expect(workerCounts(order, "bot")).toEqual({
+      failed: 1,
+      asking: 0,
+      working: 0,
+    });
+
+    const withArchived = workerOutline("bot", [], {
+      ...projection(index, true),
+      order,
+      pages: new Map([
+        ["bot", { open: true, limit: 50, extra: null }],
+        ["kept-archived", { open: true, limit: 50, extra: null }],
+      ]),
+    });
+    expect(lineIds(withArchived.lines)).toEqual([
+      "worker:kept-archived",
+      "worker:failed-descendant",
+      "worker:older-live",
+      "worker:quiet-archived",
+    ]);
   });
 
   it("keeps competing subthreads ahead of their thread's workers", () => {
@@ -334,7 +444,7 @@ describe("workerOutline", () => {
     const input = {
       ...projection(index, false),
       pages: new Map([["bot", { open: false, limit: 50, extra: null }]]),
-      held: heldWorkers(index, front, false),
+      held: heldWorkers(index, front),
     };
     const threadEntries: ThreadEntry<{ id: string }>[] = [
       { kind: "thread", depth: 1, id: "thread", thread: { id: "thread" } },
@@ -379,7 +489,7 @@ describe("workerOutline", () => {
     const held = workerOutline("bot", threads, {
       ...projection(index, false),
       pages: collapsedPages,
-      held: heldWorkers(index, front, false),
+      held: heldWorkers(index, front),
     });
     expect(lineIds(held.lines)).toEqual([
       "thread:thread",
@@ -390,7 +500,7 @@ describe("workerOutline", () => {
     const released = workerOutline("bot", threads, {
       ...projection(index, false),
       pages: collapsedPages,
-      held: heldWorkers(index, undefined, false),
+      held: heldWorkers(index, undefined),
     });
     expect(lineIds(released.lines)).toEqual(["thread:thread"]);
     expect(released.folds.get("thread")?.open).toBe(false);
@@ -477,14 +587,14 @@ describe("workerOutline", () => {
       ),
     ];
     const index = indexWorkers(chats, []);
-    const order = orderWorkers(index, new Map(), new Map(), null);
+    const order = emptyOrder(index);
     const front = index.workers.get("w26");
     if (!front) throw new Error("missing 75th worker");
     const first = workerOutline("bot", [], {
       index,
       order,
       pages: new Map([["bot", { open: true, limit: 50, extra: null }]]),
-      held: heldWorkers(index, front, false),
+      held: heldWorkers(index, front),
       showArchived: false,
     });
     const more = first.lines.find((line) => line.kind === "more");
@@ -496,7 +606,7 @@ describe("workerOutline", () => {
       index,
       order,
       pages: new Map([["bot", more.page]]),
-      held: heldWorkers(index, front, false),
+      held: heldWorkers(index, front),
       showArchived: false,
     });
     const ids = expanded.lines
@@ -527,9 +637,9 @@ describe("workerOutline", () => {
     if (!front) throw new Error("missing held child worker");
     const result = workerOutline("bot", [], {
       index,
-      order: orderWorkers(index, new Map(), new Map(), null),
+      order: emptyOrder(index),
       pages: new Map([["bot", { open: true, limit: 50, extra: null }]]),
-      held: heldWorkers(index, front, false),
+      held: heldWorkers(index, front),
       showArchived: false,
     });
     const ids = result.lines
@@ -565,7 +675,6 @@ describe("workerOutline", () => {
     const classifySpy = vi.spyOn(classify, "classifyTaskChat");
     const index = indexWorkers(chats, []);
     expect(classifySpy).toHaveBeenCalledTimes(chats.length);
-    const order = orderWorkers(index, new Map(), new Map(), null);
     let childReads = 0;
     const trackedChildren = new Map(
       [...index.children].map(([parentId, ids]) => [
@@ -580,6 +689,7 @@ describe("workerOutline", () => {
       ]),
     );
     const measuredIndex: WorkerIndex = { ...index, children: trackedChildren };
+    const order = emptyOrder(measuredIndex);
     rowReads = 0;
     const threadEntries: ThreadEntry<{ id: string }>[] = [
       { kind: "thread", depth: 1, id: "thread", thread: { id: "thread" } },
@@ -597,6 +707,7 @@ describe("workerOutline", () => {
     );
     expect(classifySpy).toHaveBeenCalledTimes(chats.length);
     expect(childReads).toBeLessThan(60);
+    expect(childReads).toBeGreaterThan(0);
 
     rowReads = 0;
     childReads = 0;
@@ -618,6 +729,7 @@ describe("workerOutline", () => {
     );
     expect(classifySpy).toHaveBeenCalledTimes(chats.length);
     expect(childReads).toBeLessThan(120);
+    expect(childReads).toBeGreaterThan(0);
 
     childReads = 0;
     workerOutline("bot", threadEntries, {
@@ -633,12 +745,13 @@ describe("workerOutline", () => {
       showArchived: true,
     });
     expect(childReads).toBeLessThan(120);
+    expect(childReads).toBeGreaterThan(0);
 
     const front = index.workers.get("w0");
     if (!front) throw new Error("missing far worker");
     rowReads = 0;
     childReads = 0;
-    const held = heldWorkers(index, front, false);
+    const held = heldWorkers(index, front);
     const result = workerOutline("bot", threadEntries, {
       index: measuredIndex,
       order,

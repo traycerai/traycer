@@ -18,7 +18,6 @@ import {
 } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import { PanelNeedsYouDot } from "./task-panel-parts";
 import { ChevronRight } from "lucide-react";
 import {
@@ -50,11 +49,9 @@ import {
 } from "./use-task-bots";
 import {
   orderWorkers,
-  workerSummary,
+  workerCounts,
+  workerListed,
   type PanelWorker,
-  type WorkerSummary,
-  type WorkerIndex,
-  type WorkerOrder,
   type WorkerCounts,
 } from "./worker-index";
 import {
@@ -70,6 +67,8 @@ import {
   useWorkerPages,
 } from "@/stores/task-bots/worker-pages";
 import {
+  WorkerStatusContext,
+  type WorkerStatus,
   PanelScrollContext,
   PanelWorkersContext,
   type WorkerBlock,
@@ -77,42 +76,47 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { PanelTileSource } from "@/stores/task-bots/panel-front-tile";
 import type { TaskChatRow } from "./task-bots-model";
-import type { EpicAgentActivity } from "@/lib/agent-activity";
 
-interface Status {
-  readonly needs: ReadonlyMap<string, NeedsYouReason>;
-  readonly activity: EpicAgentActivity;
-  readonly failures: ReadonlyMap<string, boolean>;
-  readonly counts: ReadonlyMap<string, WorkerCounts>;
-}
 interface WorkerActions {
-  readonly status: StoreApi<Status>;
+  readonly status: StoreApi<WorkerStatus>;
   readonly ready: boolean;
   readonly tabId: string;
   readonly source: PanelTileSource;
   readonly open: OpenWorkerTile;
 }
 const Actions = createContext<WorkerActions | null>(null);
-function useOrder(
-  index: WorkerIndex,
-  failures: ReadonlyMap<string, boolean>,
-  needs: ReadonlyMap<string, unknown>,
-) {
-  const [last, setLast] = useState<{
-    index: WorkerIndex;
-    failures: ReadonlyMap<string, boolean>;
-    needs: ReadonlyMap<string, unknown>;
-    order: WorkerOrder;
-  } | null>(null);
+
+export function WorkerStatusProvider(props: {
+  epicId: string;
+  children: ReactNode;
+}) {
+  const { epicId } = props;
+  const chats = useOpenTaskChatRows();
+  const census = useOpenTaskCensus();
+  const index = useWorkerIndex(chats, census);
+  const failures = useTaskChatFailures(epicId, chats);
+  const needs = useTaskNeedsYou(epicId, chats);
+  const activity = useEpicAgentActivity(epicId);
+  const [last, setLast] = useState<WorkerStatus | null>(null);
+  let current = last;
   if (
-    last?.index === index &&
-    last.failures === failures &&
-    last.needs === needs
-  )
-    return last.order;
-  const order = orderWorkers(index, failures, needs, last?.order ?? null);
-  setLast({ index, failures, needs, order });
-  return order;
+    !current ||
+    current.order.index !== index ||
+    current.failures !== failures ||
+    current.needs !== needs ||
+    current.activity !== activity
+  ) {
+    const order = orderWorkers(
+      index,
+      { failures, needs, activity },
+      last?.order ?? null,
+    );
+    current = { failures, needs, activity, order };
+    setLast(current);
+  }
+  return (
+    <WorkerStatusContext value={current}>{props.children}</WorkerStatusContext>
+  );
 }
 
 type BlockInput = Omit<WorkerProjection, "pages">;
@@ -120,18 +124,8 @@ type BlockInput = Omit<WorkerProjection, "pages">;
 function changedBots(input: BlockInput, before: BlockInput | undefined) {
   const dirty = new Set<string>();
   if (!before) return dirty;
-  if (before.order !== input.order) {
-    for (const id of new Set([
-      ...input.order.priority.keys(),
-      ...before.order.priority.keys(),
-    ])) {
-      if (input.order.priority.get(id) === before.order.priority.get(id))
-        continue;
-      const worker =
-        input.index.workers.get(id) ?? before.index.workers.get(id);
-      if (worker) dirty.add(worker.bot.id);
-    }
-  }
+  if (before.order !== input.order)
+    for (const bot of input.order.dirtyBots) dirty.add(bot);
   // A new index recreates the path even when only another bot changed.
   if (before.held !== input.held) {
     for (const [id, held] of input.held)
@@ -153,6 +147,20 @@ function sameBlock(
   );
 }
 
+// Count-only updates go directly to the mounted marks. A change in the
+// structural index or in eligibility still requires projecting the affected bots.
+function sameOutline(
+  before: BlockInput,
+  next: BlockInput,
+  dirty: ReadonlySet<string>,
+) {
+  return (
+    before.index === next.index &&
+    before.showArchived === next.showArchived &&
+    dirty.size === 0
+  );
+}
+
 function useBlocks(input: BlockInput, tabId: string) {
   const { byBot } = useWorkerPages(tabId);
   const [cache, setCache] = useState<{
@@ -160,9 +168,10 @@ function useBlocks(input: BlockInput, tabId: string) {
     pages: typeof byBot;
     blocks: Map<string, WorkerBlock>;
   } | null>(null);
-  if (cache?.input === input && cache.pages === byBot) return cache.blocks;
-  const blocks = new Map<string, WorkerBlock>();
   const dirty = changedBots(input, cache?.input);
+  if (cache && cache.pages === byBot && sameOutline(cache.input, input, dirty))
+    return cache.blocks;
+  const blocks = new Map<string, WorkerBlock>();
   for (const [botId, rows] of input.index.blocks) {
     const previous = cache?.blocks.get(botId);
     const before = previous?.index.blocks.get(botId);
@@ -183,6 +192,8 @@ function useBlocks(input: BlockInput, tabId: string) {
   return blocks;
 }
 
+const EMPTY_PATH = new Map<string, PanelWorker>();
+
 export function PanelWorkerProvider(props: {
   epicId: string;
   tabId: string;
@@ -191,69 +202,37 @@ export function PanelWorkerProvider(props: {
   children: ReactNode;
 }) {
   const { epicId, tabId, sessionHostId, showArchived } = props;
-  const chats = useOpenTaskChatRows();
-  const census = useOpenTaskCensus();
-  const index = useWorkerIndex(chats, census, true);
-  const failures = useTaskChatFailures(epicId, chats);
-  const needs = useTaskNeedsYou(epicId, chats);
-  const order = useOrder(index, failures, needs);
+  const current = use(WorkerStatusContext);
+  if (!current) throw new Error("Missing worker status");
+  const { order } = current;
+  const { index } = order;
   const { active, source } = useActivePanelTile(tabId);
-  const heldPath = useMemo(() => {
+  const front = useMemo(() => {
     const identity = active && tileChatIdentity(active);
-    if (!identity) return new Map<string, PanelWorker>();
+    if (!identity) return undefined;
     const candidate = index.workers.get(identity.id);
-    const front =
-      candidate &&
+    return candidate &&
       sameChatIdentity(
         identity,
         taskChatIdentity(candidate.chat, sessionHostId),
       )
-        ? candidate
-        : undefined;
-    return heldWorkers(index, front, showArchived);
-  }, [index, active, sessionHostId, showArchived]);
+      ? candidate
+      : undefined;
+  }, [index, active, sessionHostId]);
+  // Keep the page bonus for the whole tile identity, even when its last
+  // signal clears. Only a listed worker can hold disclosures open.
+  const path = useMemo(() => heldWorkers(index, front), [index, front]);
+  const heldPath =
+    front && (showArchived || workerListed(order, front)) ? path : EMPTY_PATH;
   useLayoutEffect(() => {
-    releaseWorkerExtras(tabId, heldPath, source);
-  }, [tabId, heldPath, source]);
+    releaseWorkerExtras(tabId, path, source);
+  }, [tabId, path, source]);
   const input = useMemo(
     () => ({ index, order, held: heldPath, showArchived }),
     [index, order, heldPath, showArchived],
   );
   const blocks = useBlocks(input, tabId);
-  const activity = useEpicAgentActivity(epicId);
-  const [summary, setSummary] = useState<{
-    index: WorkerIndex;
-    order: WorkerOrder;
-    turn: ReadonlySet<string>;
-    value: WorkerSummary;
-  } | null>(null);
-  const { turn } = activity;
-  let held = summary;
-  if (
-    !held ||
-    held.index !== index ||
-    held.order !== order ||
-    held.turn !== turn
-  ) {
-    held = {
-      index,
-      order,
-      turn,
-      value: workerSummary(
-        index,
-        order,
-        turn,
-        held?.index === index ? held.value : null,
-      ),
-    };
-    setSummary(held);
-  }
-  const counts = held.value.counts;
-  const current = useMemo(
-    () => ({ activity, failures, needs, counts }),
-    [activity, failures, needs, counts],
-  );
-  const [status] = useState(() => createStore<Status>(() => current));
+  const [status] = useState(() => createStore<WorkerStatus>(() => current));
   useLayoutEffect(() => status.setState(current, true), [current, status]);
   const openTile = useOpenWorkerTile(epicId, tabId);
   const close = useTaskPanelDrawerClose();
@@ -287,8 +266,8 @@ export function PanelWorkerProvider(props: {
     [tabId, source, status, ready, handle, openTile, close, sessionHostId],
   );
   const value = useMemo(
-    () => ({ index, blocks, ready }),
-    [index, blocks, ready],
+    () => ({ index, order, blocks, ready }),
+    [index, order, blocks, ready],
   );
   return (
     <Actions value={actions}>
@@ -336,7 +315,7 @@ export function WorkerArrow({
   const { status, tabId, source } = useActions();
   const request = use(PanelScrollContext);
   const counts = useStore(status, (s) =>
-    fold.open ? undefined : description(s.counts.get(fold.id)),
+    fold.open ? undefined : description(workerCounts(s.order, fold.id)),
   );
   const descriptionId = useId();
   const [open, setOpen] = useState(false);
@@ -410,7 +389,7 @@ export function HiddenWorkerMark(props: {
   const { status } = useActions();
   const kind = useStore(status, (s) => {
     if (props.fold.open) return null;
-    const counts = s.counts.get(props.fold.id);
+    const counts = workerCounts(s.order, props.fold.id);
     if (counts?.failed) return "failed";
     if (counts?.asking) return "asking";
     if (counts?.working) return "working";

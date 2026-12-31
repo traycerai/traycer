@@ -4,7 +4,7 @@ import {
   worker as taskWorker,
 } from "@/components/task-bots/task-panel/__tests__/task-chat-row-fixture";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
-import { orderWorkers, workerSummary } from "../worker-index";
+import { orderWorkers, workerChildren, workerCounts } from "../worker-index";
 import { workerIndexForTest } from "./worker-index-test-helper";
 
 const HOST = "host-workers";
@@ -77,28 +77,38 @@ describe("indexWorkers", () => {
     ]);
     const first = orderWorkers(
       workerIndex,
-      new Map([
-        [failKey, true],
-        [chatFailureKey(HOST, "both"), true],
-      ]),
-      needs,
+      {
+        failures: new Map([
+          [failKey, true],
+          [chatFailureKey(HOST, "both"), true],
+        ]),
+        needs,
+        activity: { working: new Set(), turn: new Set() },
+      },
       null,
     );
 
-    expect(first.changed.get("bot") ?? workerIndex.children.get("bot")).toEqual(
-      ["both", "fail", "ask", "new", "old"],
-    );
+    expect(workerChildren(first, "bot", false)?.ids).toEqual([
+      "both",
+      "fail",
+      "ask",
+      "new",
+      "old",
+    ]);
 
     const later = orderWorkers(
       workerIndex,
-      new Map([
-        [chatFailureKey(HOST, "new"), true],
-        [chatFailureKey(HOST, "both"), true],
-      ]),
-      needs,
+      {
+        failures: new Map([
+          [chatFailureKey(HOST, "new"), true],
+          [chatFailureKey(HOST, "both"), true],
+        ]),
+        needs,
+        activity: { working: new Set(), turn: new Set() },
+      },
       first,
     );
-    expect(later.changed.get("bot")).toEqual([
+    expect(workerChildren(later, "bot", false)?.ids).toEqual([
       "both",
       "new",
       "ask",
@@ -107,8 +117,8 @@ describe("indexWorkers", () => {
     ]);
   });
 
-  it("ranks a live sibling from an urgent descendant behind its closed arrow", () => {
-    const workerIndex = workerIndexForTest(
+  it("ranks a live sibling from a failed descendant ahead of a newer ordinary sibling", () => {
+    const index = workerIndexForTest(
       [
         bot("bot"),
         worker("newer-sibling", "bot", 20, null),
@@ -118,26 +128,119 @@ describe("indexWorkers", () => {
       [],
       null,
     );
-    const failure = chatFailureKey(HOST, "failed-descendant");
-    const failed = orderWorkers(
-      workerIndex,
-      new Map([[failure, true]]),
-      new Map(),
+    const order = orderWorkers(
+      index,
+      {
+        failures: new Map([[chatFailureKey(HOST, "failed-descendant"), true]]),
+        needs: new Map(),
+        activity: { working: new Set(), turn: new Set() },
+      },
       null,
     );
 
-    expect(failed.changed.get("bot")).toEqual(["ancestor", "newer-sibling"]);
-    expect(failed.priority.get("ancestor")).toBe("failed");
-    expect(failed.priority.get("failed-descendant")).toBe("failed");
+    expect(workerChildren(order, "bot", false)?.ids).toEqual([
+      "ancestor",
+      "newer-sibling",
+    ]);
+    expect(workerCounts(order, "bot")).toEqual({
+      failed: 1,
+      asking: 0,
+      working: 0,
+    });
+  });
 
-    const asking = orderWorkers(
-      workerIndex,
-      new Map(),
-      new Map([["failed-descendant", { kind: "approval" }]]),
+  it("ranks a live sibling from an asking descendant ahead of a newer ordinary sibling", () => {
+    const index = workerIndexForTest(
+      [
+        bot("bot"),
+        worker("newer-sibling", "bot", 20, null),
+        worker("ancestor", "bot", 10, null),
+        worker("asking-descendant", "ancestor", 30, null),
+      ],
+      [],
+      null,
+    );
+    const order = orderWorkers(
+      index,
+      {
+        failures: new Map(),
+        needs: new Map([["asking-descendant", { kind: "approval" }]]),
+        activity: { working: new Set(), turn: new Set() },
+      },
+      null,
+    );
+
+    expect(workerChildren(order, "bot", false)?.ids).toEqual([
+      "ancestor",
+      "newer-sibling",
+    ]);
+    expect(workerCounts(order, "bot")).toEqual({
+      failed: 0,
+      asking: 1,
+      working: 0,
+    });
+  });
+
+  it("keeps a working branch at position 51 until failure promotes it, then demotes it when failure clears", () => {
+    const index = workerIndexForTest(
+      [
+        bot("bot"),
+        ...Array.from({ length: 50 }, (_, at) =>
+          worker(`live-${String(at).padStart(2, "0")}`, "bot", at + 2, null),
+        ),
+        worker("archived-B", "bot", 1, 9),
+        worker("working-leaf", "archived-B", 100, null),
+      ],
+      [],
+      null,
+    );
+    const working = orderWorkers(
+      index,
+      {
+        failures: new Map(),
+        needs: new Map(),
+        activity: {
+          working: new Set(["working-leaf"]),
+          turn: new Set(["working-leaf"]),
+        },
+      },
+      null,
+    );
+    const workingChildren = workerChildren(working, "bot", false);
+    expect(workingChildren?.total).toBe(51);
+    expect(workingChildren?.ids.indexOf("archived-B")).toBe(50);
+
+    const failed = orderWorkers(
+      index,
+      {
+        failures: new Map([[chatFailureKey(HOST, "working-leaf"), true]]),
+        needs: new Map(),
+        activity: {
+          working: new Set(["working-leaf"]),
+          turn: new Set(["working-leaf"]),
+        },
+      },
+      working,
+    );
+    const failedChildren = workerChildren(failed, "bot", false);
+    expect(failedChildren?.ids[0]).toBe("archived-B");
+    expect(workerChildren(failed, "bot", true)?.ids[0]).toBe("archived-B");
+
+    const cleared = orderWorkers(
+      index,
+      {
+        failures: new Map(),
+        needs: new Map(),
+        activity: {
+          working: new Set(["working-leaf"]),
+          turn: new Set(["working-leaf"]),
+        },
+      },
       failed,
     );
-    expect(asking.changed.get("bot")).toEqual(["ancestor", "newer-sibling"]);
-    expect(asking.priority.get("ancestor")).toBe("asking");
+    const clearedChildren = workerChildren(cleared, "bot", false);
+    expect(clearedChildren?.ids.indexOf("archived-B")).toBe(50);
+    expect(clearedChildren?.ids.slice(0, 50)).not.toContain("archived-B");
   });
 
   it("reuses structural sibling order after an unrelated rename and dirties only the changed parent's urgency order", () => {
@@ -151,8 +254,16 @@ describe("indexWorkers", () => {
     ];
     const firstIndex = workerIndexForTest(original, [], null);
     const failures = new Map([[chatFailureKey(HOST, "a"), true]]);
-    const firstOrder = orderWorkers(firstIndex, failures, new Map(), null);
-    expect(firstOrder.changed.get("bot")).toEqual(["a", "b"]);
+    const firstOrder = orderWorkers(
+      firstIndex,
+      {
+        failures,
+        needs: new Map(),
+        activity: { working: new Set(), turn: new Set() },
+      },
+      null,
+    );
+    expect(workerChildren(firstOrder, "bot", false)?.ids).toEqual(["a", "b"]);
     const renamed = original.map((row) =>
       row.id === "c" ? { ...row, title: "A different title" } : row,
     );
@@ -162,18 +273,43 @@ describe("indexWorkers", () => {
     expect(nextIndex.children.get("other-bot")).toBe(
       firstIndex.children.get("other-bot"),
     );
-    const nextOrder = orderWorkers(
+    const renamedOrder = orderWorkers(
       nextIndex,
-      new Map([
-        [chatFailureKey(HOST, "a"), true],
-        [chatFailureKey(HOST, "c"), true],
-      ]),
-      new Map(),
+      {
+        failures,
+        needs: new Map(),
+        activity: { working: new Set(), turn: new Set() },
+      },
       firstOrder,
     );
 
-    expect(nextOrder.changed.get("bot")).toBe(firstOrder.changed.get("bot"));
-    expect(nextOrder.changed.get("other-bot")).toEqual(["c", "d"]);
+    expect(workerChildren(renamedOrder, "bot", false)?.ids).toBe(
+      workerChildren(firstOrder, "bot", false)?.ids,
+    );
+    expect(workerChildren(renamedOrder, "other-bot", false)?.ids).toBe(
+      workerChildren(firstOrder, "other-bot", false)?.ids,
+    );
+    expect(renamedOrder.states).toEqual(firstOrder.states);
+
+    const nextOrder = orderWorkers(
+      nextIndex,
+      {
+        failures: new Map([
+          [chatFailureKey(HOST, "a"), true],
+          [chatFailureKey(HOST, "c"), true],
+        ]),
+        needs: new Map(),
+        activity: { working: new Set(), turn: new Set() },
+      },
+      renamedOrder,
+    );
+    expect(workerChildren(nextOrder, "bot", false)?.ids).toBe(
+      workerChildren(renamedOrder, "bot", false)?.ids,
+    );
+    expect(workerChildren(nextOrder, "other-bot", false)?.ids).toEqual([
+      "c",
+      "d",
+    ]);
 
     const resorted = workerIndexForTest(
       renamed.map((row) => (row.id === "a" ? { ...row, createdAt: 99 } : row)),
@@ -197,32 +333,29 @@ describe("indexWorkers", () => {
       [],
       null,
     );
-    const failed = orderWorkers(
+    const order = orderWorkers(
       workerIndex,
-      new Map([[chatFailureKey(HOST, "archived"), true]]),
-      new Map(),
+      {
+        failures: new Map([[chatFailureKey(HOST, "archived"), true]]),
+        needs: new Map(),
+        activity: { working: new Set(["active", "archived"]), turn: new Set() },
+      },
       null,
     );
 
-    const summary = workerSummary(
-      workerIndex,
-      failed,
-      new Set(["active", "archived"]),
-      null,
-    );
-    expect(summary.counts.get("parent")).toEqual({
+    expect(workerCounts(order, "parent")).toEqual({
       failed: 0,
       asking: 0,
       working: 1,
     });
-    expect(summary.counts.get("bot")).toEqual({
+    expect(workerCounts(order, "bot")).toEqual({
       failed: 0,
       asking: 0,
       working: 1,
     });
   });
 
-  it("counts a descendant urgency once at each ancestor and clears its stale asking rank", () => {
+  it("counts simultaneous parent asking and leaf failure once, then clears only the asking count", () => {
     const workerIndex = workerIndexForTest(
       [
         bot("bot"),
@@ -233,44 +366,26 @@ describe("indexWorkers", () => {
       [],
       null,
     );
-    const asking = orderWorkers(
+    const askingAndFailed = orderWorkers(
       workerIndex,
-      new Map(),
-      new Map([["parent", { kind: "question" }]]),
+      {
+        failures: new Map([[chatFailureKey(HOST, "leaf"), true]]),
+        needs: new Map([["parent", { kind: "question" }]]),
+        activity: { working: new Set(), turn: new Set() },
+      },
       null,
     );
-    const askingSummary = workerSummary(workerIndex, asking, new Set(), null);
-    expect(askingSummary.counts.get("bot")).toEqual({
-      failed: 0,
-      asking: 1,
-      working: 0,
-    });
-
-    const failed = orderWorkers(
-      workerIndex,
-      new Map([[chatFailureKey(HOST, "leaf"), true]]),
-      new Map([["parent", { kind: "question" }]]),
-      asking,
-    );
-    const failedSummary = workerSummary(
-      workerIndex,
-      failed,
-      new Set(),
-      askingSummary,
-    );
-    expect(failed.priority.get("parent")).toBe("failed");
-    expect(failed.priority.get("leaf")).toBe("failed");
-    expect(failedSummary.counts.get("middle")).toEqual({
+    expect(workerCounts(askingAndFailed, "middle")).toEqual({
       failed: 1,
       asking: 0,
       working: 0,
     });
-    expect(failedSummary.counts.get("parent")).toEqual({
+    expect(workerCounts(askingAndFailed, "parent")).toEqual({
       failed: 1,
       asking: 0,
       working: 0,
     });
-    expect(failedSummary.counts.get("bot")).toEqual({
+    expect(workerCounts(askingAndFailed, "bot")).toEqual({
       failed: 1,
       asking: 1,
       working: 0,
@@ -278,20 +393,77 @@ describe("indexWorkers", () => {
 
     const cleared = orderWorkers(
       workerIndex,
-      new Map([[chatFailureKey(HOST, "leaf"), true]]),
-      new Map(),
-      failed,
+      {
+        failures: new Map([[chatFailureKey(HOST, "leaf"), true]]),
+        needs: new Map(),
+        activity: { working: new Set(), turn: new Set() },
+      },
+      askingAndFailed,
     );
-    const clearedSummary = workerSummary(
-      workerIndex,
-      cleared,
-      new Set(),
-      failedSummary,
-    );
-    expect(clearedSummary.counts.get("bot")).toEqual({
+    expect(workerCounts(cleared, "bot")).toEqual({
       failed: 1,
       asking: 0,
       working: 0,
     });
+  });
+
+  it("updates one deep urgency path without visiting unrelated deep ancestors", () => {
+    const depth = 32;
+    const rows = [bot("bot")];
+    for (const branch of ["left", "right"]) {
+      let parentId = "bot";
+      for (let level = 0; level < depth; level++) {
+        const id = `${branch}-${level}`;
+        rows.push(worker(id, parentId, level, null));
+        parentId = id;
+      }
+    }
+    const index = workerIndexForTest(rows, [], null);
+    const leftLeaf = `left-${depth - 1}`;
+    const rightLeaf = `right-${depth - 1}`;
+    let unrelatedAncestorVisits = 0;
+    const slots = new Proxy(index.slots, {
+      get(target, property): unknown {
+        if (property === "get") {
+          return (id: string) => {
+            if (id.startsWith("right-") && id !== rightLeaf && id !== "right-0")
+              unrelatedAncestorVisits += 1;
+            return target.get(id);
+          };
+        }
+        return Reflect.get(target, property, target);
+      },
+    });
+    const trackedIndex = { ...index, slots };
+    const initial = orderWorkers(
+      trackedIndex,
+      {
+        failures: new Map(),
+        needs: new Map(),
+        activity: { working: new Set([leftLeaf, rightLeaf]), turn: new Set() },
+      },
+      null,
+    );
+    unrelatedAncestorVisits = 0;
+    const next = orderWorkers(
+      trackedIndex,
+      {
+        failures: new Map([[chatFailureKey(HOST, leftLeaf), true]]),
+        needs: new Map(),
+        activity: { working: new Set([rightLeaf]), turn: new Set() },
+      },
+      initial,
+    );
+    const visitedAfterUpdate = unrelatedAncestorVisits;
+
+    expect(workerCounts(next, "bot")).toEqual({
+      failed: 1,
+      asking: 0,
+      working: 1,
+    });
+    expect(workerCounts(next, "right-0")).toEqual(
+      workerCounts(initial, "right-0"),
+    );
+    expect(visitedAfterUpdate).toBe(0);
   });
 });
