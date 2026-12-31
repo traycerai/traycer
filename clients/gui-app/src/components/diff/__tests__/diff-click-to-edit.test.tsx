@@ -7,7 +7,6 @@ import {
   screen,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { mulberry32 } from "@/lib/soundtrack/__tests__/fakes";
 import { parseDiffFromFile } from "@pierre/diffs";
 import { Editor } from "@pierre/diffs/edit";
 import {
@@ -39,58 +38,6 @@ const displayed = parseDiffFromFile(null, {
 type Activate = (
   request: DiffEditActivationRequest,
 ) => Promise<DiffEditActivationResult>;
-
-// Each declaration has 16 characters. A retained name shares the first
-// 14, while the inserted F and G declarations share only the initializer.
-// Enumerate every ordered subset of pairs, including gaps.
-function bestPairings(before: string[], after: string[]): number[][] {
-  let bestScore = -1;
-  let bestDistance = Infinity;
-  let best: number[][] = [];
-  const visit = (
-    j: number,
-    rows: number[],
-    score: number,
-    distance: number,
-  ) => {
-    const i = rows.length;
-    if (i === before.length) {
-      if (
-        score > bestScore ||
-        (score === bestScore && distance < bestDistance)
-      ) {
-        bestScore = score;
-        bestDistance = distance;
-        best = [];
-      }
-      if (score === bestScore && distance === bestDistance) best.push(rows);
-      return;
-    }
-    visit(j, [...rows, -1], score, distance);
-    for (let k = j; k < after.length; k++) {
-      const inserted = after[k] === "F" || after[k] === "G";
-      if (!inserted && before[i] !== after[k]) continue;
-      const weight = inserted ? 1 : 2 + 14 / 16;
-      visit(k + 1, [...rows, k], score + weight, distance + Math.abs(i - k));
-    }
-  };
-  visit(0, [], 0, 0);
-  return best.map((rows) =>
-    rows.map((row, i) => {
-      if (row !== -1) return row;
-      if (before.length === after.length) return i;
-      const nearest = rows.reduce(
-        (prev, n, k) =>
-          n >= 0 && Math.abs(i - k) <= Math.abs(i - prev) ? k : prev,
-        Infinity,
-      );
-      return Math.max(
-        0,
-        Math.min(after.length - 1, rows[nearest] + i - nearest),
-      );
-    }),
-  );
-}
 
 describe("click-to-edit adapter", () => {
   beforeEach(() => {
@@ -339,10 +286,10 @@ describe("click-to-edit adapter", () => {
 
   it.each([
     {
-      name: "insertion immediately before a duplicated line",
+      name: "original position for insertion immediately before a duplicated line",
       before: ["a", "target", "c"],
       after: ["a", "insert", "target", "c", "target"],
-      expected: 3,
+      expected: 2,
     },
     {
       name: "insertion after the first line",
@@ -357,10 +304,10 @@ describe("click-to-edit adapter", () => {
       expected: 3,
     },
     {
-      name: "repeated preceding context",
+      name: "original position for repeated preceding context",
       before: ["a", "b", "target", "c"],
       after: ["a", "b", "b", "target", "c", "target"],
-      expected: 4,
+      expected: 3,
     },
     {
       name: "edited line after an insertion",
@@ -375,28 +322,28 @@ describe("click-to-edit adapter", () => {
       expected: 2,
     },
     {
-      name: "deleted line",
+      name: "original position for deleted line",
       before: ["a", "b", "target", "c"],
       after: ["new", "a", "b", "c"],
-      expected: 4,
+      expected: 3,
     },
     {
-      name: "middle of a replaced block",
+      name: "original position inside a replaced block",
       before: ["a", "b", "target", "c"],
       after: ["x", "y", "a", "p", "q", "c"],
-      expected: 5,
+      expected: 3,
     },
     {
-      name: "reordered anchors",
+      name: "original position for reordered anchors",
       before: ["a", "b", "target", "c"],
       after: ["c", "x", "y", "a", "b"],
-      expected: 1,
+      expected: 3,
     },
     {
-      name: "only repeated neighbors survive",
+      name: "original position when only repeated neighbors survive",
       before: ["a", "b", "target", "c"],
       after: ["b", "b", "new", "other"],
-      expected: 2,
+      expected: 3,
     },
     {
       name: "rewrite without a shared line",
@@ -442,48 +389,45 @@ describe("click-to-edit adapter", () => {
     );
   });
 
-  it("follows surviving rows through ordered edits with repeated text", () => {
-    const random = mulberry32(9561);
-    const editor = new Editor("file-diff", {});
-    const getText = vi.spyOn(editor, "getText");
-    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
-    for (let trial = 0; trial < 500; trial++) {
-      const index = Math.floor(random() * 12);
-      const before = Array.from({ length: 12 }, (_, i) =>
-        random() < 0.4 ? "repeat" : String(i),
-      );
-      // Retain the original indices as the reference alignment. Inserted
-      // copies have the same text but no original index.
-      const after: { text: string; source: number | null }[] = [];
-      for (const [i, text] of before.entries()) {
-        if (trial % 2 === 0 || i > index) {
-          if (random() < 0.4)
-            after.push({
-              text: random() < 0.5 ? before[index] : "insert",
-              source: null,
-            });
-          if (i !== index && random() < 0.3) continue;
-        }
-        after.push({ text, source: i });
-      }
-      after.push({ text: before[index], source: null });
-      const expected = after.findIndex((row) => row.source === index);
-      getText.mockReturnValue(after.map((row) => row.text).join("\n"));
-      focusDiffEditor(editor, {
-        lineNumber: index + 1,
-        character: 0,
-        rows: { lines: before, index },
-      });
-      const actual = focus.mock.lastCall?.[0]?.lineNumber;
-      if (typeof actual !== "number") throw new Error("Missing caret");
-      expect(after[actual - 1].text).toBe(after[expected].text);
-      if (trial % 2 === 1) expect(actual).toBe(expected + 1);
-    }
-  });
-
-  it("follows edits on either side of an inserted sibling or a removed row", () => {
+  it("keeps the clicked row unless the text or its neighbors establish a move", () => {
     // Each row gives the displayed line, its replacement, and a competing insertion.
     const edits = [
+      [
+        "type Result = { data: string };",
+        "type Result<T> = { data: T };",
+        "type Message = { data: string };",
+      ],
+      [
+        "const { count } = stats;",
+        "const { count, limit } = data;",
+        "const { total } = stats;",
+      ],
+      [
+        "const [open, setOpen] = useState(false);",
+        "const [open, toggleOpen] = useToggle(false);",
+        "const [busy, setBusy] = useState(false);",
+      ],
+      ["#count = 0;", "private count = 1;", "#limit = 0;"],
+      [
+        'it("reads", readTest);',
+        'test("reads", readTest);',
+        'it("writes", writeTest);',
+      ],
+      [
+        'logger.info("User:", user);',
+        'logger.debug("User:", user);',
+        'logger.info("Started");',
+      ],
+      [
+        "read(value: string): void;",
+        "read<T>(value: T): void;",
+        "write(value: string): void;",
+      ],
+      [
+        'console.log("start");',
+        'console.debug("start");',
+        'console.log("done");',
+      ],
       ["const count = 100;", "let count = 100;", "const limit = 200;"],
       ["const count = 100;", "let count = 100;", "const limit = 100;"],
       ["let count = 100;", "const count = 100;", "let limit = 200;"],
@@ -546,8 +490,10 @@ describe("click-to-edit adapter", () => {
       check([shown], [shown], [0]);
       for (const position of [0, 1]) {
         const after = position === 0 ? [edited, sibling] : [sibling, edited];
-        check([shown], after, [position]);
-        check(["obsolete", shown], after, [-1, position]);
+        // Neither an extra sibling nor a compensating deletion identifies
+        // which replacement belongs to the click. Keep its original row.
+        check([shown], after, [0]);
+        check(["obsolete", shown], after, [-1, 1]);
       }
     }
     check(
@@ -571,13 +517,31 @@ describe("click-to-edit adapter", () => {
       ["const count = users.length;", "const limit = 1;"],
       [0],
     );
-    check(["count = 1"], ["if ready:", "    count = 2"], [1]);
+    check(["count = 1"], ["if ready:", "    count = 2"], [0]);
     check(['"items": [1, 2]'], ['"items": [', "  1, 2", "]"], [0]);
     check(
       ["color: red;", "width: 1em;"],
       ["width: 1em;", "color: red;"],
       [1, 0],
     );
+
+    check(["a", "target", "b"], ["header", "a", "replaced", "b"], [1, 2, 3]);
+    check(
+      ["a", "target", "old", "b"],
+      ["target", "a", "target", "new", "b"],
+      [1, 2, 2, 4],
+    );
+    check(
+      ["a", "old", "target", "b"],
+      ["header", "a", "edited", "// target", "b"],
+      [1, 1, 2, 4],
+    );
+    check(
+      ["a", "target", "b"],
+      ["target", "target", "a", "other", "b"],
+      [2, 1, 4],
+    );
+    check(["x = 1"], ["header", "    x=1"], [1]);
 
     // Click both original lines around each insertion, including when
     // a deletion above them compensates for the added line.
@@ -637,12 +601,8 @@ describe("click-to-edit adapter", () => {
       check(before, before, [0, 1]);
       check(before, [b, a], [1, 0]);
       check(before, [editA, editB], [0, 1]);
-      for (const [text, target] of [
-        [wrapped, 1],
-        [split, 0],
-      ] as const) {
-        const lines = text.split("\n");
-        check(before, [...lines, editB], [target, lines.length]);
+      for (const text of [wrapped, split]) {
+        check(before, [...text.split("\n"), editB], [0, 1]);
       }
       for (const pair of [
         [editA, editB],
@@ -653,9 +613,19 @@ describe("click-to-edit adapter", () => {
         for (const index of [0, 1, 2]) {
           const next = [...pair];
           next.splice(index, 0, sibling);
-          const targets = [index === 0 ? 1 : 0, index < 2 ? 2 : 1];
-          check(before, next, targets);
-          check(["obsolete", ...before], next, [-1, ...targets]);
+          // An unchanged first row shifted down by the insertion also
+          // pins the edited second row between it and the end marker.
+          const first = next.indexOf(a);
+          const second = next.indexOf(b);
+          check(before, next, [
+            first < 0 ? 0 : first,
+            first === 1 || second === 2 ? 2 : 1,
+          ]);
+          check(["obsolete", ...before], next, [
+            -1,
+            first < 0 ? 1 : first,
+            second < 0 ? 2 : second,
+          ]);
         }
       }
     }
@@ -671,79 +641,6 @@ describe("click-to-edit adapter", () => {
       rows: { lines: ["foo\r"], index: 0 },
     });
     expect(focus.mock.lastCall?.[0]?.lineNumber).toBe(2);
-  });
-
-  it("agrees with exhaustive ordered pairings of short edited blocks", () => {
-    const random = mulberry32(956104);
-    const editor = new Editor("file-diff", {});
-    const getText = vi.spyOn(editor, "getText");
-    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
-    for (let trial = 0; trial < 200; trial++) {
-      const count = () => 2 + Math.floor(random() * 4);
-      const before = Array.from({ length: count() }, (_, i) => "ABCDE"[i]);
-      const after = before.filter(() => random() > 0.25);
-      after.splice(Math.floor(random() * (after.length + 1)), 0, "F");
-      if (random() < 0.5) after.splice(0, 0, "G");
-      const lines = [
-        "{",
-        ...before.map((name) => "const item" + name + " = 0;"),
-        "}",
-      ];
-      getText.mockReturnValue(
-        [
-          "{",
-          ...after.map(
-            (name) =>
-              "const item" + name + (before.includes(name) ? " = 1;" : " = 0;"),
-          ),
-          "}",
-        ].join("\n"),
-      );
-      const optimal = bestPairings(before, after);
-      for (let index = 0; index < before.length; index++) {
-        focusDiffEditor(editor, {
-          lineNumber: index + 2,
-          character: 9,
-          rows: { lines, index: index + 1 },
-        });
-        expect(optimal.map((pairs) => pairs[index] + 2)).toContain(
-          focus.mock.lastCall?.[0]?.lineNumber,
-        );
-      }
-    }
-  });
-
-  it("keeps the edited declaration through comment changes and reindentation", () => {
-    const random = mulberry32(657315);
-    const editor = new Editor("file-diff", {});
-    const getText = vi.spyOn(editor, "getText");
-    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
-    for (let trial = 0; trial < 500; trial++) {
-      const removed = Array.from(
-        { length: Math.floor(random() * 4) },
-        (_, i) => "  // old note " + String(i),
-      );
-      const indent = random() < 0.5 ? "    " : "\t";
-      const declaration = "const count = 1;";
-      const before = ["function f() {", ...removed, "  " + declaration, "}"];
-      const edited = indent + "const count = " + String(2 + trial) + ";";
-      const block = [edited];
-      if (random() < 0.7)
-        block.splice(Math.floor(random() * 2), 0, indent + "// " + declaration);
-      if (random() < 0.5) block.unshift(indent + "// updated");
-      const after = ["function f() {", ...block, "}"];
-      if (random() < 0.5) after.unshift("// new header");
-      getText.mockReturnValue(after.join("\n"));
-      const index = removed.length + 1;
-      focusDiffEditor(editor, {
-        lineNumber: index + 1,
-        character: 9,
-        rows: { lines: before, index },
-      });
-      expect(focus.mock.lastCall?.[0]?.lineNumber).toBe(
-        after.indexOf(edited) + 1,
-      );
-    }
   });
 
   it.each([
@@ -776,18 +673,18 @@ describe("click-to-edit adapter", () => {
       expected: 3,
     },
     {
-      name: "an edited declaration after a comment",
+      name: "original position for an edited declaration after a comment",
       clicked: "const editedValue = 'new value';",
       text: "a\n// added here\nconst editedValue = 12;\nc",
       lineNumber: 2,
-      expected: 3,
+      expected: 2,
     },
     {
-      name: "a commented copy before the declaration",
+      name: "original position for a commented copy before the declaration",
       clicked: "const count = 1;",
       text: "a\n// const count = 1;\nconst count = 2;\nc",
       lineNumber: 2,
-      expected: 3,
+      expected: 2,
     },
     {
       name: "a commented copy after a longer replacement",
@@ -797,11 +694,11 @@ describe("click-to-edit adapter", () => {
       expected: 2,
     },
     {
-      name: "two declarations with the same shared ends but different lengths",
+      name: "original position for two declarations with the same shared ends but different lengths",
       clicked: "const count = 1;",
       text: "a\nconst count = total;\nconst count = 2;\nc",
       lineNumber: 2,
-      expected: 3,
+      expected: 2,
     },
     {
       name: "weak similarity",

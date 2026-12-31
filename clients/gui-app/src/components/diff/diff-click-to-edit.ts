@@ -59,203 +59,13 @@ export function displayedRows(
   };
 }
 
-interface Anchor {
-  readonly index: number;
-  readonly match: number;
-}
-
-interface Anchors {
-  readonly before: Anchor | undefined;
-  readonly after: Anchor | undefined;
-  readonly nearest: Anchor | undefined;
-}
-
-interface RowMatches {
-  unique: boolean;
-  closest: number | undefined;
-}
-
-// Only nonblank lines unique on both sides can bound an edit. Keep the
-// nearest occurrence of repeated text too, for a hunk without such bounds.
-function indexMatches(
-  original: readonly string[],
-  lines: readonly string[],
-  clicked: number,
-): Map<string, RowMatches> {
-  const positions = new Map<string, RowMatches>();
-  for (const line of original) {
-    positions.set(line, {
-      unique: line.trim() !== "" && !positions.has(line),
-      closest: undefined,
-    });
-  }
-  for (const [index, line] of lines.entries()) {
-    const entry = positions.get(line);
-    if (entry === undefined) continue;
-    if (entry.closest !== undefined) {
-      entry.unique = false;
-      if (Math.abs(index - clicked) >= Math.abs(entry.closest - clicked))
-        continue;
-    }
-    entry.closest = index;
-  }
+// An index is useful as a boundary only when the line occurs once on
+// each side. Ignore whitespace so reindentation can preserve a boundary.
+function uniqueRows(lines: readonly string[]): Map<string, number> {
+  const positions = new Map<string, number>();
+  for (const [index, line] of lines.entries())
+    positions.set(line, positions.has(line) ? -1 : index);
   return positions;
-}
-
-function findAnchors(
-  original: readonly string[],
-  clicked: number,
-  positions: ReadonlyMap<string, RowMatches>,
-): Anchors {
-  let before: Anchor | undefined;
-  let after: Anchor | undefined;
-  let nearest: Anchor | undefined;
-  for (const [index, line] of original.entries()) {
-    const entry = positions.get(line);
-    if (entry?.closest === undefined) continue;
-    const match = entry.closest;
-    // Prefer the following row when both neighbors are equally near.
-    if (
-      nearest === undefined ||
-      Math.abs(index - clicked) <= Math.abs(nearest.index - clicked)
-    ) {
-      nearest = { index, match };
-    }
-    if (!entry.unique || index === clicked) continue;
-    if (index < clicked) before = { index, match };
-    else {
-      after = { index, match };
-      break;
-    }
-  }
-  return { before, after, nearest };
-}
-
-// A modifier or initializer may change while the name survives. A new
-// sibling can share both, so compare the name before the rest of the line.
-interface Line {
-  readonly text: string;
-  readonly name: string | undefined;
-  readonly tail: string;
-}
-
-function lineParts(raw: string): Line {
-  const line = raw.trim();
-  const head = line.split(/[:=(]/, 1)[0];
-  const name =
-    head === line ? undefined : head.match(/[\p{ID_Continue}$-]+/gu)?.at(-1);
-  return { text: line, name, tail: line.slice(head.length) };
-}
-
-const commentStart = /^(?:\/\/|\/\*|#)/;
-
-function similarity(a: Line, b: Line): number {
-  const left = a.text;
-  const right = b.text;
-  if (left === right) return 4;
-  if (commentStart.test(left) !== commentStart.test(right)) return 0;
-  if (a.name !== b.name) return a.tail.length > 1 && a.tail === b.tail ? 1 : 0;
-  const limit = Math.min(left.length, right.length);
-  let prefix = 0;
-  while (prefix < limit && left[prefix] === right[prefix]) prefix++;
-  if (a.name !== undefined)
-    return 2 + (2 * prefix) / (left.length + right.length);
-  return prefix >= 6 ? prefix / limit : 0;
-}
-
-interface Alignment {
-  readonly score: number;
-  readonly distance: number;
-  readonly nearest: Anchor | undefined;
-}
-
-function better(a: Alignment, b: Alignment): Alignment {
-  if (a.score !== b.score) return a.score > b.score ? a : b;
-  return a.distance <= b.distance ? a : b;
-}
-
-// Weighted ordered alignment. Each prefix can skip either final row or
-// pair them. Keep only two rows of scores and the pair nearest the click.
-function align(
-  original: readonly Line[],
-  lines: readonly Line[],
-  clicked: number,
-): Anchor | undefined {
-  const empty: Alignment = { score: 0, distance: 0, nearest: undefined };
-  let prev = Array.from({ length: lines.length + 1 }, () => empty);
-  for (const [i, left] of original.entries()) {
-    const next = [empty];
-    for (const [j, right] of lines.entries()) {
-      const skip = better(prev[j + 1], next[j]);
-      const score = similarity(left, right);
-      const prior = prev[j];
-      const nearest = prior.nearest;
-      next.push(
-        score === 0
-          ? skip
-          : better(skip, {
-              score: prior.score + score,
-              distance: prior.distance + Math.abs(i - j),
-              nearest:
-                nearest === undefined ||
-                Math.abs(i - clicked) <= Math.abs(nearest.index - clicked)
-                  ? { index: i, match: j }
-                  : nearest,
-            }),
-      );
-    }
-    prev = next;
-  }
-  return prev[lines.length].nearest;
-}
-
-function replacementRow(
-  rows: DisplayedRows,
-  lines: readonly string[],
-  { before, after }: Anchors,
-  lineNumber: number,
-): number {
-  const start = before ? before.match + 1 : 0;
-  const end = after ? after.match : lines.length;
-  if (start === end) return Math.min(end, lines.length - 1);
-  const first = before ? before.index + 1 : 0;
-  const last = after ? after.index : rows.lines.length;
-  const index = rows.index - first;
-  const m = last - first;
-  const n = end - start;
-  const clicked = rows.lines[rows.index];
-  // A partial hunk can hide earlier copies. Don't count from the top when
-  // there's no preceding boundary and the original row still matches.
-  if (!before && lineNumber <= end && lines[lineNumber - 1] === clicked)
-    return lineNumber - 1;
-  // Cap the entire matrix, including long, narrow changes.
-  const pair =
-    m * n <= 4096
-      ? align(
-          rows.lines.slice(first, last).map(lineParts),
-          lines.slice(start, end).map(lineParts),
-          index,
-        )
-      : undefined;
-  if (pair?.index === index) return start + pair.match;
-  // Skipped rows may still have an exact copy inside the interval.
-  const boundaryShift = before ? 0 : n - m;
-  const shift = pair ? pair.match - pair.index : boundaryShift;
-  const offset = index + (m === n ? 0 : shift);
-  const target = Math.max(start, Math.min(start + offset, end - 1));
-  return nearestCopy(lines, clicked, { start, end }, target);
-}
-
-function nearestCopy(
-  lines: readonly string[],
-  clicked: string,
-  { start, end }: { start: number; end: number },
-  target: number,
-): number {
-  const left = lines.lastIndexOf(clicked, target);
-  const right = lines.indexOf(clicked, target);
-  if (right < 0 || right >= end) return left >= start ? left : target;
-  return left >= start && target - left <= right - target ? left : right;
 }
 
 function mapClickedRow(
@@ -263,28 +73,55 @@ function mapClickedRow(
   lineNumber: number,
   text: string,
 ): number {
-  // Git numbers the displayed patch by LF. Pierre's document also starts
-  // a new row on a lone CR, including in a file with mixed line endings.
+  // Git counts LF rows. The editor also treats a lone CR as a line break.
   const lines = text.split(/\r\n|\r|\n/);
-  const original = rows.lines.map((line) => line.replace(/\r\n?$|\n$/, ""));
-  const positions = indexMatches(original, lines, lineNumber - 1);
-  const direct = positions.get(original[rows.index]);
-  if (direct?.unique && direct.closest !== undefined) return direct.closest + 1;
-  const anchors = findAnchors(original, rows.index, positions);
-  const { before, after, nearest } = anchors;
-  if (nearest === undefined) return Math.min(lineNumber, lines.length);
-  if (!before && !after) return nearest.match + 1;
-  if (before && after && before.match > after.match) {
-    // Keep the click between neighbors that exchanged places.
-    const origin = lineNumber - 1 - rows.index;
-    return before.match === origin + after.index &&
-      after.match === origin + before.index
-      ? lineNumber
-      : nearest.match + 1;
-  }
+  const clicked = rows.lines[rows.index].replace(/\r?\n$/, "");
+  const match = lines.indexOf(clicked);
+  const fallback =
+    clicked.trim() !== "" &&
+    match !== -1 &&
+    match === lines.lastIndexOf(clicked)
+      ? match + 1
+      : Math.min(lineNumber, lines.length);
 
-  const displayed = { lines: original, index: rows.index };
-  return replacementRow(displayed, lines, anchors, lineNumber) + 1;
+  const key = (line: string) => line.replace(/\s+/g, "");
+  const original = rows.lines.map(key);
+  return anchoredRow(original, lines.map(key), rows.index, fallback - 1) + 1;
+}
+
+// Use zero-based indices for both the contiguous hunk and the full file.
+function anchoredRow(
+  original: readonly string[],
+  current: readonly string[],
+  clicked: number,
+  fallback: number,
+): number {
+  const oldRows = uniqueRows(original);
+  const newRows = uniqueRows(current);
+  let before: { index: number; shift: number } | undefined;
+  for (const [index, line] of original.entries()) {
+    if (oldRows.get(line) !== index) continue;
+    const target = newRows.get(line);
+    if (target === undefined || target < 0) continue;
+    if (index === clicked) return target;
+    if (line === "") continue;
+    // Two unchanged rows with the same displacement bound a gap of
+    // unchanged size. A single neighbor cannot establish that shift.
+    const shift = target - index;
+    if (index < clicked) {
+      before = { index, shift };
+      continue;
+    }
+    if (before?.shift !== shift) return fallback;
+    const row = clicked + shift;
+    // A deletion and an insertion can cancel out. Don't move off a
+    // matching copy onto different text just because the gap still fits.
+    if (current[row] === original[clicked]) return row;
+    if (current[fallback] === original[clicked]) return fallback;
+    // Different text can only be pinned by two immediate neighbors.
+    return index - before.index === 2 ? row : fallback;
+  }
+  return fallback;
 }
 
 export function focusDiffEditor(

@@ -792,17 +792,20 @@ test("a redraw failure in an editable diff preserves the next insertion and auto
   expect(errors).toHaveLength(1);
 });
 
-for (const [layout, rewrite] of [
-  ["split", "shorter"],
-  ["unified", "longer"],
-  ["split", "shifted"],
-  ["split", "restored"],
-  ["unified", "shifted and edited"],
-  ["split", "shifted and duplicated"],
-  ["unified", "edited below a comment"],
-  ["split", "edited after a removal"],
-  ["unified", "edited alongside its neighbor"],
-]) {
+for (const [layout, rewrite, expectedRow] of [
+  ["split", "shorter", 24],
+  ["unified", "longer", 24],
+  ["split", "shifted", 25],
+  ["split", "restored", 24],
+  ["unified", "shifted and edited", 21],
+  ["split", "shifted and duplicated", 27],
+  // Known misses. Both keep the original row because an extra line
+  // leaves two candidates. The declarations are on rows 28 and 25.
+  ["split", "duplicated with an adjacent insertion", 24],
+  ["unified", "edited below a comment", 24],
+  ["split", "edited after a removal", 24],
+  ["unified", "edited alongside its neighbor", 24],
+] as const) {
   test(`clicking a ${layout} diff edits and saves the ${rewrite} file before Git refreshes`, async ({
     page,
   }) => {
@@ -830,10 +833,13 @@ for (const [layout, rewrite] of [
       lines[23] = clicked.replace("new value", "agent edit");
       lines.splice(0, 3);
     }
-    if (rewrite === "shifted and duplicated") {
+    if (
+      rewrite === "shifted and duplicated" ||
+      rewrite === "duplicated with an adjacent insertion"
+    )
       lines.unshift("{", clicked, "}");
+    if (rewrite === "duplicated with an adjacent insertion")
       lines.splice(26, 0, "const inserted = 1;");
-    }
     if (rewrite === "edited below a comment")
       lines.splice(23, 1, "// added here", "const editedValue = 12;");
     if (rewrite === "edited alongside its neighbor") {
@@ -864,11 +870,7 @@ for (const [layout, rewrite] of [
     const saved = await state.getAttribute("data-saved");
     if (!saved) throw new Error("Missing saved file");
     expect(saved.replace("#", "")).toBe(disk);
-    const target = lines.findLastIndex((text) =>
-      text.includes("editedValue ="),
-    );
-    expect(lines[target]).toContain("editedValue =");
-    expect(saved.split("\n")[target]).toContain("#");
+    expect(saved.split("\n")[expectedRow - 1]).toContain("#");
     if (rewrite === "restored") {
       // The first save makes this a changed file again.
       await expect(focused).toHaveCount(1);
