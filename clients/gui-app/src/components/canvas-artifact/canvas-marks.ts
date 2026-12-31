@@ -31,6 +31,7 @@ function paintMark(
     );
     return;
   }
+  if (!showsInk(note)) return;
   const pen =
     note.type === "pen" ? penOutline(note.points, note.size ?? 4) : null;
   // A resize stretches the drawing, and its lines with it.
@@ -78,7 +79,6 @@ function isCovered(marks: Iterable<PlacedNote>, area: CanvasBox): boolean {
   const context = new OffscreenCanvas(width, height).getContext("2d");
   if (context === null) return true;
   for (const mark of marks) {
-    if (!showsInk(mark.note)) continue;
     context.setTransform(scale, 0, 0, scale, -area.x * scale, -area.y * scale);
     paintMark(context, mark);
   }
