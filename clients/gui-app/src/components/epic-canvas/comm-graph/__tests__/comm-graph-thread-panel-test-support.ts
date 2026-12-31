@@ -191,11 +191,11 @@ export function layOutList(): void {
     if (!isList(element)) return held;
     return clampScrollTop(held, heightOfRows(element));
   };
-  vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(
-    function (this: Element) {
-      return scrollTopOf(this);
-    },
-  );
+  vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(function (
+    this: Element,
+  ) {
+    return scrollTopOf(this);
+  });
   vi.spyOn(Element.prototype, "scrollTop", "set").mockImplementation(function (
     this: Element,
     value: number,

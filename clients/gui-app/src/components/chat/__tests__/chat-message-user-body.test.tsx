@@ -3222,13 +3222,13 @@ interface DelayedArrayBufferReadControl {
  */
 function installDelayedArrayBufferRead(): DelayedArrayBufferReadControl {
   const pending: Array<(value: ArrayBuffer) => void> = [];
-  vi.spyOn(File.prototype, "arrayBuffer").mockImplementation(
-    function (this: File) {
-      return new Promise<ArrayBuffer>((resolve) => {
-        pending.push(resolve);
-      });
-    },
-  );
+  vi.spyOn(File.prototype, "arrayBuffer").mockImplementation(function (
+    this: File,
+  ) {
+    return new Promise<ArrayBuffer>((resolve) => {
+      pending.push(resolve);
+    });
+  });
   return {
     resolveNext: (bytes) => {
       const resolve = pending.shift();

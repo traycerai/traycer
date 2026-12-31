@@ -248,11 +248,11 @@ function layOutList(): void {
   const scrollTops = new WeakMap<Element, number>();
   const isList = (element: Element): boolean =>
     element.getAttribute("data-testid") === "comm-graph-agent-panel-events";
-  vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(
-    function (this: Element) {
-      return scrollTops.get(this) ?? 0;
-    },
-  );
+  vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(function (
+    this: Element,
+  ) {
+    return scrollTops.get(this) ?? 0;
+  });
   vi.spyOn(Element.prototype, "scrollTop", "set").mockImplementation(function (
     this: Element,
     value: number,

@@ -3018,12 +3018,9 @@ export function createOpenEpicStore(
       let value = before;
       if (revoked) value = "lost";
       else if (room.readOnlyByArtifactId?.[id] === true) {
-        if (
-          !(
-            before === "writable" &&
-            options.isDisplayedMovePending?.(id) === true
-          )
-        )
+        if (!(
+          before === "writable" && options.isDisplayedMovePending?.(id) === true
+        ))
           value = "lost";
       } else if (
         next.permissionRole !== null &&
