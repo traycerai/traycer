@@ -246,7 +246,6 @@ function sharedTaskDerivation<T>(
   return result;
 }
 
-/** The open task's chats, as rows. */
 export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
   const chats = useMaybeEpicStore(
     (state) => state.chats,
@@ -715,7 +714,6 @@ function usePanelCanvasScreen(): CanvasScreen {
   return useLiveScreen ? fallback : inherited;
 }
 
-/** The tiles on screen when `screen` draws `canvas`, each with its pane. */
 function tilesInFront(
   canvas: EpicCanvasState,
   secondarySlot: MobileSecondaryTile | undefined,

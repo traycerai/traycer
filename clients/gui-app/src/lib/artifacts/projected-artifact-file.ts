@@ -5,7 +5,6 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { createHostObjectReader } from "@/lib/sandbox/artifact-serving/host-object-reader";
 import type { ArtifactsSlice } from "@/stores/epics/open-epic/types";
 
-/** A file a task shows, and its contents on request. */
 export interface ProjectedArtifactFile {
   readonly byteLength: number;
   readonly read: (signal: AbortSignal) => Promise<Blob>;

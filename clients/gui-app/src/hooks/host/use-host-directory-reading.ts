@@ -19,11 +19,8 @@ export interface HostDirectoryReading {
  *
  * The directory query is deliberately stale on mount, so every consumer that
  * subscribes to it refetches on mount and is notified on every refetch. A
- * sidebar branch of forty rows, each reading reachability for its owner host,
- * is forty observers, forty mount refetches and forty `onChange` listeners -
- * and one directory emit re-renders all forty. The panel subscribes once and
- * provides the reading; the rows read it from here, with no observer of
- * their own, and the provider's single subscription is what keeps them live.
+ * sidebar panel subscribes once and shares its live reading so each row
+ * can avoid another observer and mount refetch.
  */
 export const HostDirectoryReadingContext =
   createContext<HostDirectoryReading | null>(null);

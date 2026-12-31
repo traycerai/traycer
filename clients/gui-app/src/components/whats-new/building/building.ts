@@ -976,7 +976,6 @@ export function createBuilding(options: {
         lightsOnAt = clock;
       }
       if (next.step === "end") onRoofAt = clock;
-      // Only the first time there.
       if (next.step === "end" && !calm && burstAt < 0) burstAt = clock + 0.7;
     },
     dispose: () => {

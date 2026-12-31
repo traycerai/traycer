@@ -467,9 +467,7 @@ describe("applyWindowedSnapshot: a steady-state frame always carries a real numb
   });
 
   it("LESS than the held revision, with no rebuild between, is REFUSED whole", () => {
-    // This assertion used to read "accepted without invalidating", and it was
-    // silent on the held revision - which is the only part that matters. A
-    // straggler describes an index the host has moved past, so taking any of
+    // A straggler describes an index the host has moved past, so taking any of
     // its transcript half is a rewind: the revision, the `rowCount`, and a tail
     // seated at the newest `servedAt` that would outrank the copy held here.
     const window = windowAtRevision(5);
@@ -496,12 +494,8 @@ describe("applyWindowedSnapshot: a steady-state frame always carries a real numb
 
   /**
    * ## The two readings of a LOWER non-null revision, driven rather than argued
-   *
-   * The test above pins that such a snapshot is accepted; it says nothing about
-   * what the held REVISION does next, which is the whole question. Both
-   * readings below are reachable, and they want opposite behaviour - so they
-   * are driven together, and whichever way the rule lands the repo enforces the
-   * disagreement rather than a comment claiming one of them cannot happen.
+   * Refuse a straggler to preserve the next delta. A restart must first
+   * cross the null revision boundary.
    */
   it("REWIND: refusing the straggler is what keeps the next delta applicable", () => {
     const window = windowAtRevision(5);
@@ -541,9 +535,6 @@ describe("applyWindowedSnapshot: a steady-state frame always carries a real numb
   });
 
   it("ADOPTION: a host-side counter restart resyncs through the null boundary", () => {
-    // The other reading, and why Codex's remedy - "ignore the transcript
-    // portion of a lower-revision snapshot" - cannot simply be taken.
-    //
     // Driven as the host actually produces it. A restart meets a FRESH
     // subscriber, whose index state is not `held`, so the snapshot is stamped
     // `null` and the whole skeleton is restreamed BEFORE any concrete revision
@@ -689,7 +680,6 @@ describe("applyWindowedSnapshot: a steady-state frame always carries a real numb
       null,
     );
 
-    // Referential identity: nothing of the older space was taken.
     expect(result).toBe(window);
   });
 
@@ -822,8 +812,6 @@ describe("applyIndexChange: revision continuity on the append/delta path", () =>
       ],
     });
 
-    // Literally the same object: the function returns early before touching
-    // the skeleton or dropping any span for the "update".
     expect(result).toBe(window);
   });
 

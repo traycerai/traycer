@@ -113,9 +113,7 @@ export const useGitPanelStore = create<GitPanelStore>()(
     }),
     {
       ...basePersistOptions(GIT_PANEL_PERSIST_KEY),
-      // v2 renamed the persisted per-epic selection `selectedWorktree` ->
-      // `selectedRepo` (and retyped it); bump + migrate so a v1 blob is rebuilt
-      // rather than rehydrating an entry whose `selectedRepo` is `undefined`.
+      // Migrate persisted entries before hydrating the current repo shape.
       ...GIT_PANEL_MIGRATION,
       storage: createJSONStorage(() =>
         migrateOnRead(preferenceStorage, GIT_PANEL_MIGRATION),

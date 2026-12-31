@@ -9,15 +9,9 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 
 /**
- * Test gap: the `structuralSharing` merge
- * (`keepAnsweredOverTransientUnknown`) is unit-tested against plain objects
- * elsewhere, but nothing drove it through TanStack's REAL `useQueries` +
- * `combine` pipeline, where it actually has to run as the option TanStack
- * calls on every settled fetch. This is that drive: a real host client fake
- * (same shape as `use-epic-task-pinned-states-unverified-probe.test.tsx`'s
- * `makeClient`), a REAL `useHostQueries` (not mocked away, unlike that
- * probe's harness), and the real `useEpicTaskPinnedStates` +
- * `useRetryUnansweredTaskPinReading` pair.
+ * Run keepAnsweredOverTransientUnknown as TanStack's structuralSharing
+ * callback through useQueries and combine. Fake the host client on
+ * this path so the pin and retry hooks see the actual merged response.
  *
  * No local-homed epics are registered, so `useLocalHomedOpenTaskRows` and
  * `overlayLocalHomedPinnedStates` both run over an empty population and are

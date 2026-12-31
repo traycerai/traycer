@@ -113,15 +113,8 @@ let urlCounter = 0;
 const createObjectURLMock = vi.fn((): string => `blob:mock/${++urlCounter}`);
 const revokeObjectURLMock = vi.fn((): void => undefined);
 
-// jsdom implements no image decoder at all, so `createImageBitmap` is absent
-// from its `globalThis` - unlike the read/write DOM APIs above, there is no
-// "real" implementation to spy on here. Installed fresh via
-// `Object.defineProperty` each test (same pattern the shared jsdom-polyfill
-// setup file uses for `ResizeObserver`/`IntersectionObserver`), scoped to
-// this file only: vitest isolates `globalThis` per test file under the
-// default `pool: "forks"` configuration, so this never leaks into a sibling
-// test file that mounts the report-issue dialog. Defaults to a successful
-// decode; individual tests override it to simulate ADV-I4's undecodable case.
+// jsdom lacks createImageBitmap. Install the decoder per test in this
+// file's isolated global scope and override it for corrupt images.
 const createImageBitmapMock = vi.fn(
   (_source: File): Promise<{ close: () => void }> =>
     Promise.resolve({ close: () => undefined }),
@@ -330,9 +323,8 @@ describe("useReportIssueAttachments", () => {
   });
 
   it("rejects when the running total would exceed the attachment budget", async () => {
-    // Three max-size images never trip the real budget (its boundary is pinned
-    // in image-attachment-guards.test.ts), so the predicate is forced here to
-    // cover the attach-time rejection path.
+    // Even three max-size images fit. image-attachment-guards.test.ts
+    // checks the real boundary, so force rejection here.
     vi.mocked(reportImagesExceedBudget).mockReturnValue(true);
 
     const { result } = renderHook(() => useReportIssueAttachments());
@@ -540,7 +532,6 @@ describe("useReportIssueAttachments", () => {
       expect(result.current.rejection?.message).toBe(
         "broken.png appears to be corrupted and can't be attached.",
       );
-      // The rejection must not leave ingestion stuck open.
       expect(result.current.isIngesting).toBe(false);
       expect(createImageBitmapMock).toHaveBeenCalledTimes(1);
     });
@@ -588,11 +579,7 @@ describe("useReportIssueAttachments", () => {
       await waitFor(() => {
         expect(result.current.rejection?.reason).toBe("corrupt");
       });
-      // The corrupt batch's own loop has already unwound through its
-      // try/finally (the pending-ingest counter went 2 -> 1), but the slow
-      // batch's decode is still gated - isIngesting must still reflect that
-      // outstanding batch, not the corrupt one's own local completion (i.e.
-      // the counter, not a per-loop boolean, survived the throw correctly).
+      // The corrupt batch has unwound, but the slow decode is still pending.
       expect(result.current.isIngesting).toBe(true);
       expect(result.current.images).toHaveLength(0);
 

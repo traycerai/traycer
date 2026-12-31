@@ -126,7 +126,6 @@ export function PanelNeedsYouDot(props: {
   );
 }
 
-/** A two-line list row: lead, title over a quieter line, and a right column. */
 export function PanelRow(props: {
   readonly lead: ReactNode;
   readonly title: ReactNode;

@@ -71,8 +71,7 @@ export function useLandingProviderStartTerminalLogin(args: {
 }): LandingProviderTerminalLoginStarter {
   const { providerId, hostId, launchedFromSessionId, onOpened } = args;
   const client = useHostClientForHostId(hostId);
-  // Press order. `start` pushes, the capture below shifts; TanStack runs each
-  // mutation's `onMutate` in the order the `mutate()`s were called.
+  // TanStack runs onMutate in press order, so each capture can shift once.
   const queuedLandingPageIdsRef = useRef<string[]>([]);
 
   const onSuccess = useCallback(

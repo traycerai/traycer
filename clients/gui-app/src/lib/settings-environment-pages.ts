@@ -86,12 +86,7 @@ export function environmentPickValue(pick: EnvironmentPick): string {
   return "personal";
 }
 
-/**
- * The table every Environment row is drawn from: each page's Settings
- * section. The sandboxes plan mounts its page in the `sandboxes` section's
- * slot (`components/settings/environment/sandboxes-page-slot`); the Members page is
- * the `members` section's.
- */
+/** Maps each Environment page to its Settings section. */
 const PAGE_SECTIONS: Readonly<Record<EnvironmentPageId, SettingsSectionId>> = {
   providers: "providers",
   "mcp-servers": "mcp-servers",

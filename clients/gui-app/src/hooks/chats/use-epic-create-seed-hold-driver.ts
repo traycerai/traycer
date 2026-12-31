@@ -134,10 +134,7 @@ interface StillProvisioningInput {
  * The hold condition: the seeded message is STILL WAITING TO RUN and its setup
  * card has not reached an outcome.
  *
- * Both conjuncts are needed and neither is redundant:
- *
- *  - {@link seededOpeningStillWaiting}, the host's own answer for whether the
- *    opening has run.
+ *  - {@link seededOpeningStillWaiting} tells whether the host has run it.
  *  - the card row is `creating` or does not exist yet. `setting-up` and `ready`
  *    both mean the add is done, even while the delivery is still `preparing`;
  *    `failed` means the rows stay the source folders - which is what the seed

@@ -27,10 +27,7 @@ export interface PruneSchedulerOptions {
 }
 
 /**
- * PURE installer for the load-free prune scheduler. It does NOT mount itself —
- * the prune-lifecycle ticket calls this once the canvas + draft stores have
- * hydrated and the router has mounted, wiring `getController`,
- * `subscribeStores`, and `isLoadInFlight` to the live app.
+ * Install after the canvas and draft stores hydrate and the router mounts.
  *
  * Behavior:
  * - **Coalesce**: a burst of store mutations schedules at most one pending

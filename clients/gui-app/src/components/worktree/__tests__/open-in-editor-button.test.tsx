@@ -38,7 +38,6 @@ interface EditorButtonTestState {
   isPending: boolean;
   availability: string[];
   hasLocalHost: boolean;
-  // The editor button checks whether the caller's target is local.
   hostKindByHostId: Record<string, string>;
   // Finder's own gate (`useFinderOpenAvailability`) - independent of the host
   // directory lookup above, which the button also consults for its editor
@@ -47,9 +46,7 @@ interface EditorButtonTestState {
   finderAvailable: boolean;
   // What `useOfferableEditors` returns, expressed as the ids to keep from
   // `EDITOR_CATALOG` - the host-accepts gate, independent of `availability`
-  // (the installed-on-this-machine probe). Defaults to the full catalog so
-  // the pre-existing tests below see the same unrestricted menu they did
-  // before this gate existed.
+  // (the installed-on-this-machine probe). Defaults to the full catalog.
   offerableEditorIds: EditorId[];
 }
 
@@ -84,9 +81,7 @@ vi.mock("@/providers/use-runner-host", () => ({
   }),
 }));
 
-// The gate reads ONLY the open target's own host directory entry (Y6) - no
-// "effective"/"active" host hook is mocked at all, which is itself part of
-// the regression proof: the component no longer imports one.
+// Mock only the target's directory lookup to catch default-host reads.
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: (hostId: string) => {
     directoryEntryCalls.push(hostId);
@@ -95,9 +90,6 @@ vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   },
 }));
 
-// Mocked at the hook boundary rather than reconstructed from the negotiated
-// version + host directory stack it is built on - the component only cares
-// about the boolean these hooks resolve to.
 vi.mock("@/hooks/editor/use-finder-open-availability", () => ({
   useFinderOpenAvailability: () => editorState.finderAvailable,
 }));
@@ -212,14 +204,7 @@ describe("<OpenInEditorButton />", () => {
     expect(editorState.mutate).not.toHaveBeenCalled();
   });
 
-  // Y6 regression: the panel's own surface pin can be local while the
-  // app-wide EFFECTIVE host is remote (a git-diff / file-tree panel pinned to
-  // a different machine than the window is showing). The old gate compared
-  // `openTarget.hostId` against the app-wide effective host and hid the
-  // button for the very machine that has the editor; the new gate asks only
-  // about the target's OWN host, so it renders enabled here - and the
-  // directory lookup is proven to be keyed on the target's host id alone
-  // (never on a stand-in "effective" id this fixture also knows about).
+  // A panel can target the local machine while the window shows a remote host.
   it("renders enabled when the target host is local, independent of any other host's state", () => {
     editorState.hostKindByHostId = {
       "host-1": "local",
@@ -375,8 +360,6 @@ describe("<OpenInEditorButton />", () => {
       { button: 0 },
     );
 
-    // The whole menu in order: Finder closes the open group, and Copy path
-    // stays below it.
     expect(
       screen.getAllByRole("menuitem").map((item) => item.textContent),
     ).toEqual(["VS Code", "Cursor", "Windsurf", "Zed", "Finder", "Copy path"]);

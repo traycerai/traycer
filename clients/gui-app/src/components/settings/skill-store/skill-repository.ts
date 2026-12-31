@@ -9,7 +9,6 @@ type SkillRepositoryPlace = Pick<
   "owner" | "repo" | "refKind" | "ref" | "subpath"
 >;
 
-/** The repository's own name on GitHub. */
 export function repositoryName({
   owner,
   repo,
@@ -86,7 +85,6 @@ export function followedRepositoryName(
     : repositoryNameAmong(others, repository);
 }
 
-/** The repository among `repositories` that follows this branch, and this folder in it; null when none does. */
 export function followedRepository(
   source: SkillRepositoryPlace,
   repositories: readonly SkillRepository[],
@@ -143,7 +141,6 @@ export function repositoryRead({ failure }: SkillRepository): RepositoryRead {
   }
 }
 
-/** Whether Traycer may raise pull requests in the repository: only in one that is followed, that it can see and write to, and whose branch is still there. */
 export function takesPullRequests(repository: SkillRepository): boolean {
   return (
     repository.follow !== null &&

@@ -214,11 +214,7 @@ const UNSUPPORTED: ChatLocateRowAnswer = {
 };
 const FAILED: ChatLocateRowAnswer = { status: "missing", cause: "failed" };
 
-// The epoch check is load-bearing rather than belt-and-braces: the cache key
-// stops a SUPERSEDED answer being re-served, and this stops an in-flight one
-// landing after the re-base that voided it. Falling back to `waiting` puts the
-// jump exactly where an unanswered one already is - waiting, and re-asked under
-// the new epoch by the key change.
+// An in-flight answer can outlive a rebase. Wait for the new epoch's read.
 function locatedInEveryRow(
   data: ChatLocateRowResponse,
   epoch: number,

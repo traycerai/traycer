@@ -1,12 +1,6 @@
-/**
- * `useHeaderTabForRef` (now exported for the drag overlay) gained a
- * `subscribeEpicSessionHosts` subscription so a registry stamp/repoint
- * re-renders it on its own, with no unrelated prop change to force a
- * remount. `epic-tab-host-projection.test.ts` proves the projection via the
- * non-hook `getHeaderTabs()`, which re-reads state on every call and so
- * cannot tell whether the HOOK actually resubscribes - this drives the same
- * stamp/repoint sequence through one live `renderHook` instance instead.
- */
+// A mounted drag overlay must update on a registry stamp or repoint alone.
+// getHeaderTabs re-reads state on demand, so only a live hook here can
+// expose a missing subscription.
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import {

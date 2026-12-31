@@ -328,7 +328,6 @@ describe("external epic resolution: same-tab commits skip the coordinator", () =
     // The fast path is the whole point: the coordinator is never re-entered,
     // so there is no throw to mistake for an unresolvable location.
     expect(activationsDuringReentry).toBe(0);
-    // ...and therefore no correction, so the epic URL is retained.
     expect(navigationsDuringReentry).toBe(0);
     expect(nav.calls.some((options) => options.to === "/")).toBe(false);
     expect(getTabNavigationDiagnostics().resolutionFailure).toBe(false);

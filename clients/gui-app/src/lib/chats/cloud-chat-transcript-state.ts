@@ -41,14 +41,8 @@ export type CloudChatTranscriptState =
    * The reads were WITHHELD: this session holds no cloud verdict, so both
    * transcript queries are gated off before they dispatch.
    *
-   * Its own kind because the alternative was indistinguishable from
-   * `loading` - the queries never run, so `data` stays undefined and `error`
-   * stays null forever. `PublishedChatTile` fed that into `useBoundedHostLoad`,
-   * which bounds the wait and then names the SERVING HOST as the thing that
-   * failed to answer. The host is fine and may well be answering local work in
-   * the same tile; nothing was ever asked of it. A state that says "not
-   * loading, not failed, not permitted" is what stops a correct component from
-   * drawing a false conclusion.
+   * A gated query can look like loading forever. Distinguish it so
+   * useBoundedHostLoad doesn't blame a host we never asked.
    *
    * Never reached when a cached transcript exists: the composition settles on
    * its own data and this arm is only taken in place of `loading`.
@@ -97,8 +91,7 @@ export function composeCloudChatTranscriptState(
   // transcript's fidelity count cannot disagree with itself a moment later, and
   // a refused read presents no transcript to count: its remedy is already known,
   // and the list can only describe attachments for a chat this surface will
-  // never show. Waiting anyway held the tile on a spinner for as long as an
-  // independent request took to answer - indefinitely, if it stalled.
+  // never show. A stalled list could otherwise hide the refusal indefinitely.
   if (inputs.read.outcome.kind !== "ok") {
     return { kind: "refused", read: inputs.read };
   }

@@ -1011,7 +1011,6 @@ export function canvasBootstrap(
     };
     image.src = address;
   };
-  /** Watches each address it finds that names one of the files. */
   const holds = (text: string, base: string, files: Set<string>): boolean => {
     let found = false;
     for (const match of text.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/gi)) {
@@ -1108,7 +1107,6 @@ export function canvasBootstrap(
     );
     return now === undefined || now === first;
   };
-  /** No script switched the sheet off or to another medium. */
   const isInUse = (
     sheet: CSSStyleSheet,
     { media }: HTMLLinkElement | HTMLStyleElement,
@@ -1547,9 +1545,7 @@ export function canvasBootstrap(
       alt: false,
       shift: false,
     });
-  // Whether this board is the fullscreen one: the app says so in the host
-  // context it sends every framed page, and only then does Escape take two
-  // steps.
+  // The app's host context tells the board whether it is fullscreen.
   let fullscreen = false;
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
     const data = event.data;
@@ -1564,10 +1560,8 @@ export function canvasBootstrap(
     if (displayMode === "inline" || displayMode === "fullscreen")
       fullscreen = displayMode === "fullscreen";
   });
-  // A control that reads arrows itself: it keeps the arrows, and in
-  // fullscreen Escape first lets go of it. Of the inputs, only the kinds an
-  // arrow moves inside count; a checkbox, a button or a file input that was
-  // clicked holds no key.
+  // Only inputs that use arrows keep them. Clicking a checkbox, button or file
+  // input must leave arrow navigation with the board.
   const ARROW_INPUT_TYPES = new Set([
     "text",
     "search",
@@ -1611,15 +1605,11 @@ export function canvasBootstrap(
       return heard || event.defaultPrevented;
     };
   };
-  // A bare Escape on a board that is not being tried out is the board's: it
-  // steps selection out while editing and leaves comment mode, so the page
-  // never keeps it. A page being read keeps its own; one being commented on
-  // gives it up to leave the mode. A board being tried out asks its page
-  // first, and treats the key as used only on a browser signal (a cancelled
-  // key or a native `input`, `cancel` or `beforetoggle` event); otherwise
-  // the key goes on to the board. A fullscreen board takes it in two steps:
-  // while a control that reads arrows has the keyboard, Escape only lets go
-  // of it, so the next arrow steps the board and the next Escape leaves.
+  // Reading pages keep Escape. Editing and comment modes use it to step out of
+  // selection or leave comments. In uncovered play, give the page first refusal
+  // and wait for cancellation or a native `input`, `cancel` or `beforetoggle`
+  // event. In fullscreen play, an unused Escape first blurs an arrow control so
+  // the next arrow steps the board and the next Escape leaves.
   window.addEventListener(
     "keydown",
     (event) => {

@@ -48,13 +48,8 @@ describe("recordObservationFromLocalAttempt", () => {
   });
 
   it("an unrecognised phase string -> null (refusing beats guessing a newer vocabulary)", () => {
-    // `LocalAttemptFacts["phase"]` is now the closed `HostUpdateAttemptPhase`
-    // union, so this can no longer be built through `facts({ phase: ... })`
-    // without a value the type already rejects. Widen explicitly to a plain
-    // `string` for the one field under test, then cross to the real type with
-    // a single assertion between comparable shapes — never `as any` / `as
-    // unknown as` — to still exercise a wire payload from a newer build this
-    // one does not recognise.
+    // Widen only the closed phase union to simulate a newer wire value with one
+    // assertion between comparable shapes.
     const futureFacts: Omit<LocalAttemptFacts, "phase"> & {
       readonly phase: string;
     } = {
@@ -83,11 +78,8 @@ describe("recordObservationFromLocalAttempt", () => {
     },
   );
 
-  // `failed` used to be dropped with the other two, which meant
-  // the one terminal phase the LIVE path renders (it maps `failed` -> `failed`
-  // and only collapses `superseded` -> `idle`) was discarded exactly when the
-  // host is unreachable and this record is the only evidence there is -
-  // packaged-macOS activation failing after bootout being the concrete case.
+  // Keep the failed phase when the host is unreachable. After a packaged macOS
+  // bootout the record may be the only evidence of failure.
   //
   // It is carried as FACTS here; the projector renders it as `kind: "unknown"`
   // with `lastKnownKind: "failed"`, so no surface can present it as current.
@@ -115,13 +107,8 @@ describe("recordObservationFromLocalAttempt", () => {
     });
   });
 
-  // Codex thread: a post-swap failure leaves the host down, and the record is
-  // the only place the CAUSE survives. `errorMessage` must be the forwarded
-  // `error.message`, never a fabricated or dropped one.
-  //
-  // Ablation: replace `facts.error?.message ?? null` with `null` in
-  // `record-attempt-observation.ts` and this row reddens (expects
-  // "the service did not start", gets `null`).
+  // A post-swap failure can leave the host down. Preserve the recorded error
+  // message because it may be the only surviving cause.
   it("a FAILED record's error.message becomes the observation's errorMessage", () => {
     const result = recordObservationFromLocalAttempt({
       hostId: HOST_ID,
@@ -209,10 +196,7 @@ describe("recordObservationFromLocalAttempt", () => {
         localAttempt: input,
         observedAtMs: OBSERVED_AT_MS,
       });
-      // Exact shape, not a subset: no fabricated `execution`, `trigger`, busy
-      // counts, or an error — those are things only a RUNNING host can report,
-      // and this arm exists for when there is none. `liveness` is `unknown`
-      // here because the FIXTURE says so, not because a phase implied it.
+      // Liveness comes from the probe, independent of the phase.
       expect(result).toEqual({
         hostId: HOST_ID,
         source: "durable-record",

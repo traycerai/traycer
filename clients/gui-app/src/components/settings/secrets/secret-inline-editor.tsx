@@ -313,7 +313,6 @@ function canSubmitEditor(
   return !isPending && name.length > 0 && value.length > 0;
 }
 
-/** The form's own problem first, then blocked patterns, then the page's. */
 function shownProblem(
   local: SecretEditorProblem | null,
   patternsBlocked: boolean,
@@ -322,7 +321,6 @@ function shownProblem(
   return local ?? (patternsBlocked ? PATTERNS_PROBLEM : null) ?? external;
 }
 
-/** Nothing typed, no domain pattern row and no problem shown. */
 function isUntouchedEditor(
   name: string,
   value: string,
@@ -337,7 +335,6 @@ function isUntouchedEditor(
   );
 }
 
-/** Who gets the typed value: the replaced key's readers, or a new key's. */
 function editorAudience(
   computers: SecretComputersView,
   mode: SecretInlineEditorProps["mode"],

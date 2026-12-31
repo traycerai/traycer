@@ -25,19 +25,9 @@ export interface NotificationHost {
 const NO_NOTIFICATION_HOST: NotificationHost = { hostId: null, client: null };
 
 /**
- * The ONE host the notification centre speaks to - the host that SERVES this
- * client's feeds, per the G8 decision that notifications never follow the
- * active host.
- *
- * `NotificationsSessionProvider` opens both notification streams on
- * `useNotificationsServingHostEntry()`, but everything DOWNSTREAM of those
- * streams - the rows' `originHostId` stamp, the mark-read / resolve / paginate
- * mutations, the indicator query - reached for the app-wide
- * `useReactiveActiveHostId()` / `useHostClient()` instead. Those two agree
- * only while the local host is also the active one. Select a remote host and
- * they diverge: the rows on screen are host A's, while activating one routes
- * to host B (opening the wrong machine's tile, or nothing), marking it read
- * writes B's store, and "load older" pages A's cursor against B's feed.
+ * Use the host serving both notification streams for origin IDs, activation,
+ * mutations, pagination and indicators. Following the active selection could
+ * send one host's cursor or mark-read request to another host.
  *
  * Reading the same binding the streams use makes that skew unrepresentable
  * rather than merely unlikely - which is why this resolves through the
@@ -45,9 +35,7 @@ const NO_NOTIFICATION_HOST: NotificationHost = { hostId: null, client: null };
  * directly. They agree on every shell that has a local host, and diverge on
  * exactly the shell where the local rule has no subject: a relay-only shell
  * (Capacitor mobile, web) serves its feeds from the BOUND host, where the
- * local entry is permanently `null`. Resolving the local entry here handed
- * `useHostClientFor` a `null` target on those shells, so the streams were live
- * and every mutation against them was inert.
+ * local entry is permanently `null` and would leave mutations inert.
  */
 export function useNotificationResolveHost(): NotificationHost {
   const entry = useNotificationsServingHostEntry();

@@ -41,11 +41,8 @@ export const FLEET_ACTIVE_POLL_MS = 2_000;
 /**
  * How long an observation is presented as current before it projects `unknown`.
  *
- * DERIVED from the cadence rather than written beside it, and that is
- * deliberate — an earlier change shipped an inverted pair of hand-written timing
- * constants (an outer deadline shorter than the inner probe budget it
- * contained) and the fix there was the same move: make it one number so the
- * inversion cannot be reintroduced by editing one of two.
+ * Derive the deadline from the poll interval so changes to that interval
+ * cannot leave the deadline shorter than the wait between polls.
  *
  * The multiplier is the slack: a healthy poll refreshes at `delay`, so a
  * deadline at `delay` exactly would flicker between fresh and stale on every
@@ -54,7 +51,6 @@ export const FLEET_ACTIVE_POLL_MS = 2_000;
  */
 export const FLEET_FRESHNESS_SLACK_FACTOR = 2.5;
 
-/** The cadence this host has earned, in ms. */
 export function fleetPollDelayMs(view: FleetUpdateView): number {
   return warrantsFastPoll(view) ? FLEET_ACTIVE_POLL_MS : FLEET_IDLE_POLL_MS;
 }

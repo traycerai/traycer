@@ -217,7 +217,6 @@ export function topFaceMatrix(lift: number, rowTop: number): string {
   return `matrix(${ISO_COS}, ${ISO_SIN}, ${ISO_COS}, ${-ISO_SIN}, 0, ${rowTop + lift})`;
 }
 
-/** The drawing's size and `lift` for lanes of the given depths. */
 export function drawingBox(
   frontHeight: number,
   lanes: ReadonlyArray<{ readonly top: number; readonly depth: number }>,
@@ -236,7 +235,6 @@ export function drawingBox(
 
 export type WorkerFilter = "all" | "active" | "archived";
 
-/** One worker in the list beside the drawing. */
 export interface ListedWorker {
   readonly chat: TaskChatRow;
   readonly title: string;
@@ -360,7 +358,6 @@ export function sortedWorkers(
   return workers.toSorted((left, right) => at(right) - at(left));
 }
 
-/** `workers` the filter keeps whose name holds `query`, case aside. */
 export function filteredWorkers(
   workers: ReadonlyArray<ListedWorker>,
   filter: WorkerFilter,

@@ -2159,12 +2159,8 @@ useCloudNotificationsStore.subscribe((state, previous) => {
 // eslint-disable-next-line max-params -- The reconnect policy, transport, owning account and two unrelated callbacks (auth, snapshot) describe distinct stream boundaries.
 export function openCloudNotificationsStream(
   /**
-   * THE reconnect policy for this stream's host (redesign P4.1),
-   * acquired from the connection registry by the one
-   * place that opens these streams. This store no longer constructs its own
-   * scheduler: the constants, the terminal-close classification and the
-   * backoff shape live once, in the engine, and each stream still gets its
-   * own independent lane so a sibling stream's refusal cannot pace it.
+   * Use the host registry's reconnect policy and a separate retry lane
+   * so another stream's refusal cannot delay this one.
    */
   reconnectEngine: HostReconnectEngine,
   wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>,

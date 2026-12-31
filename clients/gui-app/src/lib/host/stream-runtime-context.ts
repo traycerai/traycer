@@ -182,8 +182,7 @@ export type StreamMethodSupportSource =
 // `getMethodSchemaVersion` must answer with one identity between
 // `subscribeMethodSupport` notifications, because `useSyncExternalStore`
 // re-reads the snapshot after every commit and a fresh object is a change to
-// commit again - fifty deep and React throws #185. `RemoteSession` once built
-// its version per read and took the Start Page down with it.
+// commit again, triggering a render loop.
 function useStreamMethodValueForClient<
   TClient extends StreamMethodSupportSource,
   T,
@@ -306,9 +305,8 @@ export function useStreamMethodSupportFor(
 /**
  * Negotiated schema version for an EXPLICIT client instance.
  *
- * The `Support` sibling above existed already; without this one a caller with
- * a non-default client had to mix the two and read the minor off the app-wide
- * context, which is the exact skew the sibling was added to prevent.
+ * Read support and version from the same client. The app-wide client
+ * may have negotiated a different minor version.
  */
 export function useStreamMethodSchemaVersionFor(
   client: IHostStreamClient<HostStreamRpcRegistry> | null,

@@ -180,12 +180,9 @@ export function enrollWorkerForErrorReports(
 }
 
 /**
- * Page side: reports the runtime's bridge `fatal` - a throw the worker caught
- * - with its stack when it had one and its message alone when it did not.
- *
- * Only the bridge's own `fatal` comes here: a worker that failed to load or
- * let a throw escape fires the Worker's `error` event instead, which already
- * reaches the page's `onerror` and so Sentry.
+ * Report bridge `fatal` events and projection table decode failures with
+ * the stack when available, otherwise just the message. Worker load errors
+ * and uncaught throws reach Sentry via the page's `onerror` instead.
  *
  * Captured in place, unlike a rejection: the caller has already torn the
  * runtime down, so nothing waits on this report. That teardown has queued the

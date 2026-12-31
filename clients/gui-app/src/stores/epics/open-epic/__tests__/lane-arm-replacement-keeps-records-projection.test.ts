@@ -1,31 +1,10 @@
 /**
- * A replica REPLACEMENT on the lane arm must keep the projector bound to the
- * lane head, not the fresh (and forever empty) root `Y.Doc`.
+ * Replica replacement must keep the projector reading the lane head.
  *
  * ## Why this suite exists
  *
- * `epic-records-replica.ts`'s `replaceReplica()` used to end with
- * `projector.attach(doc, projectorSink)` unconditionally. On the LANE arm the
- * projector is bound to the lane head instead (`attachLaneHead()` ->
- * `projector.attachLaneSources`), so every replica replacement -
- * `resetAllPlanes` on an authority-epoch change, `resetStateRecordsOnly` on a
- * `resumeTooOld` lead, `requestFreshSnapshot` - silently rebound the projector
- * onto the brand-new, forever-empty root doc. Every later `applyLaneState`
- * kept updating `laneSlices` correctly, but the projector was no longer
- * reading from it: the store showed ZERO artifacts for the rest of the
- * session (staging, 2026-09-04: a host restart minted a new replica identity
- * for one epic, the tab's next lead was `authorityEpochChanged`, the rows
- * landed in the lane replica, and the projection never read them).
- *
- * The fix tracks `attachedHead` (`"doc" | "lane" | null`) and, in
- * `replaceReplica()`, re-attaches whichever head was attached before the
- * replacement - the lane head via `attachLaneSources()` (with `laneSlices`
- * emptied first, so this replica does not depend on the arm's own reset
- * republishing them empty a step later) rather than always the doc head.
- *
- * This suite pins that the lane arm survives all three replacement paths
- * (authority-epoch change, resume-too-old, and one more that specifically
- * proves the row set is DISCARDED and refilled rather than merged).
+ * replaceReplica clears laneSlices before reattaching the projector.
+ * Reading from an empty root document would hide every subsequent row.
  */
 import { describe, expect, it } from "vitest";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -299,24 +278,14 @@ describe("a lane-arm replica replacement keeps the records projection bound to t
     expect(opened.artifacts.allIds).toContain(ARTIFACT_A_ID);
     expect(opened.artifacts.byId[ARTIFACT_A_ID]?.title).toBe("Spec A");
 
-    // The replacement: NO transport event, only the two lanes' next
-    // snapshots at the new epoch - exactly as the sibling
-    // authority-replacement suite drives it. The status snapshot's
-    // `foldAuthorityEpoch` is what actually fires `resetAllPlanes` /
-    // `replaceReplica()`; the state snapshot's own replacement request
-    // coalesces into the same one because both name the same transition.
+    // Status triggers replacement without a socket event. State names the
+    // same transition, so the requests coalesce.
     rig.deliverStatusSnapshot("authority-epoch-2", null);
     rig.deliverStateSnapshot("authority-epoch-2", "authorityEpochChanged", 1, [
       specArtifactRecord(ARTIFACT_A_ID, "Spec A"),
     ]);
     await settle(rig.handle);
 
-    // THE REDDENING ASSERTION. Before the fix, `replaceReplica()` always
-    // ended with `projector.attach(doc, projectorSink)`, silently rebinding
-    // the projector onto the brand-new, forever-empty root `Y.Doc`. Every
-    // later `applyLaneState` kept `laneSlices` correct, but the projector
-    // was reading from the empty doc instead - the store held zero
-    // artifacts for the rest of the session.
     const replaced = rig.handle.store.getState();
     expect(replaced.snapshotLoaded).toBe(true);
     expect(replaced.artifacts.allIds).toContain(ARTIFACT_A_ID);
@@ -339,10 +308,7 @@ describe("a lane-arm replica replacement keeps the records projection bound to t
       ARTIFACT_A_ID,
     );
 
-    // `resumeTooOld` routes through `resetStateRecordsOnly`, which calls the
-    // SAME `records.replaceReplica()` the authority-epoch path does - this is
-    // the second of `replaceReplica()`'s two callers, and the bug lived in
-    // the function both share.
+    // resumeTooOld also replaces the replica, but resets only records.
     rig.deliverStateSnapshot("authority-epoch-1", "resumeTooOld", 2, [
       specArtifactRecord(ARTIFACT_A_ID, "Spec A"),
     ]);
@@ -369,10 +335,7 @@ describe("a lane-arm replica replacement keeps the records projection bound to t
       ARTIFACT_A_ID,
     );
 
-    // The replacement snapshot carries ONLY artifact B - proving both halves
-    // of the empty-then-refill path: the old row is gone (the replica really
-    // was emptied, not left stale) AND the new row is there (the projector is
-    // still bound to whatever `laneSlices` holds, not stuck reading nothing).
+    // Switching to B catches both stale merged rows and a detached projector.
     rig.deliverStatusSnapshot("authority-epoch-2", null);
     rig.deliverStateSnapshot("authority-epoch-2", "authorityEpochChanged", 1, [
       specArtifactRecord(ARTIFACT_B_ID, "Spec B"),

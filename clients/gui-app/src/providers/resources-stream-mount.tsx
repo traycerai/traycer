@@ -46,9 +46,8 @@ export interface GlobalResourcesStreamMountProps {
  * global stream's own negotiation for a remote one - read against the ambient
  * host this pane's lease would be opened on.
  *
- * The demand is the consumer itself, NOT the layout switches the pane's own
- * stream used to be gated on (the monitor's Shown, the agent rows'
- * readings): a mounted global consumer is what reads the fallback.
+ * A mounted global consumer drives fallback demand independently of pane
+ * visibility and agent row settings.
  */
 export function EpicResourcesFallbackMount(
   props: ResourcesStreamMountProps,

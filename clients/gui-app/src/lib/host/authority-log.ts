@@ -2,11 +2,8 @@ import type { AuthorityLog } from "@traycer-clients/shared/host-selection/select
 import { appLogger, type AppLogValue } from "@/lib/logger";
 
 /**
- * The app logger, in the shape the selection authority's kernel wants.
- *
- * Its own module because the kernel is constructed by the composition root
- * (`host-runtime-provider`) while the bridge that renders from it lives
- * elsewhere - and both would otherwise import a private of the other.
+ * Adapt the app logger for the renderer selection kernel. Keeping this here
+ * avoids coupling the kernel to provider or bridge internals.
  */
 export const selectionAuthorityLog: AuthorityLog = {
   debug: (message, detail) => {
@@ -18,12 +15,8 @@ export const selectionAuthorityLog: AuthorityLog = {
 };
 
 /**
- * The authority's log detail is `Record<string, unknown>`; the app logger
- * takes structured values. Anything outside that vocabulary is JSON-encoded
- * rather than dropped - a diagnostic that silently loses its subject is worse
- * than one that prints a shape. `JSON.stringify`, not `String(...)`: the
- * kernel's details are plain objects, which stringify to `[object Object]`
- * and would take the field's meaning with them.
+ * Keep diagnostic fields the app logger cannot represent directly. JSON
+ * preserves object details that String would reduce to [object Object].
  */
 function loggable(
   detail: Record<string, unknown>,
@@ -45,10 +38,8 @@ function loggable(
 }
 
 function describeLogValue(value: unknown): string {
-  // Primitives are already handled by the caller, so what is left is an
-  // object/array (encode it) or a type that has no useful log form at all
-  // (name the type - a `[function]` in a diagnostic is a bug report, and
-  // `JSON.stringify` would answer `undefined` for it).
+  // Name unsupported types such as functions, which JSON would omit. A failed
+  // encoding must still yield a diagnostic.
   if (typeof value !== "object") {
     return `[${typeof value}]`;
   }

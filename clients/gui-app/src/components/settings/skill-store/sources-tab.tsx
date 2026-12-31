@@ -34,7 +34,6 @@ import { TableBox } from "./skill-table-parts";
 import { ItWhenAdded, SkillsFrom, SourceHeads, SourceRow } from "./source-row";
 import { unavailableAria } from "./unavailable-aria";
 
-/** The Sources tab: where the environment's skills come from, a row for each source, and what becomes of a skill that is added there. */
 export function SourcesTab(props: {
   readonly environment: SkillsPickEnvironment;
   /** The page's list could not be read, or not again. */

@@ -1,9 +1,6 @@
-/**
- * Schema for the PR diff tile. Pure ref (`isRecordBacked: false`) - the patch
- * itself is read live from the local checkout over `pr.getLocalDiff`, and the
- * range it covers is re-derived from `pr.subscribeDetail`, so only the GitHub
- * base coordinates and the collapse state persist here.
- */
+// Derive the range from pr.subscribeDetail on reopen so it tracks force pushes.
+// Read the local patch per file when pr.getLocalDiffSummary is supported.
+// Otherwise fall back to pr.getLocalDiff for the whole patch.
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import { prDiffTileId } from "@/lib/pr/pr-diff-tile";
 import { TILE_KIND_PR_DIFF } from "../tile-kinds";

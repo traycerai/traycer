@@ -92,9 +92,7 @@ const PROJECTING_PAGES = PAGES.filter(
 );
 
 let authn: FakeEnvironmentAuthn;
-/** Reads of these kinds are refused. */
 let failing: ReadonlySet<string>;
-/** Items reads wait for this. */
 let held: Promise<void>;
 
 beforeEach(() => {

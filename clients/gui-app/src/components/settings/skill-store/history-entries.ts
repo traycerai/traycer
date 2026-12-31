@@ -221,7 +221,7 @@ function entryOf(told: Told, environment: string): HistoryEntry {
   const settings = lines.flatMap((line) =>
     line.about === "setting" ? [settingWords(line.change, environment)] : [],
   );
-  // One skill that was imported goes by its own name.
+  // A single imported skill appears under its own name.
   const ofRepository =
     press?.kind === "imported" && items.length === 1 ? null : press;
   return {

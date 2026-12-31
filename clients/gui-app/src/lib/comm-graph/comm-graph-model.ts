@@ -7,9 +7,8 @@
  * on this side of the line deliberately - the canvas would be unreadable with
  * one edge per message, but the record must not be rewritten to achieve that.
  *
- * Every function takes the event array as an argument, so a future time cursor
- * only has to pass a prefix (`events.filter(e => e.timestamp <= t)`) to get the
- * graph as of `t`; nothing here reads "now".
+ * Pass the prefix through the cursor's full sort key for an as-of view.
+ * The model reads no clock.
  */
 import type { ChatKind } from "@traycer/protocol/host/bot/schemas";
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
@@ -28,16 +27,9 @@ export interface CommGraphAgentNode {
   readonly kind: CommGraphAgentKind;
   readonly name: string;
   /**
-   * Host the agent lives on; decides which subscription covers its edges.
-   *
-   * `null` for a LEGACY chat record written before chats carried `hostId`.
-   * That stays unresolved on purpose: the only "live" answer available is the
-   * app's currently-active host, which is reactive global state - reading it
-   * here would move the node (and tear down / re-open that host's
-   * subscription, discarding its events and cursor) every time the user
-   * switches hosts elsewhere in the app. An unattributed node rendered as
-   * "host unknown" is honest; a node that flaps with a global selection is
-   * not.
+   * Legacy chats without a recorded host keep null. Using the active host
+   * would change their apparent location whenever the user switches hosts,
+   * even though nothing about the chat changed.
    */
   readonly hostId: string | null;
   /**
@@ -327,11 +319,8 @@ function isOpenRequest(
 /**
  * The `expectReply` sends that still have no reply on their thread.
  *
- * Exactly the openness rule `hasOpenThread` reports below, exposed as ROWS
- * rather than as a flag on a pair. A consumer that needs the WAITING SENDER
- * cannot recover direction from an undirected edge, and a second hand-rolled
- * pass over thread causality would drift from this one the first time the
- * ordering rules move - so there is one implementation and two views of it.
+ * An undirected edge cannot identify the waiting sender. Share the ordering
+ * rule with `hasOpenThread` so both views agree.
  */
 export function openCommGraphRequests(
   events: ReadonlyArray<CommGraphEvent>,

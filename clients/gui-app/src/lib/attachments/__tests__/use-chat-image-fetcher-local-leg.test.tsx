@@ -1,11 +1,6 @@
 /**
- * Covers the reader acceptance for the chat composer strip: a hash present
- * ONLY in this window's local image store still renders, through
- * `useChatImageFetcher`'s EXISTING local-store leg (`use-chat-image-fetcher.ts`,
- * the `getImageBytes` fallback after the chat-plane and epic-doc legs miss).
- * There is no second, draft-specific leg in this fetcher -
- * so this is a test of behaviour that
- * predates this change, written because nothing else exercised it.
+ * A chat composer image held only in this window renders through
+ * `useChatImageFetcher`'s `getImageBytes` fallback.
  *
  * A separate, minimal harness from `use-chat-image-fetcher.test.tsx`'s (which
  * this file does not import from) so it is not entangled with that suite's

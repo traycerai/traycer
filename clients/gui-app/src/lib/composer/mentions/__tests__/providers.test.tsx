@@ -41,9 +41,7 @@ function context(
     github: {
       pullRequests: EMPTY_GITHUB_SECTION_CONTEXT,
       issues: EMPTY_GITHUB_SECTION_CONTEXT,
-      // The default fixture is a host that HAS both mention methods, so the
-      // existing cases keep exercising the categories rather than the
-      // unsupported-host gate. The gate has its own cases below.
+      // Default to both categories. Test unsupported hosts separately.
       supported: true,
       now: 0,
     },
@@ -201,14 +199,8 @@ describe("mention provider registry", () => {
     ]);
   });
 
-  /**
-   * `mention.githubCatalog` / `mention.githubSearch` are optional (non-floor)
-   * RPCs, so a host predating them negotiates them away rather than failing
-   * the handshake. Left ungated, both categories stay selectable against such
-   * a host and render permanently empty - the RPC rejects, the rejection is
-   * swallowed into the section's degraded state, and the user is shown a
-   * category that looks broken rather than one that is absent.
-   */
+  // Hosts may negotiate away the optional GitHub catalog and search RPCs.
+  // Hide unsupported categories or rejected reads would leave them empty.
   it("hides both GitHub categories when the host does not serve the mention methods", () => {
     const entries = mentionProviderRegistry.entries(
       ROOT_MENTION_STEP,
@@ -232,9 +224,7 @@ describe("mention provider registry", () => {
     ]);
   });
 
-  // Root search is a SECOND way into the same rows, so a category hidden from
-  // the root menu but still answering flat search would be hidden in name only
-  // - and its reference-resolve row would drill into a step no host can serve.
+  // Flat search must also hide links to steps the host cannot serve.
   it("contributes no root-search rows when the host does not serve the mention methods", () => {
     const unsupported = context({
       query: "#123",
@@ -246,10 +236,7 @@ describe("mention provider registry", () => {
       },
     });
 
-    // Positive control first. Two absence assertions on their own stay green
-    // if the labels are renamed, or if `entries` stops returning anything at
-    // all for this query - so pin that a SUPPORTED host does produce exactly
-    // the rows whose absence is the claim below.
+    // Check supported labels first so missing or renamed rows fail too.
     const supportedLabels = labels(
       mentionProviderRegistry.entries(
         ROOT_MENTION_STEP,
@@ -298,12 +285,8 @@ describe("mention provider registry", () => {
   );
 
   it("counts an author-login root match toward the zero-match verdict", () => {
-    // `githubMentionMatchScore` matches the author's login, so the source
-    // includes this row at root - but no rendered segment carries the login.
-    // The entry's search-only text is what lets the root ranker reproduce
-    // that match; without it the row rode the appended, unmatched tail with
-    // `matchedCount: 0`, and the settled zero-match dismissal closed the
-    // picker over a row it was showing.
+    // Only search text carries the author login. Count that match or the
+    // zero-match rule dismisses the picker over a visible result.
     const row: GithubMentionRow = {
       kind: "pull-request",
       githubHost: "github.com",
@@ -345,13 +328,8 @@ describe("mention provider registry", () => {
     expect(searched.matchedCount).toBe(1);
   });
 
-  /**
-   * Held rows are the PREVIOUS filter's answer kept on screen while the new
-   * filter's search runs (see `useHeldRowsDuringSearch` in
-   * `use-github-mention-sections`). They stay visible for continuity but must
-   * not be committable under the funnel's new claim, so the provider marks
-   * their entries inert with the shared, screen-reader-facing reason.
-   */
+  // Held rows belong to the previous filter. Keep them visible during search
+  // but disable selection and explain why to screen readers.
   it("marks a held row's entry inert with the shared disabled reason", () => {
     const row: GithubMentionRow = {
       kind: "pull-request",
@@ -402,8 +380,7 @@ describe("mention provider registry", () => {
   });
 
   it("leaves the row committable when rowsHeld is false", () => {
-    // The control. Without it, a bug that disabled every GitHub row
-    // unconditionally would pass the case above too.
+    // Control against disabling every GitHub result.
     const row: GithubMentionRow = {
       kind: "pull-request",
       githubHost: "github.com",
@@ -763,8 +740,7 @@ describe("mention provider registry", () => {
       }),
     );
 
-    // Root search returns one flat, cross-provider ranked list; membership is
-    // asserted here and the ranking itself in root-search-ranking.test.ts.
+    // root-search-ranking.test.ts checks order.
     expect(labels(entries).toSorted()).toEqual(
       ["auth.ts", "auth", "Auth epic", "Auth chat", "Auth spec"].toSorted(),
     );
@@ -1056,7 +1032,6 @@ describe("mention provider registry", () => {
       { kind: "folder", kinds: "folders" },
     ]);
 
-    // The unattached root keeps the legacy raw-root RPCs (files + folders).
     const legacyFileRoots = requests.flatMap((request) =>
       request.method === "workspace.mentionFiles" ? [request.params.roots] : [],
     );
@@ -1413,14 +1388,8 @@ describe("mention preview payloads", () => {
   });
 });
 
-/**
- * `rootEntries` ranks a URL-shaped query through `rootRankingQuery`, which
- * rewrites it to the `owner/repo#123` reference form the row's `description`
- * actually carries - host-prefixed off github.com, folded the same way
- * `referenceMatchesRow` folds a pasted `https://GitHub.com/...` spelling. The
- * raw URL string matches nothing any row carries, so without the rewrite a
- * coincidental fuzzy hit elsewhere could outrank the exact row the URL names.
- */
+// Rank pasted URLs as owner/repo#123 to match the description and beat
+// incidental fuzzy hits. Fold host case and keep non-default hosts.
 describe("pasted-URL root ranking", () => {
   function pullRequestRow(fields: {
     readonly githubHost: string;
@@ -1449,11 +1418,7 @@ describe("pasted-URL root ranking", () => {
     };
   }
 
-  /**
-   * A file whose path spells out "github.com" - a coincidental substring
-   * match against the raw pasted URL that could out-rank the exact row if
-   * the ranking query were never rewritten off the URL text.
-   */
+  // The path competes for the raw URL through its github.com substring.
   function competingFileEntry() {
     return {
       kind: "file" as const,
@@ -1499,8 +1464,6 @@ describe("pasted-URL root ranking", () => {
   });
 
   it("ranks the same row first when the pasted URL's host is cased differently", () => {
-    // `GitHub.com` folds to the default host exactly like `github.com`, so the
-    // rewritten ranking query omits the host segment either way.
     const row = pullRequestRow({
       githubHost: "github.com",
       owner: "acme",
@@ -1533,10 +1496,7 @@ describe("pasted-URL root ranking", () => {
   });
 
   it("ranks an enterprise-host row first for a pasted URL on that host", () => {
-    // A non-default host is NOT omitted from the rewritten query, so the row
-    // must actually carry that host segment in its description to still win.
-    // The competing file's path echoes the enterprise host's URL text
-    // itself, so it stays a real competitor for the unrewritten raw URL.
+    // Keep the enterprise host in the description and in the competing path.
     const row = pullRequestRow({
       githubHost: "ghe.corp",
       owner: "acme",
@@ -1613,13 +1573,8 @@ describe("pasted-URL root ranking", () => {
   });
 });
 
-/**
- * The zero-match reference exemption in `use-mention-items.ts` gates on this
- * SAME predicate rather than a hand-written twin - a restated copy is how
- * `@#123` once pinned the picker open over a category that contributes no
- * rows. Direct unit coverage on both terms, independent of the registry
- * plumbing above.
- */
+// Share this predicate with the zero-match exemption so a reference cannot
+// keep the picker open for a category that offers no rows.
 describe("githubMentionCategoryAvailable", () => {
   it("is available when the host serves the mention methods and there is at least one root", () => {
     expect(githubMentionCategoryAvailable(true, 1)).toBe(true);

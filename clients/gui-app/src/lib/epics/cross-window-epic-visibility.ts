@@ -124,23 +124,10 @@ export function installCrossWindowEpicVisibility(
   if (channel === undefined) return () => undefined;
   const ownWindowId = bridge.windowId;
   const lifecycle = { cancelled: false, fanOutSeen: false };
-  // BOTH legs of this channel retry, and they are one defect rather than two.
-  // Each is a fire-and-forget promise carrying a fact the cross-window answer
-  // depends on, and the reasoning that let them drop it was wrong in the same
-  // way: it assumed some later event would carry the fact again.
+  // Retry both the startup snapshot and visibility reports. A window left
+  // open may never send another change, so a missed reveal can let another
+  // window park an epic still on screen. A missed hide delays parking.
   //
-  // Outbound, "main keeps this window's previous set" is only benign on a
-  // visible->hidden edge, where the stale row over-reports and merely defers a
-  // park. On a HIDDEN->VISIBLE edge the stale row says this window shows
-  // nothing and another window will park an Epic that is on screen here - and
-  // the correction was supposed to arrive on "the next visibility edge", which
-  // a pane that is simply left open never produces.
-  //
-  // Inbound is worse, because the startup read has no self-correcting edge at
-  // all: what it is missing is what OTHER windows show, and that only arrives
-  // when one of THEM changes. A window B sitting still on an Epic is exactly
-  // the case where nothing ever arrives, so a dropped snapshot leaves window A
-  // parking an Epic that is on screen for as long as B holds still.
   // What this window CLAIMS, which is not the same as what it has placed. A
   // minimized or hidden window still has a front pane per
   // `visibleEpicIds()` - that set is surface placement inside this renderer and

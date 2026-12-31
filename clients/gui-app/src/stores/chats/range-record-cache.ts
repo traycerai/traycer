@@ -63,9 +63,9 @@ export interface PinnedRecords {
 
 /**
  * The exact copy of each record a request declared, by {@link heldRecordKey}.
- * It ends when its answer arrives or its read is forgotten, and the budget
- * never drops a copy. What is held past the budget is at most the declarations
- * of the ledger's eight reads and of eight retired ones, 2,048 copies each.
+ * Even over budget or after eviction, pin until answered or forgotten.
+ * The cache declares up to RANGE_RECORD_FALLBACK_MAX records without turn
+ * ids or TRANSCRIPT_RANGE_HELD_RECORDS_MAX with them.
  */
 export interface RangeDeclaration extends PinnedRecords {
   readonly line: number;

@@ -132,7 +132,7 @@ export interface SimulatorStreamControllerArgs {
  * that is briefly behind, and must show nothing; five is a second at the
  * hub's 5 fps idle floor, long enough that a busy machine never flashes the
  * notice and short enough that a frozen capture reads as "waiting" within
- * the second, where the live walk saw a still frame for 90 s with no word.
+ * the second.
  */
 export const SIMULATOR_STALL_GAP_FRAME_INTERVALS = 5;
 

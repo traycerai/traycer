@@ -81,14 +81,12 @@ afterEach(() => {
 
 const FARAWAY_ID = "task-search-faraway";
 
-/** Answers every request with `messages`. */
 function setMessageMatches(
   messages: ReadonlyArray<ChatSearchMessageMatch>,
 ): void {
   panel.searchHandler = () => answer(messages);
 }
 
-/** Resolves once `count` requests have arrived and every one has been answered. */
 async function answered(count: number): Promise<void> {
   await waitFor(() => {
     expect(requests).toHaveLength(count);
@@ -96,7 +94,6 @@ async function answered(count: number): Promise<void> {
   });
 }
 
-/** Resolves once the debounced request for `query` has been answered. */
 async function answeredQuery(query: string): Promise<void> {
   await waitFor(() => {
     expect(requests.some((request) => request.query === query)).toBe(true);

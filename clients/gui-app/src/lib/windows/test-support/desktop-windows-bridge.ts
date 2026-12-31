@@ -12,7 +12,6 @@ export type DesktopOwnershipClaimForTests =
       ownership: Map<string, string>,
     ) => Promise<DesktopOwnershipClaimResult>);
 
-/** A desktop windows bridge whose ownership claims `claimForTests` answers. */
 export function createDesktopWindowsBridgeForTests(
   calls: {
     readonly claims: string[];

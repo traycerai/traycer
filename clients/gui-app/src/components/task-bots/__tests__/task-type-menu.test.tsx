@@ -305,7 +305,7 @@ describe("TaskTypeMenu", () => {
 
       const view = render(<ControlProbe />);
 
-      // 1. Task -> Factory (caught up after 1s, leaving its 15s timer window behind).
+      // 1. Task -> Factory catches up before the first timer advance.
       fireEvent.click(screen.getByTestId("kind-control"));
       await act(async () => {
         await Promise.resolve();

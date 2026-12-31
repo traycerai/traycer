@@ -227,9 +227,7 @@ export function openEpicTabIntent(input: {
 
 /**
  * Epic-list opener variant: carries the row's title and the id of an empty
- * draft to replace in place. The controller captures its rollback snapshot
- * BEFORE resolving/creating the epic, so a rejected navigation restores the
- * genuine prior tab rather than the just-opened epic.
+ * draft to replace in place.
  */
 export function openEpicFromListIntent(input: {
   readonly epicId: string;

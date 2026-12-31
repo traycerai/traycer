@@ -14,9 +14,7 @@ import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list
  * back as `knownRevision` so the host can answer "nothing you hold has
  * changed" in a few hundred bytes. A client that applies a delta and does not
  * advance that held revision asks for - and is served - a full snapshot on the
- * very next tick, which is the cost stage 2 exists to remove.
- *
- * So this announces one fact per applied delta and nothing else.
+ * very next tick.
  *
  * ## Why the mount announces and the hook decides, rather than the reverse
  *
@@ -74,9 +72,8 @@ export function subscribeRecordListDeltaStamps(
  * comparison leaving nothing to detect it with. The mount therefore announces
  * after routing, and only for a delta it actually routed.
  *
- * A delta from a host below `@1.4` carries no stamp; the mount has nothing to
- * announce and calls nothing, which leaves that host's clients on stage-1
- * behaviour (a snapshot per change) exactly as before.
+ * Hosts below @1.4 send no stamp, so the mount announces nothing and the
+ * client still takes a snapshot per change.
  *
  * The listener set is copied before iteration so a listener that unsubscribes
  * during the notification - an epic torn down by the very delta being

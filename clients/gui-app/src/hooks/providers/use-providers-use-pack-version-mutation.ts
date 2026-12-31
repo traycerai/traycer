@@ -37,8 +37,7 @@ interface UsePackVersionMutationContext {
  *
  * EVERY OUTCOME IS OWNED HERE, not per call. The panel lives in an unforced
  * popover, so closing the version menu unmounts the observer and TanStack drops
- * anything passed to `mutate`. That covers three kinds of outcome, and only the
- * first used to survive:
+ * callbacks passed to `mutate`. The hook handles three outcomes.
  *
  *  - a thrown transport/host failure → `onError` below;
  *  - a success → the confirmation toast below;
@@ -149,12 +148,6 @@ export function useProvidersUsePackVersionForClient(
           // this one replaced.
           return listRead;
         }
-        // A typed refusal is a SUCCESSFUL response, so `onError` never sees it.
-        // The panel draws it inline on the row that asked whenever it is still mounted, which is better context
-        // than a toast. This covers only the case it cannot: the popover that
-        // asked closed mid-flight and took the per-call callback with it.
-        // Another pack's panel being open is not a substitute - it never made
-        // the request and has no row to anchor the refusal to.
         if (!versionManagerPanelIsMounted(context.panel)) {
           toast.error(packVersionUseRefusalMessage(response.result));
         }
@@ -164,8 +157,6 @@ export function useProvidersUsePackVersionForClient(
       },
       onError: (error, variables) => {
         // One RPC, two user actions: `version: null` is the Latest row.
-        // Branching here keeps both sentences the panel used
-        // to pass per call.
         toastFromHostError(
           error,
           variables.version === null

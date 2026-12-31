@@ -15,13 +15,13 @@ export interface SteerSubmitConditions {
   readonly source: ChatComposerSubmitSource;
   /**
    * The chat's active-turn status, or `null` when no turn is running. Steering
-   * only applies while a turn is genuinely `running` (decisions 1, 4, 13): an
+   * only applies while a turn is `running`. An
    * idle `Mod-Enter` is a plain submit alias, and `stopping` stays inert via the
    * submit hook's own guard.
    */
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   /**
-   * The app-wide opt-out preference (default ON - decision 17). When disabled,
+   * The app-wide opt-out preference defaults to on. When disabled,
    * `Mod-Enter` reverts to the plain-Enter queue alias - the ONLY true Enter
    * alias for the chord.
    */

@@ -1,22 +1,11 @@
 /**
- * Test scaffolding for the tab-owned epic session controller.
+ * Open the tab with `openTestEpicTab` or `TestEpicSessionTab`. Supply the
+ * controller environment with `installTestEpicSessionEnvironment` or, given
+ * host binding and auth, the real `EpicSessionControllerBridge`.
  *
- * A session belongs to an OPEN TAB now, not to a mounted `EpicSessionProvider`,
- * so a suite that used to get a session by rendering the provider has to supply
- * the two facts the app supplies in production:
- *
- *  - the tab is open in the canvas store ({@link openTestEpicTab}, or
- *    `TestEpicSessionTab` in `test-epic-session-tab.tsx`, which does it for
- *    the tab it renders);
- *  - the controller has an environment ({@link installTestEpicSessionEnvironment},
- *    or the real `EpicSessionControllerBridge` when the suite already provides
- *    the host binding and auth service the bridge reads).
- *
- * Importing this module registers an `afterEach` that resets the controller,
- * so membership, surfaces and timers from one test cannot acquire a session in
- * the next. It registers at import, which is BEFORE a suite's own hooks, so it
- * runs after them - a suite's `disposeAll` lands on a controller that still
- * knows its entries, exactly as sign-out does in production.
+ * Register reset at import so it runs after suite teardown. `disposeAll`
+ * still sees the entries, and membership, surfaces and timers cannot leak
+ * into the next test.
  */
 import { afterEach } from "vitest";
 import type { QueryClient } from "@tanstack/react-query";

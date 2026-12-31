@@ -21,19 +21,16 @@ function counted(count: number, one: string): string {
   return `${count} ${one}${count === 1 ? "" : "s"}`;
 }
 
-/** "acme/infra", and "acme/infra +2" for the first of several. */
 export function firstOf(labels: readonly string[]): string {
   const [first, ...rest] = labels;
   return rest.length === 0 ? first : `${first} +${rest.length}`;
 }
 
-/** The name people type, as GitLab knows it. Null while it has none. */
 export function gitlabHandle({ names }: GitlabBot): string | null {
   const first = names.at(0);
   return first === undefined ? null : `@${first.username}`;
 }
 
-/** Where the bot has names of its own, once that is more than one place. */
 function namedPlaces({ names }: GitlabBot): string | null {
   if (names.length < 2) return null;
   const groups = names.filter((name) => name.scope === "group").length;
@@ -197,7 +194,6 @@ export function gitlabStartScope(bot: GitlabBot | null): string | null {
 }
 
 export type GitlabView =
-  /** Not offered here. */
   | { readonly kind: "none" }
   | { readonly kind: "loading" }
   | { readonly kind: "unread" }
@@ -230,7 +226,6 @@ function unreadView(read: {
   return { kind: read.failed ? "unread" : "loading" };
 }
 
-/** What a bot's Channels show for GitLab. */
 export function gitlabView(input: {
   readonly offered: boolean;
   readonly answer: GitlabBotResponse | undefined;

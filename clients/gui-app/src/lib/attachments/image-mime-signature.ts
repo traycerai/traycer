@@ -45,7 +45,6 @@ export function canonicalImageMimeType(
   }
 }
 
-/** Magic-byte sniff for the 4 canonical image formats. */
 export function sniffImageMimeType(
   bytes: Uint8Array,
 ): CanonicalImageMimeType | null {

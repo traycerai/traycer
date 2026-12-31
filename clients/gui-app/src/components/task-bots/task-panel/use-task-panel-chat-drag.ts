@@ -32,7 +32,6 @@ import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import type { TaskChatRow } from "./task-bots-model";
 
-/** A Bots list row's drag: a mouse's press, or a finger's hold. */
 export interface RowDragSource extends PointerDragSource {
   /** The touch sensor's press; `undefined` while there is no drag. */
   readonly onTouchStart: TouchEventHandler<HTMLElement> | undefined;

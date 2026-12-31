@@ -24,10 +24,7 @@ export interface ScopeDescriptor {
 }
 
 /**
- * Rendering order is chip-bar order. Keep the list intentionally
- * lean - every extra chip burns header real-estate. Items in other
- * scopes (e.g. "help" leaf rows, "workspaces" worktree rows) remain
- * reachable via fuzzy search without a chip.
+ * Chips render in this order. Keep the list short to save header space.
  */
 export const SCOPE_DESCRIPTORS: ReadonlyArray<ScopeDescriptor> = [
   {

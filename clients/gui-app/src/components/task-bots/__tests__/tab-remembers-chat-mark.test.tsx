@@ -261,7 +261,6 @@ function landCloudList(
 
 type CloudList = { readonly chats: ReadonlyArray<CloudChatSummaryV16> };
 
-/** Reads the cloud list again, its answer given by `queryFn`. */
 function readCloudListAgain(
   queryClient: QueryClient,
   queryFn: () => Promise<CloudList>,

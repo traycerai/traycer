@@ -26,7 +26,6 @@ export function requestSimulatorConnect(tileId: string): void {
   notify();
 }
 
-/** The pending request's nonce for `tileId`, or null. */
 export function pendingSimulatorConnectRequest(tileId: string): number | null {
   return requests.get(tileId) ?? null;
 }
@@ -59,7 +58,6 @@ export function usePendingSimulatorConnectRequest(
   );
 }
 
-/** Test seam. */
 export function resetSimulatorConnectRequestsForTests(): void {
   requests.clear();
   notify();

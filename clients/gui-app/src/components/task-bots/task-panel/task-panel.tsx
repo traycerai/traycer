@@ -254,12 +254,6 @@ function TaskPanelPanelContent(props: {
   );
 }
 
-/**
- * One rail panel's body: the bots-era list for Bots, the
- * desktop column's tree for Artifacts, the phone's own lists for
- * Browsers and Comments, and every other panel's desktop body under its
- * header.
- */
 function TaskPanelPanelBody(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -349,7 +343,6 @@ function TaskPanelFrame(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly sessionReady: boolean;
-  /** The header's More menu; null while the task is still opening. */
   readonly menu: ReactNode;
   readonly children: ReactNode;
 }): ReactNode {

@@ -1,7 +1,7 @@
 /**
  * Write keys for the host's simulator domain (`simulator.*` and the
- * `config.simulator.set` switch). Every key names the host the write goes to:
- * two tiles on two machines must never share a pending state.
+ * `config.simulator.set` switch). Host-scoped writes must keep the pending
+ * state separate across machines.
  */
 export const simulatorMutationKeys = {
   /**

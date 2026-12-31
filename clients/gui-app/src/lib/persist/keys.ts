@@ -14,8 +14,7 @@ import type { ChatDraftSendScope } from "@traycer-clients/shared/landing-send-op
 export const PERSIST_PREFIX = "traycer-gui-app";
 
 // Account-scoped stores bucket their key by the signed-in identity; an absent/empty
-// identity collapses to the shared anonymous bucket. Preserved verbatim from
-// the per-store `ANONYMOUS_USER_KEY = "anon"` + `value.length > 0` logic.
+// identity collapses to the shared anonymous bucket.
 export const scopeBucket = (value: string | null): string =>
   value !== null && value.length > 0 ? value : "anon";
 
@@ -56,13 +55,6 @@ export const retiredMobilePreferredHostKeyPrefix = (): string =>
 // An email is passed to a builder only ONCE per sign-in, as a bridge's
 // `legacyName` argument to `retargetPersistedStore` — a one-shot migration
 // name for adopting a pre-userId-scoping bucket, never an ongoing identity.
-// The registry never changes WHICH value a store passes, so keys stay
-// byte-identical; only construction is centralized.
-//
-// Shared shape: every builder below takes `identity: string | null` — the
-// canonical user id, or `null` for the anonymous bucket. A caller may also
-// pass an email string here, but ONLY as the one-shot `legacyName` described
-// above; it is not a second kind of identity the builder understands.
 
 export const composerRunSettingsKey = (identity: string | null): string =>
   scopedPersistKey("composer-run-settings", scopeBucket(identity));
@@ -98,9 +90,6 @@ export const landingTerminalsKey = (identity: string | null): string =>
 export const surfaceHostSelectionKey = (identity: string | null): string =>
   scopedPersistKey("surface-host-selection", scopeBucket(identity));
 
-// Arg order is `(identity, epicId)` but the emitted string keeps today's
-// `…:open-epic:{identityBucket}:{epicId}` order (the current store's local
-// `persistKey(epicId, userId)` emitted exactly this).
 export const openEpicKey = (identity: string | null, epicId: string): string =>
   scopedPersistKey("open-epic", scopeBucket(identity), epicId);
 
@@ -152,8 +141,7 @@ export const rememberedHostsKey = (identity: string): string =>
   scopedPersistKey("remembered-hosts", scopeBucket(identity));
 
 // The installed mobile app's window identity (browser-tab-identity.ts).
-// Identity-free like the key above: it names the device, not who is signed in,
-// the way a desktop window's bridge id does.
+// The key belongs to the device across sign-ins.
 export const mobileWindowIdKey = (): string => persistKey("mobile-window");
 
 export const appLocalNotificationsKey = (userId: string | null): string =>

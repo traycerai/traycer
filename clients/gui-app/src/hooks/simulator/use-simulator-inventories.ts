@@ -167,14 +167,8 @@ function simulatorInventoryQuery(args: {
  * The read that CONTACTS a machine, for the hosts whose simulator minor is not
  * known yet.
  *
- * The inventory read above waits for that minor, because the minor decides
- * which shape its answer has - and before this, nothing else was asking.
- * `useHostNegotiatedMethodVersions` only OBSERVES the registry, and the
- * requester is resolved inside the inventory's own fetcher, which the same
- * unanswered question had disabled. So a machine the task catalog names but
- * this client has never dialled stayed unnegotiated until some unrelated
- * surface happened to touch it, and the palette omitted it or sat on
- * "Loading simulators…". The + picker had the same defect and the same fix.
+ * The minor determines the inventory response shape, so inventory waits
+ * for negotiation. Observing the registry alone never contacts the host.
  *
  * `simulator.list` is the read a host-parametric surface reaches a machine
  * with, so DISPATCHING it is the handshake; `useSimulatorListQuery` carries

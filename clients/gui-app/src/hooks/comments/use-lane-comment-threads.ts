@@ -41,8 +41,7 @@ export function selectLaneCommentThreads(
   artifactId: string,
 ): readonly CommentThreadWire[] | null {
   // `noUncheckedIndexedAccess` is off, so `?? null` on the index read would be
-  // flagged as an unnecessary condition AND would collapse a real empty array
-  // into the same answer as a missing key.
+  // flagged as an unnecessary condition.
   return Object.hasOwn(byArtifactId, artifactId)
     ? byArtifactId[artifactId]
     : null;
@@ -136,25 +135,14 @@ function readHandleDroppedAt(handle: OpenEpicStoreHandle): number | null {
  * {@link resolveArtifactCommentThreads}'s `laneDroppedAt`. `null` means it is
  * pushing right now.
  *
- * An INSTANT rather than the boolean this used to return, and the two are not
- * different information: the lane is live exactly when there is no drop
- * instant, so `laneDroppedAt === null` is the old `laneLive`. What the instant
- * adds is the ability to ORDER the two sources once the lane is down - see the
- * resolver, where a poll answer that predates the drop must not outrank the
- * rows the lane pushed after it.
+ * A poll must be dispatched strictly after the drop to supersede retained
+ * rows. A late response can still carry an older snapshot.
  *
  * `recordsTransportStatus === "open"` - the RECORDS lane's own liveness, not
  * the blended `hostTransportStatus`.
  *
- * It used to read the blended slot, on the reasoning that the sync pill's
- * reconnecting arm reads it too (`lib/epic-sync-pill-state.ts`) and that a
- * comment list believing the lane while the pill said reconnecting would be
- * two answers to one question. The pill and this predicate turn out to be
- * asking DIFFERENT questions: the pill asks whether the session is connected,
- * where every lane's transition counts, while this asks whether the rows
- * below are still arriving. The blended slot is last-writer-wins across lanes,
- * so a records lane reconnecting under a live status lane still reported
- * `open` here and kept stale rows ahead of a refreshed poll.
+ * The sync pill tracks the whole session. Its blended status is
+ * last-writer-wins, so an open status lane can mask a records outage.
  *
  * Outside an epic session there is no lane, so this stamps a drop at mount and
  * never clears it - matching {@link useEpicLaneCommentThreads}'s `null` and

@@ -13,13 +13,8 @@ export interface CommentShortcutExtensionOptions {
 }
 
 /**
- * Tiptap extension that binds the global comment-thread shortcut. Implemented
- * as a thin keymap-only extension (no commands, no schema) so it can be
- * conditionally injected - viewers and editors both get it; tiles whose
- * artifact type doesn't support comments (chat) simply skip it.
- *
- * The actual draft-creation logic lives in `lib/comments/start-comment-draft`
- * so the toolbar button and this shortcut share one implementation.
+ * Viewers and editors share the toolbar’s start-comment-draft logic.
+ * A null trigger leaves the shortcut unhandled on unsupported tiles.
  */
 export const CommentShortcutExtension =
   Extension.create<CommentShortcutExtensionOptions>({

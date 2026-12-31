@@ -89,8 +89,7 @@ export function useComposerDictation(
           }
         : undefined,
       // `code` carries the failure class into the PUBLIC prefill: it is a fixed
-      // app-defined identifier, so a filed issue names the failing path itself
-      // (#945 and #1003 both arrived with nothing but the toast title). The
+      // app-defined identifier that names the failing path. The
       // real error text stays in the private capture.
       createReportIssueDraftContext({
         title: "Dictation failed",

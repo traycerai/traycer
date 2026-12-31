@@ -1,9 +1,5 @@
-/**
- * The soundtrack store's entry in the system's media controls, with the REAL
- * session behind the fake ports. The media session is the one fake: it records
- * what the store tells it, and keeps the handlers the store gave it, which are
- * what the system's buttons call.
- */
+// The fake media session records updates and retains the system button
+// handlers installed by the store. The soundtrack session is real.
 import {
   afterEach,
   beforeEach,

@@ -369,8 +369,7 @@ describe("fetchProviderRateLimits", () => {
     );
 
     await flush();
-    // Independence: nothing here serializes distinct targets behind one
-    // another the way the deleted queue used to.
+    // All targets must start before any settles.
     expect(request).toHaveBeenCalledTimes(4);
     expect(calls.map((c) => c.profileId).sort()).toEqual(profileIds.sort());
 

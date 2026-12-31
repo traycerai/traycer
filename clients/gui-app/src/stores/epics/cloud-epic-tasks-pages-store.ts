@@ -250,12 +250,8 @@ export const useCloudEpicTasksPagesStore =
       });
     },
     setTaskLocalHome: (identityPrefix, epicId, localHome) => {
-      // The home-marker twin of `setTaskPinned`, added because promotion
-      // completing patched only the TanStack first page: a row loaded
-      // through "Show more" lives here, kept `home: "local"`, and its
-      // cloud-only actions (pin) stayed disabled until a reset or refresh.
-      // Same identity-preserving, generation-neutral contract as the pin
-      // patch.
+      // Promotions must also enable cloud actions on rows from Show more.
+      // Like pinning, preserve unchanged identities and the generation.
       set((state) =>
         patchPagesAcrossIdentities(
           state,
@@ -682,9 +678,7 @@ export function cloudEpicTasksPageIdentityFromQueryKey(
 /**
  * The `<host>|<user>|` prefix every identity in a scope shares, with each
  * segment ENCODED so a `|` inside a host or user id cannot be read as the
- * boundary by the scope parsers below. Spelled once, because a prefix built
- * by hand at a call site is what let an unencoded `a|b` host pass a scope
- * reset and a delete-tombstone lookup under host `a`, user `b`.
+ * boundary during scope resets or tombstone lookups.
  */
 export function cloudEpicTasksPageIdentityPrefix(
   hostId: string,
@@ -887,16 +881,10 @@ export function cloudEpicTasksHasPendingReopen(identity: string): boolean {
   return pendingReopenIntentByIdentity.has(identity);
 }
 
-/**
- * Whether `identity` carries an unsatisfied kept-pages reopen mark.
- */
 export function cloudEpicTasksHasPendingKeptReopen(identity: string): boolean {
   return pendingReopenIntentByIdentity.get(identity)?.kind === "kept";
 }
 
-/**
- * Whether `identity` carries an unsatisfied resetting reopen mark.
- */
 export function cloudEpicTasksHasPendingResetReopen(identity: string): boolean {
   return pendingReopenIntentByIdentity.get(identity)?.kind === "reset";
 }

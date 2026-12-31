@@ -23,32 +23,16 @@ import {
 } from "@/stores/notifications/host-notifications-store";
 
 /**
- * The cloud copy and a host's copy delta as one row set
- * (`feed.subscribe@1.9`; the plan's "Client merge").
- *
- * While the reader's lane does not serve and it reported its copy's feed
- * version V, the host sends only what may differ from that copy:
- *
- * - `hiddenIds`: copy entry ids the copy must drop (cleared since, an older
- *   sibling of a newer head, or the copy's instance of a row the delta adds);
- * - `patches`: newer markers for rows the copy holds, by copy entry id;
- * - `rows`: rows the copy cannot hold, with the host's own (local wire) ids.
- *
- * The merged set is the copy less `hiddenIds`, each patched row's markers
- * joined by MIN (the server's `mergeMarkers`, so a marker both sides set
- * shows the value the cloud stores), plus every delta row, added with host
- * identity and never joined to the copy. A patch for an id the copy does not
- * hold is ignored: a patch never adds a row. Entries carry no `clearedAt`, so
- * a clear always arrives as a hide.
- *
- * Every host this client opens `feed.subscribe@1.9` to sends the delta for
- * its own origin: the notification host on its feed stream, and, while this
- * client's cloud lane does not serve, every other reachable host on a stream
- * opened for that alone (`HostOriginSlice`). Each slice is read by the same
- * rule (`hostPlaneReading`) and the accepted ones join into one merged set.
- *
- * The functions here take whatever copy rows and deltas they are given and
- * read no store. The hooks at the bottom bind them to the slices.
+ * When the cloud lane stops serving and the reader reports a copy version,
+ * feed.subscribe@1.9 sends what may differ for each origin.
+ * Drop hiddenIds from the copy for clears, superseded siblings and rows
+ * replaced by the delta. Clears use hides because entries lack clearedAt.
+ * Match patches by copy entry ID and take the earliest non-null marker,
+ * as the server does. Ignore patches for missing rows.
+ * Add delta rows under host-local wire IDs without joining them to the copy.
+ * The notification host uses its feed. Other reachable origins use separate
+ * streams while the cloud lane is down. Apply hostPlaneReading to each slice
+ * and merge accepted deltas. The hooks bind the merge to the stores.
  */
 
 export type CloudCopyRows = CloudNotificationsState["rows"];
@@ -66,7 +50,6 @@ export interface CopyDeltaJoin {
   readonly patches: ReadonlyMap<string, CopyDeltaPatch>;
 }
 
-/** What one or more rows add to a count. */
 export interface NotificationContribution {
   readonly unread: number;
   readonly attention: number;
@@ -380,7 +363,6 @@ export interface OtherOriginPlane {
 }
 
 export interface NotificationHostPlane {
-  /** The notification host's reading. */
   readonly reading: HostPlaneReading;
   /** The copy as the list shows it: under every accepted delta, else the
    * copy itself. */
@@ -388,7 +370,6 @@ export interface NotificationHostPlane {
   /** Every accepted delta's hides and patches (`joinCopyDeltas`): `null`
    * when none is accepted. */
   readonly appliedJoin: CopyDeltaJoin | null;
-  /** The notification host's rows. */
   readonly hostById: Readonly<Record<string, HostNotificationFeedEntry>>;
   /** Every other origin with a slice, in host-id order. */
   readonly otherOrigins: ReadonlyArray<OtherOriginPlane>;
@@ -503,14 +484,11 @@ function otherOriginIndicatorKey(hostId: string, localId: string): string {
  * shows it, plus every accepted delta's rows, each filed under the host that
  * served it.
  *
- * `deltaHostIds` names every host whose plane is not `released` - the
- * notification host while its reading is `awaiting` or `delta`, and every
- * other origin with a slice that reported - and every host that has served
- * this client a delta since the lane stopped serving, whose slice or binding
- * has since gone (`deltaOriginIds`): the copy, not an older
- * whole-origin answer of that host, then stands for its origin, on the dots
- * as on the bell and the list. That host's `indicatorState` is then not
- * asked: the rows here are the whole of it.
+ * deltaHostIds includes awaiting and delta hosts, plus origins whose streams
+ * reported a copy version during this outage, even after losing their slice
+ * or binding.
+ * Use the merged rows instead of those hosts' older indicatorState so the
+ * dots, bell and list agree when only the copy remains.
  *
  * `deltaRows` are the delta rows alone: facts each host attests now, while
  * the copy beside them is stale, so they can attest a surface without the

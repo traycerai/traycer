@@ -53,14 +53,9 @@ export function useEpicListPinnedPeerId(): string | null {
 }
 
 /**
- * Account-wide ordered pinned tasks list (`epic.listPinned@1.0`).
- *
- * Follows `useAutoPolicyQuery`: routes through `usePoolTierHostClient` so the
- * server pool answers when the serving computer cannot, keys by viewer id, and
- * stays disabled while the viewer id is `""` so one account's pins never land
- * in an unattributed bucket. Paints the signed-in account's saved view replica
- * via `placeholderData` until the live read answers, and refetches only when
- * invalidated.
+ * In pool builds, use the pool if the computer did not negotiate listPinned.
+ * Wait for a viewer ID to isolate accounts. Use the signed-in viewer's
+ * saved replica as a placeholder and keep live results until invalidation.
  */
 export function useEpicListPinned(): SingleHostQueryResult<ListPinnedTasksResponse> {
   const client = usePoolTierHostClient(useHostClient());
@@ -115,7 +110,6 @@ export function useEpicListPinned(): SingleHostQueryResult<ListPinnedTasksRespon
   });
 }
 
-/** Invalidates the `epic.listPinned` method scope on the current serving tier. */
 export function invalidateEpicListPinned(
   queryClient: QueryClient,
   hostId: string | null,

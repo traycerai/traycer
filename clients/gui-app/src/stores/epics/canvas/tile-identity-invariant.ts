@@ -8,17 +8,10 @@
  * unchanged `instanceId` is the exact hazard `ChatMessages` cannot survive -
  * it freezes `(instanceId, epicId, chatId)` once per mount.
  *
- * This module is strict, full stop - no ingress may commit an epicId change
- * under a retained `instanceId`. The one sanctioned resolution
- * (`store.ts`'s `resolveTabEpicIdentity`) does not pass through here at all:
- * it is the sole caller of the module-private raw setter, so provenance is
- * enforced by module privacy rather than a parameter this module has to
- * understand.
- *
- * Pure detection lives here; the dev/test-throws-vs-production-fails-closed
- * policy is applied by `enforceTileIdentityInvariant`, and committing (or
- * rejecting) a candidate state is the caller's job - this module never
- * touches the store.
+ * Reject epicId changes under a retained instanceId. Intentional resolution
+ * in resolveTabEpicIdentity bypasses this check via the private setter.
+ * enforceTileIdentityInvariant can throw in development and tests. In
+ * production the caller must reject the candidate on failure.
  */
 import { appLogger, type AppLogFields } from "@/lib/logger";
 import type { EpicCanvasState, EpicCanvasTileRef } from "./types";
@@ -110,10 +103,7 @@ export function collectTileIdentityRegistry(
 /**
  * Scans a CANDIDATE `canvasByTabId` (canvas-wide) for the first `instanceId`
  * whose tuple conflicts with either (a) another tab in the same candidate
- * snapshot, or (b) `previous`, the last known-valid registry. An
- * `instanceId` absent from `previous` (a fresh mint) or absent from the
- * candidate (a close) is never a violation; a RETAINED `instanceId` with a
- * CHANGED tuple is always a violation.
+ * snapshot, or (b) `previous`, the last known-valid registry.
  */
 export function findTileIdentityViolation(
   previous: ReadonlyMap<string, TileIdentityTuple>,

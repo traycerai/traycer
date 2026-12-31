@@ -73,10 +73,7 @@ function renderSpellWithShell(initial: SpellInput, host: MockRunnerHost) {
 }
 
 describe("useStreamSyncingSpell", () => {
-  // The gate as a matrix rather than as a handful of examples: the contract is
-  // "a surface with content on screen whose own stream is away", and every
-  // other combination has to stay silent - including the two that look like
-  // they should speak (a cold connect, a dead stream).
+  // Cold connections without content and closed streams stay silent.
   const STATUSES: readonly StreamConnectionStatus[] = [
     "connecting",
     "open",
@@ -283,7 +280,6 @@ describe("useStreamSyncingSpell", () => {
       });
       expect(result.current.escalated).toBe(false);
 
-      // And the full interval runs again before it may escalate.
       act(() => {
         vi.advanceTimersByTime(LINK_DOWN_ESCALATION_MS - 1);
       });
@@ -376,7 +372,6 @@ describe("useStreamSyncingSpell", () => {
         host,
       );
       expect(subscribers.live()).toBe(1);
-      // The stream is back: nothing left to restart, so nothing to hear.
       rerender({ status: "open", hasContent: true, identity: "a" });
       expect(subscribers.live()).toBe(0);
       rerender({ status: "reconnecting", hasContent: true, identity: "a" });

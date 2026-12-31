@@ -43,7 +43,6 @@ function extensionOf(path: string): string | null {
   return path.slice(dot).toLowerCase();
 }
 
-/** Whether `path`'s extension routes to the image asset stream at all. */
 export function isImageAssetPath(path: string): boolean {
   const extension = extensionOf(path);
   return extension !== null && IMAGE_EXTENSIONS.has(extension);

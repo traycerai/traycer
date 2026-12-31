@@ -172,7 +172,6 @@ function withCuratedLanguages(
       function include(entry: LanguageRegistration): void {
         if (required.has(entry)) return;
         required.add(entry);
-        // Include the lazy embeds already available in the old eager registry.
         // A fence must keep the same colors even if another language opens later.
         for (const name of [
           ...(entry.embeddedLanguages ?? entry.embeddedLangs ?? []),
@@ -247,9 +246,8 @@ export function getOrCreateHighlighter(): Promise<CuratedHighlighter> {
 }
 
 /**
- * One in-flight/settled load per preset. A rejected load stays memoized
- * (mirrors the old `failedThemes` negative cache): the preset renders plain
- * code for the session instead of retrying forever.
+ * Memoize one load per preset, including rejections, so failed presets use
+ * plain code for the session instead of retrying forever.
  */
 const themePairLoads = new Map<ThemePreset, Promise<void>>();
 
