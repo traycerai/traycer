@@ -92,6 +92,14 @@ function workerRowOf(page: Page, chatId: string): Locator {
   );
 }
 
+/** The "…" of a worker's row. */
+function workerMoreOf(page: Page, title: string): Locator {
+  return page.getByRole("button", {
+    name: `Worker actions for ${title}`,
+    exact: true,
+  });
+}
+
 async function dismissFilter(page: Page, filter: Locator): Promise<void> {
   const listener = await filter.evaluateHandle((trigger) => ({
     restored: new Promise<void>((resolve) =>
@@ -755,9 +763,15 @@ test("Enter focuses the newly added worker's disclosure when its open control is
   await expect(arrow).toBeFocused();
 
   await page.keyboard.press("Tab");
+  await expect(workerMoreOf(page, "Many worker 50")).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(followingWorker).toBeFocused();
   await page.keyboard.press("Shift+Tab");
+  await expect(workerMoreOf(page, "Many worker 50")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
   await expect(arrow).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(workerMoreOf(page, "Many worker 51")).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(previousWorker).toBeFocused();
 });
@@ -782,6 +796,8 @@ test("Tab and Shift+Tab cross the virtual boundary through an arrow-only worker"
   await expect(arrowOnly).toHaveCount(0);
   await enabled.focus();
   await page.keyboard.press("Tab");
+  await expect(workerMoreOf(page, "Many worker 100")).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(arrowOnly).toBeVisible();
   await expect(arrowOnly).toBeDisabled();
   await expect(arrow).toBeFocused();
@@ -793,6 +809,8 @@ test("Tab and Shift+Tab cross the virtual boundary through an arrow-only worker"
   await expect(enabled).toHaveCount(0);
   await page.keyboard.press("Shift+Tab");
   await expect(arrow).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(workerMoreOf(page, "Many worker 100")).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(enabled).toBeVisible();
   await expect(enabled).toBeFocused();
@@ -1580,7 +1598,7 @@ test.describe("desktop nested thread origins", () => {
     );
     expect(rehearsalBox.x).toBeGreaterThan(threadBox.x);
     const railGeometry = await rehearsal.evaluate((element) => {
-      const wrapper = element.parentElement?.parentElement;
+      const wrapper = element.closest('[class*="before:-start-3"]');
       if (!(wrapper instanceof HTMLElement))
         throw new Error("worker row has no elbow wrapper");
       const before = getComputedStyle(wrapper, "::before");

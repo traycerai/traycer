@@ -161,11 +161,9 @@ function ManagedRow(
     commit: commitRename,
     onKeyDown: onRenameKeyDown,
   } = manage.rename;
-  const [making, setMaking] = useState<"thread" | "bot" | null>(null);
-  if (making !== null && !canMutate) setMaking(null);
-  const [stopping, setStopping] = useState<ReadonlyArray<AgentRow> | null>(
-    null,
-  );
+  const [making, setMaking] = useRowQuestion<"thread" | "bot">(canMutate);
+  const [stopping, setStopping] =
+    useRowQuestion<ReadonlyArray<AgentRow>>(canMutate);
   useOverlayAnchorHold(
     making !== null ||
       stopping !== null ||
@@ -279,6 +277,7 @@ function ManagedRow(
           epicId={epicId}
           chatId={chatId}
           hostId={manage.ownerHostId}
+          canMutate={canMutate}
           agents={stopping}
           close={() => setStopping(null)}
         />
@@ -317,6 +316,15 @@ function ManagedRow(
       />
     </>
   );
+}
+
+/** What a row asks about, `null` for nothing: gone once the row can't change. */
+function useRowQuestion<T>(
+  canMutate: boolean,
+): readonly [T | null, (about: T | null) => void] {
+  const [about, setAbout] = useState<T | null>(null);
+  if (about !== null && !canMutate) setAbout(null);
+  return [about, setAbout];
 }
 
 /** How a row's "…" is drawn; `null` on touch, where a long press opens it. */
@@ -676,6 +684,7 @@ function WorkerStopChildren(props: {
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string | null;
+  readonly canMutate: boolean;
   readonly agents: ReadonlyArray<AgentRow>;
   readonly close: () => void;
 }): ReactNode {
@@ -686,6 +695,7 @@ function WorkerStopChildren(props: {
     rootAgentId: props.chatId,
   }).descendants;
   const send = (cascade: boolean): void => {
+    if (!props.canMutate) return;
     props.close();
     stop.mutate({
       hostId: props.hostId,

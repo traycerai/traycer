@@ -12,6 +12,7 @@ export {
   chatFindMessageSenderUnitId,
   chatFindOmittedFilesUnitId,
   chatFindAnnotationsUnitId,
+  chatFindPrQuotesUnitId,
   chatFindNextStepsUnitId,
   chatFindSegmentUnitId,
   chatFindConnectorLineUnitId,
