@@ -130,6 +130,7 @@ export async function validateStoredCredentials(): Promise<ValidationOutcome> {
   const validation = await validateAuthTokenIdentityAccessOnly(
     config.authnBaseUrl,
     stored.token,
+    null,
   );
   if (validation.kind === "network-error") {
     logger.warn("Stored credential validation hit network error", {

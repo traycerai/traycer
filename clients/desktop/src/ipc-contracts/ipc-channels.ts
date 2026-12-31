@@ -24,6 +24,7 @@ export const RunnerHostInvoke = {
   sandboxArtifactUnregister: "runnerHost:sandboxArtifact:unregister",
   sandboxArtifactRespond: "runnerHost:sandboxArtifact:respond",
   validateAuthTokenIdentity: "runnerHost:auth:validateTokenIdentity",
+  cancelAuthTokenValidation: "runnerHost:auth:cancelTokenValidation",
   // Device Authorization Grant (RFC 8628) - the only interactive login. `start`
   // runs `/device/authorize` + the `/device/token` poll loop in main (CORS-safe,
   // resilient to renderer sleep) and returns the authorization; the terminal

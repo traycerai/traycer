@@ -1014,11 +1014,16 @@ export class MobileRunnerHost implements IRunnerHost {
 
   validateAuthTokenIdentity(
     token: string,
+    signal: AbortSignal | null,
   ): Promise<AuthIdentityValidationResult> {
     // Access-only (tech plan §3): a stale token comes back `rejected` and the
     // caller routes the refresh spend through the locked `tokenStore.rotate`,
     // so validation can never consume a refresh token.
-    return validateAuthTokenIdentityAccessOnly(this.authnBaseUrl, token);
+    return validateAuthTokenIdentityAccessOnly(
+      this.authnBaseUrl,
+      token,
+      signal,
+    );
   }
 
   /**

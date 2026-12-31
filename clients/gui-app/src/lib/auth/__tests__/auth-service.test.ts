@@ -3994,3 +3994,52 @@ describe("AuthService", () => {
     });
   });
 });
+
+describe("disposed AuthService identity check", () => {
+  it("makes no further identity request once disposed", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+    const host = new MockRunnerHost({
+      signInUrl:
+        "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    });
+    await host.tokenStore.signIn(
+      { token: "token-1", refreshToken: "refresh-1" },
+      { id: "user-1", email: "user@example.com", name: "User" },
+    );
+    const negotiatedCalls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>((input) => {
+        const url = input instanceof Request ? input.url : input.toString();
+        if (url.includes("/api/v3/user/negotiated")) {
+          negotiatedCalls.push(url);
+          return Promise.resolve(new Response(null, { status: 503 }));
+        }
+        return Promise.resolve(new Response(null, { status: 404 }));
+      }),
+    );
+
+    const auth = new AuthService({ runnerHost: host });
+    const starting = auth.start();
+    await vi.waitFor(() => expect(negotiatedCalls.length).toBe(1));
+
+    // Dispose while the first transient 503 validation is backing off.
+    auth.dispose();
+    for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+      await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+    }
+    await starting;
+
+    expect(negotiatedCalls.length).toBe(1);
+  });
+});

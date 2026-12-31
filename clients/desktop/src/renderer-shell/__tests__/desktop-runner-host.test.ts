@@ -163,6 +163,7 @@ function buildFakeBridge(
     initialRoute: "/",
     sentryRendererDsn: "",
     validateAuthTokenIdentity: async () => ({ kind: "rejected" as const }),
+    cancelAuthTokenValidation: async () => undefined,
     listRegisteredHosts: async () => ({ kind: "network-error" as const }),
     updateHostVersionPolicy: async () => ({ kind: "network-error" as const }),
     updateSandboxVersionPolicy: async () => ({
@@ -1847,9 +1848,34 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
       signInUrl: "https://auth.example.invalid/sign-in",
     });
 
-    await expect(host.validateAuthTokenIdentity("jwt-1")).resolves.toEqual({
+    await expect(
+      host.validateAuthTokenIdentity("jwt-1", null),
+    ).resolves.toEqual({
       kind: "rejected",
     });
+  });
+
+  it("cancels its own identity validation in the bridge when aborted", async () => {
+    const fake = buildFakeBridge(null);
+    const validate = vi.fn<DesktopPreloadBridge["validateAuthTokenIdentity"]>(
+      async () => ({ kind: "network-error" }),
+    );
+    const cancel = vi.fn<DesktopPreloadBridge["cancelAuthTokenValidation"]>(
+      async () => undefined,
+    );
+    fake.bridge.validateAuthTokenIdentity = validate;
+    fake.bridge.cancelAuthTokenValidation = cancel;
+    const host = new DesktopRunnerHost({
+      bridge: fake.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const disposal = new AbortController();
+
+    const validation = host.validateAuthTokenIdentity("jwt-1", disposal.signal);
+    disposal.abort();
+    await validation;
+
+    expect(cancel.mock.calls).toEqual([[validate.mock.calls[0][1]]]);
   });
 
   it("delegates user sessions and step-up auth calls to the bridge", async () => {

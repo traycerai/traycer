@@ -1318,6 +1318,7 @@ export class AuthService
   // Teardown hooks for the OS-wake refresh listeners, released in `dispose()`.
   private readonly wakeDisposers: Array<() => void> = [];
   private disposed = false;
+  private readonly disposal = new AbortController();
   // Monotonically increasing counter used to tag every sign-in attempt, so a
   // finalizer (device poll result / expiry timeout) can detect that a newer
   // `signIn()` has superseded the attempt it captured and drop its stale result.
@@ -7773,6 +7774,7 @@ export class AuthService
       return;
     }
     this.disposed = true;
+    this.disposal.abort();
     this.advanceIdentityGeneration();
     this.refreshScheduler.stop();
     this.clearProvisionalValidationRetry();
@@ -7916,7 +7918,10 @@ export class AuthService
    * what used to be the terminal loop lands a sample.
    */
   private async validateToken(token: string): Promise<ValidationOutcome> {
-    const outcome = await this.runnerHost.validateAuthTokenIdentity(token);
+    const outcome = await this.runnerHost.validateAuthTokenIdentity(
+      token,
+      this.disposal.signal,
+    );
     if (outcome.kind !== "network-error") {
       recordAuthServerTime(outcome.serverTime);
     }

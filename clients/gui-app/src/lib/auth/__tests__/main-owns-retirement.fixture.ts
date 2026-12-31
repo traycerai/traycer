@@ -2343,15 +2343,15 @@ export async function failedBValidationRetriesFromStore(): Promise<SwitchSnapsho
   let bValidations = 0;
   const secondValidationStarted = Promise.withResolvers<void>();
   const retryValidation = Promise.withResolvers<AuthIdentityValidationResult>();
-  pair.host.validateAuthTokenIdentity = async (token) => {
-    if (token !== "account-b-token") return validate(token);
+  pair.host.validateAuthTokenIdentity = async (token, signal) => {
+    if (token !== "account-b-token") return validate(token, signal);
     bValidations += 1;
     if (bValidations === 1) return { kind: "network-error" };
     if (bValidations === 2) {
       secondValidationStarted.resolve();
       return retryValidation.promise;
     }
-    return validate(token);
+    return validate(token, signal);
   };
 
   await pair.file.store.signIn(

@@ -177,6 +177,7 @@ interface PreloadBridge {
   };
   validateAuthTokenIdentity(
     token: string,
+    requestId: string,
   ): Promise<AuthIdentityValidationResult>;
   listUserSessions(bearerToken: string): Promise<unknown>;
   revokeUserSession(
@@ -657,7 +658,7 @@ describe("preload new-capability wiring", () => {
     });
 
     await expect(
-      bridge.validateAuthTokenIdentity("jwt-identity"),
+      bridge.validateAuthTokenIdentity("jwt-identity", "request-1"),
     ).resolves.toEqual({ kind: "rejected" });
   });
 

@@ -962,6 +962,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.sandboxArtifactRespond,
           RunnerHostInvoke.workspaceFoldersPick,
           RunnerHostInvoke.validateAuthTokenIdentity,
+          RunnerHostInvoke.cancelAuthTokenValidation,
           RunnerHostInvoke.deviceFlowStart,
           RunnerHostInvoke.deviceFlowPollNow,
           RunnerHostInvoke.deviceFlowCancel,
@@ -7413,6 +7414,44 @@ exit 1
         },
       },
     });
+
+    bridge.dispose();
+  });
+
+  it("makes no further identity request for a cancelled validation", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(new Response(null, { status: 503 })),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mod = await import("../register-runner-ipc");
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window: buildWindow(),
+    });
+    bridge.install();
+
+    const validateHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.validateAuthTokenIdentity,
+    );
+    const cancelHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.cancelAuthTokenValidation,
+    );
+    if (validateHandler === undefined || cancelHandler === undefined) {
+      throw new Error("identity validation handlers missing");
+    }
+
+    const validation = validateHandler(bareEvent(), "jwt-identity", "read-1");
+    await cancelHandler(bareEvent(), "read-1");
+
+    await expect(validation).resolves.toEqual({ kind: "network-error" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
     bridge.dispose();
   });
