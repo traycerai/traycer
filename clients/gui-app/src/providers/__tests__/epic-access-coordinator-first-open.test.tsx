@@ -385,6 +385,26 @@ describe("a task refused on its first open", () => {
     expect(mocks.openOnHost).toHaveBeenCalledOnce();
   });
 
+  it("cancels the lookup as soon as the task loads", async ({
+    onTestFinished,
+  }) => {
+    const searches = vi.spyOn(holder, "searchTaskHolder");
+    onTestFinished(() => {
+      searches.mockRestore();
+    });
+    const answer = Promise.withResolvers<TaskContextResult>();
+    const asked = installCloud(() => answer.promise);
+    mount();
+    const handle = openSession(COMPUTER_ID);
+    refuse(handle);
+    await waitFor(() => expect(asked).toHaveBeenCalledOnce());
+    const [, signal] = searches.mock.calls[0];
+
+    act(() => handle.store.setState({ snapshotLoaded: true }));
+    expect(signal.aborted).toBe(true);
+    answer.resolve(FOUND);
+  });
+
   it("cancels a pending lookup before a second refusal takes its place", async ({
     onTestFinished,
   }) => {

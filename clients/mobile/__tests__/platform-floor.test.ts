@@ -54,8 +54,9 @@ describe("the phone platform floor", () => {
     expect(page).toContain(`data-minimum-webview="${floor.androidWebView}"`);
   });
 
-  it("builds the bundle for the floor's Safari and Chrome", async () => {
+  it("builds for the floor's Safari and Chrome with the supplied task link origin", async () => {
     vi.stubEnv("TRAYCER_MOBILE_ENV", "production");
+    vi.stubEnv("TRAYCER_MOBILE_WEB_APP_BASE_URL", "https://app.traycer.ai");
 
     const loaded = await loadConfigFromFile(
       { command: "build", mode: "production" },
@@ -66,5 +67,8 @@ describe("the phone platform floor", () => {
       `safari${floor.ios}`,
       `chrome${floor.androidWebView}`,
     ]);
+    expect(loaded?.config.define?.__TRAYCER_MOBILE_CONFIG__).toContain(
+      '"webAppBaseUrl":"https://app.traycer.ai"',
+    );
   });
 });
