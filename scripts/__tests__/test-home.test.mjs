@@ -63,19 +63,17 @@ function violations(file, text) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const comments = allowances(source);
   const tokens = [];
-  const api = new Set();
+  // File-wide API presence covers keys under casts, spreads and parentheses.
+  let environment = false;
   function visit(node) {
     if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
-      if (/^(process|env|stubEnv)$/u.test(node.text)) api.add(node.text);
+      if (node.text === "env" || node.text === "stubEnv") environment = true;
       if (/^(HOME|USERPROFILE|homedir)$/u.test(node.text)) tokens.push(node);
     }
     ts.forEachChild(node, visit);
   }
   visit(source);
 
-  // File-wide API presence covers keys under casts, spreads and parentheses.
-  const environment =
-    api.has("stubEnv") || (api.has("process") && api.has("env"));
   const lookup = "homedir"; // home-use homedir fixture scanner token name
   const problems = [];
   for (const token of tokens) {
@@ -100,6 +98,9 @@ function violations(file, text) {
 }
 
 it.each([
+  ['require("node:process").env.HOME = home', 1],
+  ['import { env } from "node:process"; env.USERPROFILE = home', 1],
+  ["import.meta.env.HOME = home", 1],
   ["Object.assign(process.env, { HOME: home, USERPROFILE: home })", 2],
   ['Object.assign(process.env, other, { "USERPROFILE": home })', 1],
   ['Object.assign(process.env, { ["HOME"]: home })', 1],
@@ -164,6 +165,9 @@ it("accounts for each home token in test sources", () => {
       "*.spec.*",
       "*/__tests__/*",
       "*/test-fixtures/*",
+      "*/test-support/*",
+      "scripts/test-worker-environment.ts",
+      "scripts/test-poll-lasts-its-test.ts",
       "*/vitest*.ts",
       "clients/traycer-cli/scripts/windows-restoration-proof/*",
       ...helpers,

@@ -1,7 +1,12 @@
-// The test scan checks each homedir token and each HOME or USERPROFILE token
-// in files with stubEnv or both process and env. It accepts only the helper
-// and its shims, homedir properties in OS mock factories and local reasons
-// for individual uses. Runtime-built keys and aliases are out of scope.
+// The scan reads tracked JS/TS (including JSX, TSX, CJS, MJS, CTS and MTS)
+// matching *.test.*, *.spec.*, */__tests__/*, */test-fixtures/*, */test-support/*,
+// */vitest*.ts, clients/traycer-cli/scripts/windows-restoration-proof/*,
+// scripts/test-worker-environment.ts, scripts/test-poll-lasts-its-test.ts and
+// scripts/test-home.ts, except clients/gui-app/browser-tests/a2a-review-desk-layout.spec.ts.
+// It checks every homedir token and, in files with env or stubEnv, every HOME
+// or USERPROFILE token. Only the helper and its shims, homedir properties in OS
+// mock factories and individual uses with local reasons are allowed. Runtime-built
+// keys and aliases are outside the scan.
 import { syncBuiltinESMExports } from "node:module";
 import { homedir } from "node:os";
 
