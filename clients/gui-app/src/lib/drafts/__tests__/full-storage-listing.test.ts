@@ -15,6 +15,7 @@ import {
   mirrorComputer,
 } from "@/lib/drafts/__tests__/listing-draft-host";
 import { setWebApp } from "@/lib/mobile-app";
+import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import {
   installFakeWebLocks,
   type FakeWebLocks,
@@ -116,4 +117,26 @@ it("saves and sends what the person types into a draft that did not fit", async 
     "chat-1 words and mine",
   );
   expect(computer.rows.size).toBe(3);
+});
+
+it("tries what was typed in a chat again as the page is about to close", async () => {
+  const address = { epicId: "epic-1", chatId: "chat-1" };
+  const { setSnapshot } = useComposerDraftStore.getState();
+  setSnapshot(address, typed("old words"), null);
+  await withAccountStorageLock(() => undefined);
+  fillStorage();
+  setSnapshot(address, typed("new words that do not fit"), null);
+  await withAccountStorageLock(() => undefined);
+  expect(notice()).toBeDefined();
+  expect(readStoredComposerDraftContent(address)).toEqual(typed("old words"));
+  window.localStorage.removeItem(FILLER);
+
+  const leaving = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(leaving);
+  await withAccountStorageLock(() => undefined);
+
+  expect(readStoredComposerDraftContent(address)).toEqual(
+    typed("new words that do not fit"),
+  );
+  expect(notice()).toBeUndefined();
 });

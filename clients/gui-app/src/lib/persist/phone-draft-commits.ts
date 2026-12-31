@@ -1,6 +1,7 @@
 import { toast, type ExternalToast } from "sonner";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { isWebApp } from "@/lib/mobile-app";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { requireAccountStorageLock } from "./account-storage-lock";
 import type { UnsavedBox } from "./phone-draft-journal";
@@ -50,8 +51,10 @@ export function tellUnsavedDraftsChange(): void {
 }
 
 function preventLoss(event: BeforeUnloadEvent): void {
-  // Room can have come since: these save at once, so the page may go.
-  saveRefusedTexts();
+  // Room can have come since. Refused texts save at once, so the page may go.
+  // A chat's draft waits for its turn: only when the person stays is it certain
+  // to come.
+  if (isWebApp()) retryUnsavedDrafts();
   if (unsavedForThisPerson()) event.preventDefault();
 }
 function unsavedForThisPerson(): boolean {
