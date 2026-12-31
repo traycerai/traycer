@@ -359,7 +359,9 @@ export function DiffEditFocusFixture() {
           onClick={() => {
             harness.worktreeContent =
               "agent-" +
-              harness.worktreeContent.replace("value30", "outside30");
+              harness.worktreeContent
+                .replace("outside30", "newer30")
+                .replace("value30", "outside30");
             harness.notify();
           }}
         >

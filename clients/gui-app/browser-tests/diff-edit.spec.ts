@@ -930,12 +930,19 @@ test("Use disk from a second tile retires the editor holding the discarded draft
   await expect(diffRoot(page).locator('[contenteditable="true"]')).toHaveCount(
     0,
   );
+  await expect(state).toHaveAttribute("data-model", disk);
+  await page.locator("#rewrite").dispatchEvent("click");
+  const newest = "agent-" + disk.replace("outside30", "newer30");
+  await expect(state).toHaveAttribute("data-saved", newest);
   await reexpandAfterUseDisk(page);
+  await expect(lineThirty(page)).toHaveText("const newer30 = 30;");
   await lineThirty(page).click({ position: { x: 1, y: 8 } });
   await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
+  await expect(lineThirty(page)).toHaveText("const newer30 = 30;");
+  await expect(state).toHaveAttribute("data-model", newest);
   await page.keyboard.type("h");
-  const expected = disk.replace("const outside30", "hconst outside30");
-  await expect(lineThirty(page)).toHaveText("hconst outside30 = 30;");
+  const expected = newest.replace("const newer30", "hconst newer30");
+  await expect(lineThirty(page)).toHaveText("hconst newer30 = 30;");
   await expect(state).toHaveAttribute("data-model", expected);
   await expect(state).toHaveAttribute("data-saved", expected);
 });
