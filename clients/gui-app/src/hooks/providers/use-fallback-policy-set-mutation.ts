@@ -18,10 +18,12 @@ import {
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useSettingsSave } from "@/hooks/environment/use-settings-save";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { samePolicy } from "@/components/settings/model-routing/routing-draft";
 
-/** The service accepted the write, but the computer could not confirm it. */
+/** Only a warning or change of owner belongs in the cache while we wait. */
 export class UnconfirmedRoutingSave extends HostRpcError {
-  constructor(readonly read: ProvidersFallbackPolicyGetResponse) {
+  constructor(readonly read: ProvidersFallbackPolicyGetResponse | null) {
     super({
       code: "RPC_ERROR",
       method: "providers.fallbackPolicy.set",
@@ -81,13 +83,26 @@ export function useFallbackPolicySetMutation(
           sentOn.getActiveHostId(),
           pressedOn,
         ),
-      // The policy as this computer holds it once it has the service's.
+      // The service already took the write. A failure here is about
+      // the confirmation, even if the GET never left this window.
       answerSaved: async ({ client: savedOn }) => {
-        const read = await savedOn.request("providers.fallbackPolicy.get", {});
+        let read: ProvidersFallbackPolicyGetResponse;
+        try {
+          read = await savedOn.request("providers.fallbackPolicy.get", {});
+        } catch (error) {
+          if (error instanceof SettingsSaveSignInEndedError) throw error;
+          throw new UnconfirmedRoutingSave(null);
+        }
         if (read.storedPolicyUnreadable || read.source === "team")
           throw new UnconfirmedRoutingSave(read);
         return { policy: read.policy };
       },
+    },
+    // Both paths must confirm the sent policy before the cache or the
+    // queue sees a success. The computer can still be catching up.
+    onResponse: (answer, sent) => {
+      if (!samePolicy(answer.policy, sent.policy))
+        throw new UnconfirmedRoutingSave(null);
     },
     options: {
       mutationKey: providersMutationKeys.setFallbackPolicy(),

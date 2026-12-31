@@ -62,6 +62,7 @@ export class RoutingSaveQueue {
   private state: RoutingSaveQueueState;
   private waiting: QueuedWrite | null = null;
   private inFlight = false;
+  private readDuringWrite: RoutingSaved | null = null;
   private readonly listeners = new Set<() => void>();
 
   constructor(saved: RoutingSaved) {
@@ -84,6 +85,14 @@ export class RoutingSaveQueue {
       return;
     }
     void this.send({ policy, write }, false);
+  }
+
+  /**
+   * An overlapping read can replace the rollback value only on refusal.
+   * A success supersedes it and an uncertain write needs a fresh read.
+   */
+  rememberForRefusal(read: RoutingSaved): void {
+    if (this.inFlight) this.readDuringWrite = read;
   }
 
   /**
@@ -121,6 +130,8 @@ export class RoutingSaveQueue {
             : "Couldn't save this change.",
       }));
     this.inFlight = false;
+    const rollback = this.readDuringWrite ?? this.state.saved;
+    this.readDuringWrite = null;
     const next = this.waiting;
     this.waiting = null;
     switch (result.kind) {
@@ -148,6 +159,7 @@ export class RoutingSaveQueue {
       case "failed":
         // With an earlier answer lost, only a read says what is saved.
         this.update({
+          saved: afterLost ? this.state.saved : rollback,
           status: afterLost
             ? { kind: "unknown", message: UNCONFIRMED, sent: entry.policy }
             : { kind: "failed", message: result.message },

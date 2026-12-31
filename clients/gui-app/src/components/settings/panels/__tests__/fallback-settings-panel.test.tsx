@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -10,11 +10,14 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
-  createDefaultFallbackPolicy,
-  type FallbackPolicy,
-  type ProvidersFallbackPolicyGetResponse,
+  HostRpcError,
+  RetryableTransportError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import type {
+  FallbackPolicy,
+  ProvidersFallbackPolicyGetResponse,
 } from "@traycer/protocol/host/fallback-policy";
 import type { HostRpcRegistry } from "@/lib/host";
 import { seededRoutingPolicy } from "@/components/settings/model-routing/routing-draft";
@@ -37,7 +40,10 @@ const computer = vi.hoisted(
     data: ProvidersFallbackPolicyGetResponse | undefined;
     set: SetPolicy;
     refetch: ReadPolicy;
-    forwardedRead: ProvidersFallbackPolicyGetResponse | null;
+    forwardedRead:
+      | ProvidersFallbackPolicyGetResponse
+      | Promise<ProvidersFallbackPolicyGetResponse>
+      | null;
   } => ({
     data: undefined,
     set: vi.fn(),
@@ -45,6 +51,7 @@ const computer = vi.hoisted(
     forwardedRead: null,
   }),
 );
+const viewer = vi.hoisted((): { id: string } => ({ id: "viewer-initial" }));
 
 vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   const { hostScopeFixture, hostScopeOptionFixture } =
@@ -72,7 +79,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     request: (method: string, request: { readonly policy: FallbackPolicy }) =>
       method === "providers.fallbackPolicy.set"
         ? computer.set(request)
-        : Promise.resolve(computer.forwardedRead),
+        : Promise.resolve(computer.forwardedRead ?? response({})),
   }),
   useHostBinding: () => null,
 }));
@@ -120,6 +127,9 @@ vi.mock("@/hooks/environment/use-environment-cloud", () => ({
 vi.mock("@/hooks/host/use-requester-host-id", () => ({
   useRequesterHostId: () => "host-a",
 }));
+vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  useCloudChatViewerId: () => viewer.id,
+}));
 vi.mock("@/components/settings/model-routing/use-signed-in-harnesses", () => ({
   useSignedInHarnesses: () => null,
   useTurnedOffHarnesses: () => new Set(),
@@ -161,22 +171,41 @@ function mount(): QueryClient {
 }
 
 const master = () => screen.getByRole("switch", { name: "Model routing" });
+let viewerNumber = 0;
 
 beforeEach(() => {
+  viewer.id = `viewer-${String(++viewerNumber)}`;
   computer.forwardedRead = null;
   computer.refetch = vi.fn(() =>
     Promise.resolve(computer.data ?? response({})),
   );
-  computer.set = vi.fn(() =>
-    Promise.resolve({ policy: createDefaultFallbackPolicy() }),
+  computer.set = vi.fn((request: { readonly policy: FallbackPolicy }) =>
+    Promise.resolve(request),
   );
 });
 afterEach(cleanup);
 
 describe("a computer's own model routing", () => {
+  it("shows forwarded team routing read-only without reporting a save", async () => {
+    computer.data = response({});
+    computer.forwardedRead = response({ source: "team" });
+    mount();
+
+    await userEvent.click(master());
+
+    expect(
+      await screen.findByText(
+        "Model routing on this computer is set for the whole team, on the team’s page.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("Saved")).toBeNull();
+    expect(master()).toHaveProperty("disabled", true);
+  });
+
   it("writes the whole policy to the computer on a change", async () => {
     computer.data = response({});
     mount();
+    expect(computer.refetch).not.toHaveBeenCalled();
 
     await userEvent.click(master());
 
@@ -350,19 +379,196 @@ describe("a computer's own model routing", () => {
     expect(computer.set).not.toHaveBeenCalled();
   });
 
-  it("shows forwarded team routing read-only without reporting a save", async () => {
-    computer.data = response({});
-    computer.forwardedRead = response({ source: "team" });
-    mount();
+  it("settles a held save before choosing the policy for the next edit", async () => {
+    for (const outcome of ["saved", "refused"] as const) {
+      viewer.id = `deferred-${outcome}`;
+      const original = response({});
+      const recovered = response({
+        policy: {
+          ...seededRoutingPolicy(),
+          enabled: true,
+          tierGroups: [
+            {
+              id: "Docs",
+              candidates: [
+                {
+                  harnessId: "claude",
+                  modelFamily: "opus",
+                  reasoningEffort: "high",
+                },
+              ],
+            },
+          ],
+          defaultTierGroupId: "Docs",
+        },
+      });
+      const held = Promise.withResolvers<{ readonly policy: FallbackPolicy }>();
+      computer.data = original;
+      computer.set.mockClear().mockReturnValueOnce(held.promise);
+      computer.refetch
+        .mockResolvedValueOnce(response({ storedPolicyUnreadable: true }))
+        .mockResolvedValueOnce(recovered);
+      const queryClient = mount();
+      const user = userEvent.setup();
 
-    await userEvent.click(master());
+      await user.click(master());
+      expect(computer.set).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await queryClient.refetchQueries();
+      });
+      expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      expect(
+        await screen.findByRole("switch", { name: "Model routing" }),
+      ).toBeTruthy();
+
+      if (outcome === "saved") {
+        await act(async () => {
+          held.resolve({ policy: { ...original.policy, enabled: false } });
+          await held.promise;
+        });
+        expect(await screen.findByText("Saved")).toBeTruthy();
+      } else {
+        act(() => {
+          held.reject(
+            new HostRpcError({
+              code: "RPC_ERROR",
+              message: "The save was refused",
+              requestId: "req-refused",
+              method: "providers.fallbackPolicy.set",
+              fatalDetails: null,
+            }),
+          );
+        });
+        expect(
+          await screen.findByText("Couldn't save: The save was refused"),
+        ).toBeTruthy();
+      }
+
+      await user.click(master());
+      expect(computer.set).toHaveBeenCalledTimes(2);
+      expect(computer.set.mock.calls[1]?.[0].policy).toEqual(
+        outcome === "saved"
+          ? { ...original.policy, enabled: true }
+          : { ...recovered.policy, enabled: false },
+      );
+      cleanup();
+    }
+  });
+
+  it.each(["pre-dispatch error", "stale confirmation"] as const)(
+    "keeps a forwarded save pending through a %s until the fresh read answers",
+    async (confirmationKind) => {
+      const original = response({});
+      const sent = { ...original.policy, enabled: false };
+      const confirmation =
+        Promise.withResolvers<ProvidersFallbackPolicyGetResponse>();
+      const fresh = Promise.withResolvers<ProvidersFallbackPolicyGetResponse>();
+      computer.data = original;
+      computer.forwardedRead = confirmation.promise;
+      computer.refetch.mockReturnValueOnce(fresh.promise);
+      mount();
+      const user = userEvent.setup();
+
+      await user.click(master());
+      if (confirmationKind === "pre-dispatch error") {
+        await act(async () => {
+          confirmation.reject(
+            new RetryableTransportError({
+              code: "RPC_ERROR",
+              message: "Offline",
+              method: "providers.fallbackPolicy.get",
+              fatalDetails: null,
+              replaySafetyFromKey: false,
+              requestId: "req-read",
+            }),
+          );
+          await confirmation.promise.catch(() => undefined);
+        });
+      } else {
+        await act(async () => {
+          confirmation.resolve(original);
+          await confirmation.promise;
+        });
+      }
+
+      expect(await screen.findByText("Check saved settings")).toBeTruthy();
+      expect(computer.refetch).toHaveBeenCalledOnce();
+      expect(screen.queryByText("Saved")).toBeNull();
+      expect(master().getAttribute("aria-checked")).toBe("false");
+
+      await act(async () => {
+        fresh.resolve(
+          confirmationKind === "pre-dispatch error"
+            ? response({ policy: sent })
+            : original,
+        );
+        await fresh.promise;
+      });
+
+      if (confirmationKind === "pre-dispatch error") {
+        expect(await screen.findByText("Saved")).toBeTruthy();
+        expect(master().getAttribute("aria-checked")).toBe("false");
+      } else {
+        expect(
+          await screen.findByText(
+            "That change wasn't saved, so the saved settings are back.",
+          ),
+        ).toBeTruthy();
+        expect(master().getAttribute("aria-checked")).toBe("true");
+        expect(screen.queryByText("Saved")).toBeNull();
+      }
+    },
+  );
+
+  it("sends both queued edits across a warning before Retry adopts the final policy", async () => {
+    const original = response({});
+    const heldGet = Promise.withResolvers<ProvidersFallbackPolicyGetResponse>();
+    computer.data = original;
+    computer.forwardedRead = heldGet.promise;
+    const queryClient = mount();
+    const user = userEvent.setup();
+
+    await user.click(master());
+    await user.click(screen.getByRole("tab", { name: "When to switch" }));
+    await user.click(
+      screen.getByRole("switch", { name: "Wait for the limit to reset" }),
+    );
+    computer.refetch.mockResolvedValueOnce(
+      response({ storedPolicyUnreadable: true }),
+    );
+    await act(async () => {
+      await queryClient.refetchQueries();
+    });
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+
+    computer.forwardedRead = null;
+    await act(async () => {
+      heldGet.reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "The confirmation read failed",
+          requestId: "req-confirmation",
+          method: "providers.fallbackPolicy.get",
+          fatalDetails: null,
+        }),
+      );
+      await heldGet.promise.catch(() => undefined);
+    });
+
+    await waitFor(() => expect(computer.set).toHaveBeenCalledOnce());
+    const secondPolicy = computer.set.mock.calls[0][0].policy;
+    expect(secondPolicy.enabled).toBe(false);
+    expect(secondPolicy.ladder).not.toContain("wait");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    computer.refetch.mockResolvedValueOnce(response({ policy: secondPolicy }));
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
 
     expect(
-      await screen.findByText(
-        "Model routing on this computer is set for the whole team, on the team’s page.",
-      ),
+      await screen.findByRole("switch", { name: "Model routing" }),
     ).toBeTruthy();
-    expect(screen.queryByText("Saved")).toBeNull();
-    expect(master()).toHaveProperty("disabled", true);
+    expect(master().getAttribute("aria-checked")).toBe("false");
+    expect(computer.set).toHaveBeenCalledOnce();
   });
 });

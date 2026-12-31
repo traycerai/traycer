@@ -5440,8 +5440,11 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   - **Unreadable own policy** (`storedPolicyUnreadable`): show "Couldn't read
     these settings." and Retry in place of the editor. Defaults for running
     chats cannot start a draft or confirm a save. Retry reads this computer
-    again. A readable answer restores unfinished tiers and settles a lost
-    reply against the policy sent. There is no reset here while reads fail.
+    again. A read during a save supplies the tiers to restore on refusal.
+    A confirmed save supersedes that read. If the service took the change
+    but the computer fails to confirm the policy sent, the next fresh read
+    of the person's own policy settles it, as for a lost reply. Unfinished
+    tiers stay local. There is no reset here while reads fail.
 - `Storage` (Environment, section id `storage`, route `/settings/storage`,
   `environment/storage-settings-panel.tsx`): what the picked configuration's
   hosts keep on disk. Its policy is offered for Personal and teams. On a
