@@ -26,3 +26,8 @@ export async function tabsState(
     throw new Error("the tabs store answered an unexpected shape");
   return { count: state.count, active: state.active };
 }
+
+/** Deliver one native Back request through the shell's systemBack subscription. */
+export async function pressBack(page: Page): Promise<void> {
+  await page.evaluate(() => window.dispatchEvent(new Event("system-back")));
+}

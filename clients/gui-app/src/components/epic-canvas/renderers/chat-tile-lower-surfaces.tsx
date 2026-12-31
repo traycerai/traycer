@@ -1,3 +1,4 @@
+import { ChatComputerMoving } from "@/hooks/epic/use-task-computer-move";
 import { OlderComputerNotice } from "./older-computer-notice";
 import {
   useChatCloneOffer,
@@ -2990,10 +2991,13 @@ function chatEditorState(
   model: ComposerSurfaceModel,
   chatKind: ChatTitleKind,
   liveMoveBanner: ChatLiveMoveComposerBanner | null,
-  held: boolean,
+  {
+    held,
+    computerMoving,
+  }: { readonly held: boolean; readonly computerMoving: boolean },
 ) {
   // A move banner takes the status line, never the right to send.
-  const draftOnly = (model.access.awayDraft ?? null) !== null;
+  const draftOnly = computerMoving || (model.access.awayDraft ?? null) !== null;
   const away =
     liveMoveBanner === null ? (model.access.awayDraft ?? null) : null;
   const returning =
@@ -3010,7 +3014,7 @@ function chatEditorState(
     away,
     returning: returning ? CHAT_COMPUTER_RETURN : null,
     draftOnly,
-    showActions: away !== null && !returning,
+    showActions: !computerMoving && away !== null && !returning,
     sendState,
   };
 }
@@ -3068,8 +3072,12 @@ function LiveChatComposer(props: {
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const chatKind = useTileChatTitleKind();
+  const computerMoving = useContext(ChatComputerMoving);
   const { away, returning, showActions, draftOnly, sendState } =
-    chatEditorState(model, chatKind, liveMoveBanner, props.heldForComposition);
+    chatEditorState(model, chatKind, liveMoveBanner, {
+      held: props.heldForComposition,
+      computerMoving,
+    });
   const workspaceControls = useComposerWorkspaceControls(model, showActions);
   const accessWait = model.runtime.awaitsAccess;
   const chatId = model.composer.nodeId;
@@ -3102,7 +3110,7 @@ function LiveChatComposer(props: {
   );
   // Status leaves subscribe to the chat directly. Keep their slot stable
   // when the surrounding surface updates for an unrelated turn change.
-  const accessPending = model.access.accessPending;
+  const accessPending = !computerMoving && model.access.accessPending;
   const onRetryAccess = model.access.onRetryAccess;
   const isLiveMoving = sendState.isLiveMoving;
   const keptAutoLate = model.composer.keptAutoLate === true;
@@ -3151,6 +3159,7 @@ function LiveChatComposer(props: {
           ownerUserId={model.access.ownerUserId ?? undefined}
         />
         <ChatComposerDeliveryStatus
+          computerMoving={computerMoving}
           offlineComputer={away}
           returning={returning}
         />
@@ -3159,6 +3168,7 @@ function LiveChatComposer(props: {
     ),
     [
       accessPending,
+      computerMoving,
       chatId,
       focusLayout,
       away,

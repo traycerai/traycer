@@ -1,3 +1,6 @@
+import { useMoveActivities } from "@/stores/settings/move-activity";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { unavailableHostOption } from "./host-scope-model";
 import { withListTrigger } from "@/lib/list-reads";
 import { useMemo } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -279,7 +282,7 @@ export function useHostOptions(): HostOptions {
   const sandboxes = sandboxListQuery.data ?? null;
   const sandboxListFailed = sandboxListQuery.isError;
 
-  const hosts = useMemo(
+  const listed = useMemo(
     () =>
       sharedHostScopeOptions(
         {
@@ -316,6 +319,27 @@ export function useHostOptions(): HostOptions {
       nowMs,
     ],
   );
+
+  const activities = useMoveActivities();
+  const viewer = useAuthStore((state) => state.contextMetadata?.userId);
+  const hosts = useMemo(() => {
+    if (activities.size === 0) return listed;
+    const rows = new Map(listed.map((host) => [host.hostId, host]));
+    for (const move of activities.values()) {
+      if (move.userId !== viewer || move.stopped || move.silent) continue;
+      const host =
+        rows.get(move.hostId) ??
+        unavailableHostOption(move.hostId, move.hostName);
+      rows.set(move.hostId, {
+        ...host,
+        name: move.hostName,
+        movingFrom: move.sourceEnvironmentId,
+        terminalRunNote: null,
+        health: { ...host.health, label: "Moving…", detail: null },
+      });
+    }
+    return Array.from(rows.values());
+  }, [activities, listed, viewer]);
 
   // `data !== undefined` rather than `!isLoading`, because a background refetch
   // of an already-resolved list must not re-open the "still loading" window and

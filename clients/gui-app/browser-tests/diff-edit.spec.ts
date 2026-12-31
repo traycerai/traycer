@@ -84,6 +84,12 @@ async function expandTrailingContext(page: Page): Promise<void> {
   ).toBeAttached();
 }
 
+async function reexpandAfterUseDisk(page: Page): Promise<void> {
+  // Detaching the editor leaves the expanded rows until the patch redraws.
+  await expect(lineThirty(page)).toHaveCount(0);
+  await expandTrailingContext(page);
+}
+
 /** The editable line's click point: 120px in, or the middle of a narrower line. */
 async function lineClickPoint(page: Page): Promise<Point> {
   await page.evaluate((selector) => {
@@ -776,8 +782,8 @@ for (const kind of ["expanded", "untracked"]) {
     await expect(
       diffRoot(page).locator('[contenteditable="true"]'),
     ).toHaveCount(0);
-    if ((await lineThirty(page).count()) === 0)
-      await expandTrailingContext(page);
+    if (kind === "expanded") await reexpandAfterUseDisk(page);
+    else await expect(lineThirty(page)).toBeAttached();
     const point = await lineClickPoint(page);
     await page.mouse.click(point.x, point.y);
     await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
@@ -886,7 +892,7 @@ test("Use disk from a second tile retires the editor holding the discarded draft
   await expect(diffRoot(page).locator('[contenteditable="true"]')).toHaveCount(
     0,
   );
-  if ((await lineThirty(page).count()) === 0) await expandTrailingContext(page);
+  await reexpandAfterUseDisk(page);
   await lineThirty(page).click({ position: { x: 1, y: 8 } });
   await expect(diffRoot(page).locator("[data-caret]")).toBeAttached();
   await page.keyboard.type("h");

@@ -1,7 +1,5 @@
 import { useEffect, type ReactNode } from "react";
 import { MoveSheet } from "@/components/settings/move-sheet";
-import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
-import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import { StopNotes } from "@/components/settings/move/stop-notes";
 import { RetrospectiveSession } from "@/components/settings/move/retrospective-session";
 import { statusPlanesSupported } from "@/components/settings/move/status-planes-supported";
@@ -29,9 +27,7 @@ export function EnvironmentSheetsHost(): ReactNode {
     <>
       <RetrospectiveShowOnce />
       <RetrospectiveSheetFromStore />
-      <OnePlanMoveDialog />
       <MoveSheet />
-      <MoveProgressDialog />
       <StopNotes />
     </>
   );

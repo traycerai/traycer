@@ -270,6 +270,45 @@ test.describe("the keyboard on coming back to a comment", () => {
       expect(asked).toEqual([]);
     });
 
+  for (const change of ["move", "extend", "clear"] as const) {
+    test(`keeps the selection on a quick return by the keys (${change})`, async ({
+      page,
+    }) => {
+      await open(page, "");
+      await comment(page);
+      await page.keyboard.press("End");
+      if (change === "clear") {
+        await page.keyboard.press("ArrowLeft");
+        await nextFrames(page, 2);
+      }
+
+      // Turn both ways in one task. Chrome can hide the box before delivering
+      // selectionchange, or clear the range before it blurs the hidden box.
+      await field(page).evaluate(async (box, change) => {
+        const turn = (code: string) =>
+          window.dispatchEvent(
+            new KeyboardEvent("keydown", { code, altKey: true }),
+          );
+        const selection = document.getSelection();
+        if (!selection) throw new Error("No comment selection");
+        if (change === "clear") selection.removeAllRanges();
+        else selection.modify(change, "backward", "character");
+        turn("Digit2");
+        await Promise.resolve();
+        if (box.getClientRects().length !== 0)
+          throw new Error("Comment still visible");
+        selection.removeAllRanges();
+        turn("Digit1");
+      }, change);
+
+      await expect(field(page)).toBeFocused();
+      await page.keyboard.type("smith");
+      await expect(field(page)).toHaveText(
+        change === "extend" ? "wordsmith" : "wordsmiths",
+      );
+    });
+  }
+
   for (const way of [
     { by: "its tab", back: (page: Page) => pressTab(page, "play-tile") },
     {

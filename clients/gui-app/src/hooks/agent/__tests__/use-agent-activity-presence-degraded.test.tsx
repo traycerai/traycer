@@ -1,3 +1,5 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import type { AgentActivityCloudSyncStatus } from "@traycer/protocol/host/agent/activity";
@@ -120,6 +122,30 @@ describe("useAgentActivityPresenceDegraded", () => {
       vi.advanceTimersByTime(1);
     });
     expect(result.current).toBe("stream-down");
+  });
+
+  it("keeps an unrelated computer's stream warning through a task move", () => {
+    const { contextMetadata } = useAuthStore.getState();
+    useAuthStore.setState({
+      contextMetadata: { userId: "viewer", username: "Viewer" },
+    });
+    try {
+      const { result, unmount } = renderHook(() =>
+        useAgentActivityPresenceDegraded(),
+      );
+      act(() => {
+        vi.advanceTimersByTime(GRACE_MS);
+      });
+      moveComputer("other", "viewer", "team");
+      expect(result.current).toBe("stream-down");
+      const finish = moveComputer(HOST_ID, "viewer", "team");
+      expect(result.current).toBeNull();
+      finish();
+      expect(result.current).toBe("stream-down");
+      unmount();
+    } finally {
+      useAuthStore.setState({ contextMetadata });
+    }
   });
 
   it("flips back to null immediately once the stream reports 'open'", () => {

@@ -58,6 +58,7 @@ import {
  * exists in only one list renders honestly instead of being dropped or faked.
  */
 export interface HostScopeOption {
+  readonly movingFrom?: string | null;
   readonly hostId: string;
   /** Best available human name. Never a bare id unless nothing else exists. */
   readonly name: string;
