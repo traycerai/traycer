@@ -198,6 +198,7 @@ type RelayOperation =
   | "reauth";
 
 interface RelayLegOptions {
+  // permit and dialCurrent are synchronous state reads that neither close the relay nor throw.
   /** The opening generation or the particular claim that owns this dial. */
   readonly dialCurrent?: () => boolean;
   readonly permit?: (operation: {
@@ -364,13 +365,12 @@ export class RelaySocket {
         : "dial";
     const dialCurrent =
       "dialCurrent" in options ? options.dialCurrent : undefined;
-    // Permission can synchronously close the session or replace this claim.
     const current = (): boolean => !this.closed && dialCurrent?.() !== false;
     const admitted = (): boolean => this.permits(kind, null) && current();
     if (!admitted()) throw new Error("Relay dial withheld");
     const socket = options.webSocketFactory.create(dialUrl, priority);
     // The gate defers even an immediately available slot until after wiring.
-    if (this.permit) socket.setDialAdmission?.(admitted);
+    if (this.permit || dialCurrent) socket.setDialAdmission?.(admitted);
     this.socket = socket;
     this.wireSocket(socket);
     // Time queued for a dial slot says nothing about the relay.
