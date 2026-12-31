@@ -377,7 +377,7 @@ const STORED_STATES = [
   },
 ] as const;
 
-describe("the Bots panel lists bots and threads only", () => {
+describe("the Bots panel lists bots, threads and workers", () => {
   it.each(STORED_STATES)(
     "draws no worker row, with a failed worker in the task: $name",
     async (stored) => {
