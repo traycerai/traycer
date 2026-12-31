@@ -30,6 +30,10 @@ import { isSandboxFrozenInEffect } from "./sandbox-control";
 import type { HostDirectoryEntry } from "./host-directory";
 import type { HostFleetRoute } from "../host-selection/selection-authority-contract";
 
+/** An arrival joined to older work still needs a fresh listing on a miss.
+ * The callback stays in the renderer and never travels over IPC. */
+export type DirectoryRead = ListRead | { readonly joined: () => void };
+
 /**
  * Remote-host discovery for Remote Host Support S1 (Architecture §7, §9).
  *
@@ -821,7 +825,7 @@ export function hostListItemToDirectoryEntry(
  */
 export type RemoteHostFetcher = (
   era: AuthEra,
-  read: ListRead | void,
+  read: DirectoryRead | void,
 ) => Promise<RemoteHostFetchOutcome>;
 
 /**
