@@ -1,5 +1,6 @@
 import {
   localAttachmentEligible,
+  primaryHistory,
   useLocalChatAttachmentLog,
 } from "./use-local-chat-attachment-log";
 import {
@@ -1567,23 +1568,12 @@ function useChatTileTranscript(
   );
   // Keep only the primary write record when this committed owner is released.
   const captureOwner = useEffectEvent(() => {
-    const send = ownerHandle?.primarySend;
-    if (
-      !send ||
-      !attachment ||
-      ownerHandle !== handle ||
-      !sameChatOwner(handle, servingKey, returning.viewer)
-    )
-      return;
-    const record = {
-      ...servingKey,
-      viewer: returning.viewer,
-      owner: routingOwnerUserId,
-      send,
-    };
-    return () => {
-      history.current = record;
-    };
+    if (!attachment || !handle || ownerHandle !== handle) return;
+    return primaryHistory(history, returning, routingOwnerUserId, {
+      source: "shown-release",
+      session: handle,
+      bound: ownerHandle,
+    }).remember;
   });
   // The selected live binding alone can adopt an open recovery attempt.
   useLayoutEffect(() => {

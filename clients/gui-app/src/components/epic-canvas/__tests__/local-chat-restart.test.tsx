@@ -38,6 +38,7 @@ import * as transcript from "@/lib/chats/transcript-index-to-open";
 import { SelectionAuthorityChannels } from "../../../../../desktop/src/ipc-contracts/ipc-channels";
 import {
   localAttachmentEligible,
+  primaryHistory,
   useLocalChatAttachmentLog,
 } from "../renderers/use-local-chat-attachment-log";
 import { act, render, renderHook } from "@testing-library/react";
@@ -455,6 +456,13 @@ describe("open local chat through a host replacement", () => {
     ["legacy", "mismatch"],
     ["mux", "prewarmed"],
     ["mux", "unanswered"],
+    ["mux", "unanswered-twice"],
+    ["legacy", "history-owner"],
+    ["legacy", "history-release"],
+    ["legacy", "history-bound"],
+    ["legacy", "history-unbound"],
+    ["legacy", "history-proven"],
+    ["legacy", "history-between"],
     ["legacy", "evicted"],
     ["mux", "idle"],
     ["legacy", "missing"],
@@ -482,8 +490,8 @@ describe("open local chat through a host replacement", () => {
     ["legacy", "late-signout"],
   ] as const)("%s, %s", async (lane, label) => {
     advanceElapsedTimeWithListClock();
-    const scenario = label.replace(/-(quiet|url|exhausted)$/, "");
-    const cachedList = label !== scenario;
+    const scenario = label.replace(/-(quiet|url|exhausted|twice)$/, "");
+    const cachedList = /-(quiet|url|exhausted)$/.test(label);
     const {
       missing,
       booting,
@@ -1219,6 +1227,15 @@ describe("open local chat through a host replacement", () => {
 
     function checkBoundHook() {
       if (scenario === "cancel") return checkCancellations(lines);
+      if (scenario.startsWith("history-")) {
+        mounted.unmount();
+        if (scenario === "history-release")
+          return checkShownRelease(lines, required(handle));
+        return checkPrimaryHistory(lines, required(handle), scenario, () => {
+          delayOpen = scenario !== "history-proven";
+          return render(<WithAppStream />);
+        });
+      }
       if (scenario !== "live-owner" && scenario !== "scope-change") return null;
       mounted.unmount();
       return scenario === "live-owner"
@@ -1517,6 +1534,15 @@ describe("open local chat through a host replacement", () => {
       });
       expect(original()).toBe(true);
       if (eviction) {
+        // This mount first saw the disconnected owner through the registry alone.
+        expect(waits()[0]).toMatchObject({
+          committedGeneration: "unknown",
+          registryGeneration: handle?.sessionGeneration,
+          tileVerdict: "unbound",
+        });
+        expect(
+          registry.ownerStreamVerdict(required(handle).store.getState(), owner),
+        ).toBe("unproven");
         // Simulate byte pressure. A missing row left this idle chat warm.
         // Drive the real byte eviction operation to test true reacquisition.
         act(() => {
@@ -1524,6 +1550,7 @@ describe("open local chat through a host replacement", () => {
         });
         await step(0);
         expect(local()).toBeUndefined();
+        expect(handle?.primarySend?.disposal).toBe("warm-overflow");
       }
       await step(9000);
       expect(elapsed()).toBe(22000);
@@ -1569,7 +1596,32 @@ describe("open local chat through a host replacement", () => {
       );
       mounted.unmount();
     }
-    async function returnEndpoint() {
+    async function secondEviction() {
+      const second = required(reg.peek(EPIC_ID, CHAT_ARTIFACT.id, HOST_ID));
+      expect(second).not.toBe(handle);
+      const before = required(waits().at(-1));
+      expect(before).toMatchObject({
+        reader: "pool",
+        registryGeneration: second.sessionGeneration,
+        committedGeneration: second.sessionGeneration,
+        lane: "mux",
+      });
+      act(() => runnerHost.setLocalHost(null));
+      await step(0);
+      expect(registry.readChatOwnerEntry(host.servingKey)?.demand).toBe(0);
+      evictWarmOwner();
+      await step(10100);
+      expect(waits().at(-1)).toMatchObject({
+        tile: before.tile,
+        wait: before.wait,
+        present: false,
+        historySource: "sample",
+        historyProof: "binding",
+        priorGeneration: second.sessionGeneration,
+        disposal: "warm-overflow",
+      });
+    }
+    async function restoreDirectory() {
       if (booting) {
         // A registry twin without the process snapshot projects a local row
         // that still has no URL. No dial should be counted as a chat write.
@@ -1590,7 +1642,9 @@ describe("open local chat through a host replacement", () => {
           }),
         );
       await step(0);
-
+    }
+    async function returnEndpoint() {
+      await restoreDirectory();
       for (const at of [
         300, 600, 1000, 1329, 1330, 2830, 6330, 21330, 61330, 121330, 126330,
       ]) {
@@ -1632,6 +1686,8 @@ describe("open local chat through a host replacement", () => {
           });
           await step(0);
         }
+        if (label === "unanswered-twice" && at === 21330)
+          return secondEviction();
         if (cachedList && at === (label === "idle-exhausted" ? 61330 : 6330))
           return replaceWhileQuiet();
         if (at === 1330) {
@@ -1792,8 +1848,7 @@ describe("open local chat through a host replacement", () => {
           expect(clear).toMatchObject({ live: 0, ready: false });
           expect(last).toMatchObject({
             present: false,
-            disposal: "warm-overflow",
-            priorGeneration: handle?.sessionGeneration,
+            ...unknownHistory,
           });
           expect(last.kernelLease).not.toBe("ready");
           expect(baselines()).toEqual([]);
@@ -1819,13 +1874,13 @@ describe("open local chat through a host replacement", () => {
             lane: "mux",
             present: true,
             sendAgoMs: Number(firstSend.capturedAtMs) - start - 1330,
-            priorGeneration: handle?.sessionGeneration,
-            disposal: "warm-overflow",
+            ...unknownHistory,
             ownerProbeReady: true,
             ownerState: "ready",
             deferRelay: false,
           });
-          expect(Number(last.sendAgoMs)).toBeLessThan(120000);
+          if (label !== "unanswered-twice")
+            expect(Number(last.sendAgoMs)).toBeLessThan(120000);
           expect(baselines()).toEqual([]);
           return;
         }
@@ -2068,14 +2123,7 @@ async function checkScope({ waits }: Lines, handle: ChatSessionStoreHandle) {
     { initialProps: { host, owner } },
   );
   await advanceLegendListTime(5000);
-  act(() => {
-    expect(
-      registry
-        .__getChatSessionRegistryForTests()
-        .evictOldestEligibleForByteBudget(),
-    ).toBe(true);
-  });
-  expect(registry.readChatOwnerEntry(host.servingKey)).toBeNull();
+  evictWarmOwner();
   hook.rerender({ host, owner: "another" });
   await advanceLegendListTime(5000);
   hook.rerender({ host: { ...host, viewer: "another" }, owner });
@@ -2095,9 +2143,7 @@ async function checkScope({ waits }: Lines, handle: ChatSessionStoreHandle) {
   for (const line of waits().slice(1))
     expect(line).toMatchObject({
       wait: 1,
-      history: "unknown",
-      priorGeneration: "unknown",
-      disposal: "unknown",
+      ...unknownHistory,
     });
   hook.unmount();
 }
@@ -2183,5 +2229,157 @@ async function checkIdentity(
       capturedAtMs: Date.now(),
     },
   ]);
+  hook.unmount();
+}
+
+function evictWarmOwner() {
+  act(() => {
+    expect(
+      registry
+        .__getChatSessionRegistryForTests()
+        .evictOldestEligibleForByteBudget(),
+    ).toBe(true);
+  });
+  expect(registry.readChatOwnerEntry(host.servingKey)).toBeNull();
+}
+
+const unknownHistory = {
+  historySource: "unknown",
+  historyProof: "unknown",
+  priorGeneration: "unknown",
+  disposal: "unknown",
+};
+
+async function checkShownRelease(
+  { waits }: Lines,
+  handle: ChatSessionStoreHandle,
+) {
+  const hook = renderHook(
+    (shown) =>
+      useLocalChatAttachmentLog(
+        host,
+        owner,
+        shown ? handle : null,
+        shown ? "baseline" : waitingView,
+      ),
+    { initialProps: true },
+  );
+  primaryHistory(hook.result.current, host, owner, {
+    source: "shown-release",
+    session: handle,
+    bound: handle,
+  }).remember();
+  evictWarmOwner();
+  hook.rerender(false);
+  await advanceLegendListTime(5000);
+  expect(waits()[0]).toMatchObject({
+    historySource: "shown-release",
+    historyProof: "binding",
+    priorGeneration: handle.sessionGeneration,
+    disposal: "warm-overflow",
+  });
+  hook.unmount();
+}
+
+async function checkPrimaryHistory(
+  { waits }: Lines,
+  first: ChatSessionStoreHandle,
+  scenario: string,
+  mount: () => { unmount(): void },
+) {
+  const mismatch = scenario === "history-owner";
+  const hook = renderHook(
+    (bound: ChatSessionStoreHandle | null) => {
+      const baseline = mismatch && bound === first;
+      return useLocalChatAttachmentLog(
+        host,
+        mismatch && !baseline ? "different-owner" : owner,
+        bound,
+        baseline
+          ? "baseline"
+          : {
+              ...waitingView,
+              shown: POOL_HOST_ID,
+              tileVerdict: bound ? "unproven" : "unbound",
+            },
+      );
+    },
+    { initialProps: mismatch ? first : null },
+  );
+  if (mismatch) hook.rerender(null);
+  await advanceLegendListTime(5000);
+  const token = required(waits()[0]).tile;
+  const last = () =>
+    required(
+      waits()
+        .filter((line) => line.tile === token)
+        .at(-1),
+    );
+  expect(last().registryGeneration).toBe(first.sessionGeneration);
+  expect(registry.ownerStreamVerdict(first.store.getState(), owner)).toBe(
+    "snapshot",
+  );
+  expect(
+    registry.ownerStreamVerdict(first.store.getState(), "different-owner"),
+  ).toBe("unproven");
+  const releaseFirst = primaryHistory(hook.result.current, host, owner, {
+    source: "shown-release",
+    session: first,
+    bound: first,
+  }).remember;
+  const bound = scenario === "history-bound";
+  if (bound) evictWarmOwner();
+  else
+    act(() =>
+      registry.__getChatSessionRegistryForTests().disposeForEpic(EPIC_ID),
+    );
+  const disposal = bound ? "warm-overflow" : "released";
+  expect(first.primarySend?.disposal).toBe(disposal);
+  if (mismatch) {
+    await advanceLegendListTime(5000);
+    expect(last()).toMatchObject(unknownHistory);
+    hook.unmount();
+    return;
+  }
+  const firstRecord = {
+    historySource: "wait-start",
+    historyProof: "verdict",
+    priorGeneration: first.sessionGeneration,
+    disposal,
+  };
+  const fresh = mount();
+  await advanceLegendListTime(0);
+  const second = required(registry.readChatOwnerEntry(host.servingKey)).session;
+  expect(second.sessionGeneration).toBeGreaterThan(first.sessionGeneration);
+  const missed = scenario === "history-between";
+  if (bound) hook.rerender(second);
+  if (!missed) {
+    await advanceLegendListTime(5000);
+    expect(last()).toMatchObject({
+      registryGeneration: second.sessionGeneration,
+      committedGeneration: bound ? second.sessionGeneration : "unknown",
+      sendAgoMs: bound ? "never" : "unknown",
+    });
+    expect(last()).toMatchObject(
+      scenario === "history-unbound" ? unknownHistory : firstRecord,
+    );
+  }
+  hook.rerender(null);
+  fresh.unmount();
+  evictWarmOwner();
+  releaseFirst();
+  await advanceLegendListTime(5000);
+  expect(second.primarySend?.disposal).toBe("warm-overflow");
+  expect(last().present).toBe(false);
+  if (missed) expect(last()).toMatchObject(firstRecord);
+  else if (scenario === "history-unbound")
+    expect(last()).toMatchObject(unknownHistory);
+  else
+    expect(last()).toMatchObject({
+      priorGeneration: second.sessionGeneration,
+      disposal: "warm-overflow",
+      historySource: "sample",
+      historyProof: bound ? "binding" : "verdict",
+    });
   hook.unmount();
 }

@@ -76,47 +76,129 @@ function enqueue(
   });
 }
 
-interface History extends ChatServingKey {
+type HistorySource = "wait-start" | "shown-release" | "sample";
+
+interface PrimaryRecord extends ChatServingKey {
   viewer: string | null;
   owner: string | undefined;
+  source: HistorySource;
+  proof: "binding" | "verdict";
   send: PrimaryChatSend;
 }
 
-function priorFor(
-  prior: History | null,
+// Keep the generation even when neither proof is available. A delayed release
+// of an older handle must never restore history invalidated by a newer read.
+interface History {
+  generation: number;
+  record: PrimaryRecord | null;
+}
+type HistoryRef = { current: History | null };
+
+function historyFields(
+  record: PrimaryRecord | null,
   { servingKey: key, viewer }: TileHost,
   owner: string | undefined,
 ) {
   if (
-    !prior ||
-    prior.viewer !== viewer ||
-    prior.owner !== owner ||
-    prior.hostId !== key.hostId ||
-    prior.epicId !== key.epicId ||
-    prior.chatId !== key.chatId
+    !record ||
+    record.viewer !== viewer ||
+    record.owner !== owner ||
+    record.epicId !== key.epicId ||
+    record.chatId !== key.chatId ||
+    record.hostId !== key.hostId
   )
-    return;
-  return prior.send;
+    return unknownHistory;
+  return {
+    historySource: record.source,
+    historyProof: record.proof,
+    priorGeneration: record.send.generation,
+    disposal: record.send.disposal,
+  };
+}
+
+const unknownHistory = {
+  historySource: "unknown",
+  historyProof: "unknown",
+  priorGeneration: "unknown",
+  disposal: "unknown",
+};
+
+interface Observation {
+  source: HistorySource;
+  bound: ChatSessionStoreHandle | null;
+  session: ChatSessionStoreHandle | undefined;
+}
+
+function qualifiedRecord(
+  { servingKey: key, viewer }: TileHost,
+  owner: string | undefined,
+  { session, bound, source }: Observation,
+): PrimaryRecord | null {
+  if (
+    !session?.primarySend ||
+    session.userId !== viewer ||
+    session.epicId !== key.epicId ||
+    session.chatId !== key.chatId ||
+    session.servingHostId !== key.hostId
+  )
+    return null;
+  const proof = session === bound ? "binding" : "verdict";
+  if (
+    proof === "verdict" &&
+    ownerStreamVerdict(session.store.getState(), owner) !== "snapshot"
+  )
+    return null;
+  return { ...key, viewer, owner, source, proof, send: session.primarySend };
+}
+
+// Read the preceding record before advancing. Only the scalar record and its
+// scope survive the observation, even when the binding releases it later.
+export function primaryHistory(
+  history: HistoryRef,
+  host: TileHost,
+  owner: string | undefined,
+  observation: Observation,
+) {
+  const prior = history.current;
+  const generation = Math.max(
+    observation.bound?.sessionGeneration ?? 0,
+    observation.session?.sessionGeneration ?? 0,
+  );
+  const record =
+    generation === observation.session?.sessionGeneration
+      ? qualifiedRecord(host, owner, observation)
+      : null;
+  function remember() {
+    const held = history.current;
+    if (!generation || (held && held.generation > generation)) return;
+    if (held?.generation === generation && (held.record || !record)) return;
+    history.current = { generation, record };
+  }
+  const report =
+    prior &&
+    (generation > prior.generation ? record !== null : !observation.session);
+  return {
+    remember,
+    fields: report ? historyFields(prior.record, host, owner) : unknownHistory,
+  };
 }
 
 function ownerFields(
-  key: ChatServingKey,
+  context: { host: TileHost; owner: string | undefined; history: HistoryRef },
   handle: ChatSessionStoreHandle | null,
-  prior: PrimaryChatSend | undefined,
   now: number,
 ) {
-  const entry = readChatOwnerEntry(key);
+  const { host, owner, history } = context;
+  const entry = readChatOwnerEntry(host.servingKey);
   const session = entry?.session;
   const state = session?.store.getState();
   const matched = session === handle;
-
-  function historyFields(previous: PrimaryChatSend | undefined) {
-    return {
-      history: previous ? "last-observed" : "unknown",
-      priorGeneration: previous?.generation ?? "unknown",
-      disposal: previous?.disposal ?? "unknown",
-    };
-  }
+  const sample = primaryHistory(history, host, owner, {
+    source: "sample",
+    session,
+    bound: handle,
+  });
+  sample.remember();
   function writeFields(send: PrimaryChatSend | undefined) {
     function age() {
       if (!send) return "unknown";
@@ -136,7 +218,7 @@ function ownerFields(
         ? ownerStreamVerdict(state, undefined) === "snapshot"
         : "unknown",
     ...writeFields(matched ? session.primarySend : undefined),
-    ...historyFields(prior === session?.primarySend ? undefined : prior),
+    ...sample.fields,
   };
 }
 
@@ -161,9 +243,7 @@ const unknownMachine = {
   registryBaseline: "unknown",
   sendAgoMs: "unknown",
   lane: "unknown",
-  history: "unknown",
-  priorGeneration: "unknown",
-  disposal: "unknown",
+  ...unknownHistory,
 };
 
 function reader(shown: string | undefined, owner: string) {
@@ -210,16 +290,18 @@ export function useLocalChatAttachmentLog(
   const seen = useRef(false);
   const history = useRef<History | null>(null);
   const active = useRef<Wait | null>(null);
-  const { servingKey: key, viewer } = host;
+  const { servingKey: key } = host;
 
   // On remount a warm owner may already have zero demand.
   const rememberWarm = useEffectEvent(() => {
     if (getHostBindingSnapshot()?.directory.getLocalHostId() !== key.hostId)
       return;
     const session = handle ?? readChatOwnerEntry(key)?.session;
-    const send = session?.primarySend;
-    if (send && session.userId === viewer)
-      history.current = { ...key, viewer, owner, send };
+    primaryHistory(history, host, owner, {
+      source: "wait-start",
+      session,
+      bound: handle,
+    }).remember();
   });
   const capture = useEffectEvent((wait: Wait, finish: boolean) => {
     if (!input || finish !== hasBaseline) return;
@@ -241,12 +323,7 @@ export function useLocalChatAttachmentLog(
         ? {
             ...readChatLease(key.hostId),
             ...directory.localChatFacts(key.hostId, capturedAtMs),
-            ...ownerFields(
-              key,
-              handle,
-              priorFor(history.current, host, owner),
-              capturedAtMs,
-            ),
+            ...ownerFields({ host, owner, history }, handle, capturedAtMs),
           }
         : unknownMachine;
     wait.sampled = true;
