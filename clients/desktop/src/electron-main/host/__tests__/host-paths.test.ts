@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { homedir } from "node:os";
+import { homedir } from "node:os"; // home-use homedir read expected host directory
 import { join } from "node:path";
 import {
   getHostFsLayout,
@@ -26,24 +26,24 @@ describe("getHostFsLayout", () => {
   it("resolves the prod ~/.traycer/host/pid.json metadata path", () => {
     const layout = getHostFsLayout("production");
     expect(layout.environment).toBe("production");
-    expect(layout.rootDir).toBe(join(homedir(), ".traycer", "host"));
+    expect(layout.rootDir).toBe(join(homedir(), ".traycer", "host")); // home-use homedir read expected host directory
     expect(layout.pidMetadataFile).toBe(
-      join(homedir(), ".traycer", "host", "pid.json"),
+      join(homedir(), ".traycer", "host", "pid.json"), // home-use homedir read expected PID file
     );
     expect(layout.logFile).toBe(
-      join(homedir(), ".traycer", "host", "host.log"),
+      join(homedir(), ".traycer", "host", "host.log"), // home-use homedir read expected log path
     );
   });
 
   it("resolves the prod path when environment='production' is passed explicitly", () => {
     const layout = getHostFsLayout("production");
     expect(layout.environment).toBe("production");
-    expect(layout.rootDir).toBe(join(homedir(), ".traycer", "host"));
+    expect(layout.rootDir).toBe(join(homedir(), ".traycer", "host")); // home-use homedir read expected host directory
     expect(layout.pidMetadataFile).toBe(
-      join(homedir(), ".traycer", "host", "pid.json"),
+      join(homedir(), ".traycer", "host", "pid.json"), // home-use homedir read expected PID file
     );
     expect(layout.logFile).toBe(
-      join(homedir(), ".traycer", "host", "host.log"),
+      join(homedir(), ".traycer", "host", "host.log"), // home-use homedir read expected log path
     );
   });
 
@@ -53,7 +53,7 @@ describe("getHostFsLayout", () => {
   // siblings the shared writer (plan D2) renames the live file to.
   it("resolves the browser telemetry/trace files (+ .1 rotation siblings) beside host.log", () => {
     const layout = getHostFsLayout("production");
-    const root = join(homedir(), ".traycer", "host");
+    const root = join(homedir(), ".traycer", "host"); // home-use homedir read expected host directory
     expect(layout.browserTelemetryFile).toBe(
       join(root, "browser-telemetry.jsonl"),
     );
@@ -69,12 +69,12 @@ describe("getHostFsLayout", () => {
   it("nests the dev environment one level deeper under ~/.traycer/host/dev/", () => {
     const layout = getHostFsLayout("dev");
     expect(layout.environment).toBe("dev");
-    expect(layout.rootDir).toBe(join(homedir(), ".traycer", "host", "dev"));
+    expect(layout.rootDir).toBe(join(homedir(), ".traycer", "host", "dev")); // home-use homedir read expected host directory
     expect(layout.pidMetadataFile).toBe(
-      join(homedir(), ".traycer", "host", "dev", "pid.json"),
+      join(homedir(), ".traycer", "host", "dev", "pid.json"), // home-use homedir read expected PID file
     );
     expect(layout.logFile).toBe(
-      join(homedir(), ".traycer", "host", "dev", "host.log"),
+      join(homedir(), ".traycer", "host", "dev", "host.log"), // home-use homedir read expected log path
     );
   });
 
@@ -86,20 +86,20 @@ describe("getHostFsLayout", () => {
   it("exposes the prod install dir + install record at ~/.traycer/host/install/install.json", () => {
     const layout = getHostFsLayout("production");
     expect(layout.installDir).toBe(
-      join(homedir(), ".traycer", "host", "install"),
+      join(homedir(), ".traycer", "host", "install"), // home-use homedir read expected install directory
     );
     expect(layout.installRecordFile).toBe(
-      join(homedir(), ".traycer", "host", "install", "install.json"),
+      join(homedir(), ".traycer", "host", "install", "install.json"), // home-use homedir read expected install record
     );
   });
 
   it("exposes the dev install dir + install record at ~/.traycer/host/dev/install/install.json", () => {
     const layout = getHostFsLayout("dev");
     expect(layout.installDir).toBe(
-      join(homedir(), ".traycer", "host", "dev", "install"),
+      join(homedir(), ".traycer", "host", "dev", "install"), // home-use homedir read expected install directory
     );
     expect(layout.installRecordFile).toBe(
-      join(homedir(), ".traycer", "host", "dev", "install", "install.json"),
+      join(homedir(), ".traycer", "host", "dev", "install", "install.json"), // home-use homedir read expected install record
     );
   });
 
@@ -107,7 +107,7 @@ describe("getHostFsLayout", () => {
     withDevDesktopSlot("Worktree Slot", () => {
       const layout = getHostFsLayout("dev");
       const root = join(
-        homedir(),
+        homedir(), // home-use homedir read expected dev slot
         ".traycer",
         "host",
         "dev-runs",

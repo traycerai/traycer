@@ -4064,12 +4064,15 @@ describe("RemoteSession relink on an own-leg loss", () => {
         vi.spyOn(
           relaySocketModule.RelaySocket.prototype,
           "sendOperation",
-        ).mockImplementation(
-          function (this: relaySocketModule.RelaySocket, frame, action, id) {
-            if (action === kind) blocked = true;
-            return send.call(this, frame, action, id);
-          },
-        );
+        ).mockImplementation(function (
+          this: relaySocketModule.RelaySocket,
+          frame,
+          action,
+          id,
+        ) {
+          if (action === kind) blocked = true;
+          return send.call(this, frame, action, id);
+        });
         switch (operation) {
           case "request":
             track(callStatus(session));

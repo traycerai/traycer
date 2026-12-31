@@ -133,6 +133,7 @@ import {
 import type { MintHostCredentialRequest } from "@traycer/protocol/auth/devices-sessions";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import {
+  type DirectoryRead,
   fetchRegisteredHostsUnpinned,
   isWithinRelayFuseGrace,
   relayFleetRoute,
@@ -1033,7 +1034,7 @@ export class MobileRunnerHost implements IRunnerHost {
    */
   async listRegisteredHosts(
     bearerToken: string,
-    trigger: ListRead | void,
+    trigger: DirectoryRead | void,
   ): Promise<HostListFetchResult> {
     const identity = this.selectionIdentity.current();
     const credentialVersion = this.mobileTokenStore.credentialVersion();
@@ -1046,7 +1047,9 @@ export class MobileRunnerHost implements IRunnerHost {
       credentialVersion,
       read,
       "directory",
-      trigger ?? "phone-directory:user-action",
+      typeof trigger === "object"
+        ? "registry-directory:ring"
+        : (trigger ?? "phone-directory:user-action"),
     );
     let adopted = false;
     if (result.kind === "ok") {

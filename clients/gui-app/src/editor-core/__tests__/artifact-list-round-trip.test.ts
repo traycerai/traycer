@@ -808,8 +808,9 @@ describe("a task item's lazy continuation line", () => {
       expect(childTypes(item)).toEqual(["paragraph"]);
       expect(paragraphText((item.content ?? [])[0])).toBe(expectedText);
       if (state === "non-empty") {
-        const bullet = (parseMarkdown(`- first\n${lead}plain`).content ??
-          [])[0];
+        const bullet = (
+          parseMarkdown(`- first\n${lead}plain`).content ?? []
+        )[0];
         const bulletItem = (bullet.content ?? [])[0];
         expect(paragraphText((bulletItem.content ?? [])[0])).toBe(expectedText);
       }

@@ -84,10 +84,5 @@ export function countSpokenWords(text: string): number {
 
 /** A text's words: lowercased, with no apostrophe or dash. */
 function spokenWords(text: string): string[] {
-  return (
-    text
-      .toLowerCase()
-      .replace(/['’]/gu, "")
-      .match(SPOKEN_WORD_RE) ?? []
-  );
+  return text.toLowerCase().replace(/['’]/gu, "").match(SPOKEN_WORD_RE) ?? [];
 }

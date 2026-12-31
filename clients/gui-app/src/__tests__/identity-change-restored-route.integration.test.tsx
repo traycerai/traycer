@@ -108,6 +108,8 @@ function createRouterUnderTest(input: {
     routeTree: rootRoute.addChildren([epicRoute]),
     history: createMemoryHistory({ initialEntries: ["/epics/current"] }),
     defaultPendingMs: 1,
+    // The guard controls the pending interval, including across auth reloads.
+    defaultPendingMinMs: 0,
     defaultPendingComponent: () => null,
   });
   return router;
@@ -229,6 +231,10 @@ describe("desktop restored route across an identity change", () => {
   it("still restores A's queued route after a temporary attempt-failed projection and recovery to A", async () => {
     const restored = createPendingRestoreCase();
     await mountPendingRestoreCase(restored);
+    // The route guard can run before the pending shell admits the bridge.
+    await waitFor(() => {
+      expect(restored.bridgeLifecycle).toEqual(["mounted"]);
+    });
 
     await hydrateRestoredRoute();
     expect(restored.historyEntries).not.toContainEqual({

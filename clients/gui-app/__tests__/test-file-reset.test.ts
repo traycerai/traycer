@@ -226,11 +226,13 @@ describe("what one test file leaves for the next", () => {
     const withEditor = (child: ReactElement) =>
       createElement(
         EditProvider<undefined>,
-        { createEditor: (options) => new Editor(options) },
+        {
+          createEditor: (type, options, key) => new Editor(type, options, key),
+        },
         child,
       );
     const ready =
-      Promise.withResolvers<import("@pierre/diffs/edit").Editor<undefined>>();
+      Promise.withResolvers<import("@pierre/diffs/edit").Editor<"file-diff">>();
     const root = createRoot(editorContainer());
     const render = (edit: boolean) =>
       flushSync(() =>
@@ -239,6 +241,7 @@ describe("what one test file leaves for the next", () => {
             createElement(MultiFileDiff<undefined>, {
               oldFile: { name: "a.txt", contents: "before" },
               newFile: { name: "a.txt", contents: "after" },
+              options: { useTokenTransformer: true },
               edit,
               editorOptions: { onAttach: (editor) => ready.resolve(editor) },
             }),
@@ -248,8 +251,8 @@ describe("what one test file leaves for the next", () => {
     render(true);
     const editor = await ready.promise;
     const start = { line: 0, character: 0 };
-    editor.applyEdits([{ range: { start, end: start }, newText: "x" }]);
     const frame = vi.spyOn(window, "requestAnimationFrame");
+    editor.applyEdits([{ range: { start, end: start }, newText: "x" }]);
     render(false);
     expect(frame).toHaveBeenCalled();
     resetTestFileState();
@@ -260,6 +263,7 @@ describe("what one test file leaves for the next", () => {
         withEditor(
           createElement(File<undefined>, {
             file: { name: "empty.txt", contents: "" },
+            options: { useTokenTransformer: true },
             edit: true,
             editorOptions: { onAttach: () => attached.resolve() },
           }),
@@ -282,9 +286,13 @@ describe("what one test file leaves for the next", () => {
       const { Editor } = await import("@pierre/diffs/edit");
       const attach = async (instance: DiffsFileDiff | DiffsFile) => {
         const ready = Promise.withResolvers<void>();
-        const editor = new Editor<undefined>({
-          onAttach: () => ready.resolve(),
-        });
+        if (instance instanceof FileDiff) await instance.prepareForEditing();
+        const editor = new Editor(
+          instance instanceof File ? "file" : "file-diff",
+          {
+            onAttach: () => ready.resolve(),
+          },
+        );
         const detach = editor.edit(instance);
         await ready.promise;
         return { editor, detach };
@@ -296,7 +304,7 @@ describe("what one test file leaves for the next", () => {
           toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
         });
       }
-      const diff = new FileDiff<undefined>({}, undefined, true);
+      const diff = new FileDiff<undefined>({ useTokenTransformer: true });
       diff.hydrate({
         fileDiff: parseDiffFromFile(
           { name: "a.txt", contents: "before" },
@@ -306,14 +314,15 @@ describe("what one test file leaves for the next", () => {
       });
       const { editor, detach } = await attach(diff);
       const start = { line: 0, character: 0 };
-      editor.applyEdits([{ range: { start, end: start }, newText: "x" }]);
       const frame = vi.spyOn(window, "requestAnimationFrame");
+      editor.applyEdits([{ range: { start, end: start }, newText: "x" }]);
       detach();
       expect(frame).toHaveBeenCalled();
       frame.mockRestore();
       if (mode === "vi.resetModules") vi.resetModules();
       resetTestFileState();
-      const file = new File<undefined>({}, undefined, true);
+      diff.cleanUp();
+      const file = new File<undefined>({ useTokenTransformer: true });
       file.hydrate({
         file: { name: "empty.txt", contents: "" },
         fileContainer: editorContainer(),

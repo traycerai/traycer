@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import {
   chmodSync,
   existsSync,
@@ -161,8 +162,7 @@ vi.mock("../../logger", async (importOriginal) => {
   };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const ORIGINAL_DISTRIBUTION = process.env.TRAYCER_CLI_DISTRIBUTION;
 const ORIGINAL_PATH = process.env.PATH;
 const ORIGINAL_ARGV = process.argv;
@@ -172,8 +172,7 @@ let workHome: string;
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-cli-cli-binary-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   delete process.env.TRAYCER_CLI_DISTRIBUTION;
   seaState.current = false;
   process.argv = [...ORIGINAL_ARGV];
@@ -187,16 +186,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   if (ORIGINAL_DISTRIBUTION === undefined) {
     delete process.env.TRAYCER_CLI_DISTRIBUTION;
   } else {
