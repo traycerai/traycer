@@ -8,7 +8,7 @@ import {
 } from "./chat-draft-tile-test-support";
 import { createAppQueryClient } from "@/lib/query-client";
 import { AuthService } from "@/lib/auth/auth-service";
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
 import { untilClockless } from "@/__tests__/until-clockless";
 import { editChatDraft } from "@/stores/task-bots/chat-draft-store";
@@ -107,8 +107,12 @@ it.each([null, "awake", "resuming"] as const)(
     useListedSandboxStatesStore.setState({
       byHostId: state ? { [HOST]: state } : {},
     });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await untilClockless(() => started);
+    await vi.dynamicImportSettled();
+    // Hold dispatch past both the 30 s status and 360 s connection limits.
+    await act(() => vi.advanceTimersByTimeAsync(360_001));
     await vi.dynamicImportSettled();
     expect(demand.mock.calls.some(([input]) => input.hostId === HOST)).toBe(
       false,

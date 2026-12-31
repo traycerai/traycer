@@ -34,7 +34,8 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import { AuthService } from "@/lib/auth/auth-service";
 import * as upload from "@/lib/composer/file-attachment-upload";
 
-const hash = "a".repeat(64);
+// SHA-256 of the five bytes in notes.txt.
+const hash = "ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309";
 function withFile(text: string) {
   const attrs = {
     id: "notes",
@@ -57,7 +58,17 @@ const waking = sandboxSummaryFixture({ hostId: target, state: "resuming" });
 beforeEach(startDraftTileCase);
 afterEach(endDraftTileCase);
 
-async function pressWithFile(holdSave: boolean) {
+async function observeTransport() {
+  await vi.dynamicImportSettled();
+  // The longer hold is the connection (360 s). Status has a 30 s limit.
+  await act(() => vi.advanceTimersByTimeAsync(360_001));
+  await vi.dynamicImportSettled();
+  expect.soft(transport.start).not.toHaveBeenCalled();
+  expect(transport.open).not.toHaveBeenCalled();
+}
+
+async function pressWithFile(holdSave: boolean, read: "success" | "failure") {
+  let stored = false;
   const saved = useListedSandboxStatesStore.getState();
   const save = Promise.withResolvers<void>();
   const files = Promise.withResolvers<void>();
@@ -71,7 +82,8 @@ async function pressWithFile(holdSave: boolean) {
   vi.spyOn(upload, "readFileBytes").mockImplementation(async () => {
     started();
     await files.promise;
-    throw new Error("file read ended");
+    if (read === "failure") throw new Error("file read ended");
+    return new TextEncoder().encode("notes");
   });
   // The test supplies the ordinary list and lifecycle updates below. Keep the
   // rig's profile-only fetch from clearing them during the async save.
@@ -111,7 +123,12 @@ async function pressWithFile(holdSave: boolean) {
     },
     handlers: {
       ...claudeCatalog([CLAUDE_SETTINGS.model], []),
-      "drafts.findFiles": () => ({ missing: [hash], unread: [] }),
+      "drafts.findFiles": () => ({ missing: stored ? [] : [hash], unread: [] }),
+      "drafts.putBlob": () => {
+        stored = true;
+        return { ok: true };
+      },
+      "epic.createChat": ({ chatId }) => ({ chatId, resolution: "created" }),
     },
   });
   await untilClockless(() => bodySeam.latestProps?.canSubmit === true);
@@ -138,6 +155,7 @@ async function pressWithFile(holdSave: boolean) {
         to: 1,
       }),
     );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   if (holdSave)
     await untilClockless(
@@ -147,13 +165,13 @@ async function pressWithFile(holdSave: boolean) {
     );
   else await untilClockless(() => started.mock.calls.length === 1);
   await vi.dynamicImportSettled();
-  return { save, files, started, draft: rig.draft };
+  return { save, files, started, draft: rig.draft, messenger: rig.messenger };
 }
 
 it.each(["Stop", "obsolete attempt"])(
   "spends no connection or status request on %s during a held save",
   async (reason) => {
-    const { save, started, draft } = await pressWithFile(true);
+    const { save, started, draft } = await pressWithFile(true, "failure");
     if (reason === "Stop")
       act(() => recordListedSandboxState({ ...waking, state: "stopping" }));
     else
@@ -166,17 +184,42 @@ it.each(["Stop", "obsolete attempt"])(
     act(() => save.resolve());
     if (reason === "Stop")
       await untilClockless(() => started.mock.calls.length === 1);
-    else await screen.findByText("Couldn't confirm the send. Try again.");
-    await vi.dynamicImportSettled();
-    expect.soft(transport.start).not.toHaveBeenCalled();
-    expect(transport.open).not.toHaveBeenCalled();
+    else
+      await untilClockless(
+        () =>
+          screen.queryByText("Couldn't confirm the send. Try again.") !== null,
+      );
+    await observeTransport();
   },
 );
 
-it.each(["Stop then omission", "target round trip"])(
-  "starts no speculative transport through %s and file settlement",
-  async (reason) => {
-    const { draft, files } = await pressWithFile(false);
+it.each(["success", "failure"] as const)(
+  "never starts speculative transport with an unchanged destination and file read %s",
+  async (read) => {
+    const { draft, files, messenger } = await pressWithFile(false, read);
+    act(() => files.resolve());
+    await untilClockless(() => locks?.heldNames().includes(draft.id) === false);
+    await observeTransport();
+    expect(
+      messenger.calls
+        .map(({ method }) => method)
+        .filter(
+          (method) =>
+            method === "drafts.putBlob" || method === "epic.createChat",
+        ),
+    ).toEqual(read === "success" ? ["drafts.putBlob", "epic.createChat"] : []);
+  },
+);
+
+it.each([
+  { reason: "Stop then omission", read: "success" },
+  { reason: "target round trip", read: "success" },
+  { reason: "Stop then omission", read: "failure" },
+  { reason: "target round trip", read: "failure" },
+] as const)(
+  "starts no speculative transport through $reason and file read $read",
+  async ({ reason, read }) => {
+    const { draft, files, messenger } = await pressWithFile(false, read);
     const held = () => locks?.heldNames().includes(draft.id);
     expect(held()).toBe(true);
     if (reason === "Stop then omission") {
@@ -190,14 +233,15 @@ it.each(["Stop then omission", "target round trip"])(
         await drafts.setChatDraftHost(draft, target, "person");
       });
     }
-    await vi.dynamicImportSettled();
+    await observeTransport();
     expect(held()).toBe(true);
     act(() => files.resolve());
     await untilClockless(() => held() === false);
-    await vi.dynamicImportSettled();
-    expect({
-      starts: transport.start.mock.calls,
-      opens: transport.open.mock.calls,
-    }).toEqual({ starts: [], opens: [] });
+    await observeTransport();
+    const methods = messenger.calls.map(({ method }) => method);
+    expect(methods.includes("drafts.putBlob")).toBe(read === "success");
+    expect(methods.includes("epic.createChat")).toBe(
+      read === "success" && reason === "Stop then omission",
+    );
   },
 );

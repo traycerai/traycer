@@ -10,11 +10,22 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { usePendingTaskStatus } from "@/hooks/host/use-pending-task-status";
 
 const fixture = vi.hoisted(() => {
-  const changes = new Set<() => void>();
-  const subscribe = (fn: () => void) => {
-    changes.add(fn);
-    return () => changes.delete(fn);
-  };
+  function channel() {
+    const listeners = new Set<() => void>();
+    return {
+      subscribe: (fn: () => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      notify() {
+        for (const listener of listeners) listener();
+      },
+    };
+  }
+  const registry = channel();
+  const taskStore = channel();
+  const readiness = channel();
+  const { subscribe } = channel();
   const task = {
     snapshotLoaded: true,
     hostTransportStatus: "open",
@@ -29,7 +40,7 @@ const fixture = vi.hoisted(() => {
   };
   const handle = {
     userId: "owner",
-    store: { getState: () => task, subscribe },
+    store: { getState: () => task, subscribe: taskStore.subscribe },
   };
   const binding = {
     auth: {
@@ -42,8 +53,9 @@ const fixture = vi.hoisted(() => {
     },
   };
   return {
-    changes,
-    subscribe,
+    taskStore,
+    registry,
+    readiness,
     task,
     handle,
     binding,
@@ -62,7 +74,7 @@ vi.mock("@/lib/registries/epic-session-registry", () => ({
   getEpicSessionHostId: () => fixture.serving,
   getOpenEpicRegistry: () => ({
     peek: () => fixture.handle,
-    subscribe: fixture.subscribe,
+    subscribe: fixture.registry.subscribe,
   }),
 }));
 vi.mock("@/lib/registries/epic-session-controller", () => ({
@@ -70,7 +82,7 @@ vi.mock("@/lib/registries/epic-session-controller", () => ({
 }));
 vi.mock("@traycer-clients/shared/host-transport/remote/index", () => ({
   hasReadyRemoteSession: () => fixture.ready,
-  subscribeRemoteSessionReadiness: fixture.subscribe,
+  subscribeRemoteSessionReadiness: fixture.readiness.subscribe,
 }));
 vi.mock(
   "@traycer-clients/shared/host-transport/negotiated-stream-version-registry",
@@ -87,9 +99,6 @@ const send = {
   waiting: true,
   admission: 1,
 };
-function notify() {
-  for (const listener of fixture.changes) listener();
-}
 beforeEach(() => {
   useAuthStore
     .getState()
@@ -125,7 +134,7 @@ async function openTask() {
   const mounted = renderHook(usePendingTaskStatus, { initialProps: send });
   expect(fixture.open).not.toHaveBeenCalled();
   fixture.ready = true;
-  notify();
+  fixture.readiness.notify();
   await vi.dynamicImportSettled();
   expect(fixture.open).toHaveBeenCalledWith("destination");
   expect(subscribe).toHaveBeenCalledWith("epic.status.subscribe", {
@@ -137,7 +146,7 @@ async function openTask() {
 it("keeps a single status subscription through the create and drops it on settlement", async () => {
   const { mounted, socket, close } = await openTask();
   mounted.rerender({ ...send, waiting: false });
-  notify();
+  fixture.readiness.notify();
   expect(socket.sessions).toHaveLength(1);
   expect(socket.sessions[0]?.closed).toBe(false);
   mounted.unmount();
@@ -145,18 +154,36 @@ it("keeps a single status subscription through the create and drops it on settle
   expect(close).toHaveBeenCalledOnce();
 });
 
-it.each(["publication", "role", "session", "sign-out", "target", "transport"])(
+it.each([{ durabilityStatus: "local" }, { permissionRole: "editor" }])(
+  "closes on a task-store change alone (%o)",
+  async (patch) => {
+    const { socket, close } = await openTask();
+    Object.assign(fixture.task, patch);
+    fixture.taskStore.notify();
+    expect(socket.sessions[0].closed).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+    expect(fixture.open).toHaveBeenCalledOnce();
+  },
+);
+
+it("closes when the registry alone reports that the destination serves the task", async () => {
+  const { socket, close } = await openTask();
+  fixture.serving = send.hostId;
+  fixture.registry.notify();
+  expect(socket.sessions[0].closed).toBe(true);
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it.each(["session", "sign-out", "target", "transport"])(
   "ends demand on loss of %s",
   async (loss) => {
     const { mounted, socket, close } = await openTask();
-    if (loss === "publication") fixture.task.durabilityStatus = "local";
-    if (loss === "role") fixture.task.permissionRole = "editor";
     if (loss === "session") socket.sessions[0]?.emitStatus("reconnecting");
     if (loss === "sign-out") useAuthStore.setState({ status: "signed-out" });
     if (loss === "target")
       mounted.rerender({ ...send, hostId: "other", waiting: false });
     if (loss === "transport") socket.sessions[0]?.emitStatus("closed");
-    notify();
+    fixture.readiness.notify();
     expect(socket.sessions[0]?.closed).toBe(true);
     expect(close).toHaveBeenCalledOnce();
     expect(fixture.open).toHaveBeenCalledOnce();
@@ -229,7 +256,7 @@ it("drops a pending import when the window hides before transport issue", async 
   fixture.ready = false;
   renderHook(() => usePendingTaskStatus(send));
   fixture.ready = true;
-  notify();
+  fixture.readiness.notify();
   __setBrowserDocumentHiddenForTests(true);
   __setBrowserDocumentHiddenForTests(false);
   await vi.dynamicImportSettled();
@@ -242,6 +269,6 @@ it("closes speculative status on hide even when another surface holds the sessio
   expect(socket.sessions[0].closed).toBe(true);
   expect(close).toHaveBeenCalledOnce();
   __setBrowserDocumentHiddenForTests(false);
-  notify();
+  fixture.readiness.notify();
   expect(fixture.open).toHaveBeenCalledOnce();
 });
