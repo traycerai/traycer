@@ -89,7 +89,7 @@ const CHAT_ID = "send-chat";
 const query = new URLSearchParams(window.location.search);
 /**
  * With `?stacked`, the first board has two more elements: the edge of a later
- * board lies over one and a sticky note over the other.
+ * board lies over one, and a spec puts a note over the other.
  */
 const isStacked = query.has("stacked");
 /** With `?circled`, a circle is drawn round the first board's element. */
@@ -258,10 +258,9 @@ interface SendProbe {
   readonly capturesOwed: () => number;
   /** Someone else saves the first board, with one of `SAVED_PAGES`. */
   readonly saveByAnother: (page: keyof typeof SAVED_PAGES) => void;
-  /** The gallery's marks, their kinds, and the kinds the canvas can hold. */
+  /** The gallery's marks, and the kinds the canvas can hold. */
   readonly gallery: () => {
-    readonly ids: readonly string[];
-    readonly shownKinds: readonly string[];
+    readonly marks: readonly { readonly id: string; readonly kind: string }[];
     readonly kinds: readonly string[];
   };
   readonly isCountedIn: (id: string, area: CanvasBox) => boolean;
@@ -345,17 +344,6 @@ const artifact: ArtifactProjection = {
   head: { files, capturedAt: 0 },
 };
 
-const STICKY_NOTE = {
-  type: "sticky",
-  x: 100,
-  y: 660,
-  w: 200,
-  h: 140,
-  text: "A note",
-  color: "#ffee00",
-  page: "page",
-  pos: "9",
-} as const;
 /** It passes through the margin of the element's picture, clear of the element. */
 const CIRCLE = {
   type: "oval",
@@ -396,7 +384,6 @@ const sticky = (x: number, y: number, w: number, h: number): CanvasNote => ({
  * 476 down. With `?marked=<name>`, the canvas has that one.
  */
 const MARKS: Readonly<Record<string, CanvasNote>> = {
-  "note-across": sticky(100, 200, 130, 60),
   "pen-across": {
     type: "pen",
     x: 200,
@@ -416,12 +403,40 @@ const MARKS: Readonly<Record<string, CanvasNote>> = {
     size: 4,
     color: "#ff8800",
   },
+  "oval-across": {
+    type: "oval",
+    x: 150,
+    y: 300,
+    w: 82,
+    h: 60,
+    size: 4,
+    color: "#ff8800",
+  },
+  "line-across": {
+    type: "line",
+    x: 180,
+    y: 330,
+    x2: 230,
+    y2: 360,
+    w: 50,
+    h: 30,
+    size: 4,
+    color: "#ff8800",
+  },
   "frame-around": {
     type: "rect",
     x: 190,
     y: 190,
     w: 680,
     h: 310,
+    color: "#ff8800",
+  },
+  "oval-around": {
+    type: "oval",
+    x: 80,
+    y: 156,
+    w: 900,
+    h: 400,
     color: "#ff8800",
   },
   "pen-around": {
@@ -433,6 +448,26 @@ const MARKS: Readonly<Record<string, CanvasNote>> = {
     size: 8,
     color: "#ff8800",
     points: ring(900, 400),
+  },
+  "line-beside": {
+    type: "line",
+    x: 100,
+    y: 250,
+    x2: 190,
+    y2: 450,
+    w: 90,
+    h: 200,
+    color: "#ff8800",
+  },
+  "arrow-beside": {
+    type: "arrow",
+    x: 900,
+    y: 250,
+    x2: 900,
+    y2: 400,
+    w: 12,
+    h: 150,
+    color: "#ff8800",
   },
   // Its line ends above the picture, and only its head's tip is in it.
   "arrow-head-in": {
@@ -446,28 +481,81 @@ const MARKS: Readonly<Record<string, CanvasNote>> = {
     size: 14,
     color: "#ff8800",
   },
-  // It ends 3px left of the picture: only its shadow can be in it.
-  "note-shadow-in": sticky(85, 300, 130, 60),
-  // Below the picture, to be dragged onto the element.
-  "note-below": sticky(300, 520, 130, 60),
-  // Where the element of the scrolling page is after its page scrolls 220px.
-  "note-over-scrolled": sticky(100, 0, 200, 140),
-  // Their boxes end above the picture, and their words hang down into it.
-  "note-words-hang": {
-    ...sticky(500, 175, 160, 52),
-    text: "One\nTwo\nThree\nFour\nFive",
+  // Far above the picture, to be stretched down to it.
+  "arrow-to-stretch": {
+    type: "arrow",
+    x: 400,
+    y: 100,
+    x2: 400,
+    y2: 170,
+    w: 12,
+    h: 70,
+    size: 14,
+    color: "#ff8800",
   },
-  "title-words-hang": {
+  // Below the picture, to be dragged onto the element.
+  "frame-below": {
+    type: "rect",
+    x: 300,
+    y: 520,
+    w: 130,
+    h: 60,
+    color: "#ff8800",
+  },
+  // Where the element of the scrolling page is after its page scrolls 220px.
+  "frame-over-scrolled": {
+    type: "rect",
+    x: 150,
+    y: 100,
+    w: 300,
+    h: 50,
+    color: "#ff8800",
+  },
+  // Far from the picture, below it and right.
+  "frame-down-right": {
+    type: "rect",
+    x: 900,
+    y: 600,
+    w: 120,
+    h: 60,
+    color: "#ff8800",
+  },
+  "note-far": sticky(900, 600, 120, 60),
+  "title-far": {
+    type: "title",
+    x: 900,
+    y: 600,
+    w: 150,
+    h: 64,
+    text: "A title",
+  },
+  "picture-far": {
+    type: "image",
+    x: 900,
+    y: 600,
+    w: 120,
+    h: 80,
+    text: "Gone",
+  },
+  // Just above the picture, in scripts whose letters join.
+  "title-joined-lam-alef": {
     type: "title",
     x: 400,
-    y: 210,
+    y: 150,
     w: 200,
-    h: 12,
-    size: 60,
-    text: "Mark",
+    h: 64,
+    text: "كلا",
   },
-  // It ends 6px above the picture, and its words are well within it.
-  "note-words-fit": { ...sticky(400, 150, 200, 80), text: "Fits" },
+  "title-joined-naql": {
+    type: "title",
+    x: 400,
+    y: 150,
+    w: 200,
+    h: 64,
+    text: "نَقْلٌ",
+  },
+  // With `?stacked`, over the first board's second element.
+  "note-under": sticky(100, 660, 200, 140),
 };
 const marked = query.get("marked");
 
@@ -497,8 +585,6 @@ const penStroke = (w: number, h: number, size: number): CanvasNote => ({
   h,
   size,
 });
-const LONG_TEXT =
-  "Many words that need far more room than this small note has to give them all";
 /**
  * With `?gallery`, the canvas has marks of every kind it can show, all at one
  * spot, and its boards far off. A kind that is added needs marks here.
@@ -506,60 +592,8 @@ const LONG_TEXT =
 const GALLERY: Readonly<
   Record<NoteKind, Readonly<Record<string, CanvasNote>>>
 > = {
-  sticky: {
-    sticky: sticky(0, 0, 120, 90),
-    stickyPlain: { type: "sticky", w: 120.4, h: 90.7, text: "x" },
-    stickyLong: { type: "sticky", w: 100, h: 40, text: LONG_TEXT },
-    stickyOfNoKind: { w: 120, h: 90, text: "A note" },
-    stickyTransparent: {
-      type: "sticky",
-      w: 120,
-      h: 90,
-      text: "A note",
-      color: "transparent",
-    },
-    stickyOfNoSize: { type: "sticky", w: 120, h: 90, text: "x", size: 0 },
-    // Words that leave their box, on a canvas where it does not grow.
-    shortNote: {
-      type: "sticky",
-      w: 160,
-      h: 52,
-      text: "First line\nSecond line\nThird line\nFourth line, below the box",
-    },
-    narrowNote: { type: "sticky", w: 12, h: 12, text: "Wg", size: 40 },
-    // Smaller than what a Note has around its words, which is painted anyway.
-    tinyNote: { type: "sticky", w: 12, h: 12, text: "i", size: 2 },
-    longWord: {
-      type: "sticky",
-      w: 80,
-      h: 30,
-      text: "Donaudampfschifffahrtsgesellschaft",
-    },
-    largeNote: { type: "sticky", w: 150, h: 20, text: "ÅÉẤgjy", size: 44 },
-    arabicNote: {
-      type: "sticky",
-      w: 100,
-      h: 20,
-      text: "مَرْحَبًا بالعالم",
-      size: 30,
-    },
-  },
-  title: {
-    title: { type: "title", w: 150, h: 64, text: "A title" },
-    titleLong: { type: "title", w: 60, h: 30, text: LONG_TEXT, size: 40 },
-    titleTransparent: {
-      type: "title",
-      w: 150,
-      h: 64,
-      text: "A title",
-      color: "transparent",
-    },
-    // A line far taller than its box, in letters that reach high and low.
-    shortTitle: { type: "title", w: 160, h: 12, text: "Mark", size: 60 },
-    thaiTitle: { type: "title", w: 160, h: 12, text: "ที่นี่ ปั๊ม", size: 50 },
-    arabicTitle: { type: "title", w: 160, h: 12, text: "مَرْحَبًا", size: 50 },
-    emojiTitle: { type: "title", w: 160, h: 12, text: "🎉Ấy👩‍👩‍👧", size: 50 },
-  },
+  sticky: { sticky: sticky(0, 0, 120, 90) },
+  title: { title: { type: "title", w: 150, h: 64, text: "A title" } },
   image: { image: { type: "image", w: 120, h: 80, text: "Gone" } },
   rect: {
     rect: { type: "rect", w: 130, h: 90 },
@@ -650,7 +684,6 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
     ]),
   ),
   notes: {
-    ...(isStacked ? { sticky: STICKY_NOTE } : {}),
     ...(isCircled ? { circle: CIRCLE } : {}),
     ...(marked === null
       ? {}
@@ -899,9 +932,21 @@ function saveByAnother(page: keyof typeof SAVED_PAGES): void {
 function isCountedIn(id: string, area: CanvasBox): boolean {
   const note = canvasStore.getLatestLayout().notes[id];
   const notes = new Map([[id, { note, frame: noteFrame(note) }]]);
-  const frame = { x: 0, y: 0, w: 5_000, h: 5_000 };
+  // It starts well before the gallery, as the rule cuts an area at its board's
+  // edges, and words can hang out above or left of their mark.
+  const frame = { x: -2_000, y: -2_000, w: 9_000, h: 9_000 };
   const boards = new Map([["board", { page: "page", frame }]]);
   const registry = new CanvasFrameRegistry();
+  // The rule reads a note's own node, which it looks for from the board's frame:
+  // one in the canvas stands in for it.
+  // It takes its size from the canvas's zoom, as a board's frame does.
+  const inCanvas = document.createElement("iframe");
+  inCanvas.style.cssText =
+    "position:absolute;width:100px;height:100px;border:0;visibility:hidden";
+  const canvas = document.querySelector(".react-flow__viewport");
+  if (canvas === null) throw new Error("no canvas");
+  canvas.append(inCanvas);
+  registry.update("board", { frame: inCanvas });
   registry.setView(
     pageView({
       page: "page",
@@ -911,12 +956,14 @@ function isCountedIn(id: string, area: CanvasBox): boolean {
   );
   // The rule takes an element's box, and adds the margin of its picture.
   const { margin } = CANVAS_PICTURE;
-  return isPictureMarked(registry, "board", {
-    x: area.x + margin,
-    y: area.y + margin,
+  const isCounted = isPictureMarked(registry, "board", {
+    x: area.x - frame.x + margin,
+    y: area.y - frame.y + margin,
     width: area.width - 2 * margin,
     height: area.height - 2 * margin,
   });
+  inCanvas.remove();
+  return isCounted;
 }
 
 probeWindow.__sendProbe = {
@@ -928,8 +975,7 @@ probeWindow.__sendProbe = {
   captures: () => captures,
   capturesOwed: () => capturesAsked - captures.length,
   gallery: () => ({
-    ids: gallery.map(([id]) => id),
-    shownKinds: Object.keys(GALLERY),
+    marks: gallery.map(([id, note]) => ({ id, kind: note.type ?? "sticky" })),
     kinds: canvasNoteSchema.shape.type.unwrap().options,
   }),
   isCountedIn,
@@ -1004,8 +1050,6 @@ function Canvas(): ReactNode {
         epicId={EPIC_ID}
         artifactId={ARTIFACT_ID}
         artifact={shown}
-        // With `?viewed`, the canvas is one that can only be looked at.
-        viewOnly={query.has("viewed")}
       />
     </CanvasSelectionProvider>
   );

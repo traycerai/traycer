@@ -28,8 +28,7 @@ export interface ProbeWindow extends Window {
     }[];
     readonly capturesOwed: () => number;
     readonly gallery: () => {
-      readonly ids: readonly string[];
-      readonly shownKinds: readonly string[];
+      readonly marks: readonly { readonly id: string; readonly kind: string }[];
       readonly kinds: readonly string[];
     };
     readonly isCountedIn: (id: string, area: Box) => boolean;
@@ -119,7 +118,7 @@ export const canvasComments = (page: Page): Locator =>
     .getByRole("button", { name: /comment/i });
 
 /** Writes about what the comment box, just opened, is on. */
-export async function writeComment(page: Page): Promise<void> {
+async function writeComment(page: Page): Promise<void> {
   const field = commentBox(page).getByRole("textbox");
   await expect(field).toBeFocused();
   await page.keyboard.insertText(COMMENT);
@@ -332,7 +331,7 @@ export function pixelsOf(
   );
 }
 
-export interface AnswerWindow extends Window {
+interface AnswerWindow extends Window {
   /** Where framed pages have said elements are, while a test holds it. */
   __answers?: MessageEvent<unknown>[] | null;
 }
@@ -466,7 +465,7 @@ export async function expectSentPhotographed(page: Page): Promise<void> {
   ]);
 }
 
-export interface CountingWindow extends Window {
+interface CountingWindow extends Window {
   __drawingsAsked?: number;
 }
 
@@ -506,4 +505,43 @@ export async function zoomTo(
   await zoom.click();
   await page.getByRole("menuitem", { name: percent, exact: true }).click();
   await expect(zoom).toHaveText(percent);
+}
+
+/** Plays a board and stops it, after which the app keeps its page loaded. */
+export async function playAndStop(page: Page, board: string): Promise<void> {
+  const play = page.getByRole("button", { name: `Play ${board} on canvas` });
+  await play.click();
+  await page.getByRole("button", { name: `Stop ${board} (Escape)` }).click();
+  await expect(play).toBeVisible();
+}
+
+/** Turns the canvas to another of its pages. */
+export async function turnTo(
+  page: Page,
+  name: "Page" | "Second",
+): Promise<void> {
+  const pages = page.getByRole("button", { name: "Pages" });
+  await pages.click();
+  await page
+    .getByRole("list", { name: "Canvas pages" })
+    .getByRole("button", { name, exact: true })
+    .click();
+  await expect(pages).toHaveText(name);
+}
+
+/**
+ * A board that was played is kept loaded, and hidden on another page. The
+ * comment box stays open there with its Send, which the Select toolbar does
+ * not. It is opened from that toolbar, since Comment mode puts the page list
+ * away.
+ */
+export async function commentAndTurnAway(page: Page): Promise<void> {
+  await playAndStop(page, "first");
+  await pick(page, PROFILES);
+  await page.getByRole("button", { name: "Comment", exact: true }).click();
+  await writeComment(page);
+  await turnTo(page, "Second");
+  await expect(
+    page.locator('.react-flow__node[data-id="board:boards/first.html"]'),
+  ).toBeHidden();
 }

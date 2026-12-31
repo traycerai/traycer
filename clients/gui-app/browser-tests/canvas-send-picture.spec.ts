@@ -79,7 +79,7 @@ async function openShowing(
   page: Page,
   query:
     | ""
-    | "?scrolls&marked=note-over-scrolled"
+    | "?scrolls&marked=frame-over-scrolled"
     | "?scrolls"
     | "?scrolls&named"
     | "?scrolls&undrawable"
@@ -278,9 +278,9 @@ interface HeldWindow extends Window {
 }
 
 /**
- * Lets a test hold back what the app asks a board's page about an element's
- * place, and tell the page that the Send to list has left. Before `open`: it
- * has to hear before the page's own script does.
+ * Lets a test hold back what the app asks a board's page about an element, where
+ * it is and its drawing, and tell the page that the Send to list has left. Before
+ * `open`: it has to hear before the page's own script does.
  */
 async function canHoldQuestions(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -311,7 +311,7 @@ async function canHoldQuestions(page: Page): Promise<void> {
 const boardPage = (page: Page) =>
   page.frameLocator('iframe[title="first"]').locator("html");
 
-/** From now the first board's page hears no question of a place. */
+/** From now the first board's page hears no question of an element. */
 const holdQuestions = (page: Page): Promise<void> =>
   boardPage(page).evaluate(() => {
     (window as HeldWindow).__held = [];
@@ -628,8 +628,6 @@ test("an element in its place on a zoomed canvas is photographed at its size on 
 }) => {
   await commentOnScrollingBoard(page, "");
   const before = await elementNow(page, "first");
-  // A pinch, which arrives as a wheel with Control held, over the canvas above
-  // the boards.
   await pinch(page, 20);
   await expect
     .poll(async () => (await elementNow(page, "first")).scale)
@@ -648,7 +646,7 @@ test("an element in its place on a zoomed canvas is photographed at its size on 
  */
 async function sendAndScrollAsListLeaves(
   page: Page,
-  query: "?scrolls" | "?scrolls&marked=note-over-scrolled",
+  query: "?scrolls" | "?scrolls&marked=frame-over-scrolled",
 ): Promise<void> {
   await countDrawings(page);
   await canHoldQuestions(page);
@@ -683,12 +681,12 @@ test("an element that moves as the Send to list leaves, its box not knowing of i
   expect(await drawingsAsked(page)).toBe(1);
 });
 
-test("an element that moves under a sticky note as the Send to list leaves gets no picture", async ({
+test("an element that moves under a frame as the Send to list leaves gets no picture", async ({
   page,
 }) => {
-  await sendAndScrollAsListLeaves(page, "?scrolls&marked=note-over-scrolled");
+  await sendAndScrollAsListLeaves(page, "?scrolls&marked=frame-over-scrolled");
 
-  // Where its drawing says it is now, the drawing would lack the note.
+  // Where its drawing says it is now, the drawing would lack the frame.
   await expectSentWithPictureDropped(page, "boards/first.html");
   expect(await drawingsAsked(page)).toBe(1);
 });
@@ -980,7 +978,7 @@ test("a hollow shape whose outline a pan takes out of the pane before the app he
   // The pane cuts it, so its page is asked to draw it, and here cannot.
   await commentOnHollowShape(page, "&undrawable");
   const unzoomed = (await elementNow(page, "first")).scale;
-  // A pinch over the canvas, after which the board is wider than the pane.
+  // After this one the board is wider than the pane.
   await pinch(page, -240);
   await expect
     .poll(async () => (await elementNow(page, "first")).scale)

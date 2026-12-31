@@ -12,6 +12,9 @@ import {
   boardFrame,
   COMMENT,
   commentBox,
+  turnTo,
+  playAndStop,
+  commentAndTurnAway,
   cardPicture,
   commentOn,
   countDrawings,
@@ -38,7 +41,6 @@ import {
   serveSendFixture,
   TO_LOOKALIKE,
   UNDER_PANEL,
-  writeComment,
   zoomTo,
   type ProbeWindow,
 } from "./support/canvas-send.ts";
@@ -74,6 +76,7 @@ type Query =
   | ""
   | "?undrawable"
   | "?stacked"
+  | "?stacked&marked=note-under"
   | "?circled"
   | "?alike"
   | "?alike&heavy"
@@ -186,25 +189,6 @@ async function expectPhotographedAt(page: Page, place: Box): Promise<void> {
   const [{ rect }] = (await sent(page)).captures;
   for (const side of ["x", "y", "width", "height"] as const)
     expect(Math.abs(rect[side] - place[side]), side).toBeLessThan(1);
-}
-
-/** Plays a board and stops it, after which the app keeps its page loaded. */
-async function playAndStop(page: Page, board: string): Promise<void> {
-  const play = page.getByRole("button", { name: `Play ${board} on canvas` });
-  await play.click();
-  await page.getByRole("button", { name: `Stop ${board} (Escape)` }).click();
-  await expect(play).toBeVisible();
-}
-
-/** Turns the canvas to another of its pages. */
-async function turnTo(page: Page, name: "Page" | "Second"): Promise<void> {
-  const pages = page.getByRole("button", { name: "Pages" });
-  await pages.click();
-  await page
-    .getByRole("list", { name: "Canvas pages" })
-    .getByRole("button", { name, exact: true })
-    .click();
-  await expect(pages).toHaveText(name);
 }
 
 /** Has the app unload the first board's page, and load it again unchanged. */
@@ -896,9 +880,9 @@ test.describe("on a screen of two pixels for one", () => {
   test("an element under a sticky note is photographed, the note with it", async ({
     page,
   }) => {
-    await open(page, "?stacked");
+    await open(page, "?stacked&marked=note-under");
     await commentOn(page, UNDER_NOTE);
-    await expectLiesOver(page, "note:sticky", UNDER_NOTE);
+    await expectLiesOver(page, "note:note-under", UNDER_NOTE);
     // A place where the note lies over the element.
     const both = await onScreen(page, "first", {
       x: 269,
@@ -1045,23 +1029,6 @@ test.describe("on a screen of two pixels for one", () => {
       page.frameLocator('iframe[title="first"]').locator('[data-card="Ana"]'),
     ).toHaveCount(0);
   });
-
-  /**
-   * A board that was played is kept loaded, and hidden on another page. The
-   * comment box stays open there with its Send, which the Select toolbar does
-   * not. It is opened from that toolbar, since Comment mode puts the page list
-   * away.
-   */
-  async function commentAndTurnAway(page: Page): Promise<void> {
-    await playAndStop(page, "first");
-    await pick(page, PROFILES);
-    await page.getByRole("button", { name: "Comment", exact: true }).click();
-    await writeComment(page);
-    await turnTo(page, "Second");
-    await expect(
-      page.locator('.react-flow__node[data-id="board:boards/first.html"]'),
-    ).toBeHidden();
-  }
 
   test("an element of a board that is kept on another page is drawn, and the page shown is not photographed", async ({
     page,
