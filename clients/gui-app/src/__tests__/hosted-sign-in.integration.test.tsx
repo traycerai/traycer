@@ -62,10 +62,7 @@ import {
 } from "@/lib/host";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { setWebApp } from "@/lib/mobile-app";
-import {
-  installFakeWebLocks,
-  type FakeWebLocks,
-} from "@/lib/persist/test-support/fake-web-locks";
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import {
   epicCanvasWindowKey,
   landingDraftKey,
@@ -221,7 +218,6 @@ function writtenByAnotherTab(token: string | null): void {
 }
 
 let authn = unreachable;
-let locks: FakeWebLocks;
 /** The app's own persistence bridges, for a test that needs them mounted. */
 let bridges: ReactNode = null;
 /** A profile an earlier run of the app saved, there before this one starts. */
@@ -321,7 +317,7 @@ beforeEach(async () => {
   setWebApp(true);
   setHostedSignIn(true);
   vi.stubGlobal("fetch", (input: unknown) => authn(String(input)));
-  locks = installFakeWebLocks();
+  const locks = installFakeWebLocks();
   teardowns.push(locks.restore);
 });
 
@@ -340,28 +336,6 @@ describe("a signed-out person on the website", () => {
 
     await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), SLOW);
   });
-
-  it("leaves only once the old tokens are out, though other clean-up failed", async () => {
-    authn = unreachable;
-    fillSlot(HELD, 1);
-    localStorage.setItem("traycer-web-ended-family:family-a", "1");
-    localStorage.setItem(APP_DATA_PERSON_KEY, USER.user.id);
-    const evicted = vi
-      .spyOn(viewReplicaStore, "evict")
-      .mockRejectedValue(new Error("blocked"));
-    let slotAtExit: string | null = "still here";
-    left.mockImplementationOnce(() => {
-      slotAtExit = localStorage.getItem(KEY);
-    });
-    const grant = locks.holdGrants();
-    open(new WebTokenStore(AUTHN));
-    await vi.waitFor(() => expect(evicted).toHaveBeenCalled(), SLOW);
-    // Less than the second the clean-up may take.
-    setTimeout(grant, 200);
-
-    await vi.waitFor(() => expect(left).toHaveBeenCalledWith(SIGN_IN), SLOW);
-    expect(slotAtExit).not.toContain(HELD);
-  }, 40_000);
 
   it("is sent to sign in when the stored sign-in is refused at start", async () => {
     authn = refusing;

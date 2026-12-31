@@ -112,16 +112,10 @@ export interface HeldDatabase {
   readonly release: () => void;
 }
 
-export interface BusyDatabase {
-  readonly end: () => Promise<void>;
-}
-
 export interface SlowDatabase {
   readonly factory: { open(name: string, version: number): unknown };
   /** Holds every open from now on. */
   hold(): HeldDatabase;
-  /** Keeps another transaction running, which every later one waits behind. */
-  keepBusy(): Promise<BusyDatabase>;
 }
 
 /**
@@ -165,28 +159,6 @@ export function slowDatabase(): SlowDatabase {
         });
         return waiting;
       },
-    },
-    async keepBusy() {
-      const opened = Promise.withResolvers<IDBDatabase>();
-      const open = real.open("traycer-browser-key", 1);
-      open.onsuccess = () => opened.resolve(open.result);
-      const database = await opened.promise;
-      const transaction = database.transaction("keys", "readwrite");
-      const done = Promise.withResolvers<void>();
-      transaction.oncomplete = () => done.resolve();
-      let isEnding = false;
-      const goOn = (): void => {
-        if (isEnding) return;
-        transaction.objectStore("keys").get("busy").onsuccess = goOn;
-      };
-      goOn();
-      return {
-        end: async () => {
-          isEnding = true;
-          await done.promise;
-          database.close();
-        },
-      };
     },
     hold() {
       const held = Promise.withResolvers<void>();

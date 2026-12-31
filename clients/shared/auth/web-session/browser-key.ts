@@ -28,7 +28,7 @@ export class BrowserKeyUnavailableError extends Error {
 
 /** The stored key, or `null` when there is none. Rejects when unreadable. */
 export function readBrowserKey(): Promise<CryptoKeyPair | null> {
-  return inStore("readonly", null, (store, done) => {
+  return inStore("readonly", (store, done) => {
     const read = store.get(KEY_ID);
     read.onsuccess = () => done(toKeyPair(read.result));
   });
@@ -48,7 +48,7 @@ export async function ensureBrowserKey(): Promise<CryptoKeyPair> {
       false,
       ["sign", "verify"],
     );
-    return await inStore<CryptoKeyPair>("readwrite", null, (store, done) => {
+    return await inStore<CryptoKeyPair>("readwrite", (store, done) => {
       const read = store.get(KEY_ID);
       read.onsuccess = () => {
         const stored = toKeyPair(read.result);
@@ -84,8 +84,8 @@ export interface SlotNote {
  * noted, `undefined` when the browser gives no answer.
  */
 export function readSlotNote(): Promise<SlotNote | null | undefined> {
-  return inTime((signal) =>
-    inStore<SlotNote | null>("readonly", signal, (store, done) => {
+  return inTime(
+    inStore<SlotNote | null>("readonly", (store, done) => {
       const read = store.get(SLOT_NOTE_ID);
       read.onsuccess = () => done(isSlotNote(read.result) ? read.result : null);
     }),
@@ -93,31 +93,31 @@ export function readSlotNote(): Promise<SlotNote | null | undefined> {
 }
 
 /**
- * `true` once committed. `false` when it was given up: then nothing of it is
- * written later, when the slot's lock is somebody else's.
+ * Resolves once committed, or after the wait. A write that lands after the
+ * wait, and so after the slot's lock was released, replaces nothing newer: the
+ * database runs these one after the other, and each keeps the highest number.
  */
-export async function writeSlotNote(note: SlotNote): Promise<boolean> {
-  const written = await inTime((signal) =>
-    inStore<true>("readwrite", signal, (store, done) => {
-      store.put(note, SLOT_NOTE_ID);
-      done(true);
+export async function writeSlotNote(note: SlotNote): Promise<void> {
+  await inTime(
+    inStore<null>("readwrite", (store, done) => {
+      const read = store.get(SLOT_NOTE_ID);
+      read.onsuccess = () => {
+        const stored: unknown = read.result;
+        if (!isSlotNote(stored) || stored.seq < note.seq) {
+          store.put(note, SLOT_NOTE_ID);
+        }
+        done(null);
+      };
     }),
   );
-  return written === true;
 }
 
 /** The slot's lock is held meanwhile: no answer must not hold every tab up. */
-async function inTime<T>(
-  ask: (signal: AbortSignal) => Promise<T>,
-): Promise<T | undefined> {
-  const giveUp = new AbortController();
+async function inTime<T>(answer: Promise<T>): Promise<T | undefined> {
   const late = Promise.withResolvers<undefined>();
-  const timer = setTimeout(() => {
-    giveUp.abort();
-    late.resolve(undefined);
-  }, SLOT_NOTE_WAIT_MS);
+  const timer = setTimeout(() => late.resolve(undefined), SLOT_NOTE_WAIT_MS);
   try {
-    return await Promise.race([ask(giveUp.signal), late.promise]);
+    return await Promise.race([answer, late.promise]);
   } catch {
     return undefined;
   } finally {
@@ -135,27 +135,16 @@ function isSlotNote(value: unknown): value is SlotNote {
 
 /**
  * Runs `use` in one transaction and resolves with the value it hands to `done`,
- * once the transaction has committed. After `signal` aborts no transaction
- * starts, and one under way is undone. One that is already committing cannot be,
- * and need not be: every transaction started later sees it.
+ * once the transaction has committed.
  */
 async function inStore<T>(
   mode: IDBTransactionMode,
-  signal: AbortSignal | null,
   use: (store: IDBObjectStore, done: (value: T) => void) => void,
 ): Promise<T> {
   const database = await openDatabase();
   try {
-    signal?.throwIfAborted();
     return await new Promise<T>((resolve, reject) => {
       const transaction = database.transaction(STORE, mode);
-      signal?.addEventListener("abort", () => {
-        try {
-          transaction.abort();
-        } catch {
-          // Committed, or committing.
-        }
-      });
       let settle = (): void =>
         reject(new Error("The browser key store gave no answer."));
       transaction.oncomplete = () => settle();
