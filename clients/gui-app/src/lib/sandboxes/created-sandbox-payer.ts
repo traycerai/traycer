@@ -12,20 +12,17 @@ import { payerUnconfirmedLine } from "@/lib/sandboxes/sandbox-strings";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
- * Says at once that the sandbox a create answered with is not paid by the team
- * the create named, and whose credits it uses instead.
+ * Says at once that the sandbox a create answered with is not paid by the
+ * account the create named, and whose credits it uses instead.
  */
 export function warnPayerUnconfirmed(
   request: SandboxCreateRequest,
   sandbox: SandboxSummary,
 ): void {
   const asked = request.accountContext;
-  if (
-    asked?.type !== "TEAM" ||
-    sandbox.payerTeamId === asked.teamId ||
-    isSandboxTerminalState(sandbox.state)
-  )
-    return;
+  if (asked === undefined || isSandboxTerminalState(sandbox.state)) return;
+  const askedTeamId = asked.type === "TEAM" ? asked.teamId : null;
+  if ((sandbox.payerTeamId ?? null) === askedTeamId) return;
   const teams = useAuthStore.getState().shareableTeams;
   toast.warning(
     payerUnconfirmedLine(
