@@ -785,6 +785,8 @@ async function turnTo(
   await page.getByRole("button", { name, exact: true }).click();
   const itsBoard = name === "Page" ? "A" : "B";
   await expect(pane.locator(`iframe[title="${itsBoard}"]`)).toBeVisible();
+  // Until it has faded out, the closed menu takes an Escape meant for others.
+  await expect(page.locator('[data-slot="popover-content"]')).toHaveCount(0);
 }
 
 /** Plays board A and stops it: the canvas then keeps it loaded, out of sight too. */
