@@ -37,7 +37,7 @@ import {
 } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { config } from "../../config";
-import { log } from "../app/logger";
+import { log, type SafeLogFields } from "../app/logger";
 import {
   RunnerHostSync,
   SelectionAuthorityChannels,
@@ -362,7 +362,8 @@ function localLeaseLog(
   let previous: HostLeaseSnapshot | undefined;
   let failures = 0;
   let readySuppressed = 0;
-  let until = 0;
+  // Capture only scalar fields during delivery. The sink runs after the engine drains.
+  const pending: { message: string; fields: SafeLogFields }[] = [];
   const lease = { lines: 0, suppressed: 0 };
   const clear = { lines: 0, suppressed: 0 };
   let timer: NodeJS.Timeout | undefined;
@@ -370,23 +371,33 @@ function localLeaseLog(
     try {
       action();
     } catch {
-      // The diagnostic sink itself may have failed. Never call it recursively.
       failures++;
-      if (until === 0) until = Date.now() + 60000;
-      scheduleFlush();
+      startWindow();
     }
   }
-  function scheduleFlush() {
-    timer ??= setTimeout(flush, Math.max(0, until - Date.now()));
+  function startWindow() {
+    timer ??= setTimeout(finishWindow, 60000);
   }
-  function flush() {
+  function flushLocalLeaseLines() {
+    for (let line = pending.shift(); line; line = pending.shift()) {
+      const { message, fields } = line;
+      try {
+        log.info(message, fields);
+      } catch {
+        failures++;
+      }
+    }
+  }
+  function finishWindow() {
     if (timer !== undefined) clearTimeout(timer);
+    flushLocalLeaseLines();
     timer = undefined;
     // Each summary is best effort, including during disposal.
     function summary(message: string, counter: typeof lease) {
       if (!counter.suppressed) return;
       try {
         log.info(message, {
+          capturedAtMs: Date.now(),
           busy: outage.inExpectedOutage(),
           suppressed: counter.suppressed,
           ...(counter === lease ? { readySuppressed } : {}),
@@ -400,6 +411,7 @@ function localLeaseLog(
     if (failures) {
       try {
         log.info("[selection-authority] local lease log failed", {
+          capturedAtMs: Date.now(),
           busy: outage.inExpectedOutage(),
           failures,
         });
@@ -412,67 +424,65 @@ function localLeaseLog(
     lease.lines = clear.lines = 0;
     lease.suppressed = clear.suppressed = 0;
   }
-  function write(message: string, counter: typeof lease) {
-    const now = Date.now();
-    if (now >= until) {
-      flush();
-      until = now + 60000;
-    }
+  function capture(message: string, counter: typeof lease) {
+    startWindow();
     if (++counter.lines > 12) {
       counter.suppressed++;
       if (counter === lease && previous?.status === "ready") readySuppressed++;
-      scheduleFlush();
       return;
     }
+    const now = Date.now();
     const rpcCounts = { rpc: 0, legacy: 0, mux: 0, other: 0 };
-    const row = counter === clear ? engine.localLeaseAtClear() : previous;
-    const known = row !== undefined && row.hostId === engine.currentLocalId;
-    const local =
-      known &&
-      engine.visitLocalSessions((id, kind) => {
+    const { row, revision, counted } = engine.visitLocalSessions(
+      counter === clear ? "clear" : "lease",
+      (id, kind) => {
         if (kind !== "local-ws") rpcCounts.other++;
         else if (id.startsWith("local-ws:")) rpcCounts.rpc++;
         else if (id.startsWith("local-stream:")) rpcCounts.legacy++;
         else if (id.startsWith("remote-")) rpcCounts.mux++;
         else rpcCounts.other++;
-      });
+      },
+    );
     const busy = outage.inExpectedOutage();
     const start = Date.parse(outage.mutationStarted ?? "");
     const end = busy ? now : outage.lastClear;
-    log.info(message, {
-      emittedRevision: known
-        ? (engine.emittedLeasesRevision ?? "unknown")
-        : "unknown",
-      busy,
-      lease: known ? row.status : "unknown",
-      ready: known ? row.status === "ready" : "unknown",
-      live: local
-        ? rpcCounts.rpc + rpcCounts.legacy + rpcCounts.mux + rpcCounts.other
-        : "unknown",
-      ...(local
-        ? rpcCounts
-        : {
-            rpc: "unknown",
-            legacy: "unknown",
-            mux: "unknown",
-            other: "unknown",
-          }),
-      mutation: outage.mutationKind ?? "unknown",
-      busyMs:
-        end !== undefined && Number.isFinite(start)
-          ? Math.max(0, end - start)
+    pending.push({
+      message,
+      fields: {
+        capturedAtMs: now,
+        emittedRevision: row ? (revision ?? "unknown") : "unknown",
+        busy,
+        lease: row?.status ?? "unknown",
+        ready: row ? row.status === "ready" : "unknown",
+        live: counted
+          ? rpcCounts.rpc + rpcCounts.legacy + rpcCounts.mux + rpcCounts.other
           : "unknown",
-      sinceClearMs:
-        outage.lastClear === undefined
-          ? "unknown"
-          : Math.max(0, now - outage.lastClear),
+        ...(counted
+          ? rpcCounts
+          : {
+              rpc: "unknown",
+              legacy: "unknown",
+              mux: "unknown",
+              other: "unknown",
+            }),
+        mutation: outage.mutationKind ?? "unknown",
+        busyMs:
+          end !== undefined && Number.isFinite(start)
+            ? Math.max(0, end - start)
+            : "unknown",
+        sinceClearMs:
+          outage.lastClear === undefined
+            ? "unknown"
+            : Math.max(0, now - outage.lastClear),
+      },
     });
+    if (pending.length === 1) queueMicrotask(flushLocalLeaseLines);
   }
   guard(() => {
     previous = engine.emittedLocalLease;
   });
   outage.afterClear = () =>
-    guard(() => write("[selection-authority] local mutation cleared", clear));
+    guard(() => capture("[selection-authority] local mutation cleared", clear));
   return {
     batch() {
       guard(() => {
@@ -483,12 +493,12 @@ function localLeaseLog(
         )
           return;
         previous = local;
-        write("[selection-authority] local lease", lease);
+        capture("[selection-authority] local lease", lease);
       });
     },
     dispose() {
       outage.afterClear = undefined;
-      flush();
+      finishWindow();
     },
   };
 }

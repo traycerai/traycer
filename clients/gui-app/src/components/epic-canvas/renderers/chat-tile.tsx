@@ -1377,7 +1377,6 @@ function useReturningChatOwner(
     keepOwner,
     viewer,
     servingKey,
-    row,
     route,
     // The same team's local row can still look remote when the deadline
     // expires. Let the pool start, but keep the shown editor through the swap.
@@ -1455,6 +1454,7 @@ function useChatTileTranscript(
   tile: {
     readonly parked: boolean;
     readonly composing: boolean;
+    readonly viewTabId: string;
     readonly arrival: SandboxArrival;
     readonly reachedBeforeOpening: boolean;
   },
@@ -1570,6 +1570,7 @@ function useChatTileTranscript(
       return "unproven";
     }
     return {
+      placement: { viewTabId: tile.viewTabId, instanceId: node.instanceId },
       tileVerdict: tileVerdict(),
       shown: shown.binding?.servingHostId,
       routed: routedPoolState,
@@ -2474,6 +2475,7 @@ function LiveChatTile(props: ChatTileProps) {
     fatalClose,
   } = useChatTileTranscript(node, servingKey, evidence, {
     parked,
+    viewTabId,
     composing: useComposedWordHolds(composition.composing),
     arrival,
     reachedBeforeOpening,

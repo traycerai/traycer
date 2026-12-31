@@ -1507,30 +1507,28 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     return this.publishedLocal;
   }
 
-  get emittedLeasesRevision() {
-    return this.deliveredLeases?.revision;
-  }
-
-  // Locality can change while the lease vector compares equal. Only use
-  // the latest derivation once that vector has actually been delivered.
+  // A locality change can leave the delivered vector equal. Keep the
+  // projection from that same derivation without another fleet walk.
   private derivedLocal: HostLeaseSnapshot | undefined;
 
-  localLeaseAtClear() {
-    return this.deliveredLeases?.change === this.leases
-      ? this.derivedLocal
-      : undefined;
-  }
-
-  get currentLocalId() {
-    return this.fleet.localHostId;
-  }
-
-  /** Same filters as lease derivation, across all attached windows. No dial. */
+  // The lease belongs to the delivered event. Session counts are live at
+  // capture and cannot describe it if a reentrant commit staged a successor.
   visitLocalSessions(
+    source: "lease" | "clear",
     visit: (id: string, transport: SelectionTransportKind) => void,
   ) {
+    const delivered = this.deliveredLeases;
+    const current = delivered?.change === this.leases;
     const hostId = this.fleet.localHostId;
-    if (hostId === null) return false;
+    const row =
+      source === "clear" && current ? this.derivedLocal : this.publishedLocal;
+    const matches = row !== undefined && row.hostId === hostId;
+    const result = {
+      row: source === "lease" || matches ? row : undefined,
+      revision: delivered?.revision,
+      counted: current && matches,
+    };
+    if (!result.counted || hostId === null) return result;
     const evidence = this.evidence.get(hostId);
     for (const { attachment } of this.reporters.values()) {
       if (!attachment) continue;
@@ -1547,7 +1545,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         visit(id, session.transportKind);
       }
     }
-    return true;
+    return result;
   }
 
   private hasMatchingLiveSession(
