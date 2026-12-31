@@ -330,6 +330,9 @@ export function ProviderMcpAddDialog(props: {
   function handleOpenChange(next: boolean): void {
     const values = form.state.values;
     const changed =
+      values.kind !== defaultValues.kind ||
+      values.remoteTransportType !== defaultValues.remoteTransportType ||
+      values.authType !== defaultValues.authType ||
       values.name !== defaultValues.name ||
       values.url !== defaultValues.url ||
       values.command !== defaultValues.command ||

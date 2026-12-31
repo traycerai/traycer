@@ -183,14 +183,13 @@ function renderDialog(args: {
 describe("<ProviderMcpAddDialog />", () => {
   it("asks before discarding typed text and closes normally after a revert", async () => {
     const { onOpenChange } = renderDialog({
-      capabilities: REMOTE_HTTP_SSE_CAPS,
+      capabilities: { ...REMOTE_HTTP_SSE_CAPS, authTypes: ["header", "none"] },
       providerId: "amp",
       mode: "add",
       initialServer: null,
       existingNames: [],
     });
     onOpenChange.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Header" }));
     const input = screen.getByLabelText("Header 1 value");
     const close = () =>
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -206,6 +205,34 @@ describe("<ProviderMcpAddDialog />", () => {
     close();
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
+
+  it.each([
+    ["Local (stdio)", "Remote"],
+    ["SSE", "HTTP"],
+    ["Header", "None"],
+  ])(
+    "asks before discarding just the switch to %s, unless reverted",
+    async (choice, original) => {
+      const { onOpenChange } = renderDialog({
+        capabilities: FULL_CAPS,
+        providerId: "amp",
+        mode: "add",
+        initialServer: null,
+        existingNames: [],
+      });
+      const click = (name: string) =>
+        fireEvent.click(screen.getByRole("button", { name }));
+      click(choice);
+      click("Cancel");
+      expect(onOpenChange).not.toHaveBeenCalled();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Keep editing" }),
+      );
+      click(original);
+      click("Cancel");
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    },
+  );
 
   beforeEach(() => {
     mcpMocks.mutate.mockReset();
