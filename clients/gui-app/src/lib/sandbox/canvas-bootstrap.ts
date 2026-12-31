@@ -795,52 +795,6 @@ export function canvasBootstrap(
       cutOff: watched?.isCutOff === true,
     };
   };
-  // Where an element is in the next picture that the browser draws, and what the
-  // lists, drawings and edges around it leave of it, all from one look of the
-  // browser at the element. A page that is not drawn gives no answer.
-  const placeInNextPicture = (
-    params: Record<string, unknown>,
-  ): Promise<Answer> =>
-    new Promise((resolve) => {
-      const element = locate(params);
-      if (element === null) {
-        resolve({ drawn: false });
-        return;
-      }
-      let isSecond = false;
-      const look = new IntersectionObserver(
-        ([seen]) => {
-          look.disconnect();
-          // The page can change what the first look saw before that is told, as
-          // in an observer of its own.
-          if (!isSecond) {
-            isSecond = true;
-            look.observe(element);
-            return;
-          }
-          let isClipped = false;
-          let around: Element | null = element;
-          while (around !== null) {
-            isClipped ||= getComputedStyle(around).clipPath !== "none";
-            around = around.parentElement;
-          }
-          resolve({
-            box: boxOf(seen.boundingClientRect),
-            // One that only touches the edge has a rectangle too, without area.
-            shown:
-              seen.intersectionRatio > 0 ? boxOf(seen.intersectionRect) : null,
-            // A script can have put another in its place.
-            drawn: locate(params) === element && isDrawn(element),
-            isClipped,
-          });
-        },
-        { root: document },
-      );
-      look.observe(element);
-      // The app waits no longer. Nothing is seen of an element that is taken out
-      // of the page, nor of a page that is not drawn.
-      window.setTimeout(() => look.disconnect(), 500);
-    });
   /** Answers with the element's place as that has left it. */
   const keepElementInView = (params: Record<string, unknown>) => {
     const commented = locate(params);
@@ -1357,10 +1311,9 @@ export function canvasBootstrap(
     // Its scroll event can come after the next question.
     scrolledLists.add(list);
   };
-  type Answer = Record<string, unknown> | null;
   const handlers: Record<
     string,
-    (params: Record<string, unknown>) => Answer | Promise<Answer>
+    (params: Record<string, unknown>) => Record<string, unknown> | null
   > = {
     "traycer/canvas/hit-test": hitTest,
     "traycer/canvas/select-text-range": (params) => {
@@ -1378,7 +1331,6 @@ export function canvasBootstrap(
     "traycer/canvas/text-range-rect": textRangeRect,
     "traycer/canvas/passage-box": passageBox,
     "traycer/canvas/element-box": placeOf,
-    "traycer/canvas/place-in-next-picture": placeInNextPicture,
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/keep-element-in-view": keepElementInView,
     "traycer/canvas/stamp-tid": stampTid,
@@ -1409,7 +1361,7 @@ export function canvasBootstrap(
   const answer = (
     method: unknown,
     params: Record<string, unknown>,
-  ): Answer | Promise<Answer> =>
+  ): Record<string, unknown> | null =>
     typeof method === "string" && Object.hasOwn(handlers, method)
       ? handlers[method](params)
       : null;
@@ -1426,21 +1378,16 @@ export function canvasBootstrap(
     // It wants no answer, and comes without an id for one.
     if (data.method === "traycer/canvas/stop-watching-sight") watchSight(null);
     if (typeof data.id !== "string" && typeof data.id !== "number") return;
-    const { id } = data;
-    const post = (result: Answer): void => {
-      if (result !== null)
-        host.postMessage(
-          {
-            jsonrpc: "2.0",
-            id,
-            result: { ...result, nonce: config.nonce },
-          },
-          "*",
-        );
-    };
     const result = answer(data.method, data.params);
-    if (result instanceof Promise) void result.then(post);
-    else post(result);
+    if (result !== null)
+      host.postMessage(
+        {
+          jsonrpc: "2.0",
+          id: data.id,
+          result: { ...result, nonce: config.nonce },
+        },
+        "*",
+      );
   });
   // The zoom script's scrollbar thumbs sit in their own root on a page; they
   // stay draggable, and are not part of the page, while the reader comments.

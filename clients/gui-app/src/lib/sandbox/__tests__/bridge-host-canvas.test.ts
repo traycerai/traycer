@@ -253,52 +253,6 @@ describe("canvas requests", () => {
     await expect(byTid).resolves.toBeNull();
   });
 
-  /** Asks where an element is in the next picture, and has the page answer. */
-  const askNextPicture = (answer: Record<string, unknown>) => {
-    const harness = createHarness({ canvas: true, ready: true });
-    const place = harness.host.placeInNextPicture({ tid: "hero" });
-    const request = harness.requestOf("traycer/canvas/place-in-next-picture");
-    expect(request.params).toEqual({ tid: "hero", nonce: NONCE });
-    harness.host.receive(respond(request, { ...answer, nonce: NONCE }));
-    return place;
-  };
-  const SHOWN = { ...BOX, height: 9 };
-  const DRAWN = { box: BOX, drawn: true, shown: SHOWN };
-
-  it.each([true, false])(
-    "asks where an element is in the next picture, clipped %s",
-    async (isClipped) => {
-      await expect(askNextPicture({ ...DRAWN, isClipped })).resolves.toEqual({
-        box: BOX,
-        shown: SHOWN,
-        isClipped,
-      });
-    },
-  );
-
-  it.each<readonly [string, Record<string, unknown>]>([
-    ["is not drawn", { ...DRAWN, drawn: false }],
-    ["has no box", { ...DRAWN, box: null }],
-    ["shows no part", { ...DRAWN, shown: null }],
-  ])(
-    "has no place in the next picture for an element that %s",
-    async (_, answer) => {
-      await expect(askNextPicture(answer)).resolves.toBeNull();
-    },
-  );
-
-  it("waits 500 ms for an element's place in the next picture", async () => {
-    const harness = createHarness({ canvas: true, ready: true });
-    const settled = vi.fn();
-    void harness.host.placeInNextPicture({ tid: "hero" }).then(settled);
-
-    await vi.advanceTimersByTimeAsync(499);
-    expect(settled).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-
-    expect(settled).toHaveBeenCalledExactlyOnceWith(null);
-  });
-
   it("asks the page to reveal an element and resolves with whether it found one", async () => {
     const harness = createHarness({ canvas: true, ready: true });
 

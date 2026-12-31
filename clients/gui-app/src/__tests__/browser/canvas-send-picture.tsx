@@ -66,15 +66,9 @@ import "@/index.css";
  * standing in as a bridge, and the composer's card for what arrives.
  *
  * `?scrolls` gives the first board a page that scrolls. `?page` shows that page
- * in the pane as an HTML artifact, in the canvas's place. `?named` gives the
- * page's element an id in its file, and `?listed` gives the first board a page
- * whose element is in a list that scrolls. `?rows` and `?drawing` give it a list
- * under a block of the page, holding a row or a drawing with a shape, and
- * `?spilling` one whose shape is painted outside its box. `?badge` gives it a
- * page that scrolls, whose element a clip leaves a triangle of. `?nested` gives
- * it a shape in a drawing in a drawing, `?stroke` a level line painted under its
- * drawing, and `?boxed` an element placed outside the box around it. The HTML
- * artifact is one tab of two, the other a plain colour.
+ * in the pane as an HTML artifact, in the canvas's place, one tab of two, the
+ * other a plain colour. `?named` gives the page's element an id in its file, and
+ * `?hollow` gives the first board an outline larger than the board shows.
  */
 const EPIC_ID = "send-epic";
 const ARTIFACT_ID = "send-artifact";
@@ -103,11 +97,21 @@ const scrollingPage = (
 /** A scroll by 220px brings the block to where the element was. */
 const SCROLLING_PAGE = scrollingPage(256, 476, 1);
 const SCROLLING_PAGE_SHA = "c".repeat(64);
-/** What someone else saves over it: the element higher, the block where it was. */
-const NEWER_PAGE = scrollingPage(36, 256, 2);
-const NEWER_PAGE_SHA = "e".repeat(64);
-/** The element in a list of the page's own, with the block under it there. */
-const LISTED_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>${PAGE_STYLE}div{position:absolute;left:100px;top:256px;width:583px;height:200px;overflow:auto}section{height:200px}aside{height:400px}</style></head><body><div data-list><section aria-label="Profiles">Profiles</section><aside aria-label="Billing">Billing</aside></div></body></html>`;
+/** What someone else can save over it, by where each has the element. */
+const SAVED_PAGES = {
+  /** The element higher, the block where it was. */
+  moved: { sha: "e".repeat(64), html: scrollingPage(36, 256, 2) },
+  "in-place": { sha: "f".repeat(64), html: scrollingPage(256, 476, 2) },
+};
+/** An outline with nothing in it, wider and taller than a board. */
+const HOLLOW_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{width:3000px;height:3000px;background:#111111}svg{position:absolute;left:100px;top:256px}</style></head><body><svg width="2000" height="2000"><rect data-tid="profiles" x="10" y="10" width="1980" height="1980" fill="none" stroke="#00aa77" stroke-width="20"/></svg></body></html>`;
+
+/** Alike but for a small line at the foot. */
+function boardHtml(name: string): string {
+  if (name === "first" && QUERY.has("scrolls")) return SCROLLING_PAGE;
+  if (name === "first" && QUERY.has("hollow")) return HOLLOW_PAGE;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #333}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles</section><footer>${name}</footer></body></html>`;
+}
 
 interface ServedFile {
   readonly status: number;
@@ -123,8 +127,8 @@ interface SendProbe {
   readonly serve: (url: string) => Promise<ServedFile>;
   /** Every picture the app has asked the window for. */
   readonly captures: () => readonly Capture[];
-  /** Someone else saves the first board, as `NEWER_PAGE`. */
-  readonly saveByAnother: () => void;
+  /** Someone else saves the first board, with one of `SAVED_PAGES`. */
+  readonly saveByAnother: (page: keyof typeof SAVED_PAGES) => void;
   /** The cards in the bot's message box, and the board each is about. */
   readonly cards: () => readonly {
     readonly imageHash: string | null;
@@ -137,61 +141,6 @@ interface ProbeWindow extends Window {
   __sendProbe?: SendProbe;
 }
 const probeWindow: ProbeWindow = window;
-
-/** A list of the page's own, under a block that is nothing of the list's. */
-const underBlock = (held: string): string =>
-  `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111111;color:#eee}.above{position:absolute;left:100px;top:56px;width:583px;height:200px;background:#885522}.list{position:absolute;left:100px;top:256px;width:583px;height:200px;overflow:auto}section{height:180px;background:#00aa77}</style></head><body><div class="above"></div><div class="list">${held}</div></body></html>`;
-/** The element is a row of the list. */
-const ROW_PAGE = underBlock(
-  `<section aria-label="Profiles">Profiles</section><div style="height:400px;background:#333366"></div>`,
-);
-/** The element is a shape in a drawing that the list holds. */
-const DRAWING_PAGE = underBlock(
-  `<svg width="583" height="700" style="display:block;background:#333366"><rect data-tid="profiles" y="20" width="583" height="100" fill="#00aa77"/></svg>`,
-);
-
-/** The element is a shape that its drawing paints under its own box. */
-const SPILLING_PAGE = underBlock(
-  `<svg width="100" height="50" style="display:block;overflow:visible"><rect data-tid="profiles" y="100" width="583" height="100" fill="#00aa77"/></svg>`,
-);
-
-/** The element is a triangle: its box's top left half, by a clip. */
-const BADGE_PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>${PAGE_STYLE}section{position:absolute;left:100px;top:476px;width:200px;height:200px;clip-path:polygon(0 0,100% 0,0 100%)}</style></head><body><section data-tid="badge" aria-label="Badge"></section></body></html>`;
-
-const plainPage = (held: string): string =>
-  `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{background:#111111}svg{display:block}</style></head><body>${held}</body></html>`;
-/** The element is a shape in a drawing that lies in another. */
-const NESTED_PAGE = plainPage(
-  `<svg width="583" height="500" style="position:absolute;left:100px;top:56px;overflow:hidden;background:#885522"><svg id="inner" y="300" width="583" height="100" viewBox="0 0 583 100" style="overflow:hidden"><rect data-tid="profiles" width="583" height="100" fill="#00aa77"/></svg></svg>`,
-);
-/** The element is a level line, a box of no height, painted under its drawing. */
-const STROKE_PAGE = plainPage(
-  `<svg width="100" height="50" style="position:absolute;left:100px;top:256px;overflow:visible"><line data-tid="profiles" x1="0" y1="150" x2="500" y2="150" stroke="#00aa77" stroke-width="20"/></svg>`,
-);
-/** The element is placed under the box around it, which does not clip. */
-const BOXED_PAGE = plainPage(
-  `<div style="position:absolute;left:100px;top:56px;width:583px;height:200px"><section data-tid="profiles" style="position:absolute;top:200px;width:583px;height:200px;background:#00aa77"></section></div>`,
-);
-
-/** The first board's page where the address asks for one of its own. */
-const FIRST_BOARD_PAGES: ReadonlyArray<readonly [string, string]> = [
-  ["scrolls", SCROLLING_PAGE],
-  ["listed", LISTED_PAGE],
-  ["rows", ROW_PAGE],
-  ["drawing", DRAWING_PAGE],
-  ["spilling", SPILLING_PAGE],
-  ["badge", BADGE_PAGE],
-  ["nested", NESTED_PAGE],
-  ["stroke", STROKE_PAGE],
-  ["boxed", BOXED_PAGE],
-];
-
-/** Alike but for a small line at the foot. */
-function boardHtml(name: string): string {
-  const own = FIRST_BOARD_PAGES.find(([query]) => QUERY.has(query));
-  if (name === "first" && own !== undefined) return own[1];
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #333}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles</section><footer>${name}</footer></body></html>`;
-}
 
 const htmlBySha = new Map([
   ...BOARDS.map((board) => [board.sha, boardHtml(board.name)] as const),
@@ -473,16 +422,17 @@ Object.assign(window, {
     },
   },
 });
-function saveByAnother(): void {
-  htmlBySha.set(NEWER_PAGE_SHA, NEWER_PAGE);
+function saveByAnother(page: keyof typeof SAVED_PAGES): void {
+  const { sha, html } = SAVED_PAGES[page];
+  htmlBySha.set(sha, html);
   const saved: ArtifactProjection = {
     ...artifact,
     head: {
       files: {
         ...files,
         [pathOf("first")]: {
-          sha256: NEWER_PAGE_SHA,
-          byteLength: new TextEncoder().encode(NEWER_PAGE).length,
+          sha256: sha,
+          byteLength: new TextEncoder().encode(html).length,
           mediaType: "text/html",
           status: "local-only",
         },

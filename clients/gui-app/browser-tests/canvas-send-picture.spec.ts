@@ -24,10 +24,14 @@ import {
 } from "./support/serve-artifacts.ts";
 
 // Browser regression: Send to, from the comment box on a canvas or an HTML
-// page, photographs only what shows of the element in its pane, never what lies
-// beside it, and where the element is now. When none of it shows, or it is gone,
-// the card still goes, without a picture. Layout decides all of it: where a
-// board is after a pan or its page after a scroll, and the pixels photographed.
+// page, photographs the commented element only where it was picked, as its page
+// says when the photograph is due. Elsewhere, or gone, the card still goes,
+// without a picture: a box does not tell what of it is painted. Layout decides
+// all of it: where a board is after a pan or its page after a scroll, and the
+// pixels photographed.
+
+test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
+
 //
 // The canvas opens at a fixed zoom with its first board in view, and takes up to
 // 80px of a wheel event whole, so a pan moves it an exact distance.
@@ -43,7 +47,7 @@ const UNDER_PANEL = 640;
 const ACROSS_EDGE = 480;
 const COMMENT = "This looks like a profile.";
 /** The commented element in a fixture's page. */
-const ELEMENT = "section, rect, line";
+const ELEMENT = "section, rect";
 /** Who asks a board's page where the commented element is, while a box is open. */
 const ASKERS = 1;
 /** And how many ask an HTML page where its elements are meanwhile. */
@@ -54,10 +58,13 @@ const NEIGHBOUR_COLOUR = [136, 85, 34] as const;
 /** The fixture's right panel is magenta, which no board is. */
 const PANEL_COLOUR = [255, 0, 255] as const;
 
+/** What someone else saves: the element elsewhere on it, or where it was. */
+type SavedPage = "moved" | "in-place";
+
 interface ProbeWindow extends Window {
   __sendProbe?: {
     readonly serve: (url: string) => Promise<ServedFile>;
-    readonly saveByAnother: () => void;
+    readonly saveByAnother: (page: SavedPage) => void;
     readonly captures: () => readonly {
       readonly rect: Box;
       readonly base64: string;
@@ -87,19 +94,7 @@ const selected = (page: Page, board: string) =>
 /** Opens the fixture, and waits for the element in the frame it shows in. */
 async function openShowing(
   page: Page,
-  query:
-    | ""
-    | "?scrolls"
-    | "?scrolls&named"
-    | "?listed"
-    | "?rows"
-    | "?drawing"
-    | "?spilling"
-    | "?badge"
-    | "?nested"
-    | "?stroke"
-    | "?boxed"
-    | "?page",
+  query: "" | "?scrolls" | "?scrolls&named" | "?hollow" | "?page",
   frame: string,
 ): Promise<void> {
   // The window capture the fixture's bridge asks for: the real pixels.
@@ -114,10 +109,7 @@ async function openShowing(
   );
   await page.goto(`${fixture("canvas-send-picture")}${query}`);
   await expect(
-    page
-      .frameLocator(`iframe[title="${frame}"]`)
-      .locator("section, svg")
-      .first(),
+    page.frameLocator(`iframe[title="${frame}"]`).locator(ELEMENT),
   ).toBeVisible();
 }
 
@@ -213,6 +205,8 @@ async function pressNow(page: Page, frame: string): Promise<void> {
 async function wheelPage(page: Page, frame: string, by: number): Promise<void> {
   const root = page.frameLocator(`iframe[title="${frame}"]`).locator("html");
   await root.evaluate((html) => {
+    // The last scroll's end would answer for this one.
+    html.removeAttribute("data-scrolled");
     addEventListener(
       "scrollend",
       () => html.setAttribute("data-scrolled", ""),
@@ -253,37 +247,6 @@ async function expectBoxUnder(page: Page, element: Box): Promise<void> {
   await waitForRepaint(page);
 }
 
-/** A box with the 20px of its page around it, as a picture takes it. */
-const withMargin = (box: Box, scale: number): Box => ({
-  x: box.x - 20 * scale,
-  y: box.y - 20 * scale,
-  width: box.width + 40 * scale,
-  height: box.height + 40 * scale,
-});
-
-/**
- * With the box open on the element in a frame: scrolls its page, sends once the
- * box has followed, and holds that the one photograph is of the element where
- * it is now.
- */
-async function sendAfterScrolling(page: Page, frame: string): Promise<void> {
-  const before = await elementNow(page, frame);
-
-  await wheelPage(page, frame, 220 * before.scale);
-
-  const { element, scale } = await elementNow(page, frame);
-  // Elsewhere, and still wholly in view.
-  expect(element.y).toBeLessThan(before.element.y - 100 * scale);
-  expect(element.y).toBeGreaterThan(
-    (await boxOf(boardFrame(page, frame))).y + 20 * scale,
-  );
-  await expectBoxUnder(page, element);
-
-  await send(page);
-
-  await expectPictureWhereItIs(page, element, scale);
-}
-
 /**
  * One card went, with a photograph of the element where it is now, and all of
  * it in the picture.
@@ -302,7 +265,12 @@ async function expectPictureWhereItIs(
     rect: wholePixels(rect),
     ...(await pictureOfElement(page, base64, element)),
   }).toEqual({
-    rect: wholePixels(withMargin(element, scale)),
+    rect: wholePixels({
+      x: element.x - 20 * scale,
+      y: element.y - 20 * scale,
+      width: element.width + 40 * scale,
+      height: element.height + 40 * scale,
+    }),
     ...ONLY_THE_ELEMENT,
   });
 }
@@ -433,9 +401,10 @@ const pickHelper = (page: Page): Promise<void> =>
  * Someone else saves the first board, and the new page is drawn, with the old
  * one gone from over it.
  */
-async function saveByAnother(page: Page): Promise<void> {
-  await page.evaluate(() =>
-    (window as ProbeWindow).__sendProbe?.saveByAnother(),
+async function saveByAnother(page: Page, saved: SavedPage): Promise<void> {
+  await page.evaluate(
+    (next) => (window as ProbeWindow).__sendProbe?.saveByAnother(next),
+    saved,
   );
   const framed = page.frameLocator('iframe[title="first"]');
   await expect(framed.locator("body")).toHaveAttribute("data-revision", "2");
@@ -549,12 +518,16 @@ async function expectSent(page: Page): Promise<void> {
   await expect(page.getByTestId("browser-annotation-card")).toHaveCount(1);
 }
 
-/** One card about the first board went, and no picture was asked for. */
-async function expectSentWithoutPicture(page: Page): Promise<void> {
+/** One card went, about this source, and no picture was asked for. */
+async function expectSentWithoutPicture(
+  page: Page,
+  source: string,
+): Promise<void> {
   await expectSent(page);
-  expect(await sent(page)).toEqual({
-    captures: [],
-    cards: [{ imageHash: null, board: "boards/first.html" }],
+  const { captures, cards } = await sent(page);
+  expect({ captured: captures.map((capture) => capture.rect), cards }).toEqual({
+    captured: [],
+    cards: [{ imageHash: null, board: source }],
   });
 }
 
@@ -598,7 +571,7 @@ test("an element wholly under the side panel is sent without a picture", async (
 
   await send(page);
 
-  await expectSentWithoutPicture(page);
+  await expectSentWithoutPicture(page, "boards/first.html");
 });
 
 test("an element across the pane's edge is photographed only as far as the pane goes", async ({
@@ -642,7 +615,7 @@ test("an element panned out of view, a lookalike in its place, is sent without a
 
   await send(page);
 
-  await expectSentWithoutPicture(page);
+  await expectSentWithoutPicture(page, "boards/first.html");
 });
 
 // Panned to where the first board was, the second shows an element that looks
@@ -706,7 +679,7 @@ test("after a declined press on a lookalike, a kept draft still sends its own el
 
   await send(page);
 
-  await expectSentWithoutPicture(page);
+  await expectSentWithoutPicture(page, "boards/first.html");
   expect(asked).toBe(1);
 });
 
@@ -780,346 +753,6 @@ test("on a raised canvas, the picture ends inside the panel's round corner", asy
   }).toEqual({ pastTheCorner: false, changesWithThePaneBeside: false });
 });
 
-/** One card went, about this board, and the window was never asked. */
-async function expectSentWithoutAnyPicture(
-  page: Page,
-  board: string,
-): Promise<void> {
-  await expectSent(page);
-  const { captures, cards } = await sent(page);
-  expect({ captured: captures.map((capture) => capture.rect), cards }).toEqual({
-    captured: [],
-    cards: [{ imageHash: null, board }],
-  });
-}
-
-// A board's page takes the wheel while the board is in play, and the box stays
-// open through that.
-test("a board's element that its page scrolled is photographed where it is now", async ({
-  page,
-}) => {
-  await openShowing(page, "?scrolls", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  await page.getByRole("button", { name: "Play first on canvas" }).click();
-  await expect(
-    page.getByRole("button", { name: "Stop first (Escape)" }),
-  ).toBeVisible();
-
-  await sendAfterScrolling(page, "first");
-});
-
-test("an HTML page's element that the page scrolled is photographed where it is now", async ({
-  page,
-}) => {
-  // The page's frame is named for its artifact.
-  await openShowing(page, "?page", "Sign-ins");
-  await writeAbout(page, page.getByRole("button", { name: "Comments" }), () =>
-    pressNow(page, "Sign-ins"),
-  );
-
-  await sendAfterScrolling(page, "Sign-ins");
-});
-
-test("an element that the board's page removed is sent without a picture", async ({
-  page,
-}) => {
-  await openShowing(page, "?scrolls", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  await page
-    .frameLocator('iframe[title="first"]')
-    .locator("section")
-    .evaluate((section) => section.remove());
-  await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_FOUND);
-
-  await send(page);
-
-  await expectSentWithoutAnyPicture(page, "boards/first.html");
-});
-
-test("an element that moves as the Send to list leaves is photographed where it went", async ({
-  page,
-}) => {
-  await canHoldQuestions(page);
-  await openShowing(page, "?scrolls", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  // The comment box hears no more of the page, so it cannot know of the move.
-  await holdQuestions(page);
-  await expect.poll(() => questionsHeld(page)).toBeGreaterThanOrEqual(ASKERS);
-  await boardPage(page).evaluate(() => {
-    const framed: HeldWindow = window;
-    framed.__asMenuLeaves = () => {
-      framed.__held = null;
-      scrollTo(0, 220);
-    };
-  });
-  await openSendToList(page);
-  await tellWhenMenuLeaves(page);
-
-  await pickHelper(page);
-
-  await expectSent(page);
-  const { element, scale } = await elementNow(page, "first");
-  await expectPictureWhereItIs(page, element, scale);
-});
-
-test("after someone saves the board while the Send to list is up, its element is photographed on the new page", async ({
-  page,
-}) => {
-  await openShowing(page, "?scrolls&named", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  await openSendToList(page);
-  await saveByAnother(page);
-
-  await pickHelper(page);
-
-  const { element, scale } = await elementNow(page, "first");
-  await expectPictureWhereItIs(page, element, scale);
-});
-
-test("after someone saves the board while the Send to list is up, an element with no id is sent without a picture", async ({
-  page,
-}) => {
-  await openShowing(page, "?scrolls", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  await openSendToList(page);
-  await saveByAnother(page);
-  await expect.poll(() => lineSays(commentBox(page))).toEqual(PAGE_CHANGED);
-
-  await pickHelper(page);
-
-  await expectSentWithoutAnyPicture(page, "boards/first.html");
-});
-
-test("an element is photographed where it is, though its page had not said where when Send to was pressed", async ({
-  page,
-}) => {
-  await canHoldQuestions(page);
-  await openShowing(page, "?scrolls", "first");
-  // No question of a place is answered from the pick on.
-  await holdQuestions(page);
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  await expect.poll(() => questionsHeld(page)).toBeGreaterThanOrEqual(ASKERS);
-  await boardPage(page).evaluate(() => scrollTo(0, 220));
-  // The page answers what it was asked as the list leaves.
-  await boardPage(page).evaluate(() => {
-    const framed: HeldWindow = window;
-    framed.__asMenuLeaves = () => {
-      const held = framed.__held ?? [];
-      framed.__held = null;
-      for (const question of held)
-        dispatchEvent(
-          new MessageEvent("message", { data: question, source: parent }),
-        );
-    };
-  });
-  await openSendToList(page);
-  await tellWhenMenuLeaves(page);
-
-  await pickHelper(page);
-
-  await expectSent(page);
-  const { element, scale } = await elementNow(page, "first");
-  await expectPictureWhereItIs(page, element, scale);
-});
-
-test("an element scrolled out of a list in its page is sent without a picture", async ({
-  page,
-}) => {
-  await openShowing(page, "?listed", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  await page
-    .frameLocator('iframe[title="first"]')
-    .locator("[data-list]")
-    .evaluate((list) => {
-      list.scrollTop = 220;
-    });
-  await expect
-    .poll(async () => (await lineSays(commentBox(page))).notice)
-    .toBe("Out of view");
-
-  await send(page);
-
-  await expectSentWithoutAnyPicture(page, "boards/first.html");
-});
-
-test("a page saved by another while the photograph is out leaves the card without a picture", async ({
-  page,
-}) => {
-  await openShowing(page, "?scrolls&named", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  // The new page is on screen before the window photographs.
-  await asPhotographed(page, () => saveByAnother(page));
-
-  await send(page);
-
-  await expectSent(page);
-  const { captures, cards } = await sent(page);
-  expect({ photographs: captures.length, cards }).toEqual({
-    photographs: 1,
-    cards: [{ imageHash: null, board: "boards/first.html" }],
-  });
-});
-
-test("a new page that the old one still covers gives the card no picture", async ({
-  page,
-}) => {
-  await canHoldPaint(page);
-  await openShowing(page, "?scrolls&named", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  // The app does not hear that the new page painted, so the old one stays on it.
-  await page.evaluate(() => {
-    (window as PaintWindow).__holdsPaint = true;
-    (window as ProbeWindow).__sendProbe?.saveByAnother();
-  });
-  await expect(
-    page.frameLocator('iframe[title="first"]').locator("body"),
-  ).toHaveAttribute("data-revision", "2");
-  await expect
-    .poll(() => page.evaluate(() => (window as PaintWindow).__paintsHeld ?? 0))
-    .toBeGreaterThan(0);
-  await expect(page.locator("iframe[inert]")).toHaveCount(1);
-  // The app's limit on the old page is held too: it stays however long it is.
-  await expect
-    .poll(() => page.evaluate(() => (window as PaintWindow).__limitsHeld ?? 0))
-    .toBe(1);
-
-  await send(page);
-
-  await expectSent(page);
-  expect((await sent(page)).cards).toEqual([
-    { imageHash: null, board: "boards/first.html" },
-  ]);
-});
-
-/** How far the list is scrolled to leave 60px of its row of 180 in sight. */
-const ROW_SCROLL = 120;
-
-/** Scrolls the list of the first board's page, and waits for the box. */
-async function scrollList(
-  page: Page,
-  top: number,
-): Promise<{ readonly element: Box; readonly scale: number }> {
-  await page
-    .frameLocator('iframe[title="first"]')
-    .locator(".list")
-    .evaluate((list, to) => {
-      list.scrollTop = to;
-    }, top);
-  const now = await elementNow(page, "first");
-  await expectBoxUnder(page, now.element);
-  return now;
-}
-
-test("a row that a list shows in part is photographed as that part", async ({
-  page,
-}) => {
-  await openShowing(page, "?rows", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  const { element, scale } = await scrollList(page, ROW_SCROLL);
-  const shown = {
-    x: element.x,
-    y: element.y + ROW_SCROLL * scale,
-    width: element.width,
-    height: element.height - ROW_SCROLL * scale,
-  };
-
-  await send(page);
-
-  await expectSent(page);
-  const { captures, cards } = await sent(page);
-  expect(captures).toHaveLength(1);
-  const [{ rect, base64 }] = captures;
-  expect(cards.map((card) => card.imageHash)).toEqual([pictureHash(base64)]);
-  expect({
-    rect: wholePixels(rect),
-    wholeShownPart:
-      (await countPixels(page, base64, ELEMENT_COLOUR)) >
-      0.95 * shown.width * shown.height,
-  }).toEqual({
-    rect: wholePixels(withMargin(shown, scale)),
-    wholeShownPart: true,
-  });
-});
-
-test("a row whose part that its list shows is cut off by the pane is sent without a picture", async ({
-  page,
-}) => {
-  await openShowing(page, "?rows", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  const { element, scale } = await scrollList(page, ROW_SCROLL);
-  const pane = await boxOf(page.locator("[data-fixture-pane]"));
-  const paneBottom = pane.y + pane.height;
-
-  // Takes the list's top just past the pane's bottom edge.
-  await panBy(page, 0, paneBottom - (element.y + ROW_SCROLL * scale) + 1);
-
-  // The row's whole box, which starts above its list, still reaches in.
-  const row = (await elementNow(page, "first")).element;
-  expect(row.y).toBeLessThan(paneBottom - 60 * scale);
-  await waitForRepaint(page);
-
-  await send(page);
-
-  await expectSentWithoutAnyPicture(page, "boards/first.html");
-});
-
-test("a shape scrolled out of a list, its drawing still in sight, is sent without a picture", async ({
-  page,
-}) => {
-  await openShowing(page, "?drawing", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  await scrollList(page, 150);
-
-  await send(page);
-
-  await expectSentWithoutAnyPicture(page, "boards/first.html");
-});
-
-test("a shape that its drawing paints outside its own box is photographed", async ({
-  page,
-}) => {
-  await openShowing(page, "?spilling", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  const { element, scale } = await elementNow(page, "first");
-
-  await send(page);
-
-  await expectPictureWhereItIs(page, element, scale);
-});
-
-test("an element with no height that holds a placed box is photographed", async ({
-  page,
-}) => {
-  await openShowing(page, "?scrolls&named", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  const { element, scale } = await elementNow(page, "first");
-  // The page takes the element's height away, and draws its colour in a box
-  // placed in it instead.
-  await page
-    .frameLocator('iframe[title="first"]')
-    .locator("section")
-    .evaluate((section) => {
-      section.style.cssText = "height:0;background:none";
-      const held = document.createElement("div");
-      held.style.cssText =
-        "position:absolute;width:583px;height:200px;background:#00aa77";
-      section.replaceChildren(held);
-    });
-  await expectBoxUnder(page, { ...element, height: 0 });
-
-  await send(page);
-
-  await expectSent(page);
-  const { captures, cards } = await sent(page);
-  expect(captures).toHaveLength(1);
-  const [{ base64 }] = captures;
-  expect(cards.map((card) => card.imageHash)).toEqual([pictureHash(base64)]);
-  // The 20px under the element's place, which the box in it paints.
-  expect(await countPixels(page, base64, ELEMENT_COLOUR)).toBeGreaterThan(
-    0.9 * element.width * 20 * scale,
-  );
-});
-
 /** Brings the tab behind to the front, as the app does: the page keeps its box. */
 const switchTab = (page: Page): Promise<void> =>
   page.evaluate(() => {
@@ -1185,6 +818,243 @@ async function commentOnPageElement(page: Page): Promise<void> {
   );
 }
 
+/** Writes about the scrolling board's element. */
+async function commentOnScrollingBoard(page: Page): Promise<void> {
+  await openShowing(page, "?scrolls", "first");
+  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
+}
+
+/**
+ * Scrolls a frame's page up by the wheel, far enough that its element is
+ * elsewhere and still wholly in view, and waits for the box to follow.
+ */
+async function scrollByWheel(page: Page, frame: string): Promise<void> {
+  const before = await elementNow(page, frame);
+  await wheelPage(page, frame, 220 * before.scale);
+  const { element, scale } = await elementNow(page, frame);
+  expect(element.y).toBeLessThan(before.element.y - 100 * scale);
+  expect(element.y).toBeGreaterThan(
+    (await boxOf(boardFrame(page, frame))).y + 20 * scale,
+  );
+  await expectBoxUnder(page, element);
+}
+
+/** The scrolling page, as a canvas board and as an HTML artifact. */
+const SCROLLING_SURFACES = [
+  {
+    whose: "a board's",
+    frame: "first",
+    source: "boards/first.html",
+    writeAboutScrollable: async (page: Page): Promise<void> => {
+      await commentOnScrollingBoard(page);
+      // A board's page takes the wheel while the board is in play, and the box
+      // stays open through that.
+      await page.getByRole("button", { name: "Play first on canvas" }).click();
+      await expect(
+        page.getByRole("button", { name: "Stop first (Escape)" }),
+      ).toBeVisible();
+    },
+  },
+  {
+    whose: "an HTML page's",
+    frame: "Sign-ins",
+    source: "index.html",
+    writeAboutScrollable: commentOnPageElement,
+  },
+];
+
+for (const surface of SCROLLING_SURFACES) {
+  const { whose, frame, source, writeAboutScrollable } = surface;
+
+  test(`${whose} element that has not moved is photographed whole`, async ({
+    page,
+  }) => {
+    await writeAboutScrollable(page);
+    const { element, scale } = await elementNow(page, frame);
+
+    await send(page);
+
+    await expectPictureWhereItIs(page, element, scale);
+  });
+
+  test(`${whose} element that its page scrolled by the wheel is sent without a picture`, async ({
+    page,
+  }) => {
+    await writeAboutScrollable(page);
+    await scrollByWheel(page, frame);
+
+    await send(page);
+
+    await expectSentWithoutPicture(page, source);
+  });
+}
+
+test("an element that its page scrolled and scrolled back is photographed", async ({
+  page,
+}) => {
+  await commentOnPageElement(page);
+  const before = await elementNow(page, "Sign-ins");
+  await scrollByWheel(page, "Sign-ins");
+  // Past the top, where the page stops.
+  await wheelPage(page, "Sign-ins", -2000);
+  const { element, scale } = await elementNow(page, "Sign-ins");
+  expect(element).toEqual(before.element);
+  await expectBoxUnder(page, element);
+
+  await send(page);
+
+  await expectPictureWhereItIs(page, element, scale);
+});
+
+test("an element in its place on a panned canvas is photographed where it is on screen now", async ({
+  page,
+}) => {
+  await commentOnScrollingBoard(page);
+  const before = await elementNow(page, "first");
+  await panBy(page, 80, 40);
+  const { element, scale } = await elementNow(page, "first");
+  expect(element.x - before.element.x).toBeCloseTo(80, 0);
+  await expectBoxUnder(page, element);
+
+  await send(page);
+
+  await expectPictureWhereItIs(page, element, scale);
+});
+
+test("an element in its place on a zoomed canvas is photographed at its size on screen now", async ({
+  page,
+}) => {
+  await commentOnScrollingBoard(page);
+  const before = await elementNow(page, "first");
+  // A pinch, which arrives as a wheel with Control held, over the canvas above
+  // the boards.
+  await page.mouse.move(600, 100);
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, 20);
+  await page.keyboard.up("Control");
+  await expect
+    .poll(async () => (await elementNow(page, "first")).scale)
+    .toBeLessThan(before.scale * 0.95);
+  const { element, scale } = await elementNow(page, "first");
+  await expectBoxUnder(page, element);
+
+  await send(page);
+
+  await expectPictureWhereItIs(page, element, scale);
+});
+
+test("an element that moves as the Send to list leaves, its box not knowing of it, is sent without a picture", async ({
+  page,
+}) => {
+  await canHoldQuestions(page);
+  await commentOnScrollingBoard(page);
+  // The comment box hears no more of the page, so it cannot know of the move.
+  await holdQuestions(page);
+  await expect.poll(() => questionsHeld(page)).toBeGreaterThanOrEqual(ASKERS);
+  await boardPage(page).evaluate(() => {
+    const framed: HeldWindow = window;
+    framed.__asMenuLeaves = () => {
+      framed.__held = null;
+      scrollTo(0, 220);
+    };
+  });
+  await openSendToList(page);
+  await tellWhenMenuLeaves(page);
+
+  await pickHelper(page);
+
+  await expectSentWithoutPicture(page, "boards/first.html");
+});
+
+test("an element that the board's page removed is sent without a picture", async ({
+  page,
+}) => {
+  await commentOnScrollingBoard(page);
+  await page
+    .frameLocator('iframe[title="first"]')
+    .locator("section")
+    .evaluate((section) => section.remove());
+  await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_FOUND);
+
+  await send(page);
+
+  await expectSentWithoutPicture(page, "boards/first.html");
+});
+
+test("after someone saves the board while the Send to list is up, an element that the new page has elsewhere is sent without a picture", async ({
+  page,
+}) => {
+  await openShowing(page, "?scrolls&named", "first");
+  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
+  await openSendToList(page);
+  await saveByAnother(page, "moved");
+  // The box takes the list with it as it follows the element.
+  await expectBoxUnder(page, (await elementNow(page, "first")).element);
+
+  await pickHelper(page);
+
+  await expectSentWithoutPicture(page, "boards/first.html");
+});
+
+test("after someone saves the board while the Send to list is up, an element with no id is sent without a picture", async ({
+  page,
+}) => {
+  await commentOnScrollingBoard(page);
+  await openSendToList(page);
+  await saveByAnother(page, "moved");
+  await expect.poll(() => lineSays(commentBox(page))).toEqual(PAGE_CHANGED);
+
+  await pickHelper(page);
+
+  await expectSentWithoutPicture(page, "boards/first.html");
+});
+
+test("a page saved by another while the photograph is out leaves the card without a picture", async ({
+  page,
+}) => {
+  await openShowing(page, "?scrolls&named", "first");
+  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
+  // The new page is on screen before the window photographs.
+  await asPhotographed(page, () => saveByAnother(page, "in-place"));
+
+  await send(page);
+
+  await expectSent(page);
+  const { captures, cards } = await sent(page);
+  expect({ photographs: captures.length, cards }).toEqual({
+    photographs: 1,
+    cards: [{ imageHash: null, board: "boards/first.html" }],
+  });
+});
+
+test("a new page that the old one still covers gives the card no picture", async ({
+  page,
+}) => {
+  await canHoldPaint(page);
+  await openShowing(page, "?scrolls&named", "first");
+  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
+  // The app does not hear that the new page painted, so the old one stays on it.
+  await page.evaluate(() => {
+    (window as PaintWindow).__holdsPaint = true;
+    (window as ProbeWindow).__sendProbe?.saveByAnother("in-place");
+  });
+  await expect(
+    page.frameLocator('iframe[title="first"]').locator("body"),
+  ).toHaveAttribute("data-revision", "2");
+  await expect
+    .poll(() => page.evaluate(() => (window as PaintWindow).__paintsHeld ?? 0))
+    .toBeGreaterThan(0);
+  await expect(page.locator("iframe[inert]")).toHaveCount(1);
+  // The app's limit on the old page is held too: it stays however long it is.
+  await expect
+    .poll(() => page.evaluate(() => (window as PaintWindow).__limitsHeld ?? 0))
+    .toBe(1);
+
+  await send(page);
+
+  await expectSentWithoutPicture(page, "boards/first.html");
+});
+
 test("an HTML tab that goes behind before the app hears where the element is gives the card no picture", async ({
   page,
 }) => {
@@ -1202,7 +1072,7 @@ test("an HTML tab that goes behind before the app hears where the element is giv
     .toBeGreaterThan(PAGE_ASKERS);
   await switchTab(page);
   await hearAnswers(page);
-  await expectSentWithoutAnyPicture(page, "index.html");
+  await expectSentWithoutPicture(page, "index.html");
 });
 
 test("an HTML tab that goes behind while the photograph is out leaves the card without a picture", async ({
@@ -1221,23 +1091,41 @@ test("an HTML tab that goes behind while the photograph is out leaves the card w
   });
 });
 
-/** Writes about the badge, pressing in the corner that its clip leaves. */
-async function commentOnBadge(page: Page): Promise<void> {
-  await openShowing(page, "?badge", "first");
-  await writeAbout(page, canvasComments(page), async () => {
-    const { element } = await elementNow(page, "first");
-    await page.mouse.click(
-      element.x + element.width / 4,
-      element.y + element.height / 4,
-    );
-  });
-}
-
-test("a clipped badge that the pane shows all of is photographed", async ({
+test("a hollow shape of which the pane shows only the inside is sent without a picture", async ({
   page,
 }) => {
-  await commentOnBadge(page);
+  await openShowing(page, "?hollow", "first");
+  // Nothing inside its outline answers a press.
+  await writeAbout(page, canvasComments(page), async () => {
+    const { element, scale } = await elementNow(page, "first");
+    await page.mouse.click(element.x, element.y + 100 * scale);
+  });
+  const picked = await boxOf(commentBox(page));
+  // The board's page now shows nothing but the inside of the shape.
+  await boardPage(page).evaluate(() => scrollTo(200, 500));
+  // The box follows its element, and a press aimed at it before it has misses.
+  await expect
+    .poll(async () => (await boxOf(commentBox(page))).y)
+    .toBeLessThan(picked.y - 1);
+  await waitForRepaint(page);
+
+  await send(page);
+
+  await expectSentWithoutPicture(page, "boards/first.html");
+});
+
+test("an element made transparent in its place is photographed as it was picked", async ({
+  page,
+}) => {
+  await commentOnScrollingBoard(page);
   const { element, scale } = await elementNow(page, "first");
+  await page
+    .frameLocator('iframe[title="first"]')
+    .locator("section")
+    .evaluate((section) => {
+      section.style.opacity = "0";
+    });
+  await waitForRepaint(page);
 
   await send(page);
 
@@ -1246,238 +1134,12 @@ test("a clipped badge that the pane shows all of is photographed", async ({
   expect(captures).toHaveLength(1);
   const [{ rect, base64 }] = captures;
   expect(cards.map((card) => card.imageHash)).toEqual([pictureHash(base64)]);
-  expect({
-    rect: wholePixels(rect),
-    // The triangle is half of its box.
-    badge:
-      (await countPixels(page, base64, ELEMENT_COLOUR)) >
-      0.45 * element.width * element.height,
-  }).toEqual({ rect: wholePixels(withMargin(element, scale)), badge: true });
-});
-
-test("a clipped badge of which the pane shows only an empty corner is sent without a picture", async ({
-  page,
-}) => {
-  await commentOnBadge(page);
-  await boardPage(page).evaluate(() => scrollTo(0, 220));
-  const { element } = await elementNow(page, "first");
-  await expectBoxUnder(page, element);
-  const pane = await boxOf(page.locator("[data-fixture-pane]"));
-
-  // The pane's top left corner goes to where the badge's clip leaves nothing.
-  await panBy(
-    page,
-    pane.x - (element.x + element.width * 0.75),
-    pane.y - (element.y + element.height * 0.75),
+  expect(wholePixels(rect)).toEqual(
+    wholePixels({
+      x: element.x - 20 * scale,
+      y: element.y - 20 * scale,
+      width: element.width + 40 * scale,
+      height: element.height + 40 * scale,
+    }),
   );
-  await waitForRepaint(page);
-
-  await send(page);
-
-  await expectSentWithoutAnyPicture(page, "boards/first.html");
-});
-
-// Fewer pixels than the margin a picture has around its element.
-test("a clipped element that its list cuts by a little is sent without a picture", async ({
-  page,
-}) => {
-  await openShowing(page, "?rows", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  // A triangle of the row, its whole top edge the list then scrolls past.
-  await page
-    .frameLocator('iframe[title="first"]')
-    .locator("section")
-    .evaluate((section) => {
-      section.style.clipPath = "polygon(0 0,100% 0,0 100%)";
-    });
-  await scrollList(page, 15);
-
-  await send(page);
-
-  await expectSentWithoutAnyPicture(page, "boards/first.html");
-});
-
-// A shape whose drawing, inside another, clips it away: its box stays in the
-// outer drawing, where nothing of it is drawn.
-test("a shape that the drawing around it is panned away from is sent without a picture", async ({
-  page,
-}) => {
-  await openShowing(page, "?nested", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  const picked = (await elementNow(page, "first")).element;
-  await page
-    .frameLocator('iframe[title="first"]')
-    .locator("#inner")
-    .evaluate((inner) => inner.setAttribute("viewBox", "0 130 583 100"));
-  const { element } = await elementNow(page, "first");
-  await expectBoxUnder(page, element);
-  const pane = await boxOf(page.locator("[data-fixture-pane]"));
-
-  // Takes the place the shape was picked at just past the pane's bottom edge,
-  // and leaves the box it has now in the pane.
-  await panBy(page, 0, pane.y + pane.height - picked.y + 1);
-  const panned = (await elementNow(page, "first")).element;
-  expect(panned.y + panned.height).toBeLessThan(pane.y + pane.height);
-  await waitForRepaint(page);
-
-  await send(page);
-
-  await expectSentWithoutAnyPicture(page, "boards/first.html");
-});
-
-test("a level stroke painted under its drawing is photographed", async ({
-  page,
-}) => {
-  await openShowing(page, "?stroke", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  const { element, scale } = await elementNow(page, "first");
-
-  await send(page);
-
-  await expectSent(page);
-  const { captures, cards } = await sent(page);
-  expect(captures).toHaveLength(1);
-  const [{ base64 }] = captures;
-  expect(cards.map((card) => card.imageHash)).toEqual([pictureHash(base64)]);
-  // The stroke is 20px of the page wide, over the whole length of its line.
-  expect(await countPixels(page, base64, ELEMENT_COLOUR)).toBeGreaterThan(
-    0.9 * element.width * 20 * scale,
-  );
-});
-
-interface LookWindow extends Window {
-  /** What the page writes to a style as it hears the picture's question. */
-  __atTheLook?: LookChange | null;
-}
-
-interface LookChange {
-  readonly on: "element" | "around";
-  readonly style: string;
-}
-
-/**
- * Lets a test have a page change in the very round in which the app's script
- * looks at its element: an observer of the page's own, there first, makes the
- * change as it is told of the element. Before `open`: it has to hear before the
- * app's script does.
- */
-async function canChangeAtTheLook(page: Page): Promise<void> {
-  await page.addInitScript((selector) => {
-    const framed: LookWindow = window;
-    window.addEventListener(
-      "message",
-      (event: MessageEvent<{ readonly method?: unknown } | null>) => {
-        const change = framed.__atTheLook;
-        if (
-          !change ||
-          event.data?.method !== "traycer/canvas/place-in-next-picture"
-        )
-          return;
-        framed.__atTheLook = null;
-        const element = document.querySelector<HTMLElement>(selector);
-        const changed =
-          change.on === "around" ? element?.parentElement : element;
-        if (!element || !changed) return;
-        const own = new IntersectionObserver(
-          () => {
-            own.disconnect();
-            changed.style.cssText += change.style;
-            changed.setAttribute("data-changed", "");
-          },
-          { root: document },
-        );
-        own.observe(element);
-      },
-      true,
-    );
-  }, ELEMENT);
-}
-
-const changeAtTheLook = (page: Page, change: LookChange): Promise<void> =>
-  boardPage(page).evaluate((_, next) => {
-    (window as LookWindow).__atTheLook = next;
-  }, change);
-
-/** The page did make its change. */
-const expectChanged = (page: Page): Promise<void> =>
-  expect(
-    page.frameLocator('iframe[title="first"]').locator("[data-changed]"),
-  ).toHaveCount(1);
-
-test("an element that its page clips as the look is taken, its empty corner in the pane, is sent without a picture", async ({
-  page,
-}) => {
-  await canChangeAtTheLook(page);
-  await openShowing(page, "?scrolls&named", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  const { element } = await elementNow(page, "first");
-  const pane = await boxOf(page.locator("[data-fixture-pane]"));
-  // The pane's top left corner goes to where the clip will leave nothing.
-  await panBy(
-    page,
-    pane.x - (element.x + element.width * 0.75),
-    pane.y - (element.y + element.height * 0.75),
-  );
-  await waitForRepaint(page);
-  await changeAtTheLook(page, {
-    on: "element",
-    style: "clip-path:polygon(0 0,100% 0,0 100%)",
-  });
-
-  await send(page);
-
-  await expectSentWithoutAnyPicture(page, "boards/first.html");
-  await expectChanged(page);
-});
-
-test("an element that the box around it hides as the look is taken is sent without a picture", async ({
-  page,
-}) => {
-  await canChangeAtTheLook(page);
-  await openShowing(page, "?boxed", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  await changeAtTheLook(page, { on: "around", style: "overflow:hidden" });
-
-  await send(page);
-
-  await expectSentWithoutAnyPicture(page, "boards/first.html");
-  await expectChanged(page);
-});
-
-test("an element that its page moves as the look is taken is photographed where it went", async ({
-  page,
-}) => {
-  await canChangeAtTheLook(page);
-  await openShowing(page, "?scrolls&named", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  await changeAtTheLook(page, { on: "element", style: "top:36px" });
-
-  await send(page);
-
-  await expectSent(page);
-  await expectChanged(page);
-  const { element, scale } = await elementNow(page, "first");
-  await expectPictureWhereItIs(page, element, scale);
-});
-
-test("a row with half a pixel left in the box that cuts it is sent without a picture", async ({
-  page,
-}) => {
-  await openShowing(page, "?boxed", "first");
-  await writeAbout(page, canvasComments(page), () => pressNow(page, "first"));
-  // Not a list that scrolls, where the browser rounds to whole pixels.
-  await page
-    .frameLocator('iframe[title="first"]')
-    .locator("section")
-    .evaluate((section) => {
-      section.style.top = "199.5px";
-      if (section.parentElement)
-        section.parentElement.style.overflow = "hidden";
-    });
-  const { element } = await elementNow(page, "first");
-  await expectBoxUnder(page, element);
-
-  await send(page);
-
-  await expectSentWithoutAnyPicture(page, "boards/first.html");
 });

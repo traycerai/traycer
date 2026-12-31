@@ -183,14 +183,6 @@ export interface CanvasElementBox extends CanvasBox {
 /** Where a page has an element, or that it does not draw it, or has none. */
 export type CanvasElementPlace = CanvasElementBox | "not-drawn" | "not-there";
 
-export interface CanvasPlaceInPicture {
-  readonly box: CanvasBox;
-  /** What the lists, drawings and edges around it leave of the box. */
-  readonly shown: CanvasBox;
-  /** A `clip-path` can hide any part of it, which `shown` tells only roughly. */
-  readonly isClipped: boolean;
-}
-
 export function parseCanvasBox(value: unknown): CanvasBox | null {
   if (!canvasRecord(value)) return null;
   const { x, y, width, height } = value;
