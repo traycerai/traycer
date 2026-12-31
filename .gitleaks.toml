@@ -332,7 +332,5 @@ regexes = ['''^sk-9fA3kLm2Qx7ZpR4tVb8NcW1yHd6Je5Gs$''']
 description = "The packed xterm module on the unmerged prototype/mobile-expo-chat branch initializes its FourKeyMap and TwoKeyMap exports to undefined. The scanner captures part of that assignment as a key."
 condition = "AND"
 regexTarget = "secret"
-paths = [
-  '''^clients/mobile-expo/src/ui/tools/terminal/page/generated\.ts$''',
-]
+paths = ['''^clients/mobile-expo/src/ui/tools/terminal/page/generated\.ts$''']
 regexes = ['''^n\.TwoKeyMap=void$''']
