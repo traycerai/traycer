@@ -14,6 +14,7 @@ import {
 } from "@/lib/drafts/landing-authored-digest";
 import {
   allocateLandingDraftId,
+  announceLandingView,
   currentDesktopLandingDelivery,
   desktopLandingDraftIsDelivered,
   desktopLandingSibling,
@@ -1290,6 +1291,7 @@ export function setLandingDraftDesktopProjectionBridge(
   bridge: DesktopPerWindowProjectionBridge | null,
 ): void {
   if (desktopProjectionBridge !== bridge) {
+    if (desktopProjectionBridge !== null) announceLandingView(null);
     appliedLandingRecoveries.clear();
     forgetSiblingDeliveries();
     stopRetirements?.();
@@ -4223,8 +4225,13 @@ function changedLandingFields(
 }
 
 useLandingDraftStore.subscribe((state, previous) => {
-  if (desktopProjectionBridge === null || applyingDesktopProjection) return;
-  projectLandingDraftsToDesktop(state, previous);
+  if (desktopProjectionBridge === null) return;
+  // Announce before the debounced projection. A projection from main can
+  // itself drop an unedited mirror or replace it with the saved successor.
+  if (state.activeDraftId !== previous.activeDraftId)
+    announceLandingView(state.activeDraftId);
+  if (!applyingDesktopProjection)
+    projectLandingDraftsToDesktop(state, previous);
 });
 
 // Browser storage and Zustand hydration are synchronous. Drain the old editor

@@ -312,6 +312,10 @@ export type ConfirmedLandingDraftSource = z.infer<
 >;
 
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("landing-view"),
+    draftId: idSchema.nullable(),
+  }),
   z.strictObject({ kind: z.literal("landing-sibling"), draftId: idSchema }),
   z.strictObject({ kind: z.literal("list") }),
   z.strictObject({
@@ -570,6 +574,7 @@ export interface PendingComposerSave {
   readonly content: unknown;
 }
 export type LandingSendsResponse =
+  | { readonly kind: "landing-view" }
   | {
       readonly kind: "landing-sibling";
       readonly recovery: LandingSiblingRecovery | null;

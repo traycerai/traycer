@@ -236,6 +236,11 @@ function callLandingRetirement(
   }
 }
 
+/** Older main processes reject the optional hint and keep their usual cleanup. */
+export function announceLandingView(draftId: string | null): void {
+  if (bridge !== null) callLandingRetirement({ kind: "landing-view", draftId });
+}
+
 /** A missing reply cannot authorize dropping a live editor. */
 export function desktopLandingSibling(draftId: string) {
   const reply = callLandingRetirement({ kind: "landing-sibling", draftId });

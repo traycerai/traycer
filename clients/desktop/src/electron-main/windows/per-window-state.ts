@@ -246,7 +246,13 @@ type SiblingSave = NonNullable<
   PerWindowStateUpdateAcknowledgement["landingSiblingSaves"]
 >[number];
 type SiblingPlan = SiblingCopies["plans"][string];
+// Object identity distinguishes a continuous view from a later reopening.
+interface LandingView {
+  readonly draftId: string;
+}
+
 interface SiblingSlot {
+  readonly view: LandingView | undefined;
   windowId: string;
   pickKey: string;
   plan: SiblingPlan;
@@ -510,6 +516,7 @@ export class PerWindowState {
   private readonly sequences = new Map<string, Map<string, number>>();
   // Include windows binding between dispatch and the durable window write.
   private readonly removing = new Map<string, SiblingRemoval>();
+  private readonly landingViews = new Map<string, LandingView>();
   private readonly siblings = new Map<string, SiblingSlot>();
   private readonly landingBindings = new Map<string, LandingBinding>();
   private landingDraftLineage: LandingDraftLineage;
@@ -678,11 +685,13 @@ export class PerWindowState {
     this.witnesses.clear();
     const before = this.siblings.size;
     if (windowId === undefined) {
+      this.landingViews.clear();
       this.siblings.clear();
       this.removing.clear();
       this.sequences.clear();
     } else {
       this.sequences.delete(windowId);
+      this.landingViews.delete(windowId);
       for (const [key, slot] of this.siblings)
         if (slot.windowId === windowId) this.siblings.delete(key);
     }
@@ -1215,7 +1224,15 @@ export class PerWindowState {
     if (!keys.size || !this.siblings.size) return keys;
     const prunable = new Set(keys);
     for (const slot of this.siblings.values()) {
-      if (!prunable.has(slot.pickKey) || !slot.current()) continue;
+      // Redirects also exist for unrelated windows. Only a peer that was
+      // showing the source at Send can still have its first edit in flight.
+      if (
+        !slot.view ||
+        this.landingViews.get(slot.windowId) !== slot.view ||
+        !prunable.has(slot.pickKey) ||
+        !slot.current()
+      )
+        continue;
       // Once the copy is durable, its own lineage governs the shared key,
       // including when the peer later discards or sends that copy.
       if (slot.kept && Object.hasOwn(lineage, slot.plan.successorId)) continue;
@@ -2742,8 +2759,10 @@ export class PerWindowState {
       ...(witnessed === undefined ? {} : { witnessed }),
     };
     if (!binding) return plan;
+    const view = this.landingViews.get(peer);
     this.siblings.set(key, {
       windowId: peer,
+      view: view?.draftId === draftId ? view : undefined,
       pickKey: row ? (row.runSettingsKey ?? row.id) : removal.pickKey,
       plan,
       kept: row !== undefined && keepSibling(row, plan),
@@ -2933,6 +2952,20 @@ export class PerWindowState {
   bindDeliveredLandingDrafts(delivered: DeliveredLandingDrafts): void {
     this.delivered = delivered;
     delivered.bindLandingSiblings?.({
+      view: (windowId, draftId) => {
+        const previous = this.landingViews.get(windowId);
+        if (draftId === null || !this.isLandingBound(windowId)) {
+          this.landingViews.delete(windowId);
+        } else if (previous?.draftId !== draftId) {
+          this.landingViews.set(windowId, { draftId });
+        } else return;
+        if (
+          previous &&
+          this.siblings.get(siblingKey(windowId, previous.draftId))?.view ===
+            previous
+        )
+          this.events.emit("landing-lineage");
+      },
       kept: () =>
         new Map(
           [...this.savedLandingSnapshots().values()].flatMap((snapshot) =>

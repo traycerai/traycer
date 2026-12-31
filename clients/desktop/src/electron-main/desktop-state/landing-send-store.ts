@@ -885,6 +885,7 @@ export class LandingSendStore {
   }
 
   documentEnded(windowId: string): void {
+    this.siblings?.view(windowId, null);
     this.acks.delete(windowId);
     this.takeAcks.delete(windowId);
     const abandoned = this.abandonChatTakes((owner) => owner === windowId);
@@ -946,6 +947,7 @@ export class LandingSendStore {
   }
 
   private siblings?: {
+    view(windowId: string, draftId: string | null): void;
     kept(): ReadonlyMap<string, NonNullable<SiblingCopies["keptSource"]>>;
     plan(
       windowId: string,
@@ -1518,6 +1520,12 @@ export class LandingSendStore {
         ? null
         : this.retirementView.revision;
       return unchanged({ kind: "draft-allocated", draftId, heldRevision });
+    }
+    if (request.kind === "landing-view") {
+      if (!windowId || !this.siblings)
+        return unchanged(ACCOUNT_EVIDENCE_UNAVAILABLE);
+      this.siblings.view(windowId, request.draftId);
+      return unchanged({ kind: "landing-view" });
     }
     if (request.kind === "landing-sibling") {
       const recovery =
