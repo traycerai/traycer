@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RunnerHostEvent } from "../../../ipc-contracts/ipc-channels";
 import type { RegisteredHostsPush } from "../../../ipc-contracts/host-types";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { AuthorityIdentitySource } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -157,6 +158,63 @@ describe("createRegisteredHostsPublisher", () => {
     expect(fanOut).toHaveBeenCalledWith(
       RunnerHostEvent.registeredHostsChange,
       push,
+    );
+  });
+
+  it("projects registration order only for opted-in windows while retaining the current payload", () => {
+    const fanOutDirectory = vi.fn();
+    const bridge: RegisteredHostsBroadcastBridge = {
+      disposeFns: [],
+      fanOut: vi.fn(),
+      fanOutDirectory,
+    };
+    const host: HostListItem = {
+      hostId: "host-a",
+      owner: { kind: "user", id: "user-a" },
+      displayName: "Computer A",
+      platform: null,
+      kind: "personal",
+      publicKey: "public-key",
+      registrationRevision: "12",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      status: {
+        connectivity: "connectable",
+        viewerReachability: "ok",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: null,
+        lastSeenAt: null,
+      },
+      updatePolicy: "manual",
+    };
+    const push: RegisteredHostsPush = {
+      identityKey: "user-a",
+      response: { hosts: [host] },
+    };
+
+    createRegisteredHostsPublisher(bridge)(push);
+
+    expect(fanOutDirectory).toHaveBeenCalledWith(
+      RunnerHostEvent.registeredHostsChange,
+      push,
+      {
+        ...push,
+        response: {
+          hosts: [
+            {
+              hostId: host.hostId,
+              owner: host.owner,
+              displayName: host.displayName,
+              platform: host.platform,
+              kind: host.kind,
+              publicKey: host.publicKey,
+              createdAt: host.createdAt,
+              status: host.status,
+              updatePolicy: host.updatePolicy,
+            },
+          ],
+        },
+      },
     );
   });
 });

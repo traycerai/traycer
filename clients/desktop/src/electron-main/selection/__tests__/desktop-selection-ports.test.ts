@@ -619,6 +619,7 @@ describe("conditional desktop registry reads", () => {
             order: (HostListItem | number)[] | null;
           }
         | null
+        | Error
         | Response,
     ) {
       const sent = deferred<void>();
@@ -626,6 +627,7 @@ describe("conditional desktop registry reads", () => {
       replies.push(async (request) => {
         sent.resolve();
         await release.promise;
+        if (change instanceof Error) throw change;
         if (change instanceof Response) return change;
         if (change === null || request.method === "GET")
           return Response.json(
@@ -957,6 +959,47 @@ describe("conditional desktop registry reads", () => {
     }
   });
 
+  it("rejects cross-owner duplicates and ownerless rows before partition while retaining raw ids", async () => {
+    const { fleet, published, queue } = registry(true);
+    const duplicateAsPersonal = buildHostListItem("shared-id");
+    const duplicateAsTeam = buildTeamHostListItem("shared-id");
+    const missingOwner = {
+      ...buildHostListItem("owner-missing"),
+      owner: undefined,
+    };
+    const foreignOwner = {
+      ...buildHostListItem("owner-foreign"),
+      owner: { kind: "user" as const, id: "user-b" },
+    };
+    const neighbor = buildHostListItem("healthy-neighbor");
+    const offered = [
+      duplicateAsPersonal,
+      duplicateAsTeam,
+      missingOwner,
+      foreignOwner,
+      neighbor,
+    ];
+
+    try {
+      queue(offered, null).release();
+      await fleet.refresh();
+
+      expect(published).toHaveLength(1);
+      expect(fleet.snapshot().hosts.map((row) => row.hostId)).toEqual([
+        "healthy-neighbor",
+      ]);
+      expect(fleet.snapshot().registryHostIds).toEqual([
+        "shared-id",
+        "shared-id",
+        "owner-missing",
+        "owner-foreign",
+        "healthy-neighbor",
+      ]);
+    } finally {
+      fleet.dispose();
+    }
+  });
+
   it("rechecks pins on identical answers and keeps raw key presence separate from admitted rows", async () => {
     const { fleet, published, queue, requests } = registry(true);
     const omitted = {
@@ -1001,6 +1044,52 @@ describe("conditional desktop registry reads", () => {
       ]);
       expect(await requests[3].text()).toBe(proof(edited));
       expect(published[3].response.hosts).toStrictEqual([edited[0]]);
+    } finally {
+      fleet.dispose();
+    }
+  });
+
+  it("coalesces concurrent changed hints into one offline directory confirmation", async () => {
+    const { fleet, published, queue, requests } = registry(true);
+    const currentA = buildHostListItem("host-a");
+    const currentB = buildHostListItem("host-b");
+    const changedA = {
+      ...currentA,
+      publicKey: staticKeyHex("changed-hint-a"),
+    };
+    const changedB = {
+      ...currentB,
+      publicKey: staticKeyHex("changed-hint-b"),
+    };
+    try {
+      queue([currentA, currentB], null).release();
+      await fleet.refresh();
+      const offline = queue([currentA, currentB], new Error("offline"));
+      queue([currentA, currentB], new Error("offline")).release();
+      const first = fleet.acceptPushedRows({
+        response: { hosts: [changedA, currentB] },
+        readAtMs: 2_000,
+        openedAtGeneration: 0,
+      });
+      await offline.sent;
+      const second = fleet.acceptPushedRows({
+        response: { hosts: [currentA, changedB] },
+        readAtMs: 2_001,
+        openedAtGeneration: 0,
+      });
+      offline.release();
+      await Promise.all([first, second]);
+
+      expect(requests.map((request) => request.method)).toEqual([
+        "GET",
+        "POST",
+      ]);
+      expect(published).toHaveLength(1);
+      expect(fleet.snapshot().hosts.map((row) => row.hostId)).toEqual([
+        "host-a",
+        "host-b",
+      ]);
+      expect(published[0]?.response.hosts).toStrictEqual([currentA, currentB]);
     } finally {
       fleet.dispose();
     }

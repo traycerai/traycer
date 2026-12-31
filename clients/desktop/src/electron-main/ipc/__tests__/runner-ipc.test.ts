@@ -22,6 +22,9 @@ import {
   RunnerHostInvoke,
   RunnerHostSync,
 } from "../../../ipc-contracts/ipc-channels";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type { RegisteredHostsPush } from "../../../ipc-contracts/host-types";
+import { createRegisteredHostsPublisher } from "../registered-hosts-broadcast";
 import {
   buildAuthBridge,
   buildAuthTokenStoreBridge,
@@ -1293,6 +1296,65 @@ describe("RunnerIpcBridge", () => {
       bridge.dispose();
     },
   );
+
+  it("projects registered host rows per live document capability and skips destroyed windows", async () => {
+    const mod = await import("../register-runner-ipc");
+    const window = buildWindow();
+    const frame = {};
+    Object.defineProperty(window.webContents, "mainFrame", { value: frame });
+    const bridge = new mod.RunnerIpcBridge({
+      host: new FakeHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window,
+    });
+    const host: HostListItem = {
+      hostId: "host-a",
+      owner: { kind: "user", id: "user-a" },
+      displayName: "Computer A",
+      platform: null,
+      kind: "personal",
+      publicKey: "public-key",
+      registrationRevision: "12",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      status: {
+        connectivity: "connectable",
+        viewerReachability: "ok",
+        clientCloud: "ok",
+        updateState: "current",
+        appVersion: null,
+        lastSeenAt: null,
+      },
+      updatePolicy: "manual",
+    };
+    const push: RegisteredHostsPush = {
+      identityKey: "user-a",
+      response: { hosts: [host] },
+    };
+    const publish = createRegisteredHostsPublisher(bridge);
+
+    bridge.setDirectoryReader(frame, true);
+    publish(push);
+    expect(window.sentMessages[0]?.payload).toStrictEqual(push);
+
+    bridge.setDirectoryReader(frame, false);
+    publish(push);
+    expect(window.sentMessages[1]?.payload).toMatchObject({
+      response: { hosts: [{ hostId: "host-a" }] },
+    });
+    expect(JSON.stringify(window.sentMessages[1]?.payload)).not.toContain(
+      "registrationRevision",
+    );
+
+    window.setDestroyed(true);
+    publish(push);
+    expect(window.sentMessages).toHaveLength(2);
+    bridge.dispose();
+  });
 
   it("device-flow presentation follows the active attempt owner", async () => {
     let authorizationCount = 0;

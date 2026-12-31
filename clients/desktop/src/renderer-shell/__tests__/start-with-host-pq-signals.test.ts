@@ -17,6 +17,12 @@ import {
   snapshotHostPqKeySignals,
   type HostPqKeySignal,
 } from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  observeRegistrations,
+  snapshotRegistrations,
+  type RegistrationSignal,
+} from "@traycer-clients/shared/host-client/host-registration";
+import type { DesktopKeySignal } from "../../ipc-contracts/platform-types";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { createRemoteHostTransport } from "@traycer-clients/shared/host-transport/remote/create-remote-transport";
@@ -190,21 +196,38 @@ function mainSnapshotOf(
 }
 
 function pqBridge() {
-  const handlers = new Set<(signal: HostPqKeySignal) => void>();
-  const snapshot = Promise.withResolvers<readonly HostPqKeySignal[]>();
+  const handlers = new Set<(signal: DesktopKeySignal) => void>();
+  const snapshot = Promise.withResolvers<readonly DesktopKeySignal[]>();
   return {
     bridge: {
-      onPqSignal: (handler: (signal: HostPqKeySignal) => void) => {
+      onPqSignal: (handler: (signal: DesktopKeySignal) => void) => {
         handlers.add(handler);
         return { dispose: () => void handlers.delete(handler) };
       },
       snapshotPqSignals: () => snapshot.promise,
     },
     answerSnapshot: snapshot.resolve,
-    emit: (signal: HostPqKeySignal): void => {
+    emit: (signal: DesktopKeySignal): void => {
       for (const handler of handlers) handler(signal);
     },
     listenerCount: () => handlers.size,
+  };
+}
+
+function registrationSignal(
+  registrationRevision: string,
+  publicKey: string,
+  pqPublicKey: string | null,
+  pending: RegistrationSignal["history"]["pending"],
+): RegistrationSignal {
+  return {
+    kind: "registration",
+    registry: "https://authn.invalid",
+    hostId: "ordered-host",
+    history: {
+      accepted: { registrationRevision, publicKey, pqPublicKey },
+      pending,
+    },
   };
 }
 
@@ -317,4 +340,48 @@ describe("startWithHostPqSignals", () => {
 
     expect(relay.firstMessageLengths).toEqual([48]);
   });
+
+  it.each(["snapshot then live", "live then stale snapshot"] as const)(
+    "orders a pending floor, equal-number first K, and A to B to A at startup (%s)",
+    async (order) => {
+      const pending = registrationSignal("15", "s2", null, {
+        registrationRevision: "15",
+        publicKey: "s2",
+      });
+      const filled = registrationSignal("15", "s2", "k2", null);
+      const seenB = registrationSignal("16", "s3", "k3", null);
+      const returnedA = registrationSignal("17", "s2", "k2", null);
+      const main = pqBridge();
+      const observed: RegistrationSignal[] = [];
+      const stopObserving = observeRegistrations((signal) =>
+        observed.push(signal),
+      );
+      try {
+        const started = startWithHostPqSignals(main.bridge, async () => {
+          if (order === "snapshot then live") {
+            const floor = snapshotRegistrations()[0]?.history;
+            expect(floor).toEqual(pending.history);
+            main.emit(filled);
+            main.emit(seenB);
+            main.emit(returnedA);
+          }
+        });
+        if (order === "live then stale snapshot") {
+          main.emit(filled);
+          main.emit(seenB);
+          main.emit(returnedA);
+          main.answerSnapshot([pending]);
+          await started;
+        } else {
+          main.answerSnapshot([pending]);
+          await started;
+        }
+        expect(observed[0]).toEqual(pending);
+        expect(snapshotRegistrations()).toEqual([returnedA]);
+        expect(main.listenerCount()).toBe(0);
+      } finally {
+        stopObserving();
+      }
+    },
+  );
 });
