@@ -172,7 +172,7 @@ index b6c7481603..508df789a9 100644
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react-native.web.js b/react-native.web.js
-index ea0348877f..d00ded1ff5 100644
+index ea0348877f..99606585b7 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -789,7 +789,15 @@ function recalculateSettledScroll(ctx) {
@@ -1232,7 +1232,7 @@ index ea0348877f..d00ded1ff5 100644
 +  // The DOM may have committed only part of the pending measurements.
 +  // A clamp lands at the physical end even if the model has moved again.
 +  if (Math.abs(live - placed) > 1 && !(live < placed && live === node.scrollHeight - node.clientHeight)) return;
-+  const end = { command, lock, key: last.id, targetTop: last.top, lockedTop: baseline.get(lock.id), node, live };
++  const end = { command, key: last.id, targetTop: last.top, lockedTop: baseline.get(lock.id), node, live };
 +  if (state.mvcpAnchorLock === lock && stillOwnsEnd(ctx, end)) return end;
 +}
 +function stillOwnsEnd(ctx, end) {
@@ -1279,7 +1279,10 @@ index ea0348877f..d00ded1ff5 100644
      return void 0;
    }
 -  const anchorLock = resolveAnchorLock(state, enableMVCPAnchorLock, mvcpData, now) ;
-+  const anchorLock = resolveAnchorLock(state, enableMVCPAnchorLock, mvcpData, now, prepareEffect) ;
++  // Save both positions before resolving the lock can retire it and cancel its frame.
++  const pendingEnd = scrollingTo && state.mvcpAnchorLock ? deferredEndPass(ctx) : void 0;
++  const anchorLock = resolveAnchorLock(state, enableMVCPAnchorLock, mvcpData, now, prepareEffect);
++  const liveLock = state.mvcpAnchorLock;
    let prevPosition;
    let targetId;
    const idsInViewWithPositions = [];
@@ -1345,13 +1348,10 @@ index ea0348877f..d00ded1ff5 100644
 +      }
      } else if (scrollTarget !== void 0) {
        targetId = getId(state, scrollTarget);
-+      if (isEndAnchoredScrollTarget && anchorLock) {
-+        const pending = deferredEndPass(ctx);
-+        if (pending && pending.key === targetId) {
-+          end = pending;
-+          prevPosition = end.targetTop;
-+          lockedBefore = end.lockedTop;
-+        }
++      if (pendingEnd && pendingEnd.command === anchoringCommand && pendingEnd.key === targetId) {
++        end = pendingEnd;
++        prevPosition = end.targetTop;
++        lockedBefore = end.lockedTop;
 +      }
 +    } else if (measuredAnchor !== void 0) {
 +      targetId = measuredAnchor;
@@ -1384,7 +1384,7 @@ index ea0348877f..d00ded1ff5 100644
 -    return () => {
 +    return (owedHeader = 0) => {
 +      // A replacement command or a reader can take over during layout.
-+      if (end && (state.mvcpAnchorLock !== end.lock || !stillOwnsEnd(ctx, end))) return;
++      if (end && (state.mvcpAnchorLock !== liveLock || !stillOwnsEnd(ctx, end))) return;
 +      // A resolved, unclamped target can have zero displacement.
 +      let targetDiff;
        let positionDiff = 0;
@@ -4065,7 +4065,7 @@ index ea0348877f..d00ded1ff5 100644
      };
    }, [state]);
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index c96345be15..963a4da105 100644
+index c96345be15..a24cc32ddc 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -768,7 +768,15 @@ function recalculateSettledScroll(ctx) {
@@ -5125,7 +5125,7 @@ index c96345be15..963a4da105 100644
 +  // The DOM may have committed only part of the pending measurements.
 +  // A clamp lands at the physical end even if the model has moved again.
 +  if (Math.abs(live - placed) > 1 && !(live < placed && live === node.scrollHeight - node.clientHeight)) return;
-+  const end = { command, lock, key: last.id, targetTop: last.top, lockedTop: baseline.get(lock.id), node, live };
++  const end = { command, key: last.id, targetTop: last.top, lockedTop: baseline.get(lock.id), node, live };
 +  if (state.mvcpAnchorLock === lock && stillOwnsEnd(ctx, end)) return end;
 +}
 +function stillOwnsEnd(ctx, end) {
@@ -5172,7 +5172,10 @@ index c96345be15..963a4da105 100644
      return void 0;
    }
 -  const anchorLock = resolveAnchorLock(state, enableMVCPAnchorLock, mvcpData, now) ;
-+  const anchorLock = resolveAnchorLock(state, enableMVCPAnchorLock, mvcpData, now, prepareEffect) ;
++  // Save both positions before resolving the lock can retire it and cancel its frame.
++  const pendingEnd = scrollingTo && state.mvcpAnchorLock ? deferredEndPass(ctx) : void 0;
++  const anchorLock = resolveAnchorLock(state, enableMVCPAnchorLock, mvcpData, now, prepareEffect);
++  const liveLock = state.mvcpAnchorLock;
    let prevPosition;
    let targetId;
    const idsInViewWithPositions = [];
@@ -5238,13 +5241,10 @@ index c96345be15..963a4da105 100644
 +      }
      } else if (scrollTarget !== void 0) {
        targetId = getId(state, scrollTarget);
-+      if (isEndAnchoredScrollTarget && anchorLock) {
-+        const pending = deferredEndPass(ctx);
-+        if (pending && pending.key === targetId) {
-+          end = pending;
-+          prevPosition = end.targetTop;
-+          lockedBefore = end.lockedTop;
-+        }
++      if (pendingEnd && pendingEnd.command === anchoringCommand && pendingEnd.key === targetId) {
++        end = pendingEnd;
++        prevPosition = end.targetTop;
++        lockedBefore = end.lockedTop;
 +      }
 +    } else if (measuredAnchor !== void 0) {
 +      targetId = measuredAnchor;
@@ -5277,7 +5277,7 @@ index c96345be15..963a4da105 100644
 -    return () => {
 +    return (owedHeader = 0) => {
 +      // A replacement command or a reader can take over during layout.
-+      if (end && (state.mvcpAnchorLock !== end.lock || !stillOwnsEnd(ctx, end))) return;
++      if (end && (state.mvcpAnchorLock !== liveLock || !stillOwnsEnd(ctx, end))) return;
 +      // A resolved, unclamped target can have zero displacement.
 +      let targetDiff;
        let positionDiff = 0;
@@ -8139,7 +8139,7 @@ index b6c7481603..c6d2f59dc5 100644
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react.js b/react.js
-index ea0348877f..4912779474 100644
+index ea0348877f..9cda85f119 100644
 --- a/react.js
 +++ b/react.js
 @@ -785,11 +785,37 @@ function checkThresholds(ctx, allowedEdge) {
@@ -9318,7 +9318,7 @@ index ea0348877f..4912779474 100644
 +  // The DOM may have committed only part of the pending measurements.
 +  // A clamp lands at the physical end even if the model has moved again.
 +  if (Math.abs(live - placed) > 1 && !(live < placed && live === node.scrollHeight - node.clientHeight)) return;
-+  const end = { command, lock, key: last.id, targetTop: last.top, lockedTop: baseline.get(lock.id), node, live };
++  const end = { command, key: last.id, targetTop: last.top, lockedTop: baseline.get(lock.id), node, live };
 +  if (state.mvcpAnchorLock === lock && stillOwnsEnd(ctx, end)) return end;
 +}
 +function stillOwnsEnd(ctx, end) {
@@ -9365,7 +9365,10 @@ index ea0348877f..4912779474 100644
      return void 0;
    }
 -  const anchorLock = resolveAnchorLock(state, enableMVCPAnchorLock, mvcpData, now) ;
-+  const anchorLock = resolveAnchorLock(state, enableMVCPAnchorLock, mvcpData, now, prepareEffect) ;
++  // Save both positions before resolving the lock can retire it and cancel its frame.
++  const pendingEnd = scrollingTo && state.mvcpAnchorLock ? deferredEndPass(ctx) : void 0;
++  const anchorLock = resolveAnchorLock(state, enableMVCPAnchorLock, mvcpData, now, prepareEffect);
++  const liveLock = state.mvcpAnchorLock;
    let prevPosition;
    let targetId;
    const idsInViewWithPositions = [];
@@ -9431,13 +9434,10 @@ index ea0348877f..4912779474 100644
 +      }
      } else if (scrollTarget !== void 0) {
        targetId = getId(state, scrollTarget);
-+      if (isEndAnchoredScrollTarget && anchorLock) {
-+        const pending = deferredEndPass(ctx);
-+        if (pending && pending.key === targetId) {
-+          end = pending;
-+          prevPosition = end.targetTop;
-+          lockedBefore = end.lockedTop;
-+        }
++      if (pendingEnd && pendingEnd.command === anchoringCommand && pendingEnd.key === targetId) {
++        end = pendingEnd;
++        prevPosition = end.targetTop;
++        lockedBefore = end.lockedTop;
 +      }
 +    } else if (measuredAnchor !== void 0) {
 +      targetId = measuredAnchor;
@@ -9480,7 +9480,7 @@ index ea0348877f..4912779474 100644
 +    }
 +    return (owedHeader = 0) => {
 +      // A replacement command or a reader can take over during layout.
-+      if (end && (state.mvcpAnchorLock !== end.lock || !stillOwnsEnd(ctx, end))) return;
++      if (end && (state.mvcpAnchorLock !== liveLock || !stillOwnsEnd(ctx, end))) return;
 +      // A resolved, unclamped target can have zero displacement.
 +      let targetDiff;
        let positionDiff = 0;
@@ -12369,7 +12369,7 @@ index ea0348877f..4912779474 100644
      };
    }, [state]);
 diff --git a/react.mjs b/react.mjs
-index c96345be15..a51b750fb6 100644
+index c96345be15..8a7b00b783 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -764,11 +764,37 @@ function checkThresholds(ctx, allowedEdge) {
@@ -13548,7 +13548,7 @@ index c96345be15..a51b750fb6 100644
 +  // The DOM may have committed only part of the pending measurements.
 +  // A clamp lands at the physical end even if the model has moved again.
 +  if (Math.abs(live - placed) > 1 && !(live < placed && live === node.scrollHeight - node.clientHeight)) return;
-+  const end = { command, lock, key: last.id, targetTop: last.top, lockedTop: baseline.get(lock.id), node, live };
++  const end = { command, key: last.id, targetTop: last.top, lockedTop: baseline.get(lock.id), node, live };
 +  if (state.mvcpAnchorLock === lock && stillOwnsEnd(ctx, end)) return end;
 +}
 +function stillOwnsEnd(ctx, end) {
@@ -13595,7 +13595,10 @@ index c96345be15..a51b750fb6 100644
      return void 0;
    }
 -  const anchorLock = resolveAnchorLock(state, enableMVCPAnchorLock, mvcpData, now) ;
-+  const anchorLock = resolveAnchorLock(state, enableMVCPAnchorLock, mvcpData, now, prepareEffect) ;
++  // Save both positions before resolving the lock can retire it and cancel its frame.
++  const pendingEnd = scrollingTo && state.mvcpAnchorLock ? deferredEndPass(ctx) : void 0;
++  const anchorLock = resolveAnchorLock(state, enableMVCPAnchorLock, mvcpData, now, prepareEffect);
++  const liveLock = state.mvcpAnchorLock;
    let prevPosition;
    let targetId;
    const idsInViewWithPositions = [];
@@ -13661,13 +13664,10 @@ index c96345be15..a51b750fb6 100644
 +      }
      } else if (scrollTarget !== void 0) {
        targetId = getId(state, scrollTarget);
-+      if (isEndAnchoredScrollTarget && anchorLock) {
-+        const pending = deferredEndPass(ctx);
-+        if (pending && pending.key === targetId) {
-+          end = pending;
-+          prevPosition = end.targetTop;
-+          lockedBefore = end.lockedTop;
-+        }
++      if (pendingEnd && pendingEnd.command === anchoringCommand && pendingEnd.key === targetId) {
++        end = pendingEnd;
++        prevPosition = end.targetTop;
++        lockedBefore = end.lockedTop;
 +      }
 +    } else if (measuredAnchor !== void 0) {
 +      targetId = measuredAnchor;
@@ -13710,7 +13710,7 @@ index c96345be15..a51b750fb6 100644
 +    }
 +    return (owedHeader = 0) => {
 +      // A replacement command or a reader can take over during layout.
-+      if (end && (state.mvcpAnchorLock !== end.lock || !stillOwnsEnd(ctx, end))) return;
++      if (end && (state.mvcpAnchorLock !== liveLock || !stillOwnsEnd(ctx, end))) return;
 +      // A resolved, unclamped target can have zero displacement.
 +      let targetDiff;
        let positionDiff = 0;
