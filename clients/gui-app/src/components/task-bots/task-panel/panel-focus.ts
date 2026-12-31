@@ -149,11 +149,18 @@ export class PanelFocus {
     doc.addEventListener("pointerdown", intent, true);
     doc.addEventListener("keydown", intent, true);
     // A child can remove or disable a control without rendering the list.
+    // An empty or fully repeated page only clears the pending attribute.
     const observer = new MutationObserver(() => this.restore());
     observer.observe(region, {
       childList: true,
       subtree: true,
-      attributeFilter: ["disabled", "aria-disabled", "inert", "tabindex"],
+      attributeFilter: [
+        "disabled",
+        "aria-disabled",
+        "inert",
+        "tabindex",
+        "data-messages-pending",
+      ],
     });
     return () => {
       observer.disconnect();
